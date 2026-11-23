@@ -66,6 +66,10 @@ pub(crate) fn rvalue_uses(rvalue: &Rvalue, uses: &mut LocalSet) {
             place_uses(owner, uses);
             operand_uses(source, uses);
         }
+        Rvalue::RawView { source, place, .. } => {
+            place_uses(place, uses);
+            operand_uses(source, uses);
+        }
         Rvalue::MakeTraitObject { source, .. } => operand_uses(source, uses),
         Rvalue::TraitObjectReborrow { source, place, .. } => {
             operand_uses(source, uses);

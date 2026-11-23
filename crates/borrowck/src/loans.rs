@@ -33,6 +33,7 @@ pub(crate) fn collect(hir: &Hir, body: &Body) -> (Vec<Loan>, Vec<Vec<Option<Loan
                     kind: view_kind,
                     ..
                 } => (owner.clone(), *view_kind),
+                Rvalue::RawView { place, kind, .. } => (place.clone(), *kind),
                 Rvalue::SliceRef { base, kind, .. } => {
                     let place = if matches!(
                         hir.ty_ctxt().kind(origins::place_ty(hir, body, base)),
@@ -111,6 +112,7 @@ pub(crate) fn resolve(
                 rvalue,
                 Rvalue::Ref { .. }
                     | Rvalue::OwnedView { .. }
+                    | Rvalue::RawView { .. }
                     | Rvalue::SliceRef { .. }
                     | Rvalue::StrView { .. }
                     | Rvalue::TraitObjectReborrow { .. }

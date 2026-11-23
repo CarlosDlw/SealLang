@@ -2141,6 +2141,50 @@ fn a_reference_unsizes_into_a_raw_trait_object() {
 }
 
 #[test]
+fn a_thin_raw_view_reads_and_writes() {
+    let source = "\
+        func shared(pointer: *raw mut i32) -> *i32 {
+            unsafe { raw_view(pointer as *raw i32) }
+        }
+        func exclusive(pointer: *raw mut i32) -> *mut i32 {
+            unsafe { raw_view(pointer) }
+        }
+        func main() -> i32 {
+            let mut value = 40;
+            let pointer = &mut value as *raw mut i32;
+            let view = shared(pointer);
+            if *view != 40 { return 1; }
+            let edit = exclusive(pointer);
+            unsafe { *edit = 42; }
+            value
+        }";
+    assert_exit_at_both_levels(source, 42, "raw-view-thin");
+}
+
+#[test]
+fn a_raw_view_evaluates_its_source_once() {
+    let source = "\
+        unsafe func count_and_return(
+            counter: *raw mut i32,
+            pointer: *raw mut i32,
+        ) -> *raw mut i32 {
+            unsafe { *counter = *counter + 1; }
+            pointer
+        }
+        func main() -> i32 {
+            let mut value = 7;
+            let mut calls = 0;
+            let pointer = &mut value as *raw mut i32;
+            let counter = &mut calls as *raw mut i32;
+            let view = unsafe { raw_view(count_and_return(counter, pointer)) };
+            if calls != 1 { return 1; }
+            if *view != 7 { return 2; }
+            42
+        }";
+    assert_exit_at_both_levels(source, 42, "raw-view-once");
+}
+
+#[test]
 fn a_generic_pointer_layout_query_is_specialized_per_instance() {
     let source = "\
         trait Marker {}

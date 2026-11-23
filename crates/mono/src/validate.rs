@@ -539,7 +539,7 @@ fn check_rvalue(
             check_type(tcx, instance, *ret_ty)
         }
         Rvalue::Ref { .. } | Rvalue::Discriminant(_) => Ok(()),
-        Rvalue::OwnedView { source, ty, .. } => {
+        Rvalue::OwnedView { source, ty, .. } | Rvalue::RawView { source, ty, .. } => {
             check_operand(tcx, instance, source)?;
             check_type(tcx, instance, *ty)
         }
@@ -828,6 +828,10 @@ fn check_rvalue_globals(
         Rvalue::OwnedView { owner, source, .. } => {
             check_place_global(program, constants, owner)?;
             check_operand_global(program, constants, source)
+        }
+        Rvalue::RawView { source, place, .. } => {
+            check_operand_global(program, constants, source)?;
+            check_place_global(program, constants, place)
         }
         Rvalue::SliceRef {
             base, start, end, ..

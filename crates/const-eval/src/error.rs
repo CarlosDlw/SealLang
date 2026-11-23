@@ -82,6 +82,8 @@ pub enum EvalErrorKind {
     ExternStatic,
     /// A constant creates an owned view.
     OwnedView,
+    /// A constant creates a raw view.
+    RawView,
     /// A constant panicked, or a compile-time call had an invalid body.
     Panic(String),
     /// An internal evaluator invariant failed.
@@ -119,6 +121,7 @@ impl EvalErrorKind {
             Self::ExternCall | Self::FunctionAddress | Self::FunctionPointerCall => codes::E4033,
             Self::ExternStatic => codes::E4034,
             Self::OwnedView => codes::E4035,
+            Self::RawView => codes::E4036,
             Self::Internal(_) => return None,
         })
     }
@@ -200,6 +203,11 @@ impl EvalErrorKind {
             Self::OwnedView => {
                 "an owned view needs runtime storage and an owner loan, so it cannot appear in a \
                  constant"
+                    .to_owned()
+            }
+            Self::RawView => {
+                "a raw view needs runtime storage and an unsafe liveness contract, so it cannot \
+                 appear in a constant"
                     .to_owned()
             }
             Self::Panic(message) => format!("constant evaluation panicked: {message}"),
@@ -307,6 +315,7 @@ mod tests {
             (EvalErrorKind::FunctionPointerCall, Some("E4033")),
             (EvalErrorKind::ExternStatic, Some("E4034")),
             (EvalErrorKind::OwnedView, Some("E4035")),
+            (EvalErrorKind::RawView, Some("E4036")),
             (EvalErrorKind::Panic("boom".to_owned()), Some("E4027")),
             (EvalErrorKind::Internal("bug".to_owned()), None),
         ];

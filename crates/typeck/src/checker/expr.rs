@@ -121,6 +121,7 @@ impl Checker<'_> {
             ExprKind::OwnedView { owner, source } => {
                 self.check_owned_view(owner, source, span, flow)
             }
+            ExprKind::RawView { source } => self.check_raw_view(source, span, flow),
             ExprKind::Deref { operand } => {
                 let ty = self.check_deref(operand, flow, span);
                 let raw = self

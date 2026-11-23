@@ -1063,6 +1063,47 @@ impl<'a> BodyLowering<'a> {
                     self.assign_constant(dest, Constant::Unit, span);
                 }
             }
+            ExprKind::RawView { source } => {
+                if let Some(dest) = dest {
+                    let source_ty = self.expr_ty(source);
+                    let mut source_operand = self.lower_operand(source);
+                    // Borrow checking needs a place to name the synthetic
+                    // pointee. A source value with no place, such as a
+                    // function-address constant, is materialized once here;
+                    // the view still copies only the pointer representation.
+                    let source_place = match source_operand.place() {
+                        Some(place) => place,
+                        None => {
+                            let temporary = self.new_temp(source_ty, span);
+                            self.assign_operand(temporary.clone(), source_operand.clone(), span);
+                            source_operand = Operand::Copy(temporary.clone());
+                            temporary
+                        }
+                    };
+                    let kind = match self.hir.ty_ctxt().kind(source_ty) {
+                        TyKind::RawPtr { kind, .. } => match kind {
+                            seal_ty::RawPtrKind::Const => RefKind::Shared,
+                            seal_ty::RawPtrKind::Mut => RefKind::Exclusive,
+                        },
+                        _ => panic!(
+                            "a raw view source was not typed as a raw pointer; \
+                             this is a compiler bug"
+                        ),
+                    };
+                    let ty = self.expr_ty(expr);
+                    let place = source_place.raw_deref();
+                    self.assign_rvalue(
+                        dest,
+                        Rvalue::RawView {
+                            source: source_operand,
+                            place,
+                            kind,
+                            ty,
+                        },
+                        span,
+                    );
+                }
+            }
             ExprKind::OwnedView { owner, source } => {
                 let owner_place = self.place_of_expr(owner);
                 let source_operand = self.lower_operand(source);

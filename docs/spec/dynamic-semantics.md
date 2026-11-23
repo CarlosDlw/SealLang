@@ -241,3 +241,17 @@ After generic substitution, every operation on an alias is an operation on its
 target: layout, field offsets, drop glue, dispatch, symbol names, and ABI are
 the target's. An alias cannot change evaluation order, allocate, copy, or
 introduce a runtime check.
+
+**D31. Raw views copy the pointer representation.** A `raw_view` has no run-time
+representation of its own. Producing the result copies the source pointer's
+bits; for a sized pointee that is exactly one pointer word, with no allocation,
+pointee copy, metadata rebuild, or runtime check. The source is evaluated once,
+and its value is not modified.
+
+The returned reference follows the ordinary reference rules from the moment it
+exists. The checker records a loan on the source pointer's synthetic pointee,
+not on a separate owner, so conflicting views of the same pointer are rejected
+before code generation. The unsafe caller owns the remaining contract:
+non-null, aligned, initialized storage, valid bytes, and liveness for every use.
+A view may escape the frame because the pointer may name program-lifetime
+storage. D29 applies unchanged: `-O0` and `-O2` preserve these results.

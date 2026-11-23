@@ -26,6 +26,7 @@ mod match_expr;
 mod methods;
 mod owned_views;
 mod raw_pointers;
+mod raw_views;
 mod reference_patterns;
 mod slice_patterns;
 mod slices;

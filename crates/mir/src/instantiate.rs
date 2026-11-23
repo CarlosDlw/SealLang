@@ -92,7 +92,7 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             *ret_ty = tcx.substitute(*ret_ty, substs);
         }
         Rvalue::Ref { .. } | Rvalue::Discriminant(_) => {}
-        Rvalue::OwnedView { source, ty, .. } => {
+        Rvalue::OwnedView { source, ty, .. } | Rvalue::RawView { source, ty, .. } => {
             substitute_operand(tcx, substs, source);
             *ty = tcx.substitute(*ty, substs);
         }

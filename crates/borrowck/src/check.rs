@@ -266,6 +266,17 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             unknown |= context.keys_of(place).is_unknown();
             check_borrow(place, *kind, statement.span, context);
         }
+        Rvalue::RawView {
+            source,
+            place,
+            kind,
+            ..
+        } => {
+            unknown |= context.keys_of(place).is_unknown();
+            check_borrow(place, *kind, statement.span, context);
+            unknown |= operand_unknown(source, context);
+            check_operand(statement, source, context);
+        }
         Rvalue::OwnedView {
             owner,
             source,

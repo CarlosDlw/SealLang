@@ -253,6 +253,7 @@ fn transfer(
             state.assign(place, loans);
         }
         Rvalue::OwnedView { .. }
+        | Rvalue::RawView { .. }
         | Rvalue::SliceRef { .. }
         | Rvalue::StrView { .. }
         | Rvalue::TraitObjectReborrow { .. } => {

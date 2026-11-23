@@ -144,6 +144,16 @@ pub enum ExprKind {
         /// The raw pointer value to reinterpret as a reference.
         source: HirExprId,
     },
+    /// Builds a reference from a raw pointer with no owner loan.
+    ///
+    /// This is the lowered form of the unsafe `raw_view(pointer)` built-in.
+    /// The pointer value is copied into the result; its pointee is never read
+    /// or rebuilt. Borrow checking attaches the view's loan to the synthetic
+    /// pointee place reached by dereferencing the pointer.
+    RawView {
+        /// The raw pointer value to reinterpret as a reference.
+        source: HirExprId,
+    },
     /// A read through a reference, written `*reference`.
     Deref {
         /// The reference being read.

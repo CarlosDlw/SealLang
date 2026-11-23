@@ -23,6 +23,7 @@ mod match_expr;
 mod methods;
 mod owned_view_matrix;
 mod owned_views;
+mod raw_view_matrix;
 mod returns;
 mod slices;
 mod str_views;

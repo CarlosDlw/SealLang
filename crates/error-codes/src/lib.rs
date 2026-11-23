@@ -1625,6 +1625,24 @@ concrete wrapper. Copying, passing, and returning the pointer itself remain
 allowed.",
 };
 
+/// A `raw_view` call is invalid.
+pub const E3109: ErrorCode = ErrorCode {
+    code: "E3109",
+    title: "invalid raw view",
+    explanation: "\
+`raw_view(pointer)` copies a raw pointer's representation into a safe reference
+without attaching an owner loan. It requires a raw source pointer and a pointee
+whose representation this surface can copy: a sized type. Opaque types, C
+function signatures, `Never`, unresolved inference, and unsized pointees are
+rejected. The source kind selects the result: `*raw P` becomes `*P`, and
+`*raw mut P` becomes `*mut P`.\n\nThe call is safe only under the caller's unsafe contract: the pointer must be
+non-null, aligned, initialized, valid for the accessed bytes, and kept alive for
+every use of the view. A slice or string length and a trait-object vtable must
+be valid too. The compiler does not insert runtime checks.\n\nCast the address to a raw pointer before creating the view, and use a supported
+sized pointee. Use `owned_view` instead when a container owns the allocation and
+must keep it borrowed.",
+};
+
 /// Expression types do not match.
 pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
@@ -4744,6 +4762,19 @@ instead. Dropping a value whose type has no destructor is always allowed,
 because it does nothing at run time either.",
 };
 
+/// A constant creates a raw view.
+pub const E4036: ErrorCode = ErrorCode {
+    code: "E4036",
+    title: "a raw view cannot appear in a constant",
+    explanation: "\
+`raw_view(pointer)` returns a reference under a runtime unsafe contract. A
+constant has no runtime allocation or caller that can keep the pointee alive,
+so it cannot carry the liveness, initialization, and aliasing obligations that
+every use of the view requires.\n\nStore the raw pointer in the constant and call `raw_view` in a runtime function
+where the allocation and its contract are available. The pointer value itself
+remains legal in a constant.",
+};
+
 /// Every registered code, in allocation order.
 pub static ALL: &[ErrorCode] = &[
     E0001, E0002, E0003, E0004, E0005, E0006, E0007, E0008, E0009, E0010, E0011, E0012, E0013,
@@ -4764,19 +4795,20 @@ pub static ALL: &[ErrorCode] = &[
     E3067, E3068, E3069, E3070, E3071, E3072, E3073, E3074, E3075, E3076, E3077, E3078, E3080,
     E3081, E3082, E3083, E3084, E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093,
     E3094, E3095, E3096, E3097, E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106,
-    E3107, E3108, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011,
-    E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024,
-    E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E5001, E5002, E5003,
-    E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016,
-    E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008,
-    E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013,
-    E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031,
-    E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044,
-    E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085,
-    E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098,
-    E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111,
-    E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131,
-    E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E3107, E3108, E3109, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010,
+    E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023,
+    E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E5001,
+    E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014,
+    E5015, E5016, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006,
+    E7007, E7008, E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011,
+    E8012, E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029,
+    E8030, E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042,
+    E8043, E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083,
+    E8084, E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096,
+    E8097, E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109,
+    E8110, E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129,
+    E8130, E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001,
+    E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -4908,6 +4940,26 @@ mod tests {
             ),
             ("E4035", &["runtime function", "loan"][..]),
             ("E5004", &["owned_view", "local"][..]),
+        ];
+        for (code, fragments) in cases {
+            let entry = lookup(code).expect("the code is registered");
+            for fragment in fragments {
+                assert!(
+                    entry.explanation().contains(fragment),
+                    "{code} explanation is missing {fragment:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn raw_view_codes_explain_the_contract() {
+        let cases = [
+            (
+                "E3109",
+                &["raw pointer", "without attaching an owner loan", "non-null"][..],
+            ),
+            ("E4036", &["runtime unsafe contract", "raw pointer"][..]),
         ];
         for (code, fragments) in cases {
             let entry = lookup(code).expect("the code is registered");
@@ -5117,7 +5169,7 @@ mod tests {
                 "E3074", "E3075", "E3076", "E3077", "E3078", "E3080", "E3081", "E3082", "E3083",
                 "E3084", "E3085", "E3086", "E3087", "E3088", "E3089", "E3090", "E3091", "E3092",
                 "E3093", "E3094", "E3095", "E3096", "E3097", "E3098", "E3099", "E3100", "E3101",
-                "E3102", "E3103", "E3104", "E3105", "E3106", "E3107", "E3108",
+                "E3102", "E3103", "E3104", "E3105", "E3106", "E3107", "E3108", "E3109",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

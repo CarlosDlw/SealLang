@@ -770,6 +770,7 @@ impl Reachability<'_> {
                 self.check_expr(owner);
                 self.check_expr(source);
             }
+            ExprKind::RawView { source } => self.check_expr(source),
             ExprKind::Field { base, .. } | ExprKind::TupleField { base, .. } => {
                 self.check_expr(base)
             }

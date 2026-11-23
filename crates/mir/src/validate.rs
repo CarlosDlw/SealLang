@@ -222,6 +222,36 @@ pub enum ValidationError {
         /// The block containing the view.
         block: BasicBlockId,
     },
+    /// A raw view's loan place is not a raw dereference.
+    RawViewPlaceNotRawDeref {
+        /// The block containing the view.
+        block: BasicBlockId,
+    },
+    /// A raw view source is not a raw pointer or has no place.
+    RawViewSourceNotRaw {
+        /// The block containing the view.
+        block: BasicBlockId,
+    },
+    /// A raw view source place does not match the recorded loan place.
+    RawViewSourcePlaceMismatch {
+        /// The block containing the view.
+        block: BasicBlockId,
+    },
+    /// A raw view result is not a reference.
+    RawViewTargetNotReference {
+        /// The block containing the view.
+        block: BasicBlockId,
+    },
+    /// A raw view records a reference kind that disagrees with its source.
+    RawViewKindMismatch {
+        /// The block containing the view.
+        block: BasicBlockId,
+    },
+    /// A raw view changes the pointee type.
+    RawViewPointeeMismatch {
+        /// The block containing the view.
+        block: BasicBlockId,
+    },
     /// A cast operand's type differs from its recorded source type.
     CastOperandTypeMismatch {
         /// The block containing the cast.
@@ -493,6 +523,30 @@ impl fmt::Display for ValidationError {
             Self::OwnedViewPointeeMismatch { block } => write!(
                 f,
                 "block {block:?} creates an owned view that changes its pointee or uses an unsupported pointee"
+            ),
+            Self::RawViewPlaceNotRawDeref { block } => write!(
+                f,
+                "block {block:?} creates a raw view whose loan place is not a raw dereference"
+            ),
+            Self::RawViewSourceNotRaw { block } => write!(
+                f,
+                "block {block:?} creates a raw view from a non-raw source or a source with no place"
+            ),
+            Self::RawViewSourcePlaceMismatch { block } => write!(
+                f,
+                "block {block:?} creates a raw view whose source place does not match its loan place"
+            ),
+            Self::RawViewTargetNotReference { block } => write!(
+                f,
+                "block {block:?} creates a raw view with a non-reference target"
+            ),
+            Self::RawViewKindMismatch { block } => write!(
+                f,
+                "block {block:?} creates a raw view with a reference kind that disagrees with its source"
+            ),
+            Self::RawViewPointeeMismatch { block } => write!(
+                f,
+                "block {block:?} creates a raw view that changes its pointee"
             ),
             Self::CastOperandTypeMismatch { block } => write!(
                 f,
@@ -1324,6 +1378,53 @@ fn check_rvalue(
             }
             if let Some(end) = end {
                 check_operand(body, block, end, hir)?;
+            }
+            Ok(())
+        }
+        Rvalue::RawView {
+            source,
+            place,
+            kind,
+            ty,
+        } => {
+            check_operand(body, block, source, hir)?;
+            check_place(hir, body, block, place.clone())?;
+            if !place.is_raw_deref() {
+                return Err(ValidationError::RawViewPlaceNotRawDeref { block });
+            }
+            if let Some(hir) = hir {
+                if contains_infer(hir, *ty) {
+                    return Err(ValidationError::InferredRvalueType { block });
+                }
+                let Some(source_ty) = operand_ty(hir, body, source) else {
+                    return Err(ValidationError::RawViewSourceNotRaw { block });
+                };
+                if contains_infer(hir, source_ty) {
+                    return Err(ValidationError::InferredRvalueType { block });
+                }
+                let Some(source_place) = source.place() else {
+                    return Err(ValidationError::RawViewSourceNotRaw { block });
+                };
+                if source_place.raw_deref() != *place {
+                    return Err(ValidationError::RawViewSourcePlaceMismatch { block });
+                }
+                let tcx = hir.ty_ctxt();
+                let Some((source_kind, pointee)) = tcx.raw_parts(source_ty) else {
+                    return Err(ValidationError::RawViewSourceNotRaw { block });
+                };
+                let Some((target_kind, target_pointee)) = tcx.ref_parts(*ty) else {
+                    return Err(ValidationError::RawViewTargetNotReference { block });
+                };
+                let expected_kind = match source_kind {
+                    seal_ty::RawPtrKind::Const => RefKind::Shared,
+                    seal_ty::RawPtrKind::Mut => RefKind::Exclusive,
+                };
+                if expected_kind != *kind || target_kind != *kind {
+                    return Err(ValidationError::RawViewKindMismatch { block });
+                }
+                if pointee != target_pointee {
+                    return Err(ValidationError::RawViewPointeeMismatch { block });
+                }
             }
             Ok(())
         }

@@ -482,3 +482,16 @@ its target must be nameable outside the package; otherwise it is `E3107`, and
 the rejected alias does not enter the API snapshot, including through a public
 re-export. A public re-export follows S5 and keeps the canonical declaration as
 the API target.
+
+**S66. Raw views.** `raw_view(e)` is a builtin unless the name is shadowed by a
+user item. It takes exactly one argument and no type arguments (`E2053`,
+`E3008`). The argument must have type `*raw T` or `*raw mut T`; any other
+source type is `E3109`. The call requires an `unsafe` context (`E3070`). The
+result is `*T` for a `*raw T` source and `*mut T` for a `*raw mut T` source;
+the source kind is never implicitly converted. The argument is evaluated once.
+
+This slice accepts a sized concrete pointee. Opaque types, C function
+signatures, `Never`, the error type, unresolved inference, `str`, slices, trait
+objects, and dependent type parameters are `E3109`. The pointee must not be
+changed by the operation. The builtin may not appear while a constant is
+evaluated (`E4036`).

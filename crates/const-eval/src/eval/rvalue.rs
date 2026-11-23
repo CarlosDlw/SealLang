@@ -107,6 +107,11 @@ impl<'a> Interpreter<'a> {
                 // value the evaluator cannot represent.
                 Err(self.error(EvalErrorKind::OwnedView, span))
             }
+            Rvalue::RawView { .. } => {
+                // A raw view carries the caller's runtime liveness and aliasing
+                // contract, which a constant cannot establish.
+                Err(self.error(EvalErrorKind::RawView, span))
+            }
             Rvalue::StrView { .. } => {
                 // A view carries an offset into a string that a `ConstValue::Str`
                 // cannot represent. Reject it through the whitelist instead of

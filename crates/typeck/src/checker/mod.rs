@@ -28,6 +28,7 @@ mod place;
 mod pointee_metadata;
 mod protocol;
 mod raw_contract;
+mod raw_view;
 mod slice;
 mod slice_patterns;
 mod stmt;

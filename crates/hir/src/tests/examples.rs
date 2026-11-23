@@ -130,6 +130,7 @@ fn collect_expr(hir: &Hir, expr: HirExprId, stmts: &mut Vec<StmtKind>, exprs: &m
             collect_expr(hir, *owner, stmts, exprs);
             collect_expr(hir, *source, stmts, exprs);
         }
+        ExprKind::RawView { source } => collect_expr(hir, *source, stmts, exprs),
         ExprKind::Field { base, .. } | ExprKind::TupleField { base, .. } => {
             collect_expr(hir, *base, stmts, exprs)
         }

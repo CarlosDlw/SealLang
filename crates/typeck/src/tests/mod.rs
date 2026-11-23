@@ -37,6 +37,7 @@ mod raw_casts;
 mod raw_deref;
 mod raw_methods;
 mod raw_pointers;
+mod raw_views;
 mod reference_patterns;
 mod sized;
 mod slice_patterns;

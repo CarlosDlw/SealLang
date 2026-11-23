@@ -296,6 +296,8 @@ impl Lowering<'_> {
                             ExprKind::Error
                         }
                     }
+                } else if self.is_raw_view_builtin(callee) {
+                    self.lower_raw_view_builtin(callee, &args, span)
                 } else if self.is_owned_view_builtin(callee) {
                     self.lower_owned_view_builtin(callee, &args, span)
                 } else if self.is_private_forget_builtin(callee) {
@@ -1207,6 +1209,49 @@ impl Lowering<'_> {
             return false;
         };
         self.interner.resolve(name) == "len"
+            && !self.value_exists(name)
+            && self.scopes.lookup(name).is_none()
+    }
+
+    /// Lowers `raw_view(pointer)`.
+    ///
+    /// The argument is lowered exactly once. Type checking decides whether it
+    /// is a raw pointer and whether its pointee has a viewable representation;
+    /// on an arity error every supplied argument stays reachable for later
+    /// phases, matching `owned_view`.
+    fn lower_raw_view_builtin(
+        &mut self,
+        callee: AstExprId,
+        args: &[AstExprId],
+        span: Span,
+    ) -> ExprKind {
+        let type_args = match self.ast.expr(callee).kind.clone() {
+            AstExprKind::Path { args, .. } => args,
+            _ => None,
+        };
+        self.reject_type_arguments(type_args.as_ref(), "raw_view");
+        let Some(source) = self.single_argument(
+            "raw_view",
+            args,
+            span,
+            "pass one raw pointer, as in `raw_view(pointer)`",
+        ) else {
+            return ExprKind::Error;
+        };
+        ExprKind::RawView {
+            source: self.lower_expr(source),
+        }
+    }
+
+    /// Returns `true` when `callee` is the built-in `raw_view`.
+    ///
+    /// A user function or binding named `raw_view` shadows the intrinsic,
+    /// exactly like `owned_view`, `len`, and `drop`.
+    fn is_raw_view_builtin(&self, callee: AstExprId) -> bool {
+        let AstExprKind::Path { name, .. } = self.ast.expr(callee).kind else {
+            return false;
+        };
+        self.interner.resolve(name) == "raw_view"
             && !self.value_exists(name)
             && self.scopes.lookup(name).is_none()
     }

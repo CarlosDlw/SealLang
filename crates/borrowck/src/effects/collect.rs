@@ -116,6 +116,16 @@ pub(super) fn collect_rvalue(
                 }
             }
         }
+        Rvalue::RawView { source, place, .. } => {
+            mark_raw_place(place, direct);
+            if let Some(path) = GlobalPath::from_place(hir, place) {
+                direct.read(path);
+            }
+            collect_operand(hir, source, direct);
+            // The pointer names storage the reference model does not track,
+            // so this body cannot vouch for `noalias` on its parameters.
+            direct.touches_raw = true;
+        }
         Rvalue::OwnedView {
             owner,
             source,

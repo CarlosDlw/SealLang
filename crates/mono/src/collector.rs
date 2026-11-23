@@ -588,6 +588,10 @@ impl Collector<'_> {
                 self.scan_place(owner, span);
                 self.scan_operand(source, span);
             }
+            Rvalue::RawView { source, place, .. } => {
+                self.scan_operand(source, span);
+                self.scan_place(place, span);
+            }
             Rvalue::SliceRef {
                 base, start, end, ..
             }

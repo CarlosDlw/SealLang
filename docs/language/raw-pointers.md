@@ -519,6 +519,44 @@ acceptance example for this section. It exercises thin, slice, and string
 views, shared and exclusive owners, a promoted temporary owner, and a static
 owner at `-O0` and `-O2`.
 
+### Reborrowing a raw pointer with `raw_view`
+
+`raw_view` restores an ordinary reference from a raw pointer when the caller
+can prove the allocation is alive, but it does **not** name an owner:
+
+```seal
+func read(pointer: *raw mut i32) -> i32 {
+  let view = unsafe { raw_view(pointer as *raw i32) };
+  *view
+}
+
+func write(pointer: *raw mut i32) {
+  let view = unsafe { raw_view(pointer) };
+  unsafe { *view = 42; }
+}
+```
+
+The source must be a raw pointer, and its kind selects the result: `*raw P`
+produces `*P`, while `*raw mut P` produces `*mut P`. There is no implicit
+conversion between the two; cast the pointer explicitly when a shared view of a
+mutable source is required. The source is evaluated exactly once.
+
+Unlike `owned_view`, there is no owner argument. The reference carries a
+checked loan on the raw pointer's synthetic pointee, so two exclusive views of
+the same pointer conflict, as do a shared view and an exclusive one. The loan
+can escape the frame, because the raw pointer itself may already refer to
+program-lifetime storage. The compiler still cannot check the underlying
+allocation: the caller must ensure the pointer is non-null, aligned,
+initialized for the accessed bytes, and kept alive for every use of the view.
+No runtime check, allocation, or metadata rebuild is inserted.
+
+`raw_view` is unsafe (`E3070` outside an `unsafe` block). This first slice
+accepts sized concrete pointees; `str`, slices, trait objects, opaque types, C
+function signatures, `Never`, and unresolved inference are rejected with
+`E3109`. The primitive is not available in a constant (`E4036`), because a
+constant has no runtime allocation for the caller's liveness contract. Use
+`owned_view` when a container owns the allocation and must keep it borrowed.
+
 ## 5. Arithmetic and bounds
 
 ### Element arithmetic
@@ -858,10 +896,12 @@ a link-time address, and cannot read an arbitrary integer-built address.
 | `E3099` | A C function signature is used as a value type | Write `*raw extern "c" func(...)` |
 | `E3106` | Invalid `owned_view` owner or source | Pass an initialized checked owner and a raw pointer to a sized, slice, or string pointee |
 | `E3108` | A safe pointer resolved to a pointee Seal cannot lay out | Use `*raw T`, add a `Sized` bound, or instantiate with a concrete pointee |
+| `E3109` | Invalid `raw_view` source or pointee | Pass a raw pointer with a sized concrete pointee, and cast the pointer kind explicitly |
 | `E4030` | Address is not computable in a constant | Query nullness or move address observation to runtime |
 | `E4031` | Constant writes through a raw pointer | Build the value in the initializer or write at runtime |
 | `E4032` | Constant reads through an invalid pointer | Keep the access at runtime or read a known allocation |
 | `E4035` | `owned_view` in a constant | Build the view in a runtime function |
+| `E4036` | `raw_view` in a constant | Store the raw pointer and build the view in a runtime function |
 | `E5004` | A view of a local owner escapes | Return the view through a borrowed owner, or keep it inside the function |
 
 Common mistakes:

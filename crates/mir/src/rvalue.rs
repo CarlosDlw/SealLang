@@ -394,6 +394,23 @@ pub enum Rvalue {
         /// The resulting `*P` or `*mut P` type.
         ty: seal_ty::TyId,
     },
+    /// Builds a reference from a raw pointer without an owner loan.
+    ///
+    /// This is the MIR form of `raw_view(pointer)`. `source` is the raw
+    /// pointer value copied into the destination. `place` is that pointer's
+    /// synthetic pointee, used only by borrow checking to register the view's
+    /// loan; the pointee is never loaded. No allocation, metadata rebuild, or
+    /// runtime check is performed.
+    RawView {
+        /// The raw pointer value whose bits become the reference.
+        source: Operand,
+        /// The synthetic pointee place the view borrows.
+        place: Place,
+        /// Whether the view is shared or exclusive.
+        kind: seal_ty::RefKind,
+        /// The resulting `*P` or `*mut P` type.
+        ty: seal_ty::TyId,
+    },
     /// Builds a slice reference from an array or slice place.
     ///
     /// `start` and `end` are `usize` values; an absent bound means the start of

@@ -43,6 +43,16 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 }
                 Ok(value)
             }
+            Rvalue::RawView { source, ty, .. } => {
+                let value = self.load_operand(source)?;
+                let expected = self.mapper.basic(*ty)?;
+                if value.get_type() != expected {
+                    return Err(CodegenError::internal(
+                        "a raw view source and target have different LLVM representations",
+                    ));
+                }
+                Ok(value)
+            }
             Rvalue::SliceRef {
                 base,
                 start,
