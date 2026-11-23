@@ -20,6 +20,7 @@ use super::Checker;
 use super::PlaceMode;
 use super::dynamic::DynamicCall;
 use super::flow::Flow;
+use super::raw_contract;
 use super::trait_solver::match_type;
 use crate::results::{MethodKind, ReceiverAdjust, ReceiverForm, ResolvedMethod, ResolvedPlace};
 
@@ -1137,6 +1138,27 @@ impl Checker<'_> {
             }
         };
         let def = id.def();
+        let element_ty = match self.hir.ty_ctxt().kind(base_ty) {
+            TyKind::Array { element, .. } => element,
+            TyKind::Slice { element } => element,
+            TyKind::RawPtr { pointee, .. } => pointee,
+            _ => base_ty,
+        };
+        // The pointee contract is checked before the `unsafe` gate: a call that
+        // cannot run must report its cause, not the missing block that would
+        // guard an operation the pointee does not support.
+        if def.owner == MethodOwner::RawPtr {
+            let TyKind::RawPtr { kind, .. } = self.hir.ty_ctxt().kind(base_ty) else {
+                return None;
+            };
+            let byte = self.u8_ty();
+            if let Some(issue) =
+                raw_contract::check(def.intrinsic, kind, element_ty, self.hir.ty_ctxt(), byte)
+            {
+                self.report_raw_contract(def.name, issue, span_for_method(self.hir, receiver));
+                return None;
+            }
+        }
         if def.unsafe_op && self.unsafe_depth == 0 {
             self.error(
                 codes::E3070,
@@ -1159,84 +1181,6 @@ impl Checker<'_> {
             )
             .help("only `*[u8]` can become a `*str`")
             .emit();
-        }
-        let element_ty = match self.hir.ty_ctxt().kind(base_ty) {
-            TyKind::Array { element, .. } => element,
-            TyKind::Slice { element } => element,
-            TyKind::RawPtr { pointee, .. } => pointee,
-            _ => base_ty,
-        };
-        if def.owner == MethodOwner::RawPtr {
-            if raw_pointer_requires_mut(def.intrinsic)
-                && matches!(
-                    self.hir.ty_ctxt().kind(base_ty),
-                    TyKind::RawPtr {
-                        kind: seal_ty::RawPtrKind::Const,
-                        ..
-                    }
-                )
-            {
-                self.error(
-                    codes::E3075,
-                    span_for_method(self.hir, receiver),
-                    format!("`{}` writes through a `*raw T` pointer", def.name),
-                )
-                .help("declare the pointer as `*raw mut T` to allow writes")
-                .emit();
-            }
-            if raw_pointer_requires_sized(def.intrinsic) && !self.is_sized(element_ty) {
-                self.error(
-                    codes::E3075,
-                    span_for_method(self.hir, receiver),
-                    format!(
-                        "`{}` requires a sized pointee, but `{}` is unsized",
-                        def.name,
-                        self.ty_text(element_ty)
-                    ),
-                )
-                .help("call `data()` first to discard the metadata")
-                .emit();
-            }
-            if def.intrinsic == IntrinsicOp::PtrLen
-                && !matches!(
-                    self.hir.ty_ctxt().kind(element_ty),
-                    TyKind::Slice { .. } | TyKind::Str
-                )
-            {
-                self.error(
-                    codes::E3075,
-                    span_for_method(self.hir, receiver),
-                    "`len` requires a raw pointer to a slice or `str`",
-                )
-                .help("a thin raw pointer has no length metadata")
-                .emit();
-            }
-            if def.intrinsic == IntrinsicOp::PtrWithLen && !self.is_sized(element_ty) {
-                self.error(
-                    codes::E3075,
-                    span_for_method(self.hir, receiver),
-                    format!(
-                        "`with_len` requires a thin pointer to a sized pointee, but `{}` is unsized",
-                        self.ty_text(element_ty)
-                    ),
-                )
-                .help("call `data()` first to discard the existing metadata")
-                .emit();
-            }
-            if def.intrinsic == IntrinsicOp::PtrAsStr
-                && !matches!(
-                    self.hir.ty_ctxt().kind(element_ty),
-                    TyKind::Slice { element } if element == self.u8_ty()
-                )
-            {
-                self.error(
-                    codes::E3075,
-                    span_for_method(self.hir, receiver),
-                    "`as_str` requires a raw pointer to `[u8]`",
-                )
-                .help("only a byte slice pointer can become a raw string pointer")
-                .emit();
-            }
         }
         if def.receiver == ReceiverMode::Exclusive && slice_ref_kind == Some(RefKind::Shared) {
             self.error(
@@ -1447,41 +1391,6 @@ impl Checker<'_> {
         };
         tcx.raw_ptr_ty_with(kind, thin)
     }
-}
-
-/// Returns whether an intrinsic reads or writes whole `T` values and therefore
-/// requires a sized pointee.
-fn raw_pointer_requires_sized(intrinsic: IntrinsicOp) -> bool {
-    matches!(
-        intrinsic,
-        IntrinsicOp::PtrAdd
-            | IntrinsicOp::PtrSub
-            | IntrinsicOp::PtrOffset
-            | IntrinsicOp::PtrByteAdd
-            | IntrinsicOp::PtrByteOffset
-            | IntrinsicOp::PtrOffsetFrom
-            | IntrinsicOp::PtrWrappingAdd
-            | IntrinsicOp::PtrWrappingSub
-            | IntrinsicOp::PtrWrappingOffset
-            | IntrinsicOp::PtrRead
-            | IntrinsicOp::PtrWrite
-            | IntrinsicOp::PtrReadUnaligned
-            | IntrinsicOp::PtrWriteUnaligned
-            | IntrinsicOp::PtrCopy
-            | IntrinsicOp::PtrCopyNonOverlapping
-    )
-}
-
-/// Returns whether an intrinsic writes through its receiver and therefore
-/// requires a `*raw mut T`.
-fn raw_pointer_requires_mut(intrinsic: IntrinsicOp) -> bool {
-    matches!(
-        intrinsic,
-        IntrinsicOp::PtrWrite
-            | IntrinsicOp::PtrWriteUnaligned
-            | IntrinsicOp::PtrCopy
-            | IntrinsicOp::PtrCopyNonOverlapping
-    )
 }
 
 /// Returns the receiver's source span.

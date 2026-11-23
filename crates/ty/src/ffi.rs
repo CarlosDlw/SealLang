@@ -12,7 +12,9 @@
 
 use std::fmt;
 
-use crate::{CastKind, IntTy, NumericCastKind, RefKind, TyCtxt, TyId, TyKind, UintTy};
+use crate::{
+    CastKind, IntTy, NumericCastKind, PointerMetadata, RefKind, TyCtxt, TyId, TyKind, UintTy,
+};
 
 /// Where a type appears on a C boundary.
 ///
@@ -45,6 +47,8 @@ pub enum NotFfiSafe {
     Reference(RefKind),
     /// A pointer with slice, string, or trait-object metadata.
     FatPointer,
+    /// A pointer whose pointee is a relaxed parameter, so its size is unknown.
+    Dependent,
     /// `str`, `[T]`, or `dyn Trait` used by value.
     Unsized,
     /// A tuple, which has no C aggregate equivalent.
@@ -80,6 +84,9 @@ impl NotFfiSafe {
             Self::Reference(RefKind::Shared) => "a shared reference is not a C pointer",
             Self::Reference(RefKind::Exclusive) => "an exclusive reference is not a C pointer",
             Self::FatPointer => "a fat pointer carries metadata C does not have",
+            Self::Dependent => {
+                "the pointee is a relaxed type parameter, so the pointer's size is unknown"
+            }
             Self::Unsized => "an unsized type cannot be passed by value",
             Self::Tuple => "a tuple has no C layout",
             Self::Char => "`char` is a Unicode scalar value, not a C character",
@@ -101,6 +108,9 @@ impl NotFfiSafe {
         match self {
             Self::Reference(_) => "use `*raw T` or `*raw mut T`",
             Self::FatPointer => "pass the data pointer and the length separately",
+            Self::Dependent => {
+                "constrain the parameter with `T: Sized`, or pass a concrete pointer"
+            }
             Self::Unsized => "pass a pointer and a length instead",
             Self::Tuple => "declare a C struct with `extern struct`",
             Self::Char => "use `u32` for a code point or `c_char` for a C character",
@@ -144,7 +154,11 @@ impl TyCtxt {
             },
             TyKind::Float(crate::FloatTy::F32) => Some(self.float_ty(crate::FloatTy::F64)),
             TyKind::Float(_) => Some(ty),
-            TyKind::RawPtr { pointee, .. } if !self.is_fat_pointee(pointee) => Some(ty),
+            TyKind::RawPtr { pointee, .. }
+                if self.pointer_metadata(pointee) == PointerMetadata::Thin =>
+            {
+                Some(ty)
+            }
             _ => None,
         }
     }
@@ -190,9 +204,12 @@ pub fn safety(tcx: &TyCtxt, ty: TyId, position: FfiPosition) -> Result<(), NotFf
         TyKind::Opaque { .. } => Err(NotFfiSafe::Opaque),
         TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. } => Err(NotFfiSafe::Unsized),
         TyKind::Ref { kind, .. } => Err(NotFfiSafe::Reference(kind)),
-        TyKind::RawPtr { pointee, .. } => match tcx.kind(pointee) {
-            TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. } => Err(NotFfiSafe::FatPointer),
-            _ => Ok(()),
+        TyKind::RawPtr { pointee, .. } => match tcx.pointer_metadata(pointee) {
+            PointerMetadata::Thin => Ok(()),
+            PointerMetadata::Dependent(_) => Err(NotFfiSafe::Dependent),
+            PointerMetadata::Length | PointerMetadata::Vtable | PointerMetadata::Unknown => {
+                Err(NotFfiSafe::FatPointer)
+            }
         },
         TyKind::Array { element, length } => {
             if length == 0 {
@@ -218,7 +235,19 @@ pub fn safety(tcx: &TyCtxt, ty: TyId, position: FfiPosition) -> Result<(), NotFf
 #[cfg(test)]
 mod tests {
     use super::{FfiPosition, NotFfiSafe, safety};
-    use crate::{RawPtrKind, RefKind, TyCtxt, TyKind};
+    use crate::{RawPtrKind, RefKind, Sizedness, TyCtxt, TyId, TyKind};
+
+    /// Returns `*raw T` for a relaxed parameter `T`.
+    fn relaxed_pointer(tcx: &TyCtxt) -> TyId {
+        let interner = seal_symbol::Interner::new();
+        let param = tcx.push_param(def(1), def(2), 0, interner.intern("T"));
+        tcx.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        tcx.raw_ptr_ty_with(RawPtrKind::Const, tcx.param_ty(param))
+    }
+
+    fn def(index: u32) -> seal_def::DefId {
+        seal_def::DefId::from_u32(index).expect("test definitions are small")
+    }
 
     fn scalar_kinds() -> Vec<TyKind> {
         vec![
@@ -353,6 +382,28 @@ mod tests {
         }
         let fat = tcx.raw_ptr_ty_with(RawPtrKind::Const, tcx.str_ty());
         assert_eq!(tcx.variadic_promotion(fat), None);
+        // A relaxed parameter may be fat after substitution, so the variadic
+        // call cannot fix the pointer's representation.
+        assert_eq!(tcx.variadic_promotion(relaxed_pointer(&tcx)), None);
+    }
+
+    #[test]
+    fn a_dependent_pointer_is_not_ffi_safe() {
+        let tcx = TyCtxt::new();
+        let pointer = relaxed_pointer(&tcx);
+        for position in [
+            FfiPosition::Parameter,
+            FfiPosition::Return,
+            FfiPosition::Field,
+            FfiPosition::Static,
+            FfiPosition::FunctionPointer,
+        ] {
+            assert_eq!(
+                safety(&tcx, pointer, position),
+                Err(NotFfiSafe::Dependent),
+                "{position:?}"
+            );
+        }
     }
 
     #[test]

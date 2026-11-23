@@ -346,6 +346,17 @@ fn a_char_cannot_cross_a_variadic_boundary() {
 }
 
 #[test]
+fn a_dependent_pointer_cannot_cross_a_variadic_boundary() {
+    let source = r#"
+        extern "c" { func log(format: *raw u8, ...); }
+        func forward<T: ?Sized>(pointer: *raw T) {
+            unsafe { log(c"%p", pointer); }
+        }"#;
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3088", "`*raw T` cannot be passed through `...`");
+}
+
+#[test]
 fn an_extern_struct_cannot_cross_a_variadic_boundary() {
     let source = r#"
         extern struct Point { x: c_int }

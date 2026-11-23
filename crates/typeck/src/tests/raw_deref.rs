@@ -144,3 +144,36 @@ fn a_raw_dereference_records_its_pointer_kind() {
         TyKind::Int(seal_ty::IntTy::I32)
     );
 }
+
+#[test]
+fn a_dependent_pointer_cannot_load_its_unsized_place() {
+    let (fixture, _, _) =
+        check_errors("func f<T: ?Sized>(pointer: *raw T) { let _ = unsafe { *pointer }; }");
+    assert_eq!(
+        fixture.codes(),
+        ["E3010"],
+        "the unsized place is the only cause: {:?}",
+        fixture.codes()
+    );
+    fixture.expect("E3010", "binding cannot have the unsized type");
+}
+
+#[test]
+fn a_dependent_pointer_cannot_be_borrowed_as_an_unsized_place() {
+    let (fixture, _, _) =
+        check_errors("func f<T: ?Sized>(pointer: *raw T) -> *mut T { unsafe { &mut *pointer } }");
+    assert_eq!(
+        fixture.codes(),
+        ["E3024"],
+        "the unsupported borrow is the only cause: {:?}",
+        fixture.codes()
+    );
+    fixture.expect("E3024", "cannot borrow the unsized type");
+}
+
+#[test]
+fn a_safe_slice_reference_keeps_the_unsupported_borrow() {
+    let (fixture, _, _) = check_errors("func f(pointer: *[u8]) -> *[u8] { &*pointer }");
+    assert_eq!(fixture.codes(), ["E3024"]);
+    fixture.expect("E3024", "cannot borrow the unsized type `[u8]`");
+}

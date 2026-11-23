@@ -84,6 +84,75 @@ fn a_new_binary_project_builds_checks_and_runs() {
 }
 
 #[test]
+fn relaxed_sized_pointer_operations_run_in_one_program() {
+    let fixture = fixture("relaxed");
+    assert_success(&output(
+        seal()
+            .arg("new")
+            .arg(&fixture.root)
+            .arg("--vcs")
+            .arg("none")
+            .arg("--yes"),
+    ));
+    write(
+        &fixture.root.join("src/main.sl"),
+        r#"struct HandleBox<T: ?Sized> {
+  pointer: *raw T,
+}
+
+trait Area {
+  func area(self: *Self) -> i32;
+}
+
+struct Square { side: i32 }
+
+impl Area for Square {
+  func area(self: *Square) -> i32 { (*self).side * (*self).side }
+}
+
+func call_area<T: ?Sized + Area>(pointer: *T) -> i32 { pointer.area() }
+
+func call_area_mut<T: ?Sized + Area>(pointer: *mut T) -> i32 { pointer.area() }
+
+func pointer_size<T: ?Sized>() -> usize { size_of::<*raw T>() }
+
+const NULL_POINTER: *raw i32 = 0usize as *raw i32;
+
+func main() -> i32 {
+  let word = size_of::<usize>();
+  if pointer_size::<i32>() != word { return 1; }
+  if pointer_size::<str>() != 2 * word { return 2; }
+  if pointer_size::<[u8]>() != 2 * word { return 3; }
+  if pointer_size::<dyn Area>() != 2 * word { return 4; }
+  let square = Square { side: 3 };
+  if call_area(&square) != 9 { return 5; }
+  let object: *dyn Area = &square;
+  if call_area(object) != 9 { return 6; }
+  let bytes = [1u8, 2, 3];
+  let slice_pointer = &bytes[..] as *raw [u8];
+  if slice_pointer.len() != 3 { return 7; }
+  let owned: HandleBox<str> = HandleBox { pointer: "seal" as *raw str };
+  if owned.pointer.len() != 4 { return 8; }
+  if owned.pointer.addr() == 0 { return 9; }
+  let mut mutable_square = Square { side: 5 };
+  let mutable_object: *mut dyn Area = &mut mutable_square;
+  if call_area_mut(mutable_object) != 25 { return 10; }
+  if !NULL_POINTER.is_null() { return 11; }
+  0
+}
+"#,
+    );
+    let run = output(seal().arg("run").arg("--project").arg(&fixture.root));
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn per_edge_features_build_two_instances_of_one_package() {
     let fixture = fixture("features");
     write(

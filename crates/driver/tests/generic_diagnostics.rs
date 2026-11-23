@@ -6,7 +6,33 @@
 
 mod support;
 
-use support::reject;
+use support::{SourceFile, reject};
+
+/// Requires exactly one diagnostic, with `code`, and returns the output.
+fn reject_single(name: &str, source: &str, code: &str, fragment: &str) {
+    let file = SourceFile::new(name, source);
+    let output = file.check();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{name}: expected exit status 1, got {:?}: {stderr}",
+        output.status
+    );
+    assert_eq!(
+        stderr.matches("error[").count(),
+        1,
+        "{name}: expected exactly one diagnostic, got: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("error[{code}]")),
+        "{name}: expected {code}, got: {stderr}"
+    );
+    assert!(
+        stderr.contains(fragment),
+        "{name}: expected {fragment:?} in: {stderr}"
+    );
+}
 
 #[test]
 fn a_method_declared_by_two_traits_is_ambiguous() {
@@ -295,5 +321,57 @@ func main() -> i32 { unsafe { aliasing(operation as *raw extern "c" func()) } }
 "#,
         "E3108",
         "points at a type with no layout",
+    );
+}
+
+#[test]
+fn a_dependent_arithmetic_call_reports_one_diagnostic() {
+    reject_single(
+        "generic-dependent-arithmetic",
+        r#"
+func offset<T: ?Sized>(pointer: *raw T) -> *raw T { unsafe { pointer.add(1) } }
+func main() -> i32 { 0 }
+"#,
+        "E3108",
+        "`add` needs the pointee's concrete metadata",
+    );
+}
+
+#[test]
+fn a_dependent_read_reports_one_diagnostic() {
+    reject_single(
+        "generic-dependent-read",
+        r#"
+func read_one<T: ?Sized>(pointer: *raw T) { let _ = unsafe { pointer.read() }; }
+func main() -> i32 { 0 }
+"#,
+        "E3108",
+        "`read` needs the pointee's concrete metadata",
+    );
+}
+
+#[test]
+fn a_dependent_length_reports_one_diagnostic() {
+    reject_single(
+        "generic-dependent-length",
+        r#"
+func length<T: ?Sized>(pointer: *raw T) -> usize { pointer.len() }
+func main() -> i32 { 0 }
+"#,
+        "E3108",
+        "`len` needs the pointee's concrete metadata",
+    );
+}
+
+#[test]
+fn a_dependent_integer_cast_reports_one_diagnostic() {
+    reject_single(
+        "generic-dependent-cast",
+        r#"
+func address<T: ?Sized>(pointer: *raw T) -> usize { pointer as usize }
+func main() -> i32 { 0 }
+"#,
+        "E3108",
+        "this cast needs the pointee's concrete metadata",
     );
 }

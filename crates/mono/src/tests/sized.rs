@@ -98,3 +98,51 @@ fn a_generic_pointer_to_a_sized_pointee_stays_thin() {
     let (_hir, _mir, _program) = fixture.lower();
     fixture.assert_clean();
 }
+
+#[test]
+fn a_bound_call_through_a_trait_object_dispatches_dynamically() {
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; } \
+        struct Circle { radius: i32 } \
+        impl Shape for Circle { func area(self: *Circle) -> i32 { (*self).radius } } \
+        func call<T: ?Sized + Shape>(value: *T) -> i32 { value.area() } \
+        func main() -> i32 { \
+            let circle = Circle { radius: 2 }; \
+            let object: *dyn Shape = &circle; \
+            call(object) \
+        }";
+    let (_fixture, _hir, _mir, program) = crate::tests::support::collect_clean(source);
+    let dispatches = program
+        .instances()
+        .iter()
+        .flat_map(|instance| &instance.body.blocks)
+        .flat_map(|block| &block.statements)
+        .filter(|statement| {
+            matches!(
+                &statement.kind,
+                seal_mir::StatementKind::Assign {
+                    rvalue: seal_mir::Rvalue::DynamicCall { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        dispatches, 1,
+        "the `dyn Shape` instance must dispatch through its vtable"
+    );
+}
+
+#[test]
+fn a_relaxed_pointer_size_is_resolved_per_instance() {
+    let source = "\
+        func pointer_size<T: ?Sized>() -> usize { size_of::<*raw T>() } \
+        func main() -> i32 { \
+            let thin = pointer_size::<i32>(); \
+            let fat = pointer_size::<str>(); \
+            if thin + fat == 0 { 1 } else { 0 } \
+        }";
+    let fixture = Fixture::new(source);
+    let (_hir, _mir, _program) = fixture.lower();
+    fixture.assert_clean();
+}

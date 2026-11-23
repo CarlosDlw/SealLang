@@ -32,7 +32,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 to,
             } => self.cast(*kind, operand, *from, *to),
             Rvalue::Discriminant(place) => self.discriminant(place),
-            Rvalue::Ref { place, .. } => Ok(self.place_ptr(place)?.into()),
+            Rvalue::Ref { place, .. } => self.reference_value(place),
             Rvalue::OwnedView { source, ty, .. } => {
                 let value = self.load_operand(source)?;
                 let expected = self.mapper.basic(*ty)?;
@@ -121,6 +121,30 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 ..
             } => self.dynamic_call(*object_trait_ref, *slot, receiver, args, arg_tys, *ret_ty),
         }
+    }
+
+    /// Produces the value of `&place` or `&mut place`.
+    ///
+    /// A sized place is its address. An unsized place reached by dereferencing
+    /// a fat reference has no address of its own: the reference value already
+    /// carries the data word and the metadata word, so the borrow copies that
+    /// pair. The loan itself was registered by borrow checking on the pointee
+    /// place, exactly as for a sized pointee.
+    fn reference_value(
+        &self,
+        place: &seal_mir::Place,
+    ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+        if self.tcx.is_sized(self.place_type(place)?) {
+            return Ok(self.place_ptr(place)?.into());
+        }
+        let mut base = place.clone();
+        if !matches!(base.projections.last(), Some(seal_mir::Projection::Deref)) {
+            return Err(CodegenError::internal(
+                "an unsized reference does not name a whole pointee during code generation",
+            ));
+        }
+        base.projections.pop();
+        self.load_operand(&Operand::Copy(base))
     }
 
     fn discriminant(&self, place: &seal_mir::Place) -> Result<BasicValueEnum<'ctx>, CodegenError> {

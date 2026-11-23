@@ -5,7 +5,7 @@
 //! performs, so type checking, MIR, and code generation never duplicate it.
 
 use crate::kind::{IntTy, RefKind, UintTy};
-use crate::{TyCtxt, TyId, TyKind};
+use crate::{PointerMetadata, TyCtxt, TyId, TyKind};
 
 /// The kind of primitive numeric conversion performed by `as`.
 ///
@@ -96,35 +96,54 @@ impl TyCtxt {
                     ..
                 },
             ) => {
-                match (
-                    self.is_fat_pointee(source_pointee),
-                    self.is_fat_pointee(target_pointee),
-                ) {
-                    (false, false) => Some(CastKind::RawToRaw),
-                    (true, true) if self.same_pointer_metadata(source_pointee, target_pointee) => {
-                        Some(CastKind::RawToRaw)
-                    }
-                    _ => None,
+                if source_pointee == target_pointee {
+                    // The pointee is unchanged, so the cast keeps whatever
+                    // metadata the pointer carries, dependent or not.
+                    Some(CastKind::RawToRaw)
+                } else {
+                    self.raw_pointer_cast_kind(source_pointee, target_pointee)
                 }
             }
-            (TyKind::RawPtr { .. }, TyKind::Uint(UintTy::Usize) | TyKind::Int(IntTy::Isize)) => {
-                Some(CastKind::RawToInt)
+            (
+                TyKind::RawPtr { pointee, .. },
+                TyKind::Uint(UintTy::Usize) | TyKind::Int(IntTy::Isize),
+            ) => {
+                match self.pointer_metadata(pointee) {
+                    // A dependent pointee may be fat, so the integer cannot
+                    // receive its metadata word; the cast is rejected.
+                    PointerMetadata::Dependent(_) => None,
+                    _ => Some(CastKind::RawToInt),
+                }
             }
             (
                 TyKind::Uint(UintTy::Usize) | TyKind::Int(IntTy::Isize),
                 TyKind::RawPtr { pointee, .. },
-            ) if !self.is_fat_pointee(pointee) => Some(CastKind::IntToRaw),
+            ) if self.pointer_metadata(pointee) == PointerMetadata::Thin => {
+                Some(CastKind::IntToRaw)
+            }
             _ => None,
         }
     }
 
-    /// Returns `true` when a pointer's pointee carries metadata, so the pointer
-    /// occupies two words.
-    pub(crate) fn is_fat_pointee(&self, pointee: TyId) -> bool {
-        matches!(
-            self.kind(pointee),
-            TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. }
-        )
+    /// Classifies a raw-pointer-to-raw-pointer cast by the metadata kind of
+    /// each pointee.
+    ///
+    /// Thin pointers convert freely. Two-word pointees convert only when the
+    /// metadata means the same thing: any slice to any slice, `str` to `str`,
+    /// and a trait object to the same principal trait with the same arguments.
+    /// A dependent pointee has no statically known kind, so it never matches a
+    /// concrete kind and a change of pointee is rejected.
+    fn raw_pointer_cast_kind(&self, source: TyId, target: TyId) -> Option<CastKind> {
+        match (self.pointer_metadata(source), self.pointer_metadata(target)) {
+            (PointerMetadata::Thin, PointerMetadata::Thin) => Some(CastKind::RawToRaw),
+            (PointerMetadata::Length, PointerMetadata::Length)
+            | (PointerMetadata::Vtable, PointerMetadata::Vtable)
+                if self.same_pointer_metadata(source, target) =>
+            {
+                Some(CastKind::RawToRaw)
+            }
+            _ => None,
+        }
     }
 
     /// Returns `true` when two fat pointees carry compatible metadata.

@@ -193,3 +193,54 @@ fn a_reference_cast_keeps_the_pointee() {
         "E3074",
     );
 }
+
+#[test]
+fn a_dependent_pointer_keeps_its_pointee() {
+    expect_cast(
+        "func f<T: ?Sized>(pointer: *raw T) -> *raw T { pointer as *raw T }",
+        CastKind::RawToRaw,
+        "*raw T",
+    );
+    expect_cast(
+        "func f<T: ?Sized>(pointer: *raw mut T) -> *raw T { pointer as *raw T }",
+        CastKind::RawToRaw,
+        "*raw T",
+    );
+    expect_cast(
+        "func f<T: ?Sized>(pointer: *T) -> *raw T { pointer as *raw T }",
+        CastKind::RefToRaw { mutable: false },
+        "*raw T",
+    );
+}
+
+#[test]
+fn a_dependent_pointer_cannot_become_an_integer() {
+    for source in [
+        "func f<T: ?Sized>(pointer: *raw T) -> usize { pointer as usize }",
+        "func f<T: ?Sized>() -> *raw T { 0usize as *raw T }",
+    ] {
+        let (fixture, _, _) = check_errors(source);
+        assert_eq!(
+            fixture.codes(),
+            ["E3108"],
+            "a dependent integer conversion reports its cause once: {:?}",
+            fixture.codes()
+        );
+        fixture.expect("E3108", "needs the pointee's concrete metadata");
+    }
+}
+
+#[test]
+fn a_dependent_pointer_cannot_change_its_pointee() {
+    let (fixture, _, _) =
+        check_errors("func f<T: ?Sized>(pointer: *raw T) -> *raw i32 { pointer as *raw i32 }");
+    assert_eq!(fixture.codes(), ["E3074"], "{:?}", fixture.codes());
+    fixture.expect("E3074", "cannot cast");
+}
+
+#[test]
+fn a_dependent_shared_reference_keeps_the_permission_error() {
+    let (fixture, _, _) =
+        check_errors("func f<T: ?Sized>(pointer: *T) -> *raw mut T { pointer as *raw mut T }");
+    assert_eq!(fixture.codes(), ["E3074"], "{:?}", fixture.codes());
+}

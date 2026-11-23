@@ -3,11 +3,14 @@
 use seal_diagnostics::DiagCtxt;
 use seal_error_codes as codes;
 use seal_hir::Hir;
+use seal_layout::VtableLayout;
 use seal_mir::{AggregateKind, Body, CallTarget, Operand, Rvalue, StatementKind};
 
 use seal_span::Span;
 use seal_symbol::Interner;
-use seal_ty::{Bound, Instance, SubstsId, TemplateUnifier, TraitImplDef, TyCtxt, TyId, TyKind};
+use seal_ty::{
+    Bound, Instance, SubstsId, TemplateUnifier, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind,
+};
 
 use crate::error::MonoError;
 use crate::vtable::{self, VtableKey};
@@ -88,7 +91,11 @@ pub(crate) fn resolve_body(
                 continue;
             };
             match rvalue {
-                Rvalue::Call { target, args, .. } => match *target {
+                Rvalue::Call {
+                    target,
+                    args,
+                    arg_spans,
+                } => match *target {
                     CallTarget::Direct { instance, .. } => {
                         events.push(BodyEvent::Call(ChildCall { instance, span }));
                     }
@@ -114,19 +121,30 @@ pub(crate) fn resolve_body(
                     CallTarget::TraitMethod {
                         instance,
                         parameters,
-                    } => match resolve_trait_instance(hir, interner, instance) {
-                        Ok(concrete) => {
-                            *target = CallTarget::Direct {
-                                instance: concrete,
-                                parameters,
-                            };
-                            events.push(BodyEvent::Call(ChildCall {
-                                instance: concrete,
-                                span,
-                            }));
+                    } => {
+                        if let Some(resolved) = resolve_dynamic_call(
+                            hir, interner, instance, parameters, args, arg_spans,
+                        ) {
+                            match resolved {
+                                Ok(dynamic) => *rvalue = dynamic,
+                                Err(error) => report(dcx, span, &error),
+                            }
+                        } else {
+                            match resolve_trait_instance(hir, interner, instance) {
+                                Ok(concrete) => {
+                                    *target = CallTarget::Direct {
+                                        instance: concrete,
+                                        parameters,
+                                    };
+                                    events.push(BodyEvent::Call(ChildCall {
+                                        instance: concrete,
+                                        span,
+                                    }));
+                                }
+                                Err(error) => report(dcx, span, &error),
+                            }
                         }
-                        Err(error) => report(dcx, span, &error),
-                    },
+                    }
                 },
                 Rvalue::Aggregate {
                     kind: AggregateKind::Struct { adt, args },
@@ -163,6 +181,94 @@ pub(crate) fn resolve_body(
         }
     }
     (body, events)
+}
+
+/// Rewrites a bound method call whose self type is a trait object.
+///
+/// `dyn Trait` satisfies `Trait` without an impl header that names it, so there
+/// is no instance to select: the call dispatches through the vtable already
+/// stored in the receiver. The receiver is the fat pointer value, and the vtable
+/// is keyed by the principal trait and its arguments, exactly like a dynamic
+/// call written directly on a trait-object pointer.
+///
+/// Returns `None` when the concrete self type is not a trait object, so the
+/// caller selects an impl with [`resolve_trait_instance`].
+fn resolve_dynamic_call(
+    hir: &Hir,
+    interner: &Interner,
+    instance: Instance,
+    parameters: usize,
+    args: &[Operand],
+    arg_spans: &[Span],
+) -> Option<Result<Rvalue, MonoError>> {
+    let tcx = hir.ty_ctxt();
+    let arguments = tcx.substs_args(instance.args);
+    let self_ty = *arguments.first()?;
+    let TyKind::Dyn {
+        trait_def,
+        args: dyn_args,
+    } = tcx.kind(self_ty)
+    else {
+        return None;
+    };
+    Some((|| {
+        if parameters == 0 || args.len() != parameters || arg_spans.len() != args.len() {
+            return Err(MonoError::VtableLayout {
+                detail: format!(
+                    "the call to `{}` on `{}` does not match its declared parameter count",
+                    display_def(hir, interner, instance.def),
+                    display_type(tcx, interner, self_ty)
+                ),
+            });
+        }
+        let object_trait_ref = TraitRef::new(trait_def, self_ty, dyn_args);
+        let Some(slot) = VtableLayout::new(tcx, object_trait_ref)
+            .ok()
+            .and_then(|layout| layout.slot_of(instance.def))
+        else {
+            return Err(MonoError::VtableLayout {
+                detail: format!(
+                    "`{}` has no slot in the vtable of `{}`",
+                    display_def(hir, interner, instance.def),
+                    display_type(tcx, interner, self_ty)
+                ),
+            });
+        };
+        let Some(definition) = hir.trait_definition(trait_def) else {
+            return Err(MonoError::MissingMethod {
+                trait_name: display_def(hir, interner, trait_def),
+                method: display_def(hir, interner, instance.def),
+            });
+        };
+        let Some(declaration) = definition
+            .methods
+            .iter()
+            .find(|method| method.def == instance.def)
+        else {
+            return Err(MonoError::MissingMethod {
+                trait_name: display_def(hir, interner, trait_def),
+                method: display_def(hir, interner, instance.def),
+            });
+        };
+        let arg_tys = declaration
+            .signature
+            .params
+            .iter()
+            .map(|parameter| tcx.substitute(*parameter, instance.args))
+            .collect();
+        let ret_ty = tcx.substitute(declaration.signature.ret, instance.args);
+        Ok(Rvalue::DynamicCall {
+            object_trait_ref,
+            method: instance.def,
+            slot,
+            receiver: args[0].clone(),
+            args: args[1..].to_vec(),
+            // The spans keep the receiver first, matching the call's operands.
+            arg_spans: arg_spans.to_vec(),
+            arg_tys,
+            ret_ty,
+        })
+    })())
 }
 
 /// Selects the impl method instance for one symbolic trait call.

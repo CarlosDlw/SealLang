@@ -134,7 +134,33 @@ impl Checker<'_> {
         }
 
         let Some(kind) = self.hir.ty_ctxt().cast_kind(source, target) else {
-            self.report_invalid_cast(source, target, operand, as_span, target_span);
+            // Only the integer conversions get their own dependent-metadata
+            // diagnostic: whether the pointer is thin or fat decides if the
+            // integer can hold it. Every other invalid pointer cast keeps the
+            // established `E3074`, including a thin/fat change and a cast that
+            // would strengthen a shared reference to a mutable pointer.
+            match (
+                self.hir.ty_ctxt().kind(source),
+                self.hir.ty_ctxt().kind(target),
+            ) {
+                (
+                    TyKind::RawPtr { pointee, .. },
+                    TyKind::Uint(seal_ty::UintTy::Usize) | TyKind::Int(seal_ty::IntTy::Isize),
+                )
+                | (
+                    TyKind::Uint(seal_ty::UintTy::Usize) | TyKind::Int(seal_ty::IntTy::Isize),
+                    TyKind::RawPtr { pointee, .. },
+                ) if self.is_dependent_pointee(pointee) => {
+                    self.report_dependent_metadata(
+                        as_span.cover(target_span),
+                        pointee,
+                        "this cast",
+                    );
+                }
+                _ => {
+                    self.report_invalid_cast(source, target, operand, as_span, target_span);
+                }
+            }
             return self.error_ty();
         };
         if matches!(kind, CastKind::RefToRaw { .. })

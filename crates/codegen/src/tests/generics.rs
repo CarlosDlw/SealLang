@@ -8,7 +8,7 @@ use inkwell::context::Context;
 use seal_def::DefKind;
 use seal_ty::{IntTy, UintTy};
 
-use super::support::{Compiled, adt, front_end, module_ir};
+use super::support::{Compiled, adt, front_end, lowered_debug_module_ir, module_ir};
 use crate::types::TypeMapper;
 
 /// Runs `check` with a mapper for the host pointer width.
@@ -226,6 +226,8 @@ fn relaxed_pointer_instances_use_the_concrete_abi() {
          func identity<T: ?Sized>(value: *T) -> *T { value }\n\n\
          func thin(value: *i32) -> *i32 { identity::<i32>(value) }\n\n\
          func text(value: *str) -> *str { identity::<str>(value) }\n\n\
+         func bytes(value: *[u8]) -> *[u8] { identity::<[u8]>(value) }\n\n\
+         func object(value: *dyn Marker) -> *dyn Marker { identity::<dyn Marker>(value) }\n\n\
          func main() -> i32 { 0 }",
     );
     let shared = adt(&compiled, "Shared");
@@ -292,8 +294,27 @@ fn relaxed_pointer_instances_use_the_concrete_abi() {
                 other => panic!("unexpected pointer representation: {other:?}"),
             }
         }
-        assert_eq!((thin_instances, fat_instances), (1, 1));
+        // One thin instance for `i32` and three fat ones: `str`, `[u8]`, and
+        // the trait object. No instance carries a hidden metadata word.
+        assert_eq!((thin_instances, fat_instances), (1, 3));
     });
+}
+
+#[test]
+fn relaxed_pointer_instances_get_the_concrete_debug_shape() {
+    let compiled = front_end(
+        "trait Marker {}\n\n\
+         func identity<T: ?Sized>(value: *raw T) -> *raw T { value }\n\n\
+         func thin(value: *raw i32) -> *raw i32 { identity::<i32>(value) }\n\n\
+         func text(value: *raw str) -> *raw str { identity::<str>(value) }\n\n\
+         func bytes(value: *raw [u8]) -> *raw [u8] { identity::<[u8]>(value) }\n\n\
+         func object(value: *raw dyn Marker) -> *raw dyn Marker { identity::<dyn Marker>(value) }\n\n\
+         func main() -> i32 { 0 }",
+    );
+    let ir = lowered_debug_module_ir(&compiled);
+    for member in ["name: \"data\"", "name: \"length\"", "name: \"vtable\""] {
+        assert!(ir.contains(member), "missing {member} in:\n{ir}");
+    }
 }
 
 #[test]

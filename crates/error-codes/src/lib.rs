@@ -1609,15 +1609,17 @@ makes the alias unusable despite its public spelling.\n\nMake the target public 
 or alias a public type instead.",
 };
 
-/// An operation needs pointer metadata that a relaxed parameter does not fix yet.
+/// An operation needs pointer metadata that the pointee does not fix yet.
 pub const E3108: ErrorCode = ErrorCode {
     code: "E3108",
-    title: "pointer metadata depends on an unresolved type parameter",
+    title: "pointer metadata depends on a pointee with no known layout",
     explanation: "\
 A pointer to a relaxed parameter may be thin for `i32`, fat with a length for
 `str` or `[T]`, or fat with a vtable for `dyn Trait`. The operation requested
 here needs to know which metadata the pointer carries, but the generic body is
-checked before the concrete argument is known.\n\nConstrain the parameter with `T: Sized` when the operation only makes sense for
+checked before the concrete argument is known.\n\nAn opaque or C-signature pointee has no Seal layout at all, so a safe reference
+to it cannot be formed and its concrete instantiation keeps the same
+restriction.\n\nConstrain the parameter with `T: Sized` when the operation only makes sense for
 thin pointers, specialize the concrete pointee, or move the operation to a
 concrete wrapper. Copying, passing, and returning the pointer itself remain
 allowed.",

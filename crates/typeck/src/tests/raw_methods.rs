@@ -195,3 +195,47 @@ fn copy_accepts_a_read_only_source() {
         "func f(destination: *raw mut i32, source: *raw i32, count: usize) { unsafe { destination.copy(source, count); } }",
     );
 }
+
+#[test]
+fn a_dependent_receiver_needs_concrete_metadata() {
+    for source in [
+        "func f<T: ?Sized>(pointer: *raw T) -> usize { pointer.len() }",
+        "func f<T: ?Sized>(pointer: *raw T) -> *raw i32 { pointer.data() as *raw i32 }",
+        "func f<T: ?Sized>(pointer: *raw T) -> *raw T { unsafe { pointer.add(1) } }",
+        "func f<T: ?Sized>(pointer: *raw mut T) -> *raw mut T { unsafe { pointer.byte_add(1) } }",
+        "func f<T: ?Sized>(pointer: *raw T) -> isize { unsafe { pointer.offset_from(pointer) } }",
+        "func f<T: ?Sized>(pointer: *raw mut T) -> *raw mut [u8] { unsafe { pointer.with_len(1) } }",
+        "func f<T: ?Sized>(pointer: *raw mut T) -> *raw mut str { unsafe { pointer.as_str() } }",
+        "func f<T: ?Sized>(pointer: *raw T) { let _ = unsafe { pointer.read() }; }",
+    ] {
+        let (fixture, _, _) = check_errors(source);
+        assert_eq!(
+            fixture.codes(),
+            ["E3108"],
+            "{source}: one diagnostic for the dependent receiver, got {:?}",
+            fixture.codes()
+        );
+        fixture.expect("E3108", "needs the pointee's concrete metadata");
+    }
+}
+
+#[test]
+fn a_dependent_receiver_is_rejected_before_the_unsafe_gate() {
+    let (fixture, _, _) =
+        check_errors("func f<T: ?Sized>(pointer: *raw T) -> *raw T { pointer.add(1) }");
+    assert_eq!(
+        fixture.codes(),
+        ["E3108"],
+        "the contract, not the missing block, is the cause: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
+fn a_dependent_pointer_keeps_its_address_queries() {
+    check_clean(
+        "func f<T: ?Sized>(pointer: *raw T) -> usize { pointer.addr() + pointer.expose_addr() } \
+         func g<T: ?Sized>(pointer: *raw T) -> bool { pointer.is_null() } \
+         func h<T: ?Sized>(pointer: *raw T) -> *raw T { pointer.with_addr(8) }",
+    );
+}
