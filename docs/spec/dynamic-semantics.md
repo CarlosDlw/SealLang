@@ -244,8 +244,10 @@ introduce a runtime check.
 
 **D31. Raw views copy the pointer representation.** A `raw_view` has no run-time
 representation of its own. Producing the result copies the source pointer's
-bits; for a sized pointee that is exactly one pointer word, with no allocation,
-pointee copy, metadata rebuild, or runtime check. The source is evaluated once,
+bits; a sized pointee is exactly one pointer word, while `str`, a slice, and a
+trait object copy the two-word `{ data, metadata }` pair. There is no
+allocation, pointee copy, length recomputation, UTF-8 check, vtable construction
+or selection, metadata rebuild, or runtime check. The source is evaluated once,
 and its value is not modified.
 
 The returned reference follows the ordinary reference rules from the moment it

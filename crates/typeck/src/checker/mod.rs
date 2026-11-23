@@ -29,6 +29,9 @@ mod pointee_metadata;
 mod protocol;
 mod raw_contract;
 mod raw_view;
+
+#[cfg(test)]
+pub(crate) use raw_view::raw_view_pointee_supported;
 mod slice;
 mod slice_patterns;
 mod stmt;

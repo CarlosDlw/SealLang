@@ -550,12 +550,35 @@ allocation: the caller must ensure the pointer is non-null, aligned,
 initialized for the accessed bytes, and kept alive for every use of the view.
 No runtime check, allocation, or metadata rebuild is inserted.
 
-`raw_view` is unsafe (`E3070` outside an `unsafe` block). This first slice
-accepts sized concrete pointees; `str`, slices, trait objects, opaque types, C
-function signatures, `Never`, and unresolved inference are rejected with
-`E3109`. The primitive is not available in a constant (`E4036`), because a
-constant has no runtime allocation for the caller's liveness contract. Use
-`owned_view` when a container owns the allocation and must keep it borrowed.
+Fat pointees are copied as their two-word `{ data, metadata }` representation:
+
+```seal
+func text_view(pointer: *raw str) -> *str {
+  unsafe { raw_view(pointer) }
+}
+
+func slice_view(pointer: *raw [i32]) -> *[i32] {
+  unsafe { raw_view(pointer) }
+}
+
+func object_view(pointer: *raw dyn Shape) -> *dyn Shape {
+  unsafe { raw_view(pointer) }
+}
+```
+
+The length or vtable already in the source pointer is copied unchanged. The
+primitive does not rebuild metadata, recompute a length, validate UTF-8, select
+a vtable, or check the pointee. The caller must establish all of those
+conditions. `*raw mut str`, `*raw mut [T]`, and `*raw mut dyn Trait` produce
+the matching exclusive views.
+
+`raw_view` is unsafe (`E3070` outside an `unsafe` block). It accepts a sized
+concrete pointee, `str`, `[T]`, or `dyn Trait`; opaque types, C function
+signatures, `Never`, and unresolved inference are rejected with `E3109`. Type
+parameters are resolved in a later phase and are currently rejected. The
+primitive is not available in a constant (`E4036`), because a constant has no
+runtime allocation for the caller's liveness contract. Use `owned_view` when a
+container owns the allocation and must keep it borrowed.
 
 ## 5. Arithmetic and bounds
 
@@ -896,7 +919,7 @@ a link-time address, and cannot read an arbitrary integer-built address.
 | `E3099` | A C function signature is used as a value type | Write `*raw extern "c" func(...)` |
 | `E3106` | Invalid `owned_view` owner or source | Pass an initialized checked owner and a raw pointer to a sized, slice, or string pointee |
 | `E3108` | A safe pointer resolved to a pointee Seal cannot lay out | Use `*raw T`, add a `Sized` bound, or instantiate with a concrete pointee |
-| `E3109` | Invalid `raw_view` source or pointee | Pass a raw pointer with a sized concrete pointee, and cast the pointer kind explicitly |
+| `E3109` | Invalid `raw_view` source or pointee | Pass a raw pointer with a sized, `str`, slice, or `dyn Trait` pointee, and cast the pointer kind explicitly |
 | `E4030` | Address is not computable in a constant | Query nullness or move address observation to runtime |
 | `E4031` | Constant writes through a raw pointer | Build the value in the initializer or write at runtime |
 | `E4032` | Constant reads through an invalid pointer | Keep the access at runtime or read a known allocation |

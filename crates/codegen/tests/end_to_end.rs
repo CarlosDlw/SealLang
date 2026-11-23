@@ -2162,6 +2162,60 @@ fn a_thin_raw_view_reads_and_writes() {
 }
 
 #[test]
+fn a_fat_raw_view_reads_a_string_a_slice_and_a_trait_object() {
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; }
+        struct Square { side: i32 }
+        impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }
+        func text_view(pointer: *raw str) -> *str {
+            unsafe { raw_view(pointer) }
+        }
+        func slice_view(pointer: *raw [i32]) -> *[i32] {
+            unsafe { raw_view(pointer) }
+        }
+        func object_view(pointer: *raw dyn Shape) -> *dyn Shape {
+            unsafe { raw_view(pointer) }
+        }
+        func main() -> i32 {
+            let text = \"hello\";
+            let view = text_view(text as *raw str);
+            if view.len() != 5 { return 1; }
+            if view != \"hello\" { return 2; }
+            let values = [40, 41, 42];
+            let slice = slice_view(&values[..] as *raw [i32]);
+            if slice.len() != 3 { return 3; }
+            if slice[0] + slice[2] != 82 { return 4; }
+            let square = Square { side: 42 };
+            let object = object_view(&square as *raw dyn Shape);
+            object.area()
+        }";
+    assert_exit_at_both_levels(source, 42, "raw-view-fat");
+}
+
+#[test]
+fn a_fat_raw_view_never_reaches_the_raw_deref_internal_error() {
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; }
+        struct Square { side: i32 }
+        impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }
+        func main() -> i32 {
+            let text = \"abc\";
+            let text_pointer = text as *raw str;
+            let text_view = unsafe { raw_view(text_pointer) };
+            let values = [1, 2, 3];
+            let slice_pointer = &values[..] as *raw [i32];
+            let slice_view = unsafe { raw_view(slice_pointer) };
+            let square = Square { side: 42 };
+            let object_pointer = &square as *raw dyn Shape;
+            let object_view = unsafe { raw_view(object_pointer) };
+            if text_view.len() != 3 { return 1; }
+            if slice_view.len() != 3 { return 2; }
+            object_view.area()
+        }";
+    assert_exit_at_both_levels(source, 42, "raw-view-fat-no-raw-deref");
+}
+
+#[test]
 fn a_raw_view_evaluates_its_source_once() {
     let source = "\
         unsafe func count_and_return(

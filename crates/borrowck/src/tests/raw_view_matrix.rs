@@ -57,3 +57,60 @@ fn two_shared_thin_raw_views_coexist() {
          }",
     );
 }
+
+#[test]
+fn two_shared_fat_views_coexist() {
+    check_clean(
+        "trait Shape { func area(self: *Self) -> i32; }\n\
+         struct Square { side: i32 }\n\
+         impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }\n\
+         func f(text: *raw str, values: *raw [i32], object: *raw dyn Shape) -> i32 {\n\
+           let first_text = unsafe { raw_view(text) };\n\
+           let second_text = unsafe { raw_view(text) };\n\
+           let first_slice = unsafe { raw_view(values) };\n\
+           let second_slice = unsafe { raw_view(values) };\n\
+           let first_object = unsafe { raw_view(object) };\n\
+           let second_object = unsafe { raw_view(object) };\n\
+           first_text.len() as i32\n\
+             + second_text.len() as i32\n\
+             + first_slice[0] + second_slice[0]\n\
+             + first_object.area() + second_object.area()\n\
+         }",
+    );
+}
+
+#[test]
+fn an_exclusive_fat_view_conflicts_with_a_live_shared_view() {
+    let fixture = check_errors(
+        "func f() -> i32 {\n\
+           let mut values = [1, 2, 3];\n\
+           let shared = unsafe { raw_view(&values[..] as *raw [i32]) };\n\
+           let exclusive = unsafe { raw_view(&mut values[..] as *raw mut [i32]) };\n\
+           shared[0] + exclusive[0]\n\
+         }",
+    );
+    fixture.expect("E5008", "already borrowed");
+}
+
+#[test]
+fn different_raw_pointer_paths_are_not_reported() {
+    check_clean(
+        "func f() -> i32 {\n\
+           let mut first = [1, 2];\n\
+           let mut second = [3, 4];\n\
+           let first_pointer = &mut first[..] as *raw mut [i32];\n\
+           let second_pointer = &mut second[..] as *raw mut [i32];\n\
+           let first_view = unsafe { raw_view(first_pointer) };\n\
+           let second_view = unsafe { raw_view(second_pointer) };\n\
+           first_view[0] + second_view[0]\n\
+         }",
+    );
+}
+
+#[test]
+fn a_fat_raw_view_may_escape_the_frame() {
+    check_clean(
+        "func view(pointer: *raw str) -> *str { unsafe { raw_view(pointer) } }\n\
+         func f(pointer: *raw str) -> usize { view(pointer).len() }",
+    );
+}

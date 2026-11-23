@@ -9,7 +9,7 @@
 use seal_error_codes as codes;
 use seal_hir::HirExprId;
 use seal_span::Span;
-use seal_ty::{RawPtrKind, RefKind, TyId, TyKind};
+use seal_ty::{RawPtrKind, RefKind, TyCtxt, TyId, TyKind};
 
 use super::Checker;
 use super::flow::Flow;
@@ -87,21 +87,31 @@ impl Checker<'_> {
     /// Returns whether this slice can copy a reference representation for
     /// `pointee`.
     ///
-    /// The thin vertical slice deliberately excludes every fat pointee and
-    /// every dependent parameter. The later phases widen this table together
-    /// with MIR, monomorphization, codegen, and the documentation.
+    /// Fat concrete pointees are supported because their two-word
+    /// representation is copied unchanged. A dependent parameter is still
+    /// rejected here; monomorphization resolves it in the next phase. Opaque
+    /// and C-signature storage have no reference representation, and `Never`,
+    /// `Error`, and unresolved inference have no concrete layout to copy.
     fn raw_view_pointee_supported(&self, pointee: TyId) -> bool {
-        match self.hir.ty_ctxt().kind(pointee) {
-            TyKind::Str
-            | TyKind::Slice { .. }
-            | TyKind::Dyn { .. }
-            | TyKind::Param(_)
-            | TyKind::Opaque { .. }
-            | TyKind::FnSig(_)
-            | TyKind::Never
-            | TyKind::Error
-            | TyKind::Infer(_) => false,
-            _ => self.is_sized(pointee),
-        }
+        raw_view_pointee_supported(self.hir.ty_ctxt(), pointee)
+    }
+}
+
+/// Returns whether `raw_view` can copy a reference representation for
+/// `pointee`.
+///
+/// The check is shared with tests so a pointee that cannot be named in source,
+/// such as `Never` or an unresolved inference variable, still has an explicit
+/// rejection test.
+pub(crate) fn raw_view_pointee_supported(tcx: &TyCtxt, pointee: TyId) -> bool {
+    match tcx.kind(pointee) {
+        TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. } => true,
+        TyKind::Param(_)
+        | TyKind::Opaque { .. }
+        | TyKind::FnSig(_)
+        | TyKind::Never
+        | TyKind::Error
+        | TyKind::Infer(_) => false,
+        _ => tcx.is_sized(pointee),
     }
 }
