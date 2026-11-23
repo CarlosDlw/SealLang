@@ -164,7 +164,7 @@ each at most once. `unsafe` without `func` is `E3071`. `static func` is
 generic-params = [ "<" generic-param { "," generic-param } [ "," ] ">" ]
 generic-param  = IDENT [ ":" bounds ]
 bounds         = bound { "+" bound }
-bound          = "Copy" | trait-path
+bound          = "?Sized" | "Sized" | "Copy" | trait-path
 trait-path     = IDENT [ generic-args ]
 generic-args   = "<" type { "," type } [ "," ] ">"
                | "::" "<" type { "," type } [ "," ] ">"
@@ -176,10 +176,14 @@ where-predicate = type ":" bounds
 is never empty (`E1002`). A nested closing `>>` is split into two `>` tokens
 when it closes two lists.
 
-**G16.** `Copy` is a bound only without arguments. Every other bound names a
-trait and may take generic arguments (`E1002`/`E3095`). `Fn`, `FnMut`, and
-`FnOnce` accept the sugar `Fn(A, B) -> R`, which denotes `Fn<(A, B), R>`; it is
-the same type as the explicit form.
+**G16.** `Sized` is a compiler-owned bound on a generic type parameter. `?Sized`
+relaxes the implicit requirement; it is not accepted on a concrete type, a
+trait supertrait, an associated type, or `Self` (`E2099`). Duplicate `?Sized` is
+`E2098`; an explicit `Sized` or `Copy` bound makes the parameter sized again.
+`Copy` and `Sized` take no arguments. Every other bound names a trait and may
+take generic arguments (`E1002`/`E3095`). `Fn`, `FnMut`, and `FnOnce` accept the
+sugar `Fn(A, B) -> R`, which denotes `Fn<(A, B), R>`; it is the same type as the
+explicit form.
 
 **G17.** A `where` clause with no predicate is `E1002`. A bound after `+` that
 is missing is `E1002`.

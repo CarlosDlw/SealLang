@@ -353,9 +353,10 @@ fn dyn_types_are_recorded_per_use() {
 }
 
 #[test]
-fn nested_dyn_in_tuple_and_array_is_recorded() {
-    let (fixture, hir) =
-        lower_clean("trait Shape {} func f(value: (dyn Shape, [dyn Shape; 2])) {}");
+fn nested_dyn_in_tuple_and_array_is_recorded_before_storage_is_rejected() {
+    let fixture = Fixture::new("trait Shape {} func f(value: (dyn Shape, [dyn Shape; 2])) {}");
+    let hir = fixture.lower();
+    fixture.expect("E3010", "unsized");
     assert_eq!(hir.dyn_types().len(), 2);
     assert_invariants(&fixture, &hir);
 }

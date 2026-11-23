@@ -106,7 +106,10 @@ parameters, return values, fields, tuple elements, array elements, and enum
 payloads. `str`, `[T]`, and `dyn Trait` are unsized and appear only behind a
 reference or raw pointer. A struct or enum cannot contain itself by value
 (`E3016`). An array's total size must fit the target address space (`E3023`).
-A type parameter is `Sized` by default; there is no `?Sized`.
+A type parameter is `Sized` by default. `?Sized` relaxes that requirement; an
+explicit `Sized` bound or a `Copy` bound restores it. A relaxed parameter still
+cannot be stored by value: only a pointer to it is sized. Arrays, slices, and
+tuples reject an unsized element (`E3010`).
 
 **S16. References.** `*T` is shared, non-null, non-owning, and `Copy`; `*mut T`
 is exclusive, non-null, non-owning, and `Copy`. They never unify. `*str` and
@@ -116,9 +119,13 @@ There is no lifetime syntax and no region parameter in a type.
 
 **S17. Raw pointers.** `*raw T` and `*raw mut T` are nullable, `Copy`, `Sized`,
 and provenance-carrying. A sized pointee gives one word; `str`, a slice, or a
-trait object gives two words. Raw pointers never unify with references. A
-mutable raw pointer may be cast to a shared one; the reverse is not a safe
-widening. `*raw extern "c" func(...)` is a read-only C function pointer.
+trait object gives two words. An opaque type and a C function signature are
+unsized but give one word. A pointer to a `?Sized` parameter has no fixed shape
+until monomorphization substitutes the argument; operations that need the
+metadata are rejected before that point (`E3108`). Raw pointers never unify with
+references. A mutable raw pointer may be cast to a shared one; the reverse is
+not a safe widening. `*raw extern "c" func(...)` is a read-only C function
+pointer.
 
 **S18. Nominal and structural aggregates.** A struct and enum are nominal:
 their identity is the declaration, not their fields. A tuple is structural. A
@@ -143,8 +150,10 @@ checked once against rigid parameters. Every use instantiates with concrete
 arguments and emits one instance per reachable `(definition, arguments)` pair.
 A type annotation MUST spell every argument; expression arguments may be
 inferred. An argument that cannot be inferred is rejected, never defaulted.
-Bounds are `Copy` or trait bounds. There is no specialization, associated type,
-const generic, default argument, or `?Sized`.
+Bounds are `Sized`, `?Sized`, `Copy`, or trait bounds. A parameter with a `Copy`
+bound is sized even when `?Sized` is also written, and an explicit `Sized` bound
+wins over `?Sized`. There is no specialization, associated type, const generic,
+or default type argument.
 
 **S22. `Self`.** `Self` is the implementing type in a trait or impl. It is
 rejected in a free function (`E2025`). A trait receiver uses `Self`, `*Self`, or

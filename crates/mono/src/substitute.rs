@@ -396,6 +396,15 @@ fn check_param_bounds(
     for (parameter, argument) in parameters.iter().zip(arguments) {
         for bound in &parameter.bounds {
             match bound {
+                Bound::Sized { relaxed: false } => {
+                    if !tcx.is_sized(*argument) {
+                        return Err(MonoError::MissingBound {
+                            implementation: display_def(hir, interner, owner),
+                            argument: display_type(tcx, interner, *argument),
+                        });
+                    }
+                }
+                Bound::Sized { relaxed: true } => {}
                 Bound::Copy => {
                     if !tcx.is_copy(*argument) {
                         return Err(MonoError::MissingBound {

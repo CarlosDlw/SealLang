@@ -239,6 +239,12 @@ impl<'a> Solver<'a> {
         let mut result = Proof::Proven;
         for bound in &parameter.bounds {
             match bound {
+                Bound::Sized { relaxed: false } => {
+                    if !self.hir.ty_ctxt().is_sized(argument) {
+                        return Proof::Missing;
+                    }
+                }
+                Bound::Sized { relaxed: true } => {}
                 Bound::Copy => {
                     if !self.hir.ty_ctxt().is_copy_with(argument, self.env) {
                         return Proof::Missing;

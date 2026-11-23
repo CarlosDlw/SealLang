@@ -126,16 +126,18 @@ impl<T: Copy> Convert<T> for Labeled<T> {
 
 - Parameters are declared as `<T, U: Bound>` after an item, impl, or method
   name. A `where` clause after the header declares the same bounds.
-- Bounds are `Copy` (structural, checked against the concrete type) or a trait
-  reference such as `Convert<U>` (closed-world: the program must contain one
-  matching impl).
+- Bounds are `Sized`/`?Sized`, `Copy` (structural, checked against the concrete
+  type), or a trait reference such as `Convert<U>` (closed-world: the program
+  must contain one matching impl). `?Sized` lets a parameter accept `str`, slices,
+  and trait objects behind a pointer; it never makes the value storable.
 - `Self` is the implicit first parameter of a trait and the concrete self type
   in an impl; it is rejected in a free function.
 - A method inside an impl or trait inherits its parent's parameters; it may
   declare its own after them.
-- Type parameters are `Sized` by default. There is no `?Sized`, no default type
-  argument, no specialization, no associated type, and no const generic in this
-  version.
+- Type parameters are `Sized` by default. `?Sized` relaxes that requirement;
+  an explicit `Sized` bound or a `Copy` bound makes it sized again. There is no
+  default type argument, specialization, associated type, or const generic in
+  this version.
 
 ### Inference and explicit arguments
 
@@ -1662,7 +1664,7 @@ kinds and never unify. The compiler answers three structural queries:
 | Query | Rule |
 |-------|------|
 | `Copy` | Scalars, `()`, `!`, every reference, including `*dyn Trait` and `*mut dyn Trait`, and both raw pointer kinds are copied bitwise. An array is `Copy` when its element is; a tuple when every element is. A struct or enum is `Copy` only with an explicit `impl Copy` covering the declaration and every field of every variant; without it, the aggregate is not `Copy`, even when all fields are. `str`, slices, and `dyn Trait` are never `Copy`. |
-| `Sized` | Every type has a compile-time size except `str`, slices, `dyn Trait`, and an unresolved `Infer`. A struct is sized when every field is; an enum when every field of every variant is; an array when its element is; a tuple when every element is. |
+| `Sized` | Every type has a compile-time size except `str`, slices, `dyn Trait`, opaque types, C function signatures, an unresolved `Infer`, and a `?Sized` parameter. A struct is sized when every field is; an enum when every field of every variant is; an array when its element is; a tuple when every element is. Every pointer is sized even when its pointee is not. |
 | `needs_drop` | An aggregate with a declared destructor answers `true`; otherwise an array, tuple, struct, and enum derive the answer from their elements or fields. A trait object's vtable points its drop slot at the concrete type's glue, which runs the destructor and then drops the parts that need it. |
 
 `Copy` and a destructor are mutually exclusive (`E3068`), and there is no

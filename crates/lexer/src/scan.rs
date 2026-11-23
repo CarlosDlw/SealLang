@@ -321,6 +321,7 @@ impl<'a> Scanner<'a> {
                     TokenKind::Bang
                 }
             }
+            b'?' => TokenKind::Question,
             b'<' => {
                 if self.cursor.eat_byte(b'<') {
                     if self.cursor.eat_byte(b'=') {
@@ -457,6 +458,7 @@ fn is_punctuation(character: char) -> bool {
             | '%'
             | '='
             | '!'
+            | '?'
             | '<'
             | '>'
             | '&'

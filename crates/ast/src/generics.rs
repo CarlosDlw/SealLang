@@ -174,6 +174,11 @@ pub struct Bound {
 pub enum BoundKind {
     /// The built-in `Copy` bound.
     Copy,
+    /// The built-in `Sized` bound, or its `?Sized` relaxation.
+    Sized {
+        /// Whether the source wrote `?Sized` instead of `Sized`.
+        relaxed: bool,
+    },
     /// A user-declared trait with optional arguments.
     Trait(TraitPath),
 }

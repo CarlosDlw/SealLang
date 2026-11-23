@@ -55,7 +55,9 @@ impl Lowering<'_> {
             TypeKind::Array {
                 element, length, ..
             } => {
+                let span = self.ast.ty(element).span;
                 let element = self.lower_type_inner(element, unknown_parameter, false);
+                self.require_sized(element, span, "an array element");
                 self.hir.ty_ctxt_mut().array_ty(element, length)
             }
             TypeKind::PathMulti {
@@ -123,14 +125,19 @@ impl Lowering<'_> {
                 self.hir.ty_ctxt_mut().error_ty()
             }
             TypeKind::Tuple(elements) => {
-                let elements: Vec<TyId> = elements
-                    .into_iter()
-                    .map(|element| self.lower_type_inner(element, unknown_parameter, false))
-                    .collect();
-                self.hir.ty_ctxt_mut().tuple_ty(&elements)
+                let mut lowered = Vec::with_capacity(elements.len());
+                for element in elements {
+                    let span = self.ast.ty(element).span;
+                    let element = self.lower_type_inner(element, unknown_parameter, false);
+                    self.require_sized(element, span, "a tuple element");
+                    lowered.push(element);
+                }
+                self.hir.ty_ctxt_mut().tuple_ty(&lowered)
             }
             TypeKind::Slice { element } => {
+                let span = self.ast.ty(element).span;
                 let element = self.lower_type_inner(element, unknown_parameter, false);
+                self.require_sized(element, span, "a slice element");
                 self.hir.ty_ctxt_mut().slice_ty(element)
             }
             TypeKind::FnSig {

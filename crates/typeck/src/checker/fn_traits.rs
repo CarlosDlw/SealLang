@@ -42,7 +42,7 @@ impl Checker<'_> {
             let mut bounds = Vec::with_capacity(parameter.bounds.len());
             for bound in &parameter.bounds {
                 match bound {
-                    Bound::Copy => bounds.push(Bound::Copy),
+                    Bound::Copy | Bound::Sized { .. } => bounds.push(*bound),
                     Bound::Trait(trait_ref) => {
                         bounds.push(Bound::Trait(self.substitute_trait_ref(*trait_ref, substs)));
                     }

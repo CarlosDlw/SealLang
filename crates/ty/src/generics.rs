@@ -121,11 +121,27 @@ impl Generics {
     }
 }
 
+/// Whether a generic parameter may be instantiated with an unsized type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Sizedness {
+    /// The parameter requires a sized argument. This is the default.
+    Sized,
+    /// The parameter accepts both sized and unsized arguments.
+    MaybeUnsized,
+}
+
 /// A requirement placed on a generic parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Bound {
     /// The argument must be a type that can be copied bitwise.
+    ///
+    /// `Copy` entails `Sized`.
     Copy,
+    /// The built-in `Sized` requirement, or the `?Sized` relaxation.
+    Sized {
+        /// Whether the source wrote `?Sized`.
+        relaxed: bool,
+    },
     /// The argument must implement the referenced trait.
     Trait(TraitRef),
 }
@@ -334,7 +350,9 @@ impl Instance {
 ///
 /// Entries are kept in insertion order so diagnostics and solver iteration are
 /// deterministic. A parameter may have several bounds; [`ParamEnv::has_copy`]
-/// looks only for the built-in `Copy` bound.
+/// looks only for the built-in `Copy` bound. `Sized` and `?Sized` are also
+/// recorded so consumers never have to infer sizedness from the absence of a
+/// bound.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParamEnv {
     entries: Vec<(ParamTyId, Vec<Bound>)>,

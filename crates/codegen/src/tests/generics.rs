@@ -3,7 +3,9 @@
 //! These tests inspect the LLVM types and declared functions directly, so they
 //! cover the per-instance layout and symbols without running a program.
 
+use inkwell::AddressSpace;
 use inkwell::context::Context;
+use seal_def::DefKind;
 use seal_ty::{IntTy, UintTy};
 
 use super::support::{Compiled, adt, front_end, module_ir};
@@ -214,6 +216,84 @@ fn fat_pointers_inside_generic_aggregates_follow_the_pointer_width() {
             );
         });
     }
+}
+
+#[test]
+fn relaxed_pointer_instances_use_the_concrete_abi() {
+    let compiled = front_end(
+        "struct Shared<T: ?Sized> { pointer: *T }\n\n\
+         trait Marker {}\n\n\
+         func identity<T: ?Sized>(value: *T) -> *T { value }\n\n\
+         func thin(value: *i32) -> *i32 { identity::<i32>(value) }\n\n\
+         func text(value: *str) -> *str { identity::<str>(value) }\n\n\
+         func main() -> i32 { 0 }",
+    );
+    let shared = adt(&compiled, "Shared");
+    let tcx = compiled.hir.ty_ctxt();
+    let int = tcx.int_ty(IntTy::I32);
+    let slice = tcx.slice_ty(tcx.uint_ty(UintTy::U8));
+    let marker_name = compiled
+        .session
+        .interner()
+        .lookup("Marker")
+        .expect("the test defines Marker");
+    let marker = compiled
+        .hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, definition)| definition.kind == DefKind::Trait && definition.name == marker_name)
+        .map(|(id, _)| id)
+        .expect("the test defines a trait");
+    let object = tcx.dyn_ty(marker, tcx.empty_substs());
+
+    with_mapper(&compiled, |mapper| {
+        let thin = mapper
+            .basic(tcx.adt_ty_with(shared, tcx.substs(&[int])))
+            .expect("Shared<i32> is sized")
+            .into_struct_type()
+            .get_field_types();
+        assert_eq!(thin.len(), 1);
+        assert_eq!(
+            thin[0].into_pointer_type().get_address_space(),
+            AddressSpace::default()
+        );
+
+        for pointee in [tcx.str_ty(), slice, object] {
+            let fields = mapper
+                .basic(tcx.adt_ty_with(shared, tcx.substs(&[pointee])))
+                .expect("a fat Shared instantiation is sized")
+                .into_struct_type()
+                .get_field_types();
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields[0].into_struct_type().get_field_types().len(), 2);
+        }
+
+        let identity = compiled
+            .session
+            .interner()
+            .lookup("identity")
+            .expect("the test defines identity");
+        let mut thin_instances = 0;
+        let mut fat_instances = 0;
+        for mono in compiled.mono.instances() {
+            if compiled.hir.definitions().name(mono.instance.def) != identity {
+                continue;
+            }
+            let parameter = mono.body.args().next().expect("identity has one parameter");
+            match mapper
+                .basic(parameter.ty)
+                .expect("the parameter is representable")
+            {
+                inkwell::types::BasicTypeEnum::PointerType(_) => thin_instances += 1,
+                inkwell::types::BasicTypeEnum::StructType(pointer) => {
+                    assert_eq!(pointer.get_field_types().len(), 2);
+                    fat_instances += 1;
+                }
+                other => panic!("unexpected pointer representation: {other:?}"),
+            }
+        }
+        assert_eq!((thin_instances, fat_instances), (1, 1));
+    });
 }
 
 #[test]

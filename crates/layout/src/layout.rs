@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use seal_ty::{AdtId, AdtKind, ParamTyId, SubstsId, TyCtxt, TyId, TyKind};
+use seal_ty::{AdtId, AdtKind, ParamTyId, PointerMetadata, SubstsId, TyCtxt, TyId, TyKind};
 
 /// The size and alignment of a type, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +89,8 @@ pub enum LayoutError {
     Unknown(TyId),
     /// The type is a declared parameter and has no layout before instantiation.
     Parameter(ParamTyId),
+    /// A pointer's metadata depends on a relaxed parameter's concrete argument.
+    Dependent(TyId),
     /// The field index does not belong to the aggregate.
     UnknownField(AdtId, usize),
     /// The type's size does not fit in `u64`.
@@ -113,6 +115,12 @@ impl fmt::Display for LayoutError {
                 write!(
                     f,
                     "type parameter {param:?} has no layout before instantiation"
+                )
+            }
+            Self::Dependent(ty) => {
+                write!(
+                    f,
+                    "the pointer type {ty:?} has no layout before its pointee is instantiated"
                 )
             }
             Self::UnknownField(adt, index) => {
@@ -216,15 +224,18 @@ impl<'a> LayoutCtxt<'a> {
 
     /// Returns the layout of a pointer to `pointee`.
     ///
-    /// References and raw pointers share one shape: a single word, or two when
-    /// the pointee is unsized and carries metadata (length or vtable). The
-    /// pointer width is already in bytes.
-    fn pointer_layout(&self, pointee: TyId, pointer: u64) -> Layout {
-        match self.tcx.kind(pointee) {
-            TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. } => {
-                Layout::new(pointer * 2, pointer)
+    /// References and raw pointers share one shape: one word for thin metadata,
+    /// two for a length or vtable, and a recoverable error when the pointee is a
+    /// relaxed parameter whose concrete argument is not known yet. The pointer
+    /// width is already in bytes.
+    fn pointer_layout(&self, pointee: TyId, pointer: u64) -> Result<Layout, LayoutError> {
+        match self.tcx.pointer_metadata(pointee) {
+            PointerMetadata::Thin => Ok(Layout::new(pointer, pointer)),
+            PointerMetadata::Length | PointerMetadata::Vtable => {
+                Ok(Layout::new(pointer * 2, pointer))
             }
-            _ => Layout::new(pointer, pointer),
+            PointerMetadata::Dependent(_) => Err(LayoutError::Dependent(pointee)),
+            PointerMetadata::Unknown => Err(LayoutError::Unknown(pointee)),
         }
     }
 
@@ -245,7 +256,7 @@ impl<'a> LayoutCtxt<'a> {
             }
             TyKind::Float(float) => scalar(u64::from(float.bits()) / 8),
             TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
-                self.pointer_layout(pointee, pointer)
+                self.pointer_layout(pointee, pointer)?
             }
             // A Seal function pointer is one machine word. Its signature
             // describes calls, not the storage of the value itself.
@@ -439,7 +450,9 @@ mod tests {
     use seal_symbol::Interner;
 
     use super::{Layout, LayoutCtxt, LayoutError, tag_layout};
-    use seal_ty::{AdtId, AdtKind, AdtRepr, FieldDef, IntTy, TyCtxt, TyKind, VariantDef};
+    use seal_ty::{
+        AdtId, AdtKind, AdtRepr, FieldDef, IntTy, Sizedness, TyCtxt, TyKind, VariantDef,
+    };
 
     fn def(index: u32) -> DefId {
         DefId::from_u32(index).expect("test definitions are small")
@@ -690,6 +703,82 @@ mod tests {
             assert_eq!(layout.layout_of(text), Ok(Layout::new(bytes * 2, bytes)));
             assert_eq!(layout.layout_of(slice), Ok(Layout::new(bytes * 2, bytes)));
             assert_eq!(layout.layout_of(object), Ok(Layout::new(bytes * 2, bytes)));
+        }
+    }
+
+    #[test]
+    fn a_pointer_to_a_relaxed_parameter_has_dependent_layout() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let owner = def(0);
+        let param = ctxt.push_param(def(1), owner, 0, interner.intern("T"));
+        let param_ty = ctxt.param_ty(param);
+        let pointer = ctxt.ref_ty(param_ty);
+
+        assert_eq!(
+            LayoutCtxt::new(&ctxt, 64).layout_of(pointer),
+            Ok(Layout::new(8, 8))
+        );
+
+        ctxt.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        assert_eq!(
+            LayoutCtxt::new(&ctxt, 64).layout_of(pointer),
+            Err(LayoutError::Dependent(param_ty))
+        );
+    }
+
+    #[test]
+    fn a_pointer_holding_relaxed_aggregate_has_thin_and_fat_layouts() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let adt = ctxt.push_adt(def(0), interner.intern("Shared"), AdtKind::Struct);
+        ctxt.set_generic_count(adt, 1);
+        let param = ctxt.push_param(def(1), def(0), 0, interner.intern("T"));
+        ctxt.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        let pointer = ctxt.ref_ty(ctxt.param_ty(param));
+        ctxt.fill_adt(
+            adt,
+            vec![FieldDef {
+                def: def(2),
+                name: Some(interner.intern("pointer")),
+                ty: pointer,
+            }],
+        );
+
+        let int = ctxt.int_ty(IntTy::I32);
+        let slice = ctxt.slice_ty(int);
+        let object = ctxt.dyn_ty(def(3), ctxt.empty_substs());
+        let layout = LayoutCtxt::new(&ctxt, 64);
+        let concrete = [int, ctxt.str_ty(), slice, object];
+        let expected = [
+            Layout::new(8, 8),
+            Layout::new(16, 8),
+            Layout::new(16, 8),
+            Layout::new(16, 8),
+        ];
+        for (argument, expected) in concrete.into_iter().zip(expected) {
+            let shared = ctxt.adt_ty_with(adt, ctxt.substs(&[argument]));
+            assert_eq!(layout.layout_of(shared), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn opaque_and_c_signature_pointers_are_thin() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let opaque = ctxt.opaque_ty(def(1), interner.intern("Opaque"));
+        let signature = ctxt.fn_sig_ty(seal_ty::FnSigDef {
+            abi: seal_ty::Abi::C,
+            params: Vec::new(),
+            ret: ctxt.unit_ty(),
+            variadic: false,
+        });
+        for pointee in [opaque, signature] {
+            let pointer = ctxt.raw_ptr_ty(pointee);
+            assert_eq!(
+                LayoutCtxt::new(&ctxt, 64).layout_of(pointer),
+                Ok(Layout::new(8, 8))
+            );
         }
     }
 

@@ -188,6 +188,7 @@ impl Parser<'_> {
 
     fn parse_bounds(&mut self) -> Vec<seal_ast::BoundId> {
         let mut bounds = Vec::new();
+        let mut relaxed_span: Option<Span> = None;
         loop {
             if self.at_bounds_end() || self.is_eof() {
                 if bounds.is_empty() {
@@ -196,14 +197,33 @@ impl Parser<'_> {
                         self.current_span(),
                         "expected a bound after `:`",
                     )
-                    .help("name a trait, or write the built-in `Copy` bound")
+                    .help("name a trait, or write `Sized`, `?Sized`, or `Copy`")
                     .emit();
                 }
                 break;
             }
+
+            let relaxed = self.eat(TokenKind::Question);
+            let question_span = relaxed.then_some(self.previous_span());
+            if relaxed && (self.at_bounds_end() || self.is_eof()) {
+                self.error(
+                    codes::E2099,
+                    question_span.unwrap_or_else(|| self.current_span()),
+                    "`?` in a bound must be followed by `Sized`",
+                )
+                .help("write `?Sized`, or remove the `?`")
+                .emit();
+                break;
+            }
             if !matches!(self.current_kind(), TokenKind::Ident(_)) {
-                self.error(codes::E1002, self.current_span(), "expected a bound name")
-                    .help("name a trait, or write the built-in `Copy` bound")
+                let code = if relaxed { codes::E2099 } else { codes::E1002 };
+                let message = if relaxed {
+                    "`?` in a bound must be followed by `Sized`"
+                } else {
+                    "expected a bound name"
+                };
+                self.error(code, self.current_span(), message)
+                    .help("name a trait, or write `Sized`, `?Sized`, or `Copy`")
                     .emit();
                 if self.eat(TokenKind::Plus) {
                     continue;
@@ -219,9 +239,41 @@ impl Parser<'_> {
             };
             let end = args.as_ref().map_or(name_span, |args| args.span);
             let span = name_span.cover(end);
-            let kind = if self.is_copy_bound(name, args.is_some()) {
+            let text = self.interner.resolve(name);
+            let kind = if text == "Sized" {
+                if let Some(args) = &args {
+                    self.error(
+                        codes::E2099,
+                        args.span,
+                        "the built-in `Sized` bound does not take type arguments",
+                    )
+                    .help("write `Sized`, or remove the argument list")
+                    .emit();
+                    BoundKind::Sized { relaxed: false }
+                } else {
+                    BoundKind::Sized { relaxed }
+                }
+            } else if self.is_copy_bound(name, args.is_some()) {
+                if let Some(span) = question_span {
+                    self.error(
+                        codes::E2099,
+                        span,
+                        "`?` may only introduce the `Sized` bound",
+                    )
+                    .help("write `?Sized`, or remove the `?`")
+                    .emit();
+                }
                 BoundKind::Copy
             } else {
+                if let Some(span) = question_span {
+                    self.error(
+                        codes::E2099,
+                        span,
+                        "`?` may only introduce the `Sized` bound",
+                    )
+                    .help("write `?Sized`, or remove the `?`")
+                    .emit();
+                }
                 BoundKind::Trait(TraitPath {
                     name,
                     name_span,
@@ -229,7 +281,24 @@ impl Parser<'_> {
                     span,
                 })
             };
-            bounds.push(self.builder.push_bound(kind, span));
+
+            if matches!(kind, BoundKind::Sized { relaxed: true }) {
+                if let Some(first) = relaxed_span {
+                    self.error(
+                        codes::E2098,
+                        span,
+                        "the `?Sized` relaxation is written more than once",
+                    )
+                    .secondary(first, "first written here")
+                    .help("keep one `?Sized` bound")
+                    .emit();
+                } else {
+                    relaxed_span = Some(span);
+                    bounds.push(self.builder.push_bound(kind, span));
+                }
+            } else {
+                bounds.push(self.builder.push_bound(kind, span));
+            }
 
             if self.eat(TokenKind::Plus) {
                 if self.at_bounds_end() {
@@ -420,6 +489,17 @@ impl Parser<'_> {
 
     /// Parses a trait path without creating a throwaway type node.
     pub(crate) fn parse_trait_path(&mut self) -> TraitPath {
+        if self.at(TokenKind::Question) {
+            let span = self.current_span();
+            self.error(
+                codes::E2099,
+                span,
+                "`?Sized` is only allowed on a generic type parameter",
+            )
+            .help("move the relaxation to the parameter declaration, such as `<T: ?Sized>`")
+            .emit();
+            self.bump();
+        }
         let (name, name_span) = self.expect_ident("a trait name");
         let args = self.parse_optional_generic_args();
         let end = args.as_ref().map_or(name_span, |args| args.span);

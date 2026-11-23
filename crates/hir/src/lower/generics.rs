@@ -6,7 +6,9 @@ use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{Bound, GenericParamDef, Generics, ParamEnv, ParamTyId, TraitRef, TyId, TyKind};
+use seal_ty::{
+    Bound, GenericParamDef, Generics, ParamEnv, ParamTyId, Sizedness, TraitRef, TyId, TyKind,
+};
 
 use super::Lowering;
 
@@ -153,11 +155,13 @@ impl Lowering<'_> {
         }
 
         let offset = usize::from(generics.params.first().is_some_and(|param| param.is_self));
+        let mut relaxed_spans: FxHashMap<ParamTyId, Span> = FxHashMap::default();
         for (position, declaration_id) in pending.params.params.iter().enumerate() {
             let bounds = self.ast.generic_param(*declaration_id).bounds.clone();
             let parameter = &generics.params[offset + position];
             let target = self.hir.ty_ctxt().param_ty(parameter.param);
-            let lowered = self.lower_bound_ids(target, &bounds);
+            self.record_relaxed_bounds(target, &bounds, &mut relaxed_spans);
+            let lowered = self.lower_bound_ids(target, &bounds, true);
             merge_bounds(&mut generics.params[offset + position].bounds, lowered);
         }
 
@@ -182,18 +186,42 @@ impl Lowering<'_> {
             let target = self.lower_type(predicate.ty);
             let TyKind::Param(param) = self.hir.ty_ctxt().kind(target) else {
                 if !matches!(self.hir.ty_ctxt().kind(target), TyKind::Error) {
-                    self.error(
-                        codes::E2062,
-                        predicate.span,
-                        "a where clause may only constrain a type parameter",
-                    )
-                    .help("move the bound to a type parameter, or remove the predicate")
-                    .emit();
-                    let _ = self.lower_bound_ids(target, &predicate.bounds);
+                    if self.has_relaxed_bound(&predicate.bounds) {
+                        self.error(
+                            codes::E2099,
+                            predicate.span,
+                            "`?Sized` is only allowed on a generic type parameter",
+                        )
+                        .help("move the relaxation to the parameter declaration, such as `<T: ?Sized>`")
+                        .emit();
+                    } else {
+                        self.error(
+                            codes::E2062,
+                            predicate.span,
+                            "a where clause may only constrain a type parameter",
+                        )
+                        .help("move the bound to a type parameter, or remove the predicate")
+                        .emit();
+                    }
+                    let _ = self.lower_bound_ids(target, &predicate.bounds, false);
                 }
                 continue;
             };
-            let lowered = self.lower_bound_ids(target, &predicate.bounds);
+            let is_self = generics
+                .params
+                .iter()
+                .any(|parameter| parameter.is_self && parameter.param == param);
+            if is_self && self.has_relaxed_bound(&predicate.bounds) {
+                self.error(
+                    codes::E2099,
+                    predicate.span,
+                    "`?Sized` on `Self` is not supported in this item",
+                )
+                .help("relax the generic parameter that stores the value, or keep `Self` sized")
+                .emit();
+            }
+            self.record_relaxed_bounds(target, &predicate.bounds, &mut relaxed_spans);
+            let lowered = self.lower_bound_ids(target, &predicate.bounds, !is_self);
             merge_bounds(extra.entry(param).or_default(), lowered);
         }
 
@@ -209,6 +237,17 @@ impl Lowering<'_> {
                 }
             }
         }
+        for parameter in &generics.params {
+            let sizedness = if parameter.is_self {
+                Sizedness::Sized
+            } else {
+                final_sizedness(&parameter.bounds)
+            };
+            self.hir
+                .ty_ctxt_mut()
+                .set_param_sizedness(parameter.param, sizedness);
+        }
+        self.validate_function_trait_results(owner, &generics);
         self.hir.ty_ctxt_mut().insert_generics(generics);
 
         for parameter in self.hir.ty_ctxt().flattened_generics(owner) {
@@ -231,11 +270,16 @@ impl Lowering<'_> {
         self.enter_file(previous_file);
     }
 
-    fn lower_bound_ids(&mut self, target: TyId, ids: &[seal_ast::BoundId]) -> Vec<Bound> {
+    fn lower_bound_ids(
+        &mut self,
+        target: TyId,
+        ids: &[seal_ast::BoundId],
+        allow_relaxed: bool,
+    ) -> Vec<Bound> {
         let mut bounds = Vec::new();
         let mut seen = FxHashSet::default();
         for &id in ids {
-            if let Some(bound) = self.lower_bound(target, id) {
+            if let Some(bound) = self.lower_bound(target, id, allow_relaxed) {
                 if seen.insert(bound) {
                     bounds.push(bound);
                 }
@@ -244,10 +288,95 @@ impl Lowering<'_> {
         bounds
     }
 
-    fn lower_bound(&mut self, target: TyId, id: seal_ast::BoundId) -> Option<Bound> {
+    fn lower_bound(
+        &mut self,
+        target: TyId,
+        id: seal_ast::BoundId,
+        allow_relaxed: bool,
+    ) -> Option<Bound> {
         match self.ast.bound(id).kind.clone() {
             BoundKind::Copy => Some(Bound::Copy),
+            BoundKind::Sized { relaxed } => {
+                if relaxed && !allow_relaxed {
+                    return None;
+                }
+                Some(Bound::Sized { relaxed })
+            }
             BoundKind::Trait(path) => self.lower_trait_bound(target, &path),
+        }
+    }
+
+    /// Reports duplicate `?Sized` bounds across inline and `where` positions.
+    ///
+    /// The parser catches duplicates inside one bound list. This pass catches a
+    /// relaxation written once inline and again in a `where` predicate, which is
+    /// the case that reaches lowering as two independent lists.
+    fn record_relaxed_bounds(
+        &mut self,
+        target: TyId,
+        bounds: &[seal_ast::BoundId],
+        seen: &mut FxHashMap<ParamTyId, Span>,
+    ) {
+        let TyKind::Param(param) = self.hir.ty_ctxt().kind(target) else {
+            return;
+        };
+        for &id in bounds {
+            let bound = self.ast.bound(id);
+            if !matches!(bound.kind, BoundKind::Sized { relaxed: true }) {
+                continue;
+            }
+            if let Some(first) = seen.insert(param, bound.span) {
+                self.error(
+                    codes::E2098,
+                    bound.span,
+                    "the `?Sized` relaxation is written more than once",
+                )
+                .secondary(first, "first written here")
+                .help("keep one `?Sized` bound")
+                .emit();
+            }
+        }
+    }
+
+    fn has_relaxed_bound(&self, bounds: &[seal_ast::BoundId]) -> bool {
+        bounds
+            .iter()
+            .any(|id| matches!(self.ast.bound(*id).kind, BoundKind::Sized { relaxed: true }))
+    }
+
+    /// Rechecks function-trait results after every parameter has its final
+    /// sizedness. The result type is returned by value, so a relaxed parameter
+    /// is not a valid result even though it is valid behind a pointer.
+    fn validate_function_trait_results(&mut self, owner: DefId, generics: &Generics) {
+        let span = self.hir.definitions().get(owner).span;
+        for parameter in &generics.params {
+            for bound in &parameter.bounds {
+                let Bound::Trait(trait_ref) = bound else {
+                    continue;
+                };
+                if self.hir.fn_trait_kind(trait_ref.trait_def).is_none() {
+                    continue;
+                }
+                let args = self.hir.ty_ctxt().substs_args(trait_ref.args);
+                let Some(output) = args.get(1).copied() else {
+                    continue;
+                };
+                if self.hir.ty_ctxt().is_sized(output)
+                    || matches!(self.hir.ty_ctxt().kind(output), TyKind::Error)
+                {
+                    continue;
+                }
+                let name = self.hir.fn_trait_kind(trait_ref.trait_def);
+                let name = name.map_or("function trait", |kind| kind.as_str());
+                let display = self.display_ty(output);
+                self.error(
+                    codes::E3096,
+                    span,
+                    format!("the result `{display}` of `{name}` must be sized"),
+                )
+                .help("return the value behind a pointer, or use a sized result type")
+                .emit();
+            }
         }
     }
 
@@ -370,20 +499,6 @@ impl Lowering<'_> {
                 ),
             )
             .help(format!("write the bound as `{name}(A, B) -> R`, or remove the bound"))
-            .emit();
-            return None;
-        }
-        let output = lowered[1];
-        if !self.hir.ty_ctxt().is_sized(output)
-            && !matches!(self.hir.ty_ctxt().kind(output), TyKind::Error)
-        {
-            let display = self.display_ty(output);
-            self.error(
-                codes::E3096,
-                args.span,
-                format!("the result `{display}` of `{name}` must be sized"),
-            )
-            .help("return the value behind a pointer, or use a sized result type")
             .emit();
             return None;
         }
@@ -639,5 +754,26 @@ fn merge_bounds(existing: &mut Vec<Bound>, additional: Vec<Bound>) {
         if !existing.contains(&bound) {
             existing.push(bound);
         }
+    }
+}
+
+/// Computes the single sizedness answer after every bound is known.
+///
+/// Explicit `Sized` and `Copy` are stronger than `?Sized`, independent of the
+/// order they were written in. A parameter with no sizedness bound keeps the
+/// implicit `Sized` default.
+fn final_sizedness(bounds: &[Bound]) -> Sizedness {
+    let mut relaxed = false;
+    for bound in bounds {
+        match bound {
+            Bound::Copy | Bound::Sized { relaxed: false } => return Sizedness::Sized,
+            Bound::Sized { relaxed: true } => relaxed = true,
+            Bound::Trait(_) => {}
+        }
+    }
+    if relaxed {
+        Sizedness::MaybeUnsized
+    } else {
+        Sizedness::Sized
     }
 }

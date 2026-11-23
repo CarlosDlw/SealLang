@@ -5,7 +5,7 @@ use seal_error_codes as codes;
 use seal_hash::FxHashMap;
 use seal_span::Span;
 use seal_ty::{
-    AdtId, Bound, GenericParamDef, Instance, ParamTyId, SubstsId, TraitRef, TyId, TyKind,
+    AdtId, Bound, GenericParamDef, Instance, ParamTyId, Sizedness, SubstsId, TraitRef, TyId, TyKind,
 };
 
 use super::Checker;
@@ -238,7 +238,9 @@ impl Checker<'_> {
             }
             // A trait's implicit `Self` may be a trait object: the object type
             // is unsized by construction and dispatch never stores it by value.
-            if !parameter.is_self && !self.is_sized(*argument) {
+            let relaxed =
+                self.hir.ty_ctxt().param_sizedness(parameter.param) == Sizedness::MaybeUnsized;
+            if !parameter.is_self && !relaxed && !self.is_sized(*argument) {
                 self.report_unsized(span, *argument, "type argument");
                 valid = false;
                 continue;
@@ -322,6 +324,15 @@ impl Checker<'_> {
     ) -> bool {
         let name = self.interner.resolve(parameter.name).to_owned();
         match bound {
+            Bound::Sized { relaxed: false } => {
+                if self.is_sized(argument) {
+                    true
+                } else {
+                    self.report_unsized(span, argument, "type argument");
+                    false
+                }
+            }
+            Bound::Sized { relaxed: true } => true,
             Bound::Copy => {
                 if self.is_copy_with(argument, &self.env) {
                     true
@@ -410,6 +421,8 @@ impl Checker<'_> {
         let name = self.interner.resolve(parameter.name);
         match bound {
             Bound::Copy => format!("{name}: Copy"),
+            Bound::Sized { relaxed: true } => format!("{name}: ?Sized"),
+            Bound::Sized { relaxed: false } => format!("{name}: Sized"),
             Bound::Trait(trait_ref) => {
                 let trait_name = self.hir.definitions().name(trait_ref.trait_def);
                 let trait_name = self.interner.resolve(trait_name);

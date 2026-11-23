@@ -212,6 +212,16 @@ impl Lowering<'_> {
             .emit();
             return;
         }
+        if self.interner.resolve(name) == "Sized" {
+            self.error(
+                codes::E2099,
+                name_span,
+                "the trait name `Sized` is reserved for the compiler",
+            )
+            .help("use `Sized` only as a bound; the compiler derives it from the type structure")
+            .emit();
+            return;
+        }
         if self.hir.definitions().name(self.hir.drop_trait()) == name {
             self.error(
                 codes::E2066,

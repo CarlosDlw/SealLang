@@ -14,12 +14,13 @@ use crate::drop::DropImpls;
 use crate::fn_ptr::FnPtrDef;
 use crate::fn_sig::FnSigDef;
 use crate::generics::{
-    GenericParamDef, Generics, ParamEnv, ParamTy, TraitDef, TraitImplDef, TraitRef,
+    GenericParamDef, Generics, ParamEnv, ParamTy, Sizedness, TraitDef, TraitImplDef, TraitRef,
 };
 use crate::id::{
     AdtId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx,
 };
 use crate::kind::{FloatTy, IntTy, RawPtrKind, RefKind, TyKind, UintTy};
+use crate::metadata::PointerMetadata;
 
 /// The outer constructor of an impl target or trait goal.
 ///
@@ -124,6 +125,11 @@ pub struct TyCtxt {
     fn_ptr_interner: RefCell<FxHashMap<FnPtrDef, FnPtrId>>,
     params: RefCell<IndexVec<ParamTyId, ParamTy>>,
     param_interner: RefCell<FxHashMap<ParamTy, ParamTyId>>,
+    /// The final `Sized` state of each declared parameter.
+    ///
+    /// A parameter absent from this map is `Sized`, preserving the behavior of
+    /// every caller that creates a parameter directly in a unit test.
+    param_sizedness: RefCell<FxHashMap<ParamTyId, Sizedness>>,
     substs_arena: RefCell<IndexVec<SubstsId, Vec<TyId>>>,
     substs_interner: RefCell<FxHashMap<Vec<TyId>, SubstsId>>,
     generics: RefCell<FxHashMap<DefId, Generics>>,
@@ -224,9 +230,50 @@ impl TyCtxt {
         id
     }
 
+    /// Records the final `Sized` state of a declared parameter.
+    ///
+    /// Lowering calls this once after inline and `where` bounds are merged. A
+    /// later call replaces the state, which lets a test construct one parameter
+    /// and then exercise both answers.
+    pub fn set_param_sizedness(&self, param: ParamTyId, sizedness: Sizedness) {
+        self.param_sizedness.borrow_mut().insert(param, sizedness);
+    }
+
+    /// Returns the final `Sized` state of a declared parameter.
+    ///
+    /// The default is [`Sizedness::Sized`], so parameters created before the
+    /// bound pass or directly by a unit test keep the historical answer.
+    pub fn param_sizedness(&self, param: ParamTyId) -> Sizedness {
+        self.param_sizedness
+            .borrow()
+            .get(&param)
+            .copied()
+            .unwrap_or(Sizedness::Sized)
+    }
+
     /// Returns the declaration data of a type parameter.
     pub fn param_data(&self, param: ParamTyId) -> ParamTy {
         self.params.borrow()[param]
+    }
+
+    /// Returns how a pointer to `pointee` carries its metadata.
+    ///
+    /// The pointee's `Sized` answer is not enough: opaque types and C function
+    /// signatures are unsized but have thin pointers. A relaxed parameter has
+    /// no fixed metadata until monomorphization substitutes its argument.
+    pub fn pointer_metadata(&self, pointee: TyId) -> PointerMetadata {
+        match self.kind(pointee) {
+            TyKind::Str | TyKind::Slice { .. } => PointerMetadata::Length,
+            TyKind::Dyn { .. } => PointerMetadata::Vtable,
+            TyKind::Opaque { .. } | TyKind::FnSig(_) | TyKind::Error => PointerMetadata::Thin,
+            TyKind::Infer(_) => PointerMetadata::Unknown,
+            TyKind::Param(param) => match self.param_sizedness(param) {
+                Sizedness::Sized => PointerMetadata::Thin,
+                Sizedness::MaybeUnsized => PointerMetadata::Dependent(param),
+            },
+            _ if self.is_sized(pointee) => PointerMetadata::Thin,
+            _ => PointerMetadata::Unknown,
+        }
     }
 
     /// Returns the type standing for a declared parameter.
@@ -1059,7 +1106,7 @@ impl TyCtxt {
             | TyKind::Opaque { .. }
             | TyKind::FnSig(_)
             | TyKind::Infer(_) => false,
-            TyKind::Param(_) => true,
+            TyKind::Param(param) => self.param_sizedness(param) == Sizedness::Sized,
             // A function pointer is one machine word, whatever its signature
             // contains: the parameters and result describe calls, not storage.
             TyKind::FnPtr(_) => true,
@@ -1373,7 +1420,7 @@ mod tests {
     use seal_symbol::Interner;
 
     use super::TyCtxt;
-    use crate::{Bound, ParamEnv, TyId};
+    use crate::{Abi, Bound, FnSigDef, ParamEnv, PointerMetadata, Sizedness, TyId};
 
     fn def(index: u32) -> DefId {
         DefId::from_u32(index).expect("test definitions are small")
@@ -1506,6 +1553,45 @@ mod tests {
         ] {
             assert!(ctxt.is_copy(ty), "{ty:?} must be Copy");
         }
+    }
+
+    #[test]
+    fn pointer_metadata_separates_thin_fat_and_dependent_pointees() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let opaque = ctxt.opaque_ty(def(1), interner.intern("Opaque"));
+        let signature = ctxt.fn_sig_ty(FnSigDef {
+            abi: Abi::C,
+            params: Vec::new(),
+            ret: ctxt.unit_ty(),
+            variadic: false,
+        });
+        let object = ctxt.dyn_ty(def(2), ctxt.empty_substs());
+        let param = ctxt.push_param(def(3), def(4), 0, interner.intern("T"));
+        let param_ty = ctxt.param_ty(param);
+
+        assert_eq!(ctxt.pointer_metadata(int), PointerMetadata::Thin);
+        assert_eq!(ctxt.pointer_metadata(opaque), PointerMetadata::Thin);
+        assert_eq!(ctxt.pointer_metadata(signature), PointerMetadata::Thin);
+        assert_eq!(
+            ctxt.pointer_metadata(ctxt.str_ty()),
+            PointerMetadata::Length
+        );
+        assert_eq!(
+            ctxt.pointer_metadata(ctxt.slice_ty(int)),
+            PointerMetadata::Length
+        );
+        assert_eq!(ctxt.pointer_metadata(object), PointerMetadata::Vtable);
+        assert_eq!(ctxt.pointer_metadata(param_ty), PointerMetadata::Thin);
+        assert!(ctxt.is_sized(param_ty));
+
+        ctxt.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        assert!(!ctxt.is_sized(param_ty));
+        assert_eq!(
+            ctxt.pointer_metadata(param_ty),
+            PointerMetadata::Dependent(param)
+        );
     }
 
     #[test]

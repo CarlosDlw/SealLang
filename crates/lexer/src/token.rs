@@ -295,6 +295,11 @@ pub enum TokenKind {
     OrOr,
     /// `!`
     Bang,
+    /// `?`
+    ///
+    /// The parser accepts this token in bound position, where it introduces
+    /// the relaxed `?Sized` bound. It is not part of an expression grammar yet.
+    Question,
 
     /// `&`
     Amp,

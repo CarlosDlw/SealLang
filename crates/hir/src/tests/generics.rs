@@ -86,6 +86,57 @@ fn a_free_function_parameter_is_visible_in_every_annotation() {
 }
 
 #[test]
+fn sizedness_is_the_final_answer_after_inline_and_where_bounds() {
+    let (fixture, hir) = lower_clean(
+        "trait Marker {}\n\
+         func f<T: ?Sized, U: Sized, V: ?Sized + Copy, W: Copy + ?Sized, \
+         X: ?Sized + Marker, Y>(t: *T, u: *U, v: *V, w: *W, x: *X, y: *Y) \
+         where Y: ?Sized {}",
+    );
+    let (definition, _) = function(&fixture, &hir, "f");
+    let cases = [
+        ("T", false),
+        ("U", true),
+        ("V", true),
+        ("W", true),
+        ("X", false),
+        ("Y", false),
+    ];
+    for (name, expected) in cases {
+        let ty = param_ty(&hir, param(&fixture, &hir, definition, name));
+        assert_eq!(hir.ty_ctxt().is_sized(ty), expected, "parameter {name}");
+    }
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn duplicate_relaxed_sized_across_inline_and_where_is_rejected() {
+    let fixture = Fixture::new("func f<T: ?Sized>(value: *T) where T: ?Sized {}");
+    let _ = fixture.lower();
+    fixture.expect("E2098", "written more than once");
+}
+
+#[test]
+fn sized_trait_declarations_are_rejected_but_type_names_remain_legal() {
+    let fixture = Fixture::new("trait Sized {}");
+    let _ = fixture.lower();
+    fixture.expect("E2099", "reserved for the compiler");
+
+    let (fixture, hir) = lower_clean(
+        "struct Sized { value: i32 }\n\
+         func main() -> Sized { Sized { value: 1 } }",
+    );
+    let _ = named_type(&fixture, &hir, "Sized", DefKind::Struct);
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn sized_remains_an_identifier_outside_bound_position() {
+    let (fixture, hir) = lower_clean("func main() -> i32 { let Sized = 1; Sized }");
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
 fn struct_and_enum_parameters_are_visible_in_every_field() {
     let (fixture, hir) = lower_clean(
         "struct Pair<T, U> { first: T, second: *U, tuple: (T, U), array: [T; 2] } \

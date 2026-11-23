@@ -30,6 +30,7 @@ fn every_operator_has_a_token() {
         ("&&", TokenKind::AndAnd),
         ("||", TokenKind::OrOr),
         ("!", TokenKind::Bang),
+        ("?", TokenKind::Question),
         ("&", TokenKind::Amp),
         ("|", TokenKind::Pipe),
         ("^", TokenKind::Caret),
@@ -68,6 +69,38 @@ fn every_operator_has_a_token() {
         assert_eq!(kinds[0], expected, "token for {source:?}");
         assert_eq!(kinds[1], TokenKind::Eof);
     }
+}
+
+#[test]
+fn question_mark_is_a_token() {
+    let fixture = Fixture::new("?Sized");
+    let lexed = fixture.lex();
+    fixture.assert_clean();
+    assert_eq!(
+        fixture.kinds(&lexed),
+        [
+            TokenKind::Question,
+            TokenKind::Ident(fixture.interner.intern("Sized")),
+            TokenKind::Eof,
+        ]
+    );
+}
+
+#[test]
+fn question_mark_does_not_consume_the_next_token() {
+    let fixture = Fixture::new("? + ?Sized");
+    let lexed = fixture.lex();
+    fixture.assert_clean();
+    assert_eq!(
+        fixture.kinds(&lexed),
+        [
+            TokenKind::Question,
+            TokenKind::Plus,
+            TokenKind::Question,
+            TokenKind::Ident(fixture.interner.intern("Sized")),
+            TokenKind::Eof,
+        ]
+    );
 }
 
 #[test]

@@ -118,6 +118,76 @@ fn inline_bounds_and_where_predicates_keep_their_kinds() {
 }
 
 #[test]
+fn sized_and_relaxed_sized_bounds_parse_in_every_order() {
+    let (fixture, ast) = parse_clean(
+        "func f<T: ?Sized, U: Sized, V: ?Sized + Copy, W: Copy + ?Sized, \
+         X: ?Sized + Trait<U>, Y>(t: *T, u: *U, v: *V, w: *W, x: *X, y: *Y) \
+         where Y: ?Sized {}",
+    );
+    assert_invariants(&fixture, &ast);
+    let declaration = sole_function(&ast);
+    let cases = [
+        (0, 0, true),
+        (1, 0, false),
+        (2, 0, true),
+        (3, 1, true),
+        (4, 0, true),
+    ];
+    for (parameter_index, bound_index, relaxed) in cases {
+        let parameter = ast.generic_param(declaration.generics.params[parameter_index]);
+        assert!(
+            matches!(
+                ast.bound(parameter.bounds[bound_index]).kind,
+                BoundKind::Sized { relaxed: found } if found == relaxed
+            ),
+            "parameter {parameter_index}, bound {bound_index}"
+        );
+    }
+    let y = ast.generic_param(declaration.generics.params[5]);
+    assert!(y.bounds.is_empty());
+    let predicate = &declaration.where_clause.predicates[0];
+    assert!(matches!(
+        ast.bound(predicate.bounds[0]).kind,
+        BoundKind::Sized { relaxed: true }
+    ));
+}
+
+#[test]
+fn malformed_sized_bounds_are_rejected() {
+    let fixture = Fixture::new("func f<T: ?>(value: T) {}");
+    let _ = fixture.parse();
+    fixture.expect("E2099", "followed by `Sized`");
+
+    let fixture = Fixture::new("func f<T: ?Copy>(value: T) {}");
+    let _ = fixture.parse();
+    fixture.expect("E2099", "only introduce the `Sized` bound");
+
+    let fixture = Fixture::new("func f<T: ?Trait>(value: T) {}");
+    let _ = fixture.parse();
+    fixture.expect("E2099", "only introduce the `Sized` bound");
+
+    let fixture = Fixture::new("func f<T: Sized<i32>>(value: T) {}");
+    let _ = fixture.parse();
+    fixture.expect("E2099", "does not take type arguments");
+}
+
+#[test]
+fn relaxed_sized_is_rejected_in_non_parameter_positions() {
+    let fixture = Fixture::new("trait Tr: ?Sized {}");
+    let _ = fixture.parse();
+    fixture.expect("E2099", "only allowed on a generic type parameter");
+}
+
+#[test]
+fn duplicate_relaxed_sized_is_rejected_once() {
+    let fixture = Fixture::new("func f<T: ?Sized + ?Sized>(value: *T) {}");
+    let ast = fixture.parse();
+    fixture.expect("E2098", "written more than once");
+    let parameter = ast.generic_param(sole_function(&ast).generics.params[0]);
+    assert_eq!(parameter.bounds.len(), 1);
+}
+
+#[test]
 fn nested_generic_types_split_shr_into_two_closers() {
     let (fixture, ast) = parse_clean(
         "struct Wrapper<T> { value: T } \

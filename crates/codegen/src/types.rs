@@ -21,7 +21,10 @@ use seal_hash::FxHashMap;
 use seal_index::Idx;
 use seal_layout::{Layout, LayoutCtxt, LayoutError};
 use seal_symbol::Interner;
-use seal_ty::{AdtId, AdtKind, FloatTy, IntTy, SubstsId, TupleId, TyCtxt, TyId, TyKind, UintTy};
+use seal_ty::{
+    AdtId, AdtKind, FloatTy, IntTy, PointerMetadata, SubstsId, TupleId, TyCtxt, TyId, TyKind,
+    UintTy,
+};
 
 use crate::c_abi::{CAbi, CAggregate, CParam, CParamKind, CReturn, CSignature, CoercedPart};
 use crate::error::CodegenError;
@@ -193,7 +196,7 @@ impl<'ctx> TypeMapper<'ctx> {
                 FloatTy::F64 => self.context.f64_type(),
             }),
             TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
-                self.pointer_type(pointee)
+                self.pointer_type(pointee)?
             }
             // A Seal function pointer is one opaque pointer. The signature is
             // checked before code generation and only shapes the call.
@@ -249,14 +252,22 @@ impl<'ctx> TypeMapper<'ctx> {
 
     /// Returns the LLVM type of a pointer to `pointee`.
     ///
-    /// References and raw pointers share one representation: an opaque
-    /// pointer, a `{ data, length }` pair for `str` and slices, and a
-    /// `{ data, vtable }` pair for trait objects.
-    fn pointer_type(&self, pointee: TyId) -> BasicTypeEnum<'ctx> {
-        match self.tcx.kind(pointee) {
-            TyKind::Str | TyKind::Slice { .. } => BasicTypeEnum::StructType(self.fat_pointer),
-            TyKind::Dyn { .. } => BasicTypeEnum::StructType(self.dyn_pointer),
-            _ => BasicTypeEnum::PointerType(self.pointer()),
+    /// References and raw pointers share one representation: an opaque pointer,
+    /// a `{ data, length }` pair for `str` and slices, and a `{ data, vtable }`
+    /// pair for trait objects. Opaque types and C signatures are unsized but
+    /// thin. A dependent parameter must have been substituted before emission;
+    /// guessing either shape here would corrupt the ABI.
+    fn pointer_type(&self, pointee: TyId) -> Result<BasicTypeEnum<'ctx>, CodegenError> {
+        match self.tcx.pointer_metadata(pointee) {
+            PointerMetadata::Thin => Ok(BasicTypeEnum::PointerType(self.pointer())),
+            PointerMetadata::Length => Ok(BasicTypeEnum::StructType(self.fat_pointer)),
+            PointerMetadata::Vtable => Ok(BasicTypeEnum::StructType(self.dyn_pointer)),
+            PointerMetadata::Dependent(_) => Err(CodegenError::internal(
+                "a pointer with dependent metadata reached code generation",
+            )),
+            PointerMetadata::Unknown => Err(CodegenError::internal(
+                "a pointer to an unresolved type reached code generation",
+            )),
         }
     }
 
