@@ -748,17 +748,66 @@ mod tests {
         let int = ctxt.int_ty(IntTy::I32);
         let slice = ctxt.slice_ty(int);
         let object = ctxt.dyn_ty(def(3), ctxt.empty_substs());
-        let layout = LayoutCtxt::new(&ctxt, 64);
         let concrete = [int, ctxt.str_ty(), slice, object];
-        let expected = [
-            Layout::new(8, 8),
-            Layout::new(16, 8),
-            Layout::new(16, 8),
-            Layout::new(16, 8),
-        ];
-        for (argument, expected) in concrete.into_iter().zip(expected) {
-            let shared = ctxt.adt_ty_with(adt, ctxt.substs(&[argument]));
-            assert_eq!(layout.layout_of(shared), Ok(expected));
+        // The documented per-instance sizes: one word for a sized argument and
+        // two for a length or vtable at both supported pointer widths.
+        for (width, expected) in [
+            (
+                64,
+                [
+                    Layout::new(8, 8),
+                    Layout::new(16, 8),
+                    Layout::new(16, 8),
+                    Layout::new(16, 8),
+                ],
+            ),
+            (
+                32,
+                [
+                    Layout::new(4, 4),
+                    Layout::new(8, 4),
+                    Layout::new(8, 4),
+                    Layout::new(8, 4),
+                ],
+            ),
+        ] {
+            let layout = LayoutCtxt::new(&ctxt, width);
+            for (argument, expected) in concrete.iter().copied().zip(expected) {
+                let shared = ctxt.adt_ty_with(adt, ctxt.substs(&[argument]));
+                assert_eq!(layout.layout_of(shared), Ok(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_aggregates_to_a_relaxed_parameter_are_dependent() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let param = ctxt.push_param(def(1), def(0), 0, interner.intern("T"));
+        ctxt.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        let param_ty = ctxt.param_ty(param);
+        let pointer = ctxt.ref_ty(param_ty);
+        let array = ctxt.array_ty(pointer, 3);
+        let tuple = ctxt.tuple_ty(&[pointer, ctxt.int_ty(IntTy::I32)]);
+        let adt = ctxt.push_adt(def(2), interner.intern("Holder"), AdtKind::Struct);
+        ctxt.set_generic_count(adt, 1);
+        ctxt.fill_adt(
+            adt,
+            vec![FieldDef {
+                def: def(3),
+                name: Some(interner.intern("pointer")),
+                ty: pointer,
+            }],
+        );
+        let holder = ctxt.adt_ty_with(adt, ctxt.substs(&[param_ty]));
+
+        let layout = LayoutCtxt::new(&ctxt, 64);
+        for ty in [pointer, array, tuple, holder] {
+            assert_eq!(
+                layout.layout_of(ty),
+                Err(LayoutError::Dependent(param_ty)),
+                "{ty:?} must not fabricate a size"
+            );
         }
     }
 

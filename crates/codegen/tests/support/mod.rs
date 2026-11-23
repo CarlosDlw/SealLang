@@ -208,7 +208,14 @@ fn compile_for_target_with_runtime_and_links(
     // reported by collection and then surfaces through entry-point validation,
     // which is exactly what the entry-point test exercises. Every successful
     // test still asserts the code generation result below.
-    let mono = seal_mono::collect(&hir, &mir, &constants, session.diag(), session.interner());
+    let mono = seal_mono::collect(
+        &hir,
+        &mir,
+        &constants,
+        session.diag(),
+        session.interner(),
+        session.target().pointer_width(),
+    );
     if !session.diag().has_errors() {
         mono.validate(&hir)
             .expect("monomorphization preserves its invariants");

@@ -307,10 +307,14 @@ The ABI is defined by the language, not by a C header:
   displayed type name becomes a private string constant and the result is its
   fat pointer. `size_of::<T>()` and `align_of::<T>()` read the target's
   `LayoutCtxt` and emit a `usize` constant, so they agree with every aggregate
-  and allocation layout.
+  and allocation layout. A generic instance evaluates them after substitution,
+  which is what makes `size_of::<*T>()` one or two words per concrete pointee.
 - A `*raw T` or `*raw mut T` has the same one-word representation as a
   reference when the pointee is sized, and the same two-word `{ data, metadata }`
-  representation when the pointee is `str`, a slice, or a trait object. The kind
+  representation when the pointee is `str`, a slice, or a trait object. An
+  opaque type or C signature is thin. A pointee that was a relaxed parameter is
+  already substituted when the function is emitted, so the backend never has to
+  choose a shape. The kind
   is a static permission; copying the value copies the pointer, not the
   pointee. `addr`, `expose_addr`, `with_addr`, explicit casts, equality, and
   `offset_from` are the only operations that observe the address numerically.
@@ -323,7 +327,10 @@ The ABI is defined by the language, not by a C header:
   a `Projection::RawDeref`; writing through it emits no drop of the old value.
 - A `*T` or `*mut T` is one pointer-sized word: both kinds share a
   representation and differ only in the checks they enable, so the kind costs
-  nothing at run time. The backend marks an exclusive-reference parameter
+  nothing at run time. A `?Sized` parameter fixes that word, or the two-word fat
+  shape, in each instance; no generic dictionary or runtime metadata word is
+  added, and a pointer whose metadata is still `Dependent` is rejected before
+  emission. The backend marks an exclusive-reference parameter
   `noalias` only when borrow checking proved the whole program upholds its
   exclusive grant: the function body never reaches storage through a reference
   of unknown target, a raw-memory operation, or a dynamic call, and every call

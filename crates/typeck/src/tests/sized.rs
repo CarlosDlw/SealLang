@@ -82,6 +82,70 @@ fn a_relaxed_parameter_is_still_rejected_by_value() {
 }
 
 #[test]
+fn pointer_layout_queries_accept_a_relaxed_parameter() {
+    let source = format!(
+        "{SHAPE} \
+         func span<T: ?Sized>() -> usize {{ size_of::<*T>() + align_of::<*T>() }} \
+         func sized() -> usize {{ span::<i32>() }} \
+         func text() -> usize {{ span::<str>() }} \
+         func bytes() -> usize {{ span::<[u8]>() }} \
+         func object() -> usize {{ span::<dyn Shape>() }} \
+         func concrete() -> usize {{ size_of::<*str>() + align_of::<*[u8]>() }}"
+    );
+    check_clean(&source);
+}
+
+#[test]
+fn a_value_layout_query_rejects_a_relaxed_parameter() {
+    let source = "\
+        func size<T: ?Sized>() -> usize { size_of::<T>() } \
+         func align<T: ?Sized>() -> usize { align_of::<T>() }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3010", "size query");
+    fixture.expect("E3010", "alignment query");
+}
+
+#[test]
+fn pointer_shaped_aggregates_accept_every_unsized_argument() {
+    let source = format!(
+        "{SHAPE} \
+         struct Single<T: ?Sized> {{ pointer: *T }} \
+         enum Slot<T: ?Sized> {{ Empty, Full {{ pointer: *T }} }} \
+         func array<T: ?Sized>(value: [*T; 3]) -> [*T; 3] {{ value }} \
+         func tuple<T: ?Sized>(value: (*T, i32)) -> (*T, i32) {{ value }} \
+         func use_all(text: *str, bytes: *[u8], object: *dyn Shape) {{ \
+             let single: Single<str> = Single {{ pointer: text }}; \
+             let slot: Slot<[u8]> = Slot::Full {{ pointer: bytes }}; \
+             let empty: Slot<dyn Shape> = Slot::Empty; \
+             let pointers = array::<dyn Shape>([object, object, object]); \
+             let pair = tuple::<str>((text, 1)); \
+             let size = size_of::<Single<dyn Shape>>(); \
+         }}"
+    );
+    check_clean(&source);
+}
+
+#[test]
+fn an_opaque_type_may_be_a_relaxed_type_argument() {
+    let source = "\
+        extern type Handle; \
+         struct Raw<T: ?Sized> { pointer: *raw T } \
+         func main() -> i32 { let holder: Raw<Handle>; 0 }";
+    check_clean(source);
+}
+
+#[test]
+fn a_sized_parameter_still_rejects_an_opaque_argument() {
+    let source = r#"
+        extern type Handle;
+        extern "c" { func make() -> *raw mut Handle; }
+        func take<T>(pointer: *raw mut T) -> i32 { 0 }
+        func main() -> i32 { unsafe { take::<Handle>(make()) } }"#;
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3010", "unsized type `Handle`");
+}
+
+#[test]
 fn pointer_storage_around_a_relaxed_parameter_is_accepted() {
     let source = "\
         struct Holder<T: ?Sized> { pointer: *T } \

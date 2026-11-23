@@ -22,11 +22,17 @@ impl Lowering<'_> {
     ///
     /// Bound arguments use `E2054` because an unknown name there is most often a
     /// missing type parameter; ordinary annotations keep `E2002`.
+    ///
+    /// `opaque_allowed` is set only where naming the type does not lay it out:
+    /// the pointee of a raw pointer, which Seal never reads, and a generic type
+    /// argument, whose layout the instantiation decides. Every other position
+    /// still reports `E3087` for an opaque type and `E3089` for a C function
+    /// signature.
     pub(super) fn lower_type_inner(
         &mut self,
         ty: TypeId,
         unknown_parameter: bool,
-        behind_raw_pointer: bool,
+        opaque_allowed: bool,
     ) -> TyId {
         match self.ast.ty(ty).kind.clone() {
             TypeKind::Primitive(primitive) => {
@@ -87,7 +93,7 @@ impl Lowering<'_> {
                         generic_args,
                         last.name_span,
                         span,
-                        behind_raw_pointer,
+                        opaque_allowed,
                     );
                 }
                 let name = self.interner.resolve(last.name);
@@ -149,13 +155,16 @@ impl Lowering<'_> {
                 ..
             } => {
                 let span = self.ast.ty(ty).span;
-                if !behind_raw_pointer {
+                if !opaque_allowed {
                     self.error(
                         codes::E3089,
                         span,
                         "a C function signature must appear behind `*raw`",
                     )
-                    .help("write `*raw extern \"c\" func(...)` for a callable C function pointer")
+                    .help(
+                        "write `*raw extern \"c\" func(...)` for a callable C function pointer, \
+                         or name it as a generic type argument",
+                    )
                     .emit();
                 }
                 let abi_name = self.interner.resolve(abi);
@@ -282,7 +291,7 @@ impl Lowering<'_> {
                         path.args.as_ref(),
                         path.name_span,
                         span,
-                        behind_raw_pointer,
+                        opaque_allowed,
                     );
                 }
                 if self.trait_exists(symbol) {
@@ -392,7 +401,7 @@ impl Lowering<'_> {
         args: Option<&seal_ast::GenericArgs>,
         name_span: seal_span::Span,
         span: seal_span::Span,
-        behind_raw_pointer: bool,
+        opaque_allowed: bool,
     ) -> TyId {
         self.warn_deprecated(definition, name_span);
         if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
@@ -401,17 +410,18 @@ impl Lowering<'_> {
         if self.hir.definitions().kind(definition) == seal_def::DefKind::OpaqueType {
             let name = self.hir.definitions().name(definition);
             let opaque = self.hir.ty_ctxt().opaque_ty(definition, name);
-            if behind_raw_pointer {
+            if opaque_allowed {
                 return opaque;
             }
             let display = self.interner.resolve(name).to_owned();
             self.error(
                 codes::E3087,
                 span,
-                format!("the opaque type `{display}` can only appear behind a raw pointer"),
+                format!("the opaque type `{display}` has no size or alignment"),
             )
             .help(format!(
-                "write `*raw {display}` or `*raw mut {display}` and let C own the storage"
+                "keep the value behind `*raw {display}` or `*raw mut {display}` and let C own \
+                 the storage"
             ))
             .emit();
             return self.hir.ty_ctxt_mut().error_ty();

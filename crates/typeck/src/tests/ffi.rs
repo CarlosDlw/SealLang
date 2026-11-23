@@ -185,7 +185,7 @@ fn an_opaque_parameter_and_return_are_rejected() {
         extern type FILE;
         func take(file: FILE) -> FILE { file }"#;
     let (fixture, _, _) = check_errors(source);
-    fixture.expect("E3087", "only appear behind a raw pointer");
+    fixture.expect("E3087", "has no size or alignment");
 }
 
 #[test]
@@ -194,14 +194,14 @@ fn an_opaque_type_cannot_be_stored_by_value() {
         extern type FILE;
         func main() { let file: FILE; }"#;
     let (fixture, _, _) = check_errors(source);
-    fixture.expect("E3087", "only appear behind a raw pointer");
+    fixture.expect("E3087", "has no size or alignment");
 }
 
 #[test]
 fn c_void_cannot_be_stored_by_value() {
     let source = r#"func main() { let value: c_void; }"#;
     let (fixture, _, _) = check_errors(source);
-    fixture.expect("E3087", "only appear behind a raw pointer");
+    fixture.expect("E3087", "has no size or alignment");
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn an_opaque_field_is_rejected() {
         extern struct Holder { file: FILE }
         func main() {}"#;
     let (fixture, _, _) = check_errors(source);
-    fixture.expect("E3087", "only appear behind a raw pointer");
+    fixture.expect("E3087", "has no size or alignment");
 }
 
 #[test]

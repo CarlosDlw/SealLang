@@ -129,7 +129,10 @@ impl<T: Copy> Convert<T> for Labeled<T> {
 - Bounds are `Sized`/`?Sized`, `Copy` (structural, checked against the concrete
   type), or a trait reference such as `Convert<U>` (closed-world: the program
   must contain one matching impl). `?Sized` lets a parameter accept `str`, slices,
-  and trait objects behind a pointer; it never makes the value storable.
+  and trait objects behind a pointer; it never makes the value storable, because
+  it relaxes only the pointer's metadata. An opaque `extern type` may be named
+  as a type argument, but the instantiation is rejected (`E3108`) when a safe
+  `*T` or `*mut T` would point at it; a `*raw T` stays legal.
 - `Self` is the implicit first parameter of a trait and the concrete self type
   in an impl; it is rejected in a free function.
 - A method inside an impl or trait inherits its parent's parameters; it may
@@ -160,6 +163,15 @@ Each instantiation is a distinct concrete type. `Pair<i32, bool>` and
 through a reference (`*Node<T>` or an enum holding one), so every layout stays
 finite. Type arguments have no runtime representation: they cost nothing at run
 time and are not stored in the value.
+
+A pointer to a relaxed parameter has no single layout. `*T` is one word when the
+instance supplies a sized argument and two words when it supplies `str`, a
+slice, or a trait object, so the instance decides the size, alignment, and ABI.
+The generic body never guesses: `size_of::<*T>()` and `align_of::<*T>()` are
+per-instance constants, `size_of::<T>()` stays rejected (`E3010`), and a layout
+that only overflows the target address space after substitution is `E3023`.
+Every other pre-instantiation query that would need the size returns
+`LayoutError::Dependent` instead of a word count.
 
 The costs are compile time and binary size. Every reachable instance is emitted
 once, a generic call resolves to a direct call, and no allocation, boxing, or
@@ -525,7 +537,10 @@ loan, so the pointee stays borrowed until the last use of every copy. Neither
 kind supports arithmetic, pointer casts, or null values. A reference is a machine
 pointer, except `*str`, `*[T]`, and `*mut [T]`, which are two-word fat pointers
 holding a data address and a length, and `*dyn Trait`/`*mut dyn Trait`, whose
-second word addresses the vtable.
+second word addresses the vtable. A pointer to a `?Sized` parameter takes the
+shape of its concrete instance: thin for `i32` or an opaque handle,
+`{ data, length }` for `str` or a slice, and `{ data, vtable }` for a trait
+object.
 
 Borrowing writes the place, not the type: `&place` creates `*T` and
 `&mut place` creates `*mut T`. `&mut place` requires a writable place — a `mut`
@@ -1719,7 +1734,8 @@ Layout is deterministic and defined by the language, not by the host C ABI:
    `char` is 4 bytes, and every integer and float has its width.
 2. Every reference uses the target pointer width. `*str` is two words: data and
    length, both pointer-sized. `*dyn Trait` and `*mut dyn Trait` are two words:
-   data and vtable, both pointer-sized.
+   data and vtable, both pointer-sized. A pointer to a `?Sized` parameter has
+   the layout of its concrete argument and none before instantiation.
 3. Fields and tuple elements keep declaration order; there is no reordering,
    packing, or overlapping. Each field starts at the next multiple of its
    alignment.

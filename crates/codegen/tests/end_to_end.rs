@@ -2139,3 +2139,23 @@ fn a_reference_unsizes_into_a_raw_trait_object() {
         }";
     assert_exit_at_both_levels(source, 42, "raw-dyn-cast");
 }
+
+#[test]
+fn a_generic_pointer_layout_query_is_specialized_per_instance() {
+    let source = "\
+        trait Marker {}
+        struct Point { value: i32 }
+        impl Marker for Point {}
+        func span<T: ?Sized>() -> usize { size_of::<*T>() + align_of::<*T>() }
+        func main() -> i32 {
+            let word = size_of::<usize>();
+            let thin = word + word;
+            let fat = word * 2 + word;
+            if span::<i32>() != thin { return 1; }
+            if span::<str>() != fat { return 2; }
+            if span::<[u8]>() != fat { return 3; }
+            if span::<dyn Marker>() != fat { return 4; }
+            0
+        }";
+    assert_exit_at_both_levels(source, 0, "sized-pointer-layout");
+}

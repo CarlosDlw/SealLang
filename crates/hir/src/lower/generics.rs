@@ -689,14 +689,18 @@ impl Lowering<'_> {
         if args.args.len() != expected {
             self.report_argument_count(args, expected);
             for argument in &args.args {
-                let _ = self.lower_type_inner(*argument, unknown_parameter, false);
+                let _ = self.lower_type_inner(*argument, unknown_parameter, true);
             }
             return None;
         }
+        // A type argument is not laid out where it is named: the declaration
+        // decides whether the argument is stored, and a relaxed parameter keeps
+        // it behind a pointer. An opaque type or C signature is therefore
+        // allowed here, and monomorphization rejects a safe reference to it.
         let lowered: Vec<TyId> = args
             .args
             .iter()
-            .map(|argument| self.lower_type_inner(*argument, unknown_parameter, false))
+            .map(|argument| self.lower_type_inner(*argument, unknown_parameter, true))
             .collect();
         Some(self.hir.ty_ctxt().substs(&lowered))
     }
@@ -717,7 +721,7 @@ impl Lowering<'_> {
         let lowered: Vec<TyId> = args
             .args
             .iter()
-            .map(|argument| self.lower_type_inner(*argument, false, false))
+            .map(|argument| self.lower_type_inner(*argument, false, true))
             .collect();
         valid.then(|| self.hir.ty_ctxt().substs(&lowered))
     }

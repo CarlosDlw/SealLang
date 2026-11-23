@@ -229,6 +229,11 @@ impl MonoProgram {
     }
 
     /// Checks every instance, vtable, and coercion invariant.
+    ///
+    /// Collection also compares each instance's concrete layout with the target
+    /// address space. That check needs the target's pointer width, so it runs
+    /// where the width is known and reports `E3023`; every invariant here is
+    /// width-independent.
     pub fn validate(&self, hir: &seal_hir::Hir) -> Result<(), MonoValidationError> {
         for instance in &self.instances {
             instance.validate(hir, self)?;

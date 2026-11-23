@@ -73,6 +73,75 @@ fn a_leftover_type_parameter_is_rejected() {
     );
 }
 
+/// A program with one specialized instance of a relaxed pointer parameter and
+/// an opaque type that no source position stores.
+const RELAXED_POINTER: &str = "\
+    extern type Handle;\n\
+    func identity<T: ?Sized>(value: *T) -> *T { value }\n\
+    func main() -> i32 {\n\
+        let value = 1;\n\
+        let pointer = &value;\n\
+        let copy = identity::<i32>(pointer);\n\
+        0\n\
+    }";
+
+#[test]
+fn a_relaxed_pointer_instance_validates() {
+    let (_fixture, hir, _mir, program) = collect_clean(RELAXED_POINTER);
+    program
+        .validate(&hir)
+        .expect("a specialized pointer instance is valid");
+}
+
+#[test]
+fn a_surviving_dependent_pointer_is_rejected() {
+    let (fixture, hir, _mir, program) = collect_clean(RELAXED_POINTER);
+    let mut mono = instance(&program, "identity<i32>", &hir, fixture.interner());
+    let parameter = hir
+        .flattened_generics(mono.instance.def)
+        .first()
+        .expect("identity is generic")
+        .param;
+    let param_ty = hir.ty_ctxt().param_ty(parameter);
+    mono.body.locals[Body::return_local()].ty = hir.ty_ctxt().ref_ty(param_ty);
+    let malformed = program_with(mono);
+    assert!(matches!(
+        malformed.validate(&hir),
+        Err(MonoValidationError::DependentPointer { .. })
+    ));
+}
+
+#[test]
+fn an_unsized_local_is_rejected() {
+    let (fixture, hir, _mir, program) = collect_clean(RELAXED_POINTER);
+    let mut mono = instance(&program, "identity<i32>", &hir, fixture.interner());
+    mono.body.locals[Body::return_local()].ty = hir.ty_ctxt().str_ty();
+    let malformed = program_with(mono);
+    assert!(matches!(
+        malformed.validate(&hir),
+        Err(MonoValidationError::UnsizedValue { .. })
+    ));
+}
+
+#[test]
+fn a_safe_reference_to_an_opaque_type_is_rejected() {
+    let (_fixture, hir, _mir, program) = collect_clean(RELAXED_POINTER);
+    let (definition, name) = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| matches!(data.kind, seal_def::DefKind::OpaqueType))
+        .map(|(id, data)| (id, data.name))
+        .expect("the opaque type is declared");
+    let mut mono = instance(&program, "identity<i32>", &hir, _fixture.interner());
+    let opaque = hir.ty_ctxt().opaque_ty(definition, name);
+    mono.body.locals[Body::return_local()].ty = hir.ty_ctxt().ref_ty(opaque);
+    let malformed = program_with(mono);
+    assert!(matches!(
+        malformed.validate(&hir),
+        Err(MonoValidationError::OpaqueReference { .. })
+    ));
+}
+
 #[test]
 fn a_leftover_inference_variable_is_rejected() {
     let (fixture, hir, _mir, program) = collect_clean(

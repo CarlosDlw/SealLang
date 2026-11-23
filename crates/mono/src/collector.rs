@@ -8,6 +8,7 @@ use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_hir::Hir;
 use seal_index::{Idx, IndexVec};
+use seal_layout::{LayoutCtxt, LayoutError};
 use seal_mir::{
     Body, BodyKind, Constant, IntrinsicReceiver, Mir, Operand, Place, PlaceRoot, Rvalue,
     StatementKind, TerminatorKind, place_ty,
@@ -20,6 +21,7 @@ use crate::drop::{self, DropGlueEntry};
 use crate::error::MonoError;
 use crate::id::{DropGlueId, InstanceId, VtableId};
 use crate::substitute::{self, BodyEvent, SpecializedBody};
+use crate::validate::{self, ConcreteDefect};
 use crate::vtable::{self, MonoVTable, VtableKey};
 use crate::{Collected, MonoMir, MonoProgram};
 
@@ -85,14 +87,27 @@ struct Pending {
 }
 
 /// Collects every instance reachable from the non-generic roots.
+///
+/// `pointer_width` is the target's pointer width in bits. A dependent layout
+/// only becomes concrete here, so this is the first phase that can compare an
+/// instance's real size with the target address space.
 pub fn collect(
     hir: &Hir,
     mir: &Mir,
     constants: &ConstProgram,
     dcx: &DiagCtxt,
     interner: &Interner,
+    pointer_width: u8,
 ) -> MonoProgram {
-    collect_with(hir, mir, constants, dcx, interner, Limits::DEFAULT)
+    collect_with(
+        hir,
+        mir,
+        constants,
+        dcx,
+        interner,
+        Limits::DEFAULT,
+        pointer_width,
+    )
 }
 
 /// Collects every reachable instance using a caller-provided specializer.
@@ -102,24 +117,30 @@ pub fn collect(
 /// definition lets an incremental caller name the exact body query the
 /// specialization depends on. Diagnostics emitted by the specializer are the
 /// caller's responsibility; the collector reports only graph-level errors.
+/// `pointer_width` is the target's pointer width in bits, used for the concrete
+/// layout checks that only become possible after substitution.
 pub fn collect_with_specializer<F>(
     hir: &Hir,
     mir: &Mir,
     constants: &ConstProgram,
     dcx: &DiagCtxt,
     interner: &Interner,
+    pointer_width: u8,
     mut specialize: F,
 ) -> MonoProgram
 where
     F: FnMut(Instance, seal_def::DefId, &Body) -> SpecializedBody,
 {
-    collect_with_specializer_and_limits(
-        hir,
-        mir,
-        constants,
-        dcx,
-        interner,
-        Limits::DEFAULT,
+    run_collection(
+        Request {
+            hir,
+            mir,
+            constants,
+            dcx,
+            interner,
+            limits: Limits::DEFAULT,
+            pointer_width,
+        },
         &mut specialize,
     )
 }
@@ -132,27 +153,46 @@ pub(crate) fn collect_with(
     dcx: &DiagCtxt,
     interner: &Interner,
     limits: Limits,
+    pointer_width: u8,
 ) -> MonoProgram {
-    collect_with_specializer_and_limits(
+    run_collection(
+        Request {
+            hir,
+            mir,
+            constants,
+            dcx,
+            interner,
+            limits,
+            pointer_width,
+        },
+        &mut |instance, _owner, body| substitute::specialize(hir, dcx, interner, body, instance),
+    )
+}
+
+/// Everything one collection needs besides the specializer.
+struct Request<'a> {
+    hir: &'a Hir,
+    mir: &'a Mir,
+    constants: &'a ConstProgram,
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    limits: Limits,
+    pointer_width: u8,
+}
+
+fn run_collection(
+    request: Request<'_>,
+    specialize: &mut dyn FnMut(Instance, seal_def::DefId, &Body) -> SpecializedBody,
+) -> MonoProgram {
+    let Request {
         hir,
         mir,
         constants,
         dcx,
         interner,
         limits,
-        &mut |instance, _owner, body| substitute::specialize(hir, dcx, interner, body, instance),
-    )
-}
-
-fn collect_with_specializer_and_limits(
-    hir: &Hir,
-    mir: &Mir,
-    constants: &ConstProgram,
-    dcx: &DiagCtxt,
-    interner: &Interner,
-    limits: Limits,
-    specialize: &mut dyn FnMut(Instance, seal_def::DefId, &Body) -> SpecializedBody,
-) -> MonoProgram {
+        pointer_width,
+    } = request;
     let mut collector = Collector {
         specialize,
         hir,
@@ -161,6 +201,7 @@ fn collect_with_specializer_and_limits(
         dcx,
         interner,
         limits,
+        pointer_width,
         ids: FxHashMap::default(),
         queue: VecDeque::new(),
         bodies: Vec::new(),
@@ -192,6 +233,8 @@ struct Collector<'a> {
     dcx: &'a DiagCtxt,
     interner: &'a Interner,
     limits: Limits,
+    /// The target's pointer width in bits, used for concrete layout checks.
+    pointer_width: u8,
     specialize: &'a mut dyn FnMut(Instance, seal_def::DefId, &Body) -> SpecializedBody,
     ids: FxHashMap<Instance, InstanceId>,
     queue: VecDeque<Pending>,
@@ -310,6 +353,7 @@ impl Collector<'_> {
             return;
         };
         let specialized = (self.specialize)(pending.instance, pending.instance.def, body);
+        self.check_concrete(&specialized.body, &pending);
         self.scan_body(&specialized.body, &pending.chain);
         self.bodies[pending.id.index() as usize] = Some(MonoMir {
             instance: pending.instance,
@@ -787,6 +831,103 @@ impl Collector<'_> {
             drop_glues: glues,
             drop_glue_ids: glue_ids,
         })
+    }
+
+    /// Checks a specialized body against the concrete layout rules.
+    ///
+    /// Two failures are reachable from a program the checker accepted, because
+    /// both depend on the argument chosen for a relaxed parameter: a layout that
+    /// overflows the target address space, and a safe reference to opaque
+    /// storage named as a generic argument. Every other defect means
+    /// substitution left a parameter behind, which is an internal invariant;
+    /// validation checks it again and code generation never runs after a
+    /// reported error.
+    fn check_concrete(&self, body: &Body, pending: &Pending) {
+        if let Err(defect) = validate::check_concrete_body(self.hir, body) {
+            self.report_concrete_defect(defect, pending);
+        }
+        self.check_address_space(body, &pending.chain);
+    }
+
+    /// Reports a concrete-type defect with the path that reached the instance.
+    fn report_concrete_defect(&self, defect: ConcreteDefect, pending: &Pending) {
+        let ConcreteDefect::OpaqueReference { ty, span } = defect else {
+            let error = defect.into_validation(pending.instance);
+            self.dcx.bug(format!(
+                "monomorphization produced an invalid instance: {error}"
+            ));
+        };
+        let text = self.type_name(ty);
+        self.report_instance_diagnostic(
+            codes::E3108,
+            span,
+            format!("the safe reference `{text}` points at a type with no layout"),
+            "this value needs a pointee Seal can lay out",
+            "keep the pointee behind `*raw`, instantiate the parameter with a concrete \
+             type, or add a `Sized` bound",
+            &pending.chain,
+        );
+    }
+
+    /// Reports every local whose concrete layout exceeds the address space.
+    ///
+    /// A dependent layout is only known here, so a value that overflowed after
+    /// substitution is this phase's `E3023`. A layout that still depends on a
+    /// parameter belongs to validation, which reports the invariant violation.
+    fn check_address_space(&self, body: &Body, chain: &[(Instance, Span)]) {
+        let layouts = LayoutCtxt::new(self.hir.ty_ctxt(), self.pointer_width);
+        let address_space_max = if self.pointer_width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << self.pointer_width) - 1
+        };
+        for declaration in &body.locals {
+            let too_large = match layouts.layout_of(declaration.ty) {
+                Ok(layout) => layout.size() > address_space_max,
+                Err(LayoutError::TooLarge(_)) => true,
+                Err(_) => false,
+            };
+            if !too_large {
+                continue;
+            }
+            let text = self.type_name(declaration.ty);
+            self.report_instance_diagnostic(
+                codes::E3023,
+                declaration.span,
+                format!(
+                    "the type `{text}` is too large for the {}-bit target",
+                    self.pointer_width
+                ),
+                "this instance stores a value larger than an address can reach",
+                "use a smaller array length or element type for this value",
+                chain,
+            );
+        }
+    }
+
+    /// Emits one diagnostic with a secondary label per instantiation step.
+    fn report_instance_diagnostic(
+        &self,
+        code: codes::ErrorCode,
+        span: Span,
+        message: String,
+        label: &str,
+        help: &str,
+        chain: &[(Instance, Span)],
+    ) {
+        let mut diagnostic = self
+            .dcx
+            .error(message)
+            .code(code.diag_code())
+            .primary(span, label)
+            .help(help);
+        for (index, (instance, step)) in chain.iter().enumerate() {
+            diagnostic = diagnostic.secondary(
+                *step,
+                format!("step {}: `{}`", index + 1, self.instance_name(*instance)),
+            );
+        }
+        diagnostic.emit();
     }
 
     /// Reports a limit diagnostic with one label per path step.

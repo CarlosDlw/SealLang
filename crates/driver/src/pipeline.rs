@@ -1156,6 +1156,7 @@ fn compile_hir(
             &program,
             session.diag(),
             session.interner(),
+            session.target().pointer_width(),
             |instance, owner, body| {
                 let mir_dependency = hir
                     .body_id_of(owner)

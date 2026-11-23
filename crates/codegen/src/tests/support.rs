@@ -116,7 +116,14 @@ pub(crate) fn front_end_with_destructors(source: &str, destructors: &[(&str, &st
         session.diag(),
         session.interner(),
     );
-    let mono = seal_mono::collect(&hir, &mir, &constants, session.diag(), session.interner());
+    let mono = seal_mono::collect(
+        &hir,
+        &mir,
+        &constants,
+        session.diag(),
+        session.interner(),
+        session.target().pointer_width(),
+    );
     assert!(
         !session.diag().has_errors(),
         "the fixture must check and monomorphize"

@@ -239,12 +239,17 @@ impl Checker<'_> {
     /// Returns `true` when laying `ty` out overflows or exceeds what a target
     /// pointer can address.
     ///
-    /// Recursive and unsized types are reported by other checks, so only the
-    /// size failures belong to `E3023` here.
+    /// Only a size failure belongs to `E3023` here. A recursive or unsized type
+    /// is reported by another check, and a layout that depends on a relaxed
+    /// parameter is left to monomorphization: this is the point where the
+    /// generic body has no concrete pointee, so the concrete instance is the
+    /// only place that can compare the real size with the address space.
     pub(super) fn array_exceeds_address_space(&self, ty: TyId) -> bool {
         let layout = match LayoutCtxt::new(self.hir.ty_ctxt(), self.pointer_width).layout_of(ty) {
             Ok(layout) => layout,
             Err(LayoutError::TooLarge(_)) => return true,
+            // Every other failure is either reported elsewhere or unresolved
+            // until monomorphization; none of them proves an overflow.
             Err(_) => return false,
         };
         let address_space_max = if self.pointer_width >= 64 {

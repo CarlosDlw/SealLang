@@ -44,6 +44,8 @@ pub(crate) struct Fixture {
     files: Vec<seal_span::FileId>,
     recording: Recording,
     map: Arc<SourceMap>,
+    /// The width collection lays instances out for.
+    pointer_width: u8,
 }
 
 impl Fixture {
@@ -62,7 +64,15 @@ impl Fixture {
             files: vec![id],
             recording,
             map,
+            pointer_width: 64,
         }
+    }
+
+    /// Collects instances for a target whose pointers are `pointer_width` bits
+    /// wide, keeping the front end on the host width.
+    pub(crate) fn with_pointer_width(mut self, pointer_width: u8) -> Self {
+        self.pointer_width = pointer_width;
+        self
     }
 
     /// Creates a fixture whose files are compiled as one package.
@@ -86,6 +96,7 @@ impl Fixture {
             files: ids,
             recording,
             map,
+            pointer_width: 64,
         }
     }
 
@@ -210,7 +221,15 @@ impl Fixture {
         mir.validate_with(&hir)
             .expect("drop elaboration maintains the MIR invariants");
         let constants = seal_const_eval::evaluate(&hir, &mir, &self.dcx, &self.interner, 64);
-        let program = collect_with(&hir, &mir, &constants, &self.dcx, &self.interner, limits);
+        let program = collect_with(
+            &hir,
+            &mir,
+            &constants,
+            &self.dcx,
+            &self.interner,
+            limits,
+            self.pointer_width,
+        );
         (hir, mir, constants, program)
     }
 

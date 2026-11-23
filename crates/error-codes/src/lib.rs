@@ -4049,7 +4049,10 @@ has no size, alignment, fields, or destructor. Seal cannot allocate, copy, pass
 by value, or dereference it; only C knows the object's layout.
 
 Use a raw pointer such as `*raw mut FILE`. Passing the pointer to C is safe;
-dereferencing it in Seal is not, because Seal has no layout to interpret.",
+dereferencing it in Seal is not, because Seal has no layout to interpret. The
+name may also appear as a generic type argument, as in `Wrap<Handle>`: the
+declaration is then checked with the opaque argument, and instantiating a safe
+`*T` with it is rejected with `E3108` while `*raw T` remains legal.",
 };
 
 /// An external static is accessed outside `unsafe`.

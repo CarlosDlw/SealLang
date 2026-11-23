@@ -559,6 +559,13 @@ for nullness and equality, and any access through it is outside the language
 contract. `with_addr` replaces the address while preserving metadata;
 `expose_addr` is the deliberate address observation.
 
+An opaque type and a C function signature are unsized, yet their pointers are
+thin: `pointer_metadata` answers `Thin` for both, so a pointer never infers its
+shape from `is_sized`. A pointer to a relaxed parameter answers `Dependent`
+until substitution; monomorphization resolves it to a thin or two-word value,
+rejects one whose concrete size exceeds the target address space (`E3023`), and
+rejects a safe reference that resolves to opaque storage (`E3108`).
+
 Non-wrapping arithmetic (`add`, `sub`, `offset`, `byte_add`, `byte_offset`) is
 an inbounds operation: the result must stay within the allocation or at its
 one-past end, and the evaluator/code generator may use an inbounds GEP. The
@@ -828,10 +835,15 @@ surface until its implementation and tests land together:
   registry for nominal ADTs, so an `Adt` is `Copy` only when its implementation
   was registered and every field of every variant passes the same query.
   `Str`, `Slice`, and `Dyn` are never `Copy` or `Sized`; a reference to any of
-  them is both. On a declared parameter the structural queries are
-  conservative: `is_copy` is false without a `Copy` bound, `is_sized` is true,
-  `needs_drop` is false, and both reference predicates are true. The
-  environment-aware `is_copy_with` answers from the body's bounds instead.
+  them is both, and is a two-word value. On a declared parameter the structural
+  queries follow the final bounds: `is_copy` is false without a `Copy` bound,
+  `is_sized` is true unless the parameter is relaxed with `?Sized` (an explicit
+  `Sized` or `Copy` bound makes it sized again), `needs_drop` is false, and both
+  reference predicates are true. The environment-aware `is_copy_with` answers
+  from the body's bounds instead. A pointer to a parameter has no fixed
+  metadata: `TyCtxt::pointer_metadata` answers `Dependent` until the instance
+  supplies the argument, and a layout query returns `LayoutError::Dependent`
+  instead of a guessed word count.
 - `SubstsId` is an interned ordered argument list. `substitute(ty, args)`
   rewrites parameters through references, arrays, slices, tuples, and aggregate
   arguments without expanding a recursive definition. `Instance { def, args }`
@@ -984,7 +996,10 @@ surface until its implementation and tests land together:
 28. A raw pointer is `Copy`, `Sized`, and destructor-free. `*raw T` and
     `*raw mut T` are distinct types, and neither unifies with a reference.
     A sized pointee gives one word; `str`, a slice, or a trait object gives a
-    two-word `{ data, metadata }` value.
+    two-word `{ data, metadata }` value. An opaque type or C signature is thin
+    although unsized. A pointer to a relaxed parameter has no fixed answer: the
+    concrete instance chooses one or two words, and a safe reference that
+    resolves to opaque storage is rejected with `E3108`.
 29. A cast from a reference may only preserve or discard permission; it may not
     add mutability. Raw-to-raw casts preserve or change metadata compatibly, and
     only `usize`/`isize` cross the pointer/integer boundary. A fat pointer is

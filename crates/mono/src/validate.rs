@@ -4,14 +4,15 @@ use std::fmt;
 
 use seal_const_eval::{AllocId, AllocSource, ConstProgram, ConstValue};
 use seal_def::DefId;
+use seal_hash::FxHashSet;
 use seal_hir::Hir;
 use seal_layout::VtableLayout;
 use seal_mir::{
-    AggregateKind, CallTarget, Constant, IntrinsicReceiver, Operand, Rvalue, StatementKind,
+    AggregateKind, Body, CallTarget, Constant, IntrinsicReceiver, Operand, Rvalue, StatementKind,
     TerminatorKind, ValidationError,
 };
 use seal_span::Span;
-use seal_ty::{Instance, TyCtxt, TyId, TyKind};
+use seal_ty::{Instance, PointerMetadata, TyCtxt, TyId, TyKind};
 
 use crate::vtable::{VtableKey, key_of};
 use crate::{MonoProgram, MonoVTable, VtableId};
@@ -30,6 +31,33 @@ pub enum MonoValidationError {
     InferenceVariable {
         /// The instance whose body contains it.
         instance: Instance,
+    },
+    /// A value local has a type with no compile-time size.
+    UnsizedValue {
+        /// The instance whose body contains it.
+        instance: Instance,
+        /// The unsized local type.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
+    /// A pointer's metadata still depends on a relaxed parameter.
+    DependentPointer {
+        /// The instance whose body contains it.
+        instance: Instance,
+        /// The pointer type.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
+    /// A safe reference points at an opaque type or C function signature.
+    OpaqueReference {
+        /// The instance whose body contains it.
+        instance: Instance,
+        /// The safe reference type.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
     },
     /// A call target still names a trait method.
     SymbolicCall {
@@ -127,6 +155,18 @@ impl fmt::Display for MonoValidationError {
                 f,
                 "instance {instance:?} still contains an inference variable"
             ),
+            Self::UnsizedValue { instance, ty, span } => write!(
+                f,
+                "instance {instance:?} stores the unsized type {ty:?} at {span:?}"
+            ),
+            Self::DependentPointer { instance, ty, span } => write!(
+                f,
+                "instance {instance:?} has the dependent pointer {ty:?} at {span:?}"
+            ),
+            Self::OpaqueReference { instance, ty, span } => write!(
+                f,
+                "instance {instance:?} has the safe reference {ty:?} to opaque storage at {span:?}"
+            ),
             Self::SymbolicCall { instance, span } => write!(
                 f,
                 "instance {instance:?} still contains a symbolic trait call at {span:?}"
@@ -191,6 +231,186 @@ impl fmt::Display for MonoValidationError {
 
 impl std::error::Error for MonoValidationError {}
 
+/// A concrete instance whose types cannot be stored or addressed.
+///
+/// Collection and validation share this walk, but consume the result
+/// differently: a defect that a source program can cause becomes a diagnostic
+/// with the instance chain, while every other defect is an internal invariant
+/// violation. Only the first kind is reachable from a program the checker
+/// accepted, because substitution removes every parameter and stores only
+/// sized values, except for the two cases that need the concrete argument: a
+/// pointer whose metadata depended on a relaxed parameter, and a safe
+/// reference to opaque storage named through a generic argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConcreteDefect {
+    /// A value local has a type with no compile-time size.
+    Unsized {
+        /// The unsized local type.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
+    /// A pointer's metadata still depends on a relaxed parameter.
+    Dependent {
+        /// The pointer type.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
+    /// A safe reference points at an opaque type or C function signature.
+    OpaqueReference {
+        /// The safe reference type.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
+    /// A type still contains a declared parameter.
+    Parameter {
+        /// The type that names the parameter.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
+    /// A type still contains an inference variable.
+    Inference {
+        /// The type that names the inference variable.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
+}
+
+impl ConcreteDefect {
+    /// Maps this defect to the validation error for `instance`.
+    pub(crate) fn into_validation(self, instance: Instance) -> MonoValidationError {
+        match self {
+            Self::Unsized { ty, span } => MonoValidationError::UnsizedValue { instance, ty, span },
+            Self::Dependent { ty, span } => {
+                MonoValidationError::DependentPointer { instance, ty, span }
+            }
+            Self::OpaqueReference { ty, span } => {
+                MonoValidationError::OpaqueReference { instance, ty, span }
+            }
+            Self::Parameter { .. } => MonoValidationError::TypeParameter { instance },
+            Self::Inference { .. } => MonoValidationError::InferenceVariable { instance },
+        }
+    }
+}
+
+/// Checks every local of one specialized body.
+///
+/// A local is stored in a frame slot, so it must be sized. A pointer inside a
+/// local must also have known metadata, and a safe reference may not point at
+/// storage Seal cannot lay out: both questions are answered here, after
+/// substitution, because the generic body can see neither.
+pub(crate) fn check_concrete_body(hir: &Hir, body: &Body) -> Result<(), ConcreteDefect> {
+    let tcx = hir.ty_ctxt();
+    let mut visited = FxHashSet::default();
+    for declaration in &body.locals {
+        if !tcx.is_sized(declaration.ty) {
+            return Err(ConcreteDefect::Unsized {
+                ty: declaration.ty,
+                span: declaration.span,
+            });
+        }
+        check_concrete_type(tcx, declaration.ty, declaration.span, &mut visited)?;
+    }
+    Ok(())
+}
+
+/// Walks one type looking for dependent metadata, opaque pointees, and
+/// parameters.
+///
+/// `visited` breaks the cycle a recursive declaration such as
+/// `struct Node { next: *Node }` would otherwise create. Aggregate fields are
+/// substituted here so a pointer inside `Holder<Handle>` is inspected as the
+/// concrete `*Handle` the instance actually stores.
+fn check_concrete_type(
+    tcx: &TyCtxt,
+    ty: TyId,
+    span: Span,
+    visited: &mut FxHashSet<TyId>,
+) -> Result<(), ConcreteDefect> {
+    if !visited.insert(ty) {
+        return Ok(());
+    }
+    match tcx.kind(ty) {
+        TyKind::Param(_) => Err(ConcreteDefect::Parameter { ty, span }),
+        TyKind::Infer(_) => Err(ConcreteDefect::Inference { ty, span }),
+        TyKind::Ref { pointee, .. } => {
+            check_pointee_metadata(tcx, ty, pointee, span)?;
+            if matches!(tcx.kind(pointee), TyKind::Opaque { .. } | TyKind::FnSig(_)) {
+                return Err(ConcreteDefect::OpaqueReference { ty, span });
+            }
+            check_concrete_type(tcx, pointee, span, visited)
+        }
+        TyKind::RawPtr { pointee, .. } => {
+            check_pointee_metadata(tcx, ty, pointee, span)?;
+            check_concrete_type(tcx, pointee, span, visited)
+        }
+        TyKind::Array { element, .. } | TyKind::Slice { element } => {
+            check_concrete_type(tcx, element, span, visited)
+        }
+        TyKind::Tuple(tuple) => {
+            for element in tcx.tuple_elements(tuple) {
+                check_concrete_type(tcx, element, span, visited)?;
+            }
+            Ok(())
+        }
+        TyKind::Adt { adt, args } => {
+            for argument in tcx.substs_args(args) {
+                check_concrete_type(tcx, argument, span, visited)?;
+            }
+            let definition = tcx.adt(adt);
+            for field in &definition.fields {
+                check_concrete_type(tcx, tcx.substitute(field.ty, args), span, visited)?;
+            }
+            for variant in &definition.variants {
+                for field in &variant.fields {
+                    check_concrete_type(tcx, tcx.substitute(field.ty, args), span, visited)?;
+                }
+            }
+            Ok(())
+        }
+        TyKind::Dyn { args, .. } => {
+            for argument in tcx.substs_args(args) {
+                check_concrete_type(tcx, argument, span, visited)?;
+            }
+            Ok(())
+        }
+        TyKind::FnPtr(_) => {
+            let Some(definition) = tcx.fn_ptr_parts(ty) else {
+                return Ok(());
+            };
+            for parameter in definition.params {
+                check_concrete_type(tcx, parameter, span, visited)?;
+            }
+            check_concrete_type(tcx, definition.ret, span, visited)
+        }
+        TyKind::FnSig(id) => {
+            let signature = tcx.fn_sig(id);
+            for parameter in signature.params {
+                check_concrete_type(tcx, parameter, span, visited)?;
+            }
+            check_concrete_type(tcx, signature.ret, span, visited)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Rejects a pointer whose metadata is still a relaxed parameter.
+fn check_pointee_metadata(
+    tcx: &TyCtxt,
+    pointer: TyId,
+    pointee: TyId,
+    span: Span,
+) -> Result<(), ConcreteDefect> {
+    if let PointerMetadata::Dependent(_) = tcx.pointer_metadata(pointee) {
+        return Err(ConcreteDefect::Dependent { ty: pointer, span });
+    }
+    Ok(())
+}
+
 impl crate::MonoMir {
     /// Checks this instance against the program that produced it.
     pub fn validate(&self, hir: &Hir, program: &MonoProgram) -> Result<(), MonoValidationError> {
@@ -199,6 +419,7 @@ impl crate::MonoMir {
             .validate_with(hir)
             .map_err(MonoValidationError::Body)?;
         let body = &self.body;
+        check_concrete_body(hir, body).map_err(|defect| defect.into_validation(instance))?;
         let tcx = hir.ty_ctxt();
         for declaration in &body.locals {
             check_type(tcx, instance, declaration.ty)?;
@@ -823,9 +1044,27 @@ fn check_type(
     match tcx.kind(ty) {
         TyKind::Param(_) => Err(MonoValidationError::TypeParameter { instance }),
         TyKind::Infer(_) => Err(MonoValidationError::InferenceVariable { instance }),
-        TyKind::Ref { pointee, .. } => check_type(tcx, instance, pointee),
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+            check_type(tcx, instance, pointee)
+        }
         TyKind::Slice { element } | TyKind::Array { element, .. } => {
             check_type(tcx, instance, element)
+        }
+        TyKind::FnPtr(_) => {
+            let Some(definition) = tcx.fn_ptr_parts(ty) else {
+                return Ok(());
+            };
+            for parameter in definition.params {
+                check_type(tcx, instance, parameter)?;
+            }
+            check_type(tcx, instance, definition.ret)
+        }
+        TyKind::FnSig(id) => {
+            let signature = tcx.fn_sig(id);
+            for parameter in signature.params {
+                check_type(tcx, instance, parameter)?;
+            }
+            check_type(tcx, instance, signature.ret)
         }
         TyKind::Tuple(tuple) => {
             for element in tcx.tuple_elements(tuple) {

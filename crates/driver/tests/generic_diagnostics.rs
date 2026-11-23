@@ -269,3 +269,31 @@ fn a_tuple_pattern_with_the_wrong_arity_is_rejected() {
         "3 element(s)",
     );
 }
+
+#[test]
+fn a_safe_reference_to_an_opaque_pointee_is_reported() {
+    reject(
+        "generic-opaque-pointee",
+        r#"
+extern type Handle;
+func touch<T: ?Sized>() -> i32 { let value: *T; 0 }
+func main() -> i32 { touch::<Handle>() }
+"#,
+        "E3108",
+        "the safe reference `*Handle` points at a type with no layout",
+    );
+}
+
+#[test]
+fn a_safe_reference_to_a_c_signature_pointee_is_reported() {
+    reject(
+        "generic-signature-pointee",
+        r#"
+extern "c" { func operation(); }
+func aliasing<T: ?Sized>(pointer: *raw T) -> i32 { let shared: *T; 0 }
+func main() -> i32 { unsafe { aliasing(operation as *raw extern "c" func()) } }
+"#,
+        "E3108",
+        "points at a type with no layout",
+    );
+}
