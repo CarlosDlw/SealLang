@@ -51,6 +51,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Modules, imports, re-exports, visibility | S1–S8, S13 | `crates/hir/src/tests/{modules,imports,reexports,prelude,api,packages}.rs`; `examples/multi-module`, `examples/workspace` |
 | Namespaces, scopes, definitions | S9–S12 | `crates/hir/src/tests/{resolve,modules,imports}.rs`; `crates/parser/src/tests/items.rs` |
 | Types, generics, traits, object safety | S14–S27 | `crates/typeck/src/tests/{types,generics,traits,dyn_types,fn_traits,fn_ptrs,sized}.rs`; `crates/hir/src/tests/{traits,generics,dyn_types}.rs` |
+| `Sized` bounds and per-instance pointer metadata | G16, S15, S17, S19, S21 | `crates/parser/src/tests/generics.rs::{sized_and_relaxed_sized_bounds_parse_in_every_order,malformed_sized_bounds_are_rejected,relaxed_sized_is_rejected_in_non_parameter_positions,duplicate_relaxed_sized_is_rejected_once}`; `crates/hir/src/tests/generics.rs::{sizedness_is_the_final_answer_after_inline_and_where_bounds,duplicate_relaxed_sized_across_inline_and_where_is_rejected,sized_trait_declarations_are_rejected_but_type_names_remain_legal}`; `crates/typeck/src/tests/{sized,raw_casts,raw_methods,raw_deref,ffi}.rs`; `crates/ty/src/ffi.rs::a_dependent_pointer_is_not_ffi_safe`; `crates/mono/src/tests/sized.rs`; `crates/error-codes/src/lib.rs::sized_codes_explain_the_bound_contract` |
 | Expressions, coercions, casts, calls | S28–S38 | `crates/typeck/src/tests/{operators,casts,calls,methods,fn_ptrs,fn_traits,closures,indexing_protocol}.rs` |
 | Ownership, initialization, drops | S39–S41, S44 | `crates/borrowck/src/tests/{drops,drop_rules,copy_optin,constructors}.rs`; `crates/typeck/src/tests/{init,drop_builtin,forget_builtin}.rs`; `crates/hir/src/tests/{copy_impls,drop_impls,drop_builtin}.rs` |
 | Borrowing and global effects | S42–S43 | `crates/borrowck/src/tests/{borrows,calls,arrays,closures}.rs`; `crates/driver/tests/global_diagnostics.rs` |
@@ -68,6 +69,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Integer and float semantics | D9–D12 | `crates/typeck/src/tests/{operators,casts}.rs`; `crates/codegen/tests/end_to_end.rs`; `examples/035_numeric_casts.sl` |
 | Equality and layout | D11, D19 | `crates/ty/src` and `crates/layout/src` tests; `crates/codegen/tests/end_to_end.rs`; `docs/types.md` layout fixtures |
 | References, raw pointers, UB contracts | D13–D16 | `crates/borrowck/src/tests/borrows.rs`; `crates/typeck/src/tests/raw_*.rs`; `crates/const-eval` raw tests |
+| `?Sized` erasure and per-instance pointer shape | D19 | `crates/codegen/src/tests/generics.rs::{relaxed_pointer_instances_use_the_concrete_abi,relaxed_pointer_instances_get_the_concrete_debug_shape}`; `crates/cli/tests/project_cli.rs::relaxed_sized_pointer_operations_run_in_one_program`; `crates/driver/tests/examples.rs::sized_bound_example_checks_and_runs_at_both_optimization_levels`; [`examples/055_sized_bound.sl`](../../examples/055_sized_bound.sl) |
 | Drop order and overwrite | D17–D18 | `crates/borrowck/src/tests/{drops,drop_rules}.rs`; `crates/codegen/tests/end_to_end.rs` |
 | ABI, C interop, entry point, exit | D19–D22 | `crates/codegen/tests/end_to_end.rs`; `crates/driver/tests/{linking,runtime_archive}.rs`; `examples/freestanding` |
 | Constants and statics at run time | D23–D24 | `crates/const-eval` tests; `crates/driver/tests/global_diagnostics.rs` |
@@ -115,9 +117,9 @@ The conformance claim is not only the happy path. The following must stay green:
   recovery (`crates/parser/src/tests/{errors,recovery,visibility,cfg,imports}.rs`);
 - static failures: wrong namespaces, private access, missing trait methods,
   overlapping impls, non-exhaustive matches, moved values, uninitialized reads,
-  aliasing conflicts, unsupported casts, non-`Sized` storage, invalid FFI, and
-  alias cycles/arity/namespace/bounds failures
-  (`crates/typeck/src/tests`, `crates/borrowck/src/tests`,
+  aliasing conflicts, unsupported casts, non-`Sized` storage, metadata-dependent
+  pointer operations, invalid FFI, and alias cycles/arity/namespace/bounds
+  failures (`crates/typeck/src/tests`, `crates/borrowck/src/tests`,
   `crates/driver/tests/*_diagnostics.rs`, `crates/hir/src/tests/type_aliases.rs`);
 - dynamic boundaries: panic status 101, freestanding trap, bounds checks,
   division by zero, drop order, `mem::forget`, and `-O0`/`-O2` agreement

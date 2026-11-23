@@ -176,12 +176,15 @@ where-predicate = type ":" bounds
 is never empty (`E1002`). A nested closing `>>` is split into two `>` tokens
 when it closes two lists.
 
-**G16.** `Sized` is a compiler-owned bound on a generic type parameter. `?Sized`
-relaxes the implicit requirement; it is not accepted on a concrete type, a
-trait supertrait, an associated type, or `Self` (`E2099`). Duplicate `?Sized` is
-`E2098`; an explicit `Sized` or `Copy` bound makes the parameter sized again.
-`Copy` and `Sized` take no arguments. Every other bound names a trait and may
-take generic arguments (`E1002`/`E3095`). `Fn`, `FnMut`, and `FnOnce` accept the
+**G16.** `Sized` is a compiler-owned bound on a generic type parameter, written
+in the inline bound list or in a `where` predicate. `?Sized` relaxes the
+implicit requirement; it is not accepted on a concrete type in a `where`
+predicate, a trait supertrait, or `Self` (`E2099`). The `?` must introduce
+`Sized`: `?`, `?Copy`, and `?Trait` are `E2099`. `Sized` takes no arguments, so
+`Sized<T>` is `E2099`. A trait declaration named `Sized` is reserved and
+rejected. Duplicate `?Sized` is `E2098`; an explicit `Sized` or `Copy` bound
+makes the parameter sized again. Every other bound names a trait and may take
+generic arguments (`E1002`/`E3095`). `Fn`, `FnMut`, and `FnOnce` accept the
 sugar `Fn(A, B) -> R`, which denotes `Fn<(A, B), R>`; it is the same type as the
 explicit form.
 

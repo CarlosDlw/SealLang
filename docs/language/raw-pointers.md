@@ -149,6 +149,9 @@ func identity<T: ?Sized>(value: *T) -> *T {
   metadata kind belongs on a concrete pointee or under a `T: Sized` bound,
   because the metadata only exists once the argument is known.
 
+The bound itself, its storage rules, the full cast matrix, and the C-boundary
+exceptions are in [`sized-bounds.md`](sized-bounds.md).
+
 ### Why the pointer kind matters
 
 The kind is a static permission:

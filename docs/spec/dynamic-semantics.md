@@ -159,6 +159,9 @@ definitely dead drop site is removed.
 reordering, enum tag first, deterministic padding. Layout does not depend on the
 host C compiler except for `extern struct`. A zero-sized value occupies no bytes
 but has alignment 1; a `static` of zero-sized type still has a distinct address.
+A pointer whose pointee was a relaxed parameter is a concrete thin or fat
+pointer after substitution: `?Sized` erases to that specialized value and adds
+no dictionary, type tag, allocation, or runtime metadata word.
 
 **D20. Internal ABI.** Seal function pointers and calls use the internal Seal
 ABI, not the C ABI. A `func` value is one pointer-sized word; a closure is an

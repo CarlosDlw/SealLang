@@ -109,7 +109,8 @@ reference or raw pointer. A struct or enum cannot contain itself by value
 A type parameter is `Sized` by default. `?Sized` relaxes that requirement; an
 explicit `Sized` bound or a `Copy` bound restores it. A relaxed parameter still
 cannot be stored by value: only a pointer to it is sized. Arrays, slices, and
-tuples reject an unsized element (`E3010`).
+tuples reject an unsized element, and `const` and `static` require a `Sized`
+type (`E3010`, `E3056`, `E3057`).
 
 **S16. References.** `*T` is shared, non-null, non-owning, and `Copy`; `*mut T`
 is exclusive, non-null, non-owning, and `Copy`. They never unify. `*str` and
@@ -137,7 +138,9 @@ mutually exclusive (`E3068`).
 **S19. Type properties.** `Copy`, `Sized`, and `needs_drop` are derived as in
 [`../types.md`](../types.md#type-properties). A struct or enum is `Sized` when
 every field of every variant is; a tuple when every element is; an array when
-its element is. A trait object's `needs_drop` comes from its vtable drop slot.
+its element is. Every pointer is `Sized` even when its pointee is not; a pointer
+whose pointee is a relaxed parameter has no layout until substitution. A trait
+object's `needs_drop` comes from its vtable drop slot.
 
 **S20. Equality and layout.** Type equality is identity after interning. Layout
 is deterministic: declaration order, natural alignment, no reordering; enum tag
@@ -152,8 +155,10 @@ A type annotation MUST spell every argument; expression arguments may be
 inferred. An argument that cannot be inferred is rejected, never defaulted.
 Bounds are `Sized`, `?Sized`, `Copy`, or trait bounds. A parameter with a `Copy`
 bound is sized even when `?Sized` is also written, and an explicit `Sized` bound
-wins over `?Sized`. There is no specialization, associated type, const generic,
-or default type argument.
+wins over `?Sized`. A relaxed parameter's pointer shape and layout are fixed
+only in each instance; the generic body is checked against the rigid parameter
+and never selects a shape. There is no specialization, associated type, const
+generic, or default type argument.
 
 **S22. `Self`.** `Self` is the implementing type in a trait or impl. It is
 rejected in a free function (`E2025`). A trait receiver uses `Self`, `*Self`, or

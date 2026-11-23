@@ -1454,10 +1454,10 @@ pub const E2099: ErrorCode = ErrorCode {
     explanation: "\
 `Sized` is a compiler-owned structural bound. It is written as a bare bound on a
 generic type parameter, or as `?Sized` to relax the implicit requirement. It has
-no methods, no type arguments, and no trait declaration.\n\n`?Sized` is only legal on a generic type parameter, not on a concrete type, a
-trait supertrait, a trait-object argument, or the implicit `Self` of a trait. The
-`?` must be followed immediately by `Sized`; `?Copy`, a bare `?`, and `Sized<T>`
-are rejected. Move the relaxation to a parameter declaration such as `<T: ?Sized>`.",
+no methods, no type arguments, and no trait declaration.\n\n`?Sized` is only legal on a generic type parameter, not on a concrete type in a
+`where` predicate, a trait supertrait, or `Self`. The `?` must be followed
+immediately by `Sized`; `?Copy`, a bare `?`, and `Sized<T>` are rejected. Move
+the relaxation to a parameter declaration such as `<T: ?Sized>`.",
 };
 
 /// A package prelude names a module that does not exist.
