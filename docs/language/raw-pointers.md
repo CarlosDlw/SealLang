@@ -44,7 +44,7 @@ Seal has two pointer families with deliberately different jobs.
 | Equality | Only for `*str`/`*[T]` contents | Address equality, always available |
 | Creation | `&place`, `&mut place` | Reference cast, raw-to-raw cast, integer cast |
 | Unchecked access | Never | Only inside `unsafe` |
-| Layout | One word, or two for fat pointees | One word, or two for fat pointees |
+| Layout | One word, or two for a length/vtable pointee | Same rules; an opaque or C-signature pointee is thin |
 | `Copy` / `Sized` / Drop | Yes / yes / no | Yes / yes / no |
 
 The safe reference model is unchanged. A raw pointer is a value, not an owner:
@@ -109,6 +109,45 @@ Rules:
 The pointer width follows the target, so a 32-bit target uses 4-byte words.
 The two-word forms are `{ data, metadata }`: data first, then length or vtable.
 The metadata is opaque to the language except through `len()` and `data()`.
+
+### Unsized and generic pointees
+
+`Sized` is not the test for a two-word pointer. An `extern type` (including
+`c_void`) and a C function signature are unsized, yet a raw pointer to either is
+one word: `*raw Handle` and `*raw extern "c" func(...)` are thin, because only C
+needs to know where the object ends. A safe `*Handle` is rejected (`E3087`) and
+`*extern "c" func(...)` is not a value type at all (`E3099`), so the raw pointer
+is the only spelling the surface accepts. Only `str`, a slice, and a trait
+object add a metadata word.
+
+A pointer to a `?Sized` parameter has no single shape:
+
+```seal
+extern type Handle;
+
+struct HandleBox<T: ?Sized> {
+  pointer: *raw T,
+}
+
+func identity<T: ?Sized>(value: *T) -> *T {
+  value
+}
+```
+
+- `*T` and `*raw T` are one word when the instance supplies a sized argument,
+  `{ data, length }` for `str` or a slice, and `{ data, vtable }` for a trait
+  object. `HandleBox<Handle>` is one word; `HandleBox<str>` is two.
+- The generic body never guesses the shape. `size_of::<*T>()` and
+  `align_of::<*T>()` are constants of the concrete instance, `size_of::<T>()` is
+  rejected (`E3010`), and an instance whose concrete size exceeds the target
+  address space is `E3023`.
+- An opaque type or a C signature may be named as a generic argument, as in
+  `HandleBox<Handle>`, which is what makes a raw pointer generic over a C
+  handle expressible. A safe `*T` or `*mut T` that resolves to either is
+  rejected after instantiation (`E3108`); use `*raw T` in that position.
+- Code that must advance the pointer, read a length, or otherwise depend on the
+  metadata kind belongs on a concrete pointee or under a `T: Sized` bound,
+  because the metadata only exists once the argument is known.
 
 ### Why the pointer kind matters
 
@@ -585,6 +624,9 @@ not participate. Ordering comparisons (`<`, `<=`, `>`, `>=`) are not available f
 
 ## 7. Fat pointers: strings, slices, and trait objects
 
+Only these three pointees are fat. An opaque type and a C signature are unsized
+but thin; see [Unsized and generic pointees](#unsized-and-generic-pointees).
+
 ### Raw string pointers
 
 ```seal
@@ -809,7 +851,10 @@ a link-time address, and cannot read an arbitrary integer-built address.
 | `E3070` | An unsafe operation is outside `unsafe` | Wrap the operation or call in `unsafe { ... }` |
 | `E3074` | Unsupported pointer cast | Check the cast matrix; use `data()` before changing fat/thin shape |
 | `E3075` | Invalid raw pointer operation | Use `*raw mut T` for writes; call `data()` before arithmetic on a fat pointer; use `with_len`/`as_str` for the supported shape changes |
+| `E3087` | An opaque type is used by value or behind a safe reference | Keep it behind `*raw T` and let C own the storage |
+| `E3099` | A C function signature is used as a value type | Write `*raw extern "c" func(...)` |
 | `E3106` | Invalid `owned_view` owner or source | Pass an initialized checked owner and a raw pointer to a sized, slice, or string pointee |
+| `E3108` | A safe pointer resolved to a pointee Seal cannot lay out | Use `*raw T`, add a `Sized` bound, or instantiate with a concrete pointee |
 | `E4030` | Address is not computable in a constant | Query nullness or move address observation to runtime |
 | `E4031` | Constant writes through a raw pointer | Build the value in the initializer or write at runtime |
 | `E4032` | Constant reads through an invalid pointer | Keep the access at runtime or read a known allocation |
@@ -892,6 +937,7 @@ unsafe code should be the smallest possible island.
 | `read`/`write` | `read`/`write` | Same unsafe contract; no `MaybeUninit` layer yet |
 | `copy`/`copy_nonoverlapping` | `copy`/`copy_nonoverlapping` | Same overlap split, memmove/memcpy lowering |
 | `*raw dyn Trait` | `*const dyn Trait` | Two-word data/vtable representation |
+| `*T` with `T: ?Sized` | `*const T` (generic) | Each instance fixes one or two words; no dictionary or type tag is added |
 
 Seal does not have `NonNull` or `MaybeUninit`, and it has no owning typed
 wrappers such as `Box`, `Vec`, or `CString`. The hosted standard library does

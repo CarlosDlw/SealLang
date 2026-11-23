@@ -318,9 +318,11 @@ The field types form the following matrix:
 | `size_t` | `size_t` | pointer-sized integer |
 
 An `extern type` and `c_void` are unsized: they have no fields, no layout, no
-`Copy`, no destructor, and no by-value use. They appear only behind `*raw` and
-`*raw mut`; the pointer is one word and is FFI-safe. A by-value use or a
-dereference is `E3087`.
+`Copy`, no destructor, and no by-value use. They appear behind `*raw` and
+`*raw mut`; the pointer is one word and is FFI-safe. They may also be named as
+a generic type argument, which keeps `*raw T` generic over a C handle; a safe
+`*T` instantiated with one is rejected (`E3108`). A by-value use, a safe
+reference, or a dereference is `E3087`.
 
 At a C boundary, a small `extern struct` is not passed with its raw LLVM struct
 type. Code generation classifies it with the target ABI and coerces it to

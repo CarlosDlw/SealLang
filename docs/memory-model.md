@@ -810,7 +810,8 @@ surface until its implementation and tests land together:
   `Tuple(TupleId)`, `FnSig(FnSigId)`, `FnPtr(FnPtrId)`, `Opaque { def, name }`,
   `Param(ParamTyId)`, `Unit`, `Never`, `Error`, and `Infer`. A C function
   signature is an interned `FnSigDef` carrying its `Abi` and variadicity; it is
-  unsized and only appears behind `*raw`. `FnPtrDef` is interned by its ordered
+  unsized and appears behind `*raw` or as a generic type argument, where the
+  instantiation rejects a safe reference to it (`E3108`). `FnPtrDef` is interned by its ordered
   parameter types, result, and safety marker, and a closure is an `Adt` with
   `AdtKind::Closure` whose fields are its captures. An opaque type names a `DefKind::OpaqueType` and has no layout.
   A C-layout struct is an `Adt` with `AdtRepr::C`; the default is `AdtRepr::Rust`.
