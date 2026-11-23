@@ -1633,9 +1633,10 @@ pub const E3109: ErrorCode = ErrorCode {
 `raw_view(pointer)` copies a raw pointer's representation into a safe reference
 without attaching an owner loan. It requires a raw source pointer and a pointee
 whose representation this surface can copy: a sized type, `str`, `[T]`, or
-`dyn Trait`. Opaque types, C function signatures, `Never`, and unresolved
-inference are rejected. The source kind selects the result: `*raw P` becomes
-`*P`, and `*raw mut P` becomes `*mut P`.\n\nThe call is safe only under the caller's unsafe contract: the pointer must be
+`dyn Trait`. A type parameter is accepted and resolved per instance. Opaque
+types, C function signatures, `Never`, and unresolved inference are rejected.
+The source kind selects the result: `*raw P` becomes `*P`, and `*raw mut P`
+becomes `*mut P`.\n\nThe call is safe only under the caller's unsafe contract: the pointer must be
 non-null, aligned, initialized, valid for the accessed bytes, and kept alive for
 every use of the view. A slice or string length and a trait-object vtable must
 be valid too. The compiler does not insert runtime checks.\n\nCast the address to a raw pointer before creating the view, and use a supported

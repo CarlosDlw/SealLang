@@ -490,9 +490,13 @@ source type is `E3109`. The call requires an `unsafe` context (`E3070`). The
 result is `*T` for a `*raw T` source and `*mut T` for a `*raw mut T` source;
 the source kind is never implicitly converted. The argument is evaluated once.
 
-This slice accepts a sized concrete pointee, `str`, `[T]`, and `dyn Trait`.
-Opaque types, C function signatures, `Never`, the error type, unresolved
-inference, and dependent type parameters are `E3109`. The pointee must not be
-changed by the operation. A fat result copies the source's length or vtable;
-the builtin does not rebuild metadata. The builtin may not appear while a
-constant is evaluated (`E4036`).
+A sized concrete pointee, `str`, `[T]`, `dyn Trait`, and a named type parameter
+are accepted. A parameter is dependent: each instance chooses the shape, and
+monomorphization validates the substituted source, loan place, and result. An
+instance that resolves to a sized type, `str`, a slice, or a trait object is
+accepted; an instance that resolves to an opaque type or a C function signature
+is `E3108`. Opaque types, C function signatures, `Never`, the error type, and
+unresolved inference in source are `E3109`. The pointee must not be changed by
+the operation. A fat result copies the source's length or vtable; the builtin
+does not rebuild metadata. The builtin may not appear while a constant is
+evaluated (`E4036`).

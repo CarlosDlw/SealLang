@@ -276,6 +276,26 @@ impl TyCtxt {
         }
     }
 
+    /// Returns whether a safe reference to `pointee` has a representable
+    /// layout once substitution is complete.
+    ///
+    /// Sized types, `str`, slices, and trait objects are representable. A type
+    /// parameter is accepted because its concrete argument is not known yet;
+    /// monomorphization checks the substituted pointee again. Opaque types,
+    /// C signatures, `Never`, the error type, and unresolved inference have no
+    /// reference representation.
+    pub fn reference_pointee_supported(&self, pointee: TyId) -> bool {
+        match self.kind(pointee) {
+            TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. } | TyKind::Param(_) => true,
+            TyKind::Opaque { .. }
+            | TyKind::FnSig(_)
+            | TyKind::Never
+            | TyKind::Error
+            | TyKind::Infer(_) => false,
+            _ => self.is_sized(pointee),
+        }
+    }
+
     /// Returns the type standing for a declared parameter.
     pub fn param_ty(&self, param: ParamTyId) -> TyId {
         self.intern(TyKind::Param(param))
@@ -1592,6 +1612,51 @@ mod tests {
             ctxt.pointer_metadata(param_ty),
             PointerMetadata::Dependent(param)
         );
+    }
+
+    #[test]
+    fn reference_representation_accepts_every_supported_pointee() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let param = ctxt.push_param(def(3), def(4), 0, interner.intern("T"));
+        for pointee in [
+            int,
+            ctxt.str_ty(),
+            ctxt.slice_ty(int),
+            ctxt.dyn_ty(def(2), ctxt.empty_substs()),
+            ctxt.param_ty(param),
+        ] {
+            assert!(
+                ctxt.reference_pointee_supported(pointee),
+                "{pointee:?} must have a reference representation"
+            );
+        }
+    }
+
+    #[test]
+    fn reference_representation_rejects_layoutless_pointees() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let opaque = ctxt.opaque_ty(def(1), interner.intern("Opaque"));
+        let signature = ctxt.fn_sig_ty(FnSigDef {
+            abi: Abi::C,
+            params: Vec::new(),
+            ret: ctxt.unit_ty(),
+            variadic: false,
+        });
+        for pointee in [
+            opaque,
+            signature,
+            ctxt.never_ty(),
+            ctxt.error_ty(),
+            ctxt.infer_ty(crate::InferTyId::from_u32(0).expect("zero is representable")),
+        ] {
+            assert!(
+                !ctxt.reference_pointee_supported(pointee),
+                "{pointee:?} must not have a reference representation"
+            );
+        }
     }
 
     #[test]

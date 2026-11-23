@@ -248,7 +248,11 @@ bits; a sized pointee is exactly one pointer word, while `str`, a slice, and a
 trait object copy the two-word `{ data, metadata }` pair. There is no
 allocation, pointee copy, length recomputation, UTF-8 check, vtable construction
 or selection, metadata rebuild, or runtime check. The source is evaluated once,
-and its value is not modified.
+and its value is not modified. A dependent instance fixes the representation
+with its concrete argument: one word for a sized pointee and the existing
+`{ data, metadata }` pair for `str`, a slice, or a trait object. Substitution
+never reruns the copy or rebuilds metadata, and an opaque or C-signature
+instance is rejected before code generation.
 
 The returned reference follows the ordinary reference rules from the moment it
 exists. The checker records a loan on the source pointer's synthetic pointee,

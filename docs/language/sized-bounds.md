@@ -336,6 +336,12 @@ size. These operations are always legal:
 | Query the pointer's size or alignment | `size_of::<*T>()` |
 | Store the pointer in an aggregate | `Handle { pointer: p }` |
 | Pass the pointer to a bound call | `area_of(p)` |
+| Restore a reference with `raw_view` | `unsafe { raw_view(p) }` |
+
+The `raw_view` result is dependent on the instance. A sized argument copies one
+word, while `str`, a slice, and a trait object copy the two-word representation
+already stored in the source pointer. Monomorphization validates the source,
+loan place, and result; an opaque or C-signature instance is `E3108`.
 
 These operations are rejected before monomorphization, because they need the
 concrete metadata kind:

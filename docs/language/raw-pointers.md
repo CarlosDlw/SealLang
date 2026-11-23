@@ -572,13 +572,44 @@ a vtable, or check the pointee. The caller must establish all of those
 conditions. `*raw mut str`, `*raw mut [T]`, and `*raw mut dyn Trait` produce
 the matching exclusive views.
 
+A generic body can forward a relaxed pointer and choose the shape per instance:
+
+```seal
+func view<T: ?Sized>(pointer: *raw T) -> *T {
+  unsafe { raw_view(pointer) }
+}
+
+func main() -> i32 {
+  let number = 7;
+  let thin = view(&number as *raw i32);
+  if *thin != 7 { return 1; }
+
+  let text = view("seal" as *raw str);
+  if text.len() != 4 { return 2; }
+
+  let values = [1, 2, 3];
+  let slice = view(&values[..] as *raw [i32]);
+  if slice.len() != 3 { return 3; }
+
+  0
+}
+```
+
+The generic body is accepted while `T` is still a parameter. Monomorphization
+substitutes the concrete pointee: a sized argument copies one pointer word, and
+`str`, a slice, or a trait object copies the existing two-word pair. An
+instantiation with an opaque type or a C function signature has no reference
+representation and is rejected with `E3108`; it never reaches code generation.
+
 `raw_view` is unsafe (`E3070` outside an `unsafe` block). It accepts a sized
-concrete pointee, `str`, `[T]`, or `dyn Trait`; opaque types, C function
-signatures, `Never`, and unresolved inference are rejected with `E3109`. Type
-parameters are resolved in a later phase and are currently rejected. The
-primitive is not available in a constant (`E4036`), because a constant has no
-runtime allocation for the caller's liveness contract. Use `owned_view` when a
-container owns the allocation and must keep it borrowed.
+concrete pointee, `str`, `[T]`, `dyn Trait`, and a type parameter whose concrete
+instance resolves to one of those shapes. A concrete opaque type or C function
+signature in source is rejected with `E3109`, as are `Never` and unresolved
+inference; a dependent instance that resolves to opaque or C storage is `E3108`
+after substitution. The primitive is not available in a constant
+(`E4036`), because a constant has no runtime allocation for the caller's
+liveness contract. Use `owned_view` when a container owns the allocation and
+must keep it borrowed.
 
 ## 5. Arithmetic and bounds
 

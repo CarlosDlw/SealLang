@@ -73,6 +73,23 @@ fn a_trait_object_raw_view_returns_a_checked_object() {
 }
 
 #[test]
+fn a_relaxed_pointer_raw_view_is_accepted() {
+    use seal_ty::{RefKind, TyKind};
+
+    let (fixture, hir, results) = check_clean(
+        "func relaxed<T: ?Sized>(pointer: *raw T) -> *T { unsafe { raw_view(pointer) } }\n\
+         func sized<T>(pointer: *raw mut T) -> *mut T { unsafe { raw_view(pointer) } }",
+    );
+    for (name, expected) in [("relaxed", RefKind::Shared), ("sized", RefKind::Exclusive)] {
+        let (_, body) = function(&fixture, &hir, name);
+        let ty = expr_ty(&results, tail(&hir, body));
+        let (kind, pointee) = hir.ty_ctxt().ref_parts(ty).expect("a reference result");
+        assert_eq!(kind, expected);
+        assert!(matches!(hir.ty_ctxt().kind(pointee), TyKind::Param(_)));
+    }
+}
+
+#[test]
 fn opaque_and_c_signature_raw_views_are_rejected() {
     for source in [
         "extern type Opaque;\n\

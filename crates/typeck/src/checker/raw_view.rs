@@ -1,10 +1,11 @@
 //! The unsafe `raw_view(pointer)` builtin.
 //!
 //! The builtin copies a raw pointer's representation into an ordinary
-//! reference without attaching an owner loan. This first slice supports a
-//! sized pointee; fat and dependent pointees are added in later phases. The
-//! unsafe caller owns the liveness, alignment, initialization, metadata, and
-//! aliasing contract.
+//! reference without attaching an owner loan. It supports a sized pointee, the
+//! fat `str`, slice, and trait-object shapes, and a type parameter whose
+//! concrete instance is checked again after monomorphization. The unsafe caller
+//! owns the liveness, alignment, initialization, metadata, and aliasing
+//! contract.
 
 use seal_error_codes as codes;
 use seal_hir::HirExprId;
@@ -18,11 +19,11 @@ impl Checker<'_> {
     /// Types `unsafe { raw_view(pointer) }`.
     ///
     /// The source is inferred exactly once and must be a raw pointer. Its
-    /// pointee must have a reference representation that this slice supports:
-    /// a sized type. Opaque, C-signature, `Never`, error, inference, and the
-    /// unsized forms are rejected until their representation-copy paths are
-    /// implemented. The source kind selects the result kind, so a shared raw
-    /// pointer never becomes a mutable view implicitly.
+    /// pointee must have a reference representation: a sized type, `str`, a
+    /// slice, a trait object, or a type parameter. A parameter is accepted here
+    /// and resolved per instance by monomorphization, which rejects an opaque or
+    /// C-signature concrete pointee. The source kind selects the result kind, so
+    /// a shared raw pointer never becomes a mutable view implicitly.
     pub(super) fn check_raw_view(
         &mut self,
         source: HirExprId,
@@ -88,10 +89,11 @@ impl Checker<'_> {
     /// `pointee`.
     ///
     /// Fat concrete pointees are supported because their two-word
-    /// representation is copied unchanged. A dependent parameter is still
-    /// rejected here; monomorphization resolves it in the next phase. Opaque
-    /// and C-signature storage have no reference representation, and `Never`,
-    /// `Error`, and unresolved inference have no concrete layout to copy.
+    /// representation is copied unchanged. A dependent parameter is accepted
+    /// because monomorphization substitutes its concrete argument and validates
+    /// the resulting source, place, and result. Opaque and C-signature storage
+    /// have no reference representation, and `Never`, `Error`, and unresolved
+    /// inference have no concrete layout to copy.
     fn raw_view_pointee_supported(&self, pointee: TyId) -> bool {
         raw_view_pointee_supported(self.hir.ty_ctxt(), pointee)
     }
@@ -104,14 +106,5 @@ impl Checker<'_> {
 /// such as `Never` or an unresolved inference variable, still has an explicit
 /// rejection test.
 pub(crate) fn raw_view_pointee_supported(tcx: &TyCtxt, pointee: TyId) -> bool {
-    match tcx.kind(pointee) {
-        TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. } => true,
-        TyKind::Param(_)
-        | TyKind::Opaque { .. }
-        | TyKind::FnSig(_)
-        | TyKind::Never
-        | TyKind::Error
-        | TyKind::Infer(_) => false,
-        _ => tcx.is_sized(pointee),
-    }
+    tcx.reference_pointee_supported(pointee)
 }

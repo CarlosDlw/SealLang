@@ -59,6 +59,15 @@ pub enum MonoValidationError {
         /// The local's declaration span.
         span: Span,
     },
+    /// A raw view's concrete pointee has no reference representation.
+    UnsupportedRawViewPointee {
+        /// The instance whose body contains it.
+        instance: Instance,
+        /// The raw view result type.
+        ty: TyId,
+        /// The view's span.
+        span: Span,
+    },
     /// A call target still names a trait method.
     SymbolicCall {
         /// The instance whose body contains it.
@@ -166,6 +175,11 @@ impl fmt::Display for MonoValidationError {
             Self::OpaqueReference { instance, ty, span } => write!(
                 f,
                 "instance {instance:?} has the safe reference {ty:?} to opaque storage at {span:?}"
+            ),
+            Self::UnsupportedRawViewPointee { instance, ty, span } => write!(
+                f,
+                "instance {instance:?} has the raw view {ty:?} with an unsupported concrete \
+                 pointee at {span:?}"
             ),
             Self::SymbolicCall { instance, span } => write!(
                 f,
@@ -428,7 +442,7 @@ impl crate::MonoMir {
             for statement in &block.statements {
                 match &statement.kind {
                     StatementKind::Assign { rvalue, .. } => {
-                        check_rvalue(tcx, instance, program, statement.span, rvalue)?;
+                        check_rvalue(hir, tcx, instance, body, program, statement.span, rvalue)?;
                     }
                     StatementKind::Drop { place, .. } => {
                         check_drop_site(hir, body, program, place)?;
@@ -480,8 +494,10 @@ fn check_drop_site(
 }
 
 fn check_rvalue(
+    hir: &Hir,
     tcx: &seal_ty::TyCtxt,
     instance: Instance,
+    body: &Body,
     program: &MonoProgram,
     span: Span,
     rvalue: &Rvalue,
@@ -539,9 +555,38 @@ fn check_rvalue(
             check_type(tcx, instance, *ret_ty)
         }
         Rvalue::Ref { .. } | Rvalue::Discriminant(_) => Ok(()),
-        Rvalue::OwnedView { source, ty, .. } | Rvalue::RawView { source, ty, .. } => {
+        Rvalue::OwnedView { source, ty, .. } => {
             check_operand(tcx, instance, source)?;
             check_type(tcx, instance, *ty)
+        }
+        Rvalue::RawView {
+            source, place, ty, ..
+        } => {
+            check_operand(tcx, instance, source)?;
+            if let Some(source_place) = source.place() {
+                let source_ty = seal_mir::place_ty(hir, body, &source_place);
+                check_type(tcx, instance, source_ty)?;
+            }
+            let place_ty = seal_mir::place_ty(hir, body, place);
+            check_type(tcx, instance, place_ty)?;
+            check_type(tcx, instance, *ty)?;
+            if let Some((_, pointee)) = tcx.ref_parts(*ty) {
+                if matches!(tcx.kind(pointee), TyKind::Opaque { .. } | TyKind::FnSig(_)) {
+                    return Err(MonoValidationError::OpaqueReference {
+                        instance,
+                        ty: *ty,
+                        span,
+                    });
+                }
+                if !tcx.reference_pointee_supported(pointee) {
+                    return Err(MonoValidationError::UnsupportedRawViewPointee {
+                        instance,
+                        ty: *ty,
+                        span,
+                    });
+                }
+            }
+            Ok(())
         }
         Rvalue::SliceRef { start, end, ty, .. } | Rvalue::StrView { start, end, ty, .. } => {
             check_type(tcx, instance, *ty)?;

@@ -2193,6 +2193,33 @@ fn a_fat_raw_view_reads_a_string_a_slice_and_a_trait_object() {
 }
 
 #[test]
+fn a_dependent_raw_view_uses_the_concrete_shape() {
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; }
+        struct Square { side: i32 }
+        impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }
+        func view<T: ?Sized>(pointer: *raw T) -> *T {
+            unsafe { raw_view(pointer) }
+        }
+        func main() -> i32 {
+            let value = 40;
+            let thin = view(&value as *raw i32);
+            if *thin != 40 { return 1; }
+            let text = \"hello\";
+            let string = view(text as *raw str);
+            if string.len() != 5 { return 2; }
+            let values = [40, 41, 42];
+            let slice = view(&values[..] as *raw [i32]);
+            if slice.len() != 3 { return 3; }
+            if slice[0] + slice[2] != 82 { return 4; }
+            let square = Square { side: 42 };
+            let object = view(&square as *raw dyn Shape);
+            object.area()
+        }";
+    assert_exit_at_both_levels(source, 42, "raw-view-dependent");
+}
+
+#[test]
 fn a_fat_raw_view_never_reaches_the_raw_deref_internal_error() {
     let source = "\
         trait Shape { func area(self: *Self) -> i32; }
