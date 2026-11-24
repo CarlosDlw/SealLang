@@ -73,7 +73,7 @@ impl Checker<'_> {
                     self.ty_text(pointee)
                 ),
             )
-            .help("use a sized pointee")
+            .help("use a sized pointee, `str`, `[T]`, `dyn Trait`, or a type parameter")
             .emit();
             return self.error_ty();
         }

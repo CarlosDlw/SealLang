@@ -613,6 +613,11 @@ after substitution. The primitive is not available in a constant
 liveness contract. Use `owned_view` when a container owns the allocation and
 must keep it borrowed.
 
+[`examples/056_raw_view.sl`](../../examples/056_raw_view.sl) is the acceptance
+example for this section. It exercises thin, string, slice, and trait-object
+views, shared and exclusive access, a dependent `Handle`, and an escaping view
+at `-O0` and `-O2`, with documented status 42.
+
 ## 5. Arithmetic and bounds
 
 ### Element arithmetic
@@ -1138,3 +1143,14 @@ Rejected casts:
 - `*raw [T] as *raw U`
 - `usize as *raw [T]` and `usize as *raw dyn Trait`
 - any raw pointer cast that would forge metadata
+
+Checked views:
+
+| Expression | Result | Contract |
+|------------|--------|----------|
+| `unsafe { raw_view(p) }` | `*T` from `*raw T` | Copies the pointer representation without an owner loan; rejects a non-raw source or layoutless pointee with `E3109`, and is unavailable in a constant (`E4036`) |
+| `unsafe { raw_view(p) }` | `*mut T` from `*raw mut T` | Keeps exclusive permission; the caller owns liveness, alignment, initialization, metadata, and aliasing |
+| `unsafe { owned_view(owner, p) }` | `*T` or `*mut T` | Attaches the loan to `owner`; rejects a bad owner or concrete layoutless pointee with `E3106`, and a dependent layoutless instance with `E3108` |
+
+A `raw_view` accepts a sized pointee, `str`, `[T]`, `dyn Trait`, or a type
+parameter resolved per instance. It never dereferences or loads the pointee.

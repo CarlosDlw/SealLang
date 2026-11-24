@@ -1,6 +1,6 @@
 //! Borrow-checking matrix for the thin `raw_view` loan.
 
-use super::support::{check_clean, check_errors};
+use super::support::{Fixture, check_clean, check_errors};
 
 #[test]
 fn a_thin_raw_view_creates_a_pointee_loan() {
@@ -112,5 +112,47 @@ fn a_fat_raw_view_may_escape_the_frame() {
     check_clean(
         "func view(pointer: *raw str) -> *str { unsafe { raw_view(pointer) } }\n\
          func f(pointer: *raw str) -> usize { view(pointer).len() }",
+    );
+}
+
+#[test]
+fn a_raw_view_does_not_borrow_its_pointer_storage() {
+    check_clean(
+        "struct Buffer { pointer: *raw i32 }\n\
+         func f() -> i32 {\n\
+           let value = 1;\n\
+           let buffer = Buffer { pointer: &value as *raw i32 };\n\
+           let view = unsafe { raw_view(buffer.pointer) };\n\
+           let moved = buffer;\n\
+           let _ = moved;\n\
+           *view\n\
+         }",
+    );
+}
+
+#[test]
+fn a_body_that_creates_a_raw_view_withholds_noalias() {
+    let fixture = Fixture::new(
+        "func copy(source: *raw i32, output: *mut i32) {\n\
+           let view = unsafe { raw_view(source) };\n\
+           *output = *view;\n\
+         }\n\
+         func main() -> i32 {\n\
+           let value = 1;\n\
+           let mut output = 0;\n\
+           copy(&value as *raw i32, &mut output);\n\
+           output\n\
+         }",
+    );
+    let (hir, mir, facts) = fixture.check_facts();
+    let owner = mir
+        .bodies()
+        .iter()
+        .find(|body| fixture.symbol(hir.definitions().name(body.owner)) == "copy")
+        .expect("the copy body is present")
+        .owner;
+    assert!(
+        !facts.noalias_functions().contains(&owner),
+        "a raw view reaches storage the reference model does not track"
     );
 }

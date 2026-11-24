@@ -2266,6 +2266,25 @@ fn a_fat_raw_view_never_reaches_the_raw_deref_internal_error() {
 }
 
 #[test]
+fn raw_view_empty_strings_slices_and_zsts_are_copied() {
+    let source = "\
+        func main() -> i32 {
+            let empty: [i32; 0] = [];
+            let empty_slice = unsafe { raw_view(&empty[..] as *raw [i32]) };
+            if empty_slice.len() != 0 { return 1; }
+            let text = \"\";
+            let empty_text = unsafe { raw_view(text as *raw str) };
+            if empty_text.len() != 0 { return 2; }
+            let unit = ();
+            let unit_view = unsafe { raw_view(&unit as *raw ()) };
+            let read = *unit_view;
+            let _ = read;
+            42
+        }";
+    assert_exit_at_both_levels(source, 42, "raw-view-boundaries");
+}
+
+#[test]
 fn a_raw_view_evaluates_its_source_once() {
     let source = "\
         unsafe func count_and_return(

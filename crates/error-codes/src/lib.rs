@@ -1640,8 +1640,9 @@ becomes `*mut P`.\n\nThe call is safe only under the caller's unsafe contract: t
 non-null, aligned, initialized, valid for the accessed bytes, and kept alive for
 every use of the view. A slice or string length and a trait-object vtable must
 be valid too. The compiler does not insert runtime checks.\n\nCast the address to a raw pointer before creating the view, and use a supported
-sized pointee. Use `owned_view` instead when a container owns the allocation and
-must keep it borrowed.",
+pointee: a sized type, `str`, `[T]`, `dyn Trait`, or a concrete type argument.
+Use `owned_view` instead when a container owns the allocation and must keep it
+borrowed.",
 };
 
 /// Expression types do not match.

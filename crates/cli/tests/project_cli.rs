@@ -84,6 +84,41 @@ fn a_new_binary_project_builds_checks_and_runs() {
 }
 
 #[test]
+fn the_raw_view_example_builds_in_a_fresh_project() {
+    let fixture = fixture("raw-view-example");
+    assert_success(&output(
+        seal()
+            .arg("new")
+            .arg(&fixture.root)
+            .arg("--vcs")
+            .arg("none")
+            .arg("--yes"),
+    ));
+    write(
+        &fixture.root.join("src/main.sl"),
+        include_str!("../../../examples/056_raw_view.sl"),
+    );
+
+    for action in ["check", "build"] {
+        let output = output(seal().arg(action).arg("--project").arg(&fixture.root));
+        assert_success(&output);
+        assert!(
+            output.stderr.is_empty(),
+            "{action}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let run = output(seal().arg("run").arg("--project").arg(&fixture.root));
+    assert_eq!(run.status.code(), Some(42));
+    assert!(
+        run.stderr.is_empty(),
+        "run: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn relaxed_sized_pointer_operations_run_in_one_program() {
     let fixture = fixture("relaxed");
     assert_success(&output(
