@@ -30,6 +30,16 @@ worst-case `O(n + m)` bound, and `split`, `split_once`, `lines`,
 `split_whitespace`, `trim`, `trim_start`, and `trim_end` are built on the same
 borrowed views. `eq_ignore_ascii_case` folds only ASCII letters.
 
+## Non-null pointers
+
+`core::ptr::NonNull<T>` and its `std::ptr` re-export wrap a `*raw mut T` whose
+data word is never null. The safe constructor returns `Option`, the field is
+private, and `as_ref`/`as_mut` are `unsafe` views built on `raw_view`. The
+main program uses the checked constructor, writes through the exclusive view,
+and verifies the shared view. The tests also cover null rejection,
+`new_unchecked`, copying a non-`Copy` pointee, and string, slice, and
+trait-object metadata.
+
 ## Allocation
 
 `std::alloc` is the hosted allocation layer above the runtime heap. It exposes
@@ -55,6 +65,6 @@ $ seal test --project .
 
 The example's tests live in `tests/`; they cover `Some`, `None`, `Ok`, `Err`,
 string ranges, UTF-8 validation, safe view construction, iteration, search,
-splitting, Unicode whitespace trimming, ASCII case comparison, allocation
-layout validation, raw allocation and reallocation, `RawBuffer` ownership, and
-drop behavior.
+splitting, Unicode whitespace trimming, ASCII case comparison, `NonNull`
+construction and views, allocation layout validation, raw allocation and
+reallocation, `RawBuffer` ownership, and drop behavior.

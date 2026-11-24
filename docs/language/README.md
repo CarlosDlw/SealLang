@@ -21,14 +21,14 @@ wins and the guide is corrected.
 | [`overview.md`](overview.md) | Philosophy, goals, design principles, safe-code guarantees, accepted trade-offs, and the rules for extending the language |
 | [`editions.md`](editions.md) | Package-scoped editions, `deprecated(...)` placement, use-site warnings, lint control, API/docs metadata, and removal policy |
 | [`copy.md`](copy.md) | Opt-in `Copy` for structs and enums, generic bounds, fields and variants, `Drop`, references, patterns, loops, statics, and diagnostics |
-| [`raw-pointers.md`](raw-pointers.md) | `*raw T` and `*raw mut T`, casts, arithmetic, thin and fat pointees, generic `?Sized` pointees, owned views, `unsafe`, constants, provenance, diagnostics, and patterns |
+| [`raw-pointers.md`](raw-pointers.md) | `*raw T` and `*raw mut T`, casts, arithmetic, thin and fat pointees, generic `?Sized` pointees, owned views, `NonNull`, `unsafe`, constants, provenance, diagnostics, and patterns |
 | [`sized-bounds.md`](sized-bounds.md) | Default `Sized`, the `?Sized` relaxation, per-instance pointer shapes, storage rules, casts, FFI boundaries, and diagnostics |
 | [`ffi.md`](ffi.md) | Complete guide to C interop: `extern "c"` functions, statics, structs, opaque types, variadics and `c"..."`, function pointers and callbacks, buffers, linking, the safety contract, constant evaluation, diagnostics, and the acceptance matrix |
 | [`first-class-functions.md`](first-class-functions.md) | `func` and `unsafe func` types, closures and capture, `move`, `Fn`/`FnMut`/`FnOnce` bounds, coercion, drop and borrow rules, ABI, diagnostics, and limits |
 | [`modules.md`](modules.md) | Multi-file packages, module declarations and fragments, absolute imports, visibility, the public API, `cfg` filtering, cycles, and the `--plan` driver |
 | [`type-aliases.md`](type-aliases.md) | Transparent aliases, generic substitution, nominal paths, cycles, bounds rejection, cross-package imports and re-exports, and public API rules |
 | [`prelude.md`](prelude.md) | Plan-selected preludes, injected item exports, lookup precedence, opt-out, diagnostics, and versioning |
-| [`stdlib.md`](stdlib.md) | `core`/`std`, `Option`/`Result`, the `mem` utilities and `mem::forget`, canonical paths, re-exports, moves, and the core/std preludes |
+| [`stdlib.md`](stdlib.md) | `core`/`std`, `Option`/`Result`, `NonNull`, the `mem` utilities and `mem::forget`, canonical paths, re-exports, moves, and the core/std preludes |
 | [`testing.md`](testing.md) | `test`/`bench` modifiers, implicit `cfg` gating, `assert`/`assert_eq`/`assert_ne`, entry-point rules, unit and integration boundaries, discovery, runner reports, and benchmark measurement |
 | [`builtins.md`](builtins.md) | `panic`, `exit`, equality assertions, type-name and type-of queries, size and alignment queries, compile-time evaluation, and shadowing |
 

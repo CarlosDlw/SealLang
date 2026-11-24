@@ -618,6 +618,54 @@ example for this section. It exercises thin, string, slice, and trait-object
 views, shared and exclusive access, a dependent `Handle`, and an escaping view
 at `-O0` and `-O2`, with documented status 42.
 
+### Non-null pointers
+
+`core::ptr::NonNull<T: ?Sized>` is the standard-library wrapper for a raw
+pointer whose data word is never null. `std::ptr::NonNull` is the same type
+re-exported by the hosted package. The field is private, so construction is
+explicit and the invariant cannot be forged from safe code.
+
+```seal
+use core::ptr::NonNull;
+
+func main() -> i32 {
+  let mut value = 41;
+  let mut pointer = match NonNull::new(&mut value as *raw mut i32) {
+    Option::Some(pointer) => pointer,
+    Option::None => {
+      return 1;
+    }
+  };
+
+  unsafe { *pointer.as_mut() = *pointer.as_ref() + 1; }
+  if value != 42 { return 2; }
+  if unsafe { *pointer.as_ref() } != 42 { return 3; }
+  0
+}
+```
+
+The surface is deliberately small:
+
+- `NonNull::new(pointer)` returns `Option<NonNull<T>>` and rejects a null data
+  word.
+- `NonNull::new_unchecked(pointer)` is an `unsafe func`; its caller proves that
+  the pointer is non-null.
+- `as_ptr()` returns the stored `*raw mut T`.
+- `as_ref()` and `as_mut()` are `unsafe func` operations built on `raw_view`.
+
+[`examples/057_non_null.sl`](../../examples/057_non_null.sl) is the acceptance
+example: it rejects null, copies a wrapper, uses both constructors, and checks
+thin, string, slice, and trait-object layout at `-O0` and `-O2`.
+
+`NonNull` removes only the null obligation. The address must still be aligned,
+initialized, inside a live allocation, and alias-compatible at every access;
+`as_ref`/`as_mut` carry no owner loan. The wrapper is `Copy` for every pointee,
+including `str`, slices, and trait objects, and it keeps the pointee's thin or
+fat representation. It does not own the pointee, run a destructor, allocate, or
+create a checked loan. `Option<NonNull<T>>` has no promised niche layout, and
+`NonNull` is not part of the prelude. The complete module surface is in
+[`stdlib.md#non-null-pointers`](stdlib.md#non-null-pointers).
+
 ## 5. Arithmetic and bounds
 
 ### Element arithmetic
@@ -1041,13 +1089,15 @@ unsafe code should be the smallest possible island.
 | `read`/`write` | `read`/`write` | Same unsafe contract; no `MaybeUninit` layer yet |
 | `copy`/`copy_nonoverlapping` | `copy`/`copy_nonoverlapping` | Same overlap split, memmove/memcpy lowering |
 | `*raw dyn Trait` | `*const dyn Trait` | Two-word data/vtable representation |
+| `core::ptr::NonNull<T>` | `NonNull<T>` | Private-field wrapper; non-null only, unsafe views, no niche promise |
 | `*T` with `T: ?Sized` | `*const T` (generic) | Each instance fixes one or two words; no dictionary or type tag is added |
 
-Seal does not have `NonNull` or `MaybeUninit`, and it has no owning typed
-wrappers such as `Box`, `Vec`, or `CString`. The hosted standard library does
-expose an explicit allocator as `std::alloc`: validated `Layout` values,
-`AllocError`, unsafe `alloc`/`alloc_zeroed`/`realloc`/`dealloc`, and the
-non-`Copy` `RawBuffer` owner of one untyped block. Those APIs do not make raw
+Seal has `core::ptr::NonNull` for a non-null raw pointer wrapper, but it has no
+`MaybeUninit` and no owning typed wrappers such as `Box`, `Vec`, or `CString`.
+The hosted standard library exposes an explicit allocator as `std::alloc`:
+validated `Layout` values, `AllocError`, unsafe
+`alloc`/`alloc_zeroed`/`realloc`/`dealloc`, and the non-`Copy` `RawBuffer` owner
+of one untyped block. Those APIs do not make raw
 dereferences safe; every access through `RawBuffer::as_ptr` still requires
 `unsafe`. Allocation remains hosted-only and absent from `core`, `--no-stdlib`,
 and freestanding targets, and no C memory may be passed to the Seal

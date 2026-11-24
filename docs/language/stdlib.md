@@ -4,7 +4,7 @@ The standard library is ordinary Seal source split into two packages:
 
 | Package | Contents | Availability |
 |---------|----------|--------------|
-| `core` | `option`, `result`, `str`, `mem`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
+| `core` | `option`, `result`, `str`, `ptr`, `mem`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
 | `std` | a facade over `core`, the hosted prelude, and `std::alloc` | hosted targets |
 
 A package chooses one mode in its manifest:
@@ -166,6 +166,44 @@ owner to transfer. The complete model is in
 [`examples/054_mem_forget.sl`](../../examples/054_mem_forget.sl) is a runnable
 program with the destructor and `Copy` results asserted.
 
+## Non-null pointers
+
+`core::ptr` declares `NonNull<T: ?Sized>`, a private-field wrapper around
+`*raw mut T` whose data word is never null. `std::ptr::NonNull` is the same
+nominal type re-exported by the hosted package. The wrapper is not in the
+prelude; import it explicitly from either path.
+
+The safe constructor rejects null and returns an `Option`:
+
+```seal
+use std::ptr::NonNull;
+
+func main() -> i32 {
+  let mut value = 41;
+  let mut pointer = match NonNull::new(&mut value as *raw mut i32) {
+    Option::Some(pointer) => pointer,
+    Option::None => {
+      return 1;
+    }
+  };
+
+  unsafe { *pointer.as_mut() = 42; }
+  if value != 42 { return 2; }
+  0
+}
+```
+
+The complete surface is `new`, `new_unchecked`, `as_ptr`, `as_ref`, and
+`as_mut`. `new` is safe; `new_unchecked` and the two view methods are
+`unsafe func` operations. `as_ptr` returns the stored raw pointer, while
+`as_ref` and `as_mut` use `raw_view` and therefore carry no owner loan. The
+wrapper is `Copy` for every pointee, keeps the thin or fat pointer shape, never
+owns the pointee, and runs no destructor. It removes only the null obligation:
+alignment, initialization, lifetime, and aliasing remain the caller's contract.
+`Option<NonNull<T>>` has no promised niche layout, and no allocation is
+involved. The raw-pointer guide covers the safety contract in
+[`raw-pointers.md#non-null-pointers`](raw-pointers.md#non-null-pointers).
+
 ## Allocation
 
 Heap allocation is hosted-only and explicit. A package reaches the allocator
@@ -242,19 +280,21 @@ pointer to safe code.
 
 ## Paths and identity
 
-`core` exposes its `root`, `option`, `result`, `str`, `mem`, and `prelude`
-modules. `std` re-exports `core::option`, `core::result`, `core::str`, and
-`core::mem` from its root, and exposes `alloc` as its own module, so these paths
-all name the same canonical declarations:
+`core` exposes its `root`, `option`, `result`, `str`, `ptr`, `mem`, and
+`prelude` modules. `std` re-exports `core::option`, `core::result`, `core::str`,
+`core::ptr`, and `core::mem` from its root, and exposes `alloc` as its own
+module, so these paths all name the same canonical declarations:
 
 ```seal
 core::option::Option<T>
 core::result::Result<T, E>
 core::str::from_utf8
+core::ptr::NonNull<T>
 core::mem::forget
 std::option::Option<T>
 std::result::Result<T, E>
 std::str::from_utf8
+std::ptr::NonNull<T>
 std::mem::forget
 std::alloc::Layout
 std::alloc::RawBuffer
@@ -287,9 +327,9 @@ produces the usual unused-import warning.
 ## Prelude
 
 `core::prelude` re-exports `Option` and `Result`. `std::prelude` re-exports the
-same two names through `core`. A package with `implicit-prelude = true` (the
-default) can therefore write `Option` and `Result` without an import in both
-`std` and `core` modes:
+same two names through `core`. `NonNull` is not a prelude name. A package with
+`implicit-prelude = true` (the default) can therefore write `Option` and
+`Result` without an import in both `std` and `core` modes:
 
 ```seal
 func main() -> i32 {
@@ -311,6 +351,7 @@ keeping the library dependency. With `stdlib = "none"` or `--no-stdlib`, bare
 public use core::option as option;
 public use core::result as result;
 public use core::str as str;
+public use core::ptr as ptr;
 public use core::mem as mem;
 ```
 
@@ -334,9 +375,12 @@ bootstrap honest: `core` and `std` select `stdlib = "none"` and
 - [`examples/052_strings.sl`](../../examples/052_strings.sl) is a self-contained
   program over the primitive string operations, including a checked UTF-8
   constructor.
+- [`examples/057_non_null.sl`](../../examples/057_non_null.sl) is a
+  self-contained `NonNull` program over null rejection, copying, both
+  constructors, and thin and fat pointees.
 - [`examples/stdlib`](../../examples/stdlib/) selects `std`, uses the hosted
-  prelude, and exercises the `core::str` and `core::mem` surfaces from its main
-  program and tests.
+  prelude, and exercises the `core::str`, `core::ptr`, and `core::mem` surfaces
+  from its main program and tests.
 - [`examples/core-only`](../../examples/core-only/) selects `core` and uses the
   same names without the hosted package.
 

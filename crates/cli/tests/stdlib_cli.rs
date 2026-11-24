@@ -113,6 +113,44 @@ fn both_standard_library_examples_run_and_test() {
 }
 
 #[test]
+fn non_null_construction_is_private_and_views_require_unsafe() {
+    let fixture = fixture("non-null-api");
+    std::fs::create_dir_all(fixture.root.join("src")).expect("fixture src");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[package]\nname = \"non-null-api\"\nversion = \"0.1.0\"\nstdlib = \"std\"\n",
+    );
+
+    write(
+        &fixture.root.join("src/main.sl"),
+        "use std::ptr::NonNull;\n\nfunc main() -> i32 {\n  let mut value = 1;\n  let pointer = NonNull { pointer: &mut value as *raw mut i32 };\n  0\n}\n",
+    );
+    let private = output(seal().arg("check").arg("--project").arg(&fixture.root));
+    assert!(!private.status.success());
+    let diagnostics = format!(
+        "{}{}",
+        String::from_utf8_lossy(&private.stdout),
+        String::from_utf8_lossy(&private.stderr)
+    );
+    assert!(diagnostics.contains("E2072"), "{diagnostics}");
+    assert!(diagnostics.contains("private"), "{diagnostics}");
+
+    write(
+        &fixture.root.join("src/main.sl"),
+        "use std::ptr::NonNull;\n\nfunc main() -> i32 {\n  let mut value = 1;\n  let pointer = match NonNull::new(&mut value as *raw mut i32) {\n    Option::Some(pointer) => pointer,\n    Option::None => {\n      return 1;\n    }\n  };\n  *pointer.as_ref()\n}\n",
+    );
+    let unchecked = output(seal().arg("check").arg("--project").arg(&fixture.root));
+    assert!(!unchecked.status.success());
+    let diagnostics = format!(
+        "{}{}",
+        String::from_utf8_lossy(&unchecked.stdout),
+        String::from_utf8_lossy(&unchecked.stderr)
+    );
+    assert!(diagnostics.contains("E3070"), "{diagnostics}");
+    assert!(diagnostics.contains("unsafe"), "{diagnostics}");
+}
+
+#[test]
 fn std_alloc_is_visible_only_under_the_hosted_standard_library() {
     let fixture = copy_example("stdlib");
     write(

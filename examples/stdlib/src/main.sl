@@ -2,6 +2,7 @@
 
 use std::alloc::Layout;
 use std::alloc::RawBuffer;
+use std::ptr::NonNull;
 
 func option_or(value: Option<i32>, fallback: i32) -> i32 {
   match value {
@@ -131,6 +132,20 @@ func main() -> i32 {
     }
   }
   drop(buffer);
+
+  // `NonNull` removes only the null obligation. The field is private, so the
+  // checked constructor is the only safe way to build one.
+  let mut target = 41;
+  let mut pointer = match NonNull::new(&mut target as *raw mut i32) {
+    Option::Some(pointer) => pointer,
+    Option::None => {
+      return 16;
+    }
+  };
+  unsafe { *pointer.as_mut() = 42; }
+  if target != 42 || unsafe { *pointer.as_ref() } != 42 {
+    return 17;
+  }
 
   0
 }
