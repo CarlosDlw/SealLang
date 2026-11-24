@@ -228,7 +228,10 @@ The prefix resolves through the module graph, and the last segment resolves in
 the namespace the position needs: value, type, or trait. `Type::associated`
 keeps its existing meaning: when the first segment names a type rather than a
 module, the path names an associated function or variant of that type, so
-`Point::new()` and `Option::Some(1)` are unchanged.
+`Point::new()` and `Option::Some(1)` are unchanged. A primitive scalar is a
+type qualifier too: `i32::zero()` selects the trait implementation registered
+for the canonical `i32` type. C scalar names such as `c_int` and `size_t`
+select the same implementation as their canonical integer type.
 
 A module is a namespace, not a value:
 

@@ -675,10 +675,11 @@ pub const E2018: ErrorCode = ErrorCode {
     code: "E2018",
     title: "no such associated function",
     explanation: "\
-A qualified path such as `Point::new` names an associated function declared in
-an impl block for `Point`, either inherent or as part of a trait implementation.
-The name must be one of those functions, and it must not take a `self`
-receiver.\n\nCheck the name and the impl blocks, or call an instance method on a value.",
+A qualified path such as `Point::new` or `i32::zero` names an associated
+function declared in an impl block for the qualifier type, either inherent or as
+part of a trait implementation. A primitive qualifier selects the impl for its
+canonical type, so `c_int::zero` and `i32::zero` reach the same function. The
+name must be one of those functions, and it must not take a `self` receiver.\n\nCheck the name and the impl blocks, or call an instance method on a value.",
 };
 
 /// A qualified path names an instance method and omits its receiver.
@@ -688,7 +689,8 @@ pub const E2019: ErrorCode = ErrorCode {
     explanation: "\
 The function named by this qualified path is an instance method, because its
 first parameter is `self`. It needs a receiver value and is called with `.`, as
-in `point.sum()`.\n\nCall the method on a value, or make the function associated by removing its
+in `point.sum()`. The qualifier may be a nominal type or a primitive scalar; a
+primitive method is still called on a value, as in `number.show()`.\n\nCall the method on a value, or make the function associated by removing its
 `self` parameter.",
 };
 

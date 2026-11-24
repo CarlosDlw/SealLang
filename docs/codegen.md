@@ -773,7 +773,8 @@ clamp contracts, and `swap` bounds panics. User-method tests cover associated
 constructors, shared, exclusive, and value receivers, automatic borrowing,
 method/associated-function namespaces, symbol uniqueness across types, and
 receiver borrow conflicts. Trait tests cover static dispatch across two impls,
-trait associated functions, `Self` substitution and contract errors, ambiguity,
+trait associated functions on nominal and primitive types, `Self` substitution
+and contract errors, ambiguity,
 shared reborrow from a mutable receiver, and the rule that no method named
 `main` becomes the entry point. Enum tests cover unit and payload variants,
 construction into struct fields, moves through calls, associated constructors,

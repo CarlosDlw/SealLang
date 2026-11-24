@@ -1,6 +1,6 @@
 //! Expression lowering.
 
-use seal_ast::{ExprId as AstExprId, ExprKind as AstExprKind};
+use seal_ast::{ExprId as AstExprId, ExprKind as AstExprKind, PrimitiveType};
 use seal_def::DefId;
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
@@ -14,6 +14,7 @@ use crate::TraitMethodLookup;
 use crate::expr::{Expr, ExprKind};
 use crate::id::HirExprId;
 use crate::pattern::MatchArm;
+use crate::primitives::primitive_kind;
 
 impl Lowering<'_> {
     /// Lowers one expression. `Paren` is removed: the tree already makes
@@ -440,6 +441,18 @@ impl Lowering<'_> {
                 name_span,
             );
         }
+        // Primitive types have no `DefId`; their trait implementations live in
+        // the type context and are selected by their canonical `TyId`.
+        if let Some(primitive) = PrimitiveType::from_name(self.interner.resolve(type_name)) {
+            return self.lower_primitive_associated(
+                primitive,
+                type_span,
+                type_args,
+                function_args,
+                name,
+                name_span,
+            );
+        }
         let Some(type_def) = self.type_def(type_name) else {
             if self.import_failed(type_name) {
                 return ExprKind::Error;
@@ -674,6 +687,166 @@ impl Lowering<'_> {
                 ExprKind::Error
             }
         }
+    }
+
+    /// Lowers `Primitive::name(...)` for a built-in scalar, `str`, or a C
+    /// scalar alias.
+    ///
+    /// A primitive has no nominal definition, so the trait implementation is
+    /// selected by the canonical `TyId` that the primitive name denotes. The
+    /// call stays symbolic: type checking records the trait method, and
+    /// monomorphization selects the concrete impl function for that `TyId`.
+    fn lower_primitive_associated(
+        &mut self,
+        primitive: PrimitiveType,
+        type_span: Span,
+        type_args: Option<&seal_ast::GenericArgs>,
+        function_args: Option<&seal_ast::GenericArgs>,
+        name: Symbol,
+        name_span: Span,
+    ) -> ExprKind {
+        let type_text = primitive.as_str();
+        // A primitive has no generic parameters of its own. Lower the written
+        // arguments so their types are checked, then report the arity error.
+        if let Some(args) = type_args {
+            let _ = self.lower_expr_arguments(Some(args), 0);
+        }
+
+        let c_abi = self.hir.ty_ctxt().c_abi();
+        let self_ty = self
+            .hir
+            .ty_ctxt_mut()
+            .intern(primitive_kind(primitive, c_abi));
+        let mut candidates: Vec<(seal_ty::TraitRef, seal_ty::TraitMethodDef)> = Vec::new();
+        for implementation in self.hir.ty_ctxt().trait_impls_matching(self_ty) {
+            let Some(trait_ref) = self.instantiate_primitive_trait_ref(&implementation, self_ty)
+            else {
+                continue;
+            };
+            let Some(definition) = self.hir.trait_definition(trait_ref.trait_def) else {
+                continue;
+            };
+            let Some(method) = definition.method(name).cloned() else {
+                continue;
+            };
+            // An impl supplies the method, or the trait declaration supplies a
+            // default body. A required method with no impl is not a candidate.
+            if implementation.method(name).is_none() && !method.has_body {
+                continue;
+            }
+            candidates.push((trait_ref, method));
+        }
+
+        match candidates.len() {
+            0 => {
+                self.error(
+                    codes::E2018,
+                    type_span,
+                    format!(
+                        "the type `{type_text}` has no associated function `{}`",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .help("implement it in a trait for the primitive, or check the name")
+                .emit();
+                ExprKind::Error
+            }
+            1 => {
+                let (trait_ref, method) = candidates
+                    .pop()
+                    .expect("one primitive candidate was collected");
+                if method.receiver.is_some() {
+                    self.error(
+                        codes::E2019,
+                        name_span,
+                        format!(
+                            "`{}` is a method, not an associated function",
+                            self.interner.resolve(name)
+                        ),
+                    )
+                    .help(format!(
+                        "call it on a value, as in `value.{}()`",
+                        self.interner.resolve(name)
+                    ))
+                    .emit();
+                    return ExprKind::Error;
+                }
+                if !self.require_visible(trait_ref.trait_def, name_span) {
+                    return ExprKind::Error;
+                }
+                self.warn_deprecated(trait_ref.trait_def, name_span);
+                self.warn_deprecated(method.def, name_span);
+                let expected = method.generics.params.len();
+                let function_args = self.lower_expr_arguments(function_args, expected);
+                ExprKind::Path {
+                    res: crate::Res::TraitFunction {
+                        function: method.def,
+                        trait_ref,
+                    },
+                    args: None,
+                    function_args,
+                }
+            }
+            _ => {
+                let traits = candidates
+                    .iter()
+                    .map(|(trait_ref, _)| {
+                        format!(
+                            "`{}`",
+                            self.interner
+                                .resolve(self.hir.definitions().name(trait_ref.trait_def))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.error(
+                    codes::E2028,
+                    name_span,
+                    format!(
+                        "`{}` is declared by more than one trait implemented for `{type_text}`",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .help(format!(
+                    "the traits are {traits}; rename the method in one of them"
+                ))
+                .emit();
+                ExprKind::Error
+            }
+        }
+    }
+
+    /// Instantiates one trait impl selected for a primitive self type.
+    ///
+    /// The impl's self type is matched against the canonical primitive type,
+    /// binding every impl parameter that occurs there. A parameter that the
+    /// self type does not determine cannot be recovered from `Primitive::name`,
+    /// so that impl is not a candidate.
+    fn instantiate_primitive_trait_ref(
+        &self,
+        implementation: &seal_ty::TraitImplDef,
+        self_ty: seal_ty::TyId,
+    ) -> Option<seal_ty::TraitRef> {
+        let tcx = self.hir.ty_ctxt();
+        let mut matched = FxHashMap::default();
+        if !seal_ty::match_template(tcx, implementation.trait_ref.self_ty, self_ty, &mut matched) {
+            return None;
+        }
+        let mut impl_arguments = Vec::with_capacity(implementation.generics.params.len());
+        for parameter in &implementation.generics.params {
+            impl_arguments.push(*matched.get(&parameter.param)?);
+        }
+        let substs = tcx.substs(&impl_arguments);
+        let trait_arguments: Vec<seal_ty::TyId> = tcx
+            .substs_args(implementation.trait_ref.args)
+            .iter()
+            .map(|argument| tcx.substitute(*argument, substs))
+            .collect();
+        Some(seal_ty::TraitRef::new(
+            implementation.trait_ref.trait_def,
+            self_ty,
+            tcx.substs(&trait_arguments),
+        ))
     }
 
     /// Lowers `Self::name(...)` inside a trait default body.

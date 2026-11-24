@@ -32,6 +32,72 @@ fn a_trait_impl_for_a_primitive_provides_a_callable_method() {
 }
 
 #[test]
+fn primitive_associated_functions_cover_every_scalar_name() {
+    let canonical = [
+        ("i8", "0i8"),
+        ("i16", "0i16"),
+        ("i32", "0i32"),
+        ("i64", "0i64"),
+        ("i128", "0i128"),
+        ("isize", "0isize"),
+        ("u8", "0u8"),
+        ("u16", "0u16"),
+        ("u32", "0u32"),
+        ("u64", "0u64"),
+        ("u128", "0u128"),
+        ("usize", "0usize"),
+        ("f32", "0.0f32"),
+        ("f64", "0.0f64"),
+        ("bool", "false"),
+        ("char", "'a'"),
+    ];
+    let aliases = [
+        "c_char",
+        "c_schar",
+        "c_uchar",
+        "c_short",
+        "c_ushort",
+        "c_int",
+        "c_uint",
+        "c_long",
+        "c_ulong",
+        "c_longlong",
+        "c_ulonglong",
+        "c_float",
+        "c_double",
+        "c_bool",
+        "c_wchar",
+        "size_t",
+        "ssize_t",
+        "ptrdiff_t",
+        "intptr_t",
+        "uintptr_t",
+    ];
+
+    let mut source = String::from("trait Zero { func zero() -> Self; } ");
+    for (ty, value) in canonical {
+        source.push_str(&format!(
+            "impl Zero for {ty} {{ func zero() -> {ty} {{ {value} }} }} "
+        ));
+    }
+    source.push_str("func main() { ");
+    for (index, (ty, _)) in canonical.iter().enumerate() {
+        source.push_str(&format!(
+            "let v{index}: {ty} = {ty}::zero(); let _ = v{index}; "
+        ));
+    }
+    for (index, ty) in aliases.iter().enumerate() {
+        let name = index + canonical.len();
+        source.push_str(&format!(
+            "let v{name}: {ty} = {ty}::zero(); let _ = v{name}; "
+        ));
+    }
+    source.push('}');
+
+    let _ = check_clean(&source);
+}
+
+#[test]
 fn an_implemented_trait_wins_over_the_intrinsic_catalog() {
     let source = "\
         trait Size { func len(self: *Self) -> bool; } \

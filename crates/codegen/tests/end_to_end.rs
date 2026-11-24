@@ -1688,6 +1688,19 @@ fn self_associated_default_dispatches_to_override() {
 }
 
 #[test]
+fn primitive_associated_functions_call_impl_and_default_bodies() {
+    assert_exit_at_both_levels(
+        "trait Direct { func direct(value: i32) -> i32; }\n\
+         trait Defaulted { func defaulted() -> i32 { 20 } }\n\
+         impl Direct for i32 { func direct(value: i32) -> i32 { value } }\n\
+         impl Defaulted for i32 { }\n\
+         func main() -> i32 { i32::direct(20) + i32::defaulted() + 2 }\n",
+        42,
+        "primitive-associated",
+    );
+}
+
+#[test]
 fn arrays_pass_by_value_through_function_parameters() {
     let source = "func first(values: [i32; 3]) -> i32 { values[0] }\n\
                   func main() -> i32 { first([41, 1, 2]) + 1 }\n";

@@ -1,7 +1,7 @@
 //! Trait registration, contract validation, and static lookup.
 
 use seal_def::{DefId, DefKind};
-use seal_ty::{Bound, RefKind, TyKind};
+use seal_ty::{Bound, IntTy, RefKind, TyKind};
 
 use crate::{ExprKind, ReceiverKind, Res, TraitMethodLookup};
 
@@ -184,6 +184,95 @@ fn a_trait_associated_function_resolves_through_the_type() {
         panic!("expected a call");
     };
     assert_eq!(path_res(&hir, callee), Res::Function(unit));
+}
+
+#[test]
+fn a_primitive_associated_function_resolves_through_its_trait_impl() {
+    let (fixture, hir) = lower_clean(
+        "trait Zero { func zero() -> i32; } \
+         impl Zero for i32 { func zero() -> i32 { 0 } } \
+         func main() -> i32 { i32::zero() }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+        panic!("expected a call");
+    };
+    let Res::TraitFunction {
+        function,
+        trait_ref,
+    } = path_res(&hir, callee)
+    else {
+        panic!("expected a symbolic trait function");
+    };
+    assert_eq!(hir.definitions().kind(function), DefKind::TraitMethod);
+    assert_eq!(
+        hir.ty_ctxt().kind(trait_ref.self_ty),
+        TyKind::Int(IntTy::I32)
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_blanket_trait_impl_resolves_for_a_primitive_self_type() {
+    let (fixture, hir) = lower_clean(
+        "trait Tag { func tag() -> i32; } \
+         impl<T> Tag for T { func tag() -> i32 { 1 } } \
+         func main() -> i32 { c_int::tag() }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+        panic!("expected a call");
+    };
+    let Res::TraitFunction { trait_ref, .. } = path_res(&hir, callee) else {
+        panic!("expected a symbolic trait function");
+    };
+    assert_eq!(
+        hir.ty_ctxt().kind(trait_ref.self_ty),
+        TyKind::Int(IntTy::I32)
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_missing_primitive_associated_function_is_reported() {
+    let fixture = Fixture::new("func main() -> i32 { i32::missing() }");
+    let _ = fixture.lower();
+    fixture.expect("E2018", "has no associated function `missing`");
+}
+
+#[test]
+fn an_ambiguous_primitive_associated_function_is_reported() {
+    let fixture = Fixture::new(
+        "trait Left { func value() -> i32; } \
+         trait Right { func value() -> i32; } \
+         impl Left for i32 { func value() -> i32 { 1 } } \
+         impl Right for i32 { func value() -> i32 { 2 } } \
+         func main() -> i32 { i32::value() }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2028", "more than one trait implemented for `i32`");
+}
+
+#[test]
+fn a_primitive_method_cannot_be_called_as_an_associated_function() {
+    let fixture = Fixture::new(
+        "trait Show { func show(self: *Self) -> i32; } \
+         impl Show for i32 { func show(self: *i32) -> i32 { *self } } \
+         func main() -> i32 { i32::show() }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2019", "`show` is a method");
+}
+
+#[test]
+fn a_primitive_associated_function_rejects_type_arguments() {
+    let fixture = Fixture::new(
+        "trait Zero { func zero() -> i32; } \
+         impl Zero for i32 { func zero() -> i32 { 0 } } \
+         func main() -> i32 { i32::<u8>::zero() }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2053", "not generic");
 }
 
 #[test]

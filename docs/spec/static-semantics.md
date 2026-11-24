@@ -242,8 +242,11 @@ the value. The target of `++`/`--` must be a writable numeric or pointer place.
 parameter types exactly, after inference and coercions. The count must match;
 an external variadic call accepts additional arguments of FFI-safe types. A
 method call checks the receiver form, then the arguments; an associated function
-is called through `Type::name`, not as a method (`E2019`). A call to an
-`unsafe func` requires an enclosing `unsafe` block.
+is called through `Type::name`, not as a method (`E2019`). The qualifier may be
+a primitive scalar, in which case the trait implementation is selected by the
+canonical primitive type; `c_int` and `size_t` select the same implementation
+as `i32` and `usize`. A primitive takes no type arguments (`E2053`). A call to
+an `unsafe func` requires an enclosing `unsafe` block.
 
 **S34. Blocks and control flow.** A block's value is its tail expression, or
 `()` if there is none. `return` has the function's return type; `break` and

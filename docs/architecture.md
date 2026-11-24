@@ -237,8 +237,10 @@ runtime targets cannot reach `std::alloc`.
 Inside a body, a multi-segment path resolves its prefix through the module graph
 and its last segment through the value, type, or trait namespace, after the
 file's imports. `root::name` and `module::name` work in expressions and types,
-including an impl's self type; `Type::associated` keeps its existing meaning. A
-module used as a
+including an impl's self type; `Type::associated` keeps its existing meaning.
+The qualifier may also be a primitive scalar: the HIR selects its trait
+implementation by the canonical `TyId`, so `i32::zero()` and `c_int::zero()`
+reach the same impl. A module used as a
 value is `E2086`, and a module that cannot be reached from another package is
 `E2071`.
 

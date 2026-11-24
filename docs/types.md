@@ -1487,6 +1487,13 @@ name still wins over the trait default. An associated function with a default
 body is not dispatchable through `dyn Trait`; object safety still rejects every
 associated function without a receiver (`E2065`).
 
+A primitive scalar can qualify an associated function as well. `i32::zero()`
+resolves the trait method through the implementation registered for the
+canonical `i32` type; `c_int::zero()` and `size_t::zero()` select the same
+implementations as `i32` and `usize`. The primitive itself has no type
+parameters, so `i32::<u8>::zero()` is `E2053`. A method declared with a
+receiver remains a method and is `E2019` when written as `i32::method()`.
+
 Implementing a trait is checked as a complete contract. Every declared method
 without a default body must be present (`E2022`), nothing else may appear in the
 block (`E2023`), and the receiver, parameter types, and return type must match
