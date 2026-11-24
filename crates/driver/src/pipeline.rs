@@ -415,14 +415,15 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
     let mut dependencies = injection.parse_dependencies;
     dependencies.push(dependency);
 
+    let unit_key = format!(
+        "{}:{}:{:?}:{}",
+        input.display(),
+        session.target().triple(),
+        stdlib_mode(arguments),
+        arguments.no_prelude
+    );
     let Some(lowered) = session.profiler().time("hir", || {
-        crate::frontend::lower_package(
-            session,
-            &input.display().to_string(),
-            &plan,
-            &loaded,
-            dependencies,
-        )
+        crate::frontend::lower_package(session, &unit_key, &plan, &loaded, dependencies)
     }) else {
         return;
     };
@@ -439,7 +440,7 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
         request,
         &hir,
         dependency,
-        &input.display().to_string(),
+        &unit_key,
         file_id,
         HirRequest {
             input,
@@ -532,12 +533,18 @@ fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileA
     let mut all_dependencies = injection.parse_dependencies;
     all_dependencies.append(&mut dependencies);
 
-    let unit_key = arguments
-        .inputs
-        .iter()
-        .map(|input| input.display().to_string())
-        .collect::<Vec<_>>()
-        .join(",");
+    let unit_key = format!(
+        "{}:{}:{:?}:{}",
+        arguments
+            .inputs
+            .iter()
+            .map(|input| input.display().to_string())
+            .collect::<Vec<_>>()
+            .join(","),
+        session.target().triple(),
+        stdlib_mode(arguments),
+        arguments.no_prelude
+    );
     let Some(lowered) = session.profiler().time("hir", || {
         crate::frontend::lower_package(session, &unit_key, &plan, &all_loaded, all_dependencies)
     }) else {
@@ -894,9 +901,22 @@ fn compile_plan_file(
         .stdlib
         .as_ref()
         .map_or("none", |stdlib| stdlib.digest.as_str());
+    let primary = plan.packages.get(plan.primary);
+    let primary_sources = primary
+        .map(|package| {
+            package
+                .files
+                .iter()
+                .map(|file| file.path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let entry_key = plan.entry.as_deref().unwrap_or("");
     let unit_key = format!(
-        "plan:{}:{}:{stdlib_key}",
+        "plan:{}:{}:{entry_key}:{primary_sources}:{stdlib_key}:{}",
         plan.target,
+        plan.primary,
         plan.packages
             .iter()
             .map(|package| format!("{}:{}", package.name, package.edition))
@@ -1008,6 +1028,26 @@ fn expose_paths(session: &Session, values: &[String]) -> Vec<seal_hir::ModulePat
     paths
 }
 
+/// Stores the type arena of a unit when compilation leaves `compile_hir`.
+///
+/// Typed query results are cached across edits, and every one of them holds
+/// `TyId`s from the arena that was current when it was produced. The snapshot
+/// must therefore be taken on successful and failed exits alike: a body that
+/// was checked before a later diagnostic still stays cached, and the next edit
+/// must be able to reuse its IDs.
+struct ArenaSnapshot<'a> {
+    session: &'a Session,
+    unit_key: &'a str,
+    hir: &'a seal_hir::Hir,
+}
+
+impl Drop for ArenaSnapshot<'_> {
+    fn drop(&mut self) {
+        self.session
+            .store_type_arena(self.unit_key, self.hir.ty_ctxt());
+    }
+}
+
 /// Runs every phase after lowering for one complete program.
 fn compile_hir(
     session: &Session,
@@ -1025,6 +1065,11 @@ fn compile_hir(
         plan,
     } = planned;
     let errors = session.diag().error_count();
+    let _arena = ArenaSnapshot {
+        session,
+        unit_key,
+        hir,
+    };
 
     // Declarations and every body are separate queries. The final table is the
     // merge of the declarations pass and each body-local result, preserving the

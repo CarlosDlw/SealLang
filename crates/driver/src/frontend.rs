@@ -161,17 +161,24 @@ pub(crate) fn lower_package(
     dependencies: impl IntoIterator<Item = Dependency>,
 ) -> Option<Lowered> {
     let name = format!("hir-package:{}:{unit_key}", session.target().triple());
-    query_hir(session, &name, dependencies, || {
+    let lowered = query_hir(session, &name, dependencies, || {
+        let ty_ctxt = session.take_type_arena(unit_key);
         query_cache::with_diagnostics(session, |dcx| {
-            seal_hir::lower_package(
-                plan,
-                loaded,
-                dcx,
-                session.interner(),
-                session.target().c_abi(),
-            )
+            seal_hir::lower_package_in_arena(plan, loaded, dcx, session.interner(), ty_ctxt)
         })
-    })
+    })?;
+    // Diagnostics can stop compilation before the phase runner installs its own
+    // snapshot. Store the arena produced by lowering so a cached body from this
+    // HIR never outlives the IDs it refers to.
+    session.store_type_arena(
+        unit_key,
+        lowered
+            .hir
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ty_ctxt(),
+    );
+    Some(lowered)
 }
 
 fn query_hir<F>(

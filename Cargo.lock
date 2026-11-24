@@ -2032,6 +2032,7 @@ dependencies = [
  "seal-span",
  "seal-symbol",
  "seal-target",
+ "seal-ty",
  "seal-version",
 ]
 

@@ -1,6 +1,6 @@
 //! Type interning, construction, and the memory-model queries.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
@@ -117,6 +117,15 @@ pub struct TyCtxt {
     kinds: RefCell<IndexVec<TyId, TyKind>>,
     interner: RefCell<FxHashMap<TyKind, TyId>>,
     adts: RefCell<IndexVec<AdtId, AdtDef>>,
+    /// The aggregate reserved for each declaration, so lowering a new HIR into
+    /// a reused arena keeps the `AdtId` that cached types already name.
+    adt_by_def: RefCell<FxHashMap<DefId, AdtId>>,
+    /// Whether the arena is being reused for a recomputation of one HIR unit.
+    ///
+    /// Only that mode may return an existing aggregate for a declaration. A
+    /// fresh context, and every unit test that builds one, must reserve a new
+    /// slot even when two declarations happen to share a test-local `DefId`.
+    reuse_adt_defs: Cell<bool>,
     tuples: RefCell<IndexVec<TupleId, Vec<TyId>>>,
     tuple_interner: RefCell<FxHashMap<Vec<TyId>, TupleId>>,
     fn_sigs: RefCell<IndexVec<FnSigId, FnSigDef>>,
@@ -181,6 +190,26 @@ impl TyCtxt {
     #[inline]
     pub fn c_abi(&self) -> CAbiProperties {
         self.c_abi
+    }
+
+    /// Clears the declaration registries of a previous HIR unit while keeping
+    /// the interned type arena.
+    ///
+    /// A persistent session reuses one arena for a unit so cached `TyId`s stay
+    /// valid after a body edit. The declaration maps are keyed by [`DefId`] and
+    /// must be rebuilt for the new HIR; leaving them in place would answer a
+    /// lookup with a declaration from the previous lowering.
+    pub fn reset_hir_registries(&self) {
+        self.reuse_adt_defs.set(true);
+        self.generics.borrow_mut().clear();
+        self.param_envs.borrow_mut().clear();
+        self.trait_defs.borrow_mut().clear();
+        *self.trait_impls.borrow_mut() = Vec::new();
+        self.trait_impl_index.borrow_mut().clear();
+        *self.blanket_trait_impls.borrow_mut() = Vec::new();
+        *self.copy_impls.borrow_mut() = CopyImpls::default();
+        self.closure_copy.borrow_mut().clear();
+        *self.drop_impls.borrow_mut() = DropImpls::default();
     }
 
     /// Interns `kind` and returns its canonical ID.
@@ -510,7 +539,22 @@ impl TyCtxt {
         kind: AdtKind,
         repr: crate::AdtRepr,
     ) -> AdtId {
-        self.adts.borrow_mut().push(AdtDef {
+        if self.reuse_adt_defs.get()
+            && let Some(&adt) = self.adt_by_def.borrow().get(&def)
+        {
+            self.adts.borrow_mut()[adt] = AdtDef {
+                def,
+                name,
+                kind,
+                repr,
+                generic_count: 0,
+                fields: Vec::new(),
+                variants: Vec::new(),
+                dropless: false,
+            };
+            return adt;
+        }
+        let adt = self.adts.borrow_mut().push(AdtDef {
             def,
             name,
             kind,
@@ -519,7 +563,9 @@ impl TyCtxt {
             fields: Vec::new(),
             variants: Vec::new(),
             dropless: false,
-        })
+        });
+        self.adt_by_def.borrow_mut().insert(def, adt);
+        adt
     }
 
     /// Marks an aggregate as never dropped.

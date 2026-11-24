@@ -1296,6 +1296,17 @@ edited body's typeck/MIR/mono instance. Declarations and every other body stay
 cached. A signature edit changes the declarations fingerprint and invalidates
 all body checks that depend on it.
 
+Typed values contain `TyId`s from one interning arena, so reusing a cached body
+requires the new HIR to lower into the same arena. `Session` stores one arena per
+HIR unit and `lower_package_in_arena` clears the declaration registries before
+rebuilding the HIR in it. Types that cached bodies already name keep their IDs;
+aggregates are reserved by declaration, so a rebuilt HIR reuses the `AdtId`
+rather than creating a second type with the same name. A fresh context still
+appends a new slot for each declaration, which keeps test-local definition
+indices independent. Without this step, a body edit would lower into a fresh
+arena while the cached bodies still named IDs from the previous one, and a
+reused `TyId` could point past the new arena or name an unrelated type.
+
 ### In-process sessions and watch
 
 The driver keeps a process-local cache of sessions keyed by tracked options plus

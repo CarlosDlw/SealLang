@@ -1148,5 +1148,24 @@ pub fn lower_package(
     interner: &Interner,
     c_abi: CAbiProperties,
 ) -> Hir {
-    lower::lower_package(plan, asts, dcx, interner, c_abi)
+    lower::lower_package(plan, asts, dcx, interner, TyCtxt::with_c_abi(c_abi))
+}
+
+/// Lowers a package plan into an existing type arena.
+///
+/// The arena keeps every [`TyId`] of the previous HIR for the same unit, which
+/// lets cached bodies from a persistent session reuse their typed results.
+/// Reusing an arena across units is unsound unless the new HIR is a
+/// recomputation of the same unit and the declarations did not change; callers
+/// store one arena per unit and only reuse it when the HIR fingerprint permits
+/// body reuse. The arena's C ABI must match the session target.
+pub fn lower_package_in_arena(
+    plan: &PackagePlan,
+    asts: &[(FileId, Ast)],
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    ty_ctxt: TyCtxt,
+) -> Hir {
+    ty_ctxt.reset_hir_registries();
+    lower::lower_package(plan, asts, dcx, interner, ty_ctxt)
 }

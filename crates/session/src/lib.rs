@@ -29,6 +29,7 @@ use seal_query::QueryDb;
 use seal_span::{FileId, FileName, PathRemapper, SourceMap};
 use seal_symbol::Interner;
 use seal_target::{TargetError, TargetSpec, TargetTriple};
+use seal_ty::TyCtxt;
 use seal_version::{Edition, FeatureGates, LanguageVersion};
 
 pub use options::{ErrorFormat, OptLevel, Options};
@@ -83,6 +84,14 @@ pub struct Session {
     persistent_files: Mutex<HashMap<String, (FileId, seal_hash::Fingerprint)>>,
     /// Number of changed-file generations appended by persistent loads.
     persistent_versions: AtomicUsize,
+    /// Type interning arenas kept per HIR unit.
+    ///
+    /// A body cache may reuse a typed result across edits, but its `TyId`s are
+    /// only meaningful in the arena that produced them. A persistent session
+    /// therefore keeps the last arena of each unit and lowers the next HIR into
+    /// that same arena, so cached IDs stay valid. The entry is removed while a
+    /// unit lowers and replaced with the resulting arena afterwards.
+    type_arenas: Mutex<HashMap<String, TyCtxt>>,
     cancelled: AtomicBool,
 }
 
@@ -143,6 +152,7 @@ impl Session {
             queries: QueryDb::new(),
             persistent_files: Mutex::new(HashMap::new()),
             persistent_versions: AtomicUsize::new(0),
+            type_arenas: Mutex::new(HashMap::new()),
             cancelled: AtomicBool::new(false),
         })
     }
@@ -151,6 +161,34 @@ impl Session {
     #[inline]
     pub fn options(&self) -> &Options {
         &self.options
+    }
+
+    /// Takes the type arena previously stored for `unit`, or creates a fresh
+    /// one for the session target.
+    ///
+    /// Removing the entry makes a failed lowering discard the arena instead of
+    /// letting a half-built context serve the next attempt. The caller stores
+    /// the finished arena with [`Session::store_type_arena`].
+    pub fn take_type_arena(&self, unit: &str) -> TyCtxt {
+        let mut arenas = self
+            .type_arenas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        arenas
+            .remove(unit)
+            .unwrap_or_else(|| TyCtxt::with_c_abi(self.target.c_abi()))
+    }
+
+    /// Stores the type arena that produced the current HIR of `unit`.
+    ///
+    /// The stored value is a snapshot: later interning through `context` does
+    /// not update it. Callers refresh the snapshot after each phase that caches
+    /// typed values.
+    pub fn store_type_arena(&self, unit: &str, context: &TyCtxt) {
+        self.type_arenas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(unit.to_owned(), context.clone());
     }
 
     /// Returns the target specification.

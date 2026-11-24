@@ -87,7 +87,7 @@ pub(crate) fn lower_ast(
     let name = interner.intern("main");
     let plan = crate::module::PackagePlan::single(name, file);
     let asts = [(file, ast)];
-    lower_plan(&plan, &asts, dcx, interner, c_abi)
+    lower_plan(&plan, &asts, dcx, interner, TyCtxt::with_c_abi(c_abi))
 }
 
 /// Lowers every file of a package plan into one HIR.
@@ -96,10 +96,10 @@ pub(crate) fn lower_package(
     asts: &[(FileId, Ast)],
     dcx: &DiagCtxt,
     interner: &Interner,
-    c_abi: CAbiProperties,
+    ty_ctxt: TyCtxt,
 ) -> Hir {
     let views: Vec<(FileId, &Ast)> = asts.iter().map(|(file, ast)| (*file, ast)).collect();
-    lower_plan(plan, &views, dcx, interner, c_abi)
+    lower_plan(plan, &views, dcx, interner, ty_ctxt)
 }
 
 fn lower_plan(
@@ -107,7 +107,7 @@ fn lower_plan(
     asts: &[(FileId, &Ast)],
     dcx: &DiagCtxt,
     interner: &Interner,
-    c_abi: CAbiProperties,
+    ty_ctxt: TyCtxt,
 ) -> Hir {
     crate::cfg::validate_env(plan, asts, dcx, interner);
     let mut graph = crate::module::ModuleGraph::build(plan, asts, dcx, interner);
@@ -129,7 +129,7 @@ fn lower_plan(
             }
         })
         .collect();
-    Lowering::new(&files, graph, imports, plan.primary, dcx, interner, c_abi).run()
+    Lowering::new(&files, graph, imports, plan.primary, dcx, interner, ty_ctxt).run()
 }
 
 /// One lowering pass over every file of a package plan.
@@ -213,14 +213,14 @@ impl<'a> Lowering<'a> {
         primary_package: PackageId,
         dcx: &'a DiagCtxt,
         interner: &'a Interner,
-        c_abi: CAbiProperties,
+        ty_ctxt: TyCtxt,
     ) -> Self {
         let imports_by_file: FxHashMap<FileId, ImportTable> = files
             .iter()
             .zip(imports.iter())
             .map(|(file, table)| (file.file, table.clone()))
             .collect();
-        let mut hir = Hir::empty(TyCtxt::with_c_abi(c_abi), interner);
+        let mut hir = Hir::empty(ty_ctxt, interner);
         hir.install_graph(
             graph.modules,
             graph.packages,
