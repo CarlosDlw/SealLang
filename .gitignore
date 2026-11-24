@@ -9,3 +9,8 @@ ztests/projects/tests/seal/
 ztests/projects/tests/seal.lock
 .local/
 editors/vscode/node_modules/
+editors/vscode/node_modules/
+editors/vscode/*.vsix
+editors/vscode/.vscode-test/
+editors/vscode/out/
+editors/vscode/dist/
