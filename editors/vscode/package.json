@@ -1,0 +1,79 @@
+{
+  "name": "seal-language",
+  "displayName": "Seal",
+  "description": "Seal language support: syntax highlighting, language configuration, and snippets.",
+  "version": "0.1.0",
+  "publisher": "seal-lang",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CarlosDlw/SealLang.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "keywords": [
+    "seal",
+    "language",
+    "syntax",
+    "highlighting",
+    "textmate"
+  ],
+  "icon": "icons/seal-language-256.png",
+  "galleryBanner": {
+    "color": "#B3262F",
+    "theme": "dark"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "seal",
+        "aliases": [
+          "Seal",
+          "seal"
+        ],
+        "extensions": [
+          ".sl"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/seal-file.png",
+          "dark": "./icons/seal-file.png"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "seal",
+        "scopeName": "source.seal",
+        "path": "./syntaxes/seal.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "seal",
+        "path": "./snippets/seal.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[seal]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2,
+        "editor.detectIndentation": false
+      }
+    }
+  },
+  "scripts": {
+    "test": "vscode-tmgrammar-snap 'test/*.sl' --config package.json",
+    "package": "vsce package --no-dependencies",
+    "package:check": "vsce ls --tree"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.6.0",
+    "vscode-tmgrammar-test": "^0.1.1"
+  }
+}

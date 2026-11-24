@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">Seal source file icon</title>
+  <desc id="description">A cream document with a folded corner and a red wax seal.</desc>
+  <!-- The portrait page reads smaller than the square marks; scale and center it optically. -->
+  <g transform="translate(256 256) scale(1.08) translate(-269.5 -255.5)">
+    <path d="M116 88Q116 64 140 64H326L408 146V424Q408 448 384 448H140Q116 448 116 424Z" fill="#F7E9D3" stroke="#241A1A" stroke-width="20" stroke-linejoin="round"/>
+    <path d="M326 64V146H408Z" fill="#E6D0B2" stroke="#241A1A" stroke-width="20" stroke-linejoin="round"/>
+    <path d="M421.5 337.4C437.2 344 437.2 368 421.5 374.6C431.7 388.2 419.8 408.9 402.9 406.9C404.9 423.8 384.2 435.7 370.6 425.5C364 441.2 340 441.2 333.4 425.5C319.8 435.7 299.1 423.8 301.1 406.9C284.2 408.9 272.3 388.2 282.5 374.6C266.8 368 266.8 344 282.5 337.4C272.3 323.8 284.2 303.1 301.1 305.1C299.1 288.2 319.8 276.3 333.4 286.5C340 270.8 364 270.8 370.6 286.5C384.2 276.3 404.9 288.2 402.9 305.1C419.8 303.1 431.7 323.8 421.5 337.4Z" fill="#B3262F"/>
+    <path d="M382 318C374 306 362 300 350 300C333 300 321 311 321 327C321 343 333 351 351 355C369 359 381 367 381 383C381 399 369 410 352 410C338 410 326 404 318 392" fill="none" stroke="#F7E9D3" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -1,0 +1,1537 @@
+>//! Inner documentation comment.
+#^^^ source.seal comment.line.documentation.seal punctuation.definition.comment.seal
+#   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.seal comment.line.documentation.seal
+>/// Outer documentation comment.
+#^^^ source.seal comment.line.documentation.seal punctuation.definition.comment.seal
+#   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.seal comment.line.documentation.seal
+>module app::util;
+#^^^^^^ source.seal keyword.other.module.seal
+#      ^ source.seal
+#       ^^^ source.seal entity.name.namespace.seal
+#          ^^ source.seal keyword.operator.namespace.seal
+#            ^^^^ source.seal entity.name.namespace.seal
+#                ^ source.seal punctuation.semi.seal
+>
+>use root::core::option::Option;
+#^^^ source.seal keyword.other.use.seal
+#   ^ source.seal
+#    ^^^^ source.seal keyword.other.root.seal
+#        ^^ source.seal keyword.operator.namespace.seal
+#          ^^^^ source.seal entity.name.namespace.seal
+#              ^^ source.seal keyword.operator.namespace.seal
+#                ^^^^^^ source.seal entity.name.namespace.seal
+#                      ^^ source.seal keyword.operator.namespace.seal
+#                        ^^^^^^ source.seal entity.name.type.import.seal
+#                              ^ source.seal punctuation.semi.seal
+>use root::core::option::{Option as Maybe, Some as Present};
+#^^^ source.seal keyword.other.use.seal
+#   ^ source.seal
+#    ^^^^ source.seal keyword.other.root.seal
+#        ^^ source.seal keyword.operator.namespace.seal
+#          ^^^^ source.seal entity.name.namespace.seal
+#              ^^ source.seal keyword.operator.namespace.seal
+#                ^^^^^^ source.seal entity.name.namespace.seal
+#                      ^^ source.seal keyword.operator.namespace.seal
+#                        ^ source.seal punctuation.brackets.curly.seal
+#                         ^^^^^^ source.seal entity.name.type.import.seal
+#                               ^ source.seal
+#                                ^^ source.seal keyword.other.as.seal
+#                                  ^ source.seal
+#                                   ^^^^^ source.seal entity.name.type.import.seal
+#                                        ^ source.seal punctuation.comma.seal
+#                                         ^ source.seal
+#                                          ^^^^ source.seal entity.name.type.import.seal
+#                                              ^ source.seal
+#                                               ^^ source.seal keyword.other.as.seal
+#                                                 ^ source.seal
+#                                                  ^^^^^^^ source.seal entity.name.type.import.seal
+#                                                         ^ source.seal punctuation.brackets.curly.seal
+#                                                          ^ source.seal punctuation.semi.seal
+>use module::nested::Item;
+#^^^ source.seal keyword.other.use.seal
+#   ^ source.seal
+#    ^^^^^^ source.seal entity.name.namespace.seal
+#          ^^ source.seal keyword.operator.namespace.seal
+#            ^^^^^^ source.seal entity.name.namespace.seal
+#                  ^^ source.seal keyword.operator.namespace.seal
+#                    ^^^^ source.seal entity.name.type.import.seal
+#                        ^ source.seal punctuation.semi.seal
+>public use root::core::option::{Option, Some as Present};
+#^^^^^^ source.seal storage.modifier.visibility.seal
+#      ^ source.seal
+#       ^^^ source.seal keyword.other.use.seal
+#          ^ source.seal
+#           ^^^^ source.seal keyword.other.root.seal
+#               ^^ source.seal keyword.operator.namespace.seal
+#                 ^^^^ source.seal entity.name.namespace.seal
+#                     ^^ source.seal keyword.operator.namespace.seal
+#                       ^^^^^^ source.seal entity.name.namespace.seal
+#                             ^^ source.seal keyword.operator.namespace.seal
+#                               ^ source.seal punctuation.brackets.curly.seal
+#                                ^^^^^^ source.seal entity.name.type.import.seal
+#                                      ^ source.seal punctuation.comma.seal
+#                                       ^ source.seal
+#                                        ^^^^ source.seal entity.name.type.import.seal
+#                                            ^ source.seal
+#                                             ^^ source.seal keyword.other.as.seal
+#                                               ^ source.seal
+#                                                ^^^^^^^ source.seal entity.name.type.import.seal
+#                                                       ^ source.seal punctuation.brackets.curly.seal
+#                                                        ^ source.seal punctuation.semi.seal
+>internal use app::util::Point as Vec2;
+#^^^^^^^^ source.seal storage.modifier.visibility.seal
+#        ^ source.seal
+#         ^^^ source.seal keyword.other.use.seal
+#            ^ source.seal
+#             ^^^ source.seal entity.name.namespace.seal
+#                ^^ source.seal keyword.operator.namespace.seal
+#                  ^^^^ source.seal entity.name.namespace.seal
+#                      ^^ source.seal keyword.operator.namespace.seal
+#                        ^^^^^ source.seal entity.name.type.import.seal
+#                             ^ source.seal
+#                              ^^ source.seal keyword.other.as.seal
+#                                ^ source.seal
+#                                 ^^^^ source.seal entity.name.type.import.seal
+#                                     ^ source.seal punctuation.semi.seal
+>
+>cfg(feature("extra")) use app::extra::Helper;
+#^^^ source.seal keyword.other.cfg.seal
+#   ^ source.seal punctuation.brackets.round.seal
+#    ^^^^^^^ source.seal support.function.cfg.seal
+#           ^ source.seal punctuation.brackets.round.seal
+#            ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#             ^^^^^ source.seal string.quoted.double.seal
+#                  ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                   ^ source.seal punctuation.brackets.round.seal
+#                    ^ source.seal punctuation.brackets.round.seal
+#                     ^ source.seal
+#                      ^^^ source.seal keyword.other.use.seal
+#                         ^ source.seal
+#                          ^^^ source.seal entity.name.namespace.seal
+#                             ^^ source.seal keyword.operator.namespace.seal
+#                               ^^^^^ source.seal entity.name.namespace.seal
+#                                    ^^ source.seal keyword.operator.namespace.seal
+#                                      ^^^^^^ source.seal entity.name.type.import.seal
+#                                            ^ source.seal punctuation.semi.seal
+>cfg(target.os == "linux" && !test) public func platform() -> i32 { 1 }
+#^^^ source.seal keyword.other.cfg.seal
+#   ^ source.seal punctuation.brackets.round.seal
+#    ^^^^^^ source.seal support.type.cfg-target.seal
+#          ^ source.seal keyword.operator.seal
+#           ^^ source.seal variable.other.cfg-key.seal
+#             ^ source.seal
+#              ^^ source.seal keyword.operator.comparison.seal
+#                ^ source.seal
+#                 ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                  ^^^^^ source.seal string.quoted.double.seal
+#                       ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                        ^ source.seal
+#                         ^^ source.seal keyword.operator.logical.seal
+#                           ^ source.seal
+#                            ^ source.seal keyword.operator.logical.seal
+#                             ^^^^ source.seal constant.language.cfg.seal
+#                                 ^ source.seal punctuation.brackets.round.seal
+#                                  ^ source.seal
+#                                   ^^^^^^ source.seal storage.modifier.visibility.seal
+#                                         ^ source.seal
+#                                          ^^^^ source.seal keyword.other.func.seal
+#                                              ^ source.seal
+#                                               ^^^^^^^^ source.seal entity.name.function.seal
+#                                                       ^ source.seal punctuation.brackets.round.seal
+#                                                        ^ source.seal punctuation.brackets.round.seal
+#                                                         ^ source.seal
+#                                                          ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                                            ^ source.seal
+#                                                             ^^^ source.seal storage.type.primitive.seal
+#                                                                ^ source.seal
+#                                                                 ^ source.seal punctuation.section.block.begin.seal
+#                                                                  ^ source.seal
+#                                                                   ^ source.seal constant.numeric.decimal.seal
+#                                                                    ^ source.seal
+#                                                                     ^ source.seal punctuation.brackets.curly.seal
+>
+>public struct Point {
+#^^^^^^ source.seal storage.modifier.visibility.seal
+#      ^ source.seal
+#       ^^^^^^ source.seal keyword.declaration.struct.seal
+#             ^ source.seal
+#              ^^^^^ source.seal entity.name.type.struct.seal
+#                   ^ source.seal
+#                    ^ source.seal punctuation.brackets.curly.seal
+>  public x: i32,
+#^^ source.seal
+#  ^^^^^^ source.seal storage.modifier.visibility.seal
+#        ^ source.seal
+#         ^ source.seal variable.other.seal
+#          ^ source.seal keyword.operator.key-value.seal
+#           ^ source.seal
+#            ^^^ source.seal storage.type.primitive.seal
+#               ^ source.seal punctuation.comma.seal
+>  private y: i32,
+#^^ source.seal
+#  ^^^^^^^ source.seal storage.modifier.visibility.seal
+#         ^ source.seal
+#          ^ source.seal variable.other.seal
+#           ^ source.seal keyword.operator.key-value.seal
+#            ^ source.seal
+#             ^^^ source.seal storage.type.primitive.seal
+#                ^ source.seal punctuation.comma.seal
+>  deprecated(since: "0.3.0", replacement: "y") legacy_y: i32,
+#^^ source.seal
+#  ^^^^^^^^^^ source.seal keyword.other.deprecated.seal
+#            ^ source.seal punctuation.brackets.round.seal
+#             ^^^^^ source.seal variable.other.member.deprecation.seal
+#                  ^ source.seal keyword.operator.key-value.seal
+#                   ^ source.seal
+#                    ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                     ^^^^^ source.seal string.quoted.double.seal
+#                          ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                           ^ source.seal punctuation.comma.seal
+#                            ^ source.seal
+#                             ^^^^^^^^^^^ source.seal variable.other.member.deprecation.seal
+#                                        ^ source.seal keyword.operator.key-value.seal
+#                                         ^ source.seal
+#                                          ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                                           ^ source.seal string.quoted.double.seal
+#                                            ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                                             ^ source.seal punctuation.brackets.round.seal
+#                                              ^ source.seal
+#                                               ^^^^^^^^ source.seal variable.other.seal
+#                                                       ^ source.seal keyword.operator.key-value.seal
+#                                                        ^ source.seal
+#                                                         ^^^ source.seal storage.type.primitive.seal
+#                                                            ^ source.seal punctuation.comma.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>internal struct Pair<T: Copy + ?Sized>(T, T);
+#^^^^^^^^ source.seal storage.modifier.visibility.seal
+#        ^ source.seal
+#         ^^^^^^ source.seal keyword.declaration.struct.seal
+#               ^ source.seal
+#                ^^^^ source.seal entity.name.type.struct.seal
+#                    ^ source.seal keyword.operator.seal
+#                     ^ source.seal entity.name.type.seal
+#                      ^ source.seal keyword.operator.key-value.seal
+#                       ^ source.seal
+#                        ^^^^ source.seal support.type.builtin.trait.seal
+#                            ^ source.seal
+#                             ^ source.seal keyword.operator.arithmetic.seal
+#                              ^ source.seal
+#                               ^^^^^^ source.seal storage.modifier.maybe-sized.seal
+#                                     ^ source.seal keyword.operator.seal
+#                                      ^ source.seal punctuation.brackets.round.seal
+#                                       ^ source.seal entity.name.type.seal
+#                                        ^ source.seal punctuation.comma.seal
+#                                         ^ source.seal
+#                                          ^ source.seal entity.name.type.seal
+#                                           ^ source.seal punctuation.brackets.round.seal
+#                                            ^ source.seal punctuation.semi.seal
+>
+>public enum Option<T> {
+#^^^^^^ source.seal storage.modifier.visibility.seal
+#      ^ source.seal
+#       ^^^^ source.seal keyword.declaration.enum.seal
+#           ^ source.seal
+#            ^^^^^^ source.seal entity.name.type.enum.seal
+#                  ^ source.seal keyword.operator.seal
+#                   ^ source.seal entity.name.type.seal
+#                    ^ source.seal keyword.operator.seal
+#                     ^ source.seal
+#                      ^ source.seal punctuation.brackets.curly.seal
+>  Some(T),
+#^^ source.seal
+#  ^^^^ source.seal entity.name.type.enum-variant.seal
+#      ^ source.seal punctuation.brackets.round.seal
+#       ^ source.seal entity.name.type.seal
+#        ^ source.seal punctuation.brackets.round.seal
+#         ^ source.seal punctuation.comma.seal
+>  None,
+#^^ source.seal
+#  ^^^^ source.seal entity.name.type.enum-variant.seal
+#      ^ source.seal punctuation.comma.seal
+>  deprecated(since: "0.2.0", note: "use Some") Legacy(T),
+#^^ source.seal
+#  ^^^^^^^^^^ source.seal keyword.other.deprecated.seal
+#            ^ source.seal punctuation.brackets.round.seal
+#             ^^^^^ source.seal variable.other.member.deprecation.seal
+#                  ^ source.seal keyword.operator.key-value.seal
+#                   ^ source.seal
+#                    ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                     ^^^^^ source.seal string.quoted.double.seal
+#                          ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                           ^ source.seal punctuation.comma.seal
+#                            ^ source.seal
+#                             ^^^^ source.seal variable.other.member.deprecation.seal
+#                                 ^ source.seal keyword.operator.key-value.seal
+#                                  ^ source.seal
+#                                   ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                                    ^^^^^^^^ source.seal string.quoted.double.seal
+#                                            ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                                             ^ source.seal punctuation.brackets.round.seal
+#                                              ^ source.seal
+#                                               ^^^^^^ source.seal entity.name.type.seal
+#                                                     ^ source.seal punctuation.brackets.round.seal
+#                                                      ^ source.seal entity.name.type.seal
+#                                                       ^ source.seal punctuation.brackets.round.seal
+#                                                        ^ source.seal punctuation.comma.seal
+>  Multi(T, Point),
+#^^ source.seal
+#  ^^^^^ source.seal entity.name.type.enum-variant.seal
+#       ^ source.seal punctuation.brackets.round.seal
+#        ^ source.seal entity.name.type.seal
+#         ^ source.seal punctuation.comma.seal
+#          ^ source.seal
+#           ^^^^^ source.seal entity.name.type.seal
+#                ^ source.seal punctuation.brackets.round.seal
+#                 ^ source.seal punctuation.comma.seal
+>  Pair { public x: i32, deprecated(since: "0.4.0") y: i32 },
+#^^ source.seal
+#  ^^^^ source.seal entity.name.type.enum-variant.seal
+#      ^ source.seal
+#       ^ source.seal punctuation.brackets.curly.seal
+#        ^ source.seal
+#         ^^^^^^ source.seal storage.modifier.visibility.seal
+#               ^ source.seal
+#                ^ source.seal variable.other.seal
+#                 ^ source.seal keyword.operator.key-value.seal
+#                  ^ source.seal
+#                   ^^^ source.seal storage.type.primitive.seal
+#                      ^ source.seal punctuation.comma.seal
+#                       ^ source.seal
+#                        ^^^^^^^^^^ source.seal keyword.other.deprecated.seal
+#                                  ^ source.seal punctuation.brackets.round.seal
+#                                   ^^^^^ source.seal variable.other.member.deprecation.seal
+#                                        ^ source.seal keyword.operator.key-value.seal
+#                                         ^ source.seal
+#                                          ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                                           ^^^^^ source.seal string.quoted.double.seal
+#                                                ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                                                 ^ source.seal punctuation.brackets.round.seal
+#                                                  ^ source.seal
+#                                                   ^ source.seal variable.other.seal
+#                                                    ^ source.seal keyword.operator.key-value.seal
+#                                                     ^ source.seal
+#                                                      ^^^ source.seal storage.type.primitive.seal
+#                                                         ^ source.seal
+#                                                          ^ source.seal punctuation.brackets.curly.seal
+#                                                           ^ source.seal punctuation.comma.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>public trait Shape {
+#^^^^^^ source.seal storage.modifier.visibility.seal
+#      ^ source.seal
+#       ^^^^^ source.seal keyword.declaration.trait.seal
+#            ^ source.seal
+#             ^^^^^ source.seal entity.name.type.trait.seal
+#                  ^ source.seal
+#                   ^ source.seal punctuation.brackets.curly.seal
+>  func area(self: *Shape) -> i32;
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.func.seal
+#      ^ source.seal
+#       ^^^^ source.seal entity.name.function.seal
+#           ^ source.seal punctuation.brackets.round.seal
+#            ^^^^ source.seal variable.language.self.seal
+#                ^ source.seal keyword.operator.key-value.seal
+#                 ^ source.seal
+#                  ^ source.seal keyword.operator.pointer.seal
+#                   ^^^^^ source.seal entity.name.type.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^ source.seal
+#                          ^^ source.seal keyword.operator.arrow.skinny.seal
+#                            ^ source.seal
+#                             ^^^ source.seal storage.type.primitive.seal
+#                                ^ source.seal punctuation.semi.seal
+>  func name(self: *Shape) -> *str;
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.func.seal
+#      ^ source.seal
+#       ^^^^ source.seal entity.name.function.seal
+#           ^ source.seal punctuation.brackets.round.seal
+#            ^^^^ source.seal variable.language.self.seal
+#                ^ source.seal keyword.operator.key-value.seal
+#                 ^ source.seal
+#                  ^ source.seal keyword.operator.pointer.seal
+#                   ^^^^^ source.seal entity.name.type.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^ source.seal
+#                          ^^ source.seal keyword.operator.arrow.skinny.seal
+#                            ^ source.seal
+#                             ^ source.seal keyword.operator.pointer.seal
+#                              ^^^ source.seal storage.type.primitive.seal
+#                                 ^ source.seal punctuation.semi.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>impl Shape for Point {
+#^^^^ source.seal keyword.declaration.impl.seal
+#    ^ source.seal
+#     ^^^^^ source.seal entity.name.type.seal
+#          ^ source.seal
+#           ^^^ source.seal keyword.control.seal
+#              ^ source.seal
+#               ^^^^^ source.seal entity.name.type.seal
+#                    ^ source.seal
+#                     ^ source.seal punctuation.brackets.curly.seal
+>  func area(self: *Shape) -> i32 { 0 }
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.func.seal
+#      ^ source.seal
+#       ^^^^ source.seal entity.name.function.seal
+#           ^ source.seal punctuation.brackets.round.seal
+#            ^^^^ source.seal variable.language.self.seal
+#                ^ source.seal keyword.operator.key-value.seal
+#                 ^ source.seal
+#                  ^ source.seal keyword.operator.pointer.seal
+#                   ^^^^^ source.seal entity.name.type.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^ source.seal
+#                          ^^ source.seal keyword.operator.arrow.skinny.seal
+#                            ^ source.seal
+#                             ^^^ source.seal storage.type.primitive.seal
+#                                ^ source.seal
+#                                 ^ source.seal punctuation.section.block.begin.seal
+#                                  ^ source.seal
+#                                   ^ source.seal constant.numeric.decimal.seal
+#                                    ^ source.seal
+#                                     ^ source.seal punctuation.brackets.curly.seal
+>  func name(self: *Shape) -> *str { "point" }
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.func.seal
+#      ^ source.seal
+#       ^^^^ source.seal entity.name.function.seal
+#           ^ source.seal punctuation.brackets.round.seal
+#            ^^^^ source.seal variable.language.self.seal
+#                ^ source.seal keyword.operator.key-value.seal
+#                 ^ source.seal
+#                  ^ source.seal keyword.operator.pointer.seal
+#                   ^^^^^ source.seal entity.name.type.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^ source.seal
+#                          ^^ source.seal keyword.operator.arrow.skinny.seal
+#                            ^ source.seal
+#                             ^ source.seal keyword.operator.pointer.seal
+#                              ^^^ source.seal storage.type.primitive.seal
+#                                 ^ source.seal
+#                                  ^ source.seal punctuation.section.block.begin.seal
+#                                   ^ source.seal
+#                                    ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                                     ^^^^^ source.seal string.quoted.double.seal
+#                                          ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                                           ^ source.seal
+#                                            ^ source.seal punctuation.brackets.curly.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>type Callback = unsafe func(i32, *raw u8) -> i32;
+#^^^^ source.seal keyword.declaration.type.seal
+#    ^ source.seal
+#     ^^^^^^^^ source.seal entity.name.type.alias.seal
+#             ^ source.seal
+#              ^ source.seal keyword.operator.assignment.seal
+#               ^ source.seal
+#                ^^^^^^ source.seal keyword.other.unsafe.seal
+#                      ^ source.seal
+#                       ^^^^ source.seal keyword.other.func.seal
+#                           ^ source.seal punctuation.brackets.round.seal
+#                            ^^^ source.seal storage.type.primitive.seal
+#                               ^ source.seal punctuation.comma.seal
+#                                ^ source.seal
+#                                 ^ source.seal keyword.operator.pointer.seal
+#                                  ^^^ source.seal keyword.other.raw.seal
+#                                     ^ source.seal
+#                                      ^^ source.seal storage.type.primitive.seal
+#                                        ^ source.seal punctuation.brackets.round.seal
+#                                         ^ source.seal
+#                                          ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                            ^ source.seal
+#                                             ^^^ source.seal storage.type.primitive.seal
+#                                                ^ source.seal punctuation.semi.seal
+>type Buffer = [u8; 16];
+#^^^^ source.seal keyword.declaration.type.seal
+#    ^ source.seal
+#     ^^^^^^ source.seal entity.name.type.alias.seal
+#           ^ source.seal
+#            ^ source.seal keyword.operator.assignment.seal
+#             ^ source.seal
+#              ^ source.seal punctuation.brackets.square.seal
+#               ^^ source.seal storage.type.primitive.seal
+#                 ^ source.seal punctuation.semi.seal
+#                  ^ source.seal
+#                   ^^ source.seal constant.numeric.decimal.seal
+#                     ^ source.seal punctuation.brackets.square.seal
+#                      ^ source.seal punctuation.semi.seal
+>
+>const LIMIT: usize = 16usize;
+#^^^^^ source.seal storage.modifier.const.seal
+#     ^ source.seal
+#      ^^^^^ source.seal entity.name.constant.seal
+#           ^ source.seal keyword.operator.key-value.seal
+#            ^ source.seal
+#             ^^^^^ source.seal storage.type.primitive.seal
+#                  ^ source.seal
+#                   ^ source.seal keyword.operator.assignment.seal
+#                    ^ source.seal
+#                     ^^ source.seal constant.numeric.decimal.seal
+#                       ^^^^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                            ^ source.seal punctuation.semi.seal
+>static mut COUNTER: i32 = 0i32;
+#^^^^^^ source.seal storage.modifier.static.seal
+#      ^ source.seal
+#       ^^^ source.seal storage.modifier.mut.seal
+#          ^ source.seal
+#           ^^^^^^^ source.seal entity.name.constant.seal
+#                  ^ source.seal keyword.operator.key-value.seal
+#                   ^ source.seal
+#                    ^^^ source.seal storage.type.primitive.seal
+#                       ^ source.seal
+#                        ^ source.seal keyword.operator.assignment.seal
+#                         ^ source.seal
+#                          ^ source.seal constant.numeric.decimal.seal
+#                           ^^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                              ^ source.seal punctuation.semi.seal
+>
+>const func constant_answer() -> i32 { 42 }
+#^^^^^ source.seal storage.modifier.const.seal
+#     ^ source.seal
+#      ^^^^ source.seal keyword.other.func.seal
+#          ^ source.seal
+#           ^^^^^^^^^^^^^^^ source.seal entity.name.function.seal
+#                          ^ source.seal punctuation.brackets.round.seal
+#                           ^ source.seal punctuation.brackets.round.seal
+#                            ^ source.seal
+#                             ^^ source.seal keyword.operator.arrow.skinny.seal
+#                               ^ source.seal
+#                                ^^^ source.seal storage.type.primitive.seal
+#                                   ^ source.seal
+#                                    ^ source.seal punctuation.section.block.begin.seal
+#                                     ^ source.seal
+#                                      ^^ source.seal constant.numeric.decimal.seal
+#                                        ^ source.seal
+#                                         ^ source.seal punctuation.brackets.curly.seal
+>unsafe func dangerous(pointer: *raw u8) -> i32 { 0 }
+#^^^^^^ source.seal keyword.other.unsafe.seal
+#      ^ source.seal
+#       ^^^^ source.seal keyword.other.func.seal
+#           ^ source.seal
+#            ^^^^^^^^^ source.seal entity.name.function.seal
+#                     ^ source.seal punctuation.brackets.round.seal
+#                      ^^^^^^^ source.seal variable.parameter.seal
+#                             ^ source.seal keyword.operator.key-value.seal
+#                              ^ source.seal
+#                               ^ source.seal keyword.operator.pointer.seal
+#                                ^^^ source.seal keyword.other.raw.seal
+#                                   ^ source.seal
+#                                    ^^ source.seal storage.type.primitive.seal
+#                                      ^ source.seal punctuation.brackets.round.seal
+#                                       ^ source.seal
+#                                        ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                          ^ source.seal
+#                                           ^^^ source.seal storage.type.primitive.seal
+#                                              ^ source.seal
+#                                               ^ source.seal punctuation.section.block.begin.seal
+#                                                ^ source.seal
+#                                                 ^ source.seal constant.numeric.decimal.seal
+#                                                  ^ source.seal
+#                                                   ^ source.seal punctuation.brackets.curly.seal
+>private func hidden() -> i32 { 0 }
+#^^^^^^^ source.seal storage.modifier.visibility.seal
+#       ^ source.seal
+#        ^^^^ source.seal keyword.other.func.seal
+#            ^ source.seal
+#             ^^^^^^ source.seal entity.name.function.seal
+#                   ^ source.seal punctuation.brackets.round.seal
+#                    ^ source.seal punctuation.brackets.round.seal
+#                     ^ source.seal
+#                      ^^ source.seal keyword.operator.arrow.skinny.seal
+#                        ^ source.seal
+#                         ^^^ source.seal storage.type.primitive.seal
+#                            ^ source.seal
+#                             ^ source.seal punctuation.section.block.begin.seal
+#                              ^ source.seal
+#                               ^ source.seal constant.numeric.decimal.seal
+#                                ^ source.seal
+#                                 ^ source.seal punctuation.brackets.curly.seal
+>
+>func as_shape(shape: dyn Shape) -> i32 { 0 }
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^^^^^ source.seal entity.name.function.seal
+#             ^ source.seal punctuation.brackets.round.seal
+#              ^^^^^ source.seal variable.parameter.seal
+#                   ^ source.seal keyword.operator.key-value.seal
+#                    ^ source.seal
+#                     ^^^ source.seal keyword.other.dyn.seal
+#                        ^ source.seal
+#                         ^^^^^ source.seal entity.name.type.seal
+#                              ^ source.seal punctuation.brackets.round.seal
+#                               ^ source.seal
+#                                ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                  ^ source.seal
+#                                   ^^^ source.seal storage.type.primitive.seal
+#                                      ^ source.seal
+#                                       ^ source.seal punctuation.section.block.begin.seal
+#                                        ^ source.seal
+#                                         ^ source.seal constant.numeric.decimal.seal
+#                                          ^ source.seal
+#                                           ^ source.seal punctuation.brackets.curly.seal
+>
+>test func read<T: ?Sized + Copy>(value: *T, callback: func(i32) -> i32) -> i32 where T: Sized {
+#^^^^ source.seal keyword.other.test.seal
+#    ^ source.seal
+#     ^^^^ source.seal keyword.other.func.seal
+#         ^ source.seal
+#          ^^^^ source.seal entity.name.function.seal
+#              ^ source.seal keyword.operator.seal
+#               ^ source.seal entity.name.type.seal
+#                ^ source.seal keyword.operator.key-value.seal
+#                 ^ source.seal
+#                  ^^^^^^ source.seal storage.modifier.maybe-sized.seal
+#                        ^ source.seal
+#                         ^ source.seal keyword.operator.arithmetic.seal
+#                          ^ source.seal
+#                           ^^^^ source.seal support.type.builtin.trait.seal
+#                               ^ source.seal keyword.operator.seal
+#                                ^ source.seal punctuation.brackets.round.seal
+#                                 ^^^^^ source.seal variable.parameter.seal
+#                                      ^ source.seal keyword.operator.key-value.seal
+#                                       ^ source.seal
+#                                        ^ source.seal keyword.operator.pointer.seal
+#                                         ^ source.seal entity.name.type.seal
+#                                          ^ source.seal punctuation.comma.seal
+#                                           ^ source.seal
+#                                            ^^^^^^^^ source.seal variable.parameter.seal
+#                                                    ^ source.seal keyword.operator.key-value.seal
+#                                                     ^ source.seal
+#                                                      ^^^^ source.seal keyword.other.func.seal
+#                                                          ^ source.seal punctuation.brackets.round.seal
+#                                                           ^^^ source.seal storage.type.primitive.seal
+#                                                              ^ source.seal punctuation.brackets.round.seal
+#                                                               ^ source.seal
+#                                                                ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                                                  ^ source.seal
+#                                                                   ^^^ source.seal storage.type.primitive.seal
+#                                                                      ^ source.seal punctuation.brackets.round.seal
+#                                                                       ^ source.seal
+#                                                                        ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                                                          ^ source.seal
+#                                                                           ^^^ source.seal storage.type.primitive.seal
+#                                                                              ^ source.seal
+#                                                                               ^^^^^ source.seal keyword.other.where.seal
+#                                                                                    ^ source.seal
+#                                                                                     ^ source.seal entity.name.type.seal
+#                                                                                      ^ source.seal keyword.operator.key-value.seal
+#                                                                                       ^ source.seal
+#                                                                                        ^^^^^ source.seal support.type.builtin.trait.seal
+#                                                                                             ^ source.seal
+#                                                                                              ^ source.seal punctuation.section.block.begin.seal
+>  let mut total = 0i32;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^ source.seal storage.modifier.mut.seal
+#         ^ source.seal
+#          ^^^^^ source.seal variable.other.seal
+#               ^ source.seal
+#                ^ source.seal keyword.operator.assignment.seal
+#                 ^ source.seal
+#                  ^ source.seal constant.numeric.decimal.seal
+#                   ^^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                      ^ source.seal punctuation.semi.seal
+>  let text = c"seal\n";
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^ source.seal variable.other.seal
+#          ^ source.seal
+#           ^ source.seal keyword.operator.assignment.seal
+#            ^ source.seal
+#             ^ source.seal string.quoted.double.c.seal string.quoted.c.prefix.seal
+#              ^ source.seal string.quoted.double.c.seal punctuation.definition.string.begin.seal
+#               ^^^^ source.seal string.quoted.double.c.seal
+#                   ^ source.seal string.quoted.double.c.seal constant.character.escape.seal constant.character.escape.backslash.seal
+#                    ^ source.seal string.quoted.double.c.seal constant.character.escape.seal
+#                     ^ source.seal string.quoted.double.c.seal punctuation.definition.string.end.seal
+#                      ^ source.seal punctuation.semi.seal
+>  let raw = "plain\ttext";
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^ source.seal keyword.operator.assignment.seal
+#           ^ source.seal
+#            ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#             ^^^^^ source.seal string.quoted.double.seal
+#                  ^ source.seal string.quoted.double.seal constant.character.escape.seal constant.character.escape.backslash.seal
+#                   ^ source.seal string.quoted.double.seal constant.character.escape.seal
+#                    ^^^^ source.seal string.quoted.double.seal
+#                        ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                         ^ source.seal punctuation.semi.seal
+>  let character = 's';
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^^^^ source.seal variable.other.seal
+#               ^ source.seal
+#                ^ source.seal keyword.operator.assignment.seal
+#                 ^ source.seal
+#                  ^ source.seal string.quoted.single.char.seal punctuation.definition.char.begin.seal
+#                   ^ source.seal string.quoted.single.char.seal
+#                    ^ source.seal string.quoted.single.char.seal punctuation.definition.char.end.seal
+#                     ^ source.seal punctuation.semi.seal
+>  let hex = 0xFFu32;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^ source.seal keyword.operator.assignment.seal
+#           ^ source.seal
+#            ^^^^ source.seal constant.numeric.hex.seal
+#                ^^^ source.seal constant.numeric.hex.seal storage.type.numeric.seal
+#                   ^ source.seal punctuation.semi.seal
+>  let binary = 0b1010u8;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^ source.seal variable.other.seal
+#            ^ source.seal
+#             ^ source.seal keyword.operator.assignment.seal
+#              ^ source.seal
+#               ^^^^^^ source.seal constant.numeric.binary.seal
+#                     ^^ source.seal constant.numeric.binary.seal storage.type.numeric.seal
+#                       ^ source.seal punctuation.semi.seal
+>  let octal = 0o755i32;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^ source.seal variable.other.seal
+#           ^ source.seal
+#            ^ source.seal keyword.operator.assignment.seal
+#             ^ source.seal
+#              ^^^^^ source.seal constant.numeric.octal.seal
+#                   ^^^ source.seal constant.numeric.octal.seal storage.type.numeric.seal
+#                      ^ source.seal punctuation.semi.seal
+>  let decimal = 1_000i64;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^^ source.seal variable.other.seal
+#             ^ source.seal
+#              ^ source.seal keyword.operator.assignment.seal
+#               ^ source.seal
+#                ^^^^^ source.seal constant.numeric.decimal.seal
+#                     ^^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                        ^ source.seal punctuation.semi.seal
+>  let float = 1.25f64;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^ source.seal variable.other.seal
+#           ^ source.seal
+#            ^ source.seal keyword.operator.assignment.seal
+#             ^ source.seal
+#              ^^^^ source.seal constant.numeric.float.seal
+#                  ^^^ source.seal constant.numeric.float.seal storage.type.numeric.seal
+#                     ^ source.seal punctuation.semi.seal
+>  let closure = move |item: i32| item + 1;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^^ source.seal variable.other.seal
+#             ^ source.seal
+#              ^ source.seal keyword.operator.assignment.seal
+#               ^ source.seal
+#                ^^^^ source.seal keyword.other.move.seal
+#                    ^ source.seal
+#                     ^ source.seal punctuation.section.closure.begin.seal
+#                      ^^^^ source.seal variable.parameter.seal
+#                          ^ source.seal keyword.operator.key-value.seal
+#                           ^ source.seal
+#                            ^^^ source.seal storage.type.primitive.seal
+#                               ^ source.seal punctuation.section.closure.end.seal
+#                                ^ source.seal
+#                                 ^^^^ source.seal variable.other.seal
+#                                     ^ source.seal
+#                                      ^ source.seal keyword.operator.arithmetic.seal
+#                                       ^ source.seal
+#                                        ^ source.seal constant.numeric.decimal.seal
+#                                         ^ source.seal punctuation.semi.seal
+>  let inferred = |value: i32| value * 2;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^^^ source.seal variable.other.seal
+#              ^ source.seal
+#               ^ source.seal keyword.operator.assignment.seal
+#                ^ source.seal
+#                 ^ source.seal punctuation.section.closure.begin.seal
+#                  ^^^^^ source.seal variable.parameter.seal
+#                       ^ source.seal keyword.operator.key-value.seal
+#                        ^ source.seal
+#                         ^^^ source.seal storage.type.primitive.seal
+#                            ^ source.seal punctuation.section.closure.end.seal
+#                             ^ source.seal
+#                              ^^^^^ source.seal variable.other.seal
+#                                   ^ source.seal
+#                                    ^ source.seal keyword.operator.arithmetic.seal
+#                                     ^ source.seal
+#                                      ^ source.seal constant.numeric.decimal.seal
+#                                       ^ source.seal punctuation.semi.seal
+>  let pointer: *raw mut u8 = &mut total as *raw mut u8;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^^ source.seal variable.other.seal
+#             ^ source.seal keyword.operator.key-value.seal
+#              ^ source.seal
+#               ^ source.seal keyword.operator.pointer.seal
+#                ^^^ source.seal keyword.other.raw.seal
+#                   ^ source.seal
+#                    ^^^ source.seal storage.modifier.mut.seal
+#                       ^ source.seal
+#                        ^^ source.seal storage.type.primitive.seal
+#                          ^ source.seal
+#                           ^ source.seal keyword.operator.assignment.seal
+#                            ^ source.seal
+#                             ^ source.seal keyword.operator.borrow.seal
+#                              ^^^ source.seal storage.modifier.mut.seal
+#                                 ^ source.seal
+#                                  ^^^^^ source.seal variable.other.seal
+#                                       ^ source.seal
+#                                        ^^ source.seal keyword.other.as.seal
+#                                          ^ source.seal
+#                                           ^ source.seal keyword.operator.pointer.seal
+#                                            ^^^ source.seal keyword.other.raw.seal
+#                                               ^ source.seal
+#                                                ^^^ source.seal storage.modifier.mut.seal
+#                                                   ^ source.seal
+#                                                    ^^ source.seal storage.type.primitive.seal
+#                                                      ^ source.seal punctuation.semi.seal
+>  let callback: *raw extern "c" func(i32) -> i32 = 0 as *raw extern "c" func(i32) -> i32;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^^^ source.seal variable.other.seal
+#              ^ source.seal keyword.operator.key-value.seal
+#               ^ source.seal
+#                ^ source.seal keyword.operator.pointer.seal
+#                 ^^^ source.seal keyword.other.raw.seal
+#                    ^ source.seal
+#                     ^^^^^^ source.seal keyword.other.extern.seal
+#                           ^ source.seal
+#                            ^^^ source.seal string.quoted.double.abi.seal
+#                               ^ source.seal
+#                                ^^^^ source.seal keyword.other.func.seal
+#                                    ^ source.seal punctuation.brackets.round.seal
+#                                     ^^^ source.seal storage.type.primitive.seal
+#                                        ^ source.seal punctuation.brackets.round.seal
+#                                         ^ source.seal
+#                                          ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                            ^ source.seal
+#                                             ^^^ source.seal storage.type.primitive.seal
+#                                                ^ source.seal
+#                                                 ^ source.seal keyword.operator.assignment.seal
+#                                                  ^ source.seal
+#                                                   ^ source.seal constant.numeric.decimal.seal
+#                                                    ^ source.seal
+#                                                     ^^ source.seal keyword.other.as.seal
+#                                                       ^ source.seal
+#                                                        ^ source.seal keyword.operator.pointer.seal
+#                                                         ^^^ source.seal keyword.other.raw.seal
+#                                                            ^ source.seal
+#                                                             ^^^^^^ source.seal keyword.other.extern.seal
+#                                                                   ^ source.seal
+#                                                                    ^^^ source.seal string.quoted.double.abi.seal
+#                                                                       ^ source.seal
+#                                                                        ^^^^ source.seal keyword.other.func.seal
+#                                                                            ^ source.seal punctuation.brackets.round.seal
+#                                                                             ^^^ source.seal storage.type.primitive.seal
+#                                                                                ^ source.seal punctuation.brackets.round.seal
+#                                                                                 ^ source.seal
+#                                                                                  ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                                                                    ^ source.seal
+#                                                                                     ^^^ source.seal storage.type.primitive.seal
+#                                                                                        ^ source.seal punctuation.semi.seal
+>  let owned = raw_view(&total);
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^ source.seal variable.other.seal
+#           ^ source.seal
+#            ^ source.seal keyword.operator.assignment.seal
+#             ^ source.seal
+#              ^^^^^^^^ source.seal support.function.builtin.seal
+#                      ^ source.seal punctuation.brackets.round.seal
+#                       ^ source.seal keyword.operator.borrow.seal
+#                        ^^^^^ source.seal variable.other.seal
+#                             ^ source.seal punctuation.brackets.round.seal
+#                              ^ source.seal punctuation.semi.seal
+>  let nil = 0 as *raw mut c_void;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^ source.seal keyword.operator.assignment.seal
+#           ^ source.seal
+#            ^ source.seal constant.numeric.decimal.seal
+#             ^ source.seal
+#              ^^ source.seal keyword.other.as.seal
+#                ^ source.seal
+#                 ^ source.seal keyword.operator.pointer.seal
+#                  ^^^ source.seal keyword.other.raw.seal
+#                     ^ source.seal
+#                      ^^^ source.seal storage.modifier.mut.seal
+#                         ^ source.seal
+#                          ^^^^^^ source.seal storage.type.primitive.seal
+#                                ^ source.seal punctuation.semi.seal
+>  let flag = !true || false && true;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^ source.seal variable.other.seal
+#          ^ source.seal
+#           ^ source.seal keyword.operator.assignment.seal
+#            ^ source.seal
+#             ^ source.seal keyword.operator.logical.seal
+#              ^^^^ source.seal constant.language.bool.seal
+#                  ^ source.seal
+#                   ^^ source.seal keyword.operator.logical.seal
+#                     ^ source.seal
+#                      ^^^^^ source.seal constant.language.bool.seal
+#                           ^ source.seal
+#                            ^^ source.seal keyword.operator.logical.seal
+#                              ^ source.seal
+#                               ^^^^ source.seal constant.language.bool.seal
+#                                   ^ source.seal punctuation.semi.seal
+>  let shifted = 1u32 << 2u32;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^^ source.seal variable.other.seal
+#             ^ source.seal
+#              ^ source.seal keyword.operator.assignment.seal
+#               ^ source.seal
+#                ^ source.seal constant.numeric.decimal.seal
+#                 ^^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                    ^ source.seal
+#                     ^^ source.seal keyword.operator.bitwise.seal
+#                       ^ source.seal
+#                        ^ source.seal constant.numeric.decimal.seal
+#                         ^^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                            ^ source.seal punctuation.semi.seal
+>  let masked = 0xFFu8 & 0x0Fu8;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^ source.seal variable.other.seal
+#            ^ source.seal
+#             ^ source.seal keyword.operator.assignment.seal
+#              ^ source.seal
+#               ^^^^ source.seal constant.numeric.hex.seal
+#                   ^^ source.seal constant.numeric.hex.seal storage.type.numeric.seal
+#                     ^ source.seal
+#                      ^ source.seal keyword.operator.bitwise.seal
+#                       ^ source.seal
+#                        ^^^^ source.seal constant.numeric.hex.seal
+#                            ^^ source.seal constant.numeric.hex.seal storage.type.numeric.seal
+#                              ^ source.seal punctuation.semi.seal
+>  let toggled = 0u8 ^ 1u8;
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^^ source.seal variable.other.seal
+#             ^ source.seal
+#              ^ source.seal keyword.operator.assignment.seal
+#               ^ source.seal
+#                ^ source.seal constant.numeric.decimal.seal
+#                 ^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                   ^ source.seal
+#                    ^ source.seal keyword.operator.bitwise.seal
+#                     ^ source.seal
+#                      ^ source.seal constant.numeric.decimal.seal
+#                       ^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                         ^ source.seal punctuation.semi.seal
+>
+>  if total == 0 {
+#^^ source.seal
+#  ^^ source.seal keyword.control.seal
+#    ^ source.seal
+#     ^^^^^ source.seal variable.other.seal
+#          ^ source.seal
+#           ^^ source.seal keyword.operator.comparison.seal
+#             ^ source.seal
+#              ^ source.seal constant.numeric.decimal.seal
+#               ^ source.seal
+#                ^ source.seal punctuation.brackets.curly.seal
+>    total = 1;
+#^^^^ source.seal
+#    ^^^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^ source.seal keyword.operator.assignment.seal
+#           ^ source.seal
+#            ^ source.seal constant.numeric.decimal.seal
+#             ^ source.seal punctuation.semi.seal
+>  } else if total < LIMIT {
+#^^ source.seal
+#  ^ source.seal punctuation.brackets.curly.seal
+#   ^ source.seal
+#    ^^^^ source.seal keyword.control.seal
+#        ^ source.seal
+#         ^^ source.seal keyword.control.seal
+#           ^ source.seal
+#            ^^^^^ source.seal variable.other.seal
+#                 ^ source.seal
+#                  ^ source.seal keyword.operator.seal
+#                   ^ source.seal
+#                    ^^^^^ source.seal constant.other.caps.seal
+#                         ^ source.seal
+#                          ^ source.seal punctuation.brackets.curly.seal
+>    total += 1;
+#^^^^ source.seal
+#    ^^^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^^ source.seal keyword.operator.assignment.seal
+#            ^ source.seal
+#             ^ source.seal constant.numeric.decimal.seal
+#              ^ source.seal punctuation.semi.seal
+>  } else {
+#^^ source.seal
+#  ^ source.seal punctuation.brackets.curly.seal
+#   ^ source.seal
+#    ^^^^ source.seal keyword.control.seal
+#        ^ source.seal
+#         ^ source.seal punctuation.brackets.curly.seal
+>    total -= 1;
+#^^^^ source.seal
+#    ^^^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^^ source.seal keyword.operator.assignment.seal
+#            ^ source.seal
+#             ^ source.seal constant.numeric.decimal.seal
+#              ^ source.seal punctuation.semi.seal
+>  }
+#^^ source.seal
+#  ^ source.seal punctuation.brackets.curly.seal
+>
+>  while total > 0 && total <= LIMIT {
+#^^ source.seal
+#  ^^^^^ source.seal keyword.control.seal
+#       ^ source.seal
+#        ^^^^^ source.seal variable.other.seal
+#             ^ source.seal
+#              ^ source.seal keyword.operator.seal
+#               ^ source.seal
+#                ^ source.seal constant.numeric.decimal.seal
+#                 ^ source.seal
+#                  ^^ source.seal keyword.operator.logical.seal
+#                    ^ source.seal
+#                     ^^^^^ source.seal variable.other.seal
+#                          ^ source.seal
+#                           ^^ source.seal keyword.operator.comparison.seal
+#                             ^ source.seal
+#                              ^^^^^ source.seal constant.other.caps.seal
+#                                   ^ source.seal
+#                                    ^ source.seal punctuation.brackets.curly.seal
+>    total = total - 1;
+#^^^^ source.seal
+#    ^^^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^ source.seal keyword.operator.assignment.seal
+#           ^ source.seal
+#            ^^^^^ source.seal variable.other.seal
+#                 ^ source.seal
+#                  ^ source.seal keyword.operator.arithmetic.seal
+#                   ^ source.seal
+#                    ^ source.seal constant.numeric.decimal.seal
+#                     ^ source.seal punctuation.semi.seal
+>    if total == 3 { break; }
+#^^^^ source.seal
+#    ^^ source.seal keyword.control.seal
+#      ^ source.seal
+#       ^^^^^ source.seal variable.other.seal
+#            ^ source.seal
+#             ^^ source.seal keyword.operator.comparison.seal
+#               ^ source.seal
+#                ^ source.seal constant.numeric.decimal.seal
+#                 ^ source.seal
+#                  ^ source.seal punctuation.brackets.curly.seal
+#                   ^ source.seal
+#                    ^^^^^ source.seal keyword.control.seal
+#                         ^ source.seal punctuation.semi.seal
+#                          ^ source.seal
+#                           ^ source.seal punctuation.brackets.curly.seal
+>    if total == 2 { continue; }
+#^^^^ source.seal
+#    ^^ source.seal keyword.control.seal
+#      ^ source.seal
+#       ^^^^^ source.seal variable.other.seal
+#            ^ source.seal
+#             ^^ source.seal keyword.operator.comparison.seal
+#               ^ source.seal
+#                ^ source.seal constant.numeric.decimal.seal
+#                 ^ source.seal
+#                  ^ source.seal punctuation.brackets.curly.seal
+#                   ^ source.seal
+#                    ^^^^^^^^ source.seal keyword.control.seal
+#                            ^ source.seal punctuation.semi.seal
+#                             ^ source.seal
+#                              ^ source.seal punctuation.brackets.curly.seal
+>    if !flag { return 0; }
+#^^^^ source.seal
+#    ^^ source.seal keyword.control.seal
+#      ^ source.seal
+#       ^ source.seal keyword.operator.logical.seal
+#        ^^^^ source.seal variable.other.seal
+#            ^ source.seal
+#             ^ source.seal punctuation.brackets.curly.seal
+#              ^ source.seal
+#               ^^^^^^ source.seal keyword.control.seal
+#                     ^ source.seal
+#                      ^ source.seal constant.numeric.decimal.seal
+#                       ^ source.seal punctuation.semi.seal
+#                        ^ source.seal
+#                         ^ source.seal punctuation.brackets.curly.seal
+>  }
+#^^ source.seal
+#  ^ source.seal punctuation.brackets.curly.seal
+>
+>  for item in 0..LIMIT {
+#^^ source.seal
+#  ^^^ source.seal keyword.control.seal
+#     ^ source.seal
+#      ^^^^ source.seal variable.other.seal
+#          ^ source.seal
+#           ^^ source.seal keyword.control.seal
+#             ^ source.seal
+#              ^ source.seal constant.numeric.decimal.seal
+#               ^^ source.seal keyword.operator.range.seal
+#                 ^^^^^ source.seal constant.other.caps.seal
+#                      ^ source.seal
+#                       ^ source.seal punctuation.brackets.curly.seal
+>    if item == 3 { break; }
+#^^^^ source.seal
+#    ^^ source.seal keyword.control.seal
+#      ^ source.seal
+#       ^^^^ source.seal variable.other.seal
+#           ^ source.seal
+#            ^^ source.seal keyword.operator.comparison.seal
+#              ^ source.seal
+#               ^ source.seal constant.numeric.decimal.seal
+#                ^ source.seal
+#                 ^ source.seal punctuation.brackets.curly.seal
+#                  ^ source.seal
+#                   ^^^^^ source.seal keyword.control.seal
+#                        ^ source.seal punctuation.semi.seal
+#                         ^ source.seal
+#                          ^ source.seal punctuation.brackets.curly.seal
+>  }
+#^^ source.seal
+#  ^ source.seal punctuation.brackets.curly.seal
+>
+>  if let Option::Some(value) = Option::Some(total) {
+#^^ source.seal
+#  ^^ source.seal keyword.control.seal
+#    ^ source.seal
+#     ^^^ source.seal keyword.other.let.seal
+#        ^ source.seal
+#         ^^^^^^ source.seal entity.name.type.seal
+#               ^^ source.seal keyword.operator.namespace.seal
+#                 ^^^^ source.seal entity.name.type.enum-variant.seal
+#                     ^ source.seal punctuation.brackets.round.seal
+#                      ^^^^^ source.seal variable.other.seal
+#                           ^ source.seal punctuation.brackets.round.seal
+#                            ^ source.seal
+#                             ^ source.seal keyword.operator.assignment.seal
+#                              ^ source.seal
+#                               ^^^^^^ source.seal entity.name.type.seal
+#                                     ^^ source.seal keyword.operator.namespace.seal
+#                                       ^^^^ source.seal entity.name.type.enum-variant.seal
+#                                           ^ source.seal punctuation.brackets.round.seal
+#                                            ^^^^^ source.seal variable.other.seal
+#                                                 ^ source.seal punctuation.brackets.round.seal
+#                                                  ^ source.seal
+#                                                   ^ source.seal punctuation.brackets.curly.seal
+>    total = value;
+#^^^^ source.seal
+#    ^^^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^ source.seal keyword.operator.assignment.seal
+#           ^ source.seal
+#            ^^^^^ source.seal variable.other.seal
+#                 ^ source.seal punctuation.semi.seal
+>  }
+#^^ source.seal
+#  ^ source.seal punctuation.brackets.curly.seal
+>
+>  while let Option::Some(value) = Option::Some(0) {
+#^^ source.seal
+#  ^^^^^ source.seal keyword.control.seal
+#       ^ source.seal
+#        ^^^ source.seal keyword.other.let.seal
+#           ^ source.seal
+#            ^^^^^^ source.seal entity.name.type.seal
+#                  ^^ source.seal keyword.operator.namespace.seal
+#                    ^^^^ source.seal entity.name.type.enum-variant.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^^^^^ source.seal variable.other.seal
+#                              ^ source.seal punctuation.brackets.round.seal
+#                               ^ source.seal
+#                                ^ source.seal keyword.operator.assignment.seal
+#                                 ^ source.seal
+#                                  ^^^^^^ source.seal entity.name.type.seal
+#                                        ^^ source.seal keyword.operator.namespace.seal
+#                                          ^^^^ source.seal entity.name.type.enum-variant.seal
+#                                              ^ source.seal punctuation.brackets.round.seal
+#                                               ^ source.seal constant.numeric.decimal.seal
+#                                                ^ source.seal punctuation.brackets.round.seal
+#                                                 ^ source.seal
+#                                                  ^ source.seal punctuation.brackets.curly.seal
+>    total = value;
+#^^^^ source.seal
+#    ^^^^^ source.seal variable.other.seal
+#         ^ source.seal
+#          ^ source.seal keyword.operator.assignment.seal
+#           ^ source.seal
+#            ^^^^^ source.seal variable.other.seal
+#                 ^ source.seal punctuation.semi.seal
+>    break;
+#^^^^ source.seal
+#    ^^^^^ source.seal keyword.control.seal
+#         ^ source.seal punctuation.semi.seal
+>  }
+#^^ source.seal
+#  ^ source.seal punctuation.brackets.curly.seal
+>
+>  match Option::Some(total) {
+#^^ source.seal
+#  ^^^^^ source.seal keyword.control.seal
+#       ^ source.seal
+#        ^^^^^^ source.seal entity.name.type.seal
+#              ^^ source.seal keyword.operator.namespace.seal
+#                ^^^^ source.seal entity.name.type.enum-variant.seal
+#                    ^ source.seal punctuation.brackets.round.seal
+#                     ^^^^^ source.seal variable.other.seal
+#                          ^ source.seal punctuation.brackets.round.seal
+#                           ^ source.seal
+#                            ^ source.seal punctuation.brackets.curly.seal
+>    Option::Some(inner) if inner > 0 => inner,
+#^^^^ source.seal
+#    ^^^^^^ source.seal entity.name.type.seal
+#          ^^ source.seal keyword.operator.namespace.seal
+#            ^^^^ source.seal entity.name.type.enum-variant.seal
+#                ^ source.seal punctuation.brackets.round.seal
+#                 ^^^^^ source.seal variable.other.seal
+#                      ^ source.seal punctuation.brackets.round.seal
+#                       ^ source.seal
+#                        ^^ source.seal keyword.control.seal
+#                          ^ source.seal
+#                           ^^^^^ source.seal variable.other.seal
+#                                ^ source.seal
+#                                 ^ source.seal keyword.operator.seal
+#                                  ^ source.seal
+#                                   ^ source.seal constant.numeric.decimal.seal
+#                                    ^ source.seal
+#                                     ^^ source.seal keyword.operator.arrow.fat.seal
+#                                       ^ source.seal
+#                                        ^^^^^ source.seal variable.other.seal
+#                                             ^ source.seal punctuation.comma.seal
+>    Option::None => 0,
+#^^^^ source.seal
+#    ^^^^^^ source.seal entity.name.type.seal
+#          ^^ source.seal keyword.operator.namespace.seal
+#            ^^^^ source.seal entity.name.type.enum-variant.seal
+#                ^ source.seal
+#                 ^^ source.seal keyword.operator.arrow.fat.seal
+#                   ^ source.seal
+#                    ^ source.seal constant.numeric.decimal.seal
+#                     ^ source.seal punctuation.comma.seal
+>    Option::Legacy(value) @ 1..=9 => value,
+#^^^^ source.seal
+#    ^^^^^^ source.seal entity.name.type.seal
+#          ^^ source.seal keyword.operator.namespace.seal
+#            ^^^^^^ source.seal entity.name.type.enum-variant.seal
+#                  ^ source.seal punctuation.brackets.round.seal
+#                   ^^^^^ source.seal variable.other.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^ source.seal
+#                          ^ source.seal keyword.operator.pattern-binding.seal
+#                           ^ source.seal
+#                            ^ source.seal constant.numeric.decimal.seal
+#                             ^^^ source.seal keyword.operator.range.seal
+#                                ^ source.seal constant.numeric.decimal.seal
+#                                 ^ source.seal
+#                                  ^^ source.seal keyword.operator.arrow.fat.seal
+#                                    ^ source.seal
+#                                     ^^^^^ source.seal variable.other.seal
+#                                          ^ source.seal punctuation.comma.seal
+>    _ => -1,
+#^^^^ source.seal
+#    ^ source.seal variable.language.wildcard.seal
+#     ^ source.seal
+#      ^^ source.seal keyword.operator.arrow.fat.seal
+#        ^ source.seal
+#         ^ source.seal keyword.operator.arithmetic.seal
+#          ^ source.seal constant.numeric.decimal.seal
+#           ^ source.seal punctuation.comma.seal
+>  }
+#^^ source.seal
+#  ^ source.seal punctuation.brackets.curly.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>extern "c" {
+#^^^^^^ source.seal keyword.other.extern.seal
+#      ^ source.seal
+#       ^^^ source.seal string.quoted.double.abi.seal
+#          ^ source.seal
+#           ^ source.seal punctuation.section.block.begin.seal
+>  link "m";
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.link.seal
+#      ^ source.seal
+#       ^^^ source.seal string.quoted.double.link.seal
+#          ^ source.seal punctuation.semi.seal
+>  func abs(value: c_int) -> c_int;
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.func.seal
+#      ^ source.seal
+#       ^^^ source.seal entity.name.function.seal
+#          ^ source.seal punctuation.brackets.round.seal
+#           ^^^^^ source.seal variable.parameter.seal
+#                ^ source.seal keyword.operator.key-value.seal
+#                 ^ source.seal
+#                  ^^^^^ source.seal storage.type.primitive.seal
+#                       ^ source.seal punctuation.brackets.round.seal
+#                        ^ source.seal
+#                         ^^ source.seal keyword.operator.arrow.skinny.seal
+#                           ^ source.seal
+#                            ^^^^^ source.seal storage.type.primitive.seal
+#                                 ^ source.seal punctuation.semi.seal
+>  func absolute(value: i32) -> i32 link_name "abs";
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.func.seal
+#      ^ source.seal
+#       ^^^^^^^^ source.seal entity.name.function.seal
+#               ^ source.seal punctuation.brackets.round.seal
+#                ^^^^^ source.seal variable.parameter.seal
+#                     ^ source.seal keyword.operator.key-value.seal
+#                      ^ source.seal
+#                       ^^^ source.seal storage.type.primitive.seal
+#                          ^ source.seal punctuation.brackets.round.seal
+#                           ^ source.seal
+#                            ^^ source.seal keyword.operator.arrow.skinny.seal
+#                              ^ source.seal
+#                               ^^^ source.seal storage.type.primitive.seal
+#                                  ^ source.seal
+#                                   ^^^^^^^^^ source.seal keyword.other.link-name.seal
+#                                            ^ source.seal
+#                                             ^^^^^ source.seal string.quoted.double.link.seal
+#                                                  ^ source.seal punctuation.semi.seal
+>  func snprintf(buffer: *raw mut u8, size: usize, format: *raw u8, ...) -> c_int;
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.func.seal
+#      ^ source.seal
+#       ^^^^^^^^ source.seal entity.name.function.seal
+#               ^ source.seal punctuation.brackets.round.seal
+#                ^^^^^^ source.seal variable.parameter.seal
+#                      ^ source.seal keyword.operator.key-value.seal
+#                       ^ source.seal
+#                        ^ source.seal keyword.operator.pointer.seal
+#                         ^^^ source.seal keyword.other.raw.seal
+#                            ^ source.seal
+#                             ^^^ source.seal storage.modifier.mut.seal
+#                                ^ source.seal
+#                                 ^^ source.seal storage.type.primitive.seal
+#                                   ^ source.seal punctuation.comma.seal
+#                                    ^ source.seal
+#                                     ^^^^ source.seal variable.parameter.seal
+#                                         ^ source.seal keyword.operator.key-value.seal
+#                                          ^ source.seal
+#                                           ^^^^^ source.seal storage.type.primitive.seal
+#                                                ^ source.seal punctuation.comma.seal
+#                                                 ^ source.seal
+#                                                  ^^^^^^ source.seal variable.parameter.seal
+#                                                        ^ source.seal keyword.operator.key-value.seal
+#                                                         ^ source.seal
+#                                                          ^ source.seal keyword.operator.pointer.seal
+#                                                           ^^^ source.seal keyword.other.raw.seal
+#                                                              ^ source.seal
+#                                                               ^^ source.seal storage.type.primitive.seal
+#                                                                 ^ source.seal punctuation.comma.seal
+#                                                                  ^ source.seal
+#                                                                   ^^^ source.seal keyword.operator.variadic.seal
+#                                                                      ^ source.seal punctuation.brackets.round.seal
+#                                                                       ^ source.seal
+#                                                                        ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                                                          ^ source.seal
+#                                                                           ^^^^^ source.seal storage.type.primitive.seal
+#                                                                                ^ source.seal punctuation.semi.seal
+>  static errno: c_int;
+#^^ source.seal
+#  ^^^^^^ source.seal storage.modifier.static.seal
+#        ^ source.seal
+#         ^^^^^ source.seal entity.name.constant.seal
+#              ^ source.seal keyword.operator.key-value.seal
+#               ^ source.seal
+#                ^^^^^ source.seal storage.type.primitive.seal
+#                     ^ source.seal punctuation.semi.seal
+>  static mut counter: *raw mut c_int;
+#^^ source.seal
+#  ^^^^^^ source.seal storage.modifier.static.seal
+#        ^ source.seal
+#         ^^^ source.seal storage.modifier.mut.seal
+#            ^ source.seal
+#             ^^^^^^^ source.seal entity.name.constant.seal
+#                    ^ source.seal keyword.operator.key-value.seal
+#                     ^ source.seal
+#                      ^ source.seal keyword.operator.pointer.seal
+#                       ^^^ source.seal keyword.other.raw.seal
+#                          ^ source.seal
+#                           ^^^ source.seal storage.modifier.mut.seal
+#                              ^ source.seal
+#                               ^^^^^ source.seal storage.type.primitive.seal
+#                                    ^ source.seal punctuation.semi.seal
+>}
+#^ source.seal punctuation.section.block.end.seal
+>
+>extern struct CPoint { x: c_int, y: c_int }
+#^^^^^^ source.seal keyword.other.extern.seal
+#      ^ source.seal
+#       ^^^^^^ source.seal keyword.declaration.struct.seal
+#             ^ source.seal
+#              ^^^^^^ source.seal entity.name.type.struct.seal
+#                    ^ source.seal
+#                     ^ source.seal punctuation.brackets.curly.seal
+#                      ^ source.seal
+#                       ^ source.seal variable.other.seal
+#                        ^ source.seal keyword.operator.key-value.seal
+#                         ^ source.seal
+#                          ^^^^^ source.seal storage.type.primitive.seal
+#                               ^ source.seal punctuation.comma.seal
+#                                ^ source.seal
+#                                 ^ source.seal variable.other.seal
+#                                  ^ source.seal keyword.operator.key-value.seal
+#                                   ^ source.seal
+#                                    ^^^^^ source.seal storage.type.primitive.seal
+#                                         ^ source.seal
+#                                          ^ source.seal punctuation.brackets.curly.seal
+>extern type File;
+#^^^^^^ source.seal keyword.other.extern.seal
+#      ^ source.seal
+#       ^^^^ source.seal keyword.declaration.type.seal
+#           ^ source.seal
+#            ^^^^ source.seal entity.name.type.opaque.seal
+#                ^ source.seal punctuation.semi.seal
+>
+>export "c" func add(a: i32, b: i32) -> i32 { a + b }
+#^^^^^^ source.seal keyword.other.export.seal
+#      ^ source.seal
+#       ^^^ source.seal string.quoted.double.abi.seal
+#          ^ source.seal
+#           ^^^^ source.seal keyword.other.func.seal
+#               ^ source.seal
+#                ^^^ source.seal entity.name.function.seal
+#                   ^ source.seal punctuation.brackets.round.seal
+#                    ^ source.seal variable.parameter.seal
+#                     ^ source.seal keyword.operator.key-value.seal
+#                      ^ source.seal
+#                       ^^^ source.seal storage.type.primitive.seal
+#                          ^ source.seal punctuation.comma.seal
+#                           ^ source.seal
+#                            ^ source.seal variable.parameter.seal
+#                             ^ source.seal keyword.operator.key-value.seal
+#                              ^ source.seal
+#                               ^^^ source.seal storage.type.primitive.seal
+#                                  ^ source.seal punctuation.brackets.round.seal
+#                                   ^ source.seal
+#                                    ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                      ^ source.seal
+#                                       ^^^ source.seal storage.type.primitive.seal
+#                                          ^ source.seal
+#                                           ^ source.seal punctuation.section.block.begin.seal
+#                                            ^ source.seal
+#                                             ^ source.seal variable.other.seal
+#                                              ^ source.seal
+#                                               ^ source.seal keyword.operator.arithmetic.seal
+#                                                ^ source.seal
+#                                                 ^ source.seal variable.other.seal
+#                                                  ^ source.seal
+#                                                   ^ source.seal punctuation.brackets.curly.seal
+>
+>bench func parse_document() -> i32 {
+#^^^^^ source.seal keyword.other.test.seal
+#     ^ source.seal
+#      ^^^^ source.seal keyword.other.func.seal
+#          ^ source.seal
+#           ^^^^^^^^^^^^^^ source.seal entity.name.function.seal
+#                         ^ source.seal punctuation.brackets.round.seal
+#                          ^ source.seal punctuation.brackets.round.seal
+#                           ^ source.seal
+#                            ^^ source.seal keyword.operator.arrow.skinny.seal
+#                              ^ source.seal
+#                               ^^^ source.seal storage.type.primitive.seal
+#                                  ^ source.seal
+#                                   ^ source.seal punctuation.section.block.begin.seal
+>  let buffer = [0u8; 16];
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^^ source.seal variable.other.seal
+#            ^ source.seal
+#             ^ source.seal keyword.operator.assignment.seal
+#              ^ source.seal
+#               ^ source.seal punctuation.brackets.square.seal
+#                ^ source.seal constant.numeric.decimal.seal
+#                 ^^ source.seal constant.numeric.decimal.seal storage.type.numeric.seal
+#                   ^ source.seal punctuation.semi.seal
+#                    ^ source.seal
+#                     ^^ source.seal constant.numeric.decimal.seal
+#                       ^ source.seal punctuation.brackets.square.seal
+#                        ^ source.seal punctuation.semi.seal
+>  let slice = &buffer[0..4];
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^ source.seal variable.other.seal
+#           ^ source.seal
+#            ^ source.seal keyword.operator.assignment.seal
+#             ^ source.seal
+#              ^ source.seal keyword.operator.borrow.seal
+#               ^^^^^^ source.seal variable.other.seal
+#                     ^ source.seal punctuation.brackets.square.seal
+#                      ^ source.seal constant.numeric.decimal.seal
+#                       ^^ source.seal keyword.operator.range.seal
+#                         ^ source.seal constant.numeric.decimal.seal
+#                          ^ source.seal punctuation.brackets.square.seal
+#                           ^ source.seal punctuation.semi.seal
+>  let value = unsafe { abs(-41) };
+#^^ source.seal
+#  ^^^ source.seal keyword.other.let.seal
+#     ^ source.seal
+#      ^^^^^ source.seal variable.other.seal
+#           ^ source.seal
+#            ^ source.seal keyword.operator.assignment.seal
+#             ^ source.seal
+#              ^^^^^^ source.seal keyword.other.unsafe.seal
+#                    ^ source.seal
+#                     ^ source.seal punctuation.brackets.curly.seal
+#                      ^ source.seal
+#                       ^^^ source.seal entity.name.function.call.seal
+#                          ^ source.seal punctuation.brackets.round.seal
+#                           ^ source.seal keyword.operator.arithmetic.seal
+#                            ^^ source.seal constant.numeric.decimal.seal
+#                              ^ source.seal punctuation.brackets.round.seal
+#                               ^ source.seal
+#                                ^ source.seal punctuation.brackets.curly.seal
+#                                 ^ source.seal punctuation.semi.seal
+>  0
+#^^ source.seal
+#  ^ source.seal constant.numeric.decimal.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>

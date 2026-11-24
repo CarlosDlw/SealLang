@@ -1,0 +1,67 @@
+>//! Configuration gating.
+#^^^ source.seal comment.line.documentation.seal punctuation.definition.comment.seal
+#   ^^^^^^^^^^^^^^^^^^^^^^ source.seal comment.line.documentation.seal
+>cfg(target.os == "linux") module app::native;
+#^^^ source.seal keyword.other.cfg.seal
+#   ^ source.seal punctuation.brackets.round.seal
+#    ^^^^^^ source.seal support.type.cfg-target.seal
+#          ^ source.seal keyword.operator.seal
+#           ^^ source.seal variable.other.cfg-key.seal
+#             ^ source.seal
+#              ^^ source.seal keyword.operator.comparison.seal
+#                ^ source.seal
+#                 ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                  ^^^^^ source.seal string.quoted.double.seal
+#                       ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^ source.seal
+#                          ^^^^^^ source.seal keyword.other.module.seal
+#                                ^ source.seal
+#                                 ^^^ source.seal entity.name.namespace.seal
+#                                    ^^ source.seal keyword.operator.namespace.seal
+#                                      ^^^^^^ source.seal entity.name.namespace.seal
+#                                            ^ source.seal punctuation.semi.seal
+>
+>cfg(feature("extra")) use app::extra::Helper;
+#^^^ source.seal keyword.other.cfg.seal
+#   ^ source.seal punctuation.brackets.round.seal
+#    ^^^^^^^ source.seal support.function.cfg.seal
+#           ^ source.seal punctuation.brackets.round.seal
+#            ^ source.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#             ^^^^^ source.seal string.quoted.double.seal
+#                  ^ source.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                   ^ source.seal punctuation.brackets.round.seal
+#                    ^ source.seal punctuation.brackets.round.seal
+#                     ^ source.seal
+#                      ^^^ source.seal keyword.other.use.seal
+#                         ^ source.seal
+#                          ^^^ source.seal entity.name.namespace.seal
+#                             ^^ source.seal keyword.operator.namespace.seal
+#                               ^^^^^ source.seal entity.name.namespace.seal
+#                                    ^^ source.seal keyword.operator.namespace.seal
+#                                      ^^^^^^ source.seal entity.name.type.import.seal
+#                                            ^ source.seal punctuation.semi.seal
+>cfg(test) public func helper() -> i32 { 1 }
+#^^^ source.seal keyword.other.cfg.seal
+#   ^ source.seal punctuation.brackets.round.seal
+#    ^^^^ source.seal constant.language.cfg.seal
+#        ^ source.seal punctuation.brackets.round.seal
+#         ^ source.seal
+#          ^^^^^^ source.seal storage.modifier.visibility.seal
+#                ^ source.seal
+#                 ^^^^ source.seal keyword.other.func.seal
+#                     ^ source.seal
+#                      ^^^^^^ source.seal entity.name.function.seal
+#                            ^ source.seal punctuation.brackets.round.seal
+#                             ^ source.seal punctuation.brackets.round.seal
+#                              ^ source.seal
+#                               ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                 ^ source.seal
+#                                  ^^^ source.seal storage.type.primitive.seal
+#                                     ^ source.seal
+#                                      ^ source.seal punctuation.section.block.begin.seal
+#                                       ^ source.seal
+#                                        ^ source.seal constant.numeric.decimal.seal
+#                                         ^ source.seal
+#                                          ^ source.seal punctuation.brackets.curly.seal
+>

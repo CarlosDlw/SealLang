@@ -1,0 +1,289 @@
+{
+  "Function": {
+    "prefix": "func",
+    "body": [
+      "func ${1:name}(${2})${3: -> ${4:i32}} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare a Seal function."
+  },
+  "Test function": {
+    "prefix": "testfunc",
+    "body": [
+      "test func ${1:name}() {",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare a test entry point."
+  },
+  "Benchmark function": {
+    "prefix": "benchfunc",
+    "body": [
+      "bench func ${1:name}() {",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare a benchmark entry point."
+  },
+  "Generic function": {
+    "prefix": "genericfunc",
+    "body": [
+      "func ${1:name}<${2:T}>(${3:value}: ${2:T}) -> ${2:T} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare a generic Seal function."
+  },
+  "Const function": {
+    "prefix": "constfunc",
+    "body": [
+      "const func ${1:name}(${2}) -> ${3:i32} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare a function that may run at compile time."
+  },
+  "Unsafe function": {
+    "prefix": "unsafefunc",
+    "body": [
+      "unsafe func ${1:name}(${2})${3: -> ${4:i32}} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare an unsafe Seal function."
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "  ${2:field}: ${3:i32},",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare a struct."
+  },
+  "Generic struct": {
+    "prefix": "genericstruct",
+    "body": [
+      "struct ${1:Name}<${2:T}> {",
+      "  ${3:value}: ${2:T},",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare a generic struct."
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Name} {",
+      "  ${2:Unit},",
+      "  ${3:Tuple}(${4:i32}),",
+      "  ${5:Named} { ${6:value}: ${7:i32} },",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare an enum."
+  },
+  "Trait": {
+    "prefix": "trait",
+    "body": [
+      "trait ${1:Name} {",
+      "  func ${2:method}(self: *Self) -> ${3:i32};",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare a trait."
+  },
+  "Trait implementation": {
+    "prefix": "implfor",
+    "body": [
+      "impl ${1:Trait} for ${2:Type} {",
+      "  func ${3:method}(self: *${2:Type}) -> ${4:i32} {",
+      "    $0",
+      "  }",
+      "}"
+    ],
+    "description": "Implement a trait for a type."
+  },
+  "Inherent implementation": {
+    "prefix": "impl",
+    "body": [
+      "impl ${1:Type} {",
+      "  func ${2:method}(self: *${1:Type}) -> ${3:i32} {",
+      "    $0",
+      "  }",
+      "}"
+    ],
+    "description": "Add methods to a type."
+  },
+  "Type alias": {
+    "prefix": "type",
+    "body": [
+      "type ${1:Name} = ${2:i32};",
+      "$0"
+    ],
+    "description": "Declare a type alias."
+  },
+  "Constant": {
+    "prefix": "const",
+    "body": [
+      "const ${1:NAME}: ${2:i32} = ${3:0};",
+      "$0"
+    ],
+    "description": "Declare a constant."
+  },
+  "Static": {
+    "prefix": "static",
+    "body": [
+      "static ${1:NAME}: ${2:i32} = ${3:0};",
+      "$0"
+    ],
+    "description": "Declare a static."
+  },
+  "Mutable static": {
+    "prefix": "staticmut",
+    "body": [
+      "static mut ${1:NAME}: ${2:i32} = ${3:0};",
+      "$0"
+    ],
+    "description": "Declare mutable global storage."
+  },
+  "Module declaration": {
+    "prefix": "module",
+    "body": [
+      "module ${1:path::to::module};",
+      "$0"
+    ],
+    "description": "Declare the module contributed by this file."
+  },
+  "Import": {
+    "prefix": "use",
+    "body": [
+      "use ${1:root}::${2:path}::{${3:Name}};",
+      "$0"
+    ],
+    "description": "Import names from an absolute module path."
+  },
+  "Match expression": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value} {",
+      "  ${2:Pattern} => ${3:result},",
+      "  _ => ${4:fallback},",
+      "}"
+    ],
+    "description": "Match a value exhaustively."
+  },
+  "If let": {
+    "prefix": "iflet",
+    "body": [
+      "if let ${1:Pattern} = ${2:value} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Bind a pattern conditionally."
+  },
+  "While let": {
+    "prefix": "whilelet",
+    "body": [
+      "while let ${1:Pattern} = ${2:value} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Loop while a pattern matches."
+  },
+  "For loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:item} in ${2:iterable} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Iterate with the language's for form."
+  },
+  "Closure": {
+    "prefix": "closure",
+    "body": [
+      "|${1:value}: ${2:i32}| ${3:value}",
+      "$0"
+    ],
+    "description": "Write a closure expression."
+  },
+  "Move closure": {
+    "prefix": "moveclosure",
+    "body": [
+      "move |${1:value}: ${2:i32}| ${3:value}",
+      "$0"
+    ],
+    "description": "Write a closure that captures by value."
+  },
+  "Unsafe block": {
+    "prefix": "unsafe",
+    "body": [
+      "unsafe {",
+      "  $0",
+      "}"
+    ],
+    "description": "Open an unsafe block."
+  },
+  "Extern block": {
+    "prefix": "externblock",
+    "body": [
+      "extern \"c\" {",
+      "  func ${1:name}(${2:value}: ${3:c_int}) -> ${4:c_int};",
+      "  $0",
+      "}"
+    ],
+    "description": "Declare C functions and statics."
+  },
+  "Extern function": {
+    "prefix": "externfunc",
+    "body": [
+      "extern \"c\" func ${1:name}(${2:value}: ${3:c_int}) -> ${4:c_int}${5: link_name \"${6:symbol}\"};",
+      "$0"
+    ],
+    "description": "Declare one C function."
+  },
+  "Export function": {
+    "prefix": "exportfunc",
+    "body": [
+      "export \"c\" func ${1:name}(${2:value}: ${3:c_int}) -> ${4:c_int} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Export a Seal function with a C symbol."
+  },
+  "Raw view": {
+    "prefix": "rawview",
+    "body": [
+      "unsafe { raw_view(${1:pointer}) }",
+      "$0"
+    ],
+    "description": "Create an unowned checked view from a raw pointer."
+  },
+  "Owned view": {
+    "prefix": "ownedview",
+    "body": [
+      "unsafe { owned_view(${1:owner}, ${2:pointer}) }",
+      "$0"
+    ],
+    "description": "Create a checked view tied to an owner."
+  },
+  "Deprecated item": {
+    "prefix": "deprecated",
+    "body": [
+      "deprecated(since: \"${1:0.1.0}\"${2:, note: \"${3:use another API}\"})",
+      "$0"
+    ],
+    "description": "Mark the following item as deprecated."
+  },
+  "Configuration condition": {
+    "prefix": "cfg",
+    "body": [
+      "cfg(${1:test})",
+      "$0"
+    ],
+    "description": "Gate the following item with a configuration condition."
+  }
+}

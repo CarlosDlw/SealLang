@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title description">
+  <title id="title">Seal compiler icon</title>
+  <desc id="description">A cream wax seal holding a red terminal prompt on a dark rounded square.</desc>
+  <rect x="32" y="32" width="448" height="448" rx="104" fill="#241A1A"/>
+  <path d="M399 217.7C424.3 232.3 424.3 279.7 399 294.3C413.6 319.7 390 360.7 360.7 360.7C360.7 390 319.7 413.6 294.3 399C279.7 424.3 232.3 424.3 217.7 399C192.3 413.6 151.3 390 151.3 360.7C122 360.7 98.4 319.7 113 294.3C87.7 279.7 87.7 232.3 113 217.7C98.4 192.3 122 151.3 151.3 151.3C151.3 122 192.3 98.4 217.7 113C232.3 87.7 279.7 87.7 294.3 113C319.7 98.4 360.7 122 360.7 151.3C390 151.3 413.6 192.3 399 217.7Z" fill="#F7E9D3"/>
+  <path d="M188 200L244 256L188 312" fill="none" stroke="#B3262F" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M272 312H330" fill="none" stroke="#B3262F" stroke-width="40" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,1466 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Seal",
+  "scopeName": "source.seal",
+  "fileTypes": [
+    "sl"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#module-declaration"
+    },
+    {
+      "include": "#use-declaration"
+    },
+    {
+      "include": "#deprecated"
+    },
+    {
+      "include": "#cfg"
+    },
+    {
+      "include": "#extern-block"
+    },
+    {
+      "include": "#extern-item"
+    },
+    {
+      "include": "#export"
+    },
+    {
+      "include": "#const-modifier"
+    },
+    {
+      "include": "#unsafe-modifier"
+    },
+    {
+      "include": "#visibility"
+    },
+    {
+      "include": "#function-declaration"
+    },
+    {
+      "include": "#struct-declaration"
+    },
+    {
+      "include": "#enum-declaration"
+    },
+    {
+      "include": "#trait-declaration"
+    },
+    {
+      "include": "#impl-keyword"
+    },
+    {
+      "include": "#type-alias"
+    },
+    {
+      "include": "#const-declaration"
+    },
+    {
+      "include": "#static-declaration"
+    },
+    {
+      "include": "#builtin-traits"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#associated-call"
+    },
+    {
+      "include": "#variant"
+    },
+    {
+      "include": "#prelude-types"
+    },
+    {
+      "include": "#method-call"
+    },
+    {
+      "include": "#function-call"
+    },
+    {
+      "include": "#member"
+    },
+    {
+      "include": "#self"
+    },
+    {
+      "include": "#wildcard"
+    },
+    {
+      "include": "#closure-move"
+    },
+    {
+      "include": "#closure-expression"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#namespaces"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#type-names"
+    },
+    {
+      "include": "#variables"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.seal",
+          "match": "/\\*\\*/"
+        },
+        {
+          "name": "comment.block.documentation.seal",
+          "begin": "/\\*\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "include": "#block-comment"
+            }
+          ]
+        },
+        {
+          "name": "comment.block.documentation.seal",
+          "begin": "/\\*!",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "include": "#block-comment"
+            }
+          ]
+        },
+        {
+          "include": "#block-comment"
+        },
+        {
+          "name": "comment.line.documentation.seal",
+          "match": "(///)(?!/).*$",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.comment.seal"
+            }
+          }
+        },
+        {
+          "name": "comment.line.documentation.seal",
+          "match": "(//!)(?!/).*$",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.comment.seal"
+            }
+          }
+        },
+        {
+          "name": "comment.line.double-slash.seal",
+          "match": "(//).*$",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.comment.seal"
+            }
+          }
+        }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.seal",
+      "begin": "/\\*(?![\\*!])",
+      "end": "\\*/",
+      "patterns": [
+        {
+          "include": "#block-comment"
+        },
+        {
+          "include": "#comments"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.c.seal",
+          "begin": "(c)(\")",
+          "beginCaptures": {
+            "1": {
+              "name": "string.quoted.c.prefix.seal"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.seal"
+            }
+          },
+          "end": "\"",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.seal"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            },
+            {
+              "include": "#invalid-escape"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.seal",
+          "begin": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.seal"
+            }
+          },
+          "end": "\"",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.seal"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            },
+            {
+              "include": "#invalid-escape"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.char.seal",
+          "begin": "'",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.char.begin.seal"
+            }
+          },
+          "end": "'",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.char.end.seal"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            },
+            {
+              "include": "#invalid-escape"
+            }
+          ]
+        }
+      ]
+    },
+    "escapes": {
+      "name": "constant.character.escape.seal",
+      "match": "(\\\\)(?:x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]{1,6}\\}|[0tnr\"'\\\\])",
+      "captures": {
+        "1": {
+          "name": "constant.character.escape.backslash.seal"
+        }
+      }
+    },
+    "invalid-escape": {
+      "name": "invalid.illegal.escape.seal",
+      "match": "\\\\."
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.seal",
+          "match": "\\b(0x[0-9A-Fa-f](?:_*[0-9A-Fa-f])*)(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)?\\b",
+          "captures": {
+            "2": {
+              "name": "storage.type.numeric.seal"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.binary.seal",
+          "match": "\\b(0b[01](?:_*[01])*)(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)?\\b",
+          "captures": {
+            "2": {
+              "name": "storage.type.numeric.seal"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.octal.seal",
+          "match": "\\b(0o[0-7](?:_*[0-7])*)(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)?\\b",
+          "captures": {
+            "2": {
+              "name": "storage.type.numeric.seal"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.float.seal",
+          "match": "\\b(\\d(?:_*\\d)*\\.(?![\\p{L}_.])(?:\\d(?:_*\\d)*)?(?:[eE][+-]?\\d(?:_*\\d)*)?)(f32|f64)?\\b",
+          "captures": {
+            "2": {
+              "name": "storage.type.numeric.seal"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.float.seal",
+          "match": "\\b(\\d(?:_*\\d)*[eE][+-]?\\d(?:_*\\d)*)(f32|f64)?\\b",
+          "captures": {
+            "2": {
+              "name": "storage.type.numeric.seal"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.float.seal",
+          "match": "\\b(\\d(?:_*\\d)*)(f32|f64)\\b",
+          "captures": {
+            "2": {
+              "name": "storage.type.numeric.seal"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.decimal.seal",
+          "match": "\\b(\\d(?:_*\\d)*)(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)?\\b",
+          "captures": {
+            "2": {
+              "name": "storage.type.numeric.seal"
+            }
+          }
+        }
+      ]
+    },
+    "module-declaration": {
+      "begin": "(?m)(?:^[ \\t]*|(?<=\\))[ \\t]*(?:\\r?\\n[ \\t]*)?)(module)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.module.seal"
+        }
+      },
+      "end": ";",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.semi.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "entity.name.namespace.seal",
+          "match": "[\\p{L}_][\\p{L}\\p{N}_]*"
+        },
+        {
+          "name": "keyword.operator.namespace.seal",
+          "match": "::"
+        }
+      ]
+    },
+    "use-declaration": {
+      "begin": "(?m)(?:^[ \\t]*|(?<=\\))[ \\t]*(?:\\r?\\n[ \\t]*)?)(?:(public|internal|private)\\s+)?(use)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.modifier.visibility.seal"
+        },
+        "2": {
+          "name": "keyword.other.use.seal"
+        }
+      },
+      "end": ";",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.semi.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "keyword.other.root.seal",
+          "match": "\\broot\\b"
+        },
+        {
+          "name": "keyword.other.as.seal",
+          "match": "\\bas\\b"
+        },
+        {
+          "name": "entity.name.namespace.seal",
+          "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*::)"
+        },
+        {
+          "name": "invalid.illegal.glob-import.seal",
+          "match": "\\*"
+        },
+        {
+          "name": "entity.name.type.import.seal",
+          "match": "[\\p{Lu}_][\\p{L}\\p{N}_]*"
+        },
+        {
+          "name": "variable.other.import.seal",
+          "match": "[\\p{Ll}_][\\p{L}\\p{N}_]*"
+        },
+        {
+          "name": "keyword.operator.namespace.seal",
+          "match": "::"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "deprecated": {
+      "begin": "\\b(deprecated)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.deprecated.seal"
+        },
+        "2": {
+          "name": "punctuation.brackets.round.seal"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "variable.other.member.deprecation.seal",
+          "match": "\\b(?:since|note|replacement)\\b(?=\\s*:)"
+        },
+        {
+          "name": "keyword.operator.key-value.seal",
+          "match": ":"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "cfg": {
+      "begin": "\\b(cfg)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.cfg.seal"
+        },
+        "2": {
+          "name": "punctuation.brackets.round.seal"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "support.function.cfg.seal",
+          "match": "\\b(?:feature|env)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "support.type.cfg-target.seal",
+          "match": "\\btarget\\b"
+        },
+        {
+          "name": "constant.language.cfg.seal",
+          "match": "\\b(?:test|bench|debug_assertions)\\b"
+        },
+        {
+          "name": "variable.other.cfg-key.seal",
+          "match": "\\b(?:os|arch|env|pointer_width)\\b"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "extern-block": {
+      "begin": "\\b(extern)\\s+(\"(?:c|cdecl|system)\")\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.extern.seal"
+        },
+        "2": {
+          "name": "string.quoted.double.abi.seal"
+        },
+        "3": {
+          "name": "punctuation.section.block.begin.seal"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#link-directive"
+        },
+        {
+          "include": "#function-declaration"
+        },
+        {
+          "include": "#static-declaration"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "link-directive": {
+      "match": "\\b(link)\\s+(\"[^\"]*\")\\s*(;)",
+      "captures": {
+        "1": {
+          "name": "keyword.other.link.seal"
+        },
+        "2": {
+          "name": "string.quoted.double.link.seal"
+        },
+        "3": {
+          "name": "punctuation.semi.seal"
+        }
+      }
+    },
+    "extern-item": {
+      "patterns": [
+        {
+          "match": "\\b(extern)\\s+(struct)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.extern.seal"
+            },
+            "2": {
+              "name": "keyword.declaration.struct.seal"
+            },
+            "3": {
+              "name": "entity.name.type.struct.seal"
+            }
+          }
+        },
+        {
+          "match": "\\b(extern)\\s+(type)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)\\s*(;)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.extern.seal"
+            },
+            "2": {
+              "name": "keyword.declaration.type.seal"
+            },
+            "3": {
+              "name": "entity.name.type.opaque.seal"
+            },
+            "4": {
+              "name": "punctuation.semi.seal"
+            }
+          }
+        },
+        {
+          "match": "\\b(extern)\\s+(\"[^\"]*\")\\s+(?=(?:const\\s+)?(?:unsafe\\s+)?func\\b)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.extern.seal"
+            },
+            "2": {
+              "name": "string.quoted.double.abi.seal"
+            }
+          }
+        }
+      ]
+    },
+    "export": {
+      "match": "\\b(export)\\s+(\"[^\"]*\")\\s+(?=(?:const\\s+)?(?:unsafe\\s+)?func\\b)",
+      "captures": {
+        "1": {
+          "name": "keyword.other.export.seal"
+        },
+        "2": {
+          "name": "string.quoted.double.abi.seal"
+        }
+      }
+    },
+    "const-modifier": {
+      "match": "\\b(const)\\s+(?=(?:unsafe\\s+)?func\\b)",
+      "captures": {
+        "1": {
+          "name": "storage.modifier.const.seal"
+        }
+      }
+    },
+    "unsafe-modifier": {
+      "match": "\\b(unsafe)\\s+(?=func\\b)",
+      "captures": {
+        "1": {
+          "name": "keyword.other.unsafe.seal"
+        }
+      }
+    },
+    "visibility": {
+      "patterns": [
+        {
+          "name": "storage.modifier.visibility.seal",
+          "match": "\\b(?:public|internal|private)\\b(?=\\s+[\\p{L}_][\\p{L}\\p{N}_]*\\s*:)"
+        },
+        {
+          "name": "storage.modifier.visibility.seal",
+          "match": "\\b(?:public|internal|private)\\b(?=\\s+(?:(?:public|internal|private|test|bench|deprecated|cfg|export|extern|module|use|func|const|static|struct|enum|trait|impl|type)\\b))"
+        },
+        {
+          "name": "keyword.other.test.seal",
+          "match": "\\b(?:test|bench)\\b(?=\\s+(?:(?:public|internal|private|test|bench|deprecated|cfg|export|extern|func|const|static)\\b))"
+        }
+      ]
+    },
+    "function-declaration": {
+      "begin": "\\b(func)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.func.seal"
+        },
+        "2": {
+          "name": "entity.name.function.seal"
+        }
+      },
+      "end": "(\\{)|(;)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.section.block.begin.seal"
+        },
+        "2": {
+          "name": "punctuation.semi.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#link-name"
+        },
+        {
+          "include": "#self"
+        },
+        {
+          "include": "#parameters"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtin-traits"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "parameters": {
+      "begin": "\\(",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.seal"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#parameters"
+        },
+        {
+          "include": "#self"
+        },
+        {
+          "name": "variable.parameter.seal",
+          "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*:)"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtin-traits"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "link-name": {
+      "match": "\\b(link_name)\\s+(\"[^\"]*\")",
+      "captures": {
+        "1": {
+          "name": "keyword.other.link-name.seal"
+        },
+        "2": {
+          "name": "string.quoted.double.link.seal"
+        }
+      }
+    },
+    "struct-declaration": {
+      "match": "\\b(struct)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.struct.seal"
+        },
+        "2": {
+          "name": "entity.name.type.struct.seal"
+        }
+      }
+    },
+    "enum-declaration": {
+      "begin": "\\b(enum)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.enum.seal"
+        },
+        "2": {
+          "name": "entity.name.type.enum.seal"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#deprecated"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#visibility"
+        },
+        {
+          "include": "#enum-generics"
+        },
+        {
+          "include": "#variant-payload"
+        },
+        {
+          "include": "#variant-name"
+        },
+        {
+          "include": "#variant-fields"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtin-traits"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#variables"
+        }
+      ]
+    },
+    "variant-name": {
+      "match": "(?m)(?:^[ \\t]*|(?<=[},{]))\\s*([\\p{Lu}_][\\p{L}\\p{N}_]*)(?=\\s*(?:\\(|\\{|,|\\}))",
+      "captures": {
+        "1": {
+          "name": "entity.name.type.enum-variant.seal"
+        }
+      }
+    },
+    "enum-generics": {
+      "begin": "<",
+      "beginCaptures": {
+        "0": {
+          "name": "keyword.operator.seal"
+        }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": {
+          "name": "keyword.operator.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#enum-generics"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtin-traits"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#variables"
+        }
+      ]
+    },
+    "variant-payload": {
+      "begin": "\\(",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.seal"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.round.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#variant-payload"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtin-traits"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#variables"
+        }
+      ]
+    },
+    "variant-fields": {
+      "begin": "\\{(?=\\s*(?:(?:public|internal|private)\\s+)?(?:deprecated\\s*\\([^{}]*\\)\\s*)?[\\p{L}_][\\p{L}\\p{N}_]*\\s*:)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.seal"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.brackets.curly.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#deprecated"
+        },
+        {
+          "include": "#visibility"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtin-traits"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#variables"
+        }
+      ]
+    },
+    "trait-declaration": {
+      "match": "\\b(trait)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.trait.seal"
+        },
+        "2": {
+          "name": "entity.name.type.trait.seal"
+        }
+      }
+    },
+    "impl-keyword": {
+      "name": "keyword.declaration.impl.seal",
+      "match": "\\bimpl\\b"
+    },
+    "type-alias": {
+      "match": "\\b(type)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.type.seal"
+        },
+        "2": {
+          "name": "entity.name.type.alias.seal"
+        }
+      }
+    },
+    "const-declaration": {
+      "match": "\\b(const)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "storage.modifier.const.seal"
+        },
+        "2": {
+          "name": "entity.name.constant.seal"
+        }
+      }
+    },
+    "static-declaration": {
+      "match": "\\b(static)\\s+(?:(mut)\\s+)?([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "storage.modifier.static.seal"
+        },
+        "2": {
+          "name": "storage.modifier.mut.seal"
+        },
+        "3": {
+          "name": "entity.name.constant.seal"
+        }
+      }
+    },
+    "builtin-traits": {
+      "name": "support.type.builtin.trait.seal",
+      "match": "\\b(?:Sized|Copy|Fn|FnMut|FnOnce)\\b"
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.modifier.maybe-sized.seal",
+          "match": "\\?\\s*Sized\\b"
+        },
+        {
+          "match": "(\\*)\\s*(raw)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.pointer.seal"
+            },
+            "2": {
+              "name": "keyword.other.raw.seal"
+            }
+          }
+        },
+        {
+          "match": "(\\*)(?=\\s*(?:mut\\b|dyn\\b|func\\b|[\\[\\(]|[\\p{Lu}_]|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|c_|size_t|ssize_t|ptrdiff_t|intptr_t|uintptr_t))",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.pointer.seal"
+            }
+          }
+        },
+        {
+          "name": "keyword.other.func.seal",
+          "match": "\\bfunc\\b"
+        },
+        {
+          "name": "entity.name.type.self.seal",
+          "match": "\\bSelf\\b"
+        },
+        {
+          "name": "storage.type.primitive.seal",
+          "match": "\\b(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|c_char|c_schar|c_uchar|c_short|c_ushort|c_int|c_uint|c_long|c_ulong|c_longlong|c_ulonglong|c_float|c_double|c_bool|c_wchar|c_void|size_t|ssize_t|ptrdiff_t|intptr_t|uintptr_t)\\b"
+        }
+      ]
+    },
+    "prelude-types": {
+      "name": "support.type.prelude.seal",
+      "match": "\\b(?:Option|Result|Some|None|Ok|Err)\\b"
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.seal",
+          "match": "\\b(?:panic|exit|assert|assert_eq|assert_ne|type_of|len|drop|owned_view|raw_view)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.seal",
+          "match": "\\b(?:type_name|size_of|align_of)\\b(?=\\s*::\\s*<)"
+        }
+      ]
+    },
+    "associated-call": {
+      "match": "\\b([\\p{Lu}_][\\p{L}\\p{N}_]*)(::)([a-z_][\\p{L}\\p{N}_]*)(?=\\s*(?:::<[^>{}]*>)?\\s*\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.type.seal"
+        },
+        "2": {
+          "name": "keyword.operator.namespace.seal"
+        },
+        "3": {
+          "name": "entity.name.function.associated.seal"
+        }
+      }
+    },
+    "variant": {
+      "match": "\\b([\\p{Lu}_][\\p{L}\\p{N}_]*)(::)([\\p{Lu}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "entity.name.type.seal"
+        },
+        "2": {
+          "name": "keyword.operator.namespace.seal"
+        },
+        "3": {
+          "name": "entity.name.type.enum-variant.seal"
+        }
+      }
+    },
+    "method-call": {
+      "match": "(\\.)([a-z_][\\p{L}\\p{N}_]*)(?=\\s*(?:::<[^>{}]*>)?\\s*\\()",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.access.dot.seal"
+        },
+        "2": {
+          "name": "entity.name.function.method.seal"
+        }
+      }
+    },
+    "function-call": {
+      "match": "\\b(?!(?:if|else|while|for|in|match|break|continue|return|let|mut|move|unsafe|const|static|as|dyn|where|true|false|func|struct|enum|trait|impl|type|public|internal|private|test|bench|cfg|deprecated|export|extern|link|link_name|module|use|raw|self|Self)\\b)([a-z_][\\p{L}\\p{N}_]*)\\s*(?:::<[^>{}]*>)?\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.call.seal"
+        }
+      }
+    },
+    "member": {
+      "match": "(\\.)([a-z_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.access.dot.seal"
+        },
+        "2": {
+          "name": "variable.other.member.seal"
+        }
+      }
+    },
+    "self": {
+      "name": "variable.language.self.seal",
+      "match": "\\bself\\b"
+    },
+    "closure-move": {
+      "begin": "\\b(move)\\s*(\\|)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.move.seal"
+        },
+        "2": {
+          "name": "punctuation.section.closure.begin.seal"
+        }
+      },
+      "end": "\\|",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.closure.end.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "variable.parameter.seal",
+          "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*:)"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtin-traits"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "closure-expression": {
+      "begin": "(?<=[=(,\\[])\\s*(\\|)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.section.closure.begin.seal"
+        }
+      },
+      "end": "\\|",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.closure.end.seal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "variable.parameter.seal",
+          "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*:)"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtin-traits"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "wildcard": {
+      "name": "variable.language.wildcard.seal",
+      "match": "(?<![\\p{L}\\p{N}_])_(?![\\p{L}\\p{N}_])"
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.seal",
+          "match": "\\b(?:if|else|while|for|in|match|break|continue|return)\\b"
+        },
+        {
+          "name": "keyword.other.let.seal",
+          "match": "\\blet\\b"
+        },
+        {
+          "name": "keyword.other.as.seal",
+          "match": "\\bas\\b"
+        },
+        {
+          "name": "keyword.other.dyn.seal",
+          "match": "\\bdyn\\b"
+        },
+        {
+          "name": "keyword.other.where.seal",
+          "match": "\\bwhere\\b"
+        },
+        {
+          "name": "keyword.other.unsafe.seal",
+          "match": "\\bunsafe\\b"
+        },
+        {
+          "name": "keyword.other.move.seal",
+          "match": "\\bmove\\b"
+        },
+        {
+          "name": "storage.modifier.mut.seal",
+          "match": "\\bmut\\b"
+        },
+        {
+          "name": "storage.modifier.const.seal",
+          "match": "\\bconst\\b"
+        },
+        {
+          "name": "storage.modifier.static.seal",
+          "match": "\\bstatic\\b"
+        },
+        {
+          "name": "keyword.declaration.seal",
+          "match": "\\b(?:struct|enum|trait|impl|type)\\b"
+        },
+        {
+          "name": "keyword.other.func.seal",
+          "match": "\\bfunc\\b"
+        },
+        {
+          "name": "constant.language.bool.seal",
+          "match": "\\b(?:true|false)\\b"
+        }
+      ]
+    },
+    "namespaces": {
+      "patterns": [
+        {
+          "match": "\\b(root)(::)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.root.seal"
+            },
+            "2": {
+              "name": "keyword.operator.namespace.seal"
+            }
+          }
+        },
+        {
+          "match": "\\b([\\p{Ll}_][\\p{L}\\p{N}_]*)(::)",
+          "captures": {
+            "1": {
+              "name": "entity.name.namespace.seal"
+            },
+            "2": {
+              "name": "keyword.operator.namespace.seal"
+            }
+          }
+        },
+        {
+          "match": "\\b([\\p{Lu}_][\\p{L}\\p{N}_]*)(::)",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.seal"
+            },
+            "2": {
+              "name": "keyword.operator.namespace.seal"
+            }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.comparison.seal",
+          "match": "(?:==|!=|<=|>=)"
+        },
+        {
+          "name": "keyword.operator.assignment.seal",
+          "match": "(?:<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|(?<![<>=!])=(?![=>]))"
+        },
+        {
+          "name": "keyword.operator.borrow.seal",
+          "match": "(&)(?=(?:mut\\b|[\\p{L}_])|\\s+mut\\b)"
+        },
+        {
+          "name": "keyword.operator.dereference.seal",
+          "match": "(\\*)(?=[\\p{Ll}_])"
+        },
+        {
+          "name": "keyword.operator.logical.seal",
+          "match": "(?:&&|\\|\\||!(?!=))"
+        },
+        {
+          "name": "keyword.operator.bitwise.seal",
+          "match": "(?:<<|>>|\\^|(?<!\\|)\\|(?!\\|)|&(?!&))"
+        },
+        {
+          "name": "keyword.operator.variadic.seal",
+          "match": "\\.\\.\\."
+        },
+        {
+          "name": "keyword.operator.pattern-binding.seal",
+          "match": "@"
+        },
+        {
+          "name": "keyword.operator.range.seal",
+          "match": "(?:\\.\\.=|\\.\\.)"
+        },
+        {
+          "name": "keyword.operator.arrow.skinny.seal",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.arrow.fat.seal",
+          "match": "=>"
+        },
+        {
+          "name": "keyword.operator.arithmetic.seal",
+          "match": "(?:\\+\\+|--|[+\\-*/%])"
+        },
+        {
+          "name": "keyword.operator.namespace.seal",
+          "match": "::"
+        },
+        {
+          "name": "keyword.operator.key-value.seal",
+          "match": ":(?!:)"
+        },
+        {
+          "name": "keyword.operator.pointer.seal",
+          "match": "\\*"
+        },
+        {
+          "name": "keyword.operator.seal",
+          "match": "[<>!?@.&|^~]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.brackets.curly.seal",
+          "match": "[{}]"
+        },
+        {
+          "name": "punctuation.brackets.square.seal",
+          "match": "[\\[\\]]"
+        },
+        {
+          "name": "punctuation.brackets.round.seal",
+          "match": "[()]"
+        },
+        {
+          "name": "punctuation.comma.seal",
+          "match": ","
+        },
+        {
+          "name": "punctuation.semi.seal",
+          "match": ";"
+        }
+      ]
+    },
+    "constants": {
+      "name": "constant.other.caps.seal",
+      "match": "\\b[A-Z][A-Z0-9_]{1,}\\b"
+    },
+    "type-names": {
+      "name": "entity.name.type.seal",
+      "match": "\\b_?[\\p{Lu}][\\p{L}\\p{N}_]*\\b"
+    },
+    "variables": {
+      "name": "variable.other.seal",
+      "match": "\\b[\\p{Ll}_][\\p{L}\\p{N}_]*\\b"
+    }
+  }
+}
