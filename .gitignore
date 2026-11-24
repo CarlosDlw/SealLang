@@ -8,3 +8,4 @@ ztests/projects/*
 ztests/projects/tests/seal/
 ztests/projects/tests/seal.lock
 .local/
+editors/vscode/node_modules/
