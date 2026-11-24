@@ -518,7 +518,19 @@ impl TyCtxt {
             generic_count: 0,
             fields: Vec::new(),
             variants: Vec::new(),
+            dropless: false,
         })
+    }
+
+    /// Marks an aggregate as never dropped.
+    ///
+    /// The compiler calls this only for the canonical `core::mem::ManuallyDrop`
+    /// declaration after checking that its shape is one field of its own type
+    /// parameter. The flag has no effect on layout; it makes
+    /// [`TyCtxt::needs_drop_with`] answer `false` before a declared destructor
+    /// or a field type is consulted.
+    pub fn mark_adt_dropless(&self, adt: AdtId) {
+        self.adts.borrow_mut()[adt].dropless = true;
     }
 
     /// Returns the opaque type introduced by `def`.
@@ -1252,6 +1264,13 @@ impl TyCtxt {
                 .iter()
                 .any(|element| self.needs_drop_inner(*element, env, visiting)),
             TyKind::Adt { adt, args } => {
+                // A compiler-marked wrapper owns no value to drop: its bytes
+                // belong to the caller, so neither its fields nor a declared
+                // destructor run. The HIR refuses a `Drop` implementation on
+                // such a wrapper before this query is used for lowering.
+                if self.adts.borrow()[adt].is_dropless() {
+                    return false;
+                }
                 // A declared destructor answers before the fields: its glue runs
                 // the destructor and then drops the fields itself.
                 if self.drop_method(adt).is_some() {

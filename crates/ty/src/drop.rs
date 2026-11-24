@@ -201,6 +201,33 @@ mod tests {
     }
 
     #[test]
+    fn a_dropless_wrapper_ignores_its_field_destructor() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (inner_adt, inner) = struct_with(&ctxt, &interner, "Inner", 0, ctxt.bool_ty());
+        assert_eq!(ctxt.set_drop_method(inner_adt, def(9)), None);
+        let (wrapper, ty) = struct_with(&ctxt, &interner, "ManuallyDrop", 10, inner);
+        assert!(
+            ctxt.needs_drop(ty),
+            "a struct over a droppable field needs drop before the mark"
+        );
+        assert!(!ctxt.adt(wrapper).is_dropless());
+
+        ctxt.mark_adt_dropless(wrapper);
+
+        assert!(ctxt.adt(wrapper).is_dropless());
+        assert!(
+            !ctxt.needs_drop(ty),
+            "a dropless wrapper never drops the value it stores"
+        );
+        assert_eq!(
+            ctxt.adt(wrapper).fields.len(),
+            1,
+            "the mark does not change the declaration"
+        );
+    }
+
+    #[test]
     fn unsized_kinds_never_need_drop() {
         let ctxt = TyCtxt::new();
         let int = ctxt.int_ty(IntTy::I32);

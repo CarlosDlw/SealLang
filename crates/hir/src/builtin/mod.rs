@@ -12,6 +12,7 @@ pub(crate) mod drop;
 pub(crate) mod fn_traits;
 pub(crate) mod functions;
 pub(crate) mod protocols;
+pub(crate) mod wrappers;
 
 use seal_def::{DefData, DefId, DefKind};
 use seal_span::Span;

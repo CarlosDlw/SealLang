@@ -53,6 +53,7 @@ mod tests;
 pub use body::{Block, Body, BodyKind, ForSource, ParamData, Stmt, StmtKind};
 pub use builtin::functions::BuiltinFunction;
 pub use builtin::protocols::{Protocol, ProtocolDefs, ProtocolMethod};
+pub use builtin::wrappers::CompilerWrapper;
 pub use cfg::CfgEnvironment;
 pub use closure::{CaptureDef, CaptureSource, ClosureDef};
 pub use deprecation::warn_deprecated;

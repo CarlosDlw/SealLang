@@ -45,3 +45,4 @@ mod types;
 mod unions;
 mod unsafe_functions;
 mod while_let;
+mod wrappers;

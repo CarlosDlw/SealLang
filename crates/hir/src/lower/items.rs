@@ -1120,6 +1120,20 @@ impl Lowering<'_> {
                 .unwrap_or_default();
             let span = self.hir.definitions().get(implementation.def).span;
             let type_name = self.display_ty(self_ty);
+            if self.hir.ty_ctxt().adt(adt).is_dropless() {
+                self.error(
+                    codes::E2116,
+                    span,
+                    format!(
+                        "`{type_name}` cannot implement `Drop` because it is a compiler-known dropless wrapper"
+                    ),
+                )
+                .help(
+                    "the wrapper never drops the value it stores, so a destructor would never run; remove the implementation",
+                )
+                .emit();
+                continue;
+            }
             let Some(function) = implementation
                 .methods
                 .iter()

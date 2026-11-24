@@ -125,6 +125,14 @@ pub struct AdtDef {
     ///
     /// Always empty for a struct or union.
     pub variants: Vec<VariantDef>,
+    /// Whether values of this aggregate are never dropped.
+    ///
+    /// A dropless aggregate keeps its field layout, but no drop glue is
+    /// generated for it and `needs_drop` answers `false` before the declared
+    /// fields are consulted. The compiler marks only the canonical
+    /// `core::mem::ManuallyDrop` declaration, whose single field it never drops
+    /// and never lets a union reject.
+    pub dropless: bool,
 }
 
 impl AdtDef {
@@ -200,5 +208,16 @@ impl AdtDef {
     #[inline]
     pub fn is_closure(&self) -> bool {
         matches!(self.kind, AdtKind::Closure)
+    }
+
+    /// Returns `true` when values of this aggregate are never dropped.
+    ///
+    /// The layout is unchanged: a dropless aggregate keeps the size, alignment,
+    /// and field offsets it would have as an ordinary struct. Only the drop
+    /// behavior differs, so a dropless wrapper over `T` is layout-identical to
+    /// `T` and can cross a raw pointer cast to it.
+    #[inline]
+    pub fn is_dropless(&self) -> bool {
+        self.dropless
     }
 }

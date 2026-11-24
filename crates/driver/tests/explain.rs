@@ -117,6 +117,7 @@ fn union_codes_explain_the_action() {
         ("E2112", "Use a dropless field type"),
         ("E2114", "Move or copy the whole union instead"),
         ("E2115", "with exactly one named field"),
+        ("E2116", "never run"),
         ("E3110", "unsafe { ... }"),
         (
             "E4037",
