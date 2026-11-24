@@ -9,7 +9,7 @@ Rust.
 |----------|------|
 | Memory safety | Static borrow checking; no garbage collector, reference counting, or tracing |
 | Cost model | No hidden allocation, deep copy, or synchronization |
-| Copy policy | Move by default; structs and enums opt in with `impl Copy`, and every field must be `Copy` |
+| Copy policy | Move by default; structs, enums, and unions opt in with `impl Copy`, and every field must be `Copy` |
 | Lifetimes | Inferred from liveness; no lifetime syntax in the source |
 | Artifacts | LLVM object, assembly, or a linked native executable |
 | Diagnostics | Stable error codes with long-form explanations (`sealc explain`) |
@@ -109,6 +109,14 @@ two never unify. Exclusive arguments are checked at every call site (`E5009`,
 safe code into undefined behavior. `*raw T` and `*raw mut T` are the nullable,
 arithmetic, provenance-carrying pointers used inside `unsafe`; they never unify
 with references, and every dereference or write states its contract explicitly.
+
+A union is a nominal untagged sum: it stores exactly one of its named fields,
+and every field starts at offset zero. The compiler proves the active field from
+the construction and the field writes, so reading that field is safe and any
+other read is a reinterpretation that needs `unsafe`. Fields must be dropless,
+a stored type parameter needs a `Copy` bound, and a union may opt into `Copy` or
+declare `Drop`. The layout is the largest field rounded to the strictest
+alignment, with no tag, no reordering, and no built-in equality.
 
 Functions are values. `func(A, B) -> R` is a one-word, `Copy`, internal-ABI
 function pointer; `unsafe func(...)` adds the caller contract to the type, and
@@ -334,7 +342,8 @@ syntax, casts, `Copy`/`Sized`/`Drop`, reference rules, and the layout algorithm.
 | [`docs/rfcs/README.md`](docs/rfcs/README.md) | The RFC process, edition policy, and deprecation lifecycle |
 | [`examples/README.md`](examples/README.md) | Runnable multi-module, workspace, features, generator, freestanding, and registry projects |
 | [`docs/codegen.md`](docs/codegen.md) | LLVM lowering, ABI, debug information, runtime, and optimization |
-| [`docs/language/copy.md`](docs/language/copy.md) | Complete user guide to opt-in `Copy` for structs and enums, generics, fields, `Drop`, references, patterns, loops, statics, and diagnostics |
+| [`docs/language/copy.md`](docs/language/copy.md) | Complete user guide to opt-in `Copy` for structs, enums, and unions, generics, fields, `Drop`, references, patterns, loops, statics, and diagnostics |
+| [`docs/language/unions.md`](docs/language/unions.md) | Complete user guide to untagged unions: fields, layout, active-field analysis, safe and unsafe access, patterns, `Copy`/`Drop`, constants, FFI, and diagnostics |
 | [`docs/language/raw-pointers.md`](docs/language/raw-pointers.md) | Complete user guide to raw pointers, casts, unsafe operations, const evaluation, and provenance |
 | [`docs/language/ffi.md`](docs/language/ffi.md) | Complete user guide to C interop: declarations, ABI, aggregates, opaques, variadics, strings, callbacks, linking, the safety contract, and diagnostics |
 | [`docs/language/first-class-functions.md`](docs/language/first-class-functions.md) | Complete user guide to `func` types, closures, capture and `move`, `Fn`/`FnMut`/`FnOnce` bounds, coercion, drop rules, ABI, and diagnostics |
@@ -342,8 +351,8 @@ syntax, casts, `Copy`/`Sized`/`Drop`, reference rules, and the layout algorithm.
 
 ## Status
 
-The current language surface is functions, nominal structs and enums,
-structural tuples, fixed-size arrays, slices, shared and exclusive references, `let` bindings with
+The current language surface is functions, nominal structs, enums, and untagged
+unions, structural tuples, fixed-size arrays, slices, shared and exclusive references, `let` bindings with
 definite initialization, `if`, `if let`, `while`, `while let`, `for` over integer ranges and sequences,
 `break`, `continue`, `return`, `match`
 expressions with structural patterns, guards, and exhaustiveness checking, the

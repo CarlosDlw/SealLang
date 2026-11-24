@@ -50,6 +50,7 @@ reference follow the target pointer width — 4 bytes on a 32-bit target — whi
 | C-layout aggregate | `extern struct S` | computed | computed | opt-in | yes, if every field is | opt-in |
 | Opaque type | `extern type T`, `c_void` | unsized | unsized | no | no | no |
 | Enum | `E` | computed | computed | no | yes, if every variant field is | no |
+| Union | `union U` | computed | computed | opt-in | yes, if every field is | opt-in |
 | Tuple | `(T, U)`, `(T,)` | computed | computed | yes, if every element is | yes, if every element is | no |
 | Array | `[T; N]` | N × size(T) | align(T) | yes, if `T` is | yes, if `T` is | no |
 | Unit | `()` | 0 | 1 | yes | yes | no |
@@ -309,7 +310,7 @@ The field types form the following matrix:
 | C declaration | Seal spelling | LLVM representation |
 |---------------|---------------|---------------------|
 | `struct S { ... }` | `extern struct S { ... }` | named struct in declaration order |
-| `union U` | none | rejected: no union layout |
+| `union U` | `union U { ... }` (Seal union) | rejected by value: no declared C ABI; pass `*raw U` |
 | `enum E` | `c_int`/`c_uint` plus constants | a C integer |
 | incomplete `struct T` | `extern type T` | no value type; only `ptr` |
 | `void` pointee | `c_void` | no value type; only `ptr` |
@@ -888,6 +889,41 @@ itself is `Copy`. Moving a payload variant moves its fields as a unit; `match`
 performs the only partial move out of a non-`Copy` variant, by binding one of its
 fields.
 
+## Unions
+
+```seal
+union Word {
+  integer: u32,
+  float: f32,
+}
+
+func bits() -> Word {
+  Word { integer: 42u32 }
+}
+```
+
+A union is a **nominal untagged sum**: it stores exactly one of its fields, and
+every field starts at offset zero. Its layout is the largest field size rounded
+up to the strictest field alignment; a union of zero-sized fields has size 0 and
+alignment 1. There is no discriminant, so the compiler proves the active field
+from the program's own constructions and writes. Reading, borrowing, or moving
+that field is safe; reading another one is a reinterpretation and needs
+`unsafe` (`E3110`), and `unsafe` never makes an uninitialized or moved union
+readable (`E3011`).
+
+Fields are named like struct fields and must be unique, `Sized`, non-recursive
+by value, and dropless: a field whose type may run a destructor is `E2112`,
+because a union has no tag at drop time. A type parameter used as a field needs
+a `Copy` bound for the same reason. A union literal names exactly one field
+(`E2111`), a write selects the field it writes, and a pattern names exactly one
+field (`E2115`). A union is `Sized` when every field is, is `Copy` only after
+`impl Copy` with every field `Copy`, and may declare `impl Drop`, which runs once
+for the whole value; moving a field out of a dropping union is `E2114`. The
+language defines no built-in equality for unions (`E3002`). A union is not
+FFI-safe by value (`E3084`) and `extern union` is rejected (`E1015`).
+
+The complete contract is in [`language/unions.md`](language/unions.md).
+
 ## Patterns and `match`
 
 `match` is an expression. It evaluates its scrutinee once into an internal
@@ -1394,7 +1430,7 @@ Traits and impls may declare type parameters. An impl header is matched
 structurally: `impl<K> Keyed<K> for Pair<K, K>` applies to `Pair<i32, i32>`, and
 `impl<T> Keyed<i32> for Pair<T, i32>` fixes the trait argument while leaving the
 self argument open. An impl may also target a sized primitive, array, tuple, or
-reference; only inherent impls are restricted to a struct or enum (`E2056`).
+reference; only inherent impls are restricted to a struct, enum, or union (`E2056`).
 
 A trait may require other traits with `trait Sub: Super` (or in its `where`
 clause). Every `T: Sub` therefore also proves `Super`, and the requirement is
@@ -1680,7 +1716,7 @@ kinds and never unify. The compiler answers three structural queries:
 
 | Query | Rule |
 |-------|------|
-| `Copy` | Scalars, `()`, `!`, every reference, including `*dyn Trait` and `*mut dyn Trait`, and both raw pointer kinds are copied bitwise. An array is `Copy` when its element is; a tuple when every element is. A struct or enum is `Copy` only with an explicit `impl Copy` covering the declaration and every field of every variant; without it, the aggregate is not `Copy`, even when all fields are. `str`, slices, and `dyn Trait` are never `Copy`. |
+| `Copy` | Scalars, `()`, `!`, every reference, including `*dyn Trait` and `*mut dyn Trait`, and both raw pointer kinds are copied bitwise. An array is `Copy` when its element is; a tuple when every element is. A struct, enum, or union is `Copy` only with an explicit `impl Copy` covering the declaration and every field (of every variant); without it, the aggregate is not `Copy`, even when all fields are. `str`, slices, and `dyn Trait` are never `Copy`. |
 | `Sized` | Every type has a compile-time size except `str`, slices, `dyn Trait`, opaque types, C function signatures, an unresolved `Infer`, and a `?Sized` parameter. A struct is sized when every field is; an enum when every field of every variant is; an array when its element is; a tuple when every element is. Every pointer is sized even when its pointee is not. |
 | `needs_drop` | An aggregate with a declared destructor answers `true`; otherwise an array, tuple, struct, and enum derive the answer from their elements or fields. A trait object's vtable points its drop slot at the concrete type's glue, which runs the destructor and then drops the parts that need it. |
 

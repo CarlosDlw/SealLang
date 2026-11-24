@@ -55,7 +55,7 @@ the type.
 
 ## Nominal paths
 
-An alias to a struct or enum is also usable wherever the nominal name is:
+An alias to a struct, enum, or union is also usable wherever the nominal name is:
 
 ```seal
 struct Point { x: Score, y: Score }
@@ -91,7 +91,7 @@ a constructor or pattern; that is `E2097`.
 ## Cycles and visibility
 
 Expansion must terminate. Both `type A = A;` and `type A = B; type B = A;` are
-`E2095`. Recursive data uses a struct or enum with a pointer field:
+`E2095`. Recursive data uses a struct, enum, or union with a pointer field:
 
 ```seal
 type Link = *Node;

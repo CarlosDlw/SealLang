@@ -95,7 +95,7 @@ an `extern` block take no deprecation (`E2079`). An import takes no `private`,
 **S14. Type kinds.** The type language contains the primitive scalars, `bool`,
 `char`, `str`, shared and exclusive references, raw pointers, tuples, arrays,
 slices, trait objects, Seal function pointers, C function signatures behind raw
-pointers, nominal structs and enums, opaque external types, type parameters,
+pointers, nominal structs, enums, and unions, opaque external types, type parameters,
 closures, and the internal `Error`/`Infer` types. `()` is the empty tuple. `!`
 is the never type and has no type-position spelling in `0.1`. A type alias is
 not a type kind of its own: it is a declaration that expands to one of these
@@ -104,8 +104,8 @@ kinds (S61–S65).
 **S15. Well-formedness.** Every stored value MUST be `Sized`: locals,
 parameters, return values, fields, tuple elements, array elements, and enum
 payloads. `str`, `[T]`, and `dyn Trait` are unsized and appear only behind a
-reference or raw pointer. A struct or enum cannot contain itself by value
-(`E3016`). An array's total size must fit the target address space (`E3023`).
+reference or raw pointer. A struct, enum, or union cannot contain itself by
+value (`E3016`). An array's total size must fit the target address space (`E3023`).
 A type parameter is `Sized` by default. `?Sized` relaxes that requirement; an
 explicit `Sized` bound or a `Copy` bound restores it. A relaxed parameter still
 cannot be stored by value: only a pointer to it is sized. Arrays, slices, and
@@ -128,23 +128,25 @@ references. A mutable raw pointer may be cast to a shared one; the reverse is
 not a safe widening. `*raw extern "c" func(...)` is a read-only C function
 pointer.
 
-**S18. Nominal and structural aggregates.** A struct and enum are nominal:
-their identity is the declaration, not their fields. A tuple is structural. A
-struct or enum is `Copy` only with an explicit `impl Copy` covering the
-declaration and every field of every variant; a tuple is `Copy` exactly when
-every element is; an array is `Copy` when its element is. `Copy` and `Drop` are
-mutually exclusive (`E3068`).
+**S18. Nominal and structural aggregates.** A struct, enum, and union are
+nominal: their identity is the declaration, not their fields. A tuple is
+structural. A struct, enum, or union is `Copy` only with an explicit
+`impl Copy` covering the declaration and every field (of every variant); a tuple
+is `Copy` exactly when every element is; an array is `Copy` when its element is.
+`Copy` and `Drop` are mutually exclusive (`E3068`).
 
 **S19. Type properties.** `Copy`, `Sized`, and `needs_drop` are derived as in
 [`../types.md`](../types.md#type-properties). A struct or enum is `Sized` when
-every field of every variant is; a tuple when every element is; an array when
-its element is. Every pointer is `Sized` even when its pointee is not; a pointer
+every field of every variant is; a union when every field is; a tuple when every
+element is; an array when its element is. A union's fields are dropless by
+construction (S68), so a union's `needs_drop` comes only from its own `Drop`. Every pointer is `Sized` even when its pointee is not; a pointer
 whose pointee is a relaxed parameter has no layout until substitution. A trait
 object's `needs_drop` comes from its vtable drop slot.
 
 **S20. Equality and layout.** Type equality is identity after interning. Layout
 is deterministic: declaration order, natural alignment, no reordering; enum tag
-first, then aligned payload; arrays and tuples as specified in
+first, then aligned payload; every union field at offset zero; arrays and tuples
+as specified in
 [`../types.md`](../types.md#layout). Layout is part of the language, not the host
 C ABI, except for `extern struct`.
 
@@ -285,8 +287,9 @@ checked reference.
 **S39. Ownership.** Every value has exactly one owner. Assignment, argument
 passing, and return move unless the type is `Copy`. A moved-from place cannot be
 read, assigned, or dropped again. Moving one field or element out of a non-`Copy`
-aggregate leaves the siblings initialized and usable; moving the whole aggregate
-moves every part. A `Copy` read duplicates bits and leaves the source usable.
+struct or enum leaves the siblings initialized and usable; moving a union field
+leaves the union without an active field (S71). Moving the whole aggregate moves
+every part. A `Copy` read duplicates bits and leaves the source usable.
 
 **S40. Definite initialization.** Reading a local requires initialization on
 every path that reaches the read. Assignments in both branches of an `if` count
@@ -298,7 +301,8 @@ be initialized once; reassignment requires `mut`.
 `return`, `break`, `continue`, and when overwritten. Locals drop in reverse
 declaration order; parameters follow the body's locals; struct fields drop in
 declaration order after the struct's destructor; an enum drops only its active
-variant; an array drops elements in increasing index order. A move transfers the
+variant; a union runs its own destructor once and never a field's, because
+fields are dropless; an array drops elements in increasing index order. A move transfers the
 obligation. `drop(value)` consumes and drops immediately; `mem::forget(value)`
 consumes and deliberately leaks, running nothing. A `static` is never dropped.
 A constant cannot drop a value that needs a destructor (`E4028`).
@@ -317,7 +321,8 @@ exclusive loan (`E5011`); a summarized write conflicts with any live loan
 (`E5012`).
 
 **S44. `Copy` and `Drop`.** A type may implement `Copy` only when every field of
-every variant is `Copy` and any type parameter has a `Copy` bound. A type may
+every variant, or every union field, is `Copy` and any type parameter has a
+`Copy` bound. A type may
 implement `Drop` at most once and only for a nominal aggregate. `Copy` and
 `Drop` never hold together. Neither implementation changes layout or ABI.
 
@@ -328,7 +333,8 @@ binding introduces a new local; a `@` pattern binds the whole matched value and
 then applies the subpattern. A literal pattern must have the scrutinee's type.
 A range pattern has two literals of the same ordered scalar type; an exclusive
 range's end must be greater than its start. A string is never a pattern. A
-reference is followed structurally without an explicit dereference.
+reference is followed structurally without an explicit dereference. A union
+pattern is a named-field pattern with exactly one field (S72).
 
 **S46. Coverage.** Every `match` is exhaustive (`E3032`) and has no unreachable
 arm (`E3033`). Enums and `bool` are exhaustive once every constructor is
@@ -368,9 +374,9 @@ language contract.
 **S51. C declarations.** An `extern "c"` function or static is called or read
 only in `unsafe`. Its signature uses FFI-safe types: C scalars, `extern struct`,
 raw pointers, and opaque `extern type`/`c_void` behind pointers. A Seal struct
-without `extern`, a `bool` field, a zero-sized field, a reference, a slice, a
-trait object, or a non-FFI-safe aggregate is rejected at the boundary
-(`E3084`/`E3085`). An immutable external static is never written. C storage is
+without `extern`, a native union, a `bool` field, a zero-sized field, a
+reference, a slice, a trait object, or a non-FFI-safe aggregate is rejected at
+the boundary (`E3084`/`E3085`). An immutable external static is never written. C storage is
 owned and released by C; no Seal drop or allocation is implied across the
 boundary.
 
@@ -500,3 +506,57 @@ unresolved inference in source are `E3109`. The pointee must not be changed by
 the operation. A fat result copies the source's length or vtable; the builtin
 does not rebuild metadata. The builtin may not appear while a constant is
 evaluated (`E4036`).
+
+## Unions
+
+**S67. Declaration.** `union Name { field: Type, ... }` declares a nominal
+aggregate in the type namespace, with the same uniqueness, visibility, `cfg`,
+`deprecated(...)`, and generic rules as a struct (S9, S21, S56). It declares at
+least one field (`E2110`), no variants, and no discriminant. `extern union` is
+not a native declaration and is rejected (`E1015`). A union may be the target of
+an inherent or trait impl, because it is a nominal aggregate (`E2056` otherwise).
+
+**S68. Fields.** Union fields are named, unique (`E2006`), `Sized` (`E3010`),
+and non-recursive by value (`E3016`). Every field type MUST be dropless: a type
+that may run a destructor is `E2112`, and a type parameter used as a field MUST
+carry a `Copy` bound, which proves it. Field visibility follows the struct
+rules.
+
+**S69. Layout.** Every field is at offset zero. The size is the largest field
+size rounded up to the strictest field alignment, and the alignment is the
+strictest field alignment; a union of zero-sized fields has size 0 and
+alignment 1. There is no tag, niche, padding between fields, field reordering,
+or target-dependent default.
+
+**S70. Initialization.** A union literal names exactly one field and evaluates
+its initializer once (`E2111`); zero fields or several fields is rejected, and
+there is no functional-update form. A literal initializes the union with that
+field active. A field assignment initializes that field, replaces the stored
+value, and makes it the active field; the previous field is not read or dropped.
+A whole-union assignment replaces the complete value.
+
+**S71. Active-field proof.** The checker records the proven active field of each
+local union. A literal, a field write, a copy of a local with a known fact, a
+block or `unsafe` block whose tail establishes the fact, an `if` whose branches
+agree, and a `match` whose arms agree establish or preserve a fact. A call, a
+function return, a field read through a reference, a `for` item, a closure
+capture, and the name of a `const` or `static` erase it. Reading, borrowing, or
+moving a field other than the proven one is `E3110` outside `unsafe`; inside
+`unsafe`, the access reinterprets the stored bytes. `unsafe` never makes an
+uninitialized or moved union readable (`E3011`). An exclusive borrow of the
+union erases the fact. A loop keeps a fact only when every path agrees.
+
+**S72. Patterns.** A union pattern names exactly one field and MUST NOT use a
+rest (`E2115`); the positional form is a syntax error (`E1011`). Matching reads
+the named field: the binding copies or moves according to the field type, and a
+move leaves the union without an active field. The pattern obeys S71, so an
+unknown union needs `unsafe`, and it is not a runtime test of which field is
+active, because there is no tag.
+
+**S73. `Copy`, `Drop`, constants, and FFI.** A union is `Copy` only with
+`impl Copy` and only when every field is `Copy` (S44). It may implement `Drop`
+once; the destructor runs once for the whole value, a field's destructor never
+runs, and moving a field out of a dropping union is `E2114`. A union constant
+stores the active field and its value, and a constant read of another field is
+`E4037`. A native union is not FFI-safe by value (`E3084`); it crosses a C
+boundary behind `*raw` or `*raw mut`.

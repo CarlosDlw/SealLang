@@ -20,9 +20,9 @@ The specification is split by concern:
 
 This document defines the language: what a source file means and which programs
 are accepted. It covers every feature implemented in language version `0.1`:
-functions, modules and imports, nominal structs and enums, tuples, arrays,
-slices, references, raw pointers, generics, traits and trait objects, closures,
-`Copy` and `Drop`, constants and statics, `unsafe`, C interop, `cfg`, editions,
+functions, modules and imports, nominal structs, enums, and unions, tuples,
+arrays, slices, references, raw pointers, generics, traits and trait objects,
+closures, `Copy` and `Drop`, constants and statics, `unsafe`, C interop, `cfg`, editions,
 deprecation, and the standard-library surface that the compiler treats as
 built-in.
 

@@ -423,6 +423,11 @@ are in [`../types.md`](../types.md). In particular:
   C layout are rejected with `E3084`.
 - An `extern struct` is FFI-safe by value when every field is; its layout is
   the target's C layout and its fields keep declaration order.
+- A native `union` is not FFI-safe by value (`E3084`): a Seal union tracks
+  which field the program proved active, while a C union's active member is
+  known only to the C side, so the two sides cannot agree on a by-value
+  contract. Pass a `*raw U` or `*raw mut U` instead. The union guide is
+  [`unions.md`](unions.md).
 - An `extern type` (and `c_void`) is only FFI-safe behind `*raw`; by value it is
   `E3087`.
 - An external static may have any declared type that a Seal static may have;
@@ -711,8 +716,10 @@ The following are deliberately rejected, never silently miscompiled:
 - A C declaration cannot carry attributes, a different calling convention, or
   thread-local storage. The supported ABI spellings are `"c"`, `"cdecl"`, and
   `"system"`.
-- There is no `extern enum`, union, or bitfield surface. Represent an enum as
-  `c_int` plus constants, and a union or bitfield as the explicit integer
+- There is no `extern enum`, `extern union`, or bitfield surface. Represent an
+  enum as `c_int` plus constants. A native Seal `union` exists, but it has no
+  declared C ABI and cannot cross the boundary by value; a C union is modelled
+  as an opaque `extern type` behind a pointer, or as the explicit integer
   storage it occupies.
 - `c"..."` cannot contain an interior NUL, because C would stop at the first
   one (`E3090`).
@@ -812,7 +819,7 @@ Every row below is exercised by the compiler's test suite or by
 | Declarations and calls | block and single-item declarations compile; `abs(-41)` returns 41; a call outside `unsafe` is `E3070`; `getpid` returns a non-zero pid | `crates/codegen/tests/ffi.rs`, `crates/typeck/src/tests/ffi.rs`, `examples/045_ffi_libc.sl` |
 | Symbols | `link_name` selects the object-file symbol; `main` is `E3082`; two shapes for one symbol are `E3083`; leading underscores, digits, and long names are accepted | `crates/codegen/src/tests/externs.rs`, `crates/typeck/src/tests/ffi.rs` |
 | External statics | a static is read and written in `unsafe`; an access outside it and a write to an immutable declaration are `E3086`; C sees a Seal write and Seal sees a C write | `crates/codegen/tests/ffi.rs`, `crates/typeck/src/tests/ffi.rs` |
-| FFI safety | checked references, `char`, `i128`, fat pointers, and Seal-layout aggregates are `E3084`; thin raw pointers, scalars, and C-layout aggregates are accepted | `crates/typeck/src/tests/ffi.rs`, `docs/types.md` |
+| FFI safety | checked references, `char`, `i128`, fat pointers, Seal-layout aggregates, and native unions by value are `E3084`; thin raw pointers, scalars, and C-layout aggregates are accepted | `crates/typeck/src/tests/ffi.rs`, `crates/driver/tests/union_diagnostics.rs`, `docs/types.md` |
 | Aggregate ABI | 1-, 2-, 3-, 4-, 8-, 16-, 24-, and 32-byte structs roundtrip by value, including nested structs, arrays, mixed integer/floating fields, and register versus `sret`/`byval` returns | `crates/codegen/tests/ffi.rs`, `crates/codegen/src/tests/externs.rs` |
 | Opaque handles | `extern type` is created by C, passed behind `*raw mut`, and freed by C; by-value use and dereference are `E3087`; `c_void` follows the same rule | `crates/codegen/tests/ffi.rs`, `crates/typeck/src/tests/ffi.rs` |
 | Variadics | zero, one, and eight extra arguments; `i8`/`u8`/`i16`/`u16`/`bool` promote to `c_int`, `f32` to `f64`; aggregates, `char`, strings, and fat pointers are `E3088`; malformed declarations are `E3088` | `crates/codegen/tests/ffi.rs`, `crates/codegen/src/tests/externs.rs` |

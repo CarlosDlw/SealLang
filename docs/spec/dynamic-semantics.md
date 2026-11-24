@@ -141,8 +141,9 @@ satisfies the static semantics cannot reach it.
 **D17. Dropping.** When a scope exits normally, its locals are dropped in
 reverse declaration order, followed by parameters. A struct runs its declared
 destructor and then drops fields that need it in declaration order; an enum
-drops only the active variant's fields; an array drops elements in increasing
-index order. A moved value is not dropped at the source. `drop(value)` drops
+drops only the active variant's fields; a union runs its own destructor once and
+drops no field, because every field is dropless (D35); an array drops elements
+in increasing index order. A moved value is not dropped at the source. `drop(value)` drops
 immediately; `mem::forget(value)` consumes the value and runs no destructor, so
 its resources leak. A `static` is never dropped. A panic does not unwind and
 does not run the destructors of frames it abandons.
@@ -156,9 +157,11 @@ definitely dead drop site is removed.
 
 **D19. Language layout.** Layout is exactly the algorithm in
 [`../types.md`](../types.md#layout): natural alignment, declaration order, no
-reordering, enum tag first, deterministic padding. Layout does not depend on the
-host C compiler except for `extern struct`. A zero-sized value occupies no bytes
-but has alignment 1; a `static` of zero-sized type still has a distinct address.
+reordering, enum tag first, deterministic padding. A union has no tag: every
+field is at offset zero, and its size is the largest field rounded up to the
+strictest field alignment (D32). Layout does not depend on the host C compiler
+except for `extern struct`. A zero-sized value occupies no bytes but has
+alignment 1; a `static` of zero-sized type still has a distinct address.
 A pointer whose pointee was a relaxed parameter is a concrete thin or fat
 pointer after substitution: `?Sized` erases to that specialized value and adds
 no dictionary, type tag, allocation, or runtime metadata word.
@@ -261,3 +264,40 @@ before code generation. The unsafe caller owns the remaining contract:
 non-null, aligned, initialized storage, valid bytes, and liveness for every use.
 A view may escape the frame because the pointer may name program-lifetime
 storage. D29 applies unchanged: `-O0` and `-O2` preserve these results.
+
+## Unions
+
+**D32. Layout.** A union places every field at offset zero. Its size is the
+largest field size rounded up to the strictest field alignment, and its
+alignment is that strictest alignment; a union of zero-sized fields has size 0
+and alignment 1. There is no tag, discriminant, niche, or per-field offset to
+compute, and no field is reordered. Nested and generic instantiations follow the
+same rule after substitution.
+
+**D33. Construction and overwrite.** A union literal evaluates its one
+initializer once and writes the resulting value at offset zero; the remaining
+bytes are not observably part of the value. A field write replaces the storage
+and makes that field the active one for later accesses in the same analysis; the
+previous field's bytes are not read and no destructor runs for it, because the
+fields are dropless. A whole-union assignment first drops the old value (running
+its own destructor, if any) and then stores the new value.
+
+**D34. Access and moves.** Reading the proven active field yields the stored
+value of that field. Reading another field inside `unsafe` reinterprets the same
+bytes; the result depends on the target's representation, so safe code never
+observes it and portable code never relies on it. Moving a field copies its
+bytes out and leaves the union without an active field, so a later read is a use
+of an uninitialized value. Code generation emits no tag test or check for a
+field access: the projection is a byte offset of zero, and the checker is the
+only source of validity.
+
+**D35. Destruction, constants, and FFI.** A union's own destructor runs exactly
+once for the whole value, at the same points a struct's destructor runs; no
+field destructor ever runs. A union constant is represented by its active field
+and its value, never by reinterpreting an image: reading the active field is
+accepted, and reading another field is rejected before evaluation (`E4037`). A
+`static` union is initialized from an image whose active field is written at
+offset zero and whose remaining bytes are zero, so two builds of the same source
+produce identical images. A native union never crosses a C boundary by value
+(`E3084`); behind a pointer the bytes are the C view, and the caller owns the
+contract.

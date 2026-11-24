@@ -4,8 +4,8 @@ Status: implemented in the current language version.
 
 A `Copy` type is duplicated bitwise when it is assigned, passed by value, or
 returned. Scalars, references, raw pointers, arrays, and tuples already have a
-structural answer; a struct or enum becomes `Copy` only through an explicit
-`impl Copy`, and only when every field of every variant is `Copy`.
+structural answer; a struct, enum, or union becomes `Copy` only through an
+explicit `impl Copy`, and only when every field (of every variant) is `Copy`.
 
 ```seal
 struct Point {
@@ -42,6 +42,7 @@ allocation, reference counting, or a user-defined copy hook.
 | `str`, `[T]`, `dyn Trait` | no | unsized values have no whole-value copy |
 | `struct S` | only with `impl Copy for S` | every field must be `Copy` |
 | `enum E` | only with `impl Copy for E` | every field of every variant must be `Copy` |
+| `union U` | only with `impl Copy for U` | every field must be `Copy` |
 
 An aggregate without the implementation moves as a whole, even when all of its
 fields happen to be `Copy`. This keeps ownership visible at nominal boundaries:
@@ -72,7 +73,7 @@ impl Copy for Direction {}
 
 The implementation must satisfy all of these rules:
 
-- The target is a struct or enum declared in the current file. Primitives,
+- The target is a struct, enum, or union declared in the current file. Primitives,
   references, raw pointers, tuples, arrays, `str`, slices, trait objects, and
   type parameters are not nominal targets (`E2015`).
 - The implementation repeats the declaration's parameters in order. It cannot
@@ -80,8 +81,10 @@ The implementation must satisfy all of these rules:
   them (`E3076`).
 - There is at most one implementation for a declaration. An exact duplicate is
   reported by coherence (`E2021` or `E2058`), not by `Copy` validation.
-- Every field of every variant is `Copy`. A field that is not is `E3077` and the
-  diagnostic names the field, or the field and variant, and its type.
+- Every field of every variant, or every union field, is `Copy`. A field that is
+  not is `E3077` and the diagnostic names the field, or the field and variant,
+  and its type. A union field also has to be dropless in the first place
+  (`E2112`), so a `Copy` field is the only accepted field type.
 - A type parameter used as a field needs a `Copy` bound. A reference or raw
   pointer field does not constrain its pointee; the pointer value is already
   `Copy`.
@@ -207,6 +210,27 @@ enum Bad {
 impl Copy for Bad {} // E3077: field 0 of variant `Holds`
 ```
 
+A union participates with its single field list:
+
+```seal
+union Word {
+  integer: u32,
+  float: f32,
+}
+
+impl Copy for Word {}
+```
+
+A union field must already be dropless (`E2112`), so a non-`Copy` field is
+usually rejected at the declaration. A generic union still needs the bound:
+
+```seal
+union Slot<T: Copy> {
+  value: T,
+  flag: u8,
+}
+```
+
 The diagnostic points at the implementation and names the first blocking field.
 The other fields are not silently ignored; removing the first failure exposes
 the next one on the next check.
@@ -277,6 +301,10 @@ func main() -> i32 {
   point.x + value
 }
 ```
+
+A union pattern names exactly one field; when that field is `Copy` the binding
+copies it and the union remains usable. The pattern still needs the field to be
+the proven active one, or an `unsafe` block.
 
 A failed `if let` over a `Copy` value leaves the value available, and a
 successful `Copy` binding does not consume it. A guard may read a `Copy` binding;
@@ -352,7 +380,8 @@ allocation.
 ### Equality
 
 `==` and `!=` read both operands without moving them, independently of `Copy`.
-For a `Copy` struct or enum, the operands remain usable after the comparison.
+For a `Copy` struct, enum, or union, the operands remain usable after the comparison.
+Unions have no built-in equality at all: a copy does not change that (`E3002`).
 
 ## 7. Diagnostics
 
@@ -361,7 +390,7 @@ For a `Copy` struct or enum, the operands remain usable after the comparison.
 | `E3076` | The implementation is specialized, omits/adds/reorders a parameter, or is otherwise not the one implementation for the whole declaration. Exact duplicates use coherence codes `E2021` or `E2058`. |
 | `E3077` | A field, or a field of a variant, is not `Copy`; the message names the field/variant and its type, and a type parameter gets the `T: Copy` help. |
 | `E3068` | The type also implements `Drop`; the `Copy` implementation is removed and the destructor remains registered. |
-| `E2015` | The target is not a nominal struct or enum, or cannot be resolved as one. |
+| `E2015` | The target is not a nominal struct, enum, or union, or cannot be resolved as one. |
 | `E2023` | The `impl Copy` block declares a function or method. |
 | `E2066` | The program tries to declare a user trait named `Copy`. |
 | `E3078` | `Copy` is used as a trait object or as a supertrait. |
@@ -369,7 +398,8 @@ For a `Copy` struct or enum, the operands remain usable after the comparison.
 | `E2027` | `Copy` appears in a type position; it is a trait, not a type. |
 | `E3043` | A value does not satisfy a `T: Copy` bound. |
 | `E3058` | A non-`Copy` value is moved out of a static. |
-| `E3016` | A struct or enum contains itself by value. |
+| `E3016` | A struct, enum, or union contains itself by value. |
+| `E2112` | A union field type may run a destructor; a union field must be dropless. |
 
 `Copy` has no associated functions, methods, or constants. It cannot be
 redeclared, implemented as a supertrait, used as a trait object, or called as
@@ -422,7 +452,8 @@ Implementation
 
 Accepted fields
   Copy scalars, references, raw pointers, arrays, tuples
-  struct/enum with a validated Copy implementation
+  struct/enum/union with a validated Copy implementation
+  union field                            must also be dropless (E2112)
 
 Rejected
   non-Copy field                       E3077

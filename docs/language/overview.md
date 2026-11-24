@@ -114,9 +114,9 @@ anything. The program returns `42`.
 
 Assignment, argument passing, and return move a value. A move transfers the
 destruction obligation and leaves the source unusable. Scalars, references, raw
-pointers, arrays, and tuples are `Copy` structurally; a struct or enum becomes
+pointers, arrays, and tuples are `Copy` structurally; a struct, enum, or union becomes
 `Copy` only through an explicit `impl Copy`, and only when every field of every
-variant is `Copy`.
+variant, or every union field, is `Copy`.
 
 The opt-in rule is deliberate. Adding a non-`Copy` field to a type that silently
 copied would otherwise change the meaning of existing programs. Requiring the

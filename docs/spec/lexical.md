@@ -96,7 +96,8 @@ listed grammar positions:
 | `test`, `bench` | prefix modifier of an item |
 | `deprecated` | prefix modifier, when followed by `(` |
 | `export` | prefix modifier, when followed by a string literal |
-| `extern` | before a string, `struct`, or `type` |
+| `extern` | before a string, `struct`, `union`, or `type` |
+| `union` | item position, when followed by an identifier |
 | `raw` | immediately after `*` in a type |
 | `link`, `link_name` | inside an `extern` item, in their grammar positions |
 | `root` | first segment of an absolute import path |

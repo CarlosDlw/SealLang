@@ -1071,8 +1071,8 @@ pub const E2056: ErrorCode = ErrorCode {
     title: "invalid impl target",
     explanation: "\
 An impl block must target a type that can receive methods. Inherent impls may
-target a struct or enum declared in this file. Trait impls may also target a
-sized primitive, array, tuple, or reference.\n\nUse a valid target type, or declare the type with `struct` or `enum`.",
+target a struct, enum, or union declared in this file. Trait impls may also
+target a sized primitive, array, tuple, or reference.\n\nUse a valid target type, or declare the type with `struct`, `enum`, or `union`.",
 };
 
 /// A bound or impl names an invalid trait path.

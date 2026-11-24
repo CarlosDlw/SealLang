@@ -71,8 +71,8 @@ visibility.
 
 ```text
 item = item-modifiers ( function-item | const-item | static-item | struct-item
-     | type-alias-item | enum-item | impl-item | trait-item | extern-item
-     | opaque-type-item )
+     | type-alias-item | enum-item | union-item | impl-item | trait-item
+     | extern-item | opaque-type-item )
 
 function-item = function-qualifiers "func" IDENT generic-params
                 "(" [ params ] ")" [ "->" type ] where-clause block
@@ -87,6 +87,9 @@ struct-item   = "struct" IDENT generic-params
                 where-clause "{" [ fields ] "}"
 fields        = field { "," field } [ "," ]
 field         = item-modifiers IDENT ":" type
+
+union-item    = "union" IDENT generic-params where-clause
+                "{" [ fields ] "}"
 
 enum-item     = "enum" IDENT generic-params where-clause
                 "{" [ variants ] "}"
@@ -498,6 +501,25 @@ ordinary visibility, `cfg`, and `deprecated(...)` modifiers; `test`, `bench`,
 retained by the parser and rejected by lowering (`E2096`). `extern type`
 remains the separate opaque-type production.
 
+**G47.** A union item is `union Name<...> where ... { field: Type, ... }`. The
+field list is the struct field list, so fields are named, may carry the ordinary
+field visibility, and may be empty only syntactically: lowering requires at
+least one field (`E2110`). There is no positional or tuple union form. `union`
+is contextual: it starts an item only at item-start position and is an ordinary
+identifier elsewhere. The ordinary visibility, `cfg`, `deprecated(...)`, `test`,
+and `bench` modifiers apply. `extern union` is a malformed external declaration
+(`E1015`) because a C union's active member is not a Seal contract.
+
+**G48.** A union literal uses the `struct-literal` production and names exactly
+one field (`E2111`). There is no field shorthand and no functional-update form:
+`..base` is a syntax error inside a literal.
+
+**G49.** A union pattern uses the `IDENT "{" named-pattern-fields "}"`
+production and names exactly one field; zero fields, several fields, and a
+rest (`..`) are `E2115`. A positional form `Name(pattern)` reaches the parser as
+an enum variant pattern and is `E1011` because the name is not qualified with an
+enum.
+
 ## Grammar diagnostics
 
 The stable syntax codes are:
@@ -517,6 +539,7 @@ The stable syntax codes are:
 | `E1012` | `const`/`static` without a type or initializer |
 | `E1013` | invalid `const`/`static` form |
 | `E1014` | file-scope item inside a block |
+| `E1015` | `extern union` declaration |
 | `E2069` | invalid module declaration position or duplicate |
 | `E2075` | reserved `root` in a module/import position |
 | `E2076` | glob import |

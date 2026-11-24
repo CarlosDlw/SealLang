@@ -452,6 +452,46 @@ fn a_branch_that_returns_keeps_the_proof_on_the_other_path() {
 }
 
 #[test]
+fn branches_that_agree_keep_the_active_field() {
+    let (fixture, _, _) = check_clean(
+        "union Value { a: u32, b: u32 } \
+         func main(flag: bool) -> u32 { \
+           let value = if flag { Value { a: 1u32 } } else { Value { a: 2u32 } }; \
+           value.a \
+         }",
+    );
+    assert!(fixture.diagnostics().is_empty());
+}
+
+#[test]
+fn branches_that_disagree_lose_the_active_field() {
+    let fixture = Fixture::new(
+        "union Value { a: u32, b: u32 } \
+         func main(flag: bool) -> u32 { \
+           let value = if flag { Value { a: 1u32 } } else { Value { b: 2u32 } }; \
+           value.a \
+         }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E3110", "not the proven active union field");
+}
+
+#[test]
+fn match_arms_that_agree_keep_the_active_field() {
+    let (fixture, _, _) = check_clean(
+        "union Value { a: u32, b: u32 } \
+         func main(flag: bool) -> u32 { \
+           let value = match flag { \
+             true => Value { a: 1u32 }, \
+             false => Value { a: 2u32 }, \
+           }; \
+           value.a \
+         }",
+    );
+    assert!(fixture.diagnostics().is_empty());
+}
+
+#[test]
 fn a_branch_that_breaks_keeps_the_proof_after_the_loop() {
     let (fixture, _, _) = check_clean(
         "union Value { a: u32, b: u32 } \

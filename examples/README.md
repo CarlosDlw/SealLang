@@ -19,6 +19,13 @@ the example stays free of generated artifacts.
 | [`stdlib/`](stdlib/) | Hosted standard library, prelude, `Option`/`Result` matches, `core::str`, `mem::forget`, and tests | exits `0` |
 | [`core-only/`](core-only/) | `stdlib = "core"`, core prelude, same canonical types | exits `0` |
 
+The numbered single-file programs (`examples/NNN_*.sl`) are checked by
+`crates/driver/tests/examples.rs`, and the ones with a documented result also
+run at `-O0` and `-O2`. [`058_union.sl`](058_union.sl) is the union tour: safe
+active-field reads, unsafe punning, field overwrite, a dropless field moved out
+through a pattern, a `Copy`-bounded generic union, layout queries, and a
+zero-sized field. It exits `0`.
+
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
 $ seal run --project /tmp/multi-module

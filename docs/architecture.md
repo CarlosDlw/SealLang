@@ -498,10 +498,13 @@ vtable, heap object, or runtime lookup.
     after type checking reported no errors, so every place, operand, and edge is
     well formed; `seal-mir` validation runs first, and a structural failure is
     an internal compiler error rather than a user diagnostic.
-44. **Nominal aggregates and structural tuples are separate kinds.** A struct or
-    enum declaration interns an `AdtId`, so two aggregates with identical
-    members are different types. A tuple interns its ordered element types in a
-    structural `TupleId`, so equal spellings denote the same type; `()` remains
+44. **Nominal aggregates and structural tuples are separate kinds.** A struct,
+    enum, or union declaration interns an `AdtId`, so two aggregates with
+    identical members are different types. `AdtKind::Union` is its own kind: it
+    has one field list, no variants, and no discriminant, and the checker keeps
+    the proven active field in its own flow facts instead of the value. A tuple
+    interns its ordered element types in a structural `TupleId`, so equal
+    spellings denote the same type; `()` remains
     `TyKind::Unit` and is not a distinct empty tuple. `Copy`, `Sized`, `Drop`,
     and `contains_reference` derive from struct fields, variant fields, tuple
     elements, and array elements, with a cycle guard so a malformed declaration
@@ -509,8 +512,9 @@ vtable, heap object, or runtime lookup.
 45. **Struct and variant literals are complete.** Every field of the chosen
     struct or variant appears exactly once, every named field exists, every
     initializer has the declared field type, and a literal in value position is
-    rejected in favor of a type name (`E2005`–`E2010`). A variant is unit,
-    positional (`Some(i32)`), or named (`Circle { radius: i32 }`). Positional
+    rejected in favor of a type name (`E2005`–`E2010`). A union literal names
+    exactly one field (`E2111`), because the fields share storage. A variant is
+    unit, positional (`Some(i32)`), or named (`Circle { radius: i32 }`). Positional
     arguments bind in declaration order, so names and parentheses cannot be
     mixed (`E2036`–`E2039`). Duplicate aggregate, variant, and field names are
     rejected at declaration, and enum-specific mistakes use `E2029`–`E2039`.
@@ -522,29 +526,35 @@ vtable, heap object, or runtime lookup.
     initialized. An enum value
     has no field place until `match` proves its variant: the `VariantField`
     projection is valid only after the discriminant test selected it.
-47. **Aggregates own their fields.** A struct or enum value moves as a whole
-    unless it has an explicit `impl Copy` covering the declaration and every
-    field of every variant; a tuple is `Copy` exactly when every element is. A
-    `Copy` field or element still copies when read. Field writes
+47. **Aggregates own their fields.** A struct, enum, or union value moves as a
+    whole unless it has an explicit `impl Copy` covering the declaration and
+    every field (of every variant); a tuple is `Copy` exactly when every element
+    is. A union field must be dropless (`E2112`), because the value carries no
+    tag a destructor could use to choose a field. A `Copy` field or element
+    still copies when read. Field writes
     require the root binding to be `mut` (`E3004`), because a field write does
     not initialize the binding as a whole. Field-by-field initialization needs
     a declared type and `mut`, and a whole assignment initializes every field at
     once.
-48. **Recursion needs indirection.** A struct or enum cannot contain itself by
-    value (`E3016`); a reference field breaks the cycle. Every struct field and
-    every enum variant field must be `Sized` (`E3010`).
+48. **Recursion needs indirection.** A struct, enum, or union cannot contain
+    itself by value (`E3016`); a reference field breaks the cycle. Every struct
+    field, every enum variant field, and every union field must be `Sized`
+    (`E3010`).
 49. **Layout is deterministic.** `seal-layout` assigns struct fields and tuple
     elements offsets in declaration order with natural alignment and no
     reordering, so the same types produce the same layout in every phase and on
     every target with the same data model.
     An enum adds a tag sized by its variant count and a payload at the widest
-    variant alignment; variant offsets are absolute.
+    variant alignment; variant offsets are absolute. A union gives every field
+    offset zero and takes the largest field size rounded up to the strictest
+    field alignment.
 50. **MIR places carry projections.** A `Place` is a local plus
-    `Projection::{Deref, Field(DefId), TupleField(u32), Index, VariantField}`; a
-    struct literal lowers to `Rvalue::Aggregate` with `AggregateKind::Struct`, a
-    variant literal lowers with `AggregateKind::Variant { adt, variant }`, a
-    tuple literal lowers to `Rvalue::Tuple`, and a non-`Copy` field or tuple
-    element read is a `Move`. Validation checks every projected place's local. A
+    `Projection::{Deref, Field(DefId), TupleField(u32), Index, VariantField,
+    UnionField(DefId)}`; a struct literal lowers to `Rvalue::Aggregate` with
+    `AggregateKind::Struct`, a union literal with `AggregateKind::Union`, a
+    variant literal with `AggregateKind::Variant { adt, variant }`, a tuple
+    literal lowers to `Rvalue::Tuple`, and a non-`Copy` field or tuple element
+    read is a `Move`. Validation checks every projected place's local. A
     dereference of a reference value (`*identity(&v)`, `*&x`) has no local to
     project from, so lowering stores the reference in a temporary and projects
     through it; the read still copies, because the place is reached through a
@@ -1188,8 +1198,10 @@ The section invariants are:
   already family-independent. A scalar-only target still compiles.
 - **New FFI surface.** A declaration form enters the AST, HIR `DefKind`, and
   resolver, then reuses the existing FFI-safety predicate, symbol table, and
-  `CSignature`. Unions, bitfields, and `extern enum` are the intended next
-  forms; each needs a layout and classification rule, not a new boundary.
+  `CSignature`. Native unions already exist and are rejected by value in the
+  FFI-safety predicate; `extern union`, bitfields, and `extern enum` are the
+  remaining forms, and each needs a layout and classification rule, not a new
+  boundary.
 - **New target.** Extend `seal-target` with a `TargetSpec` built from the triple;
   never consult the host at compile time.
 - **New definition kind.** Add the `DefKind` variant, create the `DefData` in

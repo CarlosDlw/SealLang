@@ -227,8 +227,8 @@ the trait still declares the same receiver forms it did before the relaxation.
 
 ## 5. Pointer-holding aggregates
 
-A struct or enum that stores the pointer, not the pointee, is sized in every
-instance:
+A struct, enum, or union that stores the pointer, not the pointee, is sized in
+every instance:
 
 ```seal
 struct Handle<T: ?Sized> {

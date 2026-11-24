@@ -29,7 +29,10 @@ non-null reference**; exclusive access requires `*mut T`. References are checked
 statically by a borrow checker that computes regions from liveness, so no
 lifetime syntax exists. Values live on the stack, in static read-only memory, or
 in explicitly allocated heap memory; allocation is never implicit. Owning values
-are destroyed deterministically when their owner goes out of scope.
+are destroyed deterministically when their owner goes out of scope. A `union` is
+a **nominal untagged sum** that owns exactly one of its named fields; the
+compiler proves which field is active from the program's own constructions and
+writes, and only a dropless field list is accepted (D28).
 
 ## Decisions
 
@@ -47,8 +50,9 @@ abstraction), copy-on-write (unpredictable aliasing and allocation).
 Copied bitwise: all integer and float types, `bool`, `char`, `()`, `!`,
 `*T`/`*mut T`, `*raw T`/`*raw mut T`, `*dyn Trait`/`*mut dyn Trait`, an array
 whose element type is `Copy`, and a tuple whose elements are all `Copy`. A
-struct or enum is `Copy` only after an explicit `impl Copy` that covers the
-whole declaration and only when every field of every variant is `Copy`. Not
+struct, enum, or union is `Copy` only after an explicit `impl Copy` that covers
+the whole declaration and only when every field of every variant, or every union
+field, is `Copy`. Not
 copied: `str`, slices, and `dyn Trait` (unsized), and every nominal aggregate
 without that implementation, even one whose fields are all `Copy`.
 
@@ -221,7 +225,7 @@ compile time. `str`, slices, and `dyn Trait` are unsized and can only appear
 behind a reference. A tuple is sized when every element is, an array when its
 element is,
 and its size must fit the target address space (`E3023`). Recursive types are only possible through a
-reference, which indirection makes finite; a struct or enum that contains
+reference, which indirection makes finite; a struct, enum, or union that contains
 itself by value is `E3016`.
 
 ### D11 — No address-dependent semantics in safe code
@@ -270,9 +274,17 @@ field is read as `(*p).x` and a field of a temporary is rejected. Fields have no
 separate visibility in v0.1, and adding visibility later does not change the
 layout.
 
+`union Word { integer: u32, float: f32 }` declares a nominal **untagged sum**:
+every field starts at offset zero, the size is the largest field rounded up to
+the strictest alignment, and there is no tag. The declaration names its fields
+like a struct, but there is no field order to initialize and no per-field
+ownership: exactly one field is active, and the type checker tracks which one
+(D28).
+
 `seal-layout` assigns offsets in declaration order with natural alignment and no
 reordering, so the layout is deterministic and reproducible for structs and
-tuples alike. An enum starts with
+tuples alike. A union has no offsets to assign: every field is at zero. An enum
+starts with
 the smallest unsigned tag that addresses every variant, followed by a payload at
 the next multiple of the widest variant field alignment; the payload is as large
 as the largest variant and the whole value is padded to its alignment. The
@@ -603,12 +615,13 @@ static proof obligation recorded at the operation and at the call boundary.
 
 ### D23 — `Copy` is opt-in for nominal aggregates
 
-A struct or enum becomes `Copy` only through `impl Copy for Type {}`, or the
+A struct, enum, or union becomes `Copy` only through `impl Copy for Type {}`, or the
 generic form `impl<T: Copy> Copy for Wrapper<T> {}`. The implementation must
 repeat the declaration's parameters in order, may not specialize an
 instantiation, and there may be only one implementation for a declaration.
-Every field of every variant must be `Copy`; a type parameter needs a `Copy`
-bound, while a reference or raw pointer field does not constrain its pointee.
+Every field of every variant, or every union field, must be `Copy`; a type
+parameter needs a `Copy` bound, while a reference or raw pointer field does not
+constrain its pointee.
 
 This preserves the move-by-default model: an implementation only permits the
 bitwise duplication that every field already supports, and does not introduce a
@@ -780,6 +793,37 @@ again. It is intentionally not a `const` function: a compile-time leak has no
 meaningful runtime owner, so constant evaluation rejects it with `E4011` instead
 of silently discarding a value.
 
+### D28 — Untagged unions track the proven active field
+
+A union is a nominal aggregate whose fields share offset zero. It stores exactly
+one field at a time and carries no discriminant, so neither the layout nor a
+runtime check can say which field is valid; only the program knows. The model
+keeps that knowledge in the type checker instead of the value:
+
+- A literal that names one field proves that field active (`E2111` otherwise).
+- A write to a field selects it. No `unsafe` is needed to change the active
+  field, because the program is replacing the stored value.
+- A read, shared borrow, or move is safe only for the proven field (`E3110`
+  otherwise). `unsafe` grants access to the inactive bytes for that operation,
+  never to a union that is uninitialized or moved (`E3011`).
+- A whole-union copy or `Copy` assignment carries the fact; a call, return,
+  reference read, `for` item, closure capture, or named constant erases it.
+- An exclusive borrow erases the fact, and branches or match arms keep a fact
+  only when every path agrees.
+- A field move leaves no active field, and a field may not be moved out of a
+  union that implements `Drop` (`E2114`).
+
+Fields must be dropless (`E2112`): a union has no tag at drop time, so the
+compiler cannot choose a field's destructor. A union may declare its own `Drop`,
+which runs once for the whole value. A loan of any field is a loan of the union,
+because the fields share storage.
+
+Alternatives rejected: a hidden tag (that is an `enum`, and it changes the size
+and ABI), a byte buffer with typed accessors as the primitive (it loses nominal
+typing, ownership, and destructor safety), and allowing droppable fields behind
+`unsafe` (unsafe may reinterpret bytes, but it must not make destruction
+ambiguous).
+
 ### Memory-utility growth path
 
 `mem::forget` fixes the compiler boundary for consuming memory utilities. The
@@ -934,19 +978,25 @@ surface until its implementation and tests land together:
 8. A struct or named variant literal initializes every field exactly once;
    unknown, missing, and duplicate fields are rejected (`E2006`–`E2009`), and a
    positional variant receives exactly one argument per field in declaration
-   order (`E2038`).
-9. A struct or enum value is `Copy` only after an explicit implementation that
-   covers the declaration and every field of every variant; moving one field out
-   of a non-`Copy` aggregate leaves its siblings initialized and usable. A tuple
-   is `Copy` exactly when every element is, and moving one element leaves its
-   siblings initialized.
-10. A struct or enum cannot contain itself by value (`E3016`), and every field
-    and tuple element is `Sized` (`E3010`). An enum is sized when every field of
-    every variant is; a tuple when every element is.
+   order (`E2038`). A union literal names exactly one field (`E2111`), because
+   the fields share storage.
+9. A struct, enum, or union value is `Copy` only after an explicit
+   implementation that covers the declaration and every field (of every
+   variant); moving one field out of a non-`Copy` struct or enum leaves its
+   siblings initialized and usable. A union field must be dropless (`E2112`),
+   and moving the active field out leaves the union without an active field. A
+   tuple is `Copy` exactly when every element is, and moving one element leaves
+   its siblings initialized.
+10. A struct, enum, or union cannot contain itself by value (`E3016`), and every
+    field and tuple element is `Sized` (`E3010`). An enum is sized when every
+    field of every variant is; a tuple when every element is; a union when every
+    field is.
 11. Layout is deterministic: declaration order, natural alignment, no
     reordering, so offsets are stable across phases and targets with the same
     data model. An enum adds a tag followed by an aligned payload, and the tag
-    is the smallest unsigned integer that addresses every variant.
+    is the smallest unsigned integer that addresses every variant. A union has
+    no tag and every field is at offset zero; its size is the largest field
+    rounded up to the strictest alignment.
 12. `match` binds each name once (`E2040`), or-pattern alternatives bind the
     same names (`E2041`), and a guard reads only `Copy` bindings (`E2045`). A
     guarded arm never contributes coverage, every match is exhaustive
