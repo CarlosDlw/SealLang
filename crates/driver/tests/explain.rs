@@ -107,3 +107,41 @@ fn monomorphization_codes_explain_the_action() {
         );
     }
 }
+
+#[test]
+fn union_codes_explain_the_action() {
+    for (code, fragment) in [
+        ("E1015", "`extern union`"),
+        ("E2110", "Declare at least one named field"),
+        ("E2111", "Name exactly one field in the literal"),
+        ("E2112", "Use a dropless field type"),
+        ("E2114", "Move or copy the whole union instead"),
+        ("E2115", "with exactly one named field"),
+        ("E3110", "unsafe { ... }"),
+        (
+            "E4037",
+            "Construct the constant with the field you read active",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("explain")
+            .arg(code)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            output.status.success(),
+            "{code} failed to explain: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.starts_with(&format!("{code}: ")),
+            "{code} did not explain itself: {text}"
+        );
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            text.contains(fragment),
+            "{code} explanation is missing {fragment:?}: {text}"
+        );
+    }
+}

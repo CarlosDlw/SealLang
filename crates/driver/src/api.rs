@@ -349,6 +349,9 @@ fn kind_name(kind: DefKind) -> Option<&'static str> {
     match kind {
         DefKind::Function => Some("function"),
         DefKind::Struct => Some("struct"),
+        // A union is a nominal aggregate with named fields and no variants, so
+        // the snapshot reports it like a struct except for `kind`.
+        DefKind::Union => Some("union"),
         DefKind::Enum => Some("enum"),
         DefKind::Trait => Some("trait"),
         DefKind::Const => Some("const"),

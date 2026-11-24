@@ -726,6 +726,155 @@ mod tests {
         assert!(enforce(&snapshot("1.0.0"), &next, &Version::parse("2.0.0").unwrap()).is_ok());
     }
 
+    fn union_item(fields: &[(&str, &str)], layout: Option<crate::ApiLayout>) -> ApiItem {
+        ApiItem {
+            name: "Value".to_owned(),
+            kind: "union".to_owned(),
+            module: "root".to_owned(),
+            canonical: None,
+            visibility: "public".to_owned(),
+            cfg: None,
+            signature: None,
+            fields: fields
+                .iter()
+                .map(|(name, ty)| ApiField {
+                    name: Some((*name).to_owned()),
+                    ty: (*ty).to_owned(),
+                    visibility: "public".to_owned(),
+                    docs: None,
+                    deprecated: None,
+                })
+                .collect(),
+            variants: Vec::new(),
+            docs: None,
+            deprecated: None,
+            layout,
+            implementations: Vec::new(),
+        }
+    }
+
+    fn union_snapshot(
+        version: &str,
+        fields: &[(&str, &str)],
+        layout: Option<crate::ApiLayout>,
+    ) -> ApiSnapshot {
+        let mut snapshot = snapshot(version);
+        snapshot.items.push(union_item(fields, layout));
+        snapshot
+    }
+
+    #[test]
+    fn adding_a_union_item_is_minor() {
+        let next = union_snapshot(
+            "1.1.0",
+            &[("integer", "u32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let diff = check(&snapshot("1.0.0"), &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Minor);
+        assert_eq!(diff.minor[0].kind, "item-added");
+    }
+
+    #[test]
+    fn removing_a_union_item_is_breaking() {
+        let previous = union_snapshot(
+            "1.0.0",
+            &[("integer", "u32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let diff = check(&previous, &snapshot("2.0.0")).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "item-removed");
+    }
+
+    #[test]
+    fn adding_a_public_union_field_without_changing_the_layout_is_minor() {
+        let previous = union_snapshot(
+            "1.0.0",
+            &[("integer", "u32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let next = union_snapshot(
+            "1.1.0",
+            &[("integer", "u32"), ("float", "f32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Minor);
+        assert_eq!(diff.minor[0].kind, "field-added");
+    }
+
+    #[test]
+    fn removing_a_public_union_field_is_breaking() {
+        let previous = union_snapshot(
+            "1.0.0",
+            &[("integer", "u32"), ("float", "f32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let next = union_snapshot(
+            "2.0.0",
+            &[("integer", "u32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "field-removed");
+    }
+
+    #[test]
+    fn changing_a_union_field_type_is_breaking_even_with_the_same_layout() {
+        let previous = union_snapshot(
+            "1.0.0",
+            &[("word", "u32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let next = union_snapshot(
+            "2.0.0",
+            &[("word", "f32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "field-type-changed");
+        assert_eq!(
+            diff.breaking.len(),
+            1,
+            "the layout did not change: {diff:#?}"
+        );
+    }
+
+    #[test]
+    fn widening_a_union_field_changes_the_layout_and_is_breaking() {
+        let previous = union_snapshot(
+            "1.0.0",
+            &[("word", "u32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let next = union_snapshot(
+            "2.0.0",
+            &[("word", "u64")],
+            Some(crate::ApiLayout { size: 8, align: 8 }),
+        );
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        let kinds: Vec<&str> = diff.breaking.iter().map(|change| change.kind).collect();
+        assert_eq!(kinds, ["layout-changed", "field-type-changed"]);
+    }
+
+    #[test]
+    fn an_unchanged_union_needs_a_patch() {
+        let previous = union_snapshot(
+            "1.0.0",
+            &[("integer", "u32"), ("float", "f32")],
+            Some(crate::ApiLayout { size: 4, align: 4 }),
+        );
+        let mut next = previous.clone();
+        next.package_version = "1.0.1".to_owned();
+        let diff = check(&previous, &next).unwrap();
+        assert!(diff.is_empty());
+        assert_eq!(diff.required_bump(), Bump::Patch);
+    }
+
     #[test]
     fn zero_major_lines_require_a_minor_bump_for_breaking_changes() {
         let mut next = snapshot("0.2.0");
