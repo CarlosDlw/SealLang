@@ -122,16 +122,93 @@ fn the_source_must_be_a_raw_pointer() {
 }
 
 #[test]
-fn trait_object_pointees_are_reserved() {
-    let (fixture, _, _) = check_errors(
+fn a_trait_object_owned_view_keeps_the_source_vtable() {
+    use seal_ty::{RefKind, TyKind};
+
+    let (fixture, hir, results) = check_clean(
         "trait Shape { func area(self: *Self) -> i32; }\n\
-         struct Square { side: i32 }\n\
          struct Buffer { pointer: *raw dyn Shape }\n\
-         func f(buffer: *Buffer) -> *dyn Shape {\n\
+         func shared(buffer: *Buffer) -> *dyn Shape {\n\
+           unsafe { owned_view(*buffer, (*buffer).pointer) }\n\
+         }\n\
+         struct MutableBuffer { pointer: *raw mut dyn Shape }\n\
+         func exclusive(buffer: *mut MutableBuffer) -> *mut dyn Shape {\n\
            unsafe { owned_view(*buffer, (*buffer).pointer) }\n\
          }",
     );
-    fixture.expect("E3106", "unsupported pointee type");
+    for (name, expected) in [
+        ("shared", RefKind::Shared),
+        ("exclusive", RefKind::Exclusive),
+    ] {
+        let (_, body) = function(&fixture, &hir, name);
+        let ty = expr_ty(&results, tail(&hir, body));
+        let (kind, pointee) = hir.ty_ctxt().ref_parts(ty).expect("a reference result");
+        assert_eq!(kind, expected);
+        assert!(
+            matches!(hir.ty_ctxt().kind(pointee), TyKind::Dyn { .. }),
+            "the view must keep the trait-object pointee"
+        );
+    }
+}
+
+#[test]
+fn a_relaxed_owned_view_accepts_every_supported_shape() {
+    use seal_ty::{RefKind, TyKind};
+
+    let (fixture, hir, results) = check_clean(
+        "trait Shape { func area(self: *Self) -> i32; }\n\
+         struct Square { side: i32 }\n\
+         impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }\n\
+         struct Buffer<T: ?Sized> { pointer: *raw mut T }\n\
+         impl<T: ?Sized> Buffer<T> {\n\
+           func view(self: *mut Self) -> *mut T {\n\
+             let pointer = (*self).pointer;\n\
+             unsafe { owned_view(*self, pointer) }\n\
+           }\n\
+         }\n\
+         func main() -> i32 {\n\
+           let mut value = 42;\n\
+           let mut thin: Buffer<i32> = Buffer { pointer: &mut value as *raw mut i32 };\n\
+           if *thin.view() != 42 { return 1; }\n\
+           let mut text_bytes = [115u8, 101u8, 97u8, 108u8];\n\
+           let text_pointer = unsafe { (&mut text_bytes[..] as *raw mut [u8]).as_str() };\n\
+           let mut string: Buffer<str> = Buffer { pointer: text_pointer };\n\
+           if string.view().len() != 4 { return 2; }\n\
+           let mut values = [1, 2, 3];\n\
+           let mut slice: Buffer<[i32]> = Buffer {\n\
+             pointer: &mut values[..] as *raw mut [i32],\n\
+           };\n\
+           if slice.view().len() != 3 { return 3; }\n\
+           let mut square = Square { side: 4 };\n\
+           let mut object: Buffer<dyn Shape> = Buffer {\n\
+             pointer: &mut square as *raw mut dyn Shape,\n\
+           };\n\
+           object.view().area()\n\
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "view");
+    let ty = expr_ty(&results, tail(&hir, body));
+    let (kind, pointee) = hir.ty_ctxt().ref_parts(ty).expect("a reference result");
+    assert_eq!(kind, RefKind::Exclusive);
+    assert!(
+        matches!(hir.ty_ctxt().kind(pointee), TyKind::Param(_)),
+        "the generic body must keep its parameter until monomorphization"
+    );
+}
+
+#[test]
+fn an_opaque_or_c_signature_owned_view_source_is_e3106() {
+    for source in [
+        "extern type Opaque;\n\
+         struct Buffer { pointer: *raw Opaque }\n\
+         func f(buffer: *Buffer) { unsafe { owned_view(*buffer, (*buffer).pointer); } }",
+        "extern \"c\" { func operation(); }\n\
+         struct Buffer { pointer: *raw extern \"c\" func() }\n\
+         func f(buffer: *Buffer) { unsafe { owned_view(*buffer, (*buffer).pointer); } }",
+    ] {
+        let (fixture, _, _) = check_errors(source);
+        fixture.expect("E3106", "unsupported pointee type");
+    }
 }
 
 #[test]

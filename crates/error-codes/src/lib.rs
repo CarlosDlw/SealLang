@@ -1585,16 +1585,16 @@ pub const E3106: ErrorCode = ErrorCode {
 `owned_view(owner, source)` converts a raw pointer into a safe reference and
 attaches the reference's loan to `owner`. It requires an initialized owner place
 that is not reached through a raw pointer, and a raw source pointer whose
-pointee has a stable representation: a sized type, `[T]`, or `str`. The source's
-raw pointer kind selects the result: `*raw P` becomes `*P`, and `*raw mut P`
-becomes `*mut P`.\n\nThe same diagnostic rejects `&*pointer` and `&mut *pointer` when `pointer` is a
+pointee has a stable representation: a sized type, `[T]`, `str`, `dyn Trait`, or
+a type parameter. A dependent instance is resolved during monomorphization; an
+opaque or C-signature instance is `E3108`. The source's raw pointer kind selects
+the result: `*raw P` becomes `*P`, and `*raw mut P` becomes `*mut P`.\n\nThe same diagnostic rejects `&*pointer` and `&mut *pointer` when `pointer` is a
 fat raw pointer. Those expressions have no owner to borrow, so a container method
 must call `owned_view` with its owning place instead.\n\nPass the storage owner, not the pointer field, and make sure the owner is a
 local, a static, or a checked reference dereference. A dereference of a temporary
 reference is valid too: the compiler promotes that reference to the enclosing
 block, so `*identity(&buffer)` remains a checked owner. A raw dereference is not
-a checked owner and is always rejected. Trait-object pointees are reserved for a
-later extension.",
+a checked owner and is always rejected.",
 };
 
 /// A public type alias exposes a type that is not public.

@@ -979,10 +979,12 @@ name resolution still sees every use.
 constant or a raw dereference. A dereference of a checked reference is accepted
 even when the reference itself is a temporary, such as `*identity(&buffer)`;
 MIR promotes the temporary reference to the enclosing block. The source must be
-`*raw T` or `*raw mut T`, and its pointee must be sized, `[T]`, or `str`;
-trait-object pointees are reserved (`E3106`). The source kind selects `*T` or
-`*mut T`, the call is gated by `unsafe` (`E3070`), and a constant context is
-rejected (`E4035`).
+`*raw T` or `*raw mut T`, and its pointee must have a reference representation:
+a sized type, `[T]`, `str`, `dyn Trait`, or a type parameter. A concrete opaque
+or C-signature source is `E3106`; a dependent instance that resolves to opaque
+or C-signature storage is `E3108`. The source kind selects `*T` or `*mut T`, the
+call is gated by `unsafe` (`E3070`), and a constant context is rejected
+(`E4035`).
 - **MIR.** Lowering emits `Rvalue::OwnedView` with the result kind and type. The
 rvalue carries the owner place and source operand, so validation checks both
 without re-resolving syntax. `promote_borrowed_temp` promotes the reference
@@ -999,8 +1001,7 @@ raw-memory touch, so it is excluded from the `noalias` proof even though the
 view itself is checked.
 - **Cost and growth.** The primitive adds no runtime allocation, check, or
 metadata rebuild. `Box<T>`, `Vec<T>`, and `String` can wrap it behind safe
-methods, and a future `dyn Trait` arm extends the pointee set without changing
-the loan or codegen model.
+methods, and `dyn Trait` or generic pointees use the same loan and codegen model.
 
 ## C interoperability
 

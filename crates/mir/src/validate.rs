@@ -1466,7 +1466,7 @@ fn check_rvalue(
                 if expected_kind != *kind || target_kind != *kind {
                     return Err(ValidationError::OwnedViewKindMismatch { block });
                 }
-                if pointee != target_pointee || !owned_view_pointee_supported(tcx, pointee) {
+                if pointee != target_pointee || !tcx.reference_pointee_supported(pointee) {
                     return Err(ValidationError::OwnedViewPointeeMismatch { block });
                 }
             }
@@ -1782,20 +1782,6 @@ fn check_rvalue(
 }
 
 /// Returns `true` when `ty` is, or contains, an inference variable.
-/// Returns whether an owned view can preserve this pointee's representation.
-fn owned_view_pointee_supported(tcx: &seal_ty::TyCtxt, pointee: TyId) -> bool {
-    match tcx.kind(pointee) {
-        TyKind::Str | TyKind::Slice { .. } => true,
-        TyKind::Error
-        | TyKind::Infer(_)
-        | TyKind::Opaque { .. }
-        | TyKind::Dyn { .. }
-        | TyKind::FnSig(_)
-        | TyKind::Never => false,
-        _ => tcx.is_sized(pointee),
-    }
-}
-
 fn contains_infer(hir: &Hir, ty: seal_ty::TyId) -> bool {
     let tcx = hir.ty_ctxt();
     match tcx.kind(ty) {

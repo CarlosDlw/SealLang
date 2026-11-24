@@ -255,3 +255,95 @@ fn a_static_owner_can_lend_a_view() {
          func main() -> i32 {{ *view() }}"
     ));
 }
+
+#[test]
+fn an_owned_view_keeps_the_owner_loan_for_every_shape() {
+    let sources = [
+        format!(
+            "{BUFFER}\
+             func f() -> i32 {{\
+               let value = 1;\
+               let other = 2;\
+               let mut buffer = Buffer {{ pointer: &value as *raw i32 }};\
+               let view = unsafe {{ owned_view(buffer, buffer.pointer) }};\
+               buffer.pointer = &other as *raw i32;\
+               *view\
+             }}"
+        ),
+        format!(
+            "{TEXT_BUFFER}\
+             func f() -> bool {{\
+               let text = \"hello\";\
+               let mut buffer = TextBuffer {{ pointer: text as *raw str }};\
+               let view = unsafe {{ owned_view(buffer, buffer.pointer) }};\
+               buffer.pointer = text as *raw str;\
+               view == \"hello\"\
+             }}"
+        ),
+        format!(
+            "{SLICE_BUFFER}\
+             func f() -> usize {{\
+               let values = [1, 2];\
+               let other = [3];\
+               let mut buffer = SliceBuffer {{ pointer: &values[..] as *raw [i32] }};\
+               let view = unsafe {{ owned_view(buffer, buffer.pointer) }};\
+               buffer.pointer = &other[..] as *raw [i32];\
+               len(view)\
+             }}"
+        ),
+        "trait Shape { func area(self: *Self) -> i32; }\n\
+         struct Square { side: i32 }\n\
+         impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }\n\
+         struct DynBuffer { pointer: *raw dyn Shape }\n\
+         func f() -> i32 {\n\
+           let square = Square { side: 1 };\n\
+           let other = Square { side: 2 };\n\
+           let mut buffer = DynBuffer { pointer: &square as *raw dyn Shape };\n\
+           let view = unsafe { owned_view(buffer, buffer.pointer) };\n\
+           buffer.pointer = &other as *raw dyn Shape;\n\
+           view.area()\n\
+         }"
+        .to_owned(),
+    ];
+    for source in sources {
+        let fixture = check_errors(&source);
+        fixture.expect("E5001", "because it is borrowed");
+    }
+}
+
+#[test]
+fn moving_or_dropping_the_owner_conflicts_with_a_live_view() {
+    let sources = [
+        "trait Shape { func area(self: *Self) -> i32; }\n\
+         struct Square { side: i32 }\n\
+         impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }\n\
+         struct Buffer { pointer: *raw dyn Shape }\n\
+         func f() -> i32 {\n\
+           let square = Square { side: 1 };\n\
+           let buffer = Buffer { pointer: &square as *raw dyn Shape };\n\
+           let view = unsafe { owned_view(buffer, buffer.pointer) };\n\
+           drop(buffer);\n\
+           view.area()\n\
+         }"
+        .to_owned(),
+        "struct Buffer<T: ?Sized> { pointer: *raw T }\n\
+         impl<T: ?Sized> Buffer<T> {\n\
+           func read(self: *Self) -> *T {\n\
+             unsafe { owned_view(*self, (*self).pointer) }\n\
+           }\n\
+         }\n\
+         func f() -> i32 {\n\
+           let value = 1;\n\
+           let buffer: Buffer<i32> = Buffer { pointer: &value as *raw i32 };\n\
+           let view = buffer.read();\n\
+           drop(buffer);\n\
+           *view\n\
+         }"
+        .to_owned(),
+    ];
+    for source in sources {
+        let fixture = Fixture::new(&source);
+        fixture.check_with_destructors(&["Buffer"]);
+        fixture.expect("E5002", "because it is borrowed");
+    }
+}

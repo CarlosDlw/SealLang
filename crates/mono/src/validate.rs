@@ -68,6 +68,15 @@ pub enum MonoValidationError {
         /// The view's span.
         span: Span,
     },
+    /// An owned view's concrete pointee has no reference representation.
+    UnsupportedOwnedViewPointee {
+        /// The instance whose body contains it.
+        instance: Instance,
+        /// The owned view result type.
+        ty: TyId,
+        /// The view's span.
+        span: Span,
+    },
     /// A call target still names a trait method.
     SymbolicCall {
         /// The instance whose body contains it.
@@ -179,6 +188,11 @@ impl fmt::Display for MonoValidationError {
             Self::UnsupportedRawViewPointee { instance, ty, span } => write!(
                 f,
                 "instance {instance:?} has the raw view {ty:?} with an unsupported concrete \
+                 pointee at {span:?}"
+            ),
+            Self::UnsupportedOwnedViewPointee { instance, ty, span } => write!(
+                f,
+                "instance {instance:?} has the owned view {ty:?} with an unsupported concrete \
                  pointee at {span:?}"
             ),
             Self::SymbolicCall { instance, span } => write!(
@@ -557,7 +571,29 @@ fn check_rvalue(
         Rvalue::Ref { .. } | Rvalue::Discriminant(_) => Ok(()),
         Rvalue::OwnedView { source, ty, .. } => {
             check_operand(tcx, instance, source)?;
-            check_type(tcx, instance, *ty)
+            check_type(tcx, instance, *ty)?;
+            let Some((_, pointee)) = tcx.ref_parts(*ty) else {
+                return Err(MonoValidationError::UnsupportedOwnedViewPointee {
+                    instance,
+                    ty: *ty,
+                    span,
+                });
+            };
+            if matches!(tcx.kind(pointee), TyKind::Opaque { .. } | TyKind::FnSig(_)) {
+                return Err(MonoValidationError::OpaqueReference {
+                    instance,
+                    ty: *ty,
+                    span,
+                });
+            }
+            if !tcx.reference_pointee_supported(pointee) {
+                return Err(MonoValidationError::UnsupportedOwnedViewPointee {
+                    instance,
+                    ty: *ty,
+                    span,
+                });
+            }
+            Ok(())
         }
         Rvalue::RawView {
             source, place, ty, ..

@@ -17,6 +17,9 @@ struct Slice { pointer: *raw [i32] }
 func slice(buffer: *Slice) -> *[i32] { unsafe { owned_view(*buffer, (*buffer).pointer) } }
 struct Text { pointer: *raw str }
 func text(buffer: *Text) -> *str { unsafe { owned_view(*buffer, (*buffer).pointer) } }
+trait Shape { func area(self: *Self) -> i32; }
+struct Dyn { pointer: *raw dyn Shape }
+func dynamic(buffer: *Dyn) -> *dyn Shape { unsafe { owned_view(*buffer, (*buffer).pointer) } }
 ";
 
 fn owned_view_mut(body: &mut crate::body::Body) -> &mut Rvalue {
@@ -50,7 +53,12 @@ fn owned_view(body: &crate::body::Body) -> Option<(&Rvalue, usize)> {
 #[test]
 fn every_owned_view_form_preserves_its_pointer_representation() {
     let (fixture, hir, mir) = lower_clean(THREE_FORMS);
-    for (name, expected) in [("thin", "*i32"), ("slice", "*[i32]"), ("text", "*str")] {
+    for (name, expected) in [
+        ("thin", "*i32"),
+        ("slice", "*[i32]"),
+        ("text", "*str"),
+        ("dynamic", "*dyn Shape"),
+    ] {
         let body = function(&fixture, &hir, &mir, name);
         let Some((
             Rvalue::OwnedView {
@@ -61,13 +69,46 @@ fn every_owned_view_form_preserves_its_pointer_representation() {
         else {
             panic!("`{name}` did not lower to an owned view");
         };
-        assert_eq!(ty_text(&hir, *ty), expected);
+        assert_eq!(fixture.ty_text(&hir, *ty), expected);
         assert!(matches!(kind, RefKind::Shared));
         assert!(
             source.place().is_some(),
             "the source is a raw pointer value"
         );
     }
+}
+
+#[test]
+fn a_dependent_owned_view_preserves_its_pointer_representation() {
+    let source = "\
+struct Buffer<T: ?Sized> { pointer: *raw mut T }
+impl<T: ?Sized> Buffer<T> {
+  func view(self: *mut Self) -> *mut T {
+    let pointer = (*self).pointer;
+    unsafe { owned_view(*self, pointer) }
+  }
+}";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "view");
+    let Some((
+        Rvalue::OwnedView {
+            source, ty, kind, ..
+        },
+        _,
+    )) = owned_view(body)
+    else {
+        panic!("the function did not lower to an owned view");
+    };
+    assert!(matches!(kind, RefKind::Exclusive));
+    let (_, pointee) = hir.ty_ctxt().ref_parts(*ty).expect("a reference result");
+    assert!(matches!(
+        hir.ty_ctxt().kind(pointee),
+        seal_ty::TyKind::Param(_)
+    ));
+    assert!(
+        source.place().is_some(),
+        "the source is a raw pointer value"
+    );
 }
 
 #[test]

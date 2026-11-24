@@ -3,7 +3,8 @@
 //! The builtin ties a raw pointer's representation to an owner place: the
 //! returned reference borrows `owner`, not the pointer local. Type checking
 //! establishes the structural contract; borrow checking turns the owner place
-//! into a loan and keeps the owner live while the view is used.
+//! into a loan and keeps the owner live while the view is used. A type parameter
+//! is accepted and resolved per instance by monomorphization.
 
 use seal_error_codes as codes;
 use seal_hir::HirExprId;
@@ -21,9 +22,9 @@ impl Checker<'_> {
     /// dereference of a temporary reference is also accepted: MIR materializes
     /// that reference in a temporary and promotes it to the enclosing block, so
     /// the owner storage remains live for the view. `source` must be a raw
-    /// pointer whose pointee has a concrete representation. Its mutability
-    /// selects the reference kind, so a shared raw pointer can never become a
-    /// mutable view implicitly.
+    /// pointer whose pointee has a reference representation, including a trait
+    /// object and a type parameter. Its mutability selects the reference kind,
+    /// so a shared raw pointer can never become a mutable view implicitly.
     pub(super) fn check_owned_view(
         &mut self,
         owner: HirExprId,
@@ -128,7 +129,7 @@ impl Checker<'_> {
                     self.ty_text(pointee)
                 ),
             )
-            .help("use a sized pointee, `[T]`, or `str`")
+            .help("use a sized pointee, `str`, `[T]`, `dyn Trait`, or a type parameter")
             .emit();
             return self.error_ty();
         }
@@ -147,19 +148,10 @@ impl Checker<'_> {
 
     /// Returns whether a raw pointee has a reference representation.
     ///
-    /// `str` and slices are the two fat pointees this primitive supports.
-    /// Trait objects need a vtable and are reserved for a later extension;
-    /// opaque and function-signature types have no layout at all.
+    /// The representation policy is shared with `raw_view` and MIR validation:
+    /// sized types, `str`, slices, trait objects, and a type parameter are
+    /// accepted. Opaque and function-signature types have no layout at all.
     fn owned_view_pointee_supported(&self, pointee: TyId) -> bool {
-        match self.hir.ty_ctxt().kind(pointee) {
-            TyKind::Str | TyKind::Slice { .. } => true,
-            TyKind::Error
-            | TyKind::Infer(_)
-            | TyKind::Opaque { .. }
-            | TyKind::Dyn { .. }
-            | TyKind::FnSig(_)
-            | TyKind::Never => false,
-            _ => self.is_sized(pointee),
-        }
+        self.hir.ty_ctxt().reference_pointee_supported(pointee)
     }
 }

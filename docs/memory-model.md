@@ -717,8 +717,10 @@ allocation, that the pointee is initialized and aligned, that any slice or
 string metadata is valid with UTF-8 bytes, and that the owner outlives every
 use of the view. The compiler does not insert a runtime check for those
 conditions, and the primitive does not make an arbitrary raw pointer safe. The
-pointee is a sized type, `[T]`, or `str`; trait-object pointees are reserved for
-a future arm.
+pointee is a sized type, `[T]`, `str`, `dyn Trait`, or a type parameter. A
+dependent instance is resolved during monomorphization, where a concrete
+trait-object pointee keeps its source vtable and an opaque or C-signature
+instance is `E3108`.
 
 The source kind selects the view kind: `*raw T` produces `*T`, and `*raw mut T`
 produces `*mut T`. A container may cast a mutable source down to a read-only
@@ -737,9 +739,9 @@ surface: writes require raw operations and must preserve the UTF-8 invariant.
 
 This is the growth hook for typed containers. `Box<T>`, `Vec<T>`, and `String`
 can keep their allocation private and expose `as_ref`, `as_slice`, and `as_str`
-as safe methods that call `owned_view` internally. A future `dyn Trait` arm can
-reuse the same owner loan and representation without adding a second reference
-model or an unchecked cast to safe code.
+as safe methods that call `owned_view` internally. A `dyn Trait` view reuses
+the same owner loan and two-word representation without adding a second
+reference model or an unchecked cast to safe code.
 
 ### D27 — `mem::forget` leaks a value without running its destructor
 

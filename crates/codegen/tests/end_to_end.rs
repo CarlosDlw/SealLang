@@ -2220,6 +2220,29 @@ fn a_dependent_raw_view_uses_the_concrete_shape() {
 }
 
 #[test]
+fn an_owned_dyn_view_dispatches_through_the_source_vtable() {
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; }
+        struct Square { side: i32 }
+        impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }
+        struct Buffer<T: ?Sized> { pointer: *raw mut T }
+        impl<T: ?Sized> Buffer<T> {
+            func view(self: *mut Self) -> *mut T {
+                let pointer = (*self).pointer;
+                unsafe { owned_view(*self, pointer) }
+            }
+        }
+        func main() -> i32 {
+            let mut square = Square { side: 42 };
+            let mut buffer: Buffer<dyn Shape> = Buffer {
+                pointer: &mut square as *raw mut dyn Shape,
+            };
+            buffer.view().area()
+        }";
+    assert_exit_at_both_levels(source, 42, "owned-view-dyn");
+}
+
+#[test]
 fn a_fat_raw_view_never_reaches_the_raw_deref_internal_error() {
     let source = "\
         trait Shape { func area(self: *Self) -> i32; }

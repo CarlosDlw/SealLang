@@ -500,10 +500,12 @@ promotes the reference to the enclosing block, so the owner storage stays alive
 for the view. A raw dereference such as `owned_view(*pointer, ...)` is rejected
 with `E3106`.
 
-The pointee may be a sized type, `[T]`, or `str`. Trait-object pointees are
-reserved for a future extension and currently produce `E3106`. The primitive
-is not available in a constant (`E4035`), because a constant cannot carry the
-owner loan.
+The pointee may be a sized type, `[T]`, `str`, `dyn Trait`, or a type parameter.
+A parameter is resolved per instance: an instance that resolves to one of those
+shapes is accepted, while an opaque or C-signature instance is `E3108`. A
+concrete opaque type or C function signature in the source is `E3106`. The
+primitive is not available in a constant (`E4035`), because a constant cannot
+carry the owner loan.
 
 The reference behaves like any other reference after construction. Its loan is
 on the owner, never on the raw pointer. While a shared view is live, the owner
@@ -948,7 +950,7 @@ a link-time address, and cannot read an arbitrary integer-built address.
 | `E3075` | Invalid raw pointer operation | Use `*raw mut T` for writes; call `data()` before arithmetic on a fat pointer; use `with_len`/`as_str` for the supported shape changes |
 | `E3087` | An opaque type is used by value or behind a safe reference | Keep it behind `*raw T` and let C own the storage |
 | `E3099` | A C function signature is used as a value type | Write `*raw extern "c" func(...)` |
-| `E3106` | Invalid `owned_view` owner or source | Pass an initialized checked owner and a raw pointer to a sized, slice, or string pointee |
+| `E3106` | Invalid `owned_view` owner or source | Pass an initialized checked owner and a raw pointer to a sized, string, slice, trait-object, or generic pointee |
 | `E3108` | A safe pointer resolved to a pointee Seal cannot lay out | Use `*raw T`, add a `Sized` bound, or instantiate with a concrete pointee |
 | `E3109` | Invalid `raw_view` source or pointee | Pass a raw pointer with a sized, `str`, slice, or `dyn Trait` pointee, and cast the pointer kind explicitly |
 | `E4030` | Address is not computable in a constant | Query nullness or move address observation to runtime |
@@ -1057,9 +1059,9 @@ in this chapter.
 `as_slice`, and `as_str` as safe methods whose returned reference borrows the
 container. Each wrapper calls `owned_view` internally and keeps its allocation
 or UTF-8 invariant private, so safe callers never reconstruct a view themselves.
-The same MIR rvalue and loan model can support an owned view of `dyn Trait` when
-that arm is admitted, without changing the representation of references or
-adding a new unchecked cast to safe code.
+The same MIR rvalue and loan model supports an owned view of `dyn Trait` by
+copying the source's vtable word, without changing the representation of
+references or adding a new unchecked cast to safe code.
 
 Keeping the conversion explicit also keeps the cost visible: no container is
 required for a program to use `owned_view`, and adding one does not change the
