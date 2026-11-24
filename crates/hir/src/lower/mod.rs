@@ -54,6 +54,7 @@ mod stmt;
 mod structs;
 mod supertraits;
 mod types;
+mod unions;
 mod values;
 
 pub(crate) use closure::CaptureContext;
@@ -158,6 +159,7 @@ pub(crate) struct Lowering<'a> {
     pub(super) extern_function_items: Vec<(ItemRef, DefId)>,
     pub(super) extern_static_items: Vec<(ItemRef, DefId)>,
     struct_items: Vec<(ItemRef, DefId)>,
+    union_items: Vec<(ItemRef, DefId)>,
     opaque_items: Vec<(ItemRef, DefId)>,
     enum_items: Vec<(ItemRef, DefId)>,
     trait_methods: FxHashMap<(DefId, Symbol), items::TraitMethodSig>,
@@ -276,6 +278,7 @@ impl<'a> Lowering<'a> {
             extern_function_items: Vec::new(),
             extern_static_items: Vec::new(),
             struct_items: Vec::new(),
+            union_items: Vec::new(),
             opaque_items: Vec::new(),
             enum_items: Vec::new(),
             trait_methods: FxHashMap::default(),
@@ -304,6 +307,7 @@ impl<'a> Lowering<'a> {
         self.lower_pending_bounds();
         self.lower_type_aliases();
         self.lower_structs();
+        self.lower_unions();
         self.lower_opaque_types();
         self.lower_enums();
         self.lower_extern_declarations();
@@ -314,6 +318,7 @@ impl<'a> Lowering<'a> {
         self.validate_trait_impls();
         self.validate_copy_impls();
         self.validate_drop_impls();
+        self.validate_union_field_drops();
         self.lower_value_bodies();
         self.lower_bodies();
         self.lower_trait_bodies();

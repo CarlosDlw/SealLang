@@ -59,6 +59,8 @@ pub enum NotFfiSafe {
     WideInteger,
     /// A Seal aggregate without a declared C layout.
     Aggregate,
+    /// A native union, whose C by-value ABI is not declared.
+    Union,
     /// A type parameter, which has no representation before instantiation.
     Generic,
     /// An inference variable or an error-recovery type.
@@ -92,6 +94,7 @@ impl NotFfiSafe {
             Self::Char => "`char` is a Unicode scalar value, not a C character",
             Self::WideInteger => "C has no standard 128-bit integer",
             Self::Aggregate => "a Seal aggregate has no declared C layout",
+            Self::Union => "a native union has no declared C ABI",
             Self::Generic => "a type parameter has no C representation",
             Self::Unresolved => "an unresolved type cannot cross a C boundary",
             Self::UnitParameter => "`()` is only valid as a return type",
@@ -116,6 +119,7 @@ impl NotFfiSafe {
             Self::Char => "use `u32` for a code point or `c_char` for a C character",
             Self::WideInteger => "use a 64-bit integer or split the value",
             Self::Aggregate => "declare the aggregate with `extern struct`",
+            Self::Union => "pass `*raw` or `*raw mut` to the union instead",
             Self::Generic => "instantiate the declaration with a concrete type",
             Self::Unresolved => "write the concrete type",
             Self::UnitParameter => "return `()` only from a function that returns `void`",
@@ -219,7 +223,10 @@ pub fn safety(tcx: &TyCtxt, ty: TyId, position: FfiPosition) -> Result<(), NotFf
         }
         TyKind::Tuple(_) => Err(NotFfiSafe::Tuple),
         TyKind::Adt { adt, .. } => {
-            if tcx.adt(adt).is_c_repr() {
+            let definition = tcx.adt(adt);
+            if definition.is_union() {
+                Err(NotFfiSafe::Union)
+            } else if definition.is_c_repr() {
                 Ok(())
             } else {
                 Err(NotFfiSafe::Aggregate)

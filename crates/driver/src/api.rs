@@ -157,11 +157,11 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
                 .type_alias_target(def)
                 .map(|ty| format!("= {}", display(session, hir, ty)));
         }
-        DefKind::Struct | DefKind::Enum => {
+        DefKind::Struct | DefKind::Union | DefKind::Enum => {
             let adt = hir.adt(def)?;
             let definition = hir.ty_ctxt().adt(adt);
             match definition.kind {
-                AdtKind::Struct => {
+                AdtKind::Struct | AdtKind::Union => {
                     item.fields = fields(session, hir, &definition.fields, true);
                 }
                 AdtKind::Enum => {

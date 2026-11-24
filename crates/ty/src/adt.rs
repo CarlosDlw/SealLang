@@ -32,6 +32,10 @@ pub enum AdtKind {
     Struct,
     /// A named sum type declared with `enum`.
     Enum,
+    /// A named overlay type declared with `union`.
+    ///
+    /// Every field starts at offset zero; the fields share storage.
+    Union,
     /// The synthetic environment of a closure.
     ///
     /// A closure value is a product of its captures, so its environment is
@@ -111,13 +115,15 @@ pub struct AdtDef {
     /// Every instantiation must supply exactly this many arguments. Lowering
     /// sets it once, before any field type is instantiated.
     pub generic_count: u32,
-    /// Struct fields in declaration order (also the layout order).
+    /// Struct or union fields in declaration order.
     ///
-    /// Always empty for an enum: its fields live on each [`VariantDef`].
+    /// For a struct this is the layout order. For a union every field shares
+    /// offset zero. Always empty for an enum: its fields live on each
+    /// [`VariantDef`].
     pub fields: Vec<FieldDef>,
     /// Enum variants in declaration order (also the discriminant order).
     ///
-    /// Always empty for a struct.
+    /// Always empty for a struct or union.
     pub variants: Vec<VariantDef>,
 }
 
@@ -153,7 +159,8 @@ impl AdtDef {
 
     /// Iterates over every field of the aggregate.
     ///
-    /// A struct yields its fields; an enum yields the fields of every variant,
+    /// A struct or union yields its fields; an enum yields the fields of every
+    /// variant,
     /// each attributed to its own variant. Queries that care about whether a
     /// value of the type can hold something (sizedness, references, drop) walk
     /// this iterator instead of the struct-only field list.
@@ -181,6 +188,12 @@ impl AdtDef {
     #[inline]
     pub fn is_enum(&self) -> bool {
         matches!(self.kind, AdtKind::Enum)
+    }
+
+    /// Returns `true` for a native union declaration.
+    #[inline]
+    pub fn is_union(&self) -> bool {
+        matches!(self.kind, AdtKind::Union)
     }
 
     /// Returns `true` for a closure environment.

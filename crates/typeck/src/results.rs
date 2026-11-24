@@ -19,6 +19,14 @@ pub enum PlaceProjection {
     RawDeref,
     /// Selects a struct field by its definition.
     Field(DefId),
+    /// Selects one field of a union.
+    ///
+    /// Every union field lives at offset zero, so the projection changes the
+    /// type without moving the base address. It stays distinct from [`Field`]
+    /// because only a union has an active field, and the access rules differ.
+    ///
+    /// [`Field`]: PlaceProjection::Field
+    UnionField(DefId),
     /// Selects a tuple element by its zero-based position.
     TupleField(u32),
     /// Selects an array or slice element.
@@ -160,6 +168,7 @@ impl ResolvedPlace {
             match projection {
                 PlaceProjection::Deref | PlaceProjection::RawDeref => break,
                 PlaceProjection::Field(field) => path.push(PathElem::Field(*field)),
+                PlaceProjection::UnionField(field) => path.push(PathElem::UnionField(*field)),
                 PlaceProjection::TupleField(index) => path.push(PathElem::TupleField(*index)),
                 PlaceProjection::Index {
                     constant: Some(index),

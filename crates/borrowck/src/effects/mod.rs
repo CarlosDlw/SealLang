@@ -63,7 +63,9 @@ impl GlobalPath {
         let mut steps = Vec::new();
         for projection in &place.projections {
             match projection {
-                Projection::Field(field) | Projection::VariantField { field, .. } => {
+                Projection::Field(field)
+                | Projection::VariantField { field, .. }
+                | Projection::UnionField(field) => {
                     steps.push(GlobalStep::Field(*field));
                 }
                 Projection::TupleField(index) => steps.push(GlobalStep::TupleField(*index)),

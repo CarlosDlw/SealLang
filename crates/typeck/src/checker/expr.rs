@@ -5,7 +5,7 @@ use seal_error_codes as codes;
 use seal_hir::{ExprKind, HirBlockId, HirExprId, HirPatternId, Res};
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{FnPtrDef, Instance, TyId, TyKind};
+use seal_ty::{FnPtrDef, InitState, Instance, PathElem, TyCtxt, TyId, TyKind};
 
 use super::flow::Flow;
 use super::protocol::IndexAccess;
@@ -674,14 +674,15 @@ impl Checker<'_> {
         self.checking_place_base = true;
         let base_ty = self.infer_expr_mode(base, None, flow, mode);
         self.checking_place_base = saved;
-        let (ty, field) = match self.hir.ty_ctxt().kind(base_ty) {
+        let (ty, field, is_union) = match self.hir.ty_ctxt().kind(base_ty) {
             TyKind::Adt { adt, args } => match self.hir.ty_ctxt().field_by_name(adt, name) {
                 Some(field) => {
                     let field_ty = self.hir.ty_ctxt().substitute(field.ty, args);
                     let field_def = field.def;
                     let _ = self.require_item_visible(field_def, name_span);
                     self.warn_deprecated(field_def, name_span);
-                    (field_ty, Some(field_def))
+                    let is_union = self.hir.ty_ctxt().adt(adt).is_union();
+                    (field_ty, Some(field_def), is_union)
                 }
                 None => {
                     self.error(
@@ -695,7 +696,7 @@ impl Checker<'_> {
                     )
                     .help("check the field name against the struct declaration")
                     .emit();
-                    (self.error_ty(), None)
+                    (self.error_ty(), None, false)
                 }
             },
             TyKind::Ref { .. } => {
@@ -706,31 +707,186 @@ impl Checker<'_> {
                 )
                 .help("dereference it first, as in `(*value).field`")
                 .emit();
-                (self.error_ty(), None)
+                (self.error_ty(), None, false)
             }
-            TyKind::Error => (base_ty, None),
+            TyKind::Error => (base_ty, None, false),
             _ => {
                 self.error(
                     seal_error_codes::E3015,
                     span,
                     format!("a value of type `{}` has no fields", self.ty_text(base_ty)),
                 )
-                .help("only struct values have named fields")
+                .help("only struct and union values have named fields")
                 .emit();
-                (self.error_ty(), None)
+                (self.error_ty(), None, false)
             }
         };
 
+        let mut union_move = None;
         if let (Some(field), Some(mut place)) = (field, self.results.place(base).cloned()) {
-            place.projections.push(PlaceProjection::Field(field));
+            place.projections.push(if is_union {
+                PlaceProjection::UnionField(field)
+            } else {
+                PlaceProjection::Field(field)
+            });
             place.ty = ty;
-            self.results.record_place(expr, place);
+            self.results.record_place(expr, place.clone());
+            if is_union && self.check_union_field_access(&place, field, mode, flow, span) {
+                union_move = Some(place);
+            }
         }
         self.check_capture_subplace_move(base, ty, mode, span);
         if mode.requires_initialized() && !self.is_error(ty) {
             self.require_initialized(expr, flow, span);
         }
+        // The move is recorded after the initialization check, which reads the
+        // same place: a move made first would make the move itself look like a
+        // use of a moved value.
+        if let Some(place) = union_move {
+            flow.move_out(place.root.def(), &place.path());
+        }
         ty
+    }
+
+    /// Applies the union active-field rules to a field projection.
+    ///
+    /// A write is always allowed because it selects the new active field. An
+    /// exclusive borrow is allowed too, but it makes the active field unknown
+    /// for every later access. A read, shared borrow, or move needs the field
+    /// to be the proven active one, unless the access is inside `unsafe`.
+    ///
+    /// Returns whether the access moves the union, so the caller can record the
+    /// move after checking that the place is initialized.
+    fn check_union_field_access(
+        &mut self,
+        place: &ResolvedPlace,
+        field: seal_def::DefId,
+        mode: PlaceMode,
+        flow: &mut Flow,
+        span: Span,
+    ) -> bool {
+        match mode {
+            PlaceMode::Write => {}
+            PlaceMode::BorrowExclusive => {
+                if place.root.is_local() {
+                    flow.invalidate_unions(place.root.def(), &place.path());
+                }
+            }
+            PlaceMode::Read | PlaceMode::Borrow => {
+                // A union that holds no value has no active field to prove.
+                // The initialization check reports the missing value, so the
+                // active-field rule stays silent instead of doubling the
+                // diagnostic.
+                if !matches!(
+                    self.place_state(place, flow),
+                    InitState::Initialized | InitState::Inactive | InitState::UnionUnknown
+                ) {
+                    return false;
+                }
+                let active = self.proven_active_field(place, flow);
+                if active != Some(field) && self.unsafe_depth == 0 {
+                    self.report_union_not_active(place, field, active, mode, span);
+                }
+                if mode != PlaceMode::Read
+                    || self.checking_place_base
+                    || self.is_error(place.ty)
+                    || place.contains_deref()
+                    || self.is_copy(place.ty)
+                {
+                    return false;
+                }
+                if let Some(union_def) = self.drop_union_in_path(place) {
+                    let place_text = self.place_text(place);
+                    let union_text = self.def_name(union_def).to_owned();
+                    self.error(
+                        codes::E2114,
+                        span,
+                        format!(
+                            "cannot move `{place_text}` out of the union `{union_text}`, which implements `Drop`"
+                        ),
+                    )
+                    .help("move or copy the whole union instead of one of its fields")
+                    .emit();
+                }
+                if !place.root.is_local() {
+                    return false;
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns the field proven active for the union that owns `field`.
+    pub(super) fn proven_active_field(
+        &self,
+        place: &ResolvedPlace,
+        flow: &Flow,
+    ) -> Option<seal_def::DefId> {
+        if !place.root.is_local() || place.contains_deref() {
+            return None;
+        }
+        let (index, _) = Self::innermost_union(place)?;
+        let path = projection_path(&place.projections[..index])?;
+        flow.union_active(place.root.def(), &path)
+    }
+
+    /// Returns the outermost union in `place` that implements `Drop`.
+    pub(super) fn drop_union_in_path(&self, place: &ResolvedPlace) -> Option<seal_def::DefId> {
+        let tcx = self.hir.ty_ctxt();
+        for (index, projection) in place.projections.iter().enumerate() {
+            if !matches!(projection, PlaceProjection::UnionField(_)) {
+                continue;
+            }
+            let Some(prefix_ty) = projection_type(tcx, place.root_ty, &place.projections[..index])
+            else {
+                continue;
+            };
+            if !self.needs_drop(prefix_ty) {
+                continue;
+            }
+            if let TyKind::Adt { adt, .. } = tcx.kind(prefix_ty) {
+                return Some(tcx.adt(adt).def);
+            }
+        }
+        None
+    }
+
+    /// Reports an access that needs `unsafe` because the field is not proven
+    /// active.
+    pub(super) fn report_union_not_active(
+        &mut self,
+        place: &ResolvedPlace,
+        field: seal_def::DefId,
+        active: Option<seal_def::DefId>,
+        mode: PlaceMode,
+        span: Span,
+    ) {
+        let place_text = self.place_text(place);
+        let field_text = self.def_name(field).to_owned();
+        let verb = if mode == PlaceMode::Borrow {
+            "borrow"
+        } else {
+            "read"
+        };
+        let help = match active {
+            Some(active) => format!(
+                "the active field is `{}`; prove `{field_text}` is active, or wrap the {verb} in `unsafe {{ ... }}`",
+                self.def_name(active)
+            ),
+            None => format!(
+                "the active field is unknown; construct the union with `{field_text}` active, or wrap the {verb} in `unsafe {{ ... }}`"
+            ),
+        };
+        self.error(
+            codes::E3110,
+            span,
+            format!(
+                "cannot {verb} `{place_text}` without an `unsafe` block, because it is not the proven active union field"
+            ),
+        )
+        .help(help)
+        .emit();
     }
 
     fn check_tuple_field(
@@ -1103,6 +1259,20 @@ impl Checker<'_> {
         let generics = self.aggregate_generics(definition);
         let args = self.aggregate_arguments(adt, &generics, explicit, expected);
         let substs = self.hir.ty_ctxt().substs(&args);
+        // Name resolution already enforces exactly one initializer; repeating
+        // the check here keeps a malformed tree from reaching MIR.
+        if self.hir.ty_ctxt().adt(adt).is_union() && fields.len() != 1 {
+            self.error(
+                seal_error_codes::E2111,
+                span,
+                format!(
+                    "this union literal initializes {} field(s), but a union literal initializes exactly one",
+                    fields.len()
+                ),
+            )
+            .help("name exactly one field inside the braces")
+            .emit();
+        }
         for (field, value) in fields {
             let _ = self.require_item_visible(*field, self.hir.expr(*value).span);
             let field_ty = match self.hir.ty_ctxt().field(adt, *field) {
@@ -1254,7 +1424,8 @@ impl Checker<'_> {
         let scrutinee_ty = self.infer_expr(scrutinee, None, flow);
         let start = flow.clone();
         let mut matched = start.clone();
-        self.check_pattern(pattern, scrutinee_ty, &mut matched);
+        let place = self.results.place(scrutinee).cloned();
+        self.check_pattern(pattern, scrutinee_ty, &mut matched, place.as_ref());
 
         let Some(else_branch) = else_branch else {
             let then_out = self.check_block(then_branch, None, matched);
@@ -1364,4 +1535,48 @@ impl Checker<'_> {
         .help("add an `else` branch, or make the branch evaluate to `()`")
         .emit();
     }
+}
+
+/// Converts projections to move-path elements, or `None` when the path is not
+/// statically known.
+///
+/// A dereference or a dynamic index stops the correspondence: the fact belongs
+/// to storage in another frame, or to an element the compiler cannot name.
+fn projection_path(projections: &[PlaceProjection]) -> Option<Vec<PathElem>> {
+    let mut path = Vec::with_capacity(projections.len());
+    for projection in projections {
+        match projection {
+            PlaceProjection::Field(field) => path.push(PathElem::Field(*field)),
+            PlaceProjection::UnionField(field) => path.push(PathElem::UnionField(*field)),
+            PlaceProjection::TupleField(index) => path.push(PathElem::TupleField(*index)),
+            PlaceProjection::Index {
+                constant: Some(index),
+                ..
+            } => path.push(PathElem::Index(*index)),
+            PlaceProjection::Deref
+            | PlaceProjection::RawDeref
+            | PlaceProjection::Index { constant: None, .. }
+            | PlaceProjection::CustomIndex { .. } => return None,
+        }
+    }
+    Some(path)
+}
+
+/// Returns the type reached by applying `projections` to `root_ty`.
+fn projection_type(tcx: &TyCtxt, root_ty: TyId, projections: &[PlaceProjection]) -> Option<TyId> {
+    let mut ty = root_ty;
+    for projection in projections {
+        ty = match (tcx.kind(ty), projection) {
+            (TyKind::Adt { adt, args }, PlaceProjection::Field(field))
+            | (TyKind::Adt { adt, args }, PlaceProjection::UnionField(field)) => {
+                tcx.field_ty(adt, args, *field)?
+            }
+            (TyKind::Tuple(tuple), PlaceProjection::TupleField(index)) => {
+                tcx.tuple_element(tuple, *index as usize)?
+            }
+            (TyKind::Array { element, .. }, PlaceProjection::Index { .. }) => element,
+            _ => return None,
+        };
+    }
+    Some(ty)
 }

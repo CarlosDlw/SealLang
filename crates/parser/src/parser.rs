@@ -3,7 +3,8 @@
 use seal_ast::{
     Ast, AstBuilder, ConstDecl, EnumDecl, ExprId, ExprKind, FieldDeclId, FnDecl, GenericParams,
     ImplDecl, ItemId, ItemKind, Modifiers, ParamId, StaticDecl, TraitDecl, TraitMethodDecl,
-    TupleFieldDeclId, TypeAliasDecl, TypeId, TypeKind, VariantDeclId, VariantFieldList, Visibility,
+    TupleFieldDeclId, TypeAliasDecl, TypeId, TypeKind, UnionDecl, VariantDeclId, VariantFieldList,
+    Visibility,
 };
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -279,6 +280,8 @@ impl<'a> Parser<'a> {
             self.parse_static_item()
         } else if self.at(TokenKind::Struct) {
             self.parse_struct()
+        } else if self.at_name("union") {
+            self.parse_union()
         } else if self.at_name("type") {
             self.parse_type_alias()
         } else if self.at(TokenKind::Enum) {
@@ -307,6 +310,7 @@ impl<'a> Parser<'a> {
                 && !self.at(TokenKind::Const)
                 && !self.at(TokenKind::Static)
                 && !self.at(TokenKind::Struct)
+                && !self.at_name("union")
                 && !self.at_name("type")
                 && !self.at(TokenKind::Enum)
                 && !self.at(TokenKind::Impl)
@@ -399,6 +403,8 @@ impl<'a> Parser<'a> {
         .emit();
         if self.at(TokenKind::Struct) {
             self.parse_struct()
+        } else if self.at_name("union") {
+            self.parse_union()
         } else if self.at_name("type") {
             self.parse_type_alias()
         } else if self.at(TokenKind::Enum) {
@@ -1065,6 +1071,26 @@ impl<'a> Parser<'a> {
         let generics = self.parse_generic_params();
         let where_clause = self.parse_where_clause();
         self.parse_struct_body(keyword.span, name, name_span, generics, where_clause, false)
+    }
+
+    fn parse_union(&mut self) -> ItemId {
+        let keyword = self.bump();
+        let (name, name_span) = self.expect_ident("a union name");
+        let generics = self.parse_generic_params();
+        let where_clause = self.parse_where_clause();
+        let fields = self.parse_named_field_list("union");
+        let span = keyword.span.cover(self.previous_span());
+        self.builder.push_item_with_modifiers(
+            ItemKind::Union(UnionDecl {
+                name,
+                name_span,
+                generics,
+                where_clause,
+                fields,
+            }),
+            span,
+            self.item_modifiers,
+        )
     }
 
     fn parse_enum(&mut self) -> ItemId {

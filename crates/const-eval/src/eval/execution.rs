@@ -79,7 +79,8 @@ impl<'a> Interpreter<'a> {
                 }
                 match &statement.kind {
                     StatementKind::Assign { place, rvalue } => {
-                        let destination = self.resolve_place(place, statement.span)?;
+                        let destination =
+                            self.resolve_place(place, statement.span, PlaceAccess::Write)?;
                         let value = self.eval_rvalue(rvalue, statement.span, destination.ty)?;
                         self.write_place(&destination, value, statement.span)?;
                     }
@@ -101,7 +102,8 @@ impl<'a> Interpreter<'a> {
                         // run the fixed set of operations constant evaluation
                         // models. A type without a destructor drops to nothing,
                         // so those drops are simply skipped.
-                        let dropped = self.resolve_place(place, statement.span)?;
+                        let dropped =
+                            self.resolve_place(place, statement.span, PlaceAccess::Read)?;
                         if self.tcx.needs_drop(dropped.ty) {
                             return Err(
                                 self.error(EvalErrorKind::DestructorInConstant, statement.span)
@@ -214,6 +216,7 @@ impl<'a> Interpreter<'a> {
             ConstValue::Struct { fields, .. } | ConstValue::Variant { fields, .. } => {
                 fields.iter().any(|(_, field)| self.escapes(field, owner))
             }
+            ConstValue::Union { value, .. } => self.escapes(value, owner),
             ConstValue::Int { .. }
             | ConstValue::Float { .. }
             | ConstValue::Bool(_)
@@ -234,7 +237,7 @@ impl<'a> Interpreter<'a> {
             Operand::Constant(constant) => self.constant_value(*constant, span),
             Operand::Const(def) => self.read_const(*def, span),
             Operand::Copy(place) | Operand::Move(place) => {
-                let resolved = self.resolve_place(place, span)?;
+                let resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
                 self.read_place(&resolved, span)
             }
         }

@@ -42,5 +42,6 @@ mod tuple_variants;
 mod tuples;
 mod type_aliases;
 mod types;
+mod unions;
 mod unsafe_functions;
 mod while_let;

@@ -887,6 +887,7 @@ impl ModuleGraph {
             }
             let (name, namespace) = match &item.kind {
                 ItemKind::Struct(declaration) => (declaration.name, Namespace::Type),
+                ItemKind::Union(declaration) => (declaration.name, Namespace::Type),
                 ItemKind::Enum(declaration) => (declaration.name, Namespace::Type),
                 ItemKind::OpaqueType(declaration) => (declaration.name, Namespace::Type),
                 ItemKind::TypeAlias(declaration) => (declaration.name, Namespace::Type),

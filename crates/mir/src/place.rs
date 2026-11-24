@@ -17,6 +17,13 @@ pub enum Projection {
     RawDeref,
     /// Selects a struct field by its definition.
     Field(DefId),
+    /// Selects one field of a union.
+    ///
+    /// Every union field starts at offset zero, so the projection changes the
+    /// selected type without moving the address. It stays distinct from
+    /// [`Field`](Self::Field) because only a union has an active field, and
+    /// borrow checking normalizes loans at the outer union.
+    UnionField(DefId),
     /// Selects a tuple element by its zero-based position.
     TupleField(u32),
     /// Selects an array element by a runtime index.
@@ -149,6 +156,13 @@ impl Place {
         self
     }
 
+    /// Returns the place reached by selecting a union field.
+    #[inline]
+    pub fn union_field(mut self, field: DefId) -> Self {
+        self.projections.push(Projection::UnionField(field));
+        self
+    }
+
     /// Returns the place reached by selecting tuple element `index`.
     #[inline]
     pub fn tuple_field(mut self, index: u32) -> Self {
@@ -169,6 +183,17 @@ impl Place {
         self.projections
             .push(Projection::VariantField { variant, field });
         self
+    }
+
+    /// Returns the outermost union field the place selects, if any.
+    #[inline]
+    pub fn outermost_union_field(&self) -> Option<DefId> {
+        self.projections
+            .iter()
+            .find_map(|projection| match projection {
+                Projection::UnionField(field) => Some(*field),
+                _ => None,
+            })
     }
 
     /// Returns `true` when the place selects an enum field through a variant.

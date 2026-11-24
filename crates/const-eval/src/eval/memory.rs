@@ -2,11 +2,24 @@
 
 use super::*;
 
+/// Whether a place is resolved for reading or for writing.
+///
+/// The distinction matters for a union: reading a field exists at compile time
+/// only when that field is active, while writing one selects it. A write still
+/// reads every projection before its destination, so the last step is the only
+/// one that may select an inactive field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaceAccess {
+    Read,
+    Write,
+}
+
 impl<'a> Interpreter<'a> {
     pub(super) fn resolve_place(
         &mut self,
         place: &Place,
         span: Span,
+        access: PlaceAccess,
     ) -> Result<ResolvedPlace, EvalError> {
         let (alloc, ty) = match place.root {
             PlaceRoot::Local(local) => {
@@ -41,11 +54,19 @@ impl<'a> Interpreter<'a> {
             }
         };
         let mut resolved = ResolvedPlace::at(alloc, ty);
-        for projection in &place.projections {
+        let last = place.projections.len().saturating_sub(1);
+        for (index, projection) in place.projections.iter().enumerate() {
             match projection {
                 Projection::Field(field) => self.project_field(&mut resolved, *field, span)?,
                 Projection::VariantField { variant, field } => {
                     self.project_variant_field(&mut resolved, *variant, *field, span)?
+                }
+                Projection::UnionField(field) => {
+                    let step = match access {
+                        PlaceAccess::Write if index == last => PlaceAccess::Write,
+                        PlaceAccess::Read | PlaceAccess::Write => PlaceAccess::Read,
+                    };
+                    self.project_union_field(&mut resolved, *field, step, span)?
                 }
                 Projection::TupleField(index) => {
                     self.project_tuple_field(&mut resolved, *index, span)?
@@ -93,6 +114,50 @@ impl<'a> Interpreter<'a> {
         resolved.offset = resolved.offset.saturating_add(field_layout.offset);
         resolved.ty = field_ty;
         resolved.path.push(PathStep::Field(index));
+        Ok(())
+    }
+
+    /// Projects a union field.
+    ///
+    /// A constant stores the active member and nothing else, so reading another
+    /// field would have no value to return. `unsafe` grants no reprieve here:
+    /// the bytes the program would reinterpret were never written. A write is
+    /// different: selecting another field is exactly what it does, and the
+    /// evaluator replaces the stored member afterwards.
+    pub(super) fn project_union_field(
+        &mut self,
+        resolved: &mut ResolvedPlace,
+        field: DefId,
+        access: PlaceAccess,
+        span: Span,
+    ) -> Result<(), EvalError> {
+        let TyKind::Adt { adt, args } = self.tcx.kind(resolved.ty) else {
+            return self.internal("union field projection on a non-aggregate", span);
+        };
+        if !self.tcx.adt(adt).is_union() {
+            return self.internal("union field projection on a non-union", span);
+        }
+        let Some(field_ty) = self.tcx.field_ty(adt, args, field) else {
+            return self.internal("union field has no type", span);
+        };
+        if access == PlaceAccess::Read {
+            let active = match self.read_place_raw(resolved, span)? {
+                ConstValue::Union { field, .. } => Some(field),
+                _ => None,
+            };
+            if active != Some(field) {
+                let requested = self.def_name(field).to_owned();
+                let active = active.map(|active| self.def_name(active).to_owned());
+                return Err(self.error(
+                    EvalErrorKind::UnionInactiveField { requested, active },
+                    span,
+                ));
+            }
+        }
+        // Every union field starts at offset zero, so the base address does not
+        // move; only the selected type and the active-field step change.
+        resolved.ty = field_ty;
+        resolved.path.push(PathStep::UnionField(field));
         Ok(())
     }
 

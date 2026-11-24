@@ -61,7 +61,7 @@ impl<'a> Interpreter<'a> {
                     span,
                 ));
             };
-            let mut resolved = self.resolve_place(place, span)?;
+            let mut resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
             let value = self.read_place_raw(&resolved, span)?;
             let ConstValue::Bool(value) = value else {
                 return Err(self.error(
@@ -293,7 +293,7 @@ impl<'a> Interpreter<'a> {
     ) -> Result<ConstValue, EvalError> {
         match receiver {
             IntrinsicReceiver::Place(place) => {
-                let resolved = self.resolve_place(place, span)?;
+                let resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
                 self.read_place_raw(&resolved, span)
             }
             IntrinsicReceiver::Value(operand) => self.read_operand(operand, span),

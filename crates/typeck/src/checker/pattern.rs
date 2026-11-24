@@ -10,6 +10,7 @@ use seal_ty::{TyId, TyKind};
 
 use super::Checker;
 use super::flow::Flow;
+use crate::results::{PlaceProjection, ResolvedPlace};
 
 impl Checker<'_> {
     /// Checks a `match` expression.
@@ -34,7 +35,8 @@ impl Checker<'_> {
         let mut outcomes: Vec<(TyId, Flow)> = Vec::with_capacity(arms.len());
         for arm in arms {
             let mut arm_flow = start.clone();
-            self.check_pattern(arm.pattern, scrutinee_ty, &mut arm_flow);
+            let place = self.results.place(scrutinee).cloned();
+            self.check_pattern(arm.pattern, scrutinee_ty, &mut arm_flow, place.as_ref());
 
             if let Some(guard) = arm.guard {
                 let mut moves = FxHashSet::default();
@@ -94,7 +96,18 @@ impl Checker<'_> {
     }
 
     /// Checks a pattern against the scrutinee type and records its bindings.
-    pub(super) fn check_pattern(&mut self, pattern: HirPatternId, expected: TyId, flow: &mut Flow) {
+    ///
+    /// `place` is the scrutinee's resolved place when the pattern matches a
+    /// place. It lets a union pattern verify that the field it reads is the
+    /// proven active one; a pattern matched against a value with no place, or
+    /// through a reference, has no such proof.
+    pub(super) fn check_pattern(
+        &mut self,
+        pattern: HirPatternId,
+        expected: TyId,
+        flow: &mut Flow,
+        place: Option<&ResolvedPlace>,
+    ) {
         let (span, kind) = {
             let pattern = self.hir.pattern(pattern);
             (pattern.span, pattern.kind.clone())
@@ -105,8 +118,13 @@ impl Checker<'_> {
             PatternKind::Binding { def, pattern, .. } => {
                 self.results.record_local(def, expected);
                 flow.assign(def, &[]);
+                // The binding holds the matched value, so an active union field
+                // proven in the matched place is proven here too.
+                if let Some(place) = place {
+                    self.bind_active_facts(flow, place, def);
+                }
                 if let Some(pattern) = pattern {
-                    self.check_pattern(pattern, expected, flow);
+                    self.check_pattern(pattern, expected, flow, place);
                 }
             }
             PatternKind::Literal(literal) => self.check_pattern_literal(literal, expected, span),
@@ -152,7 +170,13 @@ impl Checker<'_> {
                         Some(args) => self.hir.ty_ctxt().substitute(field.ty, args),
                         None => self.error_ty(),
                     };
-                    self.check_pattern(field_pattern, field_ty, flow);
+                    let child_place = child_pattern_place(
+                        place,
+                        !through_reference,
+                        PlaceProjection::Field(field.def),
+                        field_ty,
+                    );
+                    self.check_pattern(field_pattern, field_ty, flow, child_place.as_ref());
                 }
                 if through_reference {
                     self.report_reference_pattern_moves(pattern, span);
@@ -181,6 +205,7 @@ impl Checker<'_> {
                     self.mismatch(span, expected, pattern_ty);
                 }
                 let definition = self.hir.ty_ctxt().adt(adt_id);
+                let is_union = definition.is_union();
                 for (field, field_pattern) in fields {
                     let Some(field) = definition.field(field) else {
                         continue;
@@ -189,14 +214,42 @@ impl Checker<'_> {
                         Some(args) => self.hir.ty_ctxt().substitute(field.ty, args),
                         None => self.error_ty(),
                     };
-                    self.check_pattern(field_pattern, field_ty, flow);
+                    let child_place = child_pattern_place(
+                        place,
+                        !through_reference,
+                        if is_union {
+                            PlaceProjection::UnionField(field.def)
+                        } else {
+                            PlaceProjection::Field(field.def)
+                        },
+                        field_ty,
+                    );
+                    // The subpattern is checked before the field move is
+                    // recorded: moving the union first would make a nested
+                    // pattern see its own union as already moved.
+                    let union_move = is_union
+                        && self.check_union_pattern_field(
+                            field.def,
+                            field_ty,
+                            child_place.as_ref(),
+                            field_pattern,
+                            flow,
+                            span,
+                        );
+                    self.check_pattern(field_pattern, field_ty, flow, child_place.as_ref());
+                    if union_move
+                        && let Some(place) = child_place.as_ref()
+                        && place.root.is_local()
+                    {
+                        flow.move_out(place.root.def(), &place.path());
+                    }
                 }
                 if through_reference {
                     self.report_reference_pattern_moves(pattern, span);
                 }
             }
             PatternKind::Tuple(elements) => {
-                self.check_tuple_pattern(&elements, expected, flow, span);
+                self.check_tuple_pattern(&elements, expected, flow, span, place);
             }
             PatternKind::Array {
                 prefix,
@@ -225,7 +278,7 @@ impl Checker<'_> {
                         .emit();
                     }
                     for pattern in prefix.iter().chain(suffix.iter()) {
-                        self.check_pattern(*pattern, element, flow);
+                        self.check_pattern(*pattern, element, flow, None);
                     }
                     return;
                 }
@@ -233,7 +286,7 @@ impl Checker<'_> {
                     TyKind::Array { element, length } => (element, length),
                     TyKind::Error => {
                         for pattern in prefix.iter().chain(suffix.iter()) {
-                            self.check_pattern(*pattern, expected, flow);
+                            self.check_pattern(*pattern, expected, flow, None);
                         }
                         return;
                     }
@@ -252,7 +305,7 @@ impl Checker<'_> {
                         }
                         let error = self.error_ty();
                         for pattern in prefix.iter().chain(suffix.iter()) {
-                            self.check_pattern(*pattern, error, flow);
+                            self.check_pattern(*pattern, error, flow, None);
                         }
                         return;
                     }
@@ -280,14 +333,102 @@ impl Checker<'_> {
                     .emit();
                 }
                 for element in prefix.iter().chain(suffix.iter()) {
-                    self.check_pattern(*element, element_ty, flow);
+                    self.check_pattern(*element, element_ty, flow, None);
                 }
             }
             PatternKind::Or(alternatives) => {
                 for alternative in alternatives {
-                    self.check_pattern(alternative, expected, flow);
+                    self.check_pattern(alternative, expected, flow, place);
                 }
             }
+        }
+    }
+
+    /// Applies the union active-field and move rules to one pattern field.
+    ///
+    /// A pattern that ignores its field (`_`) reads nothing, so it needs no
+    /// proof. A binding or a refutable subpattern reads the field: it must be
+    /// the proven active one, or the match must be inside `unsafe`.
+    fn check_union_pattern_field(
+        &mut self,
+        field: DefId,
+        field_ty: TyId,
+        place: Option<&ResolvedPlace>,
+        subpattern: HirPatternId,
+        flow: &mut Flow,
+        span: Span,
+    ) -> bool {
+        if !self.pattern_reads_value(subpattern) {
+            return false;
+        }
+        let field_text = self.def_name(field).to_owned();
+        let active = place.and_then(|place| self.proven_active_field(place, flow));
+        if active != Some(field) && self.unsafe_depth == 0 {
+            let (message, help) = match active {
+                Some(active) => (
+                    format!(
+                        "matching `{field_text}` requires an `unsafe` block, because the active field is `{}`",
+                        self.def_name(active)
+                    ),
+                    format!(
+                        "prove `{field_text}` is active, or wrap the match in `unsafe {{ ... }}`"
+                    ),
+                ),
+                None => (
+                    format!(
+                        "matching `{field_text}` requires an `unsafe` block, because the active field is unknown"
+                    ),
+                    format!(
+                        "construct the union with `{field_text}` active, or wrap the match in `unsafe {{ ... }}`"
+                    ),
+                ),
+            };
+            self.error(codes::E3110, span, message).help(help).emit();
+        }
+
+        if self.is_copy(field_ty) || !self.pattern_binds_anything(subpattern) {
+            return false;
+        }
+        let Some(place) = place else {
+            return false;
+        };
+        if let Some(union_def) = self.drop_union_in_path(place) {
+            let union_text = self.def_name(union_def).to_owned();
+            self.error(
+                codes::E2114,
+                span,
+                format!(
+                    "cannot move a field out of the union `{union_text}`, which implements `Drop`"
+                ),
+            )
+            .help("match the field by reference, or move the whole union")
+            .emit();
+        }
+        place.root.is_local()
+    }
+
+    /// Returns `true` when the pattern observes the value it matches.
+    ///
+    /// A binding observes the value even when it has no subpattern: it copies
+    /// or moves the field into a new local.
+    fn pattern_reads_value(&self, pattern: HirPatternId) -> bool {
+        match &self.hir.pattern(pattern).kind {
+            PatternKind::Wildcard | PatternKind::Error => false,
+            PatternKind::Binding { .. } => true,
+            PatternKind::Literal(_) | PatternKind::Range { .. } => true,
+            PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .any(|(_, pattern)| self.pattern_reads_value(*pattern)),
+            PatternKind::Tuple(elements) => elements
+                .iter()
+                .any(|pattern| self.pattern_reads_value(*pattern)),
+            PatternKind::Array { prefix, suffix, .. } => prefix
+                .iter()
+                .chain(suffix.iter())
+                .any(|pattern| self.pattern_reads_value(*pattern)),
+            PatternKind::Or(alternatives) => alternatives
+                .iter()
+                .any(|alternative| self.pattern_reads_value(*alternative)),
         }
     }
 
@@ -297,6 +438,7 @@ impl Checker<'_> {
         expected: TyId,
         flow: &mut Flow,
         span: Span,
+        place: Option<&ResolvedPlace>,
     ) {
         let (expected, through_reference) = self.deref_pattern_expected(expected);
         let declared = match self.hir.ty_ctxt().kind(expected) {
@@ -305,7 +447,7 @@ impl Checker<'_> {
             TyKind::Error => {
                 let error = self.error_ty();
                 for element in elements {
-                    self.check_pattern(*element, error, flow);
+                    self.check_pattern(*element, error, flow, None);
                 }
                 return;
             }
@@ -322,7 +464,7 @@ impl Checker<'_> {
                 .emit();
                 let error = self.error_ty();
                 for element in elements {
-                    self.check_pattern(*element, error, flow);
+                    self.check_pattern(*element, error, flow, None);
                 }
                 return;
             }
@@ -347,7 +489,13 @@ impl Checker<'_> {
                 .get(position)
                 .copied()
                 .unwrap_or_else(|| self.error_ty());
-            self.check_pattern(*element, element_ty, flow);
+            let child_place = child_pattern_place(
+                place,
+                !through_reference,
+                PlaceProjection::TupleField(position as u32),
+                element_ty,
+            );
+            self.check_pattern(*element, element_ty, flow, child_place.as_ref());
         }
         if through_reference {
             self.report_reference_moves_in_patterns(elements, span);
@@ -570,6 +718,23 @@ impl Checker<'_> {
             | PatternKind::Error => {}
         }
     }
+}
+
+/// Projects the pattern's place into a child place, when the parent place is
+/// known and the pattern does not match through a reference.
+fn child_pattern_place(
+    parent: Option<&ResolvedPlace>,
+    known: bool,
+    projection: PlaceProjection,
+    ty: TyId,
+) -> Option<ResolvedPlace> {
+    if !known {
+        return None;
+    }
+    let mut child = parent?.clone();
+    child.projections.push(projection);
+    child.ty = ty;
+    Some(child)
 }
 
 fn signed_value(negative: bool, magnitude: u128) -> i128 {

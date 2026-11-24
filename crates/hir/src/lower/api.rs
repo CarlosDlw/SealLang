@@ -115,7 +115,7 @@ impl Lowering<'_> {
                     self.require_api_type(ret, span, codes::E3101, "this public value");
                 }
             }
-            DefKind::Struct => self.validate_struct(def, name_span),
+            DefKind::Struct | DefKind::Union => self.validate_struct(def, name_span),
             DefKind::Enum => self.validate_enum(def, span),
             DefKind::Trait => self.validate_trait(def, span),
             DefKind::TypeAlias => self.validate_type_alias(def, name_span),

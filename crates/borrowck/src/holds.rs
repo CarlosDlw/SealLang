@@ -15,6 +15,7 @@ use seal_mir::{Body, LocalId, Operand, Place, Projection, Rvalue, StatementKind}
 
 use crate::id::LoanId;
 use crate::loan::Loan;
+use crate::origins;
 
 /// A set of loans.
 pub(crate) type LoanSet = FxHashSet<LoanId>;
@@ -66,8 +67,9 @@ impl HoldState {
         let Some(local) = place.local_id() else {
             return set;
         };
+        let access = origins::union_normalized(&place.projections);
         for (path, loans) in &self.locals[local.index() as usize].paths {
-            if overlaps(path, &place.projections) {
+            if overlaps(path, access) {
                 set.extend(loans.iter().copied());
             }
         }
@@ -85,10 +87,13 @@ impl HoldState {
         let Some(local) = place.local_id() else {
             return;
         };
+        // A union shares one storage region across all its fields, so a loan
+        // of any field belongs to the union base.
+        let projections = origins::union_normalized(&place.projections).to_vec();
         let paths = &mut self.locals[local.index() as usize].paths;
-        paths.retain(|(path, _)| !path.starts_with(&place.projections));
+        paths.retain(|(path, _)| !path.starts_with(&projections));
         if !loans.is_empty() {
-            paths.push((place.projections.clone(), loans));
+            paths.push((projections, loans));
         }
     }
 
@@ -100,9 +105,10 @@ impl HoldState {
         let Some(local) = place.local_id() else {
             return;
         };
+        let projections = origins::union_normalized(&place.projections);
         self.locals[local.index() as usize]
             .paths
-            .retain(|(path, _)| !path.starts_with(&place.projections));
+            .retain(|(path, _)| !path.starts_with(projections));
     }
 
     /// Unions `other` into this state.

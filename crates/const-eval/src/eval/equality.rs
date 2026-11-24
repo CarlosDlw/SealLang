@@ -22,6 +22,7 @@ fn shape_of(value: &ConstValue) -> &'static str {
         ConstValue::Tuple(_) => "a tuple",
         ConstValue::Array(_) => "an array",
         ConstValue::Struct { .. } => "a struct",
+        ConstValue::Union { .. } => "a union",
         ConstValue::Variant { .. } => "an enum variant",
         ConstValue::Str { .. } => "a string reference",
         ConstValue::Ref { .. } => "a reference",

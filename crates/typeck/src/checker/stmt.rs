@@ -72,6 +72,9 @@ fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -
     match kind {
         StmtKind::Let { local, ty, init } => {
             let declared = ty.map(|ty| checker.storage_ty(ty, span, "binding"));
+            // Capture the active-field facts before the initializer is checked:
+            // checking it may move the local those facts describe.
+            let facts = init.map(|init| checker.active_facts(init, &flow));
             let local_ty = match (declared, init) {
                 (Some(declared), Some(init)) => {
                     checker.check_expr(init, declared, &mut flow);
@@ -87,6 +90,9 @@ fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -
             checker.results.record_local(local, local_ty);
             if init.is_some() || declared.is_none() {
                 flow.assign(local, &[]);
+                if let Some(facts) = facts {
+                    checker.apply_active_facts(&mut flow, local, &[], facts);
+                }
             }
         }
         StmtKind::Return(value) => {
@@ -110,7 +116,10 @@ fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -
         }
         StmtKind::While { condition, body } => {
             checker.check_condition(condition, &mut flow);
-            let _body = checker.check_block(body, None, flow.clone());
+            let outcome = checker.check_block(body, None, flow.clone());
+            // The loop may run zero times, so only facts the body preserves
+            // stay proven after it.
+            flow.keep_agreed_union_facts(&outcome.flow);
         }
         StmtKind::WhileLet {
             pattern,
@@ -119,8 +128,10 @@ fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -
         } => {
             let scrutinee_ty = checker.infer_expr(scrutinee, None, &mut flow);
             let mut body_flow = flow.clone();
-            checker.check_pattern(pattern, scrutinee_ty, &mut body_flow);
-            let _body = checker.check_block(body, None, body_flow);
+            let place = checker.results.place(scrutinee).cloned();
+            checker.check_pattern(pattern, scrutinee_ty, &mut body_flow, place.as_ref());
+            let outcome = checker.check_block(body, None, body_flow);
+            flow.keep_agreed_union_facts(&outcome.flow);
         }
         StmtKind::For {
             pattern,

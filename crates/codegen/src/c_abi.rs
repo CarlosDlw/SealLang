@@ -56,6 +56,14 @@ impl CAbi {
             return Ok(CAggregate::Direct);
         };
         let definition = tcx.adt(adt);
+        // A native union has no declared C representation, so it has no C ABI
+        // classification. FFI checking rejects it before code generation; this
+        // keeps the boundary total for every other entry point.
+        if definition.is_union() {
+            return Err(CodegenError::internal(
+                "a native union cannot cross a C boundary by value",
+            ));
+        }
         if definition.kind != AdtKind::Struct || !definition.is_c_repr() {
             return Ok(CAggregate::Direct);
         }

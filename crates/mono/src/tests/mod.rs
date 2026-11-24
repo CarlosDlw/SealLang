@@ -10,5 +10,6 @@ mod protocols;
 mod raw_views;
 mod sized;
 mod support;
+mod unions;
 mod validate;
 mod vtables;

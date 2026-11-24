@@ -432,6 +432,18 @@ Move the declaration to file scope, or use a block-scope `const`/`static`
 statement where a local value is intended.",
 };
 
+/// An `extern` declaration names a native union.
+pub const E1015: ErrorCode = ErrorCode {
+    code: "E1015",
+    title: "`extern union` is not a native union",
+    explanation: "\
+`union Name { ... }` declares a Seal union. A union under `extern` would claim
+two incompatible things at once: an untagged Seal aggregate whose active field
+the compiler tracks, and a C union whose active member only the C side knows.
+The external ABI surface therefore rejects the spelling instead of guessing.\n\nWrite `union Name { ... }` for a Seal union. A C union crosses the boundary
+through a pointer or an opaque external type, not as a native declaration.",
+};
+
 /// A definition is declared twice in the same scope.
 pub const E2001: ErrorCode = ErrorCode {
     code: "E2001",
@@ -1492,8 +1504,67 @@ pub const E2103: ErrorCode = ErrorCode {
 Prelude packages form a directed graph through their selected prelude sources.\nA cycle would make a package depend on its own prelude before it can be\nresolved. A package may use its own module as its prelude; a cycle between\ndifferent packages is rejected.\n\nPoint one prelude at a package outside the cycle.",
 };
 
-// E2104 through E2119 are reserved for future prelude diagnostics. A code is
-// added to `ALL` only when a diagnostic can actually emit it.
+/// A union declares no fields.
+pub const E2110: ErrorCode = ErrorCode {
+    code: "E2110",
+    title: "a union declares no fields",
+    explanation: "\
+A union stores exactly one of its fields at a time, so its layout is the layout
+of the largest field. With no fields there is nothing to store and no layout to
+compute, and every constructor would be rejected.\n\nDeclare at least one named field inside the braces. A field with no data is
+still a field: give it a unit or zero-sized type instead of leaving the body
+empty.",
+};
+
+/// A union literal initializes zero or several fields.
+pub const E2111: ErrorCode = ErrorCode {
+    code: "E2111",
+    title: "a union literal must initialize exactly one field",
+    explanation: "\
+All fields of a union start at the same offset, so initializing two fields would
+write the same bytes twice and leave no single active field. Initializing none
+would leave the union uninitialized while the literal claims to produce a value.\n\nName exactly one field in the literal. To change the active field afterwards,
+assign the literal again or write the field inside an `unsafe` block.",
+};
+
+/// A union field type can run a destructor.
+pub const E2112: ErrorCode = ErrorCode {
+    code: "E2112",
+    title: "a union field cannot have a destructor",
+    explanation: "\
+A union has no tag, so the compiler cannot know which field is active and cannot
+decide which destructor to run when the union goes out of scope. Running them all
+would destroy bytes that were never written; running none would leak.\n\nUse a dropless field type, or constrain the type parameter with `Copy`, which
+proves the field needs no destructor for every argument. A union may declare its
+own `Drop` implementation and handle the active field itself.",
+};
+
+/// A field is moved out of a union that implements `Drop`.
+pub const E2114: ErrorCode = ErrorCode {    code: "E2114",
+    title: "a field cannot be moved out of a union with a destructor",
+    explanation: "\
+Moving a field out of a union leaves the union with no active field. A union
+that implements `Drop` still needs a value to hand to its destructor, and the
+destructor expects to see the field that was there. The compiler rejects the
+move even inside `unsafe`, because `unsafe` grants access to inactive bytes, not
+permission to break the destructor's contract.\n\nMove or copy the whole union instead, or read the field through a reference
+without taking ownership.",
+};
+
+/// A union pattern does not name exactly one field.
+pub const E2115: ErrorCode = ErrorCode {
+    code: "E2115",
+    title: "a union pattern must name exactly one field",
+    explanation: "\
+A union pattern names the field whose bytes the match reads. Naming no field
+would leave the pattern unable to say what it matches, and naming two fields
+would claim both are active, which a union cannot guarantee. The positional form
+and `..` are rejected for the same reason: a union has no field order to count
+and no tag to dispatch on.\n\nWrite `Name { field: pattern }` with exactly one named field.",
+};
+
+// E2104 through E2109 and E2113 remain reserved. A code is added to `ALL` only
+// when a diagnostic can actually emit it.
 
 /// A module is used where a value is required.
 pub const E2086: ErrorCode = ErrorCode {
@@ -1643,6 +1714,20 @@ be valid too. The compiler does not insert runtime checks.\n\nCast the address t
 pointee: a sized type, `str`, `[T]`, `dyn Trait`, or a concrete type argument.
 Use `owned_view` instead when a container owns the allocation and must keep it
 borrowed.",
+};
+
+/// A union field is read without proving it is the active field.
+pub const E3110: ErrorCode = ErrorCode {
+    code: "E3110",
+    title: "union field access is not proven active",
+    explanation: "\
+A union holds exactly one field at a time, and reading another field reinterprets
+its bytes. The compiler tracks the active field through literals and assignments
+and accepts a read, borrow, or move of that field without further ceremony. Any
+other access needs the programmer to assert that the read is intended.\n\nProve the active field by constructing the union with that field, or wrap the
+access in `unsafe { ... }`. An `unsafe` block grants access to inactive and
+unknown fields, but never to a union that is uninitialized or moved; that is a
+use of an uninitialized value and stays an error.",
 };
 
 /// Expression types do not match.
@@ -4777,40 +4862,53 @@ where the allocation and its contract are available. The pointer value itself
 remains legal in a constant.",
 };
 
+/// Constant evaluation reads a union field that is not active.
+pub const E4037: ErrorCode = ErrorCode {
+    code: "E4037",
+    title: "constant reads an inactive union field",
+    explanation: "\
+A constant is evaluated to bytes. A union has no tag in memory, so the evaluator
+knows which field is active only from the construction that produced the value.
+Reading any other field would reinterpret bytes that were never initialized with
+that field's type, and `unsafe` cannot make compile-time bytes defined: the
+constant would carry a value the program never wrote.\n\nConstruct the constant with the field you read active, or compute the value at
+run time where the access can go through an `unsafe` block.",
+};
+
 /// Every registered code, in allocation order.
 pub static ALL: &[ErrorCode] = &[
     E0001, E0002, E0003, E0004, E0005, E0006, E0007, E0008, E0009, E0010, E0011, E0012, E0013,
     E1001, E1002, E1003, E1004, E1005, E1006, E1007, E1008, E1009, E1010, E1011, E1012, E1013,
-    E1014, E2001, E2002, E2003, E2004, E2005, E2006, E2007, E2008, E2009, E2010, E2011, E2012,
-    E2013, E2014, E2015, E2016, E2017, E2018, E2019, E2020, E2021, E2022, E2023, E2024, E2025,
-    E2026, E2027, E2028, E2029, E2030, E2031, E2032, E2033, E2034, E2035, E2036, E2037, E2038,
-    E2039, E2040, E2041, E2042, E2043, E2044, E2045, E2046, E2047, E2048, E2049, E2050, E2051,
-    E2052, E2053, E2054, E2055, E2056, E2057, E2058, E2059, E2060, E2061, E2062, E2063, E2064,
-    E2065, E2066, E2067, E2068, E2069, E2070, E2071, E2072, E2073, E2074, E2075, E2076, E2077,
-    E2078, E2079, E2080, E2081, E2082, E2083, E2084, E2085, E2086, E2087, E2088, E2089, E2090,
-    E2091, E2092, E2093, E2094, E2095, E2096, E2097, E2098, E2099, E2100, E2101, E2102, E2103,
-    E3001, E3002, E3003, E3004, E3005, E3006, E3007, E3008, E3009, E3010, E3011, E3012, E3013,
-    E3014, E3015, E3016, E3017, E3018, E3019, E3020, E3021, E3022, E3023, E3024, E3025, E3026,
-    E3027, E3028, E3029, E3030, E3031, E3032, E3033, E3034, E3035, E3036, E3037, E3038, E3039,
-    E3040, E3041, E3042, E3043, E3044, E3045, E3046, E3047, E3048, E3049, E3050, E3051, E3052,
-    E3053, E3054, E3055, E3056, E3057, E3058, E3059, E3060, E3062, E3063, E3064, E3065, E3066,
-    E3067, E3068, E3069, E3070, E3071, E3072, E3073, E3074, E3075, E3076, E3077, E3078, E3080,
-    E3081, E3082, E3083, E3084, E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093,
-    E3094, E3095, E3096, E3097, E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106,
-    E3107, E3108, E3109, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010,
-    E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023,
-    E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E5001,
-    E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014,
-    E5015, E5016, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006,
-    E7007, E7008, E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011,
-    E8012, E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029,
-    E8030, E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042,
-    E8043, E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083,
-    E8084, E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096,
-    E8097, E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109,
-    E8110, E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129,
-    E8130, E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001,
-    E9002,
+    E1014, E1015, E2001, E2002, E2003, E2004, E2005, E2006, E2007, E2008, E2009, E2010, E2011,
+    E2012, E2013, E2014, E2015, E2016, E2017, E2018, E2019, E2020, E2021, E2022, E2023, E2024,
+    E2025, E2026, E2027, E2028, E2029, E2030, E2031, E2032, E2033, E2034, E2035, E2036, E2037,
+    E2038, E2039, E2040, E2041, E2042, E2043, E2044, E2045, E2046, E2047, E2048, E2049, E2050,
+    E2051, E2052, E2053, E2054, E2055, E2056, E2057, E2058, E2059, E2060, E2061, E2062, E2063,
+    E2064, E2065, E2066, E2067, E2068, E2069, E2070, E2071, E2072, E2073, E2074, E2075, E2076,
+    E2077, E2078, E2079, E2080, E2081, E2082, E2083, E2084, E2085, E2086, E2087, E2088, E2089,
+    E2090, E2091, E2092, E2093, E2094, E2095, E2096, E2097, E2098, E2099, E2100, E2101, E2102,
+    E2103, E2110, E2111, E2112, E2114, E2115, E3001, E3002, E3003, E3004, E3005, E3006, E3007,
+    E3008, E3009, E3010, E3011, E3012, E3013, E3014, E3015, E3016, E3017, E3018, E3019, E3020,
+    E3021, E3022, E3023, E3024, E3025, E3026, E3027, E3028, E3029, E3030, E3031, E3032, E3033,
+    E3034, E3035, E3036, E3037, E3038, E3039, E3040, E3041, E3042, E3043, E3044, E3045, E3046,
+    E3047, E3048, E3049, E3050, E3051, E3052, E3053, E3054, E3055, E3056, E3057, E3058, E3059,
+    E3060, E3062, E3063, E3064, E3065, E3066, E3067, E3068, E3069, E3070, E3071, E3072, E3073,
+    E3074, E3075, E3076, E3077, E3078, E3080, E3081, E3082, E3083, E3084, E3085, E3086, E3087,
+    E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097, E3098, E3099, E3100,
+    E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110, E4001, E4002, E4003,
+    E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016,
+    E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030,
+    E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004, E5005, E5006,
+    E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003,
+    E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001, E8002, E8003,
+    E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021,
+    E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034,
+    E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047,
+    E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088,
+    E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101,
+    E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121,
+    E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134,
+    E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -4920,6 +5018,44 @@ mod tests {
         ];
         for (code, fragments) in cases {
             let entry = lookup(code).expect("the code is registered");
+            for fragment in fragments {
+                assert!(
+                    entry.explanation().contains(fragment),
+                    "{code} explanation is missing {fragment:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn union_codes_explain_the_active_field_contract() {
+        let cases = [
+            ("E1015", &["C union", "pointer", "untagged"][..]),
+            ("E2110", &["no fields", "largest field", "at least one"][..]),
+            (
+                "E2111",
+                &["same offset", "exactly one field", "active field"][..],
+            ),
+            (
+                "E2112",
+                &["no tag", "destructor", "`Copy`", "own `Drop`"][..],
+            ),
+            (
+                "E2114",
+                &["implements `Drop`", "whole union", "`unsafe`"][..],
+            ),
+            (
+                "E2115",
+                &["exactly one named field", "positional form", "`..`"][..],
+            ),
+            (
+                "E3110",
+                &["active field", "`unsafe { ... }`", "uninitialized"][..],
+            ),
+            ("E4037", &["no tag", "`unsafe`", "constant"][..]),
+        ];
+        for (code, fragments) in cases {
+            let entry = lookup(code).expect("the union code is registered");
             for fragment in fragments {
                 assert!(
                     entry.explanation().contains(fragment),
@@ -5115,7 +5251,7 @@ mod tests {
             codes,
             [
                 "E1001", "E1002", "E1003", "E1004", "E1005", "E1006", "E1007", "E1008", "E1009",
-                "E1010", "E1011", "E1012", "E1013", "E1014",
+                "E1010", "E1011", "E1012", "E1013", "E1014", "E1015",
             ]
         );
         assert_eq!(E1001.code()[1..2].parse::<u8>().expect("digit"), 1);
@@ -5143,7 +5279,7 @@ mod tests {
                 "E2073", "E2074", "E2075", "E2076", "E2077", "E2078", "E2079", "E2080", "E2081",
                 "E2082", "E2083", "E2084", "E2085", "E2086", "E2087", "E2088", "E2089", "E2090",
                 "E2091", "E2092", "E2093", "E2094", "E2095", "E2096", "E2097", "E2098", "E2099",
-                "E2100", "E2101", "E2102", "E2103",
+                "E2100", "E2101", "E2102", "E2103", "E2110", "E2111", "E2112", "E2114", "E2115",
             ]
         );
         // Module, API, and prelude codes are allocated in order. Codes are
@@ -5171,7 +5307,7 @@ mod tests {
                 "E3074", "E3075", "E3076", "E3077", "E3078", "E3080", "E3081", "E3082", "E3083",
                 "E3084", "E3085", "E3086", "E3087", "E3088", "E3089", "E3090", "E3091", "E3092",
                 "E3093", "E3094", "E3095", "E3096", "E3097", "E3098", "E3099", "E3100", "E3101",
-                "E3102", "E3103", "E3104", "E3105", "E3106", "E3107", "E3108", "E3109",
+                "E3102", "E3103", "E3104", "E3105", "E3106", "E3107", "E3108", "E3109", "E3110",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

@@ -243,6 +243,7 @@ pub fn path_of(place: &Place) -> Option<(LocalId, Vec<PathElem>)> {
             Projection::Field(field) | Projection::VariantField { field, .. } => {
                 path.push(PathElem::Field(*field))
             }
+            Projection::UnionField(field) => path.push(PathElem::UnionField(*field)),
             Projection::TupleField(index) => path.push(PathElem::TupleField(*index)),
             Projection::Index {
                 constant: Some(index),
@@ -264,10 +265,27 @@ pub fn state_of(init: &InitPaths<LocalId>, place: &Place, tcx: &TyCtxt, root_ty:
     let Some((local, path)) = path_of(place) else {
         return Init::Initialized;
     };
-    match init.state(local, &path, tcx, root_ty) {
+    // Walking into a union never asks for the state of a field path: every
+    // field shares the union's storage, so the union prefix decides whether a
+    // value is present. Which field is active is a type-checking fact, and
+    // type checking already rejected every read that needed a proof.
+    let path = match path
+        .iter()
+        .position(|element| matches!(element, PathElem::UnionField(_)))
+    {
+        Some(index) => &path[..index],
+        None => &path,
+    };
+    match init.state(local, path, tcx, root_ty) {
         InitState::Initialized => Init::Initialized,
         InitState::Moved => Init::Moved,
         InitState::PartiallyMoved => Init::PartiallyMoved,
         InitState::Uninitialized | InitState::PartiallyInitialized => Init::Uninitialized,
+        // A whole-union place whose active field was invalidated still holds a
+        // value: an exclusive borrow removes the proof, not the storage. The
+        // truncated path never names a union field, so `Inactive` cannot arise
+        // here; treating it as uninitialized keeps the analysis conservative.
+        InitState::UnionUnknown => Init::Initialized,
+        InitState::Inactive => Init::Uninitialized,
     }
 }

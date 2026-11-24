@@ -92,6 +92,16 @@ impl Lowering<'_> {
         for item in &items {
             self.enter_file(item.file);
             let item_id = item.id;
+            let ItemKind::Union(declaration) = &self.ast.item(item_id).kind else {
+                continue;
+            };
+            let span = self.ast.item(item_id).span;
+            self.collect_union(item_id, declaration.name, declaration.name_span, span);
+        }
+
+        for item in &items {
+            self.enter_file(item.file);
+            let item_id = item.id;
             let ItemKind::OpaqueType(declaration) = &self.ast.item(item_id).kind else {
                 continue;
             };
@@ -1714,6 +1724,45 @@ impl Lowering<'_> {
             .insert(definition, self.item_ref(item_id));
 
         if let Some(first) = self.local_type(name).or_else(|| self.local_trait(name)) {
+            self.duplicate(
+                first,
+                name_span,
+                format!(
+                    "the type `{}` is defined twice",
+                    self.interner.resolve(name)
+                ),
+                codes::E2005,
+            );
+        } else {
+            self.types.insert((self.current_module, name), definition);
+        }
+    }
+
+    fn collect_union(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+        let definition = self.define_item(
+            item_id,
+            DefData::new(DefKind::Union, name, name_span, span, None, false),
+        );
+        let adt = self
+            .hir
+            .ty_ctxt()
+            .push_adt(definition, name, AdtKind::Union);
+        self.hir.insert_adt(definition, adt);
+        self.union_items.push((self.item_ref(item_id), definition));
+        if let ItemKind::Union(declaration) = &self.ast.item(item_id).kind {
+            self.register_generics(definition, &declaration.generics, None, false);
+            let count = self.own_generic_count(definition) as u32;
+            self.hir.ty_ctxt().set_generic_count(adt, count);
+            self.queue_bounds(
+                definition,
+                &declaration.generics,
+                &[],
+                &declaration.where_clause,
+                None,
+            );
+        }
+
+        if let Some(first) = self.local_type(name) {
             self.duplicate(
                 first,
                 name_span,

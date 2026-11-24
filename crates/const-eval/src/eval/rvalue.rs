@@ -43,7 +43,7 @@ impl<'a> Interpreter<'a> {
                 .map_err(|kind| self.error(kind, span))
             }
             Rvalue::Ref { place, kind } => {
-                let resolved = self.resolve_place(place, span)?;
+                let resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
                 let (alloc, offset) = self.borrow_target(place, &resolved, span)?;
                 if let PlaceRoot::Static(def) = place.root {
                     self.record_dependency(def, DependencyKind::Address);
@@ -62,7 +62,7 @@ impl<'a> Interpreter<'a> {
                 kind: _,
                 ty,
             } => {
-                let resolved = self.resolve_place(base, span)?;
+                let resolved = self.resolve_place(base, span, PlaceAccess::Read)?;
                 let length = self.base_length(&resolved, span)?;
                 let start = match start {
                     Some(operand) => {
@@ -119,7 +119,7 @@ impl<'a> Interpreter<'a> {
                 Err(self.error(EvalErrorKind::IntrinsicNotWhitelisted, span))
             }
             Rvalue::Discriminant(place) => {
-                let resolved = self.resolve_place(place, span)?;
+                let resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
                 let value = self.read_place(&resolved, span)?;
                 match value {
                     ConstValue::Variant { variant, .. } => Ok(ConstValue::Int {
@@ -196,6 +196,21 @@ impl<'a> Interpreter<'a> {
                         args: *args,
                         fields: values,
                     }),
+                    AggregateKind::Union { adt, field, args } => {
+                        let mut values = values;
+                        if values.len() != 1 || values[0].0 != *field {
+                            return self.internal(
+                                "a union aggregate must hold exactly its active field",
+                                span,
+                            );
+                        }
+                        Ok(ConstValue::Union {
+                            adt: *adt,
+                            args: *args,
+                            field: *field,
+                            value: Box::new(values.remove(0).1),
+                        })
+                    }
                 }
             }
             Rvalue::Tuple { elements, ty } => {

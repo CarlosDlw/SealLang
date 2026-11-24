@@ -1753,6 +1753,23 @@ impl Lowering<'_> {
             return ExprKind::Error;
         }
 
+        if adt_def.is_union() {
+            let type_name = self.interner.resolve(name).to_owned();
+            let what = format!("the union `{type_name}`");
+            let resolved = self.resolve_union_field(
+                initializers,
+                &adt_def.fields,
+                &what,
+                &type_name,
+                name_span,
+            );
+            return ExprKind::Struct {
+                adt: definition,
+                args: type_args,
+                fields: resolved,
+            };
+        }
+
         let what = format!("the struct `{}`", self.interner.resolve(name));
         let resolved = self.resolve_named_fields(
             initializers,
@@ -1767,6 +1784,71 @@ impl Lowering<'_> {
             args: type_args,
             fields: resolved,
         }
+    }
+
+    /// Resolves the single initializer of a union literal.
+    ///
+    /// A union literal initializes exactly one field. Every written name is
+    /// still resolved first, so an unknown or repeated field reports its own
+    /// diagnostic instead of being hidden by the field-count error.
+    fn resolve_union_field(
+        &mut self,
+        initializers: Vec<(Symbol, Span, HirExprId)>,
+        fields: &[seal_ty::FieldDef],
+        what: &str,
+        type_name: &str,
+        span: Span,
+    ) -> Vec<(DefId, HirExprId)> {
+        let mut seen = FxHashSet::default();
+        let mut resolved = Vec::new();
+
+        for (field_name, field_span, value) in initializers {
+            match fields.iter().find(|field| field.name == Some(field_name)) {
+                Some(field) => {
+                    if !seen.insert(field.def) {
+                        self.error(
+                            codes::E2008,
+                            field_span,
+                            format!(
+                                "the field `{}` is specified twice",
+                                self.interner.resolve(field_name)
+                            ),
+                        )
+                        .help("write each field exactly once")
+                        .emit();
+                    } else {
+                        self.warn_deprecated(field.def, field_span);
+                        resolved.push((field.def, value));
+                    }
+                }
+                None => {
+                    self.error(
+                        codes::E2007,
+                        field_span,
+                        format!(
+                            "{what} has no field `{}`",
+                            self.interner.resolve(field_name)
+                        ),
+                    )
+                    .help("check the field name against the declaration")
+                    .emit();
+                }
+            }
+        }
+
+        if seen.len() != 1 {
+            self.error(
+                codes::E2111,
+                span,
+                format!(
+                    "the union literal for `{type_name}` initializes {} field(s), but a union literal initializes exactly one",
+                    seen.len()
+                ),
+            )
+            .help("name exactly one field inside the braces")
+            .emit();
+        }
+        resolved
     }
 
     /// Lowers the initializers of a struct or variant literal.

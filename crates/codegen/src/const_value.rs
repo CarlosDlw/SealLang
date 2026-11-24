@@ -269,6 +269,46 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
                     self.encode_value(value, field_ty, base + layouts[index].offset, image)?;
                 }
             }
+            ConstValue::Union {
+                adt,
+                args,
+                field,
+                value,
+            } => {
+                let adt_id = self.adt_id(*adt)?;
+                let TyKind::Adt {
+                    adt: ty_adt,
+                    args: ty_args,
+                } = self.tcx().kind(ty)
+                else {
+                    return Err(self.mismatch("union", ty));
+                };
+                if ty_adt != adt_id || ty_args != *args {
+                    return Err(CodegenError::internal(format!(
+                        "union constant for {adt:?} does not match its declared type {ty:?}"
+                    )));
+                }
+                let definition = self.tcx().adt(adt_id);
+                if !definition.is_union() {
+                    return Err(CodegenError::internal(format!(
+                        "union constant names the non-union {adt:?}"
+                    )));
+                }
+                let index = definition
+                    .fields
+                    .iter()
+                    .position(|candidate| candidate.def == *field)
+                    .ok_or_else(|| {
+                        CodegenError::internal(format!(
+                            "union constant field {field:?} does not belong to {adt:?}"
+                        ))
+                    })?;
+                let field_ty = self.tcx().substitute(definition.fields[index].ty, *args);
+                let layouts = self.mapper.field_layouts(adt_id, *args)?;
+                // Every union field starts at offset zero. The remaining bytes
+                // keep the image's zero fill, so the encoding is reproducible.
+                self.encode_value(value, field_ty, base + layouts[index].offset, image)?;
+            }
             ConstValue::Variant {
                 adt,
                 variant,

@@ -50,7 +50,9 @@ impl Checker<'_> {
         };
 
         let mut body_flow = flow.clone();
-        self.check_pattern(pattern, element_ty, &mut body_flow);
+        // A `for` element is produced by the loop, not addressed by a place, so
+        // no active-field fact can be proven for it.
+        self.check_pattern(pattern, element_ty, &mut body_flow, None);
         if !self.for_pattern_is_irrefutable(pattern, element_ty) {
             let pattern_span = self.hir.pattern(pattern).span;
             self.error(
@@ -61,7 +63,10 @@ impl Checker<'_> {
             .help("bind every element with a name or `_`; a literal or variant test skips values")
             .emit();
         }
-        let _body = self.check_block(body, None, body_flow);
+        let outcome = self.check_block(body, None, body_flow);
+        // A `for` body may not run at all, so only facts it preserves stay
+        // proven after the loop.
+        flow.keep_agreed_union_facts(&outcome.flow);
         if let Some((iterable, iterable_ty, protocol)) = custom_iteration {
             self.finalize_iteration(iterable, pattern, iterable_ty, protocol, span);
         }

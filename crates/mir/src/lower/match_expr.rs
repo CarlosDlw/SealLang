@@ -511,13 +511,20 @@ impl BodyLowering<'_> {
             FlatPatternKind::Struct { adt, fields } => {
                 let place = self.deref_pattern_place(place, ty);
                 let definition = self.hir.ty_ctxt().adt(*adt);
+                let is_union = definition.is_union();
                 for (field, child) in fields {
                     let Some(field_def) = definition.field(*field) else {
                         self.current = Some(fail);
                         return;
                     };
                     let field_ty = field_def.ty;
-                    let field_place = place.clone().field(*field);
+                    // A union field lives at offset zero and has no tag, so the
+                    // pattern reads it through the union base.
+                    let field_place = if is_union {
+                        place.clone().union_field(*field)
+                    } else {
+                        place.clone().field(*field)
+                    };
                     self.lower_flat_pattern(child, field_place, field_ty, fail, bindings);
                 }
             }

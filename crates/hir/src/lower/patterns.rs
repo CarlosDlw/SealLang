@@ -190,16 +190,29 @@ impl Lowering<'_> {
             .expect("a nominal pattern resolves to an aggregate");
         let adt_def = self.hir.ty_ctxt().adt(adt).clone();
         if !adt_def.is_enum() {
-            self.error(
-                codes::E2042,
-                type_span,
-                format!(
-                    "`{}` is a struct, not an enum",
-                    self.interner.resolve(type_name)
-                ),
-            )
-            .help("a struct is matched with `Name { field }`")
-            .emit();
+            if adt_def.is_union() {
+                self.error(
+                    codes::E2115,
+                    type_span,
+                    format!(
+                        "the union `{}` has no positional fields",
+                        self.interner.resolve(type_name)
+                    ),
+                )
+                .help("write the field in braces, as in `Name { field: pattern }`")
+                .emit();
+            } else {
+                self.error(
+                    codes::E2042,
+                    type_span,
+                    format!(
+                        "`{}` is a struct, not an enum",
+                        self.interner.resolve(type_name)
+                    ),
+                )
+                .help("a struct is matched with `Name { field }`")
+                .emit();
+            }
             self.discard_variant_fields(fields);
             return RawPatternKind::Error;
         }
@@ -501,6 +514,11 @@ impl Lowering<'_> {
             return RawPatternKind::Error;
         }
 
+        if adt_def.is_union() {
+            return self
+                .build_union_pattern(definition, name, name_span, fields, has_rest, &adt_def);
+        }
+
         self.warn_deprecated(definition, name_span);
         let mut matched: FxHashMap<DefId, RawPattern> = FxHashMap::default();
         for field in fields {
@@ -563,6 +581,94 @@ impl Lowering<'_> {
                 ),
             )
             .help("write every field, use `_` for the ones the arm ignores, or end with `..`")
+            .emit();
+        }
+
+        let fields = adt_def
+            .fields
+            .iter()
+            .filter_map(|field| {
+                matched
+                    .remove(&field.def)
+                    .map(|pattern| (field.def, pattern))
+            })
+            .collect();
+        RawPatternKind::Struct {
+            adt: definition,
+            fields,
+        }
+    }
+
+    /// Resolves a union pattern, which names exactly one field.
+    ///
+    /// A union has no tag, so the pattern selects the one field it reads. The
+    /// `..` rest form and the positional form are rejected because there is no
+    /// field order and no remaining field to ignore.
+    fn build_union_pattern(
+        &mut self,
+        definition: DefId,
+        name: Symbol,
+        name_span: Span,
+        fields: &[NamedPatternField],
+        has_rest: bool,
+        adt_def: &seal_ty::AdtDef,
+    ) -> RawPatternKind {
+        self.warn_deprecated(definition, name_span);
+        let mut matched: FxHashMap<DefId, RawPattern> = FxHashMap::default();
+        for field in fields {
+            let pattern = self.build_raw_pattern(field.pattern);
+            match adt_def
+                .fields
+                .iter()
+                .find(|declared| declared.name == Some(field.name))
+            {
+                Some(declared) => {
+                    if matched.insert(declared.def, pattern).is_none() {
+                        self.warn_deprecated(declared.def, field.name_span);
+                    } else {
+                        self.error(
+                            codes::E2047,
+                            field.name_span,
+                            format!(
+                                "the field `{}` is matched twice",
+                                self.interner.resolve(field.name)
+                            ),
+                        )
+                        .help("write each field exactly once")
+                        .emit();
+                    }
+                }
+                None => {
+                    self.error(
+                        codes::E2046,
+                        field.name_span,
+                        format!(
+                            "the union `{}` has no field `{}`",
+                            self.interner.resolve(name),
+                            self.interner.resolve(field.name)
+                        ),
+                    )
+                    .help("check the field name against the declaration")
+                    .emit();
+                }
+            }
+        }
+
+        if has_rest {
+            self.error(codes::E2115, name_span, "a union pattern cannot use `..`")
+                .help("name the one field the pattern reads")
+                .emit();
+        } else if matched.len() != 1 {
+            self.error(
+                codes::E2115,
+                name_span,
+                format!(
+                    "this pattern for the union `{}` names {} field(s), but a union pattern names exactly one",
+                    self.interner.resolve(name),
+                    matched.len()
+                ),
+            )
+            .help("name exactly one field, as in `Name { field: pattern }`")
             .emit();
         }
 

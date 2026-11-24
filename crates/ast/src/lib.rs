@@ -49,8 +49,8 @@ pub use id::{
 };
 pub use item::{
     ConstDecl, EnumDecl, FieldDecl, FnDecl, ImplDecl, Item, ItemKind, OpaqueTypeDecl, Param,
-    StaticDecl, StructDecl, TraitDecl, TraitMethodDecl, TupleFieldDecl, TypeAliasDecl, VariantDecl,
-    VariantFieldList,
+    StaticDecl, StructDecl, TraitDecl, TraitMethodDecl, TupleFieldDecl, TypeAliasDecl, UnionDecl,
+    VariantDecl, VariantFieldList,
 };
 pub use modifiers::{Modifiers, Visibility};
 pub use module::{ModuleDecl, UseDecl, UseItem, UsePath, UseRoot, UseSegment};

@@ -47,6 +47,8 @@ mod structs;
 mod support;
 mod traits;
 mod tuples;
+mod union_patterns;
+mod unions;
 mod unsafe_functions;
 mod user_methods;
 mod while_let;

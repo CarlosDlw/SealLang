@@ -34,6 +34,7 @@ mod str_methods;
 mod straight_line;
 mod support;
 mod tuples;
+mod unions;
 mod unsafe_functions;
 mod validation;
 mod while_let;

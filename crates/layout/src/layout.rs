@@ -169,7 +169,10 @@ impl<'a> LayoutCtxt<'a> {
         adt: AdtId,
         args: SubstsId,
     ) -> Result<Vec<FieldLayout>, LayoutError> {
-        if !matches!(self.tcx.adt(adt).kind, AdtKind::Struct | AdtKind::Closure) {
+        if !matches!(
+            self.tcx.adt(adt).kind,
+            AdtKind::Struct | AdtKind::Union | AdtKind::Closure
+        ) {
             return Err(LayoutError::NotAStruct(adt));
         }
         self.aggregate_fields(adt, args, &mut vec![(adt, args)])
@@ -317,6 +320,23 @@ impl<'a> LayoutCtxt<'a> {
                         stack.pop();
                         Layout::new(round_up(offset, align), align)
                     }
+                    AdtKind::Union => {
+                        let key = (adt, args);
+                        if stack.contains(&key) {
+                            return Err(LayoutError::Recursive(adt));
+                        }
+                        stack.push(key);
+                        let mut size = 0;
+                        let mut align = 1;
+                        for field in &definition.fields {
+                            let field_ty = self.tcx.substitute(field.ty, args);
+                            let field_layout = self.layout_inner(field_ty, stack)?;
+                            size = size.max(field_layout.size);
+                            align = align.max(field_layout.align);
+                        }
+                        stack.pop();
+                        Layout::new(round_up(size, align), align)
+                    }
                     AdtKind::Enum => self.enum_layout_inner(adt, args, stack)?.layout,
                 }
             }
@@ -401,14 +421,23 @@ impl<'a> LayoutCtxt<'a> {
         args: SubstsId,
         stack: &mut Vec<(AdtId, SubstsId)>,
     ) -> Result<Vec<FieldLayout>, LayoutError> {
+        let definition = self.tcx.adt(adt);
+        let union = definition.is_union();
         let mut offset = 0;
         let mut fields = Vec::new();
-        for field in self.tcx.adt(adt).fields {
+        for field in definition.fields {
             let field_ty = self.tcx.substitute(field.ty, args);
             let layout = self.layout_inner(field_ty, stack)?;
-            offset = round_up(offset, layout.align);
-            fields.push(FieldLayout { offset, layout });
-            offset += layout.size;
+            if !union {
+                offset = round_up(offset, layout.align);
+            }
+            fields.push(FieldLayout {
+                offset: if union { 0 } else { offset },
+                layout,
+            });
+            if !union {
+                offset += layout.size;
+            }
         }
         Ok(fields)
     }

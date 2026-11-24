@@ -1225,22 +1225,43 @@ impl TyCtxt {
     /// never exists by value. An unresolved variable reports `false`; the caller
     /// must resolve it first, as with [`TyCtxt::is_copy`].
     pub fn needs_drop(&self, ty: TyId) -> bool {
-        self.needs_drop_inner(ty, &mut FxHashSet::default())
+        self.needs_drop_with(ty, &ParamEnv::new())
     }
 
-    fn needs_drop_inner(&self, ty: TyId, visiting: &mut FxHashSet<(AdtId, SubstsId)>) -> bool {
+    /// Returns `true` if dropping a value of `ty` runs a destructor under `env`.
+    ///
+    /// A `Copy` parameter cannot run a destructor, so a `union Slot<T: Copy>`
+    /// has dropless fields. A union without a declared destructor never walks
+    /// its fields: every field was already required to be dropless, and a union
+    /// has no active-field tag at drop time.
+    pub fn needs_drop_with(&self, ty: TyId, env: &ParamEnv) -> bool {
+        self.needs_drop_inner(ty, env, &mut FxHashSet::default())
+    }
+
+    fn needs_drop_inner(
+        &self,
+        ty: TyId,
+        env: &ParamEnv,
+        visiting: &mut FxHashSet<(AdtId, SubstsId)>,
+    ) -> bool {
         match self.kind(ty) {
-            TyKind::Param(_) => true,
-            TyKind::Array { element, .. } => self.needs_drop_inner(element, visiting),
+            TyKind::Param(param) => !env.has_copy(param),
+            TyKind::Array { element, .. } => self.needs_drop_inner(element, env, visiting),
             TyKind::Tuple(tuple) => self
                 .tuple_elements(tuple)
                 .iter()
-                .any(|element| self.needs_drop_inner(*element, visiting)),
+                .any(|element| self.needs_drop_inner(*element, env, visiting)),
             TyKind::Adt { adt, args } => {
                 // A declared destructor answers before the fields: its glue runs
                 // the destructor and then drops the fields itself.
                 if self.drop_method(adt).is_some() {
                     return true;
+                }
+                if self.adts.borrow()[adt].is_union() {
+                    // A native union has no field drop glue by construction.
+                    // Validation rejects a droppable field before this query is
+                    // used for lowering or code generation.
+                    return false;
                 }
                 let key = (adt, args);
                 if !visiting.insert(key) {
@@ -1250,7 +1271,7 @@ impl TyCtxt {
                 let mut needs_drop = false;
                 for field in def.all_fields() {
                     let field_ty = self.substitute(field.ty, args);
-                    if self.needs_drop_inner(field_ty, visiting) {
+                    if self.needs_drop_inner(field_ty, env, visiting) {
                         needs_drop = true;
                         break;
                     }

@@ -41,6 +41,8 @@ pub enum ItemKind {
     Static(StaticDecl),
     /// A struct declaration.
     Struct(StructDecl),
+    /// A native union declaration.
+    Union(UnionDecl),
     /// An opaque type declared by `extern type Name;`.
     OpaqueType(OpaqueTypeDecl),
     /// A transparent type alias declared by `type Name = Type;`.
@@ -82,6 +84,25 @@ pub struct StructDecl {
     /// Bounds written after the header.
     pub where_clause: WhereClause,
     /// Fields in declaration order.
+    pub fields: Vec<FieldDeclId>,
+}
+
+/// A native union declaration.
+///
+/// Every field starts at offset zero and the fields overlap. The declaration is
+/// nominal: construction, access, layout, and drop rules are those of a union,
+/// not those of a struct or an enum.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnionDecl {
+    /// The union name.
+    pub name: Symbol,
+    /// The span of the name, for diagnostics that point at it.
+    pub name_span: Span,
+    /// Declared type parameters.
+    pub generics: GenericParams,
+    /// Bounds written after the header.
+    pub where_clause: WhereClause,
+    /// Fields in declaration order. They are named and all share offset zero.
     pub fields: Vec<FieldDeclId>,
 }
 

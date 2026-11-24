@@ -8,6 +8,7 @@ use seal_span::Span;
 use seal_ty::{InitState, TyId};
 
 use super::Checker;
+use super::PlaceMode;
 use super::flow::Flow;
 use crate::results::{PlaceProjection, PlaceRoot, ResolvedPlace};
 
@@ -109,6 +110,19 @@ impl Checker<'_> {
             .as_ref()
             .is_some_and(|place| self.place_state(place, flow) == InitState::Initialized);
 
+        // A union field write reinitializes the whole union, but only when the
+        // union still holds a value. Once it was moved, every field write is a
+        // use of the moved value; a whole-union assignment is the way back.
+        if plain
+            && let Some(place) = resolved.as_ref()
+            && place.root.is_local()
+            && !place.contains_deref()
+            && Self::innermost_union(place).is_some()
+            && self.place_state(place, flow) == InitState::Moved
+        {
+            self.report_unusable_place(place, flow, target_span);
+        }
+
         // A runtime index cannot prove which element is written, so the whole
         // array must already be initialized; otherwise the write would leave
         // the other elements in an unknown state.
@@ -138,17 +152,26 @@ impl Checker<'_> {
         }
         if !plain {
             if !initialized {
-                self.report_place_uninitialized(resolved.as_ref(), target_span);
+                match resolved.as_ref() {
+                    Some(place) if place.root.is_local() && !place.contains_deref() => {
+                        self.report_unusable_place(place, flow, target_span);
+                    }
+                    other => self.report_place_uninitialized(other, target_span),
+                }
             }
             self.check_assign_op(op, ty, span);
         }
 
+        // Active-field facts of the right-hand side must be captured before it
+        // is checked, because checking may move the local they describe.
+        let facts = self.active_facts(value, flow);
         self.check_expr(value, ty, flow);
         if let Some(place) = resolved
             && place.root.is_local()
             && !place.contains_custom_index()
         {
             flow.assign(place.root.def(), &place.path());
+            self.apply_active_facts(flow, place.root.def(), &place.path(), facts);
         }
         self.unit()
     }
@@ -235,7 +258,12 @@ impl Checker<'_> {
             .as_ref()
             .is_some_and(|place| self.place_state(place, flow) == InitState::Initialized)
         {
-            self.report_place_uninitialized(resolved.as_ref(), target_span);
+            match resolved.as_ref() {
+                Some(place) if place.root.is_local() && !place.contains_deref() => {
+                    self.report_unusable_place(place, flow, target_span);
+                }
+                other => self.report_place_uninitialized(other, target_span),
+            }
         }
         self.check_update_numeric(op, ty, span);
 
@@ -270,19 +298,60 @@ impl Checker<'_> {
             return;
         }
         let state = self.place_state(&place, flow);
-        if state != InitState::Initialized {
-            let text = self.place_text(&place);
-            let (message, help) = match state {
-                InitState::Moved => (
+        match state {
+            InitState::Initialized => {}
+            // A union field that is not the active one still has storage. The
+            // field-access gate reports the missing proof, because only it
+            // knows whether the access is a read, a borrow, or a write.
+            InitState::Inactive | InitState::UnionUnknown => {}
+            InitState::Moved => {
+                let text = self.place_text(&place);
+                self.error(
+                    codes::E3011,
+                    span,
                     format!("`{text}` was moved and cannot be used again"),
-                    "reassign the value before using it".to_owned(),
-                ),
-                _ => (
+                )
+                .help("reassign the value before using it")
+                .emit();
+            }
+            _ => {
+                let text = self.place_text(&place);
+                self.error(
+                    codes::E3011,
+                    span,
                     format!("`{text}` is possibly uninitialized"),
-                    format!("assign a value to `{text}` before reading it"),
-                ),
-            };
-            self.error(codes::E3011, span, message).help(help).emit();
+                )
+                .help(format!("assign a value to `{text}` before reading it"))
+                .emit();
+            }
+        }
+    }
+
+    /// Reports a place that cannot be used for a read-modify-write operation.
+    ///
+    /// A moved place and an uninitialized place both need a value before they
+    /// can be read; an inactive or unknown union field needs `unsafe` instead.
+    pub(super) fn report_unusable_place(&mut self, place: &ResolvedPlace, flow: &Flow, span: Span) {
+        match self.place_state(place, flow) {
+            InitState::Moved => {
+                let text = self.place_text(place);
+                self.error(
+                    codes::E3011,
+                    span,
+                    format!("`{text}` was moved and cannot be used again"),
+                )
+                .help("reassign the value before using it")
+                .emit();
+            }
+            InitState::Inactive | InitState::UnionUnknown => {
+                if let Some((_, field)) = Self::innermost_union(place) {
+                    let active = self.proven_active_field(place, flow);
+                    self.report_union_not_active(place, field, active, PlaceMode::Read, span);
+                } else {
+                    self.report_place_uninitialized(Some(place), span);
+                }
+            }
+            _ => self.report_place_uninitialized(Some(place), span),
         }
     }
 
@@ -304,7 +373,7 @@ impl Checker<'_> {
         let mut text = self.def_name(place.root.def()).to_owned();
         for projection in &place.projections {
             match projection {
-                PlaceProjection::Field(field) => {
+                PlaceProjection::Field(field) | PlaceProjection::UnionField(field) => {
                     text.push('.');
                     text.push_str(self.def_name(*field));
                 }

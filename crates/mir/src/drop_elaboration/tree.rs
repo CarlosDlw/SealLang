@@ -48,9 +48,12 @@ fn collect(tcx: &TyCtxt, ty: TyId, place: Place, nodes: &mut Vec<Place>, depth: 
     match tcx.kind(ty) {
         TyKind::Adt { adt, args } => {
             let definition = tcx.adt(adt);
-            // A declared destructor answers for the whole aggregate, and an
-            // enum's glue selects the active variant, so neither is expanded.
-            if definition.kind == AdtKind::Enum || tcx.drop_method(adt).is_some() {
+            // A declared destructor answers for the whole aggregate, an enum's
+            // glue selects the active variant, and a union's fields are dropless,
+            // so none of them is expanded into field drops.
+            if matches!(definition.kind, AdtKind::Enum | AdtKind::Union)
+                || tcx.drop_method(adt).is_some()
+            {
                 nodes.push(place);
                 return;
             }

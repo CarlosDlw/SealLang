@@ -284,6 +284,14 @@ impl Reachability<'_> {
                     self.check_field(*field);
                 }
             }
+            ItemKind::Union(declaration) => {
+                self.assert_span(declaration.name_span);
+                self.check_generics(&declaration.generics);
+                self.check_where(&declaration.where_clause);
+                for field in &declaration.fields {
+                    self.check_field(*field);
+                }
+            }
             ItemKind::Enum(declaration) => {
                 self.assert_span(declaration.name_span);
                 self.check_generics(&declaration.generics);

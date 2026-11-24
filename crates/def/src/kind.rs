@@ -15,6 +15,8 @@ pub enum DefKind {
     ExternStatic,
     /// A struct item.
     Struct,
+    /// A native union item.
+    Union,
     /// An opaque type declared by `extern type`.
     OpaqueType,
     /// A transparent type alias.
@@ -60,6 +62,7 @@ impl DefKind {
             Self::ExternFunction => "external function",
             Self::ExternStatic => "external static",
             Self::Struct => "struct",
+            Self::Union => "union",
             Self::OpaqueType => "opaque type",
             Self::TypeAlias => "type alias",
             Self::Enum => "enum",
@@ -87,6 +90,7 @@ mod tests {
         assert!(!DefKind::OpaqueType.is_local());
         assert!(!DefKind::TypeAlias.is_local());
         assert!(!DefKind::Enum.is_local());
+        assert!(!DefKind::Union.is_local());
         assert!(!DefKind::Variant.is_local());
         assert!(!DefKind::Trait.is_local());
         assert!(!DefKind::Const.is_local());
@@ -108,6 +112,7 @@ mod tests {
             DefKind::ExternFunction.description(),
             DefKind::ExternStatic.description(),
             DefKind::Struct.description(),
+            DefKind::Union.description(),
             DefKind::OpaqueType.description(),
             DefKind::TypeAlias.description(),
             DefKind::Enum.description(),

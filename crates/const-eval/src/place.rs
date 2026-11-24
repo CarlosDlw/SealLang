@@ -4,6 +4,7 @@
 //! the sub-value again from the allocation root and the type layout. This keeps
 //! the public value representation identical to what code generation consumes.
 
+use seal_def::DefId;
 use seal_layout::LayoutCtxt;
 use seal_ty::{TyCtxt, TyId, TyKind, VariantIdx};
 
@@ -14,6 +15,8 @@ use crate::value::{AllocId, ConstValue};
 pub enum PathStep {
     /// A struct or tuple-struct field, by declaration index.
     Field(usize),
+    /// A union's active field, by definition.
+    UnionField(DefId),
     /// A tuple element, by position.
     TupleField(usize),
     /// An enum variant field, by declaration index inside the variant.
@@ -55,19 +58,32 @@ impl ResolvedPlace {
 
 /// Returns the value at `path`, if the tree has that shape.
 pub(crate) fn read_at<'a>(root: &'a ConstValue, path: &[PathStep]) -> Option<&'a ConstValue> {
-    let mut value = root;
-    for step in path {
-        value = match (step, value) {
-            (PathStep::Field(index), ConstValue::Struct { fields, .. })
-            | (PathStep::VariantField(index), ConstValue::Variant { fields, .. }) => {
-                &fields.get(*index)?.1
+    let Some((step, rest)) = path.split_first() else {
+        return Some(root);
+    };
+    let next = match (step, root) {
+        (PathStep::Field(index), ConstValue::Struct { fields, .. })
+        | (PathStep::VariantField(index), ConstValue::Variant { fields, .. }) => {
+            &fields.get(*index)?.1
+        }
+        (
+            PathStep::UnionField(field),
+            ConstValue::Union {
+                field: active,
+                value: payload,
+                ..
+            },
+        ) => {
+            if field != active {
+                return None;
             }
-            (PathStep::TupleField(index), ConstValue::Tuple(elements)) => elements.get(*index)?,
-            (PathStep::Index(index), ConstValue::Array(elements)) => elements.get(*index)?,
-            _ => return None,
-        };
-    }
-    Some(value)
+            payload.as_ref()
+        }
+        (PathStep::TupleField(index), ConstValue::Tuple(elements)) => elements.get(*index)?,
+        (PathStep::Index(index), ConstValue::Array(elements)) => elements.get(*index)?,
+        _ => return None,
+    };
+    read_at(next, rest)
 }
 
 /// Returns the mutable value at `path`.
@@ -75,25 +91,52 @@ pub(crate) fn slot_at_mut<'a>(
     root: &'a mut ConstValue,
     path: &[PathStep],
 ) -> Option<&'a mut ConstValue> {
-    let mut value = root;
-    for step in path {
-        value = match (step, value) {
-            (PathStep::Field(index), ConstValue::Struct { fields, .. })
-            | (PathStep::VariantField(index), ConstValue::Variant { fields, .. }) => {
-                &mut fields.get_mut(*index)?.1
+    let Some((step, rest)) = path.split_first() else {
+        return Some(root);
+    };
+    let next = match (step, root) {
+        (PathStep::Field(index), ConstValue::Struct { fields, .. })
+        | (PathStep::VariantField(index), ConstValue::Variant { fields, .. }) => {
+            &mut fields.get_mut(*index)?.1
+        }
+        (
+            PathStep::UnionField(field),
+            ConstValue::Union {
+                field: active,
+                value: payload,
+                ..
+            },
+        ) => {
+            if field != active {
+                return None;
             }
-            (PathStep::TupleField(index), ConstValue::Tuple(elements)) => {
-                elements.get_mut(*index)?
-            }
-            (PathStep::Index(index), ConstValue::Array(elements)) => elements.get_mut(*index)?,
-            _ => return None,
-        };
-    }
-    Some(value)
+            &mut **payload
+        }
+        (PathStep::TupleField(index), ConstValue::Tuple(elements)) => elements.get_mut(*index)?,
+        (PathStep::Index(index), ConstValue::Array(elements)) => elements.get_mut(*index)?,
+        _ => return None,
+    };
+    slot_at_mut(next, rest)
 }
 
 /// Writes `new` at `path`, returning `false` if the tree has another shape.
+///
+/// A union field write is special: writing the active field replaces its value,
+/// and writing any other field makes that field active and replaces the payload.
+/// Both are sound because every union field starts at offset zero and the
+/// inactive value was never materialized.
 pub(crate) fn write_at(root: &mut ConstValue, path: &[PathStep], new: ConstValue) -> bool {
+    if let Some((PathStep::UnionField(field), prefix)) = path.split_last()
+        && let Some(ConstValue::Union {
+            field: active,
+            value,
+            ..
+        }) = slot_at_mut(root, prefix)
+    {
+        *active = *field;
+        **value = new;
+        return true;
+    }
     match slot_at_mut(root, path) {
         Some(slot) => {
             *slot = new;
@@ -131,6 +174,14 @@ pub(crate) fn locate_member(
     offset: u64,
 ) -> Option<Vec<PathStep>> {
     match (tcx.kind(ty), root) {
+        (TyKind::Adt { adt, args }, ConstValue::Union { field, value, .. }) => {
+            // Every union field starts at offset zero, so a view into the union
+            // always starts inside its active field.
+            let field_ty = tcx.field_ty(adt, args, *field)?;
+            let mut path = vec![PathStep::UnionField(*field)];
+            path.extend(locate(tcx, layout, value, field_ty, offset)?);
+            Some(path)
+        }
         (TyKind::Adt { adt, args }, ConstValue::Struct { fields, .. }) => {
             let layouts = layout.field_layouts_with(adt, args).ok()?;
             let adt = tcx.adt(adt);

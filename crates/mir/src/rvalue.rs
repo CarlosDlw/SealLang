@@ -315,6 +315,19 @@ pub enum AggregateKind {
         /// The complete type arguments of the instantiation.
         args: SubstsId,
     },
+    /// A union with exactly one initialized field.
+    ///
+    /// The named field is the active member of the new value; every field
+    /// starts at offset zero, so `fields` carries one operand stored at the
+    /// union base. Validation rejects any other count.
+    Union {
+        /// The union definition.
+        adt: DefId,
+        /// The field the literal initializes.
+        field: DefId,
+        /// The complete type arguments of the instantiation.
+        args: SubstsId,
+    },
 }
 
 /// An expression that produces a value and can be assigned to a place.

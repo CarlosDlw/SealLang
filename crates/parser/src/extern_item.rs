@@ -5,8 +5,8 @@
 //! so an external signature is never a second kind of type syntax.
 
 use seal_ast::{
-    ExternBlockDecl, ExternFnDecl, ExternStaticDecl, ItemId, ItemKind, LinkDirective, LinkName,
-    Modifiers, OpaqueTypeDecl, ParamId, StructDecl, TypeId,
+    ExternBlockDecl, ExternFnDecl, ExternStaticDecl, FieldDeclId, ItemId, ItemKind, LinkDirective,
+    LinkName, Modifiers, OpaqueTypeDecl, ParamId, StructDecl, TypeId,
 };
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
@@ -24,7 +24,9 @@ impl Parser<'_> {
         self.at_name("extern")
             && match self.peek_kind() {
                 Some(TokenKind::Str(_)) | Some(TokenKind::Struct) => true,
-                Some(TokenKind::Ident(name)) => self.interner.resolve(name) == "type",
+                Some(TokenKind::Ident(name)) => {
+                    matches!(self.interner.resolve(name), "type" | "union")
+                }
                 _ => false,
             }
     }
@@ -37,6 +39,22 @@ impl Parser<'_> {
         if self.at(TokenKind::Struct) {
             self.item_modifiers = modifiers;
             return self.parse_extern_struct(start);
+        }
+        if self.at_name("union") {
+            self.item_modifiers = Modifiers::none();
+            self.error(
+                codes::E1015,
+                self.current_span(),
+                "`extern union` is not a native union declaration",
+            )
+            .help("write `union Name { ... }` for a Seal union; C unions belong to the external ABI surface")
+            .emit();
+            self.bump();
+            self.skip_declaration();
+            let span = start.cover(self.previous_span());
+            return self
+                .builder
+                .push_item_with_modifiers(ItemKind::Error, span, Modifiers::none());
         }
         if self.at_name("type") {
             self.item_modifiers = modifiers;
@@ -145,17 +163,12 @@ impl Parser<'_> {
         )
     }
 
-    /// Parses the braced field list shared by `struct` and `extern struct`.
-    pub(crate) fn parse_struct_body(
-        &mut self,
-        start: Span,
-        name: Symbol,
-        name_span: Span,
-        generics: seal_ast::GenericParams,
-        where_clause: seal_ast::WhereClause,
-        is_extern: bool,
-    ) -> ItemId {
-        let _ = self.expect(TokenKind::LBrace, "`{` after the struct name");
+    /// Parses a braced named-field list shared by structs and unions.
+    pub(crate) fn parse_named_field_list(&mut self, construct: &str) -> Vec<FieldDeclId> {
+        let _ = self.expect(
+            TokenKind::LBrace,
+            &format!("`{{` after the {construct} name"),
+        );
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
@@ -165,9 +178,11 @@ impl Parser<'_> {
                 self.error(
                     codes::E2085,
                     self.current_span(),
-                    "a struct field cannot have a `cfg` condition",
+                    format!("a {construct} field cannot have a `cfg` condition"),
                 )
-                .help("place `cfg` on the struct or on the code that uses the field")
+                .help(format!(
+                    "place `cfg` on the {construct} or on the code that uses the field"
+                ))
                 .emit();
             }
             if field_modifiers.is_test {
@@ -214,7 +229,21 @@ impl Parser<'_> {
             self.ensure_progress(before);
         }
 
-        let _ = self.expect(TokenKind::RBrace, "`}` to close the struct");
+        let _ = self.expect(TokenKind::RBrace, &format!("`}}` to close the {construct}"));
+        fields
+    }
+
+    /// Parses the braced field list shared by `struct` and `extern struct`.
+    pub(crate) fn parse_struct_body(
+        &mut self,
+        start: Span,
+        name: Symbol,
+        name_span: Span,
+        generics: seal_ast::GenericParams,
+        where_clause: seal_ast::WhereClause,
+        is_extern: bool,
+    ) -> ItemId {
+        let fields = self.parse_named_field_list("struct");
         let span = start.cover(self.previous_span());
         self.builder.push_item_with_modifiers(
             ItemKind::Struct(StructDecl {

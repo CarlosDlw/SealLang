@@ -1,9 +1,10 @@
 //! Typed constant values and compiler-owned allocations.
 //!
-//! Seal has no unions, so a constant is a typed tree rather than a byte blob.
-//! Raw pointers are explicit values, including allocation provenance and
-//! mutability, and the tree keeps every value form available to validation and
-//! LLVM lowering.
+//! A constant is a typed tree rather than a byte blob. A union stores only its
+//! active member, because the inactive bytes were never written with a value of
+//! their type. Raw pointers are explicit values, including allocation
+//! provenance and mutability, and the tree keeps every value form available to
+//! validation and LLVM lowering.
 
 use seal_def::DefId;
 use seal_index::{IndexVec, newtype_index};
@@ -50,6 +51,17 @@ pub enum ConstValue {
         args: SubstsId,
         /// Every field, in declaration order.
         fields: Vec<(DefId, ConstValue)>,
+    },
+    /// A union holding exactly one active field.
+    Union {
+        /// The union definition.
+        adt: DefId,
+        /// The complete type arguments of the instantiation.
+        args: SubstsId,
+        /// The active field.
+        field: DefId,
+        /// The active field's value.
+        value: Box<ConstValue>,
     },
     /// One enum variant, with every field in declaration order.
     Variant {

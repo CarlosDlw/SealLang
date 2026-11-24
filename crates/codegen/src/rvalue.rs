@@ -1294,7 +1294,62 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             AggregateKind::Variant { adt, variant, args } => {
                 self.variant_aggregate(adt, variant, args, fields)
             }
+            AggregateKind::Union { adt, field, args } => {
+                self.union_aggregate(adt, field, args, fields)
+            }
         }
+    }
+
+    /// Builds a union with its active field stored at offset zero.
+    ///
+    /// The declared LLVM type is an alignment anchor plus a byte payload, so the
+    /// field is stored at the start of the payload and the whole union value is
+    /// loaded back. Exactly one field is an invariant: type checking already
+    /// rejected any other count.
+    fn union_aggregate(
+        &self,
+        def: DefId,
+        field: DefId,
+        args: SubstsId,
+        fields: &[(DefId, seal_mir::Operand)],
+    ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+        if fields.len() != 1 || fields[0].0 != field {
+            return Err(CodegenError::internal(
+                "a union aggregate must initialize exactly its active field",
+            ));
+        }
+        let adt = self.adt_of(def)?;
+        let definition = self.tcx.adt(adt);
+        if !definition.is_union() {
+            return Err(CodegenError::internal(format!(
+                "union aggregate {def:?} names the non-union {adt:?}"
+            )));
+        }
+        if !definition
+            .fields
+            .iter()
+            .any(|candidate| candidate.def == field)
+        {
+            return Err(CodegenError::internal(format!(
+                "field {field:?} does not belong to union {adt:?}"
+            )));
+        }
+        let union_type = self.mapper.adt(adt, args)?;
+        let storage = self.entry_alloca(union_type.into(), "union.value")?;
+        let payload = self.build(
+            self.builder
+                .build_struct_gep(union_type, storage, 1, "union.payload"),
+            "union payload",
+        )?;
+        let value = self.load_operand(&fields[0].1)?;
+        self.build(
+            self.builder.build_store(payload, value),
+            "union field store",
+        )?;
+        self.build(
+            self.builder.build_load(union_type, storage, "union.load"),
+            "union load",
+        )
     }
 
     fn struct_aggregate(

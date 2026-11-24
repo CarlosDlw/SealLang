@@ -113,6 +113,16 @@ impl Checker<'_> {
             self.report_mutable_borrow(operand);
             return self.error_ty();
         }
+        // An exclusive borrow can replace the active field of any union it
+        // reaches, so every proven field at or below the borrowed place stops
+        // being proven. The path already stops at a dynamic index, which
+        // conservatively clears the whole indexed aggregate.
+        if kind.is_exclusive()
+            && let Some(place) = self.results.place(operand).cloned()
+            && place.root.is_local()
+        {
+            flow.invalidate_unions(place.root.def(), &place.path());
+        }
 
         // An array reference coerces to a slice reference when the context
         // requires one. The coercion is driven by the expected type, so

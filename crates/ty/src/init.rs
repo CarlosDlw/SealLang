@@ -29,8 +29,10 @@ use crate::kind::TyKind;
 /// state of the whole array then covers the access conservatively.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PathElem {
-    /// A named struct field.
+    /// A named struct or union field.
     Field(DefId),
+    /// A union field, which also selects the union's active member.
+    UnionField(DefId),
     /// A tuple element, named by its zero-based position.
     TupleField(u32),
     /// A constant array index.
@@ -50,12 +52,18 @@ pub enum InitState {
     PartiallyMoved,
     /// The place itself was moved out.
     Moved,
+    /// The field exists, but another field of the same union is active.
+    Inactive,
+    /// The union is initialized, but its active field is not proven.
+    UnionUnknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Initialized,
     Moved,
+    UnionActive(DefId),
+    UnionUnknown,
 }
 
 /// Definite-initialization facts for a set of move paths.
@@ -80,12 +88,171 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
 
     /// Records that `root` plus `path` is initialized, covering descendants.
     pub fn assign(&mut self, root: K, path: &[PathElem]) {
+        if let Some(PathElem::UnionField(field)) = path.last() {
+            self.assign_union(root, &path[..path.len() - 1], *field);
+            return;
+        }
         self.set(root, path, Entry::Initialized);
     }
 
+    /// Records that the union at `union_path` has `field` active.
+    pub fn assign_union(&mut self, root: K, union_path: &[PathElem], field: DefId) {
+        self.set(root, union_path, Entry::UnionActive(field));
+    }
+
+    /// Records that the union at `union_path` is initialized but has no proven
+    /// active field.
+    pub fn assign_union_unknown(&mut self, root: K, union_path: &[PathElem]) {
+        self.set(root, union_path, Entry::UnionUnknown);
+    }
+
     /// Records that `root` plus `path` was moved out.
+    ///
+    /// Moving any field of a union moves the whole union: all fields share one
+    /// storage region.
     pub fn move_out(&mut self, root: K, path: &[PathElem]) {
-        self.set(root, path, Entry::Moved);
+        let effective = path
+            .iter()
+            .rposition(|element| matches!(element, PathElem::UnionField(_)))
+            .map_or(path, |index| &path[..index]);
+        self.set(root, effective, Entry::Moved);
+    }
+
+    /// Copies every recorded fact at or below `source_path` to `destination`.
+    pub fn copy_subtree(
+        &mut self,
+        destination: K,
+        destination_path: &[PathElem],
+        source: K,
+        source_path: &[PathElem],
+    ) {
+        let Some(paths) = self.entries.get(&source).cloned() else {
+            return;
+        };
+        let mut copied = Vec::new();
+        for (path, entry) in paths {
+            if path.len() < source_path.len() || !path.starts_with(source_path) {
+                continue;
+            }
+            let mut target = destination_path.to_vec();
+            target.extend_from_slice(&path[source_path.len()..]);
+            copied.push((target, entry));
+        }
+        copied.sort_by_key(|(path, _)| path.len());
+        for (path, entry) in copied {
+            self.set(destination, &path, entry);
+        }
+    }
+
+    /// Records that every union at or below `path` lost its proven active
+    /// field.
+    ///
+    /// An exclusive borrow can replace the active field without a write, so
+    /// the field it selected is no longer proven. A path that selects a union
+    /// field invalidates the outermost union it belongs to, because all fields
+    /// of a union share the same bytes; a path that names an aggregate clears
+    /// every union fact stored inside it.
+    pub fn invalidate_unions(&mut self, root: K, path: &[PathElem]) {
+        if let Some(index) = path
+            .iter()
+            .position(|element| matches!(element, PathElem::UnionField(_)))
+        {
+            let union_path = &path[..index];
+            if matches!(
+                self.nearest(root, union_path),
+                Some(Entry::Initialized | Entry::UnionActive(_) | Entry::UnionUnknown)
+            ) {
+                self.assign_union_unknown(root, union_path);
+            }
+            return;
+        }
+
+        if let Some(paths) = self.entries.get_mut(&root) {
+            // What is invalidated is the proof of which field is active, not
+            // the presence of the value: the union keeps holding its bytes.
+            // Every removed activity fact becomes an initialized one, so a
+            // later read reports the unknown active field instead of a missing
+            // value.
+            let mut invalidated = Vec::new();
+            paths.retain(|existing, entry| {
+                let at_or_below = existing.as_ref() == path
+                    || (existing.len() > path.len() && existing.starts_with(path));
+                if at_or_below && matches!(entry, Entry::UnionActive(_) | Entry::UnionUnknown) {
+                    invalidated.push(existing.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            for existing in invalidated {
+                paths.insert(existing, Entry::Initialized);
+            }
+            if paths.is_empty() {
+                self.entries.remove(&root);
+            }
+        }
+    }
+
+    /// Drops every recorded fact at or below `path`.
+    pub fn clear(&mut self, root: K, path: &[PathElem]) {
+        if let Some(paths) = self.entries.get_mut(&root) {
+            paths.retain(|existing, _| {
+                !(existing.as_ref() == path
+                    || (existing.len() > path.len() && existing.starts_with(path)))
+            });
+            if paths.is_empty() {
+                self.entries.remove(&root);
+            }
+        }
+    }
+
+    /// Returns every proven union-active fact at or below `base_path`,
+    /// relative to that path.
+    ///
+    /// Only active-field facts are copied between places. A whole assignment
+    /// already records the destination as initialized, so initialization and
+    /// move facts would add nothing, and copying a `Moved` fact would wrongly
+    /// claim that the destination was consumed.
+    pub fn union_facts(&self, root: K, base_path: &[PathElem]) -> Vec<(Vec<PathElem>, DefId)> {
+        let Some(paths) = self.entries.get(&root) else {
+            return Vec::new();
+        };
+        let mut facts = Vec::new();
+        for (path, entry) in paths {
+            if let Entry::UnionActive(field) = entry
+                && path.len() >= base_path.len()
+                && path.starts_with(base_path)
+            {
+                facts.push((path[base_path.len()..].to_vec(), *field));
+            }
+        }
+        facts.sort_by_key(|(path, _)| path.len());
+        facts
+    }
+
+    /// Returns every root that carries at least one union activity fact.
+    ///
+    /// A loop body is checked on a copy of the flow, so the facts it records
+    /// never reach the exit. Callers compare the roots of both copies to drop
+    /// every fact the loop could have changed.
+    pub fn union_roots(&self) -> FxHashSet<K> {
+        self.entries
+            .iter()
+            .filter(|(_, paths)| {
+                paths
+                    .values()
+                    .any(|entry| matches!(entry, Entry::UnionActive(_) | Entry::UnionUnknown))
+            })
+            .map(|(root, _)| *root)
+            .collect()
+    }
+
+    /// Returns the proven active field of the union at `union_path`.
+    pub fn union_active(&self, root: K, union_path: &[PathElem]) -> Option<DefId> {
+        match self.nearest(root, union_path) {
+            Some(Entry::UnionActive(field)) => Some(field),
+            _ => None,
+        }
     }
 
     fn set(&mut self, root: K, path: &[PathElem], entry: Entry) {
@@ -99,6 +266,22 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     /// `root_ty` is the type of the place before any field is applied; it is
     /// needed to know which fields a whole read must cover.
     pub fn state(&self, root: K, path: &[PathElem], tcx: &TyCtxt, root_ty: TyId) -> InitState {
+        // A union field is readable only when the union holding it carries a
+        // value. The field itself has no separate initialization state, so the
+        // union prefix decides the presence of storage and the active fact
+        // decides which field that storage holds.
+        if let Some(index) = path
+            .iter()
+            .rposition(|element| matches!(element, PathElem::UnionField(_)))
+        {
+            return match self.state(root, &path[..index], tcx, root_ty) {
+                InitState::Initialized => self
+                    .union_field_state(root, path)
+                    .unwrap_or(InitState::UnionUnknown),
+                InitState::PartiallyMoved => InitState::PartiallyMoved,
+                other => other,
+            };
+        }
         match self.nearest(root, path) {
             Some(Entry::Moved) => InitState::Moved,
             Some(Entry::Initialized) => {
@@ -108,6 +291,17 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
                     InitState::Initialized
                 }
             }
+            Some(Entry::UnionActive(field)) => {
+                let entry_len = self.nearest_len(root, path).unwrap_or(0);
+                match path.get(entry_len) {
+                    Some(PathElem::UnionField(selected)) if *selected != field => {
+                        InitState::Inactive
+                    }
+                    _ if self.descendant_moved(root, path) => InitState::PartiallyMoved,
+                    _ => InitState::Initialized,
+                }
+            }
+            Some(Entry::UnionUnknown) => InitState::UnionUnknown,
             None => {
                 let ty = place_type(tcx, root_ty, path).unwrap_or_else(|| tcx.error_ty());
                 if matches!(
@@ -124,6 +318,31 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
                     InitState::Uninitialized
                 }
             }
+        }
+    }
+
+    fn nearest_len(&self, root: K, path: &[PathElem]) -> Option<usize> {
+        let paths = self.entries.get(&root)?;
+        (0..=path.len())
+            .rev()
+            .find(|len| paths.contains_key(&path[..*len]))
+    }
+
+    /// Returns the state of the last union field in `path` when the union that
+    /// holds it is initialized. The active fact lives at the union prefix, not
+    /// at the field.
+    fn union_field_state(&self, root: K, path: &[PathElem]) -> Option<InitState> {
+        let (index, field) = path
+            .iter()
+            .enumerate()
+            .rfind(|(_, element)| matches!(element, PathElem::UnionField(_)))?;
+        let PathElem::UnionField(field) = field else {
+            return None;
+        };
+        match self.union_active(root, &path[..index]) {
+            Some(active) if active == *field => Some(InitState::Initialized),
+            Some(_) => Some(InitState::Inactive),
+            None => Some(InitState::UnionUnknown),
         }
     }
 
@@ -152,12 +371,17 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
                     for path in paths {
                         let entry = match (left.get(path), right.get(path)) {
                             (Some(a), Some(b)) if a == b => *a,
-                            (Some(_), Some(_)) => Entry::Moved,
-                            (Some(Entry::Moved), None) | (None, Some(Entry::Moved)) => Entry::Moved,
-                            // Initialized on one side only: not definite.
-                            (Some(Entry::Initialized), None) | (None, Some(Entry::Initialized)) => {
-                                continue;
+                            // A move on either side leaves the merged point able
+                            // to observe the moved value.
+                            (Some(Entry::Moved), Some(_)) | (Some(_), Some(Entry::Moved)) => {
+                                Entry::Moved
                             }
+                            // Two different union facts (different active fields,
+                            // or active against unknown) agree on nothing.
+                            (Some(_), Some(_)) => Entry::UnionUnknown,
+                            (Some(Entry::Moved), None) | (None, Some(Entry::Moved)) => Entry::Moved,
+                            // Initialized or active on one side only: not definite.
+                            (Some(_), None) | (None, Some(_)) => continue,
                             (None, None) => continue,
                         };
                         merged.insert(path.clone(), entry);
@@ -227,6 +451,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
         match self.nearest(root, path) {
             Some(Entry::Moved) => return false,
             Some(Entry::Initialized) => return !self.descendant_moved(root, path),
+            Some(Entry::UnionActive(_)) | Some(Entry::UnionUnknown) => return true,
             None => {}
         }
 
@@ -237,6 +462,10 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
                     return false;
                 }
                 let def = tcx.adt(adt);
+                if def.is_union() {
+                    visiting.remove(&key);
+                    return false;
+                }
                 if def.fields.is_empty() {
                     visiting.remove(&key);
                     return false;
@@ -284,7 +513,8 @@ pub fn place_type(tcx: &TyCtxt, root_ty: TyId, path: &[PathElem]) -> Option<TyId
     let mut ty = root_ty;
     for element in path {
         match (tcx.kind(ty), element) {
-            (TyKind::Adt { adt, args }, PathElem::Field(field)) => {
+            (TyKind::Adt { adt, args }, PathElem::Field(field))
+            | (TyKind::Adt { adt, args }, PathElem::UnionField(field)) => {
                 ty = tcx.field_ty(adt, args, *field)?;
             }
             (TyKind::Tuple(tuple), PathElem::TupleField(index)) => {
@@ -573,5 +803,318 @@ mod tests {
             Some(int)
         );
         assert_eq!(super::place_type(&ctxt, array, &[PathElem::Index(2)]), None);
+    }
+
+    /// Builds `union Value { a: i32, b: i32 }` for the active-field tests.
+    fn value_union(ctxt: &TyCtxt, interner: &Interner) -> (TyId, AdtId) {
+        let adt = ctxt.push_adt(def(0), interner.intern("Value"), crate::AdtKind::Union);
+        let int = ctxt.int_ty(IntTy::I32);
+        ctxt.fill_adt(
+            adt,
+            vec![
+                FieldDef {
+                    def: def(1),
+                    name: Some(interner.intern("a")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(2),
+                    name: Some(interner.intern("b")),
+                    ty: int,
+                },
+            ],
+        );
+        (ctxt.adt_ty(adt), adt)
+    }
+
+    #[test]
+    fn a_union_construction_records_its_active_field() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let mut init: InitPaths<DefId> = InitPaths::new();
+        init.assign_union(def(9), &[], def(1));
+
+        assert_eq!(
+            init.state(def(9), &[], &ctxt, value),
+            InitState::Initialized
+        );
+        assert_eq!(init.union_active(def(9), &[]), Some(def(1)));
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(1))], &ctxt, value),
+            InitState::Initialized
+        );
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(2))], &ctxt, value),
+            InitState::Inactive
+        );
+    }
+
+    #[test]
+    fn writing_a_field_selects_it_as_the_new_active_one() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let mut init: InitPaths<DefId> = InitPaths::new();
+        init.assign_union(def(9), &[], def(1));
+        init.assign(def(9), &[PathElem::UnionField(def(2))]);
+
+        assert_eq!(init.union_active(def(9), &[]), Some(def(2)));
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(2))], &ctxt, value),
+            InitState::Initialized
+        );
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(1))], &ctxt, value),
+            InitState::Inactive
+        );
+    }
+
+    #[test]
+    fn moving_an_active_field_moves_the_whole_union() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let mut init: InitPaths<DefId> = InitPaths::new();
+        init.assign_union(def(9), &[], def(1));
+        init.move_out(def(9), &[PathElem::UnionField(def(1))]);
+
+        assert_eq!(init.state(def(9), &[], &ctxt, value), InitState::Moved);
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(1))], &ctxt, value),
+            InitState::Moved
+        );
+        assert_eq!(init.union_active(def(9), &[]), None);
+    }
+
+    #[test]
+    fn joining_the_same_active_field_keeps_the_proof() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let mut left: InitPaths<DefId> = InitPaths::new();
+        left.assign_union(def(9), &[], def(1));
+        let right = left.clone();
+        left.join(&right);
+
+        assert_eq!(left.union_active(def(9), &[]), Some(def(1)));
+        assert_eq!(
+            left.state(def(9), &[PathElem::UnionField(def(2))], &ctxt, value),
+            InitState::Inactive
+        );
+    }
+
+    #[test]
+    fn joining_different_active_fields_leaves_the_field_unknown() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let mut left: InitPaths<DefId> = InitPaths::new();
+        left.assign_union(def(9), &[], def(1));
+        let mut right: InitPaths<DefId> = InitPaths::new();
+        right.assign_union(def(9), &[], def(2));
+        left.join(&right);
+
+        assert_eq!(left.union_active(def(9), &[]), None);
+        assert_eq!(
+            left.state(def(9), &[PathElem::UnionField(def(1))], &ctxt, value),
+            InitState::UnionUnknown
+        );
+        assert_eq!(
+            left.state(def(9), &[PathElem::UnionField(def(2))], &ctxt, value),
+            InitState::UnionUnknown
+        );
+    }
+
+    #[test]
+    fn an_exclusive_borrow_makes_the_union_field_unknown() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let mut init: InitPaths<DefId> = InitPaths::new();
+        init.assign_union(def(9), &[], def(1));
+        init.invalidate_unions(def(9), &[PathElem::UnionField(def(1))]);
+
+        assert_eq!(init.union_active(def(9), &[]), None);
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(1))], &ctxt, value),
+            InitState::UnionUnknown
+        );
+        // The union still holds a value; only the proof of which field is
+        // active is gone, which is exactly what `UnionUnknown` records.
+        assert_eq!(
+            init.state(def(9), &[], &ctxt, value),
+            InitState::UnionUnknown
+        );
+        // The union itself keeps `Initialized` when the invalidation names the
+        // whole place instead of one field.
+        let mut whole: InitPaths<DefId> = InitPaths::new();
+        whole.assign_union(def(9), &[], def(1));
+        whole.invalidate_unions(def(9), &[]);
+        assert_eq!(whole.union_active(def(9), &[]), None);
+    }
+
+    #[test]
+    fn an_exclusive_borrow_of_the_whole_union_keeps_it_initialized() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let mut init: InitPaths<DefId> = InitPaths::new();
+        init.assign_union(def(9), &[], def(1));
+        init.invalidate_unions(def(9), &[]);
+
+        assert_eq!(
+            init.state(def(9), &[], &ctxt, value),
+            InitState::Initialized
+        );
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(1))], &ctxt, value),
+            InitState::UnionUnknown
+        );
+    }
+
+    #[test]
+    fn bitwise_rules_track_a_union_inside_a_struct_and_an_array() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let holder = ctxt.push_adt(def(20), interner.intern("Holder"), crate::AdtKind::Struct);
+        ctxt.fill_adt(
+            holder,
+            vec![FieldDef {
+                def: def(21),
+                name: Some(interner.intern("value")),
+                ty: value,
+            }],
+        );
+        let holder = ctxt.adt_ty(holder);
+        let array = ctxt.array_ty(value, 2);
+
+        let mut init: InitPaths<DefId> = InitPaths::new();
+        init.assign(def(9), &[]);
+        init.assign_union(def(9), &[PathElem::Field(def(21))], def(2));
+        assert_eq!(
+            init.state(
+                def(9),
+                &[PathElem::Field(def(21)), PathElem::UnionField(def(2))],
+                &ctxt,
+                holder
+            ),
+            InitState::Initialized
+        );
+        assert_eq!(
+            init.state(
+                def(9),
+                &[PathElem::Field(def(21)), PathElem::UnionField(def(1))],
+                &ctxt,
+                holder
+            ),
+            InitState::Inactive
+        );
+        // Parent-first seeding: the containing struct is initialized as a
+        // whole, so the union path itself is readable.
+        assert_eq!(
+            init.state(def(9), &[PathElem::Field(def(21))], &ctxt, holder),
+            InitState::Initialized
+        );
+
+        init.assign_union(def(9), &[PathElem::Index(1)], def(1));
+        assert_eq!(
+            init.state(
+                def(9),
+                &[PathElem::Index(1), PathElem::UnionField(def(1))],
+                &ctxt,
+                array
+            ),
+            InitState::Initialized
+        );
+        assert_eq!(
+            init.state(
+                def(9),
+                &[PathElem::Index(0), PathElem::UnionField(def(1))],
+                &ctxt,
+                array
+            ),
+            InitState::UnionUnknown
+        );
+    }
+
+    #[test]
+    fn a_whole_assignment_evicts_the_stale_active_fact() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let mut init: InitPaths<DefId> = InitPaths::new();
+        init.assign_union(def(9), &[], def(1));
+        init.assign(def(9), &[]);
+
+        assert_eq!(
+            init.state(def(9), &[], &ctxt, value),
+            InitState::Initialized
+        );
+        // A whole-value assignment says nothing about which field is active.
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(1))], &ctxt, value),
+            InitState::UnionUnknown
+        );
+    }
+
+    #[test]
+    fn an_uninitialized_union_has_no_readable_field() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let init: InitPaths<DefId> = InitPaths::new();
+        assert_eq!(
+            init.state(def(9), &[], &ctxt, value),
+            InitState::Uninitialized
+        );
+        assert_eq!(
+            init.state(def(9), &[PathElem::UnionField(def(1))], &ctxt, value),
+            InitState::Uninitialized
+        );
+    }
+
+    #[test]
+    fn union_facts_are_relative_to_the_queried_base() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        let holder = ctxt.push_adt(def(20), interner.intern("Holder"), crate::AdtKind::Struct);
+        ctxt.fill_adt(
+            holder,
+            vec![FieldDef {
+                def: def(21),
+                name: Some(interner.intern("value")),
+                ty: value,
+            }],
+        );
+        let mut init: InitPaths<DefId> = InitPaths::new();
+        init.assign(def(9), &[]);
+        init.assign_union(def(9), &[PathElem::Field(def(21))], def(1));
+
+        assert_eq!(
+            init.union_facts(def(9), &[PathElem::Field(def(21))]),
+            vec![(Vec::new(), def(1))]
+        );
+        assert_eq!(
+            init.union_facts(def(9), &[]),
+            vec![(vec![PathElem::Field(def(21))], def(1))]
+        );
+    }
+
+    #[test]
+    fn union_place_types_substitute_the_field() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (value, _) = value_union(&ctxt, &interner);
+        assert_eq!(
+            super::place_type(&ctxt, value, &[PathElem::UnionField(def(1))]),
+            Some(ctxt.int_ty(IntTy::I32))
+        );
+        assert_eq!(
+            super::place_type(&ctxt, value, &[PathElem::UnionField(def(9))]),
+            None
+        );
     }
 }

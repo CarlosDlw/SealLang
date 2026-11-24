@@ -189,6 +189,11 @@ impl Checker<'_> {
         self.hir.ty_ctxt().is_copy_with(ty, &self.env)
     }
 
+    /// Returns `true` when dropping `ty` runs a destructor under `env`.
+    pub(super) fn needs_drop(&self, ty: TyId) -> bool {
+        self.hir.ty_ctxt().needs_drop_with(ty, &self.env)
+    }
+
     /// Returns `true` if `ty` is `Copy` under `env`.
     pub(super) fn is_copy_with(&self, ty: TyId, env: &seal_ty::ParamEnv) -> bool {
         self.hir.ty_ctxt().is_copy_with(ty, env)

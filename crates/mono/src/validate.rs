@@ -698,7 +698,9 @@ fn check_rvalue(
         }
         Rvalue::Aggregate { kind, fields } => {
             let arguments = match *kind {
-                AggregateKind::Struct { args, .. } | AggregateKind::Variant { args, .. } => args,
+                AggregateKind::Struct { args, .. }
+                | AggregateKind::Variant { args, .. }
+                | AggregateKind::Union { args, .. } => args,
             };
             for argument in tcx.substs_args(arguments) {
                 check_type(tcx, instance, argument)?;
@@ -1109,6 +1111,7 @@ fn check_const_value(
             }
             Ok(())
         }
+        ConstValue::Union { value, .. } => check_const_value(program, constants, value),
         ConstValue::Int { .. }
         | ConstValue::Float { .. }
         | ConstValue::Bool(_)

@@ -154,7 +154,43 @@ impl Checker<'_> {
         self.checking_place_base = checking_place_base;
 
         self.finalize_closure(closure);
+        self.apply_capture_effects(closure, flow);
         self.closure_ty(closure)
+    }
+
+    /// Applies the captures of `closure` to the enclosing flow.
+    ///
+    /// A capture follows the borrow or move the closure makes of the local, so
+    /// a value moved into the environment is gone and an exclusive capture
+    /// invalidates every active union fact of the captured local: the closure
+    /// may write through its `&mut` at any later call.
+    fn apply_capture_effects(&mut self, closure: DefId, flow: &mut Flow) {
+        let Some(definition) = self.hir.closure(closure).cloned() else {
+            return;
+        };
+        let Some(info) = self.results.closure_info(closure).cloned() else {
+            return;
+        };
+        for (index, capture) in definition.captures.iter().enumerate() {
+            let CaptureSource::Local(origin) = capture.source else {
+                continue;
+            };
+            let Some(capture) = info.captures.get(index) else {
+                continue;
+            };
+            match capture.storage {
+                // A `move` capture copies a `Copy` value instead of consuming it,
+                // so only a non-`Copy` capture leaves the local unusable.
+                CaptureStorage::Value => {
+                    let value_ty = self.resolve_deep(capture.value_ty);
+                    if !self.is_copy(value_ty) {
+                        flow.move_out(origin, &[]);
+                    }
+                }
+                CaptureStorage::Exclusive => flow.invalidate_unions(origin, &[]),
+                CaptureStorage::Shared => {}
+            }
+        }
     }
 
     /// Returns the closure definition named by `ty`, if it is a closure value.

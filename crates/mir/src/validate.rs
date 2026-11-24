@@ -143,6 +143,32 @@ pub enum ValidationError {
         /// The number of type arguments recorded on the literal.
         found: usize,
     },
+    /// A union aggregate does not initialize exactly one field.
+    UnionAggregateFieldCount {
+        /// The block holding the aggregate.
+        block: BasicBlockId,
+        /// The number of fields recorded on the aggregate.
+        found: usize,
+    },
+    /// A union aggregate names a field the union does not declare.
+    UnionAggregateFieldMissing {
+        /// The block holding the aggregate.
+        block: BasicBlockId,
+        /// The field recorded on the aggregate.
+        field: DefId,
+    },
+    /// A union aggregate's kind names a non-union definition.
+    UnionAggregateNotUnion {
+        /// The block holding the aggregate.
+        block: BasicBlockId,
+        /// The definition recorded on the aggregate.
+        adt: DefId,
+    },
+    /// A union aggregate's field list disagrees with its kind.
+    UnionAggregateFieldMismatch {
+        /// The block holding the aggregate.
+        block: BasicBlockId,
+    },
     /// A known method receives a type parameter by value.
     ///
     /// Such a receiver only exists behind a bound: the implementation is
@@ -464,6 +490,22 @@ impl fmt::Display for ValidationError {
             } => write!(
                 f,
                 "aggregate {adt:?} takes {expected} type argument(s) but {found} were recorded"
+            ),
+            Self::UnionAggregateFieldCount { block, found } => write!(
+                f,
+                "block {block:?} builds a union with {found} field(s), but exactly one is active"
+            ),
+            Self::UnionAggregateFieldMissing { block, field } => write!(
+                f,
+                "block {block:?} builds a union with field {field:?}, which the union does not declare"
+            ),
+            Self::UnionAggregateNotUnion { block, adt } => write!(
+                f,
+                "block {block:?} builds a union aggregate for the non-union definition {adt:?}"
+            ),
+            Self::UnionAggregateFieldMismatch { block } => write!(
+                f,
+                "block {block:?} builds a union whose field list disagrees with its aggregate kind"
             ),
             Self::ParamReceiverOnDirectCall { block } => write!(
                 f,
@@ -1194,7 +1236,8 @@ pub(crate) fn place_ty_with(hir: &Hir, place: &Place, local_ty: impl Fn(LocalId)
                 TyKind::RawPtr { pointee, .. } => pointee,
                 _ => ty,
             },
-            crate::place::Projection::Field(field) => match tcx.kind(ty) {
+            crate::place::Projection::Field(field)
+            | crate::place::Projection::UnionField(field) => match tcx.kind(ty) {
                 TyKind::Adt { adt, args } => tcx.field_ty(adt, args, *field).unwrap_or(ty),
                 _ => ty,
             },
@@ -1753,7 +1796,32 @@ fn check_rvalue(
                 let (adt, args) = match kind {
                     crate::rvalue::AggregateKind::Struct { adt, args } => (*adt, *args),
                     crate::rvalue::AggregateKind::Variant { adt, args, .. } => (*adt, *args),
+                    crate::rvalue::AggregateKind::Union { adt, args, .. } => (*adt, *args),
                 };
+                if let crate::rvalue::AggregateKind::Union { field, .. } = kind {
+                    if fields.len() != 1 {
+                        return Err(ValidationError::UnionAggregateFieldCount {
+                            block,
+                            found: fields.len(),
+                        });
+                    }
+                    if fields[0].0 != *field {
+                        return Err(ValidationError::UnionAggregateFieldMismatch { block });
+                    }
+                    let Some(adt_id) = hir.adt(adt) else {
+                        return Err(ValidationError::UnionAggregateNotUnion { block, adt });
+                    };
+                    let definition = hir.ty_ctxt().adt(adt_id);
+                    if !definition.is_union() {
+                        return Err(ValidationError::UnionAggregateNotUnion { block, adt });
+                    }
+                    if definition.field(*field).is_none() {
+                        return Err(ValidationError::UnionAggregateFieldMissing {
+                            block,
+                            field: *field,
+                        });
+                    }
+                }
                 if let Some(adt_id) = hir.adt(adt) {
                     let expected = hir.ty_ctxt().adt_generic_count(adt_id);
                     let found = hir.ty_ctxt().substs_args(args).len();

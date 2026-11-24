@@ -71,6 +71,8 @@ fn a_positional_variant_aggregate_keeps_argument_order() {
 
 fn kind_adt(kind: AggregateKind) -> seal_def::DefId {
     match kind {
-        AggregateKind::Variant { adt, .. } | AggregateKind::Struct { adt, .. } => adt,
+        AggregateKind::Variant { adt, .. }
+        | AggregateKind::Struct { adt, .. }
+        | AggregateKind::Union { adt, .. } => adt,
     }
 }

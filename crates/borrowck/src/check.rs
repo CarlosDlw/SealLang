@@ -473,7 +473,9 @@ fn check_move(place: &Place, span: Span, context: &Context<'_>) {
         let current = origins::place_ty(context.hir, context.body, &prefix);
         match projection {
             seal_mir::Projection::Deref | seal_mir::Projection::RawDeref => return,
-            seal_mir::Projection::Field(_) | seal_mir::Projection::VariantField { .. } => {
+            seal_mir::Projection::Field(_)
+            | seal_mir::Projection::VariantField { .. }
+            | seal_mir::Projection::UnionField(_) => {
                 if let TyKind::Adt { adt, .. } = tcx.kind(current)
                     && tcx.drop_method(adt).is_some()
                 {

@@ -84,6 +84,13 @@ pub enum EvalErrorKind {
     OwnedView,
     /// A constant creates a raw view.
     RawView,
+    /// A constant reads a union field that is not active.
+    UnionInactiveField {
+        /// The field the constant reads, by name.
+        requested: String,
+        /// The active field, by name, when it is known.
+        active: Option<String>,
+    },
     /// A constant panicked, or a compile-time call had an invalid body.
     Panic(String),
     /// An internal evaluator invariant failed.
@@ -122,6 +129,7 @@ impl EvalErrorKind {
             Self::ExternStatic => codes::E4034,
             Self::OwnedView => codes::E4035,
             Self::RawView => codes::E4036,
+            Self::UnionInactiveField { .. } => codes::E4037,
             Self::Internal(_) => return None,
         })
     }
@@ -134,6 +142,9 @@ impl EvalErrorKind {
         match self {
             Self::DestructorInConstant => {
                 Some("move the value out of the constant, or avoid a type that needs `Drop` in one")
+            }
+            Self::UnionInactiveField { .. } => {
+                Some("construct the constant with the field you read active")
             }
             _ => None,
         }
@@ -210,6 +221,14 @@ impl EvalErrorKind {
                  appear in a constant"
                     .to_owned()
             }
+            Self::UnionInactiveField { requested, active } => match active {
+                Some(active) => format!(
+                    "a constant reads the union field `{requested}`, but `{active}` is the active field"
+                ),
+                None => format!(
+                    "a constant reads the union field `{requested}`, but the active field is unknown"
+                ),
+            },
             Self::Panic(message) => format!("constant evaluation panicked: {message}"),
             Self::Internal(message) => {
                 format!("internal const-evaluator invariant failed: {message}")
@@ -316,6 +335,13 @@ mod tests {
             (EvalErrorKind::ExternStatic, Some("E4034")),
             (EvalErrorKind::OwnedView, Some("E4035")),
             (EvalErrorKind::RawView, Some("E4036")),
+            (
+                EvalErrorKind::UnionInactiveField {
+                    requested: "a".to_owned(),
+                    active: Some("b".to_owned()),
+                },
+                Some("E4037"),
+            ),
             (EvalErrorKind::Panic("boom".to_owned()), Some("E4027")),
             (EvalErrorKind::Internal("bug".to_owned()), None),
         ];

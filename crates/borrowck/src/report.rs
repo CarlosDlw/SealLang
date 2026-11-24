@@ -398,7 +398,9 @@ impl<'a> Reporter<'a> {
                 Projection::Deref | Projection::RawDeref => {
                     text = format!("(*{text})");
                 }
-                Projection::Field(field) | Projection::VariantField { field, .. } => {
+                Projection::Field(field)
+                | Projection::VariantField { field, .. }
+                | Projection::UnionField(field) => {
                     text.push('.');
                     text.push_str(
                         self.interner

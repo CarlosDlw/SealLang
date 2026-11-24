@@ -19,6 +19,7 @@ impl Lowering<'_> {
         let adts: Vec<AdtId> = self
             .struct_items
             .iter()
+            .chain(self.union_items.iter())
             .chain(self.enum_items.iter())
             .filter_map(|(_, definition)| self.hir.adt(*definition))
             .collect();
@@ -47,7 +48,7 @@ impl Lowering<'_> {
             visiting.pop();
             return;
         }
-        if definition.is_struct() {
+        if definition.is_struct() || definition.is_union() {
             self.check_fields(adt, None, &definition.fields, visiting, checked);
         } else {
             for (index, variant) in definition.variants.iter().enumerate() {
@@ -86,7 +87,8 @@ impl Lowering<'_> {
                 self.check_aggregate(inner, visiting, checked);
             }
 
-            let c_repr = self.hir.ty_ctxt().adt(adt).is_c_repr();
+            let definition = self.hir.ty_ctxt().adt(adt);
+            let c_repr = definition.is_c_repr();
             if !c_repr && !self.hir.ty_ctxt().is_sized(field.ty) {
                 let ty = self
                     .hir
@@ -102,7 +104,12 @@ impl Lowering<'_> {
                 .emit();
                 let error = self.hir.ty_ctxt().error_ty();
                 self.replace_field(adt, variant, index, error);
+                continue;
             }
+
+            // The droppable-field rule for unions runs in
+            // `validate_union_field_drops`, after `impl Drop` is registered:
+            // whether a field runs a destructor is unknown until then.
         }
     }
 

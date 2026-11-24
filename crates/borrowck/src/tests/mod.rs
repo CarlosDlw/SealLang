@@ -30,4 +30,5 @@ mod str_views;
 mod structs;
 mod support;
 mod tuples;
+mod unions;
 mod while_let;

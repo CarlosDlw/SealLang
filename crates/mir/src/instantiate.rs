@@ -151,6 +151,11 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
                     variant,
                     args: substitute_substs(tcx, substs, args),
                 },
+                AggregateKind::Union { adt, field, args } => AggregateKind::Union {
+                    adt,
+                    field,
+                    args: substitute_substs(tcx, substs, args),
+                },
             };
             for (_, field) in fields {
                 substitute_operand(tcx, substs, field);

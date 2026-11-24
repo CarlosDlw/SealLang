@@ -248,8 +248,9 @@ impl OriginState {
             return OriginSet::unknown();
         };
         let mut set = OriginSet::default();
+        let access = union_normalized(&place.projections);
         for (path, origins) in &self.locals[local.index() as usize].paths {
-            if overlaps(path, &place.projections) {
+            if overlaps(path, access) {
                 set.extend(origins);
             }
         }
@@ -263,10 +264,13 @@ impl OriginState {
         let Some(local) = place.local_id() else {
             return;
         };
+        // A union shares one storage region across all its fields, so the
+        // recorded path stops at the union base.
+        let projections = union_normalized(&place.projections).to_vec();
         let paths = &mut self.locals[local.index() as usize].paths;
-        paths.retain(|(path, _)| !path.starts_with(&place.projections));
+        paths.retain(|(path, _)| !path.starts_with(&projections));
         if !origins.is_empty() {
-            paths.push((place.projections.clone(), origins));
+            paths.push((projections, origins));
         }
     }
 
@@ -636,6 +640,7 @@ fn value_origins(program: &ConstProgram, value: &ConstValue) -> OriginSet {
             }
             origins
         }
+        ConstValue::Union { value, .. } => value_origins(program, value),
         ConstValue::Int { .. }
         | ConstValue::Float { .. }
         | ConstValue::Bool(_)
@@ -874,23 +879,45 @@ fn paths_overlap(left: &[StorageField], right: &[StorageField]) -> bool {
 }
 
 fn overlaps(left: &[Projection], right: &[Projection]) -> bool {
+    let left = union_normalized(left);
+    let right = union_normalized(right);
     left.starts_with(right) || right.starts_with(left)
 }
 
-fn field_path(projections: &[Projection]) -> Vec<StorageField> {
-    projections
+/// Truncates a projection path at its outermost union field.
+///
+/// Every field of a union occupies the same bytes, so two loans of different
+/// fields overlap and either one conflicts with any access to the union. The
+/// truncation stops at the outermost union, because a union nested in another
+/// union shares the outer union's storage too.
+pub(crate) fn union_normalized(projections: &[Projection]) -> &[Projection] {
+    match projections
         .iter()
-        .filter_map(|projection| match projection {
-            Projection::Field(field) => Some(StorageField::Field(*field)),
+        .position(|projection| matches!(projection, Projection::UnionField(_)))
+    {
+        Some(index) => &projections[..index],
+        None => projections,
+    }
+}
+
+fn field_path(projections: &[Projection]) -> Vec<StorageField> {
+    let mut path = Vec::new();
+    for projection in projections {
+        match projection {
+            Projection::Field(field) => path.push(StorageField::Field(*field)),
             // A variant field is still a field of the enum's storage.
-            Projection::VariantField { field, .. } => Some(StorageField::Field(*field)),
-            Projection::TupleField(index) => Some(StorageField::TupleField(*index)),
+            Projection::VariantField { field, .. } => path.push(StorageField::Field(*field)),
+            Projection::TupleField(index) => path.push(StorageField::TupleField(*index)),
+            // The union's fields share one storage key, so the key stops at the
+            // union base.
+            Projection::UnionField(_) => break,
             // Array indices are intentionally absent from storage keys: any
             // element may alias any other when only the runtime value is known,
             // so treating the whole array as one storage key is conservative.
-            Projection::Deref | Projection::RawDeref | Projection::Index { .. } => None,
-        })
-        .collect()
+            Projection::Deref | Projection::RawDeref | Projection::Index { .. } => {}
+        }
+    }
+    path
 }
 
 /// Returns the type of `place`.
@@ -912,12 +939,14 @@ pub(crate) fn place_ty(hir: &Hir, body: &Body, place: &Place) -> TyId {
                 TyKind::RawPtr { pointee, .. } => pointee,
                 _ => ty,
             },
-            Projection::Field(field) => match hir.ty_ctxt().kind(ty) {
-                TyKind::Adt { adt, args } => {
-                    hir.ty_ctxt().field_ty(adt, args, *field).unwrap_or(ty)
+            Projection::Field(field) | Projection::UnionField(field) => {
+                match hir.ty_ctxt().kind(ty) {
+                    TyKind::Adt { adt, args } => {
+                        hir.ty_ctxt().field_ty(adt, args, *field).unwrap_or(ty)
+                    }
+                    _ => ty,
                 }
-                _ => ty,
-            },
+            }
             Projection::VariantField { variant, field } => match hir.ty_ctxt().kind(ty) {
                 TyKind::Adt { adt, args } => hir
                     .ty_ctxt()

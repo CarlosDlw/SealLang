@@ -72,7 +72,7 @@ impl<'a> Interpreter<'a> {
     ) -> Result<Sequence, EvalError> {
         match receiver {
             IntrinsicReceiver::Place(place) => {
-                let mut resolved = self.resolve_place(place, span)?;
+                let mut resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
                 if let TyKind::Ref { pointee, .. } = self.tcx.kind(resolved.ty)
                     && matches!(self.tcx.kind(pointee), TyKind::Slice { .. })
                 {

@@ -23,6 +23,8 @@ pub(super) enum NotComparable {
     Parameter,
     /// A function pointer compares addresses, which Seal does not expose.
     FunctionPointer,
+    /// A union has no tag, so no field set defines its equality.
+    Union,
     /// A field, array element, or slice element of this type is not comparable.
     Value(TyId),
 }
@@ -89,6 +91,9 @@ impl Checker<'_> {
                     // A closure has no equality operation of its own; type
                     // checking rejects the comparison before code generation.
                     AdtKind::Closure => return Err(NotComparable::Value(ty)),
+                    // Comparing a union by bytes would read the inactive field,
+                    // and there is no tag that selects a field set to compare.
+                    AdtKind::Union => return Err(NotComparable::Union),
                 }
                 Ok(())
             }
@@ -123,6 +128,9 @@ impl Checker<'_> {
             }
             NotComparable::FunctionPointer => {
                 "a function pointer has no `==`; compare the result of calling it, or store an explicit tag"
+            }
+            NotComparable::Union => {
+                "a union has no tag, so there is no active field to compare; compare a field, or store an explicit tag beside the union"
             }
             NotComparable::Value(culprit) => {
                 let name = self.ty_text(culprit);

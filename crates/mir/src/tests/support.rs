@@ -104,7 +104,7 @@ impl Fixture {
                 .definitions()
                 .iter_enumerated()
                 .find(|(_, data)| {
-                    matches!(data.kind, DefKind::Struct | DefKind::Enum)
+                    matches!(data.kind, DefKind::Struct | DefKind::Enum | DefKind::Union)
                         && self.symbol(data.name) == *name
                 })
                 .map(|(id, _)| id)

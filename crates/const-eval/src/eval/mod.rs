@@ -37,6 +37,8 @@ mod intrinsic;
 mod memory;
 mod rvalue;
 
+pub(super) use memory::PlaceAccess;
+
 /// Evaluates every `const` and `static` item of a file.
 pub fn evaluate(
     hir: &Hir,

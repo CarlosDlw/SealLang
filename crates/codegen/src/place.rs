@@ -100,6 +100,33 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     )?;
                     ty = self.tcx.substitute(definition.fields[index].ty, args);
                 }
+                Projection::UnionField(field) => {
+                    let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {
+                        return Err(CodegenError::internal(format!(
+                            "cannot project a union field from `{ty:?}` during code generation"
+                        )));
+                    };
+                    let definition = self.tcx.adt(adt);
+                    if !definition.is_union() {
+                        return Err(CodegenError::internal(format!(
+                            "union field {field:?} was projected from the non-union {adt:?}"
+                        )));
+                    }
+                    let index = definition
+                        .fields
+                        .iter()
+                        .position(|candidate| candidate.def == *field)
+                        .ok_or_else(|| {
+                            CodegenError::internal(format!(
+                                "field {field:?} does not belong to union {adt:?}"
+                            ))
+                        })?;
+                    // Every union field starts at offset zero, and the payload
+                    // is the second member of the pair declared by `adt`. The
+                    // pointer stays at the union base, whose alignment the
+                    // anchor member already guarantees.
+                    ty = self.tcx.substitute(definition.fields[index].ty, args);
+                }
                 Projection::TupleField(index) => {
                     let TyKind::Tuple(tuple) = self.tcx.kind(ty) else {
                         return Err(CodegenError::internal(format!(
@@ -276,6 +303,29 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                         .ok_or_else(|| {
                             CodegenError::internal(format!(
                                 "field {field:?} does not belong to aggregate {adt:?}"
+                            ))
+                        })?;
+                    ty = self.tcx.substitute(definition.fields[index].ty, args);
+                }
+                Projection::UnionField(field) => {
+                    let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {
+                        return Err(CodegenError::internal(format!(
+                            "cannot project a union field from `{ty:?}` during code generation"
+                        )));
+                    };
+                    let definition = self.tcx.adt(adt);
+                    if !definition.is_union() {
+                        return Err(CodegenError::internal(format!(
+                            "union field {field:?} was projected from the non-union {adt:?}"
+                        )));
+                    }
+                    let index = definition
+                        .fields
+                        .iter()
+                        .position(|candidate| candidate.def == *field)
+                        .ok_or_else(|| {
+                            CodegenError::internal(format!(
+                                "field {field:?} does not belong to union {adt:?}"
                             ))
                         })?;
                     ty = self.tcx.substitute(definition.fields[index].ty, args);

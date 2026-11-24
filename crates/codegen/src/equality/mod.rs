@@ -129,6 +129,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     seal_ty::AdtKind::Closure => Err(CodegenError::internal(
                         "a closure environment has no equality operation",
                     )),
+                    seal_ty::AdtKind::Union => Err(CodegenError::internal(
+                        "a union has no equality operation; type checking rejected it",
+                    )),
                 }
             }
             TyKind::RawPtr { pointee, .. } => {

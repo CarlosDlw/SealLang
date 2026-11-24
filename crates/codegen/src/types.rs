@@ -424,9 +424,33 @@ impl<'ctx> TypeMapper<'ctx> {
                 field_types
             }
             AdtKind::Enum => self.enum_fields(adt, args)?,
+            AdtKind::Union => self.union_fields(adt, args)?,
         };
         created.set_body(&field_types, false);
         Ok(created)
+    }
+
+    /// Returns the LLVM body of a union.
+    ///
+    /// LLVM has no union type, so the declaration is a pair of members that
+    /// both start at offset zero: a zero-length array of an integer with the
+    /// union's alignment, and a byte array of its size. Field accesses store at
+    /// the start of the payload, so the declared layout equals the language
+    /// layout without recomputing it here.
+    fn union_fields(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+    ) -> Result<Vec<BasicTypeEnum<'ctx>>, CodegenError> {
+        let layout = self.layout(self.tcx.adt_ty_with(adt, args))?;
+        let align_bits = u16::try_from(layout.align().saturating_mul(8)).map_err(|_| {
+            CodegenError::internal("a union alignment is wider than an integer type")
+        })?;
+        let anchor = self.integer(Some(align_bits))?.array_type(0);
+        let size = u32::try_from(layout.size())
+            .map_err(|_| CodegenError::internal("a union is larger than an LLVM array"))?;
+        let payload = self.context.i8_type().array_type(size);
+        Ok(vec![anchor.into(), payload.into()])
     }
 
     /// Returns the layout of `ty`.

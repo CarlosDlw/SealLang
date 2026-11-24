@@ -1417,18 +1417,41 @@ impl<'a> BodyLowering<'a> {
             ExprKind::Struct { adt, fields, .. } => {
                 if let Some(dest) = dest {
                     let args = self.instantiation_args(expr);
-                    let fields = fields
-                        .iter()
-                        .map(|(field, value)| (*field, self.lower_operand(*value)))
-                        .collect();
-                    self.assign_rvalue(
-                        dest,
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Struct { adt, args },
-                            fields,
-                        },
-                        span,
-                    );
+                    let is_union = self
+                        .hir
+                        .adt(adt)
+                        .is_some_and(|id| self.hir.ty_ctxt().adt(id).is_union());
+                    if is_union {
+                        let (field, value) = fields.first().unwrap_or_else(|| {
+                            panic!("a union literal has one field; this is a compiler bug")
+                        });
+                        let operand = self.lower_operand(*value);
+                        self.assign_rvalue(
+                            dest,
+                            Rvalue::Aggregate {
+                                kind: AggregateKind::Union {
+                                    adt,
+                                    field: *field,
+                                    args,
+                                },
+                                fields: vec![(*field, operand)],
+                            },
+                            span,
+                        );
+                    } else {
+                        let fields = fields
+                            .iter()
+                            .map(|(field, value)| (*field, self.lower_operand(*value)))
+                            .collect();
+                        self.assign_rvalue(
+                            dest,
+                            Rvalue::Aggregate {
+                                kind: AggregateKind::Struct { adt, args },
+                                fields,
+                            },
+                            span,
+                        );
+                    }
                 }
             }
             ExprKind::Variant {
@@ -2934,6 +2957,15 @@ impl<'a> BodyLowering<'a> {
                     }
                     slice_reference = None;
                     projections.push(Projection::Field(*field));
+                }
+                PlaceProjection::UnionField(field) => {
+                    if let TyKind::Adt { adt, args } = self.hir.ty_ctxt().kind(ty)
+                        && let Some(field_ty) = self.hir.ty_ctxt().field_ty(adt, args, *field)
+                    {
+                        ty = field_ty;
+                    }
+                    slice_reference = None;
+                    projections.push(Projection::UnionField(*field));
                 }
                 PlaceProjection::TupleField(index) => {
                     if let TyKind::Tuple(tuple) = self.hir.ty_ctxt().kind(ty)

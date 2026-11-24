@@ -725,6 +725,49 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                 members
             }
             AdtKind::Enum => self.enum_members(adt, args, file, line)?,
+            AdtKind::Union => {
+                let mut members = Vec::with_capacity(definition.fields.len());
+                for field in &definition.fields {
+                    let field_ty = self.tcx.substitute(field.ty, args);
+                    let field_layout = self.mapper.layout(field_ty)?;
+                    let member_type = self.di_type(field_ty)?;
+                    let field_name = match field.name {
+                        Some(name) => self.interner.resolve(name).to_owned(),
+                        None => "unnamed".to_owned(),
+                    };
+                    let member = self.builder.create_member_type(
+                        scope,
+                        &field_name,
+                        file,
+                        line,
+                        field_layout.size() * 8,
+                        bits_u32(field_layout.align() * 8)?,
+                        // Every union member starts at offset zero.
+                        0,
+                        DIFlags::ZERO,
+                        member_type,
+                    );
+                    members.push(member.as_type());
+                }
+                let created = self
+                    .builder
+                    .create_union_type(
+                        scope,
+                        &name,
+                        file,
+                        line,
+                        layout.size() * 8,
+                        bits_u32(layout.align() * 8)?,
+                        DIFlags::ZERO,
+                        &members,
+                        0,
+                        &name,
+                    )
+                    .as_type();
+                self.in_progress.borrow_mut().remove(&key);
+                self.adts.borrow_mut().insert(key, created);
+                return Ok(created);
+            }
         };
         let created = self
             .builder

@@ -259,6 +259,26 @@ impl Checker<'_> {
                     return vec![Cover::Wildcard];
                 };
                 let definition = self.hir.ty_ctxt().adt(adt_id);
+                if definition.is_union() {
+                    // A union has no tag, so a field pattern never partitions
+                    // the values: it either ignores the field and covers the
+                    // whole type, or it is a refutable test that the coverage
+                    // lattice cannot represent.
+                    return match fields.first() {
+                        Some((field, pattern)) => {
+                            let field_ty = definition
+                                .field(*field)
+                                .map(|field| field.ty)
+                                .unwrap_or_else(|| self.error_ty());
+                            if self.cover_pattern(*pattern, field_ty, budget) == [Cover::Wildcard] {
+                                vec![Cover::Wildcard]
+                            } else {
+                                vec![Cover::Opaque]
+                            }
+                        }
+                        None => vec![Cover::Opaque],
+                    };
+                }
                 let declared: Vec<_> = definition
                     .fields
                     .iter()
@@ -651,7 +671,16 @@ pub(super) fn scalar_domain(ty: TyId, tcx: &TyCtxt, pointer_width: u8) -> Option
 fn constructors(tcx: &TyCtxt, ty: TyId, covers: &[&Cover], pointer_width: u8) -> Option<Vec<Ctor>> {
     match tcx.kind(ty) {
         TyKind::Bool => Some(vec![Ctor::Bool(false), Ctor::Bool(true)]),
-        TyKind::Adt { adt, .. } => Some(adt_constructors(tcx, adt)),
+        // A union has no tag, so expanding a wildcard would have to test every
+        // field's value; only a wildcard (or an irrefutable union pattern,
+        // which lowers to one) covers it.
+        TyKind::Adt { adt, .. } => {
+            if tcx.adt(adt).is_union() {
+                None
+            } else {
+                Some(adt_constructors(tcx, adt))
+            }
+        }
         TyKind::Tuple(tuple) => Some(vec![Ctor::Tuple { tuple: Some(tuple) }]),
         TyKind::Unit => Some(vec![Ctor::Tuple { tuple: None }]),
         TyKind::Array { element, length } => Some(vec![Ctor::Array { element, length }]),
@@ -669,7 +698,13 @@ fn constructors(tcx: &TyCtxt, ty: TyId, covers: &[&Cover], pointer_width: u8) ->
             }
             match tcx.kind(pointee) {
                 TyKind::Slice { element } => Some(slice_constructors(element, covers)),
-                TyKind::Adt { adt, .. } => Some(adt_constructors(tcx, adt)),
+                TyKind::Adt { adt, .. } => {
+                    if tcx.adt(adt).is_union() {
+                        None
+                    } else {
+                        Some(adt_constructors(tcx, adt))
+                    }
+                }
                 TyKind::Ref { .. } | TyKind::Tuple(_) | TyKind::Unit => {
                     constructors(tcx, pointee, covers, pointer_width)
                 }

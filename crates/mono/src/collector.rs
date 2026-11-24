@@ -785,6 +785,7 @@ impl Collector<'_> {
                     self.scan_value(field, span);
                 }
             }
+            ConstValue::Union { value, .. } => self.scan_value(value, span),
             ConstValue::Int { .. }
             | ConstValue::Float { .. }
             | ConstValue::Bool(_)
