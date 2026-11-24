@@ -16,18 +16,69 @@ public func forget<T>(value: T) {
   __forget(value);
 }
 
-// The storage substrate for `MaybeUninit`. The compiler recognizes this exact
-// declaration in `core::mem`, so the aggregate is dropless: dropping a value of
-// this type never runs `T`'s destructor. The wrapper is private; the only
-// public way to store and recover a value without a destructor is
-// `MaybeUninit`.
-private struct ManuallyDrop<T> {
+/// Stores a `T` without running its destructor.
+///
+/// Dropping a `ManuallyDrop<T>` never drops the wrapped value. The caller
+/// recovers it with [`into_inner`](ManuallyDrop::into_inner), reads it out with
+/// [`take`](ManuallyDrop::take), or runs its destructor explicitly with
+/// [`drop`](ManuallyDrop::drop). The field is private, so every way to observe
+/// the value is one of those operations.
+///
+/// `ManuallyDrop<T>` has the size and alignment of `T` and is `Copy` when `T`
+/// is `Copy`. It does not allocate and does not own its storage separately.
+///
+/// Currently `T` must be `Sized`. The `?Sized` form needs an unsized last field,
+/// which the language does not support yet; see the language guide's `Sized`
+/// chapter. This limitation is independent of the `ManuallyDrop` contract and
+/// will be lifted when unsized fields land.
+public struct ManuallyDrop<T> {
   value: T,
 }
 
 // A dropless wrapper is `Copy` when its payload is: copying duplicates the
 // stored bytes and runs no destructor, which is exactly the wrapper's contract.
 impl<T: Copy> Copy for ManuallyDrop<T> {}
+
+impl<T> ManuallyDrop<T> {
+  /// Wraps `value` without scheduling its destructor.
+  ///
+  /// The value is moved into the wrapper. It is not dropped when the wrapper
+  /// goes out of scope; recover it explicitly.
+  public const func new(value: T) -> ManuallyDrop<T> {
+    ManuallyDrop { value: value }
+  }
+
+  /// Extracts the wrapped value.
+  ///
+  /// The wrapper is consumed. The returned `T` follows the ordinary ownership
+  /// rules: it is dropped normally at the end of its scope unless moved again.
+  public const func into_inner(self: ManuallyDrop<T>) -> T {
+    self.value
+  }
+
+  /// Reads the wrapped value without consuming the wrapper.
+  ///
+  /// # Safety
+  ///
+  /// The caller must not read, move, or drop the same wrapped value again
+  /// unless it first writes a new value into the wrapper. For a non-`Copy`
+  /// `T`, this is a move out of borrowed storage.
+  public unsafe func take(self: *mut ManuallyDrop<T>) -> T {
+    unsafe { (self as *raw mut ManuallyDrop<T> as *raw mut T).read() }
+  }
+
+  /// Drops the wrapped value in place, leaving the wrapper with no value to
+  /// recover.
+  ///
+  /// # Safety
+  ///
+  /// The caller must not read, move, or drop the same wrapped value again
+  /// unless it first writes a new value into the wrapper. This is the explicit
+  /// destructor that `ManuallyDrop` otherwise suppresses.
+  public unsafe func drop(self: *mut ManuallyDrop<T>) {
+    unsafe { drop(*(self as *raw mut ManuallyDrop<T> as *raw mut T)) }
+  }
+}
 
 /// A value that may be uninitialized.
 ///

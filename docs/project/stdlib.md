@@ -54,8 +54,9 @@ stdlib/
 
 Every package directory contains its own `seal.toml` and source tree. `core`
 defines `Option` and `Result` in `option` and `result`, the `str` surface in
-`str` and its submodules, `NonNull` in `ptr`, the safe `forget` wrapper and `MaybeUninit` in `mem`, and
-an internal `char` helper, then exposes those modules plus its prelude. `std` re-exports those modules from its root, re-exports both types
+`str` and its submodules, `NonNull` in `ptr`, the safe `forget` wrapper,
+`ManuallyDrop`, and `MaybeUninit` in `mem`, and an internal `char` helper, then
+exposes those modules plus its prelude. `std` re-exports those modules from its root, re-exports both types
 from its prelude, and exposes its own `alloc` module. `std::alloc` contains the
 validated layout and error types, the private runtime ABI declarations, the
 unsafe allocation wrappers, and `RawBuffer`; the module files are listed in

@@ -1092,9 +1092,10 @@ unsafe code should be the smallest possible island.
 | `core::ptr::NonNull<T>` | `NonNull<T>` | Private-field wrapper; non-null only, unsafe views, no niche promise |
 | `*T` with `T: ?Sized` | `*const T` (generic) | Each instance fixes one or two words; no dictionary or type tag is added |
 
-Seal has `core::ptr::NonNull` for a non-null raw pointer wrapper and
-`core::mem::MaybeUninit<T>` for uninitialized storage, but no owning typed
-wrappers such as `Box`, `Vec`, or `CString`.
+Seal has `core::ptr::NonNull` for a non-null raw pointer wrapper,
+`core::mem::MaybeUninit<T>` for uninitialized storage, and
+`core::mem::ManuallyDrop<T>` for dropless storage, but no owning typed wrappers
+such as `Box`, `Vec`, or `CString`.
 The hosted standard library exposes an explicit allocator as `std::alloc`:
 validated `Layout` values, `AllocError`, unsafe
 `alloc`/`alloc_zeroed`/`realloc`/`dealloc`, and the non-`Copy` `RawBuffer` owner

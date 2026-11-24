@@ -118,8 +118,9 @@ panic-message, empty-pattern, and line-ending rules live in
 `core::mem` is the compiler-backed memory module. Its public surface is ordinary
 Seal source: a function whose ownership effect has no source syntax calls a
 private `core`-only intrinsic, while callers see a safe function. The module
-exposes `forget` and the uninitialized-storage type `MaybeUninit<T>`; both build
-on the same compiler boundary.
+exposes `forget`, the dropless wrapper `ManuallyDrop<T>`, and the
+uninitialized-storage type `MaybeUninit<T>`; all three build on the same
+compiler boundary.
 
 ### `forget`
 
@@ -166,6 +167,61 @@ owner to transfer. The complete model is in
 [`../memory-model.md`](../memory-model.md) (D27), and
 [`examples/054_mem_forget.sl`](../../examples/054_mem_forget.sl) is a runnable
 program with the destructor and `Copy` results asserted.
+
+### `ManuallyDrop`
+
+`core::mem::ManuallyDrop<T>` stores a `T` and suppresses its destructor. It has
+the size and alignment of `T`, owns no separate storage, and is `Copy` when `T`
+is `Copy`. `std::mem::ManuallyDrop` is the same nominal type re-exported by the
+hosted package. The field is private; the only ways to observe the value are
+`into_inner`, `take`, and the explicit `drop` method.
+
+```seal
+use std::mem::ManuallyDrop;
+
+struct Token {
+  value: i32,
+}
+
+impl Drop for Token {
+  func drop(self: *mut Token) {
+    // Release the resource here.
+  }
+}
+
+func main() -> i32 {
+  let wrapper: ManuallyDrop<Token> = ManuallyDrop::new(Token { value: 7 });
+  let token = wrapper.into_inner();
+  if token.value != 7 { return 1; }
+  drop(token);
+  0
+}
+```
+
+| Operation | Contract |
+|-----------|----------|
+| `new(value)` | const, safe; wraps `value` and schedules no destructor |
+| `into_inner(self: ManuallyDrop<T>) -> T` | const, safe; consumes the wrapper and returns the value |
+| `take(self: *mut ManuallyDrop<T>) -> T` | unsafe; moves the value out without consuming the wrapper |
+| `drop(self: *mut ManuallyDrop<T>)` | unsafe; runs the wrapped destructor in place |
+
+`into_inner` is the ordinary ownership exit: the returned value is dropped
+normally. `take` is a move out of borrowed storage, so the caller must not read
+or drop the same value again unless it first stores a new one. `drop` is the
+explicit destructor that `ManuallyDrop` otherwise suppresses; calling it twice,
+or calling it after `into_inner`/`take`, is undefined behavior. `new` and
+`into_inner` are `const`; `take` and `drop` are not because they operate through
+a mutable raw pointer.
+
+The compiler recognizes this exact `core::mem` declaration and marks the
+aggregate dropless: the wrapper cannot implement `Drop` itself (`E2116`), and
+nesting it in a union does not require the payload to be dropless. `MaybeUninit`
+uses it as the active-field substrate.
+
+Currently `T` must be `Sized`. The `?Sized` form requires an unsized last field
+and depends on the language's DST support, which is not implemented yet. This is
+a deliberate temporary limitation, not a property of the `ManuallyDrop`
+contract; it will be removed together with unsized fields.
 
 ### `MaybeUninit`
 
@@ -346,12 +402,14 @@ core::result::Result<T, E>
 core::str::from_utf8
 core::ptr::NonNull<T>
 core::mem::forget
+core::mem::ManuallyDrop<T>
 core::mem::MaybeUninit<T>
 std::option::Option<T>
 std::result::Result<T, E>
 std::str::from_utf8
 std::ptr::NonNull<T>
 std::mem::forget
+std::mem::ManuallyDrop<T>
 std::mem::MaybeUninit<T>
 std::alloc::Layout
 std::alloc::RawBuffer
