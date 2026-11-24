@@ -255,7 +255,7 @@ The precedence table is normative; the EBNF below groups the same levels.
 | 11 | `*` `/` `%` | left |
 | 12 | `as` | left |
 | 13 | prefix `-` `!` `~` `&` `&mut` `*` `++` `--` | right |
-| 14 | postfix call, index, field, method, `++`, `--` | left |
+| 14 | postfix call, index, field, method, `?`, `++`, `--` | left |
 
 ```text
 expression     = assignment
@@ -276,13 +276,14 @@ cast           = prefix { "as" type }
 prefix         = ( "-" | "!" | "~" | "&" [ "mut" ] | "*" | "++" | "--" ) prefix
                | postfix
 postfix        = primary { call-suffix | index-suffix | field-suffix
-                         | update-suffix }
+                         | try-suffix | update-suffix }
 call-suffix    = "(" [ arguments ] ")"
 index-suffix   = "[" expression "]"
                | "[" [ expression ] ".." [ expression ] "]"
 field-suffix   = "." ( INT
                      | IDENT [ "(" [ arguments ] ")" ]
                      | IDENT "::" generic-args "(" [ arguments ] ")" )
+try-suffix     = "?"
 update-suffix  = "++" | "--"
 arguments      = expression { "," expression } [ "," ]
 ```
@@ -304,6 +305,11 @@ shorter `.name<T>(...)` is parsed for recovery and diagnosed (`E1002`).
 prefix operators, and chains left to right: `-1 as i32 as i64` is
 `((-1) as i32) as i64`. Numeric casts are defined in the static semantics; the
 grammar accepts any type on the right.
+
+**G31.** `?` is a postfix suffix and binds at the postfix level. `value?.field`
+is `(value?).field`, `value? + 1` is `(value?) + 1`, and `value??` is
+`(value?)?`. The suffix may follow any expression; its type and evaluation rules
+are defined by the `Try` protocol.
 
 ### Primary expressions
 

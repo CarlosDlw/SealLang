@@ -686,6 +686,13 @@ impl Reachability<'_> {
             ExprKind::Unary { operand, .. }
             | ExprKind::Borrow { operand, .. }
             | ExprKind::Deref { operand } => self.check_expr(operand),
+            ExprKind::Try {
+                operand,
+                question_span,
+            } => {
+                self.assert_span(question_span);
+                self.check_expr(operand);
+            }
             ExprKind::Field {
                 base, name_span, ..
             } => {

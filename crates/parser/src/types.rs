@@ -191,6 +191,18 @@ impl Parser<'_> {
                     }
                 }
             }
+        } else if self.at(TokenKind::Question) {
+            let question = self.bump();
+            let mut span = question.span;
+            if let TokenKind::Ident(symbol) = self.current_kind() {
+                if self.interner.resolve(symbol) == "Sized" {
+                    span = span.cover(self.bump().span);
+                }
+            }
+            self.error(codes::E1004, span, "`?` is not a type")
+                .help("write `?Sized` only in a generic bound, or remove `?`")
+                .emit();
+            self.builder.push_type(TypeKind::Error, span)
         } else {
             let span = self.current_span();
             let found = self.describe(self.current_kind());

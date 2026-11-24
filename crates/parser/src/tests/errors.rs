@@ -107,3 +107,36 @@ fn diagnostics_are_not_duplicated_for_one_mistake() {
         .count();
     assert_eq!(e1003, 1);
 }
+
+#[test]
+fn question_without_an_operand_is_diagnosed_as_postfix() {
+    for source in ["func main() { ? }", "func main() { 1 + ?2 }"] {
+        let fixture = Fixture::new(source);
+        let _ = fixture.parse();
+        fixture.expect("E1003", "`?` is a postfix operator");
+    }
+}
+
+#[test]
+fn question_in_a_pattern_is_diagnosed() {
+    let fixture = Fixture::new("func main() { match 1 { ? => 0 } }");
+    let _ = fixture.parse();
+    fixture.expect("E1011", "`?` is an expression operator, not a pattern");
+}
+
+#[test]
+fn question_after_a_binding_pattern_is_diagnosed() {
+    let fixture = Fixture::new("func main() { match 1 { Some(x?) => 0 } }");
+    let _ = fixture.parse();
+    fixture.expect(
+        "E1011",
+        "`?` is an expression operator, not a pattern suffix",
+    );
+}
+
+#[test]
+fn question_in_a_type_is_diagnosed() {
+    let fixture = Fixture::new("func f(value: ?Sized) {}");
+    let _ = fixture.parse();
+    fixture.expect("E1004", "`?` is not a type");
+}

@@ -234,6 +234,13 @@ impl Lowering<'_> {
                     target_span,
                 }
             }
+            // The HIR node and its semantics are added by the next phase. Keep
+            // the operand reachable so the parser and AST stage can be checked
+            // on its own.
+            AstExprKind::Try { operand, .. } => {
+                self.lower_expr(operand);
+                ExprKind::Error
+            }
             AstExprKind::Assign { op, target, value } => ExprKind::Assign {
                 op,
                 target: self.lower_expr(target),

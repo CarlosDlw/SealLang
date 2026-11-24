@@ -117,6 +117,16 @@ impl Parser<'_> {
         while self.eat(TokenKind::Pipe) {
             alternatives.push(self.parse_primary_pattern());
         }
+        if self.at(TokenKind::Question) {
+            let token = self.bump();
+            self.error(
+                codes::E1011,
+                token.span,
+                "`?` is an expression operator, not a pattern suffix",
+            )
+            .help("write `_` or a binding; propagation belongs in the expression")
+            .emit();
+        }
         self.depth -= 1;
 
         let first = alternatives[0];
@@ -319,6 +329,17 @@ impl Parser<'_> {
                 .help("bind the value with a name or use `_`")
                 .emit();
                 self.bump();
+                self.builder.push_pattern(PatternKind::Error, token.span)
+            }
+            TokenKind::Question => {
+                self.bump();
+                self.error(
+                    codes::E1011,
+                    token.span,
+                    "`?` is an expression operator, not a pattern",
+                )
+                .help("write `_` or a binding; propagation belongs in the expression")
+                .emit();
                 self.builder.push_pattern(PatternKind::Error, token.span)
             }
             _ => {

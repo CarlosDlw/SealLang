@@ -381,3 +381,50 @@ fn missing_closing_parenthesis_is_diagnosed() {
     let _ = fixture.parse();
     fixture.expect("E1002", "`)`");
 }
+
+#[test]
+fn postfix_question_parses_and_keeps_its_span() {
+    let (fixture, ast, id) = tail_expr("func main(value: i32) { value? }");
+    let ExprKind::Try {
+        operand,
+        question_span,
+    } = &ast.expr(id).kind
+    else {
+        panic!("expected a try expression, got {:?}", ast.expr(id).kind);
+    };
+    assert!(matches!(ast.expr(*operand).kind, ExprKind::Path { .. }));
+    assert_eq!(fixture.text(*question_span), "?");
+}
+
+#[test]
+fn repeated_question_suffixes_nest() {
+    let (_, ast, id) = tail_expr("func main(value: i32) { value?? }");
+    let ExprKind::Try { operand, .. } = &ast.expr(id).kind else {
+        panic!(
+            "expected an outer try expression, got {:?}",
+            ast.expr(id).kind
+        );
+    };
+    assert!(matches!(ast.expr(*operand).kind, ExprKind::Try { .. }));
+}
+
+#[test]
+fn question_binds_at_the_postfix_level() {
+    let (_, ast, id) = tail_expr("func main(a: i32, b: i32) { a? + b }");
+    let (op, lhs, rhs) = binary(&ast, ast.expr(id));
+    assert_eq!(op, BinaryOp::Add);
+    assert!(matches!(lhs.kind, ExprKind::Try { .. }));
+    assert!(matches!(rhs.kind, ExprKind::Path { .. }));
+
+    let (_, ast, id) = tail_expr("func main(a: i32) { a?.field }");
+    let ExprKind::Field { base, .. } = &ast.expr(id).kind else {
+        panic!("expected a field access, got {:?}", ast.expr(id).kind);
+    };
+    assert!(matches!(ast.expr(*base).kind, ExprKind::Try { .. }));
+
+    let (_, ast, id) = tail_expr("func main(a: i32, b: i32) { a + b? }");
+    let (op, lhs, rhs) = binary(&ast, ast.expr(id));
+    assert_eq!(op, BinaryOp::Add);
+    assert!(matches!(lhs.kind, ExprKind::Path { .. }));
+    assert!(matches!(rhs.kind, ExprKind::Try { .. }));
+}

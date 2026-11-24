@@ -418,6 +418,13 @@ pub enum ExprKind {
         /// The span of the `as` token, for diagnostics.
         as_span: Span,
     },
+    /// A postfix propagation, written `value?`.
+    Try {
+        /// The carrier whose failure is propagated.
+        operand: ExprId,
+        /// The span of the `?` token, for diagnostics.
+        question_span: Span,
+    },
     /// An assignment, including compound assignment.
     Assign {
         /// The operator.

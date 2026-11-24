@@ -179,6 +179,19 @@ impl Parser<'_> {
                 continue;
             }
 
+            if self.at(TokenKind::Question) {
+                let token = self.bump();
+                let span = self.builder.ast().expr(lhs).span.cover(token.span);
+                lhs = self.builder.push_expr(
+                    ExprKind::Try {
+                        operand: lhs,
+                        question_span: token.span,
+                    },
+                    span,
+                );
+                continue;
+            }
+
             if let Some(op) = update_op(kind) {
                 let token = self.bump();
                 self.check_update_target(lhs);
@@ -438,6 +451,17 @@ impl Parser<'_> {
                 let block = self.parse_block();
                 let span = token.span.cover(self.previous_span());
                 self.builder.push_expr(ExprKind::Block(block), span)
+            }
+            TokenKind::Question => {
+                self.bump();
+                self.error(
+                    codes::E1003,
+                    token.span,
+                    "`?` is a postfix operator, not an expression on its own",
+                )
+                .help("write `value?` after the expression it propagates")
+                .emit();
+                self.builder.push_expr(ExprKind::Error, token.span)
             }
             TokenKind::Error => {
                 self.bump();
