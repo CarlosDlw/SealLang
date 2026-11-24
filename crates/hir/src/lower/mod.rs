@@ -248,6 +248,8 @@ impl<'a> Lowering<'a> {
         let c_void = hir.c_void();
         let mut builtin_types = FxHashMap::default();
         builtin_types.insert(hir.definitions().name(c_void), c_void);
+        let control_flow = hir.control_flow_enum();
+        builtin_types.insert(hir.definitions().name(control_flow), control_flow);
 
         let first = &files[0];
         let (module, package, instance) = (first.module, first.package, first.instance);
@@ -317,6 +319,7 @@ impl<'a> Lowering<'a> {
         self.build_trait_definitions();
         self.validate_supertraits();
         self.validate_coherence();
+        self.validate_try_impls();
         self.validate_trait_impls();
         self.validate_copy_impls();
         self.validate_drop_impls();

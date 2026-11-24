@@ -51,6 +51,73 @@ impl Lowering<'_> {
         }
     }
 
+    /// Rejects a second `Try` implementation for one self type.
+    ///
+    /// `?` must ask a carrier for exactly one propagation behavior, so a type
+    /// cannot expose two `Try` outputs or residuals. The headers are compared by
+    /// their self types, not by their trait arguments: two implementations of
+    /// `Try` with different outputs are still two behaviors for one carrier.
+    ///
+    /// A pair whose complete headers overlap was already reported as `E2058`
+    /// by [`Lowering::validate_coherence`], so that pair is skipped here to
+    /// avoid a second coherence diagnostic. Identical concrete duplicates were
+    /// reported as `E2021` while their blocks were collected; they still receive
+    /// `E2117`, because one propagation behavior per self type is the stronger
+    /// rule.
+    pub(super) fn validate_try_impls(&mut self) {
+        let try_trait = self.hir.try_trait();
+        let headers: Vec<Header> = self
+            .pending_trait_impls
+            .iter()
+            .filter(|implementation| implementation.trait_ref.trait_def == try_trait)
+            .map(|implementation| Header {
+                trait_ref: implementation.trait_ref,
+                self_ty: implementation.self_ty,
+                span: implementation.span,
+            })
+            .collect();
+        for (right_index, right) in headers.iter().enumerate().skip(1) {
+            let Some(left_index) = (0..right_index).find(|left_index| {
+                let left = &headers[*left_index];
+                self.self_types_unify(left, right) && !self.reported_as_e2058(left, right)
+            }) else {
+                continue;
+            };
+            let left = &headers[left_index];
+            let ty = self.display_ty(right.self_ty);
+            self.error(
+                codes::E2117,
+                right.span,
+                format!(
+                    "`{ty}` has more than one `Try` implementation; a carrier has exactly one propagation behavior"
+                ),
+            )
+            .secondary(left.span, "the first `Try` implementation")
+            .help("remove one implementation, or give the carrier a distinct wrapper type")
+            .emit();
+        }
+    }
+
+    /// Returns whether the two self types can describe the same carrier.
+    fn self_types_unify(&self, left: &Header, right: &Header) -> bool {
+        TemplateUnifier::new(self.hir.ty_ctxt()).unify(left.self_ty, right.self_ty)
+    }
+
+    /// Returns whether the overlap pass already reported this pair as `E2058`.
+    ///
+    /// Identical concrete headers are reported as `E2021` while their blocks
+    /// are collected, not by the overlap pass, so the `Try` rule still reports
+    /// its own diagnostic for them.
+    fn reported_as_e2058(&self, left: &Header, right: &Header) -> bool {
+        if left.trait_ref.trait_def != right.trait_ref.trait_def {
+            return false;
+        }
+        if self.overlapping_header(left, right).is_none() {
+            return false;
+        }
+        !(self.is_concrete_duplicate(left) && self.is_concrete_duplicate(right))
+    }
+
     /// Returns the unifying substitution when the two headers can be equal.
     ///
     /// The returned text is empty when the headers are already identical.

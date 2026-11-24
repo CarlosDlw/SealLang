@@ -38,6 +38,7 @@ mod str_methods;
 mod structs;
 mod support;
 mod traits;
+mod try_protocol;
 mod tuple_variants;
 mod tuples;
 mod type_aliases;

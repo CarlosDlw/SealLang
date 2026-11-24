@@ -762,10 +762,13 @@ vtable, heap object, or runtime lookup.
     a receiver follow the same fallback, including `Self::name()` inside a
     default body. Vtable slots use the same resolver, so an omitted method points
     at the default instance; layout and MIR shapes do not change.
-70. **Operator protocols use ordinary calls, not new MIR forms.** HIR installs
-    `IntoIterator`, `Iterator`, `Index`, and `IndexMut` before user item
-    collection, reserves their names (`E2066`), and rejects impls for
-    compiler-owned sequences (`E2067`). Type checking records the selected
+70. **Operator and propagation protocols use ordinary calls, not new MIR
+    forms.** HIR installs `Try`, `FromResidual`, `IntoIterator`, `Iterator`,
+    `Index`, and `IndexMut` before user item collection, reserves their names
+    (`E2066`), and rejects impls for compiler-owned sequences (`E2067`). It also
+    installs `ControlFlow` as a compiler-owned enum (`E2118`) and gives `Try` a
+    one-implementation-per-self-type coherence rule (`E2117`), so `?` has one
+    output and residual for each carrier. Type checking records the selected
     protocol call and the iterator cursor in `TypeckResults`; lowering emits the
     existing `Rvalue::Call` or `Rvalue::DynamicCall`, a reference, and a deref,
     so monomorphization, borrow checking, and code generation need no protocol

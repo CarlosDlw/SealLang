@@ -127,6 +127,7 @@ fn collect_expr(hir: &Hir, expr: HirExprId, stmts: &mut Vec<StmtKind>, exprs: &m
         ExprKind::Unary { operand, .. }
         | ExprKind::Borrow { operand, .. }
         | ExprKind::Deref { operand } => collect_expr(hir, *operand, stmts, exprs),
+        ExprKind::Try { operand, .. } => collect_expr(hir, *operand, stmts, exprs),
         ExprKind::OwnedView { owner, source } => {
             collect_expr(hir, *owner, stmts, exprs);
             collect_expr(hir, *source, stmts, exprs);

@@ -1209,18 +1209,31 @@ member. A slice is neither `Copy` nor `Sized` nor owning: the reference is
 `Copy`, and creating or copying it extends the loan of the underlying storage
 like any other reference.
 
-## Iteration and indexing protocols
+## Operator and propagation protocols
 
-Seal installs four compiler-owned traits. They cannot be redeclared (`E2066`),
-and an implementation cannot target an array, slice, or reference to one
-(`E2067`): built-in sequences keep their bounds-checked behavior.
+Seal installs six compiler-owned traits. They cannot be redeclared (`E2066`),
+and a sequence implementation cannot target an array, slice, or reference to
+one (`E2067`): built-in sequences keep their bounds-checked behavior.
 
 ```text
+Try<Output, Residual> { func branch(self: Self) -> ControlFlow<Residual, Output>; }
+FromResidual<Residual> { func from_residual(residual: Residual) -> Self; }
 IntoIterator<Iter, Item> { func iter(self: Self) -> Iter; }
 Iterator<Item> { func has_next(self: *Self) -> bool; func next(self: *mut Self) -> Item; }
 Index<Key, Value> { func index(self: *Self, key: Key) -> *Value; }
 IndexMut<Key, Value> { func index_mut(self: *mut Self, key: Key) -> *mut Value; }
 ```
+
+`ControlFlow` is a compiler-owned enum and cannot be redeclared (`E2118`):
+
+```text
+enum ControlFlow<B, C> { Break(B), Continue(C) }
+```
+
+`Try::branch` takes its receiver by value and returns the two propagation
+outcomes. A carrier has exactly one `Try` implementation (`E2117`), because `?`
+must not choose an output or residual from context. `FromResidual` may have
+several implementations for one destination, one for each residual type.
 
 A `for` loop tries the built-in ranges, arrays, and slices first. For another
 source `S`, it peels reference layers and looks for `S: IntoIterator<Iter,

@@ -1,21 +1,28 @@
-//! Compiler-provided iteration and indexing protocols.
+//! Compiler-provided operator and propagation protocols.
 //!
-//! The language reserves four trait names for operators that need a stable
-//! contract across every file: `Iterator`, `IntoIterator`, `Index`, and
-//! `IndexMut`. This module installs their definitions before user items are
-//! collected, so ordinary trait lookup, impl validation, method dispatch, and
-//! object-safety checks can use them without a prelude or a second type system.
+//! The language reserves trait names for operators that need a stable
+//! contract across every file: `Iterator`, `IntoIterator`, `Index`, `IndexMut`,
+//! `Try`, and `FromResidual`. This module installs their definitions before
+//! user items are collected, so ordinary trait lookup, impl validation, method
+//! dispatch, and object-safety checks can use them without a prelude or a
+//! second type system.
 
 use seal_def::DefId;
 use seal_symbol::Interner;
 use seal_ty::{RefKind, TraitMethodReceiver, TyCtxt, TyId, TyKind};
 
+use super::control_flow::{self, ControlFlowDefs};
+use super::try_protocol;
 use super::{build_method, create_trait, install_trait_definition, param_ty};
 use crate::Hir;
 
 /// One compiler-provided protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Protocol {
+    /// `Try<Output, Residual>`: a carrier with one propagation behavior.
+    Try,
+    /// `FromResidual<Residual>`: a destination that accepts a residual.
+    FromResidual,
     /// `Iterator<T>`: a cursor with `has_next` and `next`.
     Iterator,
     /// `IntoIterator<I, T>`: a source that produces an iterator.
@@ -28,7 +35,9 @@ pub enum Protocol {
 
 impl Protocol {
     /// Every protocol, in installation order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
+        Self::Try,
+        Self::FromResidual,
         Self::Iterator,
         Self::IntoIterator,
         Self::Index,
@@ -38,11 +47,26 @@ impl Protocol {
     /// Returns the source-level trait name.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Try => "Try",
+            Self::FromResidual => "FromResidual",
             Self::Iterator => "Iterator",
             Self::IntoIterator => "IntoIterator",
             Self::Index => "Index",
             Self::IndexMut => "IndexMut",
         }
+    }
+
+    /// Returns `true` for protocols with compiler-owned sequence behavior.
+    ///
+    /// Arrays and slices define iteration and indexing themselves, so an
+    /// implementation of these protocols for one of them would never be
+    /// selected. `Try` and `FromResidual` do not describe sequence behavior and
+    /// are not covered by that rule.
+    pub(crate) fn is_sequence(self) -> bool {
+        matches!(
+            self,
+            Self::Iterator | Self::IntoIterator | Self::Index | Self::IndexMut
+        )
     }
 
     /// Looks up a protocol by its exact trait name.
@@ -56,6 +80,10 @@ impl Protocol {
 /// One method declared by a compiler-provided protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProtocolMethod {
+    /// `Try::branch`.
+    Branch,
+    /// `FromResidual::from_residual`.
+    FromResidual,
     /// `Iterator::has_next`.
     HasNext,
     /// `Iterator::next`.
@@ -72,6 +100,8 @@ impl ProtocolMethod {
     /// Returns the source-level method name.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Branch => "branch",
+            Self::FromResidual => "from_residual",
             Self::HasNext => "has_next",
             Self::Next => "next",
             Self::Iter => "iter",
@@ -84,6 +114,10 @@ impl ProtocolMethod {
 /// The stable definition IDs of the compiler-provided protocols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProtocolDefs {
+    try_trait: DefId,
+    from_residual_trait: DefId,
+    branch: DefId,
+    from_residual: DefId,
     iterator: DefId,
     into_iterator: DefId,
     index: DefId,
@@ -99,6 +133,8 @@ impl ProtocolDefs {
     /// Returns the trait definition for `protocol`.
     pub fn trait_def(self, protocol: Protocol) -> DefId {
         match protocol {
+            Protocol::Try => self.try_trait,
+            Protocol::FromResidual => self.from_residual_trait,
             Protocol::Iterator => self.iterator,
             Protocol::IntoIterator => self.into_iterator,
             Protocol::Index => self.index,
@@ -109,6 +145,8 @@ impl ProtocolDefs {
     /// Returns the method definition for `method` in `protocol`.
     pub fn method(self, protocol: Protocol, method: ProtocolMethod) -> DefId {
         match (protocol, method) {
+            (Protocol::Try, ProtocolMethod::Branch) => self.branch,
+            (Protocol::FromResidual, ProtocolMethod::FromResidual) => self.from_residual,
             (Protocol::Iterator, ProtocolMethod::HasNext) => self.has_next,
             (Protocol::Iterator, ProtocolMethod::Next) => self.next,
             (Protocol::IntoIterator, ProtocolMethod::Iter) => self.iter,
@@ -133,6 +171,8 @@ impl ProtocolDefs {
     /// their method declarations.
     pub fn protocol_method_of(self, def: DefId) -> Option<(Protocol, ProtocolMethod)> {
         [
+            (Protocol::Try, ProtocolMethod::Branch),
+            (Protocol::FromResidual, ProtocolMethod::FromResidual),
             (Protocol::Iterator, ProtocolMethod::HasNext),
             (Protocol::Iterator, ProtocolMethod::Next),
             (Protocol::IntoIterator, ProtocolMethod::Iter),
@@ -156,24 +196,33 @@ pub(crate) fn is_builtin_sequence(ty_ctxt: &TyCtxt, ty: TyId) -> bool {
     }
 }
 
-/// Installs the four protocol traits into an empty HIR.
-pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> ProtocolDefs {
+/// Installs `ControlFlow` and every protocol trait into an empty HIR.
+pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, ControlFlowDefs) {
+    let control_flow = control_flow::install(hir, interner);
+    let try_protocol = try_protocol::install(hir, interner);
     let iterator = install_iterator(hir, interner);
     let into_iterator = install_into_iterator(hir, interner);
     let index = install_index(hir, interner);
     let index_mut = install_index_mut(hir, interner);
 
-    ProtocolDefs {
-        iterator: iterator.trait_def,
-        into_iterator: into_iterator.trait_def,
-        index: index.trait_def,
-        index_mut: index_mut.trait_def,
-        has_next: iterator.has_next,
-        next: iterator.next,
-        iter: into_iterator.iter,
-        index_fn: index.index,
-        index_mut_fn: index_mut.index_mut,
-    }
+    (
+        ProtocolDefs {
+            try_trait: try_protocol.trait_def,
+            from_residual_trait: try_protocol.from_residual_trait,
+            branch: try_protocol.branch,
+            from_residual: try_protocol.from_residual,
+            iterator: iterator.trait_def,
+            into_iterator: into_iterator.trait_def,
+            index: index.trait_def,
+            index_mut: index_mut.trait_def,
+            has_next: iterator.has_next,
+            next: iterator.next,
+            iter: into_iterator.iter,
+            index_fn: index.index,
+            index_mut_fn: index_mut.index_mut,
+        },
+        control_flow,
+    )
 }
 
 struct IteratorDefs {
@@ -205,9 +254,9 @@ fn install_iterator(hir: &mut Hir, interner: &Interner) -> IteratorDefs {
         interner,
         trait_def,
         "has_next",
-        TraitMethodReceiver {
+        Some(TraitMethodReceiver {
             reference: Some(RefKind::Shared),
-        },
+        }),
         Vec::new(),
         bool_ty,
     );
@@ -216,9 +265,9 @@ fn install_iterator(hir: &mut Hir, interner: &Interner) -> IteratorDefs {
         interner,
         trait_def,
         "next",
-        TraitMethodReceiver {
+        Some(TraitMethodReceiver {
             reference: Some(RefKind::Exclusive),
-        },
+        }),
         Vec::new(),
         param_ty(hir, trait_def, 1),
     );
@@ -247,7 +296,7 @@ fn install_into_iterator(hir: &mut Hir, interner: &Interner) -> IntoIteratorDefs
         interner,
         trait_def,
         "iter",
-        TraitMethodReceiver { reference: None },
+        Some(TraitMethodReceiver { reference: None }),
         Vec::new(),
         param_ty(hir, trait_def, 1),
     );
@@ -274,9 +323,9 @@ fn install_index(hir: &mut Hir, interner: &Interner) -> IndexDefs {
         interner,
         trait_def,
         "index",
-        TraitMethodReceiver {
+        Some(TraitMethodReceiver {
             reference: Some(RefKind::Shared),
-        },
+        }),
         vec![param_ty(hir, trait_def, 1)],
         return_ty,
     );
@@ -303,9 +352,9 @@ fn install_index_mut(hir: &mut Hir, interner: &Interner) -> IndexMutDefs {
         interner,
         trait_def,
         "index_mut",
-        TraitMethodReceiver {
+        Some(TraitMethodReceiver {
             reference: Some(RefKind::Exclusive),
-        },
+        }),
         vec![param_ty(hir, trait_def, 1)],
         return_ty,
     );

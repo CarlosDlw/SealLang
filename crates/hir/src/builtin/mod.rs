@@ -1,17 +1,19 @@
-//! Compiler-provided traits installed into every HIR.
+//! Compiler-provided declarations installed into every HIR.
 //!
-//! The language reserves a handful of trait names for behavior the compiler
-//! itself relies on: the iteration and indexing protocols, `Drop`, and the
-//! `Copy` marker. Installing them before user items are collected means
-//! ordinary trait lookup, implementation validation, method dispatch, and
+//! The language reserves a handful of names for behavior the compiler itself
+//! relies on: the operator and propagation protocols, `ControlFlow`, `Drop`,
+//! and the `Copy` marker. Installing them before user items are collected
+//! means ordinary lookup, implementation validation, method dispatch, and
 //! object safety treat them like any other declaration, without a prelude or a
 //! second type system.
 
+pub(crate) mod control_flow;
 pub(crate) mod copy;
 pub(crate) mod drop;
 pub(crate) mod fn_traits;
 pub(crate) mod functions;
 pub(crate) mod protocols;
+pub(crate) mod try_protocol;
 pub(crate) mod wrappers;
 
 use seal_def::{DefData, DefId, DefKind};
@@ -27,8 +29,10 @@ use crate::Hir;
 /// The stable definition IDs of every compiler-provided trait.
 #[derive(Debug)]
 pub(crate) struct BuiltinTraits {
-    /// The iteration and indexing protocols.
+    /// The iteration, indexing, and propagation protocols.
     pub(crate) protocols: protocols::ProtocolDefs,
+    /// The `ControlFlow` enum used by the propagation protocol.
+    pub(crate) control_flow: control_flow::ControlFlowDefs,
     /// The `Drop` trait.
     pub(crate) drop: drop::DropDefs,
     /// The `Copy` marker trait.
@@ -41,13 +45,14 @@ pub(crate) struct BuiltinTraits {
 
 /// Installs every compiler-provided trait into an empty HIR.
 pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> BuiltinTraits {
-    let protocols = protocols::install(hir, interner);
+    let (protocols, control_flow) = protocols::install(hir, interner);
     let drop = drop::install(hir, interner);
     let copy = copy::install(hir, interner);
     let fn_traits = fn_traits::install(hir, interner);
     let c_void = install_c_void(hir, interner);
     BuiltinTraits {
         protocols,
+        control_flow,
         drop,
         copy,
         fn_traits,
@@ -110,7 +115,7 @@ pub(super) fn build_method(
     interner: &Interner,
     trait_def: DefId,
     name: &str,
-    receiver: TraitMethodReceiver,
+    receiver: Option<TraitMethodReceiver>,
     params: Vec<TyId>,
     ret: TyId,
 ) -> (DefId, TraitMethodDef) {
@@ -130,7 +135,7 @@ pub(super) fn build_method(
         name,
         GenericSignature::new(params, ret),
         generics,
-        Some(receiver),
+        receiver,
     )
     .with_body(false);
     (method_def, definition)
@@ -157,7 +162,12 @@ pub(super) fn install_trait_definition(
 }
 
 /// Declares one generic parameter of a compiler-provided trait.
-fn define_param(hir: &mut Hir, owner: DefId, name: Symbol, index: u32) -> GenericParamDef {
+pub(super) fn define_param(
+    hir: &mut Hir,
+    owner: DefId,
+    name: Symbol,
+    index: u32,
+) -> GenericParamDef {
     let definition = hir.define(DefData::new(
         DefKind::GenericParam,
         name,

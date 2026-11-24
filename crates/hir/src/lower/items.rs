@@ -190,6 +190,9 @@ impl Lowering<'_> {
 
     /// Registers a trait and its method signatures.
     fn collect_trait(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+        if self.reject_reserved_type_name(name, name_span) {
+            return;
+        }
         if let Some(protocol) = Protocol::from_name(self.interner.resolve(name)) {
             self.error(
                 codes::E2066,
@@ -658,6 +661,7 @@ impl Lowering<'_> {
 
         if let Some(trait_ref) = trait_ref
             && let Some(protocol) = self.hir.protocol_of_trait(trait_ref.trait_def)
+            && protocol.is_sequence()
             && crate::builtin::protocols::is_builtin_sequence(self.hir.ty_ctxt(), self_ty)
         {
             let display = self.display_ty(self_ty);
@@ -1660,6 +1664,9 @@ impl Lowering<'_> {
     }
 
     fn collect_struct(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+        if self.reject_reserved_type_name(name, name_span) {
+            return;
+        }
         let definition = self.define_item(
             item_id,
             DefData::new(DefKind::Struct, name, name_span, span, None, false),
@@ -1711,6 +1718,9 @@ impl Lowering<'_> {
     }
 
     fn collect_opaque_type(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+        if self.reject_reserved_type_name(name, name_span) {
+            return;
+        }
         let definition = self.define_item(
             item_id,
             DefData::new(DefKind::OpaqueType, name, name_span, span, None, false),
@@ -1737,6 +1747,9 @@ impl Lowering<'_> {
     /// its generic parameters are created here. [`Lowering::lower_type_aliases`]
     /// fills the target once every type definition exists.
     fn collect_type_alias(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+        if self.reject_reserved_type_name(name, name_span) {
+            return;
+        }
         let definition = self.define_item(
             item_id,
             DefData::new(DefKind::TypeAlias, name, name_span, span, None, false),
@@ -1790,6 +1803,9 @@ impl Lowering<'_> {
     }
 
     fn collect_union(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+        if self.reject_reserved_type_name(name, name_span) {
+            return;
+        }
         let definition = self.define_item(
             item_id,
             DefData::new(DefKind::Union, name, name_span, span, None, false),
@@ -1829,6 +1845,9 @@ impl Lowering<'_> {
     }
 
     fn collect_enum(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+        if self.reject_reserved_type_name(name, name_span) {
+            return;
+        }
         let definition = self.define_item(
             item_id,
             DefData::new(DefKind::Enum, name, name_span, span, None, false),
@@ -1862,5 +1881,24 @@ impl Lowering<'_> {
         } else {
             self.types.insert((self.current_module, name), definition);
         }
+    }
+
+    /// Rejects a source declaration that reuses a compiler-provided type name.
+    ///
+    /// `ControlFlow` is installed before user items, so a source declaration
+    /// would either collide with the built-in or shadow it depending on lookup
+    /// order. Rejecting the declaration keeps one meaning for the name.
+    fn reject_reserved_type_name(&mut self, name: Symbol, name_span: Span) -> bool {
+        if self.interner.resolve(name) != "ControlFlow" {
+            return false;
+        }
+        self.error(
+            codes::E2118,
+            name_span,
+            "`ControlFlow` is a built-in type and cannot be redeclared",
+        )
+        .help("rename the declaration; the compiler provides `ControlFlow` for every file")
+        .emit();
+        true
     }
 }

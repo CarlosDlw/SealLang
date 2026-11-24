@@ -102,7 +102,7 @@ fn an_fn_environment_is_read_only() {
         front_end("func main() -> i32 { let value = 40; let add = || value + 2; add() }");
     let ir = lowered_module_ir(&compiled);
     assert!(
-        ir.contains("%seal.adt.0.closure = type { ptr }"),
+        ir.contains("%seal.adt.1.closure = type { ptr }"),
         "the environment stores one shared reference:\n{ir}"
     );
     let body = closure_body_ir(&compiled, &ir);
@@ -111,7 +111,7 @@ fn an_fn_environment_is_read_only() {
         "an `Fn` body reads a shared environment:\n{body}"
     );
     assert!(
-        body.contains("getelementptr inbounds nuw %seal.adt.0.closure, ptr %dereference"),
+        body.contains("getelementptr inbounds nuw %seal.adt.1.closure, ptr %dereference"),
         "the capture is reached through the environment field:\n{body}"
     );
 }
@@ -128,7 +128,7 @@ fn an_fn_mut_environment_is_exclusive() {
     );
     let ir = lowered_module_ir(&compiled);
     assert!(
-        ir.contains("%seal.adt.0.closure = type { ptr }"),
+        ir.contains("%seal.adt.1.closure = type { ptr }"),
         "the environment stores one exclusive reference:\n{ir}"
     );
     let body = closure_body_ir(&compiled, &ir);
@@ -206,13 +206,13 @@ fn a_closure_environment_records_each_capture_mode() {
     let ir = lowered_module_ir(&compiled);
     assert_eq!(closures(&compiled).len(), 2, "the fixture has two closures");
     assert!(
-        ir.contains("%seal.adt.0.closure = type { ptr }")
-            && ir.contains("%seal.adt.1.closure = type { i32 }"),
+        ir.contains("%seal.adt.1.closure = type { ptr }")
+            && ir.contains("%seal.adt.2.closure = type { i32 }"),
         "one environment borrows and one owns the capture:\n{ir}"
     );
     assert!(
-        ir.matches("insertvalue %seal.adt.0.closure").count() == 1
-            && ir.matches("insertvalue %seal.adt.1.closure").count() == 1,
+        ir.matches("insertvalue %seal.adt.1.closure").count() == 1
+            && ir.matches("insertvalue %seal.adt.2.closure").count() == 1,
         "each closure builds exactly one environment:\n{ir}"
     );
 }

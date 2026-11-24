@@ -38,9 +38,9 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> DropDefs {
         interner,
         trait_def,
         "drop",
-        TraitMethodReceiver {
+        Some(TraitMethodReceiver {
             reference: Some(RefKind::Exclusive),
-        },
+        }),
         Vec::new(),
         unit,
     );

@@ -1058,7 +1058,9 @@ impl<'a> BodyLowering<'a> {
             ExprKind::Closure { closure, captures } => {
                 self.lower_closure_expr(expr, closure, &captures, dest, span);
             }
-            ExprKind::Error => {
+            // The checker reports propagation as an error type until the
+            // protocol lowering lands; MIR has no control-flow shape for it yet.
+            ExprKind::Try { .. } | ExprKind::Error => {
                 if let Some(dest) = dest {
                     self.assign_constant(dest, Constant::Unit, span);
                 }

@@ -30,6 +30,8 @@ fn assert_param(hir: &Hir, definition: &TraitDef, ty: seal_ty::TyId, index: usiz
 fn installs_every_protocol_with_its_methods() {
     let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
     let expected = [
+        (Protocol::Try, &["branch"][..]),
+        (Protocol::FromResidual, &["from_residual"][..]),
         (Protocol::Iterator, &["has_next", "next"][..]),
         (Protocol::IntoIterator, &["iter"][..]),
         (Protocol::Index, &["index"][..]),
@@ -55,6 +57,8 @@ fn installs_every_protocol_with_its_methods() {
         assert_eq!(
             definition.generics.params.len(),
             match protocol {
+                Protocol::Try => 3,
+                Protocol::FromResidual => 2,
                 Protocol::Iterator => 2,
                 Protocol::IntoIterator | Protocol::Index | Protocol::IndexMut => 3,
             }
@@ -81,6 +85,8 @@ fn installs_every_protocol_with_its_methods() {
 
 fn protocol_method(protocol: Protocol, name: &str) -> ProtocolMethod {
     match (protocol, name) {
+        (Protocol::Try, "branch") => ProtocolMethod::Branch,
+        (Protocol::FromResidual, "from_residual") => ProtocolMethod::FromResidual,
         (Protocol::Iterator, "has_next") => ProtocolMethod::HasNext,
         (Protocol::Iterator, "next") => ProtocolMethod::Next,
         (Protocol::IntoIterator, "iter") => ProtocolMethod::Iter,
@@ -312,8 +318,13 @@ fn protocol_parameters_and_returns_are_checked_against_the_built_in() {
 
 #[test]
 fn protocol_impls_for_compiler_owned_sequences_are_rejected() {
-    for protocol in Protocol::ALL {
+    for protocol in Protocol::ALL
+        .into_iter()
+        .filter(|protocol| protocol.is_sequence())
+    {
         let arguments = match protocol {
+            Protocol::Try => "<i32, i32>",
+            Protocol::FromResidual => "<i32>",
             Protocol::Iterator => "<i32>",
             Protocol::IntoIterator => "<i32, i32>",
             Protocol::Index | Protocol::IndexMut => "<usize, i32>",

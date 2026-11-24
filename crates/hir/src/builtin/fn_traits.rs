@@ -101,7 +101,7 @@ fn install_fn_once(hir: &mut Hir, interner: &Interner) -> FnOnceDefs {
         interner,
         trait_def,
         "call_once",
-        TraitMethodReceiver { reference: None },
+        Some(TraitMethodReceiver { reference: None }),
         vec![param_ty(hir, trait_def, 1)],
         param_ty(hir, trait_def, 2),
     );
@@ -127,9 +127,9 @@ fn install_fn_mut(hir: &mut Hir, interner: &Interner, fn_once_def: DefId) -> FnM
         interner,
         trait_def,
         "call_mut",
-        TraitMethodReceiver {
+        Some(TraitMethodReceiver {
             reference: Some(RefKind::Exclusive),
-        },
+        }),
         vec![param_ty(hir, trait_def, 1)],
         param_ty(hir, trait_def, 2),
     );
@@ -162,9 +162,9 @@ fn install_fn(hir: &mut Hir, interner: &Interner, fn_mut_def: DefId) -> FnDefs {
         interner,
         trait_def,
         "call",
-        TraitMethodReceiver {
+        Some(TraitMethodReceiver {
             reference: Some(RefKind::Shared),
-        },
+        }),
         vec![param_ty(hir, trait_def, 1)],
         param_ty(hir, trait_def, 2),
     );

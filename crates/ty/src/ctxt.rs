@@ -126,6 +126,20 @@ pub struct TyCtxt {
     /// fresh context, and every unit test that builds one, must reserve a new
     /// slot even when two declarations happen to share a test-local `DefId`.
     reuse_adt_defs: Cell<bool>,
+    /// The aggregate installed for the compiler-provided `ControlFlow` enum.
+    ///
+    /// Lowering installs the enum into every HIR and records it here so a
+    /// consumer can construct `ControlFlow<B, C>` without knowing the enum's
+    /// declaration ID. A missing value means the HIR was built without its
+    /// built-ins, which is an internal invariant violation.
+    control_flow_adt: Cell<Option<AdtId>>,
+    /// The compiler-provided `Try` and `FromResidual` declarations.
+    ///
+    /// They are recorded during built-in installation so trait references can
+    /// be built without threading the HIR's protocol table through every type
+    /// constructor.
+    try_trait: Cell<Option<DefId>>,
+    from_residual_trait: Cell<Option<DefId>>,
     tuples: RefCell<IndexVec<TupleId, Vec<TyId>>>,
     tuple_interner: RefCell<FxHashMap<Vec<TyId>, TupleId>>,
     fn_sigs: RefCell<IndexVec<FnSigId, FnSigDef>>,
@@ -210,6 +224,9 @@ impl TyCtxt {
         *self.copy_impls.borrow_mut() = CopyImpls::default();
         self.closure_copy.borrow_mut().clear();
         *self.drop_impls.borrow_mut() = DropImpls::default();
+        self.control_flow_adt.set(None);
+        self.try_trait.set(None);
+        self.from_residual_trait.set(None);
     }
 
     /// Interns `kind` and returns its canonical ID.
@@ -780,6 +797,56 @@ impl TyCtxt {
             "aggregate {adt:?} expects {expected} type arguments, but received {found}"
         );
         self.intern(TyKind::Adt { adt, args })
+    }
+
+    /// Records the aggregate installed for the compiler-provided `ControlFlow`.
+    pub fn set_control_flow_adt(&self, adt: AdtId) {
+        self.control_flow_adt.set(Some(adt));
+    }
+
+    /// Returns `ControlFlow<break_ty, continue_ty>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the HIR was built without its compiler-provided enum.
+    pub fn control_flow_ty(&self, break_ty: TyId, continue_ty: TyId) -> TyId {
+        let adt = self
+            .control_flow_adt
+            .get()
+            .expect("every HIR installs the built-in `ControlFlow` enum");
+        self.adt_ty_with(adt, self.substs(&[break_ty, continue_ty]))
+    }
+
+    /// Records the compiler-provided `Try` and `FromResidual` declarations.
+    pub fn set_try_traits(&self, try_trait: DefId, from_residual_trait: DefId) {
+        self.try_trait.set(Some(try_trait));
+        self.from_residual_trait.set(Some(from_residual_trait));
+    }
+
+    /// Returns `Self: Try<Output, Residual>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the HIR was built without its compiler-provided traits.
+    pub fn try_trait_ref(&self, self_ty: TyId, output: TyId, residual: TyId) -> TraitRef {
+        let trait_def = self
+            .try_trait
+            .get()
+            .expect("every HIR installs the built-in `Try` trait");
+        TraitRef::new(trait_def, self_ty, self.substs(&[output, residual]))
+    }
+
+    /// Returns `Self: FromResidual<Residual>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the HIR was built without its compiler-provided traits.
+    pub fn from_residual_trait_ref(&self, self_ty: TyId, residual: TyId) -> TraitRef {
+        let trait_def = self
+            .from_residual_trait
+            .get()
+            .expect("every HIR installs the built-in `FromResidual` trait");
+        TraitRef::new(trait_def, self_ty, self.substs(&[residual]))
     }
 
     /// Returns the tuple type `(elements...)`.

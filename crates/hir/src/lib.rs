@@ -51,6 +51,7 @@ mod traits;
 mod tests;
 
 pub use body::{Block, Body, BodyKind, ForSource, ParamData, Stmt, StmtKind};
+pub use builtin::control_flow::{ControlFlowDefs, ControlFlowVariant};
 pub use builtin::functions::BuiltinFunction;
 pub use builtin::protocols::{Protocol, ProtocolDefs, ProtocolMethod};
 pub use builtin::wrappers::CompilerWrapper;
@@ -631,6 +632,53 @@ impl Hir {
         self.builtin_traits().protocols
     }
 
+    /// Returns the compiler-provided `ControlFlow` enum and its members.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the HIR was constructed without installing its built-in
+    /// types, which is an internal invariant violation.
+    pub fn control_flow_defs(&self) -> ControlFlowDefs {
+        self.builtin_traits().control_flow
+    }
+
+    /// Returns the compiler-provided `ControlFlow` enum declaration.
+    pub fn control_flow_enum(&self) -> DefId {
+        self.control_flow_defs().enum_def()
+    }
+
+    /// Returns the aggregate reserved for the compiler-provided `ControlFlow`.
+    pub fn control_flow_adt(&self) -> AdtId {
+        self.control_flow_defs().adt()
+    }
+
+    /// Returns the compiler-provided `Try` trait declaration.
+    pub fn try_trait(&self) -> DefId {
+        self.protocol_trait(Protocol::Try)
+    }
+
+    /// Returns the compiler-provided `Try::branch` declaration.
+    pub fn try_branch_method(&self) -> DefId {
+        self.protocol_defs()
+            .method(Protocol::Try, ProtocolMethod::Branch)
+    }
+
+    /// Returns the compiler-provided `FromResidual` trait declaration.
+    pub fn from_residual_trait(&self) -> DefId {
+        self.protocol_trait(Protocol::FromResidual)
+    }
+
+    /// Returns the compiler-provided `FromResidual::from_residual` declaration.
+    pub fn from_residual_method(&self) -> DefId {
+        self.protocol_defs()
+            .method(Protocol::FromResidual, ProtocolMethod::FromResidual)
+    }
+
+    /// Returns `true` when `def` is the `ControlFlow` enum declaration.
+    pub fn is_control_flow_enum(&self, def: DefId) -> bool {
+        self.control_flow_enum() == def
+    }
+
     /// Returns the `Drop` trait declaration installed into every HIR.
     pub fn drop_trait(&self) -> DefId {
         self.builtin_traits().drop.trait_def
@@ -744,6 +792,7 @@ impl Hir {
     /// one of its generic parameters.
     pub fn is_builtin_def(&self, def: DefId) -> bool {
         if self.protocol_of_trait(def).is_some()
+            || self.is_control_flow_enum(def)
             || self.is_drop_trait(def)
             || self.is_copy_trait(def)
             || self.is_fn_trait(def)

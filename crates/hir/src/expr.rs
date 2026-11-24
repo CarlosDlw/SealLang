@@ -159,6 +159,17 @@ pub enum ExprKind {
         /// The reference being read.
         operand: HirExprId,
     },
+    /// A postfix propagation, written `operand?`.
+    ///
+    /// Lowering keeps the operand and the span of the `?` token. The carrier
+    /// and the destination are type-level contracts, so resolving them belongs
+    /// to type checking rather than name resolution.
+    Try {
+        /// The expression whose failure is propagated.
+        operand: HirExprId,
+        /// The span of the `?` token, for diagnostics.
+        question_span: Span,
+    },
     /// A field access on a place, written `base.name`.
     Field {
         /// The place the field is projected from.

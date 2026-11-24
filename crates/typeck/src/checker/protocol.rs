@@ -111,7 +111,10 @@ impl Checker<'_> {
         let method = match protocol {
             Protocol::Index => ProtocolMethod::Index,
             Protocol::IndexMut => ProtocolMethod::IndexMut,
-            Protocol::Iterator | Protocol::IntoIterator => {
+            Protocol::Try
+            | Protocol::FromResidual
+            | Protocol::Iterator
+            | Protocol::IntoIterator => {
                 unreachable!("index resolution only uses Index and IndexMut")
             }
         };

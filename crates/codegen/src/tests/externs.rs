@@ -127,7 +127,7 @@ fn a_large_c_struct_is_returned_through_hidden_storage() {
     let declaration = declaration(&ir, "@ffi_wide(");
     assert_eq!(
         declaration,
-        "declare void @ffi_wide(ptr sret(%seal.adt.0.Wide))"
+        "declare void @ffi_wide(ptr sret(%seal.adt.1.Wide))"
     );
     assert!(
         ir.lines()
@@ -145,7 +145,7 @@ fn a_large_c_struct_parameter_is_passed_byval() {
     );
     let declaration = declaration(&ir, "@ffi_take(");
     assert!(
-        declaration.contains("byval(%seal.adt.0.Wide)"),
+        declaration.contains("byval(%seal.adt.1.Wide)"),
         "the parameter is copied to the stack: {declaration}"
     );
 }
