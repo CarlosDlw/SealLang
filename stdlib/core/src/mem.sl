@@ -15,3 +15,157 @@ module mem;
 public func forget<T>(value: T) {
   __forget(value);
 }
+
+// The storage substrate for `MaybeUninit`. The compiler recognizes this exact
+// declaration in `core::mem`, so the aggregate is dropless: dropping a value of
+// this type never runs `T`'s destructor. The wrapper is private; the only
+// public way to store and recover a value without a destructor is
+// `MaybeUninit`.
+private struct ManuallyDrop<T> {
+  value: T,
+}
+
+// A dropless wrapper is `Copy` when its payload is: copying duplicates the
+// stored bytes and runs no destructor, which is exactly the wrapper's contract.
+impl<T: Copy> Copy for ManuallyDrop<T> {}
+
+/// A value that may be uninitialized.
+///
+/// `MaybeUninit<T>` has the size and alignment of `T` and never runs `T`'s
+/// destructor. It is `Copy` when `T` is `Copy`. The two fields are private, so
+/// the only constructors are [`uninit`](MaybeUninit::uninit),
+/// [`new`](MaybeUninit::new), and the unsafe [`zeroed`](MaybeUninit::zeroed).
+///
+/// Every operation that observes, moves, or drops the stored value is
+/// `unsafe`: the caller must prove that the value was initialized with `T`.
+/// The wrapper does not track initialization at run time, and it does not
+/// change the pointee's provenance, lifetime, or aliasing rules.
+public union MaybeUninit<T> {
+  value: ManuallyDrop<T>,
+  uninit: (),
+}
+
+// A union is `Copy` only when every field is. `ManuallyDrop<T>` is dropless and
+// `Copy` for `T: Copy`, so duplication is a byte copy with no destructor.
+impl<T: Copy> Copy for MaybeUninit<T> {}
+
+impl<T> MaybeUninit<T> {
+  /// Creates a value that is not initialized.
+  ///
+  /// No bytes of `T` are written. Reading the value before
+  /// [`write`](MaybeUninit::write) or [`new`](MaybeUninit::new) is undefined
+  /// behavior.
+  public const func uninit() -> MaybeUninit<T> {
+    MaybeUninit { uninit: () }
+  }
+
+  /// Creates a value initialized with `value`.
+  ///
+  /// The stored value is not dropped when the `MaybeUninit` goes out of scope.
+  /// Recover it with [`assume_init`](MaybeUninit::assume_init) or
+  /// [`assume_init_read`](MaybeUninit::assume_init_read).
+  public const func new(value: T) -> MaybeUninit<T> {
+    MaybeUninit { value: ManuallyDrop { value: value } }
+  }
+
+  /// Creates a value whose bytes are all zero.
+  ///
+  /// # Safety
+  ///
+  /// The all-zero byte pattern is not valid for every type. The caller must
+  /// establish that `T` accepts it, exactly as with an uninitialized byte
+  /// buffer becoming a `T`. The operation writes the bytes at run time, so it
+  /// is not a constant function.
+  public unsafe func zeroed() -> MaybeUninit<T> {
+    let mut value: MaybeUninit<T> = MaybeUninit::uninit();
+    let bytes = value.as_mut_ptr() as *raw mut u8;
+    let size = size_of::<T>();
+    let mut index = 0usize;
+    unsafe {
+      while index < size {
+        bytes.add(index).write(0u8);
+        index += 1;
+      }
+    }
+    value
+  }
+
+  /// Stores `value`, replacing the previous contents without dropping them.
+  ///
+  /// The previous value, if any, is overwritten. The new value is not dropped
+  /// when the `MaybeUninit` goes out of scope; recover it explicitly.
+  public func write(self: *mut MaybeUninit<T>, value: T) {
+    (*self).value = ManuallyDrop { value: value };
+  }
+
+  /// Returns a raw pointer to the stored value.
+  ///
+  /// The pointer is valid for reads only after the value is initialized, and
+  /// it carries no ownership. It does not require `unsafe` to form.
+  public const func as_ptr(self: *MaybeUninit<T>) -> *raw T {
+    self as *raw MaybeUninit<T> as *raw T
+  }
+
+  /// Returns a mutable raw pointer to the stored value.
+  ///
+  /// The pointer is valid for reads and writes only after the value is
+  /// initialized where required, and it carries no ownership.
+  public func as_mut_ptr(self: *mut MaybeUninit<T>) -> *raw mut T {
+    self as *raw mut MaybeUninit<T> as *raw mut T
+  }
+
+  /// Extracts the value, leaving the `MaybeUninit` without an active value.
+  ///
+  /// # Safety
+  ///
+  /// The value must be initialized. The caller owns the result; the source
+  /// `MaybeUninit` is consumed and runs no destructor.
+  public const unsafe func assume_init(self: MaybeUninit<T>) -> T {
+    let wrapper = unsafe { self.value };
+    wrapper.value
+  }
+
+  /// Reads the value without consuming the `MaybeUninit`.
+  ///
+  /// # Safety
+  ///
+  /// The value must be initialized. The caller owns the result and must not
+  /// read, move, or drop the same stored value again unless it is first
+  /// reinitialized. For a non-`Copy` `T`, this is a move out of borrowed
+  /// storage.
+  public const unsafe func assume_init_read(self: *MaybeUninit<T>) -> T {
+    unsafe { self.as_ptr().read() }
+  }
+
+  /// Borrows the initialized value.
+  ///
+  /// # Safety
+  ///
+  /// The value must be initialized for the whole life of the returned
+  /// reference.
+  public const unsafe func assume_init_ref(self: *MaybeUninit<T>) -> *T {
+    unsafe { &(*self).value.value }
+  }
+
+  /// Borrows the initialized value exclusively.
+  ///
+  /// # Safety
+  ///
+  /// The value must be initialized for the whole life of the returned
+  /// exclusive reference, and no other access to the same value may overlap
+  /// it.
+  public unsafe func assume_init_mut(self: *mut MaybeUninit<T>) -> *mut T {
+    unsafe { raw_view(self.as_mut_ptr()) }
+  }
+
+  /// Drops the initialized value in place.
+  ///
+  /// # Safety
+  ///
+  /// The value must be initialized. After the call the `MaybeUninit` has no
+  /// active value. Dropping it again without reinitializing is undefined
+  /// behavior.
+  public unsafe func assume_init_drop(self: *mut MaybeUninit<T>) {
+    unsafe { drop(*self.as_mut_ptr()) }
+  }
+}

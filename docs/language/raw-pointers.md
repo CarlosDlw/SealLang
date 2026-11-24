@@ -1086,14 +1086,15 @@ unsafe code should be the smallest possible island.
 | `addr()` | `addr()` | Safe address observation |
 | `expose_addr()` | `expose_provenance()` | Documents deliberate reconstruction |
 | `with_addr()` | `with_addr()` | Replaces the data word; metadata is preserved |
-| `read`/`write` | `read`/`write` | Same unsafe contract; no `MaybeUninit` layer yet |
+| `read`/`write` | `read`/`write` | Same unsafe contract; `MaybeUninit` is a separate standard-library type, not part of the pointer operation |
 | `copy`/`copy_nonoverlapping` | `copy`/`copy_nonoverlapping` | Same overlap split, memmove/memcpy lowering |
 | `*raw dyn Trait` | `*const dyn Trait` | Two-word data/vtable representation |
 | `core::ptr::NonNull<T>` | `NonNull<T>` | Private-field wrapper; non-null only, unsafe views, no niche promise |
 | `*T` with `T: ?Sized` | `*const T` (generic) | Each instance fixes one or two words; no dictionary or type tag is added |
 
-Seal has `core::ptr::NonNull` for a non-null raw pointer wrapper, but it has no
-`MaybeUninit` and no owning typed wrappers such as `Box`, `Vec`, or `CString`.
+Seal has `core::ptr::NonNull` for a non-null raw pointer wrapper and
+`core::mem::MaybeUninit<T>` for uninitialized storage, but no owning typed
+wrappers such as `Box`, `Vec`, or `CString`.
 The hosted standard library exposes an explicit allocator as `std::alloc`:
 validated `Layout` values, `AllocError`, unsafe
 `alloc`/`alloc_zeroed`/`realloc`/`dealloc`, and the non-`Copy` `RawBuffer` owner

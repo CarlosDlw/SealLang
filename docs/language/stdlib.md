@@ -117,8 +117,9 @@ panic-message, empty-pattern, and line-ending rules live in
 
 `core::mem` is the compiler-backed memory module. Its public surface is ordinary
 Seal source: a function whose ownership effect has no source syntax calls a
-private `core`-only intrinsic, while callers see a safe function. `forget` is the
-current public operation; future utilities extend the same compiler boundary.
+private `core`-only intrinsic, while callers see a safe function. The module
+exposes `forget` and the uninitialized-storage type `MaybeUninit<T>`; both build
+on the same compiler boundary.
 
 ### `forget`
 
@@ -165,6 +166,60 @@ owner to transfer. The complete model is in
 [`../memory-model.md`](../memory-model.md) (D27), and
 [`examples/054_mem_forget.sl`](../../examples/054_mem_forget.sl) is a runnable
 program with the destructor and `Copy` results asserted.
+
+### `MaybeUninit`
+
+`core::mem::MaybeUninit<T>` stores a `T` that may not be initialized yet. It has
+the size and alignment of `T` and never runs `T`'s destructor, including when
+the `MaybeUninit` itself is dropped. `std::mem::MaybeUninit` is the same nominal
+type re-exported by the hosted package.
+
+```seal
+use std::mem::MaybeUninit;
+
+struct Payload {
+  left: u32,
+  right: u32,
+}
+
+func main() -> i32 {
+  let mut slot: MaybeUninit<Payload> = MaybeUninit::uninit();
+  slot.write(Payload { left: 40, right: 2 });
+  let view = unsafe { slot.assume_init_ref() };
+  let total = (*view).left + (*view).right;
+  let payload = unsafe { slot.assume_init() };
+  if total != 42 || payload.right != 2 { return 1; }
+  0
+}
+```
+
+The two union fields are private, so `MaybeUninit` is constructed only through
+its methods. It is `Copy` when `T` is `Copy`, and a copy duplicates the stored
+bytes without running a destructor. The wrapper never tracks initialization at
+run time; `unsafe` is the proof obligation, not a runtime check.
+
+| Operation | Contract |
+|-----------|----------|
+| `uninit()` | const; creates storage with no active value |
+| `new(value)` | const; stores `value` without dropping its previous contents |
+| `zeroed()` | unsafe, run time; writes an all-zero byte pattern |
+| `write(self: *mut MaybeUninit<T>, value)` | overwrites without dropping the old value |
+| `as_ptr(self: *MaybeUninit<T>) -> *raw T` | const; shared raw view, safe to form |
+| `as_mut_ptr(self: *mut MaybeUninit<T>) -> *raw mut T` | exclusive raw view |
+| `assume_init(self: MaybeUninit<T>) -> T` | unsafe, const; moves the value out and consumes the slot |
+| `assume_init_read(self: *MaybeUninit<T>) -> T` | unsafe, const; moves the value out without consuming the slot |
+| `assume_init_ref(self: *MaybeUninit<T>) -> *T` | unsafe, const; borrows the initialized value |
+| `assume_init_mut(self: *mut MaybeUninit<T>) -> *mut T` | unsafe; borrows it exclusively |
+| `assume_init_drop(self: *mut MaybeUninit<T>)` | unsafe; drops the value in place |
+
+`assume_init_read` is a move for a non-`Copy` `T`: the caller must not read,
+move, or drop the same stored value again unless it first reinitializes the
+slot. `assume_init` consumes the `MaybeUninit` and is the simplest way to
+recover an owned value. `assume_init_drop` runs the destructor and leaves the
+slot without an active value. `zeroed` is not a `const func` because it writes
+through a raw pointer; it is unsafe because the all-zero pattern is not valid
+for every type. `MaybeUninit` is a primitive storage tool, not an allocator and
+not a container: it owns no heap block and adds no runtime tag.
 
 ## Non-null pointers
 
@@ -291,11 +346,13 @@ core::result::Result<T, E>
 core::str::from_utf8
 core::ptr::NonNull<T>
 core::mem::forget
+core::mem::MaybeUninit<T>
 std::option::Option<T>
 std::result::Result<T, E>
 std::str::from_utf8
 std::ptr::NonNull<T>
 std::mem::forget
+std::mem::MaybeUninit<T>
 std::alloc::Layout
 std::alloc::RawBuffer
 ```
