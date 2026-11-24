@@ -12,3 +12,4 @@ mod globals;
 mod noalias;
 mod provenance;
 mod support;
+mod unions;

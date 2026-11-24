@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::support::{check_clean, expect_ty, function, let_binding, local_ty, statements};
 
-const EXAMPLES: [&str; 37] = [
+const EXAMPLES: [&str; 38] = [
     "0001_main.sl",
     "0002_variables.sl",
     "0003_operators.sl",
@@ -42,6 +42,7 @@ const EXAMPLES: [&str; 37] = [
     "041_global_mutation.sl",
     "052_strings.sl",
     "053_owned_views.sl",
+    "058_union.sl",
 ];
 
 fn source(name: &str) -> String {

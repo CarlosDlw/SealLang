@@ -107,6 +107,27 @@ fn a_type_with_a_destructor_gets_one_glue_naming_it() {
 }
 
 #[test]
+fn a_union_glue_has_no_field_children() {
+    let source = "\
+union Value { a: u32, b: u32 } \
+func drop_value(value: *Value) { } \
+func main() { let value = Value { a: 1u32 }; }";
+    let fixture = Fixture::new(source);
+    let (hir, _mir, program) = fixture.lower_with_destructors(&[("Value", "drop_value")]);
+    fixture.assert_clean();
+    let glue = glue_of_local(&fixture, &hir, &program, "main", "value");
+    assert!(
+        glue.glue.destructor.is_some(),
+        "the union declares its own destructor"
+    );
+    assert_eq!(
+        glue.glue.children,
+        GlueChildren::None,
+        "a union has no field-level glue, because its fields are dropless"
+    );
+}
+
+#[test]
 fn a_generic_destructor_is_instantiated_with_the_aggregate_arguments() {
     let source = "\
 struct Holder<T> { value: T } \

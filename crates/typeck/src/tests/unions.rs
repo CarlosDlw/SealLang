@@ -169,6 +169,21 @@ fn an_exclusive_borrow_invalidates_the_active_field() {
 }
 
 #[test]
+fn a_read_through_a_reference_has_an_unknown_active_field() {
+    let fixture = Fixture::new(
+        "union Value { a: u32, b: f32 } \
+         func main() -> u32 { \
+           let value = Value { a: 1u32 }; \
+           let reference = &value; \
+           (*reference).a \
+         }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E3110", "cannot read `reference.a`");
+    fixture.expect_help("E3110", "the active field is unknown");
+}
+
+#[test]
 fn a_dynamic_index_write_invalidates_the_union_inside_the_array() {
     let fixture = Fixture::new(
         "union Value { a: u32, b: f32 } \
