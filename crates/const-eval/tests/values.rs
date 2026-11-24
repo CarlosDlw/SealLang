@@ -578,3 +578,16 @@ fn evaluation_is_deterministic() {
         assert_eq!(first.program.value(def), second.program.value(def));
     }
 }
+
+#[test]
+fn a_generic_field_projects_the_instantiated_type() {
+    let fixture = clean(
+        "struct Payload { left: u32, right: u32 } \
+         struct Wrap<T> { value: T } \
+         const SLOT: Wrap<Payload> = Wrap { value: Payload { left: 20, right: 22 } }; \
+         const LEFT: u32 = SLOT.value.left; \
+         const SUM: u32 = SLOT.value.left + SLOT.value.right;",
+    );
+    assert_eq!(int(&fixture, "LEFT"), 20);
+    assert_eq!(int(&fixture, "SUM"), 42);
+}

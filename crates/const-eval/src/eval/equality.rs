@@ -296,7 +296,7 @@ impl<'a> Interpreter<'a> {
         let path = if stored.ty == ty {
             Vec::new()
         } else {
-            place::locate_member(self.tcx, &self.layout, root, stored.ty, offset).ok_or_else(
+            place::locate_view(self.tcx, &self.layout, root, stored.ty, ty, offset).ok_or_else(
                 || {
                     self.error(
                         EvalErrorKind::Internal(format!(

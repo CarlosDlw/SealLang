@@ -146,62 +146,69 @@ pub(crate) fn write_at(root: &mut ConstValue, path: &[PathStep], new: ConstValue
     }
 }
 
-/// Returns the path of the value that starts at byte `offset`.
-pub(crate) fn locate(
+/// Returns the path of the value of type `view` that starts at byte `offset`.
+///
+/// The stored tree keeps declaration types, while a pointer or reference may
+/// view the same bytes through a different type: a raw pointer into a union, a
+/// reference to the payload of a transparent storage wrapper, or an element of
+/// an array. At offset zero the view may name the whole container, so the
+/// search first checks whether the container itself has the viewed type; if it
+/// does not, it descends through the active union field, the member that covers
+/// the offset, or the array element until it reaches a value whose stored type
+/// is `view`.
+///
+/// Requiring the stored type to match is what makes a pointer to `T` into a
+/// `ManuallyDrop<T>` field address the inner `T` rather than the wrapper. A
+/// layout-only search would stop at offset zero on the wrapper and hand its
+/// struct value to code that expects `T`.
+pub(crate) fn locate_view(
     tcx: &TyCtxt,
     layout: &LayoutCtxt<'_>,
     root: &ConstValue,
-    ty: TyId,
+    container: TyId,
+    view: TyId,
     offset: u64,
 ) -> Option<Vec<PathStep>> {
-    if offset == 0 {
+    if offset == 0 && container == view {
         return Some(Vec::new());
     }
-    locate_member(tcx, layout, root, ty, offset)
-}
-
-/// Returns the path of the member of `root` that starts at byte `offset`.
-///
-/// Unlike [`locate`], offset zero addresses the first member of the container
-/// rather than the container itself. A view that starts at the beginning of an
-/// aggregate needs the member: the first byte of an array holds its first
-/// element, not the array.
-pub(crate) fn locate_member(
-    tcx: &TyCtxt,
-    layout: &LayoutCtxt<'_>,
-    root: &ConstValue,
-    ty: TyId,
-    offset: u64,
-) -> Option<Vec<PathStep>> {
-    match (tcx.kind(ty), root) {
+    match (tcx.kind(container), root) {
         (TyKind::Adt { adt, args }, ConstValue::Union { field, value, .. }) => {
             // Every union field starts at offset zero, so a view into the union
             // always starts inside its active field.
             let field_ty = tcx.field_ty(adt, args, *field)?;
             let mut path = vec![PathStep::UnionField(*field)];
-            path.extend(locate(tcx, layout, value, field_ty, offset)?);
+            path.extend(locate_view(tcx, layout, value, field_ty, view, offset)?);
             Some(path)
         }
         (TyKind::Adt { adt, args }, ConstValue::Struct { fields, .. }) => {
             let layouts = layout.field_layouts_with(adt, args).ok()?;
-            let adt = tcx.adt(adt);
-            for (index, field) in layouts.iter().enumerate() {
-                let field_value = &fields.get(index)?.1;
-                if offset == field.offset {
+            let declaration = tcx.adt(adt);
+            // A member whose declared type is the view is the exact answer.
+            for (index, field_layout) in layouts.iter().enumerate() {
+                let field = declaration.fields.get(index)?;
+                if offset == field_layout.offset && tcx.substitute(field.ty, args) == view {
                     return Some(vec![PathStep::Field(index)]);
                 }
-                let size = field.layout.size();
-                if offset > field.offset && offset < field.offset.saturating_add(size) {
-                    let mut path = vec![PathStep::Field(index)];
-                    path.extend(locate(
-                        tcx,
-                        layout,
-                        field_value,
-                        adt.fields.get(index)?.ty,
-                        offset - field.offset,
-                    )?);
-                    return Some(path);
+            }
+            for (index, field_layout) in layouts.iter().enumerate() {
+                let size = field_layout.layout.size();
+                if offset < field_layout.offset
+                    || offset >= field_layout.offset.saturating_add(size)
+                {
+                    continue;
                 }
+                let field = declaration.fields.get(index)?;
+                let mut path = vec![PathStep::Field(index)];
+                path.extend(locate_view(
+                    tcx,
+                    layout,
+                    &fields.get(index)?.1,
+                    tcx.substitute(field.ty, args),
+                    view,
+                    offset - field_layout.offset,
+                )?);
+                return Some(path);
             }
             None
         }
@@ -213,47 +220,60 @@ pub(crate) fn locate_member(
         ) => {
             let enum_layout = layout.enum_layout_with(adt, args).ok()?;
             let variant_layout = enum_layout.variants.get(variant.index() as usize)?;
-            let declaration = tcx.adt(adt).variant(*variant)?.fields.to_vec();
-            for (index, field) in variant_layout.fields.iter().enumerate() {
-                let field_value = &fields.get(index)?.1;
-                if offset == field.offset {
+            let adt_definition = tcx.adt(adt);
+            let declaration = adt_definition.variant(*variant)?;
+            for (index, field_layout) in variant_layout.fields.iter().enumerate() {
+                let field = declaration.fields.get(index)?;
+                if offset == field_layout.offset && tcx.substitute(field.ty, args) == view {
                     return Some(vec![PathStep::VariantField(index)]);
                 }
-                let size = field.layout.size();
-                if offset > field.offset && offset < field.offset.saturating_add(size) {
-                    let mut path = vec![PathStep::VariantField(index)];
-                    path.extend(locate(
-                        tcx,
-                        layout,
-                        field_value,
-                        declaration.get(index)?.ty,
-                        offset - field.offset,
-                    )?);
-                    return Some(path);
+            }
+            for (index, field_layout) in variant_layout.fields.iter().enumerate() {
+                let size = field_layout.layout.size();
+                if offset < field_layout.offset
+                    || offset >= field_layout.offset.saturating_add(size)
+                {
+                    continue;
                 }
+                let field = declaration.fields.get(index)?;
+                let mut path = vec![PathStep::VariantField(index)];
+                path.extend(locate_view(
+                    tcx,
+                    layout,
+                    &fields.get(index)?.1,
+                    tcx.substitute(field.ty, args),
+                    view,
+                    offset - field_layout.offset,
+                )?);
+                return Some(path);
             }
             None
         }
         (TyKind::Tuple(tuple), ConstValue::Tuple(elements)) => {
-            let layouts = layout.tuple_field_layouts(ty).ok()?;
+            let layouts = layout.tuple_field_layouts(container).ok()?;
             let tys = tcx.tuple_elements(tuple);
-            for (index, field) in layouts.iter().enumerate() {
-                let element = elements.get(index)?;
-                if offset == field.offset {
+            for (index, field_layout) in layouts.iter().enumerate() {
+                if offset == field_layout.offset && *tys.get(index)? == view {
                     return Some(vec![PathStep::TupleField(index)]);
                 }
-                let size = field.layout.size();
-                if offset > field.offset && offset < field.offset.saturating_add(size) {
-                    let mut path = vec![PathStep::TupleField(index)];
-                    path.extend(locate(
-                        tcx,
-                        layout,
-                        element,
-                        *tys.get(index)?,
-                        offset - field.offset,
-                    )?);
-                    return Some(path);
+            }
+            for (index, field_layout) in layouts.iter().enumerate() {
+                let size = field_layout.layout.size();
+                if offset < field_layout.offset
+                    || offset >= field_layout.offset.saturating_add(size)
+                {
+                    continue;
                 }
+                let mut path = vec![PathStep::TupleField(index)];
+                path.extend(locate_view(
+                    tcx,
+                    layout,
+                    elements.get(index)?,
+                    *tys.get(index)?,
+                    view,
+                    offset - field_layout.offset,
+                )?);
+                return Some(path);
             }
             None
         }
@@ -268,11 +288,12 @@ pub(crate) fn locate_member(
                 return None;
             }
             let mut path = vec![PathStep::Index(index as usize)];
-            path.extend(locate(
+            path.extend(locate_view(
                 tcx,
                 layout,
                 elements.get(index as usize)?,
                 element,
+                view,
                 offset % size,
             )?);
             Some(path)

@@ -216,3 +216,15 @@ fn a_union_constant_inside_a_struct_keeps_both_fields() {
     };
     assert!(matches!(fields[0].1, ConstValue::Union { .. }));
 }
+
+#[test]
+fn a_raw_pointer_view_addresses_the_inner_value_of_a_wrapped_field() {
+    let fixture = clean(
+        "struct Wrapper<T> { value: T } \
+         union Slot { value: Wrapper<u32>, uninit: () } \
+         static SLOT: Slot = Slot { value: Wrapper { value: 42u32 } }; \
+         const POINTER: *raw u32 = &SLOT as *raw Slot as *raw u32; \
+         const VALUE: u32 = unsafe { POINTER.read() };",
+    );
+    assert_eq!(int(&fixture, "VALUE"), 42);
+}

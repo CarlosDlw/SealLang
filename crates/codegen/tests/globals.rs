@@ -131,6 +131,32 @@ fn statics_and_constants_produce_their_documented_values() {
 }
 
 #[test]
+fn a_constant_pointer_view_of_a_union_wrapper_encodes_the_inner_value() {
+    let source = "struct Wrapper<T> { value: T } \
+                  union Slot { value: Wrapper<u32>, uninit: () } \
+                  static SLOT: Slot = Slot { value: Wrapper { value: 42u32 } }; \
+                  const POINTER: *raw u32 = &SLOT as *raw Slot as *raw u32; \
+                  const VALUE: u32 = unsafe { POINTER.read() }; \
+                  func main() -> i32 { VALUE as i32 }";
+    for (opt_level, debug_info) in [(OptLevel::O0, true), (OptLevel::O2, false)] {
+        let output = TempOutput::new(&format!("wrapped-view-{opt_level:?}"));
+        compile(
+            source,
+            output.path(),
+            Emit::Executable,
+            opt_level,
+            debug_info,
+        )
+        .unwrap_or_else(|error| panic!("the wrapped view compiles: {error}"));
+        assert_eq!(
+            run(output.path()).code(),
+            Some(42),
+            "a pointer view into a wrapper field must read the inner value at {opt_level:?}"
+        );
+    }
+}
+
+#[test]
 fn immutable_statics_are_read_only_and_mutable_ones_are_writable() {
     // Placement is asserted at `-O0`, where every reachable global is emitted
     // under its own symbol. At `-O2` LLVM may fold an internal constant into

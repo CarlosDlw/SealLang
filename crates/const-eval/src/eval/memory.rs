@@ -110,7 +110,10 @@ impl<'a> Interpreter<'a> {
             .layout
             .field_layout_with(adt, args, index)
             .map_err(|error| self.error(EvalErrorKind::Internal(error.to_string()), span))?;
-        let field_ty = declaration.fields[index].ty;
+        let field_ty = self
+            .tcx
+            .field_ty(adt, args, field)
+            .ok_or_else(|| self.error(EvalErrorKind::Internal("field has no type".into()), span))?;
         resolved.offset = resolved.offset.saturating_add(field_layout.offset);
         resolved.ty = field_ty;
         resolved.path.push(PathStep::Field(index));
@@ -261,7 +264,7 @@ impl<'a> Interpreter<'a> {
             resolved.ty = element;
             resolved.slice = None;
             resolved.slice_len = None;
-            resolved.path = self.locate_path(resolved.alloc, resolved.offset, span)?;
+            resolved.path = self.locate_path(resolved.alloc, resolved.offset, element, span)?;
             return Ok(());
         }
         let TyKind::Array { element, length } = self.tcx.kind(resolved.ty) else {
@@ -298,7 +301,7 @@ impl<'a> Interpreter<'a> {
                 resolved.offset = resolved.offset.saturating_add(offset);
                 resolved.ty = pointee;
                 resolved.slice = None;
-                resolved.path = self.locate_path(target, resolved.offset, span)?;
+                resolved.path = self.locate_path(target, resolved.offset, pointee, span)?;
             }
             ConstValue::Slice {
                 target,
@@ -311,7 +314,7 @@ impl<'a> Interpreter<'a> {
                 resolved.ty = self.tcx.slice_ty(element);
                 resolved.slice = Some(element);
                 resolved.slice_len = Some(length);
-                resolved.path = self.locate_path(target, resolved.offset, span)?;
+                resolved.path = self.locate_path(target, resolved.offset, element, span)?;
             }
             ConstValue::RawPtr {
                 target,
@@ -407,18 +410,22 @@ impl<'a> Interpreter<'a> {
             .value
             .as_ref()
             .ok_or_else(|| self.error(EvalErrorKind::RawPointerAccess, span))?;
-        let path = if offset == 0 && allocation.ty != pointee {
-            place::locate_member(self.tcx, &self.layout, value, allocation.ty, offset)
-        } else {
-            place::locate(self.tcx, &self.layout, value, allocation.ty, offset)
-        };
-        path.ok_or_else(|| self.error(EvalErrorKind::RawPointerAccess, span))
+        place::locate_view(
+            self.tcx,
+            &self.layout,
+            value,
+            allocation.ty,
+            pointee,
+            offset,
+        )
+        .ok_or_else(|| self.error(EvalErrorKind::RawPointerAccess, span))
     }
 
     pub(super) fn locate_path(
         &self,
         alloc: AllocId,
         offset: u64,
+        view: TyId,
         span: Span,
     ) -> Result<Vec<PathStep>, EvalError> {
         let allocation = &self.memory[alloc];
@@ -428,14 +435,16 @@ impl<'a> Interpreter<'a> {
                 span,
             )
         })?;
-        place::locate(self.tcx, &self.layout, value, allocation.ty, offset).ok_or_else(|| {
-            self.error(
-                EvalErrorKind::Internal(format!(
-                    "no value starts at byte offset {offset} in an allocation"
-                )),
-                span,
-            )
-        })
+        place::locate_view(self.tcx, &self.layout, value, allocation.ty, view, offset).ok_or_else(
+            || {
+                self.error(
+                    EvalErrorKind::Internal(format!(
+                        "no value starts at byte offset {offset} in an allocation"
+                    )),
+                    span,
+                )
+            },
+        )
     }
 
     pub(super) fn ensure_static(&mut self, def: DefId, span: Span) -> Result<AllocId, EvalError> {

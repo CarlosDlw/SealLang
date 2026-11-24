@@ -466,12 +466,8 @@ impl<'a> Interpreter<'a> {
             .value
             .as_ref()
             .ok_or_else(|| self.error(EvalErrorKind::RawPointerAccess, span))?;
-        let path = if offset == 0 && allocation.ty != pointee {
-            place::locate_member(self.tcx, &self.layout, root, allocation.ty, offset)
-        } else {
-            place::locate(self.tcx, &self.layout, root, allocation.ty, offset)
-        };
-        path.ok_or_else(|| self.error(EvalErrorKind::RawPointerAccess, span))
+        place::locate_view(self.tcx, &self.layout, root, allocation.ty, pointee, offset)
+            .ok_or_else(|| self.error(EvalErrorKind::RawPointerAccess, span))
     }
 
     fn pointer_count(&mut self, operand: &Operand, span: Span) -> Result<i128, EvalError> {

@@ -154,7 +154,7 @@ impl<'a> Interpreter<'a> {
         let offset = sequence
             .base
             .saturating_add((index as u64).saturating_mul(size));
-        self.locate_path(sequence.alloc, offset, span)
+        self.locate_path(sequence.alloc, offset, sequence.element, span)
     }
 
     fn read_element(
