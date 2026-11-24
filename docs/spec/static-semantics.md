@@ -412,6 +412,19 @@ evaluation names a compiler-owned allocation with an in-allocation offset. An
 unknown address (`E4030`), a write (`E4031`), or an invalid read (`E4032`) is
 rejected. A reference to a const-frame allocation may not escape (`E4013`).
 
+**S74. Constant methods.** A `const func` may be declared in an inherent `impl`
+block. It is an associated function or method with the ordinary inherent
+receiver, generic, visibility, `cfg`, `deprecated(...)`, `unsafe`, and body
+rules, and its body obeys S53 and S55. A constant context may call it exactly
+when it may call a free `const func`: a non-`const` method is `E4011` in an
+initializer and `E4018` from a `const func`. Its signature obeys the constant
+signature rule, so `*mut T` is `E3062` and a `*mut self` receiver is rejected at
+the declaration. A trait declaration does not accept the marker (`E1001`), and
+a trait implementation cannot declare a constant method (`E1016`). A destructor
+is never constant (`E3069`). At run time a constant method is an ordinary
+function: inherent method resolution, monomorphization, code generation, ABI,
+and drop behavior are unchanged.
+
 ## Deprecation and lint control
 
 **S56. Deprecation metadata.** `deprecated(since: "...", note: "...",

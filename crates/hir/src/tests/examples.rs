@@ -7,7 +7,7 @@ use seal_def::DefKind;
 
 use super::support::{assert_invariants, lower_clean};
 
-const EXAMPLES: [&str; 38] = [
+const EXAMPLES: [&str; 39] = [
     "0001_main.sl",
     "0002_variables.sl",
     "0003_operators.sl",
@@ -46,6 +46,7 @@ const EXAMPLES: [&str; 38] = [
     "049_builtins.sl",
     "050_panic_builtin.sl",
     "051_exit_builtin.sl",
+    "059_const_methods.sl",
 ];
 
 fn source(name: &str) -> String {

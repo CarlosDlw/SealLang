@@ -41,7 +41,7 @@ commit.
 | Lexical tokens, literals, trivia | `crates/lexer/src/*` | `crates/lexer/src/tests/{tokens,numbers,literals,trivia,recovery}.rs` |
 
 The grammar is an acceptance grammar, not a description of recovery. `E1001`
-through `E1014` and the external/modifier codes are the normative rejection
+through `E1016` and the external/modifier codes are the normative rejection
 codes; the parser's total tree and synchronization points are implementation
 requirements for editors (G45). A recovered file is never a conforming program.
 
@@ -59,7 +59,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Patterns, match, loops | S45–S48 | `crates/typeck/src/tests/{match_expr,match_advanced,slice_patterns,reference_patterns,for_loop,if_let,while_let}.rs` |
 | Unsafe, raw pointers, C interop | S49–S52 | `crates/typeck/src/tests/{raw_pointers,raw_deref,raw_casts,raw_methods,ffi,c_types}.rs`; `crates/driver/tests/linking.rs`; `examples/` FFI examples |
 | Raw views | S66 | `crates/hir/src/tests/raw_views.rs`; `crates/typeck/src/tests/raw_views.rs`; `crates/mir/src/tests/raw_views.rs`; `crates/mono/src/tests/raw_views.rs`; `crates/borrowck/src/tests/raw_view_matrix.rs`; `crates/driver/tests/raw_views.rs`; `examples/056_raw_view.sl` |
-| Constants, statics, evaluation | S53–S55 | `crates/const-eval` tests; `crates/driver/tests/global_diagnostics.rs`; `examples/039_const_static.sl` |
+| Constants, statics, evaluation, constant methods | S53–S55, S74 | `crates/const-eval` tests; `crates/parser/src/tests/impls.rs`; `crates/hir/src/tests/{methods,traits,drop_impls}.rs`; `crates/typeck/src/tests/globals.rs`; `crates/driver/tests/{global_diagnostics,examples,explain}.rs`; `examples/039_const_static.sl`; `examples/059_const_methods.sl` |
 | Deprecation, lints, editions | S56–S57 | `crates/parser/src/tests/deprecated.rs`; `crates/hir/src/tests/deprecated.rs`; `crates/typeck/src/tests/deprecated.rs`; `crates/driver/tests/diagnostics.rs`; `examples/deprecation` |
 | Unions | S67–S73 | `crates/parser/src/tests/unions.rs`; `crates/hir/src/tests/unions.rs`; `crates/layout/tests/unions.rs`; `crates/typeck/src/tests/{unions,union_patterns}.rs`; `crates/borrowck/src/tests/unions.rs`; `crates/mir/src/tests/unions.rs`; `crates/mono/src/tests/unions.rs`; `crates/const-eval/tests/unions.rs`; `crates/codegen/tests/unions.rs`; `crates/driver/tests/{union_diagnostics,union_api}.rs`; `crates/cli/tests/union_surface.rs`; `examples/058_union.sl` |
 | Type aliases | S61–S65 | `crates/parser/src/tests/type_aliases.rs`; `crates/hir/src/tests/type_aliases.rs` (including `an_alias_imported_from_a_dependency_expands_in_a_consumer`, `a_dependency_alias_can_be_re_exported_under_a_new_name`, `a_non_nominal_alias_cannot_name_a_constructor`, and `a_public_alias_to_a_private_target_is_rejected`); `crates/driver/tests/type_aliases.rs`; `crates/api/src/semver.rs` (`adding_a_type_alias_is_minor`, `changing_a_type_alias_target_is_breaking`, `removing_a_type_alias_is_breaking`); `crates/driver/tests/plan_file.rs::plan_mode_emits_type_aliases_in_the_api_snapshot`; `crates/doc/src/lib.rs::a_type_alias_keeps_its_kind_and_target_in_json_and_html`; `crates/cli/tests/acceptance.rs::the_type_alias_example_exposes_canonical_aliases`; `examples/type-aliases` |
@@ -76,7 +76,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | `?Sized` erasure and per-instance pointer shape | D19 | `crates/codegen/src/tests/generics.rs::{relaxed_pointer_instances_use_the_concrete_abi,relaxed_pointer_instances_get_the_concrete_debug_shape}`; `crates/cli/tests/project_cli.rs::relaxed_sized_pointer_operations_run_in_one_program`; `crates/driver/tests/examples.rs::sized_bound_example_checks_and_runs_at_both_optimization_levels`; [`examples/055_sized_bound.sl`](../../examples/055_sized_bound.sl) |
 | Drop order and overwrite | D17–D18 | `crates/borrowck/src/tests/{drops,drop_rules}.rs`; `crates/codegen/tests/end_to_end.rs` |
 | ABI, C interop, entry point, exit | D19–D22 | `crates/codegen/tests/end_to_end.rs`; `crates/driver/tests/{linking,runtime_archive}.rs`; `examples/freestanding` |
-| Constants and statics at run time | D23–D24 | `crates/const-eval` tests; `crates/driver/tests/global_diagnostics.rs` |
+| Constants and statics at run time | D23–D24 | `crates/const-eval` tests; `crates/driver/tests/global_diagnostics.rs`; `crates/driver/tests/examples.rs::const_method_example_runs_at_both_optimization_levels`; [`examples/059_const_methods.sl`](../../examples/059_const_methods.sl) |
 | Determinism and optimization agreement | D25, D28–D30 | `crates/driver/tests/examples.rs`; `crates/cli/tests/project_cli.rs::verify_repro_builds_two_copies_and_finds_them_identical`; `examples/README.md` |
 | Unions | D32–D35 | `crates/layout/tests/unions.rs`; `crates/codegen/tests/unions.rs` (offset zero, overwrite, move-out, destructor once, whole-union assignment, static image, layout, zero-sized); `crates/const-eval/tests/unions.rs`; `crates/driver/tests/examples.rs::union_example_runs_at_both_optimization_levels`; [`examples/058_union.sl`](../../examples/058_union.sl) |
 | Type alias erasure | D30 | `crates/driver/tests/type_aliases.rs::aliases_check_through_typeck_borrowck_and_monomorphization`; `examples/type-aliases` |

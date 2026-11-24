@@ -32,6 +32,7 @@ wins and the guide is corrected.
 | [`stdlib.md`](stdlib.md) | `core`/`std`, `Option`/`Result`, `NonNull`, the `mem` utilities and `mem::forget`, canonical paths, re-exports, moves, and the core/std preludes |
 | [`testing.md`](testing.md) | `test`/`bench` modifiers, implicit `cfg` gating, `assert`/`assert_eq`/`assert_ne`, entry-point rules, unit and integration boundaries, discovery, runner reports, and benchmark measurement |
 | [`builtins.md`](builtins.md) | `panic`, `exit`, equality assertions, type-name and type-of queries, size and alignment queries, compile-time evaluation, and shadowing |
+| [`const.md`](const.md) | `const` values, `static` storage, `const func`, constant methods in inherent impls, trait and destructor restrictions, available operations, diagnostics, and run-time behavior |
 
 ## Editions and deprecation
 

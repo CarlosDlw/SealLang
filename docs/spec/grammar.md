@@ -520,6 +520,13 @@ rest (`..`) are `E2115`. A positional form `Name(pattern)` reaches the parser as
 an enum variant pattern and is `E1011` because the name is not qualified with an
 enum.
 
+**G50.** An `impl` method is a `function-item`, so it accepts the same `const`
+and `unsafe` qualifiers as a free function in either order. In an inherent impl
+`const func` declares a constant method (S74). A trait declaration accepts only
+an `unsafe func` signature; `const` there is `E1001`. An implementation of a
+trait parses the marker like any other method, and lowering rejects it with
+`E1016` because the trait contract has no constness component.
+
 ## Grammar diagnostics
 
 The stable syntax codes are:
@@ -540,6 +547,7 @@ The stable syntax codes are:
 | `E1013` | invalid `const`/`static` form |
 | `E1014` | file-scope item inside a block |
 | `E1015` | `extern union` declaration |
+| `E1016` | `const func` in a trait implementation |
 | `E2069` | invalid module declaration position or duplicate |
 | `E2075` | reserved `root` in a module/import position |
 | `E2076` | glob import |

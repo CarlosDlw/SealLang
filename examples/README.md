@@ -24,7 +24,10 @@ The numbered single-file programs (`examples/NNN_*.sl`) are checked by
 run at `-O0` and `-O2`. [`058_union.sl`](058_union.sl) is the union tour: safe
 active-field reads, unsafe punning, field overwrite, a dropless field moved out
 through a pattern, a `Copy`-bounded generic union, layout queries, and a
-zero-sized field. It exits `0`.
+zero-sized field. It exits `0`. [`059_const_methods.sl`](059_const_methods.sl)
+is the constant-function tour: an associated `const func`, a `*Self` const
+method, a const method calling another, values evaluated at compile time, and
+the same methods called at run time. It exits `65`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
