@@ -193,6 +193,16 @@ impl Drop for Point { \
 }
 
 #[test]
+fn a_const_destructor_is_rejected() {
+    let source = "\
+struct Point { x: i32 } \
+impl Drop for Point { const func drop(self: *mut Point) { (*self).x = 0; } }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+    fixture.expect("E3069", "destructor cannot be a `const func`");
+}
+
+#[test]
 fn a_destructor_with_the_wrong_return_type_is_rejected() {
     let source = "\
 struct Point { x: i32 } \

@@ -36,6 +36,28 @@ fn global_data_codes_explain_the_action() {
 }
 
 #[test]
+fn const_method_codes_explain_the_action() {
+    let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .arg("explain")
+        .arg("E1016")
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        output.status.success(),
+        "E1016 failed to explain: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        text.contains("Remove `const`") && text.contains("inherent `const func`"),
+        "E1016 explanation is missing the action: {text}"
+    );
+}
+
+#[test]
 fn raw_view_codes_explain_the_action() {
     for (code, fragment) in [
         ("E3109", "without attaching an owner loan"),

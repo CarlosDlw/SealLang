@@ -92,6 +92,99 @@ fn qualified_paths_are_parsed_as_associated_names() {
 }
 
 #[test]
+fn inherent_const_methods_record_their_markers() {
+    let (fixture, ast) = parse_clean(
+        "struct Point { x: i32 } \
+         impl Point { \
+             const func origin() -> Point { Point { x: 0 } } \
+             const func get(self: *Point) -> i32 { (*self).x } \
+             const unsafe func load(self: *Point) -> i32 { (*self).x } \
+             unsafe const func reload(self: *Point) -> i32 { (*self).x } \
+         }",
+    );
+
+    let ItemKind::Impl(declaration) = &ast.item(ast.program().items()[1]).kind else {
+        panic!("expected an impl item");
+    };
+    let mut methods = declaration.functions.iter().map(|id| {
+        let ItemKind::Func(function) = &ast.item(*id).kind else {
+            panic!("impl members must be functions");
+        };
+        (
+            fixture.symbol(function.name),
+            function.is_const,
+            function.is_unsafe,
+        )
+    });
+    assert_eq!(
+        methods.next(),
+        Some(("origin".to_owned(), true, false)),
+        "an associated function may be const"
+    );
+    assert_eq!(
+        methods.next(),
+        Some(("get".to_owned(), true, false)),
+        "a const method keeps its receiver"
+    );
+    assert_eq!(
+        methods.next(),
+        Some(("load".to_owned(), true, true)),
+        "`const unsafe func` records both markers"
+    );
+    assert_eq!(
+        methods.next(),
+        Some(("reload".to_owned(), true, true)),
+        "`unsafe const func` records both markers"
+    );
+    assert!(methods.next().is_none());
+}
+
+#[test]
+fn trait_impl_const_methods_are_parsed_for_lowering() {
+    let (_, ast) = parse_clean(
+        "struct Point { x: i32 } \
+         trait Value { func get(self: *Self) -> i32; } \
+         impl Value for Point { \
+             const func get(self: *Point) -> i32 { (*self).x } \
+             const unsafe func load(self: *Point) -> i32 { (*self).x } \
+         }",
+    );
+
+    let ItemKind::Impl(declaration) = &ast.item(ast.program().items()[2]).kind else {
+        panic!("expected an impl item");
+    };
+    assert_eq!(declaration.functions.len(), 2);
+    for function in &declaration.functions {
+        let ItemKind::Func(function) = &ast.item(*function).kind else {
+            panic!("impl members must be functions");
+        };
+        assert!(
+            function.is_const,
+            "lowering needs the marker to reject a const trait method"
+        );
+    }
+}
+
+#[test]
+fn const_without_func_in_an_impl_is_diagnosed() {
+    let fixture = super::support::Fixture::new(
+        "struct Point { x: i32 } \
+         impl Point { const LIMIT: i32 = 1; func get(self: *Point) -> i32 { (*self).x } }",
+    );
+    let ast = fixture.parse();
+    fixture.expect("E1001", "expected `func` after `const` in an impl block");
+
+    let ItemKind::Impl(declaration) = &ast.item(ast.program().items()[1]).kind else {
+        panic!("expected an impl item");
+    };
+    assert_eq!(
+        declaration.functions.len(),
+        1,
+        "recovery reaches the next method"
+    );
+}
+
+#[test]
 fn malformed_impl_members_are_diagnosed() {
     let fixture = super::support::Fixture::new("struct Point { x: i32 } impl Point { let x = 1; }");
     let ast = fixture.parse();

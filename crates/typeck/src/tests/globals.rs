@@ -208,6 +208,45 @@ fn a_const_fn_cannot_call_a_non_const_function() {
 }
 
 #[test]
+fn a_const_initializer_can_call_a_const_inherent_method() {
+    let source = "struct Point { x: i32 } \
+                  impl Point { \
+                      const func new(x: i32) -> Point { Point { x: x } } \
+                      const func get(self: *Point) -> i32 { (*self).x } \
+                  } \
+                  const ORIGIN: Point = Point::new(3); \
+                  const VALUE: i32 = ORIGIN.get();";
+    let _ = check_clean(source);
+}
+
+#[test]
+fn a_const_fn_can_call_a_const_inherent_method() {
+    let source = "struct Point { x: i32 } \
+                  impl Point { const func get(self: *Point) -> i32 { (*self).x } } \
+                  const func read(point: *Point) -> i32 { point.get() }";
+    let _ = check_clean(source);
+}
+
+#[test]
+fn a_const_fn_cannot_call_a_non_const_inherent_method() {
+    let source = "struct Point { x: i32 } \
+                  impl Point { func get(self: *Point) -> i32 { (*self).x } } \
+                  const func read(point: *Point) -> i32 { point.get() }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E4018", "cannot call a non-`const` function");
+}
+
+#[test]
+fn a_const_method_cannot_use_a_mutable_receiver() {
+    let source = "struct Point { x: i32 } \
+                  impl Point { \
+                      const func set(self: *mut Point, x: i32) { (*self).x = x; } \
+                  }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3062", "cannot use `*mut T`");
+}
+
+#[test]
 fn a_constant_initializer_cannot_read_a_mutable_static() {
     let source = "static mut COUNTER: i32 = 0; const VALUE: i32 = unsafe { COUNTER };";
     let (fixture, _, _) = check_errors(source);

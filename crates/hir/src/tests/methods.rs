@@ -8,6 +8,34 @@ use crate::{ExprKind, ReceiverKind, Res};
 use super::support::{Fixture, function, lower_clean, path_res, tail};
 
 #[test]
+fn inherent_const_methods_record_the_body_flag() {
+    let (fixture, hir) = lower_clean(
+        "struct Point { x: i32 } \
+         impl Point { \
+             const func origin() -> Point { Point { x: 0 } } \
+             const func get(self: *Point) -> i32 { (*self).x } \
+         }",
+    );
+
+    let body_of = |name: &str| {
+        let symbol = fixture.interner.intern(name);
+        let definition = hir
+            .definitions()
+            .iter_enumerated()
+            .find(|(_, data)| data.kind == DefKind::Function && data.name == symbol)
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| panic!("no function named `{name}`"));
+        hir.body_of(definition).expect("the method has a body")
+    };
+    let origin = body_of("origin");
+    let get = body_of("get");
+    assert!(origin.is_const, "an associated function may be const");
+    assert!(get.is_const, "a method with `*Self` may be const");
+    assert!(!origin.is_unsafe);
+    assert!(!get.is_unsafe);
+}
+
+#[test]
 fn impl_functions_are_registered_under_their_type() {
     let (fixture, hir) = lower_clean(
         "struct Point { x: i32 } \

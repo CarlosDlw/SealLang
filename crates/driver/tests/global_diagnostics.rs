@@ -43,6 +43,41 @@ fn a_reserved_keyword_names_the_reserved_word() {
 }
 
 #[test]
+fn a_trait_impl_cannot_declare_a_const_method() {
+    let output = reject(
+        "global-const-trait-method",
+        "struct Point { x: i32 }\n\
+         trait Value { func get(self: *Self) -> i32; }\n\
+         impl Value for Point { const func get(self: *Point) -> i32 { (*self).x } }\n\
+         func main() -> i32 { 0 }\n",
+        "E1016",
+        "a trait implementation cannot declare a `const func`",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("remove `const`; a trait method has no `const` contract"),
+        "the help explains the trait contract: {stderr}"
+    );
+}
+
+#[test]
+fn a_const_destructor_is_rejected() {
+    let output = reject(
+        "global-const-destructor",
+        "struct Point { x: i32 }\n\
+         impl Drop for Point { const func drop(self: *mut Point) {} }\n\
+         func main() -> i32 { 0 }\n",
+        "E3069",
+        "a destructor cannot be a `const func`",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("E2024"),
+        "a const destructor reports the constness rule, not a signature mismatch: {stderr}"
+    );
+}
+
+#[test]
 fn moving_a_non_copy_value_out_of_a_static_is_rejected() {
     reject(
         "global-move-out-of-static",

@@ -823,11 +823,47 @@ impl<'a> Parser<'a> {
                 self.builder.set_item_docs(function, docs);
                 functions.push(function);
                 self.skip_trivia_through(self.previous_span());
+            } else if self.at(TokenKind::Const) {
+                let start = self.current_span();
+                self.bump();
+                self.item_modifiers = method_modifiers;
+                let is_unsafe =
+                    self.at(TokenKind::Unsafe) && self.peek_kind() == Some(TokenKind::Func);
+                if is_unsafe {
+                    self.bump();
+                }
+                if self.at(TokenKind::Func) {
+                    let function = self.parse_function(true, is_unsafe, start);
+                    self.builder.set_item_docs(function, docs);
+                    functions.push(function);
+                    self.skip_trivia_through(self.previous_span());
+                } else {
+                    let found = self.describe(self.current_kind());
+                    self.error(
+                        codes::E1001,
+                        self.current_span(),
+                        format!("expected `func` after `const` in an impl block, found {found}"),
+                    )
+                    .help("write `const func name(...) { ... }`")
+                    .emit();
+                    while !self.is_eof() && !self.at(TokenKind::Func) && !self.at(TokenKind::RBrace)
+                    {
+                        self.bump();
+                    }
+                }
             } else if self.at(TokenKind::Unsafe) {
                 let start = self.current_span();
                 self.item_modifiers = method_modifiers;
                 let marker = self.bump();
-                if self.at(TokenKind::Func) {
+                let const_after_unsafe =
+                    self.at(TokenKind::Const) && self.peek_kind() == Some(TokenKind::Func);
+                if const_after_unsafe {
+                    self.bump();
+                    let function = self.parse_function(true, true, start);
+                    self.builder.set_item_docs(function, docs);
+                    functions.push(function);
+                    self.skip_trivia_through(self.previous_span());
+                } else if self.at(TokenKind::Func) {
                     let function = self.parse_function(false, true, start);
                     self.builder.set_item_docs(function, docs);
                     functions.push(function);
@@ -849,7 +885,7 @@ impl<'a> Parser<'a> {
                     self.current_span(),
                     format!("expected `func` in the impl block, found {found}"),
                 )
-                .help("an inherent impl only contains function declarations")
+                .help("an impl block only contains function declarations")
                 .emit();
                 while !self.is_eof() && !self.at(TokenKind::Func) && !self.at(TokenKind::RBrace) {
                     self.bump();

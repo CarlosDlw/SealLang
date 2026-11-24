@@ -53,6 +53,68 @@ fn const_functions_read_immutable_statics() {
 }
 
 #[test]
+fn inherent_const_methods_evaluate_like_functions() {
+    let fixture = clean(
+        "struct Point { x: i32, y: i32 } \
+         impl Point { \
+             const func new(x: i32, y: i32) -> Point { Point { x: x, y: y } } \
+             const func sum(self: *Point) -> i32 { (*self).x + (*self).y } \
+         } \
+         const ORIGIN: Point = Point::new(19, 23); \
+         const TOTAL: i32 = ORIGIN.sum(); \
+         static STATIC_TOTAL: i32 = ORIGIN.sum();",
+    );
+    assert_eq!(int(&fixture, "TOTAL"), 42);
+    assert_eq!(int(&fixture, "STATIC_TOTAL"), 42);
+}
+
+#[test]
+fn const_methods_call_each_other() {
+    let fixture = clean(
+        "struct Counter { value: i32 } \
+         impl Counter { \
+             const func new(value: i32) -> Counter { Counter { value: value } } \
+             const func doubled(self: *Counter) -> i32 { (*self).value * 2 } \
+             const func quadrupled(self: *Counter) -> i32 { self.doubled() * 2 } \
+         } \
+         const COUNTER: Counter = Counter::new(10); \
+         const RESULT: i32 = COUNTER.quadrupled();",
+    );
+    assert_eq!(int(&fixture, "RESULT"), 40);
+}
+
+#[test]
+fn generic_const_methods_instantiate_the_receiver() {
+    let fixture = clean(
+        "struct Wrapper<T> { value: T } \
+         impl<T> Wrapper<T> { \
+             const func new(value: T) -> Wrapper<T> { Wrapper { value: value } } \
+         } \
+         impl<T: Copy> Wrapper<T> { \
+             const func get(self: *Wrapper<T>) -> T { (*self).value } \
+         } \
+         const WRAPPED: Wrapper<i32> = Wrapper::new(42); \
+         const VALUE: i32 = WRAPPED.get();",
+    );
+    assert_eq!(int(&fixture, "VALUE"), 42);
+}
+
+#[test]
+fn a_const_function_calls_a_const_method_through_a_reference() {
+    let fixture = clean(
+        "struct Point { x: i32 } \
+         impl Point { \
+             const func new(x: i32) -> Point { Point { x: x } } \
+             const func get(self: *Point) -> i32 { (*self).x } \
+         } \
+         const func read(point: *Point) -> i32 { point.get() } \
+         const POINT: Point = Point::new(11); \
+         const VALUE: i32 = read(&POINT);",
+    );
+    assert_eq!(int(&fixture, "VALUE"), 11);
+}
+
+#[test]
 fn a_reference_to_a_callee_local_cannot_escape() {
     let fixture = Fixture::compile(
         "const func pointer() -> *i32 { let value = 1; &value } \

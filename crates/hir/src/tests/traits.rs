@@ -643,3 +643,17 @@ fn type_named(fixture: &Fixture, hir: &crate::Hir, name: &str) -> seal_def::DefI
         .map(|(id, _)| id)
         .unwrap_or_else(|| panic!("no struct named `{name}`"))
 }
+
+#[test]
+fn a_trait_impl_cannot_declare_a_const_method() {
+    let source = "\
+struct Point { x: i32 } \
+trait Value { func get(self: *Self) -> i32; } \
+impl Value for Point { const func get(self: *Point) -> i32 { (*self).x } }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+    fixture.expect(
+        "E1016",
+        "a trait implementation cannot declare a `const func`",
+    );
+}

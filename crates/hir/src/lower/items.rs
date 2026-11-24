@@ -633,6 +633,12 @@ impl Lowering<'_> {
         self.pop_generic_scope(levels);
 
         if let Some(trait_ref) = trait_ref
+            && !self.hir.is_drop_trait(trait_ref.trait_def)
+        {
+            self.reject_const_trait_methods(declaration);
+        }
+
+        if let Some(trait_ref) = trait_ref
             && let Some(kind) = self.hir.fn_trait_kind(trait_ref.trait_def)
         {
             self.error(
@@ -946,6 +952,32 @@ impl Lowering<'_> {
         Some((name, definition))
     }
 
+    /// Rejects a `const func` declared by a trait implementation.
+    ///
+    /// A trait method's contract is the trait signature, which has no
+    /// constness component. Accepting the marker would advertise compile-time
+    /// evaluation to callers that the trait never granted. `Drop` is left to
+    /// the narrower destructor rules, which report `E3069` on the same
+    /// declaration.
+    fn reject_const_trait_methods(&mut self, declaration: &ImplDecl) {
+        for &item_id in &declaration.functions {
+            let item = self.ast.item(item_id);
+            let ItemKind::Func(function) = &item.kind else {
+                continue;
+            };
+            if !function.is_const {
+                continue;
+            }
+            self.error(
+                codes::E1016,
+                function.name_span,
+                "a trait implementation cannot declare a `const func`",
+            )
+            .help("remove `const`; a trait method has no `const` contract")
+            .emit();
+        }
+    }
+
     /// Validates every trait implementation against its declaration.
     ///
     /// A trait is a complete contract: each declared method needs one function
@@ -1198,11 +1230,16 @@ impl Lowering<'_> {
                 continue;
             }
 
-            // `const func` is a file-scope item today, so an impl method can
-            // never be `const`. The check stays as the guard for the day the
-            // modifier reaches impl blocks: a destructor could never run during
-            // compile-time evaluation, which has no scope to leave.
-            if self.hir.body_of(function).is_some_and(|body| body.is_const) {
+            // Destructor validation runs before function bodies are lowered, so
+            // the marker is read from the declaration. A destructor could never
+            // run during compile-time evaluation, which has no scope to leave.
+            let is_const = self.function_item_of.get(&function).is_some_and(|item| {
+                matches!(
+                    &self.ast_of(*item).item(item.id).kind,
+                    ItemKind::Func(declaration) if declaration.is_const
+                )
+            });
+            if is_const {
                 let name_span = self.hir.definitions().get(function).name_span;
                 self.error(
                     codes::E3069,
