@@ -1,0 +1,37 @@
+# Strings
+
+`core::str` owns the borrowed `str` surface. It exposes inherent methods for
+substrings, UTF-8 scalar decoding, iteration, search, splitting, trimming, and
+ASCII case comparison; `std::str` is a re-export of the same module, so both
+paths name the same functions.
+
+```seal
+func main() -> i32 {
+  let text: *str = "a🦀é";
+  let crab = text.get(1, 5);
+  let separator = text.find("🦀");
+  let words = " one\ttwo ".trim().split_whitespace();
+  0
+}
+```
+
+All indices are byte offsets, and every returned view borrows its source. The
+core operations are:
+
+- `len`, `is_empty`, `is_char_boundary`, and `char_at` for scalar boundaries;
+- `slice` (panics on an invalid range) and `get` (returns
+  `Option<*str>` instead);
+- `split_at`, `as_bytes`, `bytes`, `chars`, and `char_indices`;
+- `starts_with`, `ends_with`, `contains`, and `find`; search is Two-Way with a
+  worst-case `O(n + m)` bound;
+- `split`, `split_once`, `lines`, and `split_whitespace`;
+- `trim`, `trim_start`, and `trim_end` over Unicode whitespace;
+- `eq_ignore_ascii_case`.
+
+`from_utf8(*[u8]) -> Option<*str>` validates external bytes in place and returns
+a borrowing view; `from_utf8_unchecked` is an `unsafe func` for bytes the caller
+already validated. Neither constructor allocates. The full byte-index,
+panic-message, empty-pattern, and line-ending rules live in
+[`../../types.md#string-methods`](../../types.md#string-methods). The raw-pointer
+`as_str` reinterpretation and its distinction from the safe constructor are in
+[`../raw-pointers.md`](../raw-pointers.md#raw-string-pointers).

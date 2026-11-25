@@ -55,7 +55,7 @@ The standard library uses the `stdlib` form instead of a plan index:
 The driver resolves `"std"` against the injected standard-library packages, so
 the plan never stores an installation path. The shipped `core::prelude` and
 `std::prelude` re-export `Option` and `Result` from `core::option` and
-`core::result`. See [stdlib.md](stdlib.md) for the full library surface.
+`core::result`. See [`stdlib/`](stdlib/README.md) for the full library surface.
 
 A package without a `prelude` field compiles exactly as before. The field is
 optional in the versioned plan, so plans written before preludes existed remain

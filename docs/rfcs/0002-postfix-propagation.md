@@ -335,7 +335,7 @@ attacker can control.
 | Codegen calls, switch, O0/O2, no runtime helpers | `crates/codegen/tests/try_operator.rs`; `crates/codegen/src/tests/try_expr.rs` |
 | Canonical core and std behavior | `crates/cli/tests/stdlib_cli.rs::both_standard_library_examples_run_and_test` |
 | Example and acceptance | `crates/driver/tests/examples.rs::try_operator_example_runs_at_both_optimization_levels`; `crates/cli/tests/acceptance.rs::the_try_operator_example_builds_and_runs_in_a_project` |
-| Public narrative and rules | `docs/language/stdlib.md`; `docs/spec/static-semantics.md` S75; `docs/spec/dynamic-semantics.md` D36 |
+| Public narrative and rules | `docs/language/stdlib/propagation.md`; `docs/spec/static-semantics.md` S75; `docs/spec/dynamic-semantics.md` D36 |
 
 Negative cases include a missing `Try`, a missing `FromResidual`, two `Try`
 candidates, two `FromResidual` candidates, an unresolved result, an unresolved

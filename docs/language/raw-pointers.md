@@ -664,7 +664,7 @@ including `str`, slices, and trait objects, and it keeps the pointee's thin or
 fat representation. It does not own the pointee, run a destructor, allocate, or
 create a checked loan. `Option<NonNull<T>>` has no promised niche layout, and
 `NonNull` is not part of the prelude. The complete module surface is in
-[`stdlib.md#non-null-pointers`](stdlib.md#non-null-pointers).
+[`stdlib/ptr.md#non-null-pointers`](stdlib/ptr.md#non-null-pointers).
 
 ## 5. Arithmetic and bounds
 
@@ -1103,7 +1103,7 @@ of one untyped block. Those APIs do not make raw
 dereferences safe; every access through `RawBuffer::as_ptr` still requires
 `unsafe`. Allocation remains hosted-only and absent from `core`, `--no-stdlib`,
 and freestanding targets, and no C memory may be passed to the Seal
-deallocator. See [`stdlib.md`](stdlib.md#allocation) for the public
+deallocator. See [`stdlib/alloc.md`](stdlib/alloc.md#allocation) for the public
 surface. C interop, including C function pointers (`*raw extern "c" func(...)`)
 and `c"..."` literals, is covered in [C interoperability](ffi.md); those are
 distinct surface forms, not alternate spellings of the raw pointer operations

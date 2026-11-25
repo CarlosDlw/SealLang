@@ -566,3 +566,61 @@ fn string_split_at_panics_with_its_documented_messages() {
         );
     }
 }
+
+#[test]
+fn option_and_result_extractors_panic_with_their_documented_messages() {
+    let cases = [
+        (
+            "Option::<i32>::None.unwrap()",
+            "called `Option::unwrap()` on a `None` value",
+        ),
+        (
+            "Option::<i32>::None.expect(\"option expectation failed\")",
+            "option expectation failed",
+        ),
+        (
+            "Result::<i32, i32>::Err(7).unwrap()",
+            "called `Result::unwrap()` on an `Err` value",
+        ),
+        (
+            "Result::<i32, i32>::Err(7).expect(\"result expectation failed\")",
+            "result expectation failed",
+        ),
+        (
+            "Result::<i32, i32>::Ok(1).unwrap_err()",
+            "called `Result::unwrap_err()` on an `Ok` value",
+        ),
+        (
+            "Result::<i32, i32>::Ok(1).expect_err(\"result error expectation failed\")",
+            "result error expectation failed",
+        ),
+    ];
+    let fixture = copy_example("stdlib");
+
+    for (expression, message) in cases {
+        write(
+            &fixture.root.join("src/main.sl"),
+            &format!("func main() -> i32 {{\n  let _ = {expression};\n  0\n}}\n"),
+        );
+        let run = output(
+            seal()
+                .arg("run")
+                .arg("--bin")
+                .arg("stdlib")
+                .arg("--project")
+                .arg(&fixture.root),
+        );
+        assert_eq!(
+            run.status.code(),
+            Some(101),
+            "`{expression}` must panic: stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains(message),
+            "expected `{message}` from `{expression}`:\n{stderr}"
+        );
+    }
+}

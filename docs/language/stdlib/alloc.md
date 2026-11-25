@@ -1,0 +1,74 @@
+# Allocation
+
+Heap allocation is hosted-only and explicit. A package reaches the allocator
+as `std::alloc` only in `stdlib = "std"` mode; `core`, `--no-stdlib`, and a
+`runtime = "none"` target have no allocation module to import. Nothing in the
+language allocates implicitly, and the allocator does not special-case `?`:
+fallible allocation results are ordinary `Result` values, so they propagate with
+`?` or are matched explicitly.
+
+`std::alloc` has three layers:
+
+- `Layout` and `LayoutError` validate a size and alignment before any call
+  reaches the runtime. `Layout::new::<T>()` is infallible; `Layout::array` uses
+  checked multiplication; `from_size_align` rejects a zero or non-power-of-two
+  alignment and a rounded size above the portable maximum object size.
+- `alloc`, `alloc_zeroed`, `realloc`, and `dealloc` are `unsafe` raw functions.
+  They return `Result<_, AllocError>` (except `dealloc`) and never turn `NULL`
+  into a successful pointer. `realloc` requires `new_size > 0`, preserves the
+  prefix and alignment, and leaves the old block valid when it fails.
+  `dealloc` accepts the exact layout that created the current pointer and is a
+  no-op for a null pointer or zero size.
+- `RawBuffer` is the safe, non-`Copy` owner of one untyped block. It stores the
+  exact layout, preserves its bytes and layout on a failed resize, and releases
+  the block exactly once on `drop`. `as_ptr` exposes a raw pointer, so every
+  dereference remains `unsafe`, and the pointer is invalid after `resize`,
+  `drop`, or moving the owner.
+
+```seal
+use std::alloc::Layout;
+use std::alloc::RawBuffer;
+
+func main() -> i32 {
+  let layout = match Layout::from_size_align(8, 8) {
+    Result::Ok(layout) => layout,
+    Result::Err(_) => {
+      return 1;
+    }
+  };
+  let mut buffer = match RawBuffer::new(layout) {
+    Result::Ok(buffer) => buffer,
+    Result::Err(_) => {
+      return 2;
+    }
+  };
+
+  unsafe { *buffer.as_ptr() = 7; }
+  match buffer.resize(16) {
+    Result::Ok(_) => {}
+    Result::Err(_) => {
+      return 3;
+    }
+  }
+  unsafe {
+    if *buffer.as_ptr() != 7 {
+      return 4;
+    }
+  }
+
+  drop(buffer);
+  0
+}
+```
+
+A zero-size `alloc` returns the runtime's non-null dangling pointer, which must
+never be dereferenced; `RawBuffer` normalizes an empty block to a null pointer
+with capacity zero. The two forms are intentionally different: the raw
+functions mirror the runtime ABI, while the owner presents a clearer empty
+value. Neither form permits passing a Seal block to C `free`; the matching
+`dealloc` or `RawBuffer::drop` is the only release path. `RawBuffer` owns bytes,
+not typed values, so it exposes no safe typed view and no container. Future
+`Box<T>`, `Vec<T>`, and `String` wrappers will keep their allocation private
+and use the compiler's `owned_view` primitive for `as_ref`, `as_slice`, and
+`as_str`, so those methods can return checked references without exposing a raw
+pointer to safe code.

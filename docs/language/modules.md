@@ -148,7 +148,7 @@ data from the compile plan; the shipped library provides `core::prelude` and
 `std::prelude`, while its own manifests disable implicit injection. A missing
 module is `E2100`, two names in one namespace are `E2102`, and a cycle between
 package preludes is `E2103`. See [prelude.md](prelude.md) and
-[stdlib.md](stdlib.md) for the full rules, versioning, and the shipped
+[`stdlib/`](stdlib/README.md) for the full rules, versioning, and the shipped
 `Option`/`Result` surface.
 
 ## Re-exports

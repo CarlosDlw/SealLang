@@ -19,6 +19,17 @@ propagate with postfix `?`: `Option` into another `Option`, and `Result` into a
 `std::option::Option` and `core::option::Option` name the same type, and
 `std::try_residual` re-exports the canonical residual markers.
 
+`Option` also provides `as_ref`/`as_mut`, `is_some`/`is_none`,
+`is_some_and`/`is_none_or`, `map`/`map_or`/`map_or_else`,
+`and`/`and_then`, `or`/`or_else`/`xor`, `filter`, `zip`, `unwrap`/`expect`,
+`unwrap_or`/`unwrap_or_else`, and `get_or_insert`/`get_or_insert_with`/`insert`.
+`Result` provides `as_ref`/`as_mut`, `is_ok`/`is_err`,
+`is_ok_and`/`is_err_and`, `map`/`map_or`/`map_or_else`, `map_err`,
+`and`/`and_then`, `or`/`or_else`, `ok`/`err`, `unwrap`/`expect`,
+`unwrap_err`/`expect_err`, and `unwrap_or`/`unwrap_or_else`. By-value methods
+consume the carrier; the borrowing methods keep it usable, including with
+non-`Copy` payloads.
+
 Borrowed strings live in `core::str`; `std::str` is a re-export of the same
 module. Their indices are byte offsets, and the safe `get`/`slice` pair
 validates UTF-8 boundaries. `core::str::from_utf8` (also reachable as
@@ -32,6 +43,16 @@ visits Unicode scalar values; `text.bytes()` visits the exact UTF-8 bytes; and
 worst-case `O(n + m)` bound, and `split`, `split_once`, `lines`,
 `split_whitespace`, `trim`, `trim_start`, and `trim_end` are built on the same
 borrowed views. `eq_ignore_ascii_case` folds only ASCII letters.
+
+## Memory utilities
+
+`core::mem` exposes `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>`, and
+`std::mem` re-exports the same declarations. `forget` transfers ownership
+without running a destructor; `ManuallyDrop` suppresses a wrapped value's
+destructor until an explicit extraction or drop; and `MaybeUninit` stores
+possibly uninitialized bytes behind an `unsafe` proof obligation. The tests
+cover forget in locals, fields, branches, loops, closures, statics, and
+constants, plus both wrappers' construction, extraction, copy, and drop rules.
 
 ## Non-null pointers
 
@@ -67,8 +88,10 @@ $ seal test --project .
 ```
 
 The example's tests live in `tests/`; they cover `Some`, `None`, `Ok`, `Err`,
-canonical propagation, `ok_or`, `map_err`, `ok`, string ranges, UTF-8
-validation, safe view construction, iteration, search, splitting, Unicode
-whitespace trimming, ASCII case comparison, `NonNull` construction and views,
-allocation layout validation, raw allocation and reallocation, `RawBuffer`
-ownership, and drop behavior.
+canonical propagation, the complete `Option` and `Result` method surface,
+string ranges, UTF-8 validation, safe view construction, iteration, search,
+splitting, Unicode whitespace trimming, ASCII case comparison, `mem` utilities,
+`NonNull` construction and views, allocation layout validation, raw allocation
+and reallocation, `RawBuffer` ownership, and drop behavior. The CLI integration
+tests also assert that each extractor panics with its documented message and
+status `101`.

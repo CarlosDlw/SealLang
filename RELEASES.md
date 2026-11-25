@@ -79,11 +79,24 @@
 - `Option::ok_or`, `Result::map_err`, and `Result::ok` are the explicit
   conversions between the carriers. There is no implicit `From` conversion, so
   changing an error type requires `map_err` before `?`.
+- `Option` now covers the feasible query, mapping, composition, extraction, and
+  insertion surface: `as_ref`/`as_mut`, the `is_*` predicates, `map`,
+  `map_or`/`map_or_else`, `and`/`and_then`, `or`/`or_else`/`xor`, `filter`,
+  `zip`, `unwrap`/`expect`, `unwrap_or`/`unwrap_or_else`, and
+  `get_or_insert`/`get_or_insert_with`/`insert`. `Result` covers
+  `as_ref`/`as_mut`, the `is_*` predicates, `map`/`map_or`/`map_or_else`,
+  `map_err`, `and`/`and_then`, `or`/`or_else`, `ok`/`err`,
+  `unwrap`/`expect`, `unwrap_err`/`expect_err`, and
+  `unwrap_or`/`unwrap_or_else`. Borrowing methods keep non-`Copy` carriers
+  usable; by-value methods move them.
 - [`examples/060_try_operator.sl`](examples/060_try_operator.sl) exercises both
   canonical carriers, nested propagation, and all three conversions. The
-  `stdlib` and `core-only` project examples test the same canonical behavior.
-  The complete guide is [`docs/language/stdlib.md`](docs/language/stdlib.md);
-  the static and dynamic rules are in [`docs/spec/`](docs/spec/).
+  `stdlib` and `core-only` project examples test the same canonical behavior,
+  and `examples/stdlib/tests/option.sl` and
+  `examples/stdlib/tests/result.sl` cover the complete method surface. The
+  complete guide is [`docs/language/stdlib/`](docs/language/stdlib/README.md),
+  with one chapter per surface; the static and dynamic rules are in
+  [`docs/spec/`](docs/spec/).
 - Hosted packages default to `stdlib = "std"`; freestanding targets default to
   `stdlib = "core"`. The selected prelude is implicit unless
   `implicit-prelude = false` or `--no-prelude` is used. `stdlib = "none"`

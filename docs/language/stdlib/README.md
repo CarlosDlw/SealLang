@@ -1,0 +1,160 @@
+# Standard library
+
+The standard library is ordinary Seal source split into two packages:
+
+| Package | Contents | Availability |
+|---------|----------|--------------|
+| `core` | `option`, `result`, `str`, `ptr`, `mem`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
+| `std` | a facade over `core`, the hosted prelude, and `std::alloc` | hosted targets |
+
+A package chooses one mode in its manifest:
+
+```toml
+[package]
+name = "app"
+version = "0.1.0"
+stdlib = "std"   # "std" | "core" | "none"
+```
+
+`std` injects `core` and `std`, `core` injects only `core`, and `none` injects
+neither. Without the field, a hosted target defaults to `std` and a target with
+`runtime = "none"` defaults to `core`. See
+[`../../project/stdlib.md`](../../project/stdlib.md) for location, digests,
+cache, and diagnostics. The `core` and `std` dependency aliases are reserved by
+the compiler.
+
+## Chapters
+
+| Chapter | Contents |
+|---------|----------|
+| [`option.md`](option.md) | `Option<T>`, its queries, transformations, composition, insertion, and extraction |
+| [`result.md`](result.md) | `Result<T, E>`, its queries, transformations, composition, and extraction |
+| [`propagation.md`](propagation.md) | Postfix `?`, `Try`/`FromResidual`, residual markers, and the `ok_or`/`map_err`/`ok` bridges |
+| [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
+| [`mem.md`](mem.md) | `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
+| [`ptr.md`](ptr.md) | `NonNull<T>` and the null-free pointer wrapper |
+| [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation, and `RawBuffer` |
+
+## Paths and identity
+
+`core` exposes its `root`, `option`, `result`, `try_residual`, `str`, `ptr`, `mem`,
+and `prelude` modules. `std` re-exports `core::option`, `core::result`,
+`core::try_residual`, `core::str`, `core::ptr`, and `core::mem` from its root,
+and exposes `alloc` as its own module, so these paths all name the same canonical
+declarations:
+
+```seal
+core::option::Option<T>
+core::result::Result<T, E>
+core::try_residual::OptionResidual
+core::try_residual::ResultResidual<E>
+core::str::from_utf8
+core::ptr::NonNull<T>
+core::mem::forget
+core::mem::ManuallyDrop<T>
+core::mem::MaybeUninit<T>
+std::option::Option<T>
+std::result::Result<T, E>
+std::try_residual::OptionResidual
+std::try_residual::ResultResidual<E>
+std::str::from_utf8
+std::ptr::NonNull<T>
+std::mem::forget
+std::mem::ManuallyDrop<T>
+std::mem::MaybeUninit<T>
+std::alloc::Layout
+std::alloc::RawBuffer
+```
+
+The prelude aliases are canonical too:
+
+```seal
+core::prelude::Option<T>
+core::prelude::Result<T, E>
+std::prelude::Option<T>
+std::prelude::Result<T, E>
+```
+
+A value of `core::option::Option<i32>` can be returned as
+`std::option::Option<i32>` without a conversion, and the same holds for
+`Result`. Re-exports are aliases, not new nominal types.
+
+Explicit imports remain valid and take precedence over the prelude:
+
+```seal
+use core::option::Option;
+use std::result::Result;
+```
+
+Importing the same name that the prelude provides is not a collision. The
+import wins, and an unused import that only shadows a prelude name still
+produces the usual unused-import warning.
+
+## Prelude
+
+`core::prelude` re-exports `Option` and `Result`. `std::prelude` re-exports the
+same two names through `core`. `NonNull` is not a prelude name. A package with
+`implicit-prelude = true` (the default) can therefore write `Option` and
+`Result` without an import in both `std` and `core` modes:
+
+```seal
+func main() -> i32 {
+  let value = Option::Some(1); // no `use` in std or core mode
+  0
+}
+```
+
+`implicit-prelude = false` and `--no-prelude` remove those implicit names while
+keeping the library dependency. With `stdlib = "none"` or `--no-stdlib`, bare
+`Option` and `Result` are unresolved unless the file declares or imports them.
+
+## std as a facade
+
+`std` is not a second copy of the core types. Its root re-exports the modules:
+
+```seal
+// std/src/lib.sl
+public use core::option as option;
+public use core::result as result;
+public use core::try_residual as try_residual;
+public use core::str as str;
+public use core::ptr as ptr;
+public use core::mem as mem;
+```
+
+Its prelude re-exports the item aliases:
+
+```seal
+// std/src/prelude.sl
+module prelude;
+
+public use core::option::Option;
+public use core::result::Result;
+```
+
+This keeps one definition of `Option` and `Result` in the program, whether a
+file reaches them through `core`, `std`, or the prelude. It also keeps the
+bootstrap honest: `core` and `std` select `stdlib = "none"` and
+`implicit-prelude = false`, so neither library injects itself.
+
+## Examples
+
+- [`examples/052_strings.sl`](../../../examples/052_strings.sl) is a
+  self-contained program over the primitive string operations, including a
+  checked UTF-8 constructor.
+- [`examples/057_non_null.sl`](../../../examples/057_non_null.sl) is a
+  self-contained `NonNull` program over null rejection, copying, both
+  constructors, and thin and fat pointees.
+- [`examples/060_try_operator.sl`](../../../examples/060_try_operator.sl)
+  exercises `?` on `Option` and `Result`, nested propagation, and the `ok_or`,
+  `map_err`, and `ok` conversions.
+- [`examples/stdlib`](../../../examples/stdlib/) selects `std`, uses the hosted
+  prelude, and exercises the `core::str`, `core::ptr`, `core::mem`,
+  `Option`, and `Result` surfaces from its main program and tests.
+- [`examples/core-only`](../../../examples/core-only/) selects `core` and uses
+  the same names without the hosted package.
+
+Both projects run with `seal run --bin <name> --project .` and test `Some`,
+`None`, `Ok`, `Err`, canonical propagation, and the explicit conversions with
+`seal test --project .`. `--bin` selects the program when the package also has
+test targets.

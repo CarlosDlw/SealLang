@@ -67,7 +67,7 @@ unsafe allocation wrappers, and `RawBuffer`; the module files are listed in
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
 itself. Both package manifests also declare `edition = "2026"`. The language
 surface is documented in
-[`../language/stdlib.md`](../language/stdlib.md).
+[`../language/stdlib/`](../language/stdlib/README.md).
 
 ## Descriptor
 

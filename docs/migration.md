@@ -137,7 +137,7 @@ The selected prelude puts `Option` and `Result` in scope, but variants remain
 qualified (`Option::Some`, `Result::Ok`). Both types now support postfix `?` and
 the explicit `ok_or`, `map_err`, and `ok` conversions. To keep the old
 unqualified behavior, set `implicit-prelude = false` or pass `--no-prelude`.
-See [`language/stdlib.md`](language/stdlib.md) and
+See [`language/stdlib/`](language/stdlib/README.md) and
 [`project/stdlib.md`](project/stdlib.md).
 
 Existing programs need no migration for `?`: the operator is new syntax, and a
