@@ -5,7 +5,9 @@ module alloc;
 // `std::alloc` is the language-level layer above the runtime's internal heap
 // ABI. It provides validated layouts, allocation failure as a value, unsafe
 // raw allocation, reallocation, and deallocation for callers that manage their
-// own storage, plus `RawBuffer` as the safe owner of an untyped block.
+// own storage, plus `RawBuffer` as the safe owner of an untyped block. The
+// `Allocator` trait names the backend contract that future owning containers
+// use without depending on the global heap.
 //
 // Every block returned by `alloc` or `alloc_zeroed` is owned by the caller and
 // must be released exactly once with `dealloc` and the same layout. A block

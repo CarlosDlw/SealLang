@@ -7,7 +7,7 @@ language allocates implicitly, and the allocator does not special-case `?`:
 fallible allocation results are ordinary `Result` values, so they propagate with
 `?` or are matched explicitly.
 
-`std::alloc` has three layers:
+`std::alloc` has four surfaces:
 
 - `Layout` and `LayoutError` validate a size and alignment before any call
   reaches the runtime. `Layout::new::<T>()` is infallible; `Layout::array` uses
@@ -19,6 +19,9 @@ fallible allocation results are ordinary `Result` values, so they propagate with
   prefix and alignment, and leaves the old block valid when it fails.
   `dealloc` accepts the exact layout that created the current pointer and is a
   no-op for a null pointer or zero size.
+- `Allocator` is the unsafe backend contract for callers and containers that
+  need to be generic over the source of memory. It uses the same validated
+  `Layout` and `AllocError` vocabulary as the global functions.
 - `RawBuffer` is the safe, non-`Copy` owner of one untyped block. It stores the
   exact layout, preserves its bytes and layout on a failed resize, and releases
   the block exactly once on `drop`. `as_ptr` exposes a raw pointer, so every
@@ -68,7 +71,39 @@ functions mirror the runtime ABI, while the owner presents a clearer empty
 value. Neither form permits passing a Seal block to C `free`; the matching
 `dealloc` or `RawBuffer::drop` is the only release path. `RawBuffer` owns bytes,
 not typed values, so it exposes no safe typed view and no container. Future
-`Box<T>`, `Vec<T>`, and `String` wrappers will keep their allocation private
-and use the compiler's `owned_view` primitive for `as_ref`, `as_slice`, and
-`as_str`, so those methods can return checked references without exposing a raw
-pointer to safe code.
+`Box<T>`, `Vec<T>`, and `String` wrappers will keep their allocation private,
+dispatch through `Allocator`, and use the compiler's `owned_view` primitive for
+`as_ref`, `as_slice`, and `as_str`, so those methods can return checked
+references without exposing a raw pointer to safe code.
+
+### `Allocator`
+
+`Allocator` names a memory backend. A container or helper can receive the
+backend as a generic parameter instead of calling the global heap directly:
+
+```seal
+use std::alloc::AllocError;
+use std::alloc::Allocator;
+use std::alloc::Layout;
+
+func allocate<A: Allocator>(
+  allocator: *mut A,
+  layout: Layout,
+) -> Result<*raw mut u8, AllocError> {
+  unsafe { allocator.allocate(layout) }
+}
+```
+
+Both methods are `unsafe`. `allocate` returns a non-null pointer aligned to
+`layout.align()` and valid for `layout.size()` bytes, or `AllocError` without
+touching a live block. A zero-size layout returns a non-null, aligned dangling
+pointer that must never be dereferenced. `deallocate` releases a block from the
+same allocator with the exact layout that created it; releasing a zero-size
+allocation is a no-op. An implementation must not panic, abort, or return a
+null pointer as a successful allocation.
+
+[`examples/064_allocator.sl`](../../../examples/064_allocator.sl) implements a
+counting allocator and a refusing allocator, then exercises both through a
+generic `A: Allocator` helper. The trait does not replace the global functions
+above: it is the extension point for owning containers and for allocators with
+different policies.

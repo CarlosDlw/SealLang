@@ -75,6 +75,7 @@ inside the file named in the same row.
 | A50 | `offset_of::<T>(field.path)` resolves named, nested, tuple, union, constant, and generic field paths, applies the concrete target layout after monomorphization, rejects array indices and enum fields without a variant, and reports missing fields and tuple bounds with specific diagnostics | `crates/hir/src/tests/offset_of.rs`; `crates/typeck/src/tests/offset_of.rs`; `crates/codegen/tests/builtins.rs::offset_queries_report_declared_layouts`; `crates/driver/tests/examples.rs::offset_of_example_runs_at_both_optimization_levels`; [`examples/061_offset_of.sl`](../../examples/061_offset_of.sl); [`docs/language/builtins.md`](../language/builtins.md#offset_oftfieldpath) |
 | A51 | `needs_drop::<T>()` reports whether a type's drop glue runs a destructor, accepts unsized types, follows arrays, tuples, fields, variants, `Copy` bounds, and dropless wrappers, and folds to a boolean in constants and generic instantiations | `crates/hir/src/tests/needs_drop.rs`; `crates/typeck/src/tests/builtins.rs::{needs_drop_queries_are_typed_as_bool,needs_drop_rejects_value_arguments_and_missing_type_arguments}`; `crates/ty/src/drop.rs::{a_dropless_wrapper_ignores_its_field_destructor,arrays_and_tuples_propagate_needs_drop}`; `crates/ty/src/generics/tests.rs`; `crates/codegen/tests/builtins.rs::needs_drop_reports_destructor_glue`; `crates/driver/tests/examples.rs::needs_drop_example_runs_at_both_optimization_levels`; [`examples/062_needs_drop.sl`](../../examples/062_needs_drop.sl); [`docs/language/builtins.md`](../language/builtins.md#needs_dropt) |
 | A52 | `size_of_val` and `align_of_val` read sized layouts, slice lengths, string byte lengths, trait-object vtable headers, raw pointer metadata, constants, generic `?Sized` instantiations, and empty values; bare values and opaque pointees are rejected with `E3118` | `crates/hir/src/tests/value_layout.rs`; `crates/typeck/src/tests/builtins.rs::{value_layout_queries_accept_sized_and_unsized_pointers,value_layout_queries_reject_bare_values_and_opaque_pointees,value_layout_queries_reject_type_arguments_and_wrong_arity}`; `crates/codegen/tests/builtins.rs::value_layout_queries_read_slice_string_and_vtable_metadata`; `crates/driver/tests/examples.rs::value_layout_example_runs_at_both_optimization_levels`; [`examples/063_size_of_val.sl`](../../examples/063_size_of_val.sl); [`docs/language/builtins.md`](../language/builtins.md#size_of_valvalue-and-align_of_valvalue) |
+| A53 | `std::alloc::Allocator` is an unsafe generic backend contract with `allocate`/`deallocate`, uses validated `Layout` and `AllocError`, preserves zero-size and failure semantics, supports custom state through `*mut Self`, and resolves through a generic `A: Allocator` bound | `examples/stdlib/tests/allocator.sl`; `crates/driver/tests/examples.rs::allocator_example_runs_at_both_optimization_levels`; [`examples/064_allocator.sl`](../../examples/064_allocator.sl); [`docs/language/stdlib/alloc.md`](../language/stdlib/alloc.md#allocator) |
 
 ## Project examples
 
@@ -97,7 +98,7 @@ the program offline.
 
 ## Definition of done
 
-1. All 49 rows above are green.
+1. All 53 rows above are green.
 2. All 14 phases of the plan are complete with deviations recorded where a
    different implementation was chosen.
 3. `cargo fmt --all --check` has no diff.

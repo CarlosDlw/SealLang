@@ -53,6 +53,8 @@ const NEEDS_DROP_EXAMPLES: [&str; 1] = ["062_needs_drop.sl"];
 
 const VALUE_LAYOUT_EXAMPLES: [&str; 1] = ["063_size_of_val.sl"];
 
+const ALLOCATOR_EXAMPLES: [&str; 1] = ["064_allocator.sl"];
+
 fn check_examples(names: &[&str]) {
     for name in names {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -298,6 +300,32 @@ fn offset_of_example_runs_at_both_optimization_levels() {
 fn needs_drop_example_runs_at_both_optimization_levels() {
     check_examples(&NEEDS_DROP_EXAMPLES);
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/062_needs_drop.sl");
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn allocator_example_runs_at_both_optimization_levels() {
+    check_examples(&ALLOCATOR_EXAMPLES);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/064_allocator.sl");
     for level in ["0", "2"] {
         let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
             .arg("run")

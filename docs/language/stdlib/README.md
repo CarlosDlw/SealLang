@@ -34,7 +34,7 @@ the compiler.
 | [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, and `drop_in_place` |
-| [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation, and `RawBuffer` |
+| [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation, `Allocator`, and `RawBuffer` |
 
 ## Paths and identity
 
@@ -74,6 +74,7 @@ std::mem::forget
 std::mem::ManuallyDrop<T>
 std::mem::MaybeUninit<T>
 std::alloc::Layout
+std::alloc::Allocator
 std::alloc::RawBuffer
 ```
 
@@ -165,6 +166,9 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
 - [`examples/060_try_operator.sl`](../../../examples/060_try_operator.sl)
   exercises `?` on `Option` and `Result`, nested propagation, and the `ok_or`,
   `map_err`, and `ok` conversions.
+- [`examples/064_allocator.sl`](../../../examples/064_allocator.sl) exercises the
+  `std::alloc::Allocator` contract through generic dispatch, custom allocator
+  state, zero-size allocation, and deterministic failure.
 - [`examples/stdlib`](../../../examples/stdlib/) selects `std`, uses the hosted
   prelude, and exercises the `core::default`, `core::str`, `core::ptr`,
   `core::mem`, `Default`, `Option`, and `Result` surfaces from its main program

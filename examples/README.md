@@ -38,6 +38,10 @@ generic instantiations, and a destructor that runs after the query. It exits
 `0`. [`063_size_of_val.sl`](063_size_of_val.sl) is the value-layout tour:
 sized values, slices, strings, trait objects, raw slice pointers, constants,
 generic `?Sized` parameters, and empty values. It exits `0`.
+[`064_allocator.sl`](064_allocator.sl) is the allocator-backend tour: a
+counting allocator, a refusing allocator, generic `A: Allocator` dispatch,
+zero-size allocation, explicit deallocation, and failure as a value. It exits
+`0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
