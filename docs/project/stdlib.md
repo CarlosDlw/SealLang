@@ -25,6 +25,7 @@ stdlib/
 │       ├── lib.sl
 │       ├── option.sl
 │       ├── result.sl
+│       ├── try_residual.sl
 │       ├── str.sl
 │       ├── str/
 │       │   ├── bytes.sl
@@ -53,8 +54,9 @@ stdlib/
 ```
 
 Every package directory contains its own `seal.toml` and source tree. `core`
-defines `Option` and `Result` in `option` and `result`, the `str` surface in
-`str` and its submodules, `NonNull` in `ptr`, the safe `forget` wrapper,
+defines `Option` and `Result` in `option` and `result`, their canonical `Try`
+and `FromResidual` implementations and marker residuals in `try_residual`, the
+`str` surface in `str` and its submodules, `NonNull` in `ptr`, the safe `forget` wrapper,
 `ManuallyDrop`, and `MaybeUninit` in `mem`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its root, re-exports both types
 from its prelude, and exposes its own `alloc` module. `std::alloc` contains the
@@ -74,7 +76,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "0135d3e7045df27802925e30999e308553fabfaa87f832be15dbbee8e9d655bc"
+digest = "4250eaff7f1fe8b2ba0080ae4085991b7951956d0aaf224ccf2b110bf7f547be"
 
 [prelude]
 std = "std::prelude"
@@ -150,7 +152,7 @@ of every package:
   "stdlib": {
     "language": "0.1",
     "version": "0.1.0",
-    "digest": "0135d3e7..."
+    "digest": "4250eaff..."
   },
   "packages": [
     {

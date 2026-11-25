@@ -576,3 +576,23 @@ runs, and moving a field out of a dropping union is `E2114`. A union constant
 stores the active field and its value, and a constant read of another field is
 `E4037`. A native union is not FFI-safe by value (`E3084`); it crosses a C
 boundary behind `*raw` or `*raw mut`.
+
+**S75. Postfix propagation.** For `e?`, the operand type `C` must select exactly
+one visible `Try<Output, Residual>` implementation or bound. No implementation
+is `E3111`; more than one candidate is `E3115`. The destination type `D` is the
+return type of the innermost function, closure, or trait default body, never an
+expected type at the expression. `D` must implement `FromResidual<R>` for the
+exact residual `R`; otherwise the expression is `E3112`. The expression has type
+`Output`, and no implicit `From` conversion is applied. A carrier has one `Try`
+implementation (`E2117`), and a destination may select one conversion for each
+residual type. An unresolved output, residual, or destination after selection is
+`E3116`.
+
+`?` is rejected in a constant initializer or `const func` (`E3113`) and has no
+supported destination in `main`, `test func`, or `bench func` (`E3112`). A
+closure whose return type is still an inference variable is `E3114`; annotate
+the closure or constrain its signature. A generic call remains symbolic until
+monomorphization, which must substitute the concrete `Try` and `FromResidual`
+instances. `Try`, `FromResidual`, and `ControlFlow` are compiler-owned names;
+their declarations are `E2066`/`E2118`, and a user-defined `ControlFlow` is not
+an additional carrier.

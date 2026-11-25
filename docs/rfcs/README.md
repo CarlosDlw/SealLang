@@ -152,3 +152,4 @@ The full policy is in
 | RFC | Title | Status |
 |-----|-------|--------|
 | [0001](0001-editions-and-deprecation.md) | Editions and deprecation | Accepted |
+| [0002](0002-postfix-propagation.md) | Postfix propagation | Implemented |

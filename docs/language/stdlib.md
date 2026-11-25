@@ -48,11 +48,9 @@ public enum Result<T, E> {
 ```
 
 Both are nominal enums. They are **not** `Copy`: assigning one, passing it by
-value, or returning it moves the whole value. `match` is the only way to take a
-payload out of a non-`Copy` variant. There are no methods, constructors, or
-helpers on either type, and the language has no `?` operator.
-
-Variants are always qualified by the enum:
+value, or returning it moves the whole value. `match` takes a payload out of a
+non-`Copy` variant, and `?` takes the success payload out after checking the
+failure variant. Variants are always qualified by the enum:
 
 ```seal
 func option_or(value: Option<i32>, fallback: i32) -> i32 {
@@ -74,6 +72,88 @@ func main() -> i32 {
 `Some`, `None`, `Ok`, and `Err` are never in scope by themselves. The prelude
 puts the type names `Option` and `Result` in scope; it does not add the
 variants.
+
+### Propagation
+
+The accepted protocol is [RFC 0002](../rfcs/0002-postfix-propagation.md). The
+canonical implementations make `?` work without a user carrier:
+
+```seal
+impl<T> Try<T, OptionResidual> for Option<T> {
+  func branch(self: Option<T>) -> ControlFlow<OptionResidual, T>;
+}
+
+impl<T> FromResidual<OptionResidual> for Option<T>;
+
+impl<T, E> Try<T, ResultResidual<E>> for Result<T, E> {
+  func branch(self: Result<T, E>) -> ControlFlow<ResultResidual<E>, T>;
+}
+
+impl<T, E> FromResidual<ResultResidual<E>> for Result<T, E>;
+```
+
+The marker types live in `core::try_residual` and are re-exported as
+`std::try_residual`:
+
+```seal
+public enum OptionResidual {
+  Missing,
+}
+
+public enum ResultResidual<E> {
+  Err(E),
+}
+```
+
+`Option` propagates only into another `Option`; `Result` propagates only into
+a `Result` with the same error type. There is no implicit error conversion. The
+explicit bridges are inherent methods:
+
+```seal
+impl<T> Option<T> {
+  public func ok_or<E>(self: Option<T>, error: E) -> Result<T, E>;
+}
+
+impl<T, E> Result<T, E> {
+  public func map_err<F, G: Fn(E) -> F>(self: Result<T, E>, f: G) -> Result<T, F>;
+  public func ok(self: Result<T, E>) -> Option<T>;
+}
+```
+
+`ok_or` moves the option and supplies the error for `Option::None`. `map_err`
+moves the result and maps only `Result::Err`; the mapping function does not run
+for `Result::Ok`. `ok` discards the error and drops it when the result is
+`Result::Err`.
+
+`?` evaluates its operand once, calls `branch` by value, and either continues
+with the `ControlFlow::Continue` payload or calls `from_residual` with the
+`ControlFlow::Break` marker and returns early. The early return runs the same
+scope drops as a written `return`, and `?` inside a closure exits that closure,
+not the enclosing function. `?` is not supported as a `main`, test, or benchmark
+return path; put the fallible work in a helper that returns the carrier. A
+constant context cannot use `?` (`E3113`). Selection and diagnostic codes are
+specified in
+[`../spec/static-semantics.md`](../spec/static-semantics.md#s75-postfix-propagation).
+
+```seal
+func parse(value: i32) -> Result<i32, i32> {
+  if value < 0 { Result::Err(value) } else { Result::Ok(value) }
+}
+
+func required(value: Option<i32>) -> Result<i32, i32> {
+  let number = value.ok_or(9)?;
+  Result::Ok(number)
+}
+
+func doubled(value: i32) -> Result<i32, i32> {
+  let number = parse(value)?;
+  Result::Ok(number * 2)
+}
+
+func optional(value: Result<i32, i32>) -> Option<i32> {
+  value.ok()
+}
+```
 
 ## Strings
 
@@ -320,8 +400,9 @@ involved. The raw-pointer guide covers the safety contract in
 Heap allocation is hosted-only and explicit. A package reaches the allocator
 as `std::alloc` only in `stdlib = "std"` mode; `core`, `--no-stdlib`, and a
 `runtime = "none"` target have no allocation module to import. Nothing in the
-language allocates implicitly, and the allocator adds no `?` operator: fallible
-operations are matched explicitly.
+language allocates implicitly, and the allocator does not special-case `?`:
+fallible allocation results are ordinary `Result` values, so they propagate with
+`?` or are matched explicitly.
 
 `std::alloc` has three layers:
 
@@ -391,14 +472,17 @@ pointer to safe code.
 
 ## Paths and identity
 
-`core` exposes its `root`, `option`, `result`, `str`, `ptr`, `mem`, and
-`prelude` modules. `std` re-exports `core::option`, `core::result`, `core::str`,
-`core::ptr`, and `core::mem` from its root, and exposes `alloc` as its own
-module, so these paths all name the same canonical declarations:
+`core` exposes its `root`, `option`, `result`, `try_residual`, `str`, `ptr`, `mem`,
+and `prelude` modules. `std` re-exports `core::option`, `core::result`,
+`core::try_residual`, `core::str`, `core::ptr`, and `core::mem` from its root,
+and exposes `alloc` as its own module, so these paths all name the same canonical
+declarations:
 
 ```seal
 core::option::Option<T>
 core::result::Result<T, E>
+core::try_residual::OptionResidual
+core::try_residual::ResultResidual<E>
 core::str::from_utf8
 core::ptr::NonNull<T>
 core::mem::forget
@@ -406,6 +490,8 @@ core::mem::ManuallyDrop<T>
 core::mem::MaybeUninit<T>
 std::option::Option<T>
 std::result::Result<T, E>
+std::try_residual::OptionResidual
+std::try_residual::ResultResidual<E>
 std::str::from_utf8
 std::ptr::NonNull<T>
 std::mem::forget
@@ -465,6 +551,7 @@ keeping the library dependency. With `stdlib = "none"` or `--no-stdlib`, bare
 // std/src/lib.sl
 public use core::option as option;
 public use core::result as result;
+public use core::try_residual as try_residual;
 public use core::str as str;
 public use core::ptr as ptr;
 public use core::mem as mem;
@@ -493,6 +580,9 @@ bootstrap honest: `core` and `std` select `stdlib = "none"` and
 - [`examples/057_non_null.sl`](../../examples/057_non_null.sl) is a
   self-contained `NonNull` program over null rejection, copying, both
   constructors, and thin and fat pointees.
+- [`examples/060_try_operator.sl`](../../examples/060_try_operator.sl) exercises
+  `?` on `Option` and `Result`, nested propagation, and the `ok_or`, `map_err`,
+  and `ok` conversions.
 - [`examples/stdlib`](../../examples/stdlib/) selects `std`, uses the hosted
   prelude, and exercises the `core::str`, `core::ptr`, and `core::mem` surfaces
   from its main program and tests.
@@ -500,5 +590,6 @@ bootstrap honest: `core` and `std` select `stdlib = "none"` and
   same names without the hosted package.
 
 Both projects run with `seal run --bin <name> --project .` and test `Some`,
-`None`, `Ok`, and `Err` with `seal test --project .`. `--bin` selects the
-program when the package also has test targets.
+`None`, `Ok`, `Err`, canonical propagation, and the explicit conversions with
+`seal test --project .`. `--bin` selects the program when the package also has
+test targets.

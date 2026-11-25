@@ -103,12 +103,31 @@ fn both_standard_library_examples_run_and_test() {
         let tests = output(seal().arg("test").arg("--project").arg(&fixture.root));
         assert_success(&tests);
         let stdout = String::from_utf8_lossy(&tests.stdout);
-        for test in ["option_variants", "result_variants"] {
+        for test in [
+            "option_variants",
+            "result_variants",
+            "option_propagation_success",
+            "option_propagation_failure",
+            "result_propagation_success",
+            "result_propagation_failure",
+            "ok_or_converts_both_variants",
+            "map_err_converts_both_variants",
+            "ok_converts_both_variants",
+        ] {
             assert!(
                 stdout.contains(test),
                 "{name} did not run `{test}`:\n{stdout}"
             );
         }
+        let marker = if name == "core-only" {
+            "residual_markers_are_public"
+        } else {
+            "residual_markers_are_canonical"
+        };
+        assert!(
+            stdout.contains(marker),
+            "{name} did not run `{marker}`:\n{stdout}"
+        );
     }
 }
 

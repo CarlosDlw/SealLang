@@ -28,6 +28,9 @@ zero-sized field. It exits `0`. [`059_const_methods.sl`](059_const_methods.sl)
 is the constant-function tour: an associated `const func`, a `*Self` const
 method, a const method calling another, values evaluated at compile time, and
 the same methods called at run time. It exits `65`.
+[`060_try_operator.sl`](060_try_operator.sl) is the propagation tour: `?` on
+`Option` and `Result`, nested propagation, `ok_or`, `map_err`, and `ok`. It
+exits `0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

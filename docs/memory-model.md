@@ -436,6 +436,18 @@ compound assignments, and exclusive borrows take an exclusive loan through
 adds no bounds check for a custom implementation, so the implementation must
 return a valid reference for every accepted key.
 
+Postfix `?` also adds no storage. The operand is evaluated once and moved into
+`Try::branch`; the branch result is an ordinary `ControlFlow` value with a tag
+and one payload. `Continue` moves its payload into the `?` result, while
+`Break` moves the residual into `FromResidual::from_residual`. The early return
+then follows the normal return path: every live local in the exited scope is
+dropped exactly once, in reverse declaration order, and the moved operand is not
+dropped again. A closure owns its own return path, so `?` there drops the
+closure's scope and leaves the enclosing function running. The existing move,
+partial-move, borrow, and drop rules apply unchanged; there is no hidden
+allocation, no unwind, and no second carrier temporary beyond the MIR temporaries
+needed by an ordinary call and match.
+
 A custom `for` loop evaluates the source once and stores it for the loop's
 lifetime. `IntoIterator::iter` may move the source or receive a shared or
 exclusive reference selected by its implementation; the returned cursor is a

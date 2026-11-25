@@ -45,6 +45,8 @@ const UNION_EXAMPLES: [&str; 1] = ["058_union.sl"];
 
 const CONST_METHOD_EXAMPLES: [&str; 1] = ["059_const_methods.sl"];
 
+const TRY_OPERATOR_EXAMPLES: [&str; 1] = ["060_try_operator.sl"];
+
 fn check_examples(names: &[&str]) {
     for name in names {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -223,6 +225,32 @@ fn const_method_example_runs_at_both_optimization_levels() {
         assert_eq!(
             output.status.code(),
             Some(65),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn try_operator_example_runs_at_both_optimization_levels() {
+    check_examples(&TRY_OPERATOR_EXAMPLES);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/060_try_operator.sl");
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
             "-O{level}: {}",
             String::from_utf8_lossy(&output.stderr)
         );

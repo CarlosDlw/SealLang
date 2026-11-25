@@ -134,10 +134,15 @@ package or dependency alias with either name is `E8136`. Rename that alias
 before upgrading and update its imports.
 
 The selected prelude puts `Option` and `Result` in scope, but variants remain
-qualified (`Option::Some`, `Result::Ok`). There are no methods on either type
-and no `?` operator. To keep the old unqualified behavior, set
-`implicit-prelude = false` or pass `--no-prelude`. See
-[`language/stdlib.md`](language/stdlib.md) and [`project/stdlib.md`](project/stdlib.md).
+qualified (`Option::Some`, `Result::Ok`). Both types now support postfix `?` and
+the explicit `ok_or`, `map_err`, and `ok` conversions. To keep the old
+unqualified behavior, set `implicit-prelude = false` or pass `--no-prelude`.
+See [`language/stdlib.md`](language/stdlib.md) and
+[`project/stdlib.md`](project/stdlib.md).
+
+Existing programs need no migration for `?`: the operator is new syntax, and a
+program that compiled before still compiles without it. The canonical `Option`
+and `Result` types, their variants, and their prelude paths are unchanged.
 
 ## Move a workspace
 

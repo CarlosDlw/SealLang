@@ -301,3 +301,17 @@ offset zero and whose remaining bytes are zero, so two builds of the same source
 produce identical images. A native union never crosses a C boundary by value
 (`E3084`); behind a pointer the bytes are the C view, and the caller owns the
 contract.
+
+**D36. Postfix propagation.** A `?` evaluates its operand once and moves it into
+`Try::branch`. If `branch` returns `ControlFlow::Continue(value)`, the `?`
+expression yields `value` and execution continues. If it returns
+`ControlFlow::Break(residual)`, the residual is passed once to
+`FromResidual::from_residual`, and that destination value is returned from the
+innermost function or closure before the next expression runs. The branch call
+happens before any conversion, and the conversion happens exactly once. The
+early return follows the ordinary return rules: every live local in the exited
+scope is dropped in reverse declaration order, and a move into `branch` leaves
+the operand place uninitialized. `?` inside a closure exits that closure and
+returns its destination value; it never returns from an enclosing function. No
+allocation, panic, vtable dispatch, or runtime type metadata is introduced by
+the propagation itself, and a constant context does not evaluate `?`.

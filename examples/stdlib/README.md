@@ -12,9 +12,12 @@ func option_or(value: Option<i32>, fallback: i32) -> i32 {
 }
 ```
 
-`Option` and `Result` are not `Copy`; passing one to a function moves it.
-They expose no methods and the language has no `?` operator.
-`std::option::Option` and `core::option::Option` name the same type.
+`Option` and `Result` are not `Copy`; passing one to a function moves it. They
+propagate with postfix `?`: `Option` into another `Option`, and `Result` into a
+`Result` with the same error type. The explicit bridges are `Option::ok_or`,
+`Result::map_err`, and `Result::ok`; there is no implicit error conversion.
+`std::option::Option` and `core::option::Option` name the same type, and
+`std::try_residual` re-exports the canonical residual markers.
 
 Borrowed strings live in `core::str`; `std::str` is a re-export of the same
 module. Their indices are byte offsets, and the safe `get`/`slice` pair
@@ -64,7 +67,8 @@ $ seal test --project .
 ```
 
 The example's tests live in `tests/`; they cover `Some`, `None`, `Ok`, `Err`,
-string ranges, UTF-8 validation, safe view construction, iteration, search,
-splitting, Unicode whitespace trimming, ASCII case comparison, `NonNull`
-construction and views, allocation layout validation, raw allocation and
-reallocation, `RawBuffer` ownership, and drop behavior.
+canonical propagation, `ok_or`, `map_err`, `ok`, string ranges, UTF-8
+validation, safe view construction, iteration, search, splitting, Unicode
+whitespace trimming, ASCII case comparison, `NonNull` construction and views,
+allocation layout validation, raw allocation and reallocation, `RawBuffer`
+ownership, and drop behavior.

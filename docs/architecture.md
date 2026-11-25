@@ -776,7 +776,15 @@ vtable, heap object, or runtime lookup.
     symbolic until its instance is substituted, and a `dyn Index`/`dyn IndexMut`
     receiver uses the existing vtable slot. Monomorphization rejects any
     surviving `Param` or `Infer` as an internal invariant failure; type checking
-    reports `E3055` first.
+    reports `E3055` first. For `?`, type checking records the carrier's `Try`
+    call, the exact residual type, and the destination's `FromResidual` call.
+    Lowering evaluates the operand once, moves it into `branch`, switches on the
+    `ControlFlow` discriminant, and either forwards the `Continue` payload or
+    calls `from_residual` on the `Break` residual and returns the destination
+    value. Those are ordinary calls, a tag read, a switch, a move, and a return;
+    borrow checking and drop elaboration see no new form, and a generic carrier
+    or destination stays symbolic until monomorphization substitutes both
+    instances.
     A custom `for` source resolves through a peeled reference layer: a unique
     `IntoIterator` wins, and a unique direct `Iterator` is the fallback. Lowering
     evaluates the source once, calls `iter` when present, and builds the CFG

@@ -59,6 +59,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Patterns, match, loops | S45–S48 | `crates/typeck/src/tests/{match_expr,match_advanced,slice_patterns,reference_patterns,for_loop,if_let,while_let}.rs` |
 | Unsafe, raw pointers, C interop | S49–S52 | `crates/typeck/src/tests/{raw_pointers,raw_deref,raw_casts,raw_methods,ffi,c_types}.rs`; `crates/driver/tests/linking.rs`; `examples/` FFI examples |
 | Raw views | S66 | `crates/hir/src/tests/raw_views.rs`; `crates/typeck/src/tests/raw_views.rs`; `crates/mir/src/tests/raw_views.rs`; `crates/mono/src/tests/raw_views.rs`; `crates/borrowck/src/tests/raw_view_matrix.rs`; `crates/driver/tests/raw_views.rs`; `examples/056_raw_view.sl` |
+| Postfix propagation | S75 | `crates/parser/src/tests/exprs.rs::{postfix_question_parses_and_keeps_its_span,repeated_question_suffixes_nest}`; `crates/hir/src/tests/try_protocol.rs`; `crates/typeck/src/tests/try_expr.rs`; `crates/mir/src/tests/try_expr.rs`; `crates/borrowck/src/tests/try_expr.rs`; `crates/mono/src/tests/protocols.rs`; `crates/codegen/tests/try_operator.rs`; `examples/060_try_operator.sl` |
 | Constants, statics, evaluation, constant methods | S53–S55, S74 | `crates/const-eval` tests; `crates/parser/src/tests/impls.rs`; `crates/hir/src/tests/{methods,traits,drop_impls}.rs`; `crates/typeck/src/tests/globals.rs`; `crates/driver/tests/{global_diagnostics,examples,explain}.rs`; `examples/039_const_static.sl`; `examples/059_const_methods.sl` |
 | Deprecation, lints, editions | S56–S57 | `crates/parser/src/tests/deprecated.rs`; `crates/hir/src/tests/deprecated.rs`; `crates/typeck/src/tests/deprecated.rs`; `crates/driver/tests/diagnostics.rs`; `examples/deprecation` |
 | Unions | S67–S73 | `crates/parser/src/tests/unions.rs`; `crates/hir/src/tests/unions.rs`; `crates/layout/tests/unions.rs`; `crates/typeck/src/tests/{unions,union_patterns}.rs`; `crates/borrowck/src/tests/unions.rs`; `crates/mir/src/tests/unions.rs`; `crates/mono/src/tests/unions.rs`; `crates/const-eval/tests/unions.rs`; `crates/codegen/tests/unions.rs`; `crates/driver/tests/{union_diagnostics,union_api}.rs`; `crates/cli/tests/union_surface.rs`; `examples/058_union.sl` |
@@ -68,6 +69,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 
 | Area | Rules | Evidence |
 |------|-------|----------|
+| Postfix propagation | D36 | `crates/mir/src/tests/try_expr.rs`; `crates/borrowck/src/tests/try_expr.rs`; `crates/codegen/tests/try_operator.rs`; `crates/driver/tests/examples.rs::try_operator_example_runs_at_both_optimization_levels`; [`examples/060_try_operator.sl`](../../examples/060_try_operator.sl) |
 | Evaluation order, short-circuiting, calls | D1–D9 | `crates/typeck/src/tests/{operators,calls,methods,closures}.rs`; `crates/driver/tests/examples.rs`; `examples/` numbered programs |
 | Integer and float semantics | D9–D12 | `crates/typeck/src/tests/{operators,casts}.rs`; `crates/codegen/tests/end_to_end.rs`; `examples/035_numeric_casts.sl` |
 | Equality and layout | D11, D19 | `crates/ty/src` and `crates/layout/src` tests; `crates/codegen/tests/end_to_end.rs`; `docs/types.md` layout fixtures |

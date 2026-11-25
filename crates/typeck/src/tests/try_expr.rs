@@ -245,6 +245,42 @@ fn a_carrier_without_try_is_e3111() {
 }
 
 #[test]
+fn control_flow_is_not_a_propagation_carrier() {
+    let source = "func convert(value: ControlFlow<i32, i32>) -> ControlFlow<i32, i32> { \
+                  let output = value?; \
+                  let _ = output; \
+                  value \
+              }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3111", "needs a `Try` implementation");
+    fixture.expect("E3111", "ControlFlow");
+}
+
+#[test]
+fn poll_is_not_a_propagation_carrier() {
+    let source = "enum Poll<T> { Ready(T), Pending } \
+                  func convert(value: Poll<i32>) -> Poll<i32> { \
+                      let output = value?; \
+                      let _ = output; \
+                      Poll::Pending \
+                  }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3111", "needs a `Try` implementation");
+    fixture.expect("E3111", "Poll");
+}
+
+#[test]
+fn a_dyn_try_is_never_a_carrier() {
+    let source = "func convert(value: *dyn Try<i32, i32>) -> *dyn Try<i32, i32> { \
+                      let output = value?; \
+                      let _ = output; \
+                      value \
+                  }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E2065", "cannot be used as a trait object");
+}
+
+#[test]
 fn a_destination_without_from_residual_is_e3112() {
     let source = with_stubs(
         "struct Plain { value: i32 } \

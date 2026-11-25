@@ -1,0 +1,121 @@
+// The std package re-exports the core propagation implementations and
+// conversion methods, so the canonical behavior is identical in both modes.
+
+use core::try_residual::ResultResidual as CoreResidual;
+use std::try_residual::ResultResidual as StdResidual;
+
+func option_success(value: i32) -> Option<i32> {
+  let inner = Option::Some(value)?;
+  Option::Some(inner + 1)
+}
+
+func option_failure() -> Option<i32> {
+  let inner = Option::<i32>::None?;
+  Option::Some(inner)
+}
+
+func result_success(value: i32) -> Result<i32, i32> {
+  let inner = Result::<i32, i32>::Ok(value)?;
+  Result::Ok(inner + 1)
+}
+
+func result_failure(code: i32) -> Result<i32, i32> {
+  let inner = Result::<i32, i32>::Err(code)?;
+  Result::Ok(inner)
+}
+
+func option_to_result_some(value: i32) -> Result<i32, i32> {
+  Option::Some(value).ok_or(9)
+}
+
+func option_to_result_none() -> Result<i32, i32> {
+  Option::<i32>::None.ok_or(9)
+}
+
+func map_success(value: i32) -> Result<i32, i64> {
+  Result::<i32, i32>::Ok(value).map_err(|code: i32| -> i64 { code as i64 })
+}
+
+func map_failure(code: i32) -> Result<i32, i64> {
+  Result::<i32, i32>::Err(code).map_err(|code: i32| -> i64 { code as i64 })
+}
+
+func result_to_option_success(value: i32) -> Option<i32> {
+  Result::<i32, i32>::Ok(value).ok()
+}
+
+func result_to_option_failure(code: i32) -> Option<i32> {
+  Result::<i32, i32>::Err(code).ok()
+}
+
+func residual_alias(residual: CoreResidual<i32>) -> StdResidual<i32> {
+  residual
+}
+
+test func option_propagation_success() {
+  assert(match option_success(41) {
+    Option::Some(value) => value == 42,
+    Option::None => false,
+  });
+}
+
+test func option_propagation_failure() {
+  assert(match option_failure() {
+    Option::Some(_) => false,
+    Option::None => true,
+  });
+}
+
+test func result_propagation_success() {
+  assert(match result_success(41) {
+    Result::Ok(value) => value == 42,
+    Result::Err(_) => false,
+  });
+}
+
+test func result_propagation_failure() {
+  assert(match result_failure(7) {
+    Result::Ok(_) => false,
+    Result::Err(code) => code == 7,
+  });
+}
+
+test func ok_or_converts_both_variants() {
+  assert(match option_to_result_some(5) {
+    Result::Ok(value) => value == 5,
+    Result::Err(_) => false,
+  });
+  assert(match option_to_result_none() {
+    Result::Ok(_) => false,
+    Result::Err(code) => code == 9,
+  });
+}
+
+test func map_err_converts_both_variants() {
+  assert(match map_success(5) {
+    Result::Ok(value) => value == 5,
+    Result::Err(_) => false,
+  });
+  assert(match map_failure(-5) {
+    Result::Ok(_) => false,
+    Result::Err(code) => code == -5,
+  });
+}
+
+test func ok_converts_both_variants() {
+  assert(match result_to_option_success(5) {
+    Option::Some(value) => value == 5,
+    Option::None => false,
+  });
+  assert(match result_to_option_failure(5) {
+    Option::Some(_) => false,
+    Option::None => true,
+  });
+}
+
+test func residual_markers_are_canonical() {
+  let residual = residual_alias(CoreResidual::Err(3));
+  assert(match residual {
+    StdResidual::Err(code) => code == 3,
+  });
+}

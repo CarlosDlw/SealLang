@@ -504,6 +504,24 @@ Code generation must not leave undefined behavior on ordinary arithmetic:
 - Bitwise operators require integer operands (or `bool` for `!`), which the type
   checker enforces before code generation.
 
+### Postfix propagation
+
+A `?` lowers to calls, a discriminant read, a switch, moves, and a return; it has
+no dedicated instruction or runtime helper. The operand is evaluated once into a
+temporary and passed by value to `Try::branch`. The result is the ordinary
+two-variant `ControlFlow` aggregate. `Continue` moves its payload into the `?`
+temporary; `Break` passes the residual to `FromResidual::from_residual` and
+returns that destination value through the normal function or closure return
+path. A concrete carrier calls the monomorphized instance directly, while a
+generic bound is replaced by its concrete instance before code generation;
+neither case becomes an indirect protocol call.
+
+The propagation introduces no allocator call, panic path, vtable, string or type
+metadata. The debug and release audits inspect the emitted assembly for the
+allocator, panic, vtable, and metadata symbols, and run the same program at
+`-O0` and `-O2` to compare its observable result. The `ControlFlow` tag is read
+from the value; no protocol state is stored elsewhere.
+
 ### Numeric casts
 
 An explicit cast lowers from `Rvalue::Cast` and never re-infers the conversion:

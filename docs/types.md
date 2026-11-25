@@ -1235,6 +1235,43 @@ outcomes. A carrier has exactly one `Try` implementation (`E2117`), because `?`
 must not choose an output or residual from context. `FromResidual` may have
 several implementations for one destination, one for each residual type.
 
+The standard library declares one marker per canonical carrier in
+`core::try_residual` (`std::try_residual` re-exports it):
+
+```text
+enum OptionResidual { Missing }
+enum ResultResidual<E> { Err(E) }
+```
+
+`Option<T>` implements `Try<T, OptionResidual>` and
+`FromResidual<OptionResidual>`; `Result<T, E>` implements
+`Try<T, ResultResidual<E>>` and `FromResidual<ResultResidual<E>>`. The markers
+are ordinary enums, not carriers with a hole, and they preserve the original
+error value when the destination rebuilds it. No `Residual` trait, generic
+associated type, or never type is involved.
+
+The explicit conversions are inherent methods:
+
+```text
+Option<T>::ok_or<E>(self, error: E) -> Result<T, E>
+Result<T, E>::map_err<F, G: Fn(E) -> F>(self, f: G) -> Result<T, F>
+Result<T, E>::ok(self) -> Option<T>
+```
+
+`ok_or` supplies the error for `Option::None`, `map_err` runs only for
+`Result::Err`, and `ok` discards the error. They move the receiver and are the
+only supported bridges between the two carriers: `?` never applies an implicit
+`From` conversion. A `Result` destination with a different error type needs a
+`map_err` before `?`, and an `Option` source needs `ok_or`.
+
+A postfix `?` requires the operand type `C` to implement `Try<O, R>` and the
+destination type `D` to implement `FromResidual<R>`; its type is `O`. The
+destination comes from the innermost function or closure return type, not from
+an expected type at the expression. The operand is evaluated once and moved
+into `branch`. `ControlFlow::Continue` yields its payload;
+`ControlFlow::Break` calls `from_residual` and returns that value from the
+innermost function or closure.
+
 A `for` loop tries the built-in ranges, arrays, and slices first. For another
 source `S`, it peels reference layers and looks for `S: IntoIterator<Iter,
 Item>`; if there is none, it accepts `S: Iterator<Item>` directly. When both are

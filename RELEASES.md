@@ -30,6 +30,9 @@
   migration, and test matrix before implementation.
 - [`docs/rfcs/0001-editions-and-deprecation.md`](docs/rfcs/0001-editions-and-deprecation.md)
   defines year-named, package-scoped editions and the deprecation lifecycle.
+- [`docs/rfcs/0002-postfix-propagation.md`](docs/rfcs/0002-postfix-propagation.md)
+  records the accepted `?` protocol, its carrier and destination rules, the
+  canonical residual markers, the explicit conversions, and the test matrix.
 - `[package] edition` is optional and defaults to the current edition, `2026`.
   It is written by `seal new`/`init`, reported by `seal metadata`, and carried
   per package through compile-plan version 3. Version 2 plans still load with
@@ -61,8 +64,18 @@
 ### Standard library and prelude
 
 - `core` and `std` now ship real `Option` and `Result` enums. They are not
-  `Copy`, expose no methods, and the language still has no `?` operator;
-  variants remain qualified as `Option::Some` and `Result::Ok`.
+  `Copy`; variants remain qualified as `Option::Some` and `Result::Ok`.
+- Postfix `?` propagates `Option` into `Option` and `Result` into `Result` with
+  the same error type. `core::try_residual` declares the `OptionResidual` and
+  `ResultResidual<E>` markers, and `std::try_residual` re-exports them.
+- `Option::ok_or`, `Result::map_err`, and `Result::ok` are the explicit
+  conversions between the carriers. There is no implicit `From` conversion, so
+  changing an error type requires `map_err` before `?`.
+- [`examples/060_try_operator.sl`](examples/060_try_operator.sl) exercises both
+  canonical carriers, nested propagation, and all three conversions. The
+  `stdlib` and `core-only` project examples test the same canonical behavior.
+  The complete guide is [`docs/language/stdlib.md`](docs/language/stdlib.md);
+  the static and dynamic rules are in [`docs/spec/`](docs/spec/).
 - Hosted packages default to `stdlib = "std"`; freestanding targets default to
   `stdlib = "core"`. The selected prelude is implicit unless
   `implicit-prelude = false` or `--no-prelude` is used. `stdlib = "none"`
@@ -155,7 +168,7 @@ source of truth for compilation, tests, documentation, and publishing.
 and either moves `src/main.sl`/`src/lib.sl` into place or writes the manifest by
 hand; module declarations and imports are kept verbatim. The complete mapping,
 CI changes, and compatibility guarantees are in
-[`docs/migration.md`](docs/migration.md). The 42-line acceptance matrix and its
+[`docs/migration.md`](docs/migration.md). The acceptance matrix and its
 executable evidence are in
 [`docs/project/acceptance.md`](docs/project/acceptance.md).
 
