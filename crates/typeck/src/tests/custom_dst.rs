@@ -264,11 +264,184 @@ fn an_unsized_value_cannot_be_stored_or_measured_statically() {
 
     let source = format!(
         "{SLICE_BOX}\
+         func invalid() -> usize {{ align_of::<SliceBox<[i32]>>() }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3010", "alignment query");
+
+    let source = format!(
+        "{SLICE_BOX}\
          func measure(value: *SliceBox<[i32]>) -> usize {{\
            size_of_val(value) + align_of_val(value)\
          }}"
     );
     check_clean(&source);
+}
+
+#[test]
+fn a_custom_dst_is_rejected_at_every_value_storage_boundary() {
+    for (code, source, message) in [
+        (
+            "E3010",
+            format!("{SLICE_BOX} func main() {{ let value: SliceBox<[i32]>; }}"),
+            "binding cannot have the unsized type `SliceBox<[i32]>`",
+        ),
+        (
+            "E3010",
+            format!("{SLICE_BOX} func take(value: SliceBox<[i32]>) {{}}"),
+            "parameter cannot have the unsized type `SliceBox<[i32]>`",
+        ),
+        (
+            "E3010",
+            format!("{SLICE_BOX} func make() -> SliceBox<[i32]> {{ loop {{}} }}"),
+            "return type cannot have the unsized type `SliceBox<[i32]>`",
+        ),
+        (
+            "E3057",
+            format!("{SLICE_BOX} const VALUE: SliceBox<[i32]> = 0;"),
+            "a constant must have a `Sized` type, found `SliceBox<[i32]>`",
+        ),
+        (
+            "E3056",
+            format!("{SLICE_BOX} static VALUE: SliceBox<[i32]> = 0;"),
+            "a static must have a `Sized` type, found `SliceBox<[i32]>`",
+        ),
+        (
+            "E3010",
+            format!("{SLICE_BOX} func array(value: [SliceBox<[i32]>; 2]) {{}}"),
+            "array element cannot have the unsized type",
+        ),
+        (
+            "E3010",
+            format!("{SLICE_BOX} func tuple(value: (SliceBox<[i32]>, i32)) {{}}"),
+            "tuple element cannot have the unsized type",
+        ),
+    ] {
+        let (fixture, _, _) = check_errors(&source);
+        fixture.expect(code, message);
+    }
+}
+
+#[test]
+fn a_length_tail_is_required_for_raw_len() {
+    let source = "
+        trait Area { func area(self: *Self) -> i32; }
+        struct DynBox<T: ?Sized> { head: i32, tail: T }
+        func words(value: *raw DynBox<dyn Area>) -> usize { value.len() }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3075", "requires a raw pointer with length metadata");
+}
+
+#[test]
+fn structural_unsize_rejections_use_e3047() {
+    let cases = [
+        (
+            format!(
+                "{SLICE_BOX} \
+                 func convert(value: *SliceBox<[i32; 3]>) -> *SliceBox<[i64]> {{ value }}"
+            ),
+            "their layouts do not agree",
+        ),
+        (
+            "struct Pair<A, B: ?Sized> { head: A, tail: B } \
+             func convert(value: *Pair<i32, [i32; 3]>) -> *Pair<i64, [i32]> { value }"
+                .to_owned(),
+            "their layouts do not agree",
+        ),
+        (
+            format!(
+                "{SLICE_BOX} \
+                 func convert(value: *SliceBox<[u8; 3]>) -> *SliceBox<str> {{ value }}"
+            ),
+            "their layouts do not agree",
+        ),
+        (
+            "struct Source<T: ?Sized> { head: i32, tail: T } \
+             struct Target<T: ?Sized> { head: i32, tail: T } \
+             func convert(value: *Source<[i32; 3]>) -> *Target<[i32]> { value }"
+                .to_owned(),
+            "their layouts do not agree",
+        ),
+        (
+            format!(
+                "{SLICE_BOX} \
+                 func convert(value: *i32) -> *SliceBox<[i32]> {{ value }}"
+            ),
+            "their layouts do not agree",
+        ),
+        (
+            format!(
+                "{SLICE_BOX} \
+                 func convert(value: *SliceBox<[i32]>) -> *SliceBox<[i64]> {{ value }}"
+            ),
+            "its pointee is unsized",
+        ),
+        (
+            format!(
+                "{SLICE_BOX} \
+                 func convert(value: i32) -> *SliceBox<[i32]> {{ value }}"
+            ),
+            "custom DST pointer",
+        ),
+    ];
+    for (source, message) in cases {
+        let (fixture, _, _) = check_errors(&source);
+        fixture.expect("E3047", message);
+    }
+
+    let source = format!(
+        "{SLICE_BOX} \
+         func convert(value: *SliceBox<[i32; 3]>) -> *SliceBox<[i64]> {{ value }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect_help(
+        "E3047",
+        "unsizing requires the same struct definition, identical prefix fields, and a legal unsized tail",
+    );
+
+    let source = format!(
+        "{SLICE_BOX} \
+         func convert(value: *SliceBox<[i32]>) -> *SliceBox<[i64]> {{ value }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect_help("E3047", "only a pointer to a sized value can be unsized");
+
+    let source = format!(
+        "{SLICE_BOX} \
+         func convert(value: i32) -> *SliceBox<[i32]> {{ value }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect_help("E3047", "requires a pointer to a sized value");
+}
+
+#[test]
+fn missing_trait_impls_are_reported_for_structural_unsizing() {
+    let source = "
+        trait Area { func area(self: *Self) -> i32; }
+        struct Missing { side: i32 }
+        struct DynBox<T: ?Sized> { head: i32, tail: T }
+        func convert(value: *DynBox<Missing>) -> *DynBox<dyn Area> { value }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3046", "does not implement");
+    fixture.expect_help("E3046", "implement the trait");
+}
+
+#[test]
+fn overlapping_impls_report_both_coherence_and_the_ambiguous_proof() {
+    let source = "
+        trait Area { func area(self: *Self) -> i32; }
+        trait Left {}
+        trait Right {}
+        struct Square { side: i32 }
+        impl<T: Left> Area for T { func area(self: *T) -> i32 { 0 } }
+        impl<T: Right> Area for T { func area(self: *T) -> i32 { 0 } }
+        impl Left for Square {}
+        impl Right for Square {}
+        struct DynBox<T: ?Sized> { head: i32, tail: T }
+        func convert(value: *DynBox<Square>) -> *DynBox<dyn Area> { value }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E2058", "overlaps");
+    fixture.expect("E3046", "more than one implementation");
 }
 
 #[test]

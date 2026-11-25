@@ -1955,11 +1955,12 @@ pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
     title: "mismatched types",
     explanation: "\
-Seal has one implicit conversion: a thin pointer to a sized concrete value may
-become a trait-object pointer of the same reference kind. Apart from that, the
-type an expression has must be exactly the type its context requires. This
-applies to initializers, assignments, arguments, returns, conditions, and the
-two branches of an `if`.
+Seal has two implicit pointer conversions: a thin pointer to a sized concrete
+value may become a trait-object pointer of the same reference kind, and a
+pointer to a sized struct may become a pointer to the same struct with a
+compatible unsized tail. Apart from those, the type an expression has must be
+exactly the type its context requires. This applies to initializers,
+assignments, arguments, returns, conditions, and the two branches of an `if`.
 
 A literal takes the type its context requires when that type is compatible, so
 `let x: i64 = 1;` is accepted, while `let x: i64 = 1i32;` is not: the suffix
@@ -2088,15 +2089,18 @@ pub const E3010: ErrorCode = ErrorCode {
     explanation: "\
 Locals, parameters, and return values are stored directly, so their type must
 have a size known at compile time (decision D10 of the memory model). `str`,
-slices, and `dyn Trait` are unsized: a string or slice carries a runtime length,
-and a trait object has no known concrete layout, so each can only appear behind
-a reference.
+slices, `dyn Trait`, and a struct with a trailing unsized field are unsized: a
+string or slice carries a runtime length, a trait object has no known concrete
+layout, and a custom DST has a metadata-dependent tail, so each can only appear
+behind a reference.
 
-Use `*str` for string data, `*[T]`/`*mut [T]` for a borrowed sequence, and
-`*dyn Trait`/`*mut dyn Trait` for dynamic dispatch. String literals already have
-type `*str`, and a range such as `&values[..]` produces a slice reference, so
-both can be stored in a binding without an annotation. A trait-object pointer is
-created by coercing a pointer to a concrete implementation.",
+Use `*str` for string data, `*[T]`/`*mut [T]` for a borrowed sequence,
+`*dyn Trait`/`*mut dyn Trait` for dynamic dispatch, and `*S<[T]>` or `*S<T>` for
+a custom DST. String literals already have type `*str`, and a range such as
+`&values[..]` produces a slice reference, so both can be stored in a binding
+without an annotation. A trait-object pointer is created by coercing a pointer
+to a concrete implementation, and a custom DST pointer is created by coercing a
+pointer to the sized struct with the same prefix and a concrete tail.",
 };
 
 /// A local is read before it is definitely initialized.
@@ -3862,26 +3866,32 @@ pub const E3046: ErrorCode = ErrorCode {
     code: "E3046",
     title: "no unique implementation for trait object",
     explanation: "\
-Coercing `*S` to `*dyn Trait` or `*mut S` to `*mut dyn Trait` needs exactly one
-implementation of the target trait for `S`, with the exact trait arguments
-written in the `dyn` type. The coercion cannot choose between several
-candidates, and it cannot invent an implementation that does not exist.\n\nImplement the trait for the concrete type, correct the trait arguments, or
+Coercing `*S` to `*dyn Trait`, `*mut S` to `*mut dyn Trait`, or a custom DST
+pointer to one whose tail is a trait object needs exactly one implementation of
+the target trait for the concrete value, with the exact trait arguments written
+in the `dyn` type. The coercion cannot choose between several candidates, and it
+cannot invent an implementation that does not exist.\n\nImplement the trait for the concrete type, correct the trait arguments, or
 remove the conflicting implementation. If the value should keep static
 dispatch, use the concrete pointer type instead of a trait object.",
 };
 
-/// A trait-object coercion is not valid.
+/// A pointer unsizing coercion is not valid.
 pub const E3047: ErrorCode = ErrorCode {
     code: "E3047",
-    title: "invalid trait object coercion",
+    title: "invalid pointer unsizing coercion",
     explanation: "\
-A trait object can only be formed from a pointer to a sized concrete value. The
-allowed coercions are `*S` to `*dyn Trait` and `*mut S` to `*mut dyn Trait`.
-The reference kind is preserved: a mutable pointer does not silently become a
-shared trait object, and a shared pointer cannot become mutable. Nested
-coercions such as `*[S]` to `*[dyn Trait]` are also rejected because they would
-change the element layout, not just the pointer metadata.\n\nUse a pointer with the same mutability, make the pointee sized, or reborrow
-explicitly with `&*pointer` when a shared trait object is required. Trait-object
+A pointer conversion may change only the metadata word, never the data address
+or the layout of the pointed-to value. A trait object can only be formed from a
+pointer to a sized concrete value, with the same reference kind. A custom DST
+pointer can only be formed from a pointer to the same struct definition with
+identical prefix fields and a tail that reaches the requested unsized tail
+through one array-to-slice or concrete-to-trait-object step.
+The reference kind is preserved in both conversions: a mutable pointer does not
+silently become a shared pointer, and a shared pointer cannot become mutable.
+Nested coercions such as `*[S]` to `*[dyn Trait]` are also rejected because they
+would change the element layout, not just the pointer metadata.\n\nUse a pointer with the same mutability, keep the same struct and prefix fields,
+make the source pointee sized, or reborrow explicitly with `&*pointer` when a
+shared trait object is required. Trait-object
 upcasting from one trait to a supertrait is not a coercion in this language.",
 };
 

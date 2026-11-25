@@ -182,6 +182,13 @@ fn recursive_and_unsized_variant_fields_are_rejected() {
     let fixture = Fixture::new("enum Bad { Text { text: str } } func main() {}");
     let _ = fixture.lower();
     fixture.expect("E3010", "unsized");
+
+    let fixture = Fixture::new(
+        "struct Tail<T: ?Sized> { tail: T } \
+         enum Nested { Value { tail: Tail<[u8]> } } func main() {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3010", "unsized type `Tail<[u8]>`");
 }
 
 #[test]

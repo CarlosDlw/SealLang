@@ -224,7 +224,12 @@ pub fn safety(tcx: &TyCtxt, ty: TyId, position: FfiPosition) -> Result<(), NotFf
         TyKind::Tuple(_) => Err(NotFfiSafe::Tuple),
         TyKind::Adt { adt, .. } => {
             let definition = tcx.adt(adt);
-            if definition.is_union() {
+            if !tcx.is_sized(ty) {
+                // A custom DST reaches C as a pointer or not at all. Reporting
+                // the unsized cause is more precise than the layout cause: the
+                // aggregate would still be invalid even with a C layout.
+                Err(NotFfiSafe::Unsized)
+            } else if definition.is_union() {
                 Err(NotFfiSafe::Union)
             } else if definition.is_c_repr() {
                 Ok(())
@@ -242,7 +247,7 @@ pub fn safety(tcx: &TyCtxt, ty: TyId, position: FfiPosition) -> Result<(), NotFf
 #[cfg(test)]
 mod tests {
     use super::{FfiPosition, NotFfiSafe, safety};
-    use crate::{RawPtrKind, RefKind, Sizedness, TyCtxt, TyId, TyKind};
+    use crate::{AdtKind, FieldDef, RawPtrKind, RefKind, Sizedness, TyCtxt, TyId, TyKind};
 
     /// Returns `*raw T` for a relaxed parameter `T`.
     fn relaxed_pointer(tcx: &TyCtxt) -> TyId {
@@ -285,6 +290,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_custom_dst_is_unsized_by_value_and_fat_behind_a_pointer() {
+        let tcx = TyCtxt::new();
+        let interner = seal_symbol::Interner::new();
+        let adt = tcx.push_adt(def(1), interner.intern("SliceBox"), AdtKind::Struct);
+        let int = tcx.int_ty(crate::IntTy::I32);
+        tcx.fill_adt(
+            adt,
+            vec![
+                FieldDef {
+                    def: def(2),
+                    name: Some(interner.intern("head")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(3),
+                    name: Some(interner.intern("tail")),
+                    ty: tcx.slice_ty(int),
+                },
+            ],
+        );
+        let ty = tcx.adt_ty(adt);
+        assert_eq!(
+            safety(&tcx, ty, FfiPosition::Parameter),
+            Err(NotFfiSafe::Unsized)
+        );
+        let pointer = tcx.raw_ptr_ty_with(RawPtrKind::Const, ty);
+        assert_eq!(
+            safety(&tcx, pointer, FfiPosition::Parameter),
+            Err(NotFfiSafe::FatPointer)
+        );
     }
 
     #[test]

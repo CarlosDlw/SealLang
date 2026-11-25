@@ -308,6 +308,27 @@ fn a_reversed_slice_range_is_reported() {
 }
 
 #[test]
+fn a_custom_dst_pointer_is_not_a_constant() {
+    let fixture = Fixture::compile(
+        "struct SliceBox<T: ?Sized> { head: i32, tail: T } \
+         static DATA: SliceBox<[i32; 3]> = SliceBox { head: 1, tail: [1, 2, 3] }; \
+         const VIEW: *raw SliceBox<[i32]> = &DATA as *raw SliceBox<[i32]>;",
+    );
+    fixture.expect_code("E4027");
+    let messages: Vec<String> = fixture
+        .diagnostics()
+        .into_iter()
+        .map(|diagnostic| diagnostic.message().to_owned())
+        .collect();
+    assert!(
+        messages.iter().any(|message| {
+            message.contains("custom dynamically sized values are not supported in constants")
+        }),
+        "the diagnostic names the custom DST limitation: {messages:?}"
+    );
+}
+
+#[test]
 fn a_panic_terminator_is_reported() {
     let fixture = Fixture::compile(
         "const INDEX: usize = 9; \

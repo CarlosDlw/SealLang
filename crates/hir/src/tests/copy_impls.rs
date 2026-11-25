@@ -148,6 +148,26 @@ fn a_specialized_implementation_is_rejected() {
 }
 
 #[test]
+fn a_generic_custom_dst_implementation_is_rejected() {
+    let fixture = Fixture::new(
+        "struct SliceBox<T: ?Sized> { head: i32, tail: T } \
+         impl<T: ?Sized> Copy for SliceBox<T> {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3076", "unsized");
+}
+
+#[test]
+fn a_specialized_custom_dst_implementation_is_rejected() {
+    let fixture = Fixture::new(
+        "struct SliceBox<T: ?Sized> { head: i32, tail: T } \
+         impl Copy for SliceBox<[i32]> {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3076", "unsized");
+}
+
+#[test]
 fn an_identical_duplicate_is_left_to_coherence() {
     let fixture =
         Fixture::new("struct Point { x: i32 } impl Copy for Point {} impl Copy for Point {}");

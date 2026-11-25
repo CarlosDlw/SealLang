@@ -67,6 +67,28 @@ fn a_generic_query_records_a_path_without_requiring_a_concrete_layout() {
 }
 
 #[test]
+fn a_custom_dst_prefix_has_static_offsets() {
+    let source = "\
+struct Empty {} \
+struct SliceBox<T: ?Sized> { tag: Empty, tail: T } \
+func offset() -> usize { offset_of::<SliceBox<[u32]>>(tag) }";
+    assert_eq!(offset_of(source), 0);
+
+    let source = "\
+struct Inner { flag: u8, value: u8 } \
+struct Outer<T: ?Sized> { head: i32, inner: Inner, tail: T } \
+func offset() -> usize { offset_of::<Outer<[i32]>>(inner.value) }";
+    assert_eq!(offset_of(source), 5);
+
+    let source = "\
+struct Inner<T: ?Sized> { flag: u8, tail: T } \
+struct Outer<T: ?Sized> { head: i32, inner: Inner<T> } \
+func offset() -> usize { offset_of::<Outer<[i32]>>(inner.flag) }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3122", "unsized tail of `Outer<[i32]>`");
+}
+
+#[test]
 fn a_missing_field_names_the_checked_type() {
     let (fixture, _, _) =
         check_errors("struct Point { x: u8 }\nfunc offset() -> usize { offset_of::<Point>(y) }");

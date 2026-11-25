@@ -118,6 +118,13 @@ fn an_unsized_union_field_is_rejected() {
     let fixture = Fixture::new("union Text { body: [u8] } func main() {}");
     let _ = fixture.lower();
     fixture.expect("E3010", "unsized type");
+
+    let fixture = Fixture::new(
+        "struct Tail<T: ?Sized> { tail: T } \
+         union Nested { body: Tail<[u8]>, word: u64 } func main() {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3010", "unsized type `Tail<[u8]>`");
 }
 
 #[test]

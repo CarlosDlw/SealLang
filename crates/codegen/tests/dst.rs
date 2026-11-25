@@ -244,6 +244,31 @@ func main() -> i32 {
 }
 
 #[test]
+fn a_zero_sized_prefix_keeps_the_tail_layout() {
+    let source = "\
+struct Marker {}
+
+struct ZstBox<T: ?Sized> {
+  tag: Marker,
+  tail: T,
+}
+
+func main() -> i32 {
+  let sized = ZstBox { tag: Marker {}, tail: [3u32, 4u32] };
+  let object: *ZstBox<[u32]> = &sized;
+  let raw: *raw ZstBox<[u32]> = object as *raw ZstBox<[u32]>;
+  if offset_of::<ZstBox<[u32]>>(tag) != 0 { return 1; }
+  if size_of_val(object) != 8 { return 2; }
+  if align_of_val(object) != 4 { return 3; }
+  if raw.len() != 2 { return 4; }
+  if (*object).tail[1] != 4u32 { return 5; }
+  0
+}
+";
+    assert_eq!(build_and_run("dst-zero-prefix", source), Some(0));
+}
+
+#[test]
 fn a_zero_length_tail_keeps_the_prefix_layout() {
     let source = "\
 struct ZeroBox<T: ?Sized> {

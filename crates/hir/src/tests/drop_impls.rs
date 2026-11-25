@@ -102,6 +102,26 @@ impl Drop for Box<i32> { func drop(self: *mut Box<i32>) {} }";
 }
 
 #[test]
+fn a_generic_custom_dst_implementation_is_accepted() {
+    let source = "\
+struct SliceBox<T: ?Sized> { head: i32, tail: T } \
+impl<T: ?Sized> Drop for SliceBox<T> { func drop(self: *mut SliceBox<T>) {} }";
+    let (fixture, hir) = lower_clean(source);
+    let slice_box = aggregate(&fixture, &hir, "SliceBox");
+    assert!(hir.ty_ctxt().drop_method(slice_box).is_some());
+}
+
+#[test]
+fn a_specialized_custom_dst_implementation_is_rejected() {
+    let source = "\
+struct SliceBox<T: ?Sized> { head: i32, tail: T } \
+impl Drop for SliceBox<[i32]> { func drop(self: *mut SliceBox<[i32]>) {} }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+    fixture.expect("E3067", "does not cover the whole type declaration");
+}
+
+#[test]
 fn an_implementation_for_a_non_nominal_type_is_rejected() {
     for source in [
         "impl Drop for i32 { func drop(self: *mut i32) {} }",

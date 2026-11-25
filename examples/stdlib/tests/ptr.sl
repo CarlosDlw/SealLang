@@ -15,6 +15,11 @@ struct NotCopy {
   value: i32,
 }
 
+struct SliceBox<T: ?Sized> {
+  head: i32,
+  tail: T,
+}
+
 impl Area for Square {
   func area(self: *Square) -> i32 {
     (*self).side * (*self).side
@@ -109,4 +114,15 @@ test func non_null_is_pointer_shaped() {
   assert(size_of::<NonNull<str>>() == 2 * word);
   assert(size_of::<NonNull<[i32]>>() == 2 * word);
   assert(size_of::<NonNull<dyn Area>>() == 2 * word);
+  assert(size_of::<NonNull<SliceBox<[i32]>>>() == 2 * word);
+}
+
+test func custom_dst_metadata_is_preserved() {
+  let mut sized = SliceBox { head: 7, tail: [10, 20, 30] };
+  let pointer = expect_non_null(&mut sized as *raw mut SliceBox<[i32]>);
+  let recovered = pointer.as_ptr();
+
+  assert(recovered.len() == 3);
+  assert(unsafe { (*recovered).head } == 7);
+  assert(unsafe { (*recovered).tail[1] } == 20);
 }

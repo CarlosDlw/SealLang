@@ -155,6 +155,28 @@ fn an_unsized_field_is_rejected() {
 }
 
 #[test]
+fn a_custom_dst_by_value_is_reported_as_unsized() {
+    let source = r#"
+        struct SliceBox<T: ?Sized> { head: i32, tail: T }
+        extern "c" { func take(value: SliceBox<[i32]>); }
+        func main() {}"#;
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3084", "unsized type cannot be passed by value");
+    fixture.expect_help("E3084", "pass a pointer and a length instead");
+}
+
+#[test]
+fn a_custom_dst_pointer_is_rejected_as_a_fat_pointer() {
+    let source = r#"
+        struct SliceBox<T: ?Sized> { head: i32, tail: T }
+        extern "c" { func take(value: *raw SliceBox<[i32]>); }
+        func main() {}"#;
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3084", "fat pointer carries metadata");
+    fixture.expect_help("E3084", "pass the data pointer and the length separately");
+}
+
+#[test]
 fn an_opaque_type_is_usable_behind_a_raw_pointer() {
     let source = r#"
         extern type FILE;

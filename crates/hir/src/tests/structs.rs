@@ -159,6 +159,10 @@ fn only_a_legal_trailing_field_may_be_unsized() {
     let _ = fixture.lower();
     fixture.expect("E3010", "unsized");
 
+    let fixture = Fixture::new("struct Bad<T: ?Sized> { first: T, second: [u8] } func main() {}");
+    let _ = fixture.lower();
+    fixture.expect("E3010", "unsized");
+
     let fixture = Fixture::new(
         "extern type FILE; struct OpaqueTail { head: i32, tail: FILE } func main() {}",
     );
@@ -168,4 +172,30 @@ fn only_a_legal_trailing_field_may_be_unsized() {
     let fixture = Fixture::new("struct BadSlice { tail: [str] } func main() {}");
     let _ = fixture.lower();
     fixture.expect("E3010", "unsized");
+
+    let fixture = Fixture::new("struct BadArray { tail: [[u8]; 2] } func main() {}");
+    let _ = fixture.lower();
+    fixture.expect("E3010", "unsized");
+
+    let fixture = Fixture::new("struct BadTuple { tail: ([u8], u8) } func main() {}");
+    let _ = fixture.lower();
+    fixture.expect("E3010", "unsized");
+
+    let fixture = Fixture::new("struct BadNever { tail: ! } func main() {}");
+    let _ = fixture.lower();
+    fixture.expect("E1004", "expected a type, found `!`");
+
+    let fixture = Fixture::new("struct BadInfer { tail: _ } func main() {}");
+    let _ = fixture.lower();
+    fixture.expect("E2002", "cannot find type `_`");
+}
+
+#[test]
+fn a_recursive_custom_dst_value_is_rejected() {
+    let fixture = Fixture::new(
+        "struct Loop<T: ?Sized> { tail: T } \
+         struct Bad { value: Loop<Bad> } func main() {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3010", "unsized type `Loop<Bad>`");
 }
