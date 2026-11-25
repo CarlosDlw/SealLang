@@ -86,6 +86,11 @@ impl Lowering<'_> {
         self.hir
             .ty_ctxt_mut()
             .insert_generics(Generics::new(owner, parent, declared));
+        self.pending_defaults.push(super::PendingDefault {
+            owner,
+            file: self.current_file,
+            params: params.clone(),
+        });
     }
 
     fn define_generic_param(
@@ -135,6 +140,252 @@ impl Lowering<'_> {
         let pending = std::mem::take(&mut self.pending_bounds);
         for bounds in pending {
             self.lower_owner_bounds(&bounds);
+        }
+    }
+
+    /// Lowers every declared default type argument.
+    ///
+    /// Defaults are lowered after all declarations are collected, so a default
+    /// may name a type declared later in the file. Each default is lowered in
+    /// the declaration's generic scope with the file that owns its syntax. A
+    /// default that expands another default resolves it on demand, so the order
+    /// between declarations does not matter and cycles stay detectable.
+    pub(super) fn lower_pending_defaults(&mut self) {
+        let pending = std::mem::take(&mut self.pending_defaults);
+        self.default_decls.clear();
+        for entry in &pending {
+            let ast = &self.files[entry.file].ast;
+            for (position, declaration_id) in entry.params.params.iter().enumerate() {
+                let declaration = ast.generic_param(*declaration_id);
+                let Some(default) = declaration.default else {
+                    continue;
+                };
+                self.default_decls.insert(
+                    (entry.owner, position),
+                    super::DefaultDecl {
+                        file: entry.file,
+                        ty: default,
+                    },
+                );
+            }
+        }
+
+        for entry in &pending {
+            let kind = self.hir.definitions().kind(entry.owner);
+            if !matches!(
+                kind,
+                DefKind::Struct
+                    | DefKind::Enum
+                    | DefKind::Union
+                    | DefKind::Trait
+                    | DefKind::TypeAlias
+            ) {
+                self.report_unsupported_defaults(entry, kind);
+                continue;
+            }
+            self.report_default_order(entry);
+            for position in 0..entry.params.params.len() {
+                let _ = self.ensure_generic_default(entry.owner, position);
+            }
+        }
+
+        self.default_decls.clear();
+        self.default_stack.clear();
+    }
+
+    /// Reports a default on a declaration form that cannot have one.
+    fn report_unsupported_defaults(&mut self, entry: &super::PendingDefault, kind: DefKind) {
+        let noun = match kind {
+            DefKind::Function => "function",
+            DefKind::Impl => "implementation",
+            _ => "declaration",
+        };
+        let owner_name = self.hir.definitions().name(entry.owner);
+        let ast = &self.files[entry.file].ast;
+        for declaration_id in &entry.params.params {
+            let declaration = ast.generic_param(*declaration_id);
+            let Some(default) = declaration.default else {
+                continue;
+            };
+            let span = ast.ty(default).span;
+            self.error(
+                codes::E3119,
+                span,
+                format!(
+                    "the {noun} `{}` cannot declare a default type argument",
+                    self.interner.resolve(owner_name)
+                ),
+            )
+            .help(
+                "defaults are allowed only on struct, enum, union, trait, and type alias \
+                 declarations; remove `= Type`",
+            )
+            .emit();
+        }
+    }
+
+    /// Reports a parameter without a default that follows a defaulted one.
+    ///
+    /// Defaults must form a suffix, so every parameter after the first default
+    /// also needs a default. `T, U = i32` is legal; `T = i32, U` is not.
+    fn report_default_order(&mut self, entry: &super::PendingDefault) {
+        let ast = &self.files[entry.file].ast;
+        let mut first_default = None;
+        for (position, declaration_id) in entry.params.params.iter().enumerate() {
+            if ast.generic_param(*declaration_id).default.is_some() {
+                first_default = Some(position);
+                break;
+            }
+        }
+        let Some(first_default) = first_default else {
+            return;
+        };
+        let defaulted = ast.generic_param(entry.params.params[first_default]);
+        let Some(default) = defaulted.default else {
+            return;
+        };
+        let default_span = ast.ty(default).span;
+        let default_name = self.interner.resolve(defaulted.name);
+        for declaration_id in &entry.params.params[first_default + 1..] {
+            let declaration = ast.generic_param(*declaration_id);
+            if declaration.default.is_some() {
+                continue;
+            }
+            let later_name = self.interner.resolve(declaration.name);
+            let later_span = declaration.name_span;
+            self.error(
+                codes::E3119,
+                default_span,
+                format!(
+                    "the parameter `{default_name}` has a default, but `{later_name}` does not"
+                ),
+            )
+            .secondary(later_span, "this parameter has no default")
+            .help(format!(
+                "defaults must be trailing: give every parameter after `{default_name}` a \
+                 default, or move `{later_name}` before it"
+            ))
+            .emit();
+            return;
+        }
+    }
+
+    /// Resolves one declared default, lowering it on first use.
+    ///
+    /// Returns `None` when the declaration has no default at this position.
+    /// An invalid default is stored as the error type, so uses stop cascading
+    /// while the declaration keeps a complete argument list.
+    pub(super) fn ensure_generic_default(&mut self, owner: DefId, position: usize) -> Option<TyId> {
+        let generics = self.hir.generics(owner)?;
+        let offset = usize::from(generics.params.first().is_some_and(|param| param.is_self));
+        let index = offset + position;
+        if let Some(default) = generics.params.get(index)?.default {
+            return Some(default);
+        }
+        let declaration = self.default_decls.get(&(owner, position)).copied()?;
+        let key = (owner, position);
+        let span = self.files[declaration.file].ast.ty(declaration.ty).span;
+
+        if let Some(start) = self.default_stack.iter().position(|entry| *entry == key) {
+            let current = self.describe_default(key);
+            let mut path: Vec<String> = self.default_stack[start..]
+                .iter()
+                .map(|entry| self.describe_default(*entry))
+                .collect();
+            path.push(current.clone());
+            self.error(
+                codes::E3119,
+                span,
+                format!("the default type argument for {current} expands recursively"),
+            )
+            .help(format!("the expansion cycle is {}", path.join(" -> ")))
+            .emit();
+            let error = self.hir.ty_ctxt_mut().error_ty();
+            self.hir
+                .ty_ctxt_mut()
+                .set_generic_default(owner, index, error);
+            return Some(error);
+        }
+
+        self.default_stack.push(key);
+        let previous_file = self.current_file;
+        self.enter_file(declaration.file);
+        let levels = self.push_generic_scope(owner);
+        let lowered = self.lower_type(declaration.ty);
+        self.pop_generic_scope(levels);
+        self.enter_file(previous_file);
+        self.default_stack.pop();
+
+        if let Some(offender) = self.default_forward_reference(owner, index, lowered) {
+            let current = self.interner.resolve(generics.params[index].name);
+            self.error(
+                codes::E3119,
+                span,
+                format!(
+                    "the default for `{current}` mentions `{offender}`, which is not declared \
+                     before it"
+                ),
+            )
+            .help(
+                "use a parameter declared earlier in the same declaration; a trait default may \
+                 also use `Self`",
+            )
+            .emit();
+            let error = self.hir.ty_ctxt_mut().error_ty();
+            self.hir
+                .ty_ctxt_mut()
+                .set_generic_default(owner, index, error);
+            return Some(error);
+        }
+
+        self.hir
+            .ty_ctxt_mut()
+            .set_generic_default(owner, index, lowered);
+        Some(lowered)
+    }
+
+    /// Returns the first parameter in `ty` that the default may not mention.
+    ///
+    /// A default may mention earlier parameters of the same declaration and,
+    /// in a trait, the implicit `Self` parameter.
+    fn default_forward_reference(&self, owner: DefId, index: usize, ty: TyId) -> Option<String> {
+        let generics = self.hir.generics(owner)?;
+        let current = generics.params.get(index)?.index;
+        let self_param = generics
+            .params
+            .iter()
+            .find(|param| param.is_self)
+            .map(|param| param.param);
+        for param in self.hir.ty_ctxt().free_params(ty) {
+            if Some(param) == self_param {
+                continue;
+            }
+            let data = self.hir.ty_ctxt().param_data(param);
+            if data.owner == owner && data.index < current {
+                continue;
+            }
+            return Some(self.interner.resolve(data.name).to_owned());
+        }
+        None
+    }
+
+    /// Describes one declaration and parameter for a cycle path.
+    fn describe_default(&self, (owner, position): (DefId, usize)) -> String {
+        let owner_name = self.hir.definitions().name(owner);
+        let parameter = self.hir.generics(owner).and_then(|generics| {
+            let offset = usize::from(generics.params.first().is_some_and(|param| param.is_self));
+            generics
+                .params
+                .get(offset + position)
+                .map(|param| param.name)
+        });
+        match parameter {
+            Some(name) => format!(
+                "`{}::{}`",
+                self.interner.resolve(owner_name),
+                self.interner.resolve(name)
+            ),
+            None => format!("`{}`", self.interner.resolve(owner_name)),
         }
     }
 
@@ -381,7 +632,7 @@ impl Lowering<'_> {
     }
 
     fn lower_trait_bound(&mut self, target: TyId, path: &TraitPath) -> Option<Bound> {
-        let (trait_def, args) = self.lower_bound_trait_path(path)?;
+        let (trait_def, args) = self.lower_bound_trait_path(path, Some(target))?;
         if self.hir.is_drop_trait(trait_def) {
             let name = self.interner.resolve(path.name);
             self.error(
@@ -398,9 +649,16 @@ impl Lowering<'_> {
         Some(Bound::Trait(TraitRef::new(trait_def, target, args)))
     }
 
+    /// Lowers a trait path used in a bound, supertrait, impl header, or object.
+    ///
+    /// `self_ty` is the concrete self type for a bound or impl header. `None`
+    /// means a trait object is being built, where the implicit `Self` has no
+    /// concrete value: a default that mentions `Self` cannot be expanded and is
+    /// rejected, asking for the argument explicitly.
     pub(super) fn lower_bound_trait_path(
         &mut self,
         path: &TraitPath,
+        self_ty: Option<TyId>,
     ) -> Option<(DefId, seal_ty::SubstsId)> {
         let Some(trait_def) = self.trait_def(path.name) else {
             let name = self.interner.resolve(path.name);
@@ -434,12 +692,57 @@ impl Lowering<'_> {
                 .lower_fn_trait_arguments(kind, path)
                 .map(|args| (trait_def, args));
         }
-        let expected = self
-            .hir
-            .generics(trait_def)
-            .map(|generics| generics.params.len() - 1)
-            .unwrap_or(0);
-        let args = self.lower_type_arguments(path.args.as_ref(), expected, true, path.name_span)?;
+        let generics = self.hir.generics(trait_def);
+        let self_param = generics.as_ref().and_then(|generics| {
+            generics
+                .params
+                .first()
+                .filter(|param| param.is_self)
+                .map(|param| param.param)
+        });
+        let Some(self_param) = self_param else {
+            let expected = generics.as_ref().map_or(0, |generics| generics.len());
+            let args =
+                self.lower_type_arguments(path.args.as_ref(), expected, true, path.name_span)?;
+            return Some((trait_def, args));
+        };
+        let (prefix, placeholder) = match self_ty {
+            Some(self_ty) => (vec![self_ty], false),
+            None => (vec![self.hir.ty_ctxt().param_ty(self_param)], true),
+        };
+        let args = self.complete_type_arguments(
+            trait_def,
+            &prefix,
+            path.args.as_ref(),
+            true,
+            path.name_span,
+        )?;
+
+        if placeholder {
+            let explicit = path.args.as_ref().map_or(0, |args| args.args.len());
+            let arguments = self.hir.ty_ctxt().substs_args(args);
+            for argument in arguments.iter().skip(explicit) {
+                if self
+                    .hir
+                    .ty_ctxt()
+                    .free_params(*argument)
+                    .contains(&self_param)
+                {
+                    let name = self.interner.resolve(path.name);
+                    self.error(
+                        codes::E3119,
+                        path.name_span,
+                        format!(
+                            "the trait object `dyn {name}` needs every defaulted argument \
+                             explicitly when its default mentions `Self`"
+                        ),
+                    )
+                    .help("write the trait argument explicitly, as in `dyn Trait<Type>`")
+                    .emit();
+                    return None;
+                }
+            }
+        }
         Some((trait_def, args))
     }
 
@@ -703,6 +1006,98 @@ impl Lowering<'_> {
             .map(|argument| self.lower_type_inner(*argument, unknown_parameter, true))
             .collect();
         Some(self.hir.ty_ctxt().substs(&lowered))
+    }
+
+    /// Lowers a type-position argument list, filling trailing defaults.
+    ///
+    /// `prefix` holds the arguments that precede the owner's written parameters:
+    /// one self type for a trait reference, empty for an aggregate, union, or
+    /// type alias. The returned substitution covers only the written parameters,
+    /// so a caller can keep the existing complete-`Substs` invariant.
+    pub(super) fn complete_type_arguments(
+        &mut self,
+        owner: DefId,
+        prefix: &[TyId],
+        args: Option<&GenericArgs>,
+        unknown_parameter: bool,
+        span: Span,
+    ) -> Option<seal_ty::SubstsId> {
+        let Some(generics) = self.hir.generics(owner) else {
+            if let Some(args) = args {
+                self.report_argument_count(args, 0);
+                for argument in &args.args {
+                    let _ = self.lower_type_inner(*argument, unknown_parameter, true);
+                }
+            }
+            return Some(self.hir.ty_ctxt().empty_substs());
+        };
+
+        // A default may name a type whose own defaults have not been lowered
+        // yet. Resolve them before reading the parameter list.
+        for position in 0..generics.explicit_params().len() {
+            let _ = self.ensure_generic_default(owner, position);
+        }
+        let generics = self.hir.generics(owner)?;
+        let own = generics.explicit_params();
+        let explicit = args.map_or(&[][..], |args| args.args.as_slice());
+
+        if explicit.len() > own.len() {
+            if let Some(args) = args {
+                if own.is_empty() {
+                    self.report_argument_count(args, 0);
+                } else {
+                    self.report_too_many_arguments(args, own.len());
+                }
+                for argument in explicit {
+                    let _ = self.lower_type_inner(*argument, unknown_parameter, true);
+                }
+            }
+            return None;
+        }
+
+        let mut resolved: Vec<TyId> = prefix.to_vec();
+        for (position, parameter) in own.iter().enumerate() {
+            if let Some(argument) = explicit.get(position) {
+                resolved.push(self.lower_type_inner(*argument, unknown_parameter, true));
+                continue;
+            }
+            let Some(default) = parameter.default else {
+                let name = self.interner.resolve(parameter.name);
+                self.error(
+                    codes::E2052,
+                    span,
+                    format!(
+                        "expected {} type argument(s), but {} were supplied",
+                        own.len(),
+                        explicit.len()
+                    ),
+                )
+                .help(format!(
+                    "`{name}` has no default; supply its type argument, or give it a default in \
+                     the declaration"
+                ))
+                .emit();
+                return None;
+            };
+            let previous = self.hir.ty_ctxt().substs(&resolved);
+            let filled = self.hir.ty_ctxt().substitute(default, previous);
+            resolved.push(filled);
+        }
+        Some(self.hir.ty_ctxt().substs(&resolved[prefix.len()..]))
+    }
+
+    /// Reports more type arguments than a declaration accepts.
+    fn report_too_many_arguments(&mut self, args: &GenericArgs, expected: usize) {
+        self.error(
+            codes::E2052,
+            args.span,
+            format!(
+                "expected {expected} type argument(s), but {} were supplied",
+                args.args.len()
+            ),
+        )
+        .help("trailing parameters with a default may be omitted; remove the extra arguments")
+        .emit();
     }
 
     /// Lowers an expression's explicit type-argument list.

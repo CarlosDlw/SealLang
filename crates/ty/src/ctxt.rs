@@ -398,6 +398,25 @@ impl TyCtxt {
         self.generics.borrow().get(&owner).cloned()
     }
 
+    /// Replaces one parameter's default, including with the error type after a
+    /// failed declaration check.
+    ///
+    /// `position` is the index in `Generics::params`, so a trait's implicit
+    /// `Self` occupies position zero. A missing owner or position is an
+    /// internal invariant violation and leaves the table unchanged.
+    pub fn set_generic_default(&self, owner: DefId, position: usize, ty: TyId) {
+        let Some(mut generics) = self.generics(owner) else {
+            debug_assert!(false, "owner {owner:?} has no generic parameters");
+            return;
+        };
+        let Some(parameter) = generics.params.get_mut(position) else {
+            debug_assert!(false, "owner {owner:?} has no parameter at {position}");
+            return;
+        };
+        parameter.default = Some(ty);
+        self.insert_generics(generics);
+    }
+
     /// Returns the flattened parameters visible from `owner`, outermost first.
     ///
     /// The returned list follows the parent chain, so a method inside an impl

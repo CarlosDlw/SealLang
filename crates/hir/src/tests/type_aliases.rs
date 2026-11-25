@@ -319,6 +319,61 @@ fn a_mutual_alias_cycle_is_rejected() {
 }
 
 #[test]
+fn alias_defaults_expand_and_compose_with_a_nominal_alias() {
+    let (fixture, hir) = lower_clean(
+        "struct Pair<T, U = i32> { first: T, second: U } \
+         type Alias<T = i32> = T; \
+         type PairAlias<T = bool> = Pair<T>; \
+         struct Holder { value: Alias, pair: PairAlias } \
+         func take(value: Alias) -> i32 { value }",
+    );
+    let holder = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| data.kind == DefKind::Struct && fixture.symbol(data.name) == "Holder")
+        .map(|(id, _)| id)
+        .expect("Holder");
+    let adt = hir.adt(holder).expect("Holder aggregate");
+    let fields = hir.ty_ctxt().adt(adt).fields.clone();
+    assert!(matches!(
+        hir.ty_ctxt().kind(fields[0].ty),
+        TyKind::Int(IntTy::I32)
+    ));
+    let TyKind::Adt { adt, args } = hir.ty_ctxt().kind(fields[1].ty) else {
+        panic!("PairAlias expands to Pair");
+    };
+    assert_eq!(
+        hir.ty_ctxt().adt(adt).def,
+        alias_target(&fixture, &hir, "Pair")
+    );
+    let args = hir.ty_ctxt().substs_args(args);
+    assert!(matches!(hir.ty_ctxt().kind(args[0]), TyKind::Bool));
+    assert!(matches!(
+        hir.ty_ctxt().kind(args[1]),
+        TyKind::Int(IntTy::I32)
+    ));
+
+    let (_, body) = function(&fixture, &hir, "take");
+    assert!(matches!(
+        hir.ty_ctxt().kind(body.params[0].ty),
+        TyKind::Int(IntTy::I32)
+    ));
+
+    let fixture = Fixture::new("type A<T: Copy = i32> = T; func main() {}");
+    let _ = fixture.lower();
+    fixture.expect("E2096", "cannot constrain");
+}
+
+fn alias_target(fixture: &Fixture, hir: &Hir, name: &str) -> DefId {
+    let symbol = fixture.interner.intern(name);
+    hir.definitions()
+        .iter_enumerated()
+        .find(|(_, data)| data.kind == DefKind::Struct && data.name == symbol)
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| panic!("no struct named `{name}`"))
+}
+
+#[test]
 fn bounds_on_an_alias_are_rejected() {
     let fixture = Fixture::new("type A<T: Copy> = T; func main() {}");
     let _ = fixture.lower();

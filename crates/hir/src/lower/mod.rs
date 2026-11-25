@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 
-use seal_ast::{Ast, BlockId as AstBlockId, GenericParams, ItemId};
+use seal_ast::{Ast, BlockId as AstBlockId, GenericParams, ItemId, TypeId as AstTypeId};
 use seal_def::{DefData, DefId, DefKind, ModuleId, PackageId, PackageInstanceId};
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -172,6 +172,14 @@ pub(crate) struct Lowering<'a> {
     impl_self_ty_of_function: FxHashMap<DefId, TyId>,
     pending_trait_impls: Vec<items::PendingTraitImpl>,
     pending_bounds: Vec<PendingBounds>,
+    /// Owners whose declared defaults still need their semantic type.
+    pending_defaults: Vec<PendingDefault>,
+    /// One AST default per owner and source position, available while another
+    /// default is being resolved on demand.
+    default_decls: FxHashMap<(DefId, usize), DefaultDecl>,
+    /// The defaults currently being resolved, innermost last, for cycle
+    /// detection.
+    default_stack: Vec<(DefId, usize)>,
     /// Every declared parameter name, including owners no longer in scope.
     generic_param_names: FxHashMap<Symbol, Span>,
     generic_scopes: GenericScopes,
@@ -203,6 +211,21 @@ struct PendingBounds {
     supertraits: Vec<seal_ast::TraitPath>,
     where_clause: seal_ast::WhereClause,
     self_ty: Option<TyId>,
+}
+
+/// One owner's generic list waiting for its defaults to be lowered.
+struct PendingDefault {
+    owner: DefId,
+    /// The file that owns `params` and the default type IDs.
+    file: usize,
+    params: GenericParams,
+}
+
+/// One declared default and the file that owns its syntax.
+#[derive(Clone, Copy)]
+struct DefaultDecl {
+    file: usize,
+    ty: AstTypeId,
 }
 
 impl<'a> Lowering<'a> {
@@ -293,6 +316,9 @@ impl<'a> Lowering<'a> {
             impl_self_ty_of_function: FxHashMap::default(),
             pending_trait_impls: Vec::new(),
             pending_bounds: Vec::new(),
+            pending_defaults: Vec::new(),
+            default_decls: FxHashMap::default(),
+            default_stack: Vec::new(),
             generic_param_names: FxHashMap::default(),
             generic_scopes: GenericScopes::default(),
             self_symbol: interner.intern("Self"),
@@ -307,6 +333,12 @@ impl<'a> Lowering<'a> {
     fn run(mut self) -> Hir {
         self.collect_items();
         self.collect_extern_items();
+        self.lower_pending_defaults();
+        self.collect_impls();
+        // Impl and method parameters are registered after the first defaults
+        // pass. They cannot declare defaults, but their syntax still has to be
+        // reported, so the pass runs once more for the newly queued owners.
+        self.lower_pending_defaults();
         self.lower_pending_bounds();
         self.lower_type_aliases();
         self.lower_structs();

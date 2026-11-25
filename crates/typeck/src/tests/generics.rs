@@ -659,6 +659,80 @@ fn a_generic_function_needs_explicit_arguments_as_a_value() {
 }
 
 #[test]
+fn type_position_defaults_and_a_trait_self_default_type_check() {
+    let source = "\
+struct Pair<T, U = i32> { first: T, second: U } \
+enum Maybe<T = bool> { Some(T), None } \
+type Alias<T = i32> = T; \
+trait Add<Rhs = Self> { func add(self: *Self, other: Rhs) -> Self; } \
+struct Point { x: i32 } \
+impl Add for Point { func add(self: *Point, other: Point) -> Point { Point { x: (*self).x + other.x } } } \
+func call<T: Add>(value: *T, other: T) -> T { value.add(other) } \
+func make() -> i32 { \
+    let pair: Pair<bool> = Pair { first: true, second: 1 }; \
+    let maybe: Maybe = Maybe::Some(true); \
+    let alias: Alias = 3; \
+    pair.second + alias \
+}";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "make");
+    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let local = local_ty(&results, binding);
+    assert_eq!(ty_text_with(&fixture, &hir, local), "Pair<bool, i32>");
+}
+
+#[test]
+fn a_default_may_be_another_bounded_parameter() {
+    let source = "\
+struct Wrapper<T: Copy, U = T> { value: T, other: U } \
+func take(value: Wrapper<i32>) -> i32 { value.other }";
+    check_clean(source);
+}
+
+#[test]
+fn default_bounds_are_checked_at_the_parameter_declaration() {
+    let source = "struct Unsized<T = str> { value: *T } func main() {}";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3120", "is not sized");
+
+    let source = "struct Copied<T: Copy = str> { value: *T } func main() {}";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3120", "does not satisfy the `Copy` bound");
+
+    let source = "trait Marker {} struct Missing<T: Marker = i32> { value: *T } func main() {}";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3120", "does not implement");
+
+    let source = "struct Relaxed<T: ?Sized = str> { value: *T } func main() {}";
+    check_clean(source);
+
+    let source = "\
+trait Marker {} \
+impl Marker for i32 {} \
+struct WithMarker<T: Marker = i32> { value: T } \
+func main() {}";
+    check_clean(source);
+}
+
+#[test]
+fn a_self_dependent_default_needs_an_explicit_trait_object_argument() {
+    let source = "\
+trait Add<Rhs = Self> { func add(self: *Self, other: Rhs) -> Self; } \
+func object(value: *dyn Add) {}";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3119", "mentions `Self`");
+}
+
+#[test]
+fn a_relaxed_bound_still_checks_the_expanded_self_argument_at_the_use() {
+    let source = "\
+trait Add<Rhs = Self> { func add(self: *Self, other: Rhs) -> Self; } \
+func use_unsized<T: ?Sized + Add>(value: *T) {}";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3010", "unsized type `T`");
+}
+
+#[test]
 fn every_inferred_call_records_a_complete_instantiation() {
     let source = "func identity<T>(value: T) -> T { value } \
                   func main() -> i32 { identity(1) }";

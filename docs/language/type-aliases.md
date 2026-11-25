@@ -39,8 +39,19 @@ func first(pair: Pair<i32>) -> i32 {
 }
 ```
 
-Every parameter needs exactly one type argument at the use site. A missing or
-extra argument is a normal generic-arity diagnostic. Aliases compose with
+Every parameter needs one type argument at the use site unless it declares a
+default. A trailing default is filled when omitted:
+
+```seal
+type Score<T = i32> = T;
+type Name = Score;          // Score<i32>
+type Count = Score<u8>;     // Score<u8>
+```
+
+A missing argument without a default and an extra argument are normal
+generic-arity diagnostics (`E2052`/`E2053`). Defaults must form a suffix and may
+name only earlier parameters; an invalid default is `E3119`, and one that does
+not satisfy the alias parameter's bounds is `E3120`. Aliases compose with
 structs, enums, arrays, references, function pointers, and other aliases.
 
 A transparent alias cannot enforce a bound on its parameters, so Seal rejects

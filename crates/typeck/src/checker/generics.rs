@@ -21,6 +21,23 @@ pub(super) struct Instantiated {
     pub(super) params: Vec<TyId>,
 }
 
+/// The result of evaluating one generic bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoundOutcome {
+    /// The argument satisfies the bound.
+    Satisfied,
+    /// The argument is not sized and the bound requires `Sized`.
+    NotSized,
+    /// The argument does not satisfy a `Copy` bound.
+    NotCopy,
+    /// No implementation proves a trait bound.
+    TraitMissing,
+    /// More than one implementation could prove a trait bound.
+    TraitAmbiguous,
+    /// Proving a trait bound exceeded the recursion limit.
+    TraitRecursive,
+}
+
 impl Checker<'_> {
     /// Checks the own type arguments of every declared trait reference.
     ///
@@ -313,6 +330,91 @@ impl Checker<'_> {
         self.hir.flattened_generics(definition)
     }
 
+    /// Checks one bound against a declared default type argument.
+    ///
+    /// The owner's `ParamEnv` is active, so a default may be another bounded
+    /// parameter (`struct Wrapper<T: Copy, U = T>`). A trait default that
+    /// mentions `Self` defers only `Sized`: the concrete self type is unknown
+    /// at the declaration, and the use site validates it. An invalid default is
+    /// reported as `E3120` at the parameter declaration.
+    pub(super) fn validate_generic_defaults(&mut self) {
+        for (definition, data) in self.hir.definitions().iter_enumerated() {
+            if !matches!(
+                data.kind,
+                DefKind::Struct
+                    | DefKind::Enum
+                    | DefKind::Union
+                    | DefKind::Trait
+                    | DefKind::TypeAlias
+            ) {
+                continue;
+            }
+            let Some(generics) = self.hir.generics(definition) else {
+                continue;
+            };
+            let self_param = generics
+                .params
+                .iter()
+                .find(|parameter| parameter.is_self)
+                .map(|parameter| parameter.param);
+            let saved = self.env.clone();
+            self.env = self.hir.param_env(definition);
+            for parameter in generics.explicit_params() {
+                let Some(default) = parameter.default else {
+                    continue;
+                };
+                if self.is_error(default) {
+                    continue;
+                }
+                let span = self.hir.definitions().get(parameter.def).name_span;
+                let mentions_self = self
+                    .hir
+                    .ty_ctxt()
+                    .free_params(default)
+                    .iter()
+                    .any(|param| Some(*param) == self_param);
+                let relaxed =
+                    self.hir.ty_ctxt().param_sizedness(parameter.param) == Sizedness::MaybeUnsized;
+                let has_sized_bound = parameter
+                    .bounds
+                    .iter()
+                    .any(|bound| matches!(bound, Bound::Copy | Bound::Sized { relaxed: false }));
+                if !relaxed && !mentions_self && !has_sized_bound && !self.is_sized(default) {
+                    self.report_default_bound(
+                        parameter,
+                        default,
+                        &Bound::Sized { relaxed: false },
+                        span,
+                        BoundOutcome::NotSized,
+                    );
+                }
+                // The bound is already written in the owner's scope. An
+                // identity substitution keeps its parameters unchanged instead
+                // of asking `substitute` to index an empty argument list.
+                let mut identity: Vec<TyId> = generics
+                    .params
+                    .iter()
+                    .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+                    .collect();
+                // Replace the checked parameter with its default, so a trait
+                // bound's `self_ty` becomes the default argument instead of the
+                // parameter. Earlier parameters stay identity-mapped.
+                identity[parameter.index as usize] = default;
+                let substs = self.hir.ty_ctxt().substs(&identity);
+                for bound in &parameter.bounds {
+                    if mentions_self && matches!(bound, Bound::Sized { relaxed: false }) {
+                        continue;
+                    }
+                    let outcome = self.evaluate_bound(default, bound, substs);
+                    if outcome != BoundOutcome::Satisfied {
+                        self.report_default_bound(parameter, default, bound, span, outcome);
+                    }
+                }
+            }
+            self.env = saved;
+        }
+    }
+
     /// Checks one copied or trait bound against a concrete argument.
     pub(super) fn check_bound(
         &mut self,
@@ -322,83 +424,175 @@ impl Checker<'_> {
         substs: SubstsId,
         span: Span,
     ) -> bool {
-        let name = self.interner.resolve(parameter.name).to_owned();
+        let outcome = self.evaluate_bound(argument, bound, substs);
+        if outcome == BoundOutcome::Satisfied {
+            return true;
+        }
+        self.report_bound_use(parameter, argument, bound, span, outcome);
+        false
+    }
+
+    /// Evaluates one bound without emitting a diagnostic.
+    fn evaluate_bound(&mut self, argument: TyId, bound: &Bound, substs: SubstsId) -> BoundOutcome {
         match bound {
             Bound::Sized { relaxed: false } => {
                 if self.is_sized(argument) {
-                    true
+                    BoundOutcome::Satisfied
                 } else {
-                    self.report_unsized(span, argument, "type argument");
-                    false
+                    BoundOutcome::NotSized
                 }
             }
-            Bound::Sized { relaxed: true } => true,
+            Bound::Sized { relaxed: true } => BoundOutcome::Satisfied,
             Bound::Copy => {
                 if self.is_copy_with(argument, &self.env) {
-                    true
+                    BoundOutcome::Satisfied
                 } else {
-                    self.error(
-                        codes::E3043,
-                        span,
-                        format!(
-                            "the type argument `{}` does not satisfy the `Copy` bound of `{name}`",
-                            self.ty_text(argument)
-                        ),
-                    )
-                    .help("pass a type that can be copied bitwise, or remove the `Copy` bound")
-                    .emit();
-                    false
+                    BoundOutcome::NotCopy
                 }
             }
             Bound::Trait(trait_ref) => {
                 let goal = self.substitute_trait_ref(*trait_ref, substs);
                 match self.prove_trait(goal) {
-                    Proof::Proven => true,
-                    Proof::Missing => {
-                        self.error(
-                            codes::E3039,
-                            span,
-                            format!(
-                                "the trait bound `{}` is not satisfied by `{}`",
-                                self.display_bound(parameter, *bound),
-                                self.ty_text(argument)
-                            ),
-                        )
-                        .help("implement the trait for this type, or change the type argument")
-                        .emit();
-                        false
-                    }
-                    Proof::Ambiguous => {
-                        self.error(
-                            codes::E3040,
-                            span,
-                            format!(
-                                "the trait bound `{}` is ambiguous for `{}`",
-                                self.display_bound(parameter, *bound),
-                                self.ty_text(argument)
-                            ),
-                        )
-                        .help("remove one of the overlapping implementations")
-                        .emit();
-                        false
-                    }
-                    Proof::Recursive => {
-                        self.error(
-                            codes::E3042,
-                            span,
-                            format!(
-                                "proving `{}` for `{}` exceeded the recursion limit",
-                                self.display_bound(parameter, *bound),
-                                self.ty_text(argument)
-                            ),
-                        )
-                        .help("break the cycle in the conditional implementations")
-                        .emit();
-                        false
-                    }
+                    Proof::Proven => BoundOutcome::Satisfied,
+                    Proof::Missing => BoundOutcome::TraitMissing,
+                    Proof::Ambiguous => BoundOutcome::TraitAmbiguous,
+                    Proof::Recursive => BoundOutcome::TraitRecursive,
                 }
             }
         }
+    }
+
+    /// Reports a failed bound at a use site.
+    fn report_bound_use(
+        &mut self,
+        parameter: &GenericParamDef,
+        argument: TyId,
+        bound: &Bound,
+        span: Span,
+        outcome: BoundOutcome,
+    ) {
+        let name = self.interner.resolve(parameter.name).to_owned();
+        match outcome {
+            BoundOutcome::Satisfied => {}
+            BoundOutcome::NotSized => self.report_unsized(span, argument, "type argument"),
+            BoundOutcome::NotCopy => {
+                self.error(
+                    codes::E3043,
+                    span,
+                    format!(
+                        "the type argument `{}` does not satisfy the `Copy` bound of `{name}`",
+                        self.ty_text(argument)
+                    ),
+                )
+                .help("pass a type that can be copied bitwise, or remove the `Copy` bound")
+                .emit();
+            }
+            BoundOutcome::TraitMissing => {
+                self.error(
+                    codes::E3039,
+                    span,
+                    format!(
+                        "the trait bound `{}` is not satisfied by `{}`",
+                        self.display_bound(parameter, *bound),
+                        self.ty_text(argument)
+                    ),
+                )
+                .help("implement the trait for this type, or change the type argument")
+                .emit();
+            }
+            BoundOutcome::TraitAmbiguous => {
+                self.error(
+                    codes::E3040,
+                    span,
+                    format!(
+                        "the trait bound `{}` is ambiguous for `{}`",
+                        self.display_bound(parameter, *bound),
+                        self.ty_text(argument)
+                    ),
+                )
+                .help("remove one of the overlapping implementations")
+                .emit();
+            }
+            BoundOutcome::TraitRecursive => {
+                self.error(
+                    codes::E3042,
+                    span,
+                    format!(
+                        "proving `{}` for `{}` exceeded the recursion limit",
+                        self.display_bound(parameter, *bound),
+                        self.ty_text(argument)
+                    ),
+                )
+                .help("break the cycle in the conditional implementations")
+                .emit();
+            }
+        }
+    }
+
+    /// Reports a failed bound on a declared default at the parameter.
+    fn report_default_bound(
+        &mut self,
+        parameter: &GenericParamDef,
+        argument: TyId,
+        bound: &Bound,
+        span: Span,
+        outcome: BoundOutcome,
+    ) {
+        let name = self.interner.resolve(parameter.name).to_owned();
+        let display = self.ty_text(argument);
+        let (message, help) = match outcome {
+            BoundOutcome::Satisfied => return,
+            BoundOutcome::NotSized => (
+                format!("the default type `{display}` for `{name}` is not sized"),
+                "use a sized default type, or declare the parameter `?Sized`".to_owned(),
+            ),
+            BoundOutcome::NotCopy => (
+                format!(
+                    "the default type `{display}` for `{name}` does not satisfy the `Copy` bound"
+                ),
+                "use a type that can be copied bitwise, or remove the `Copy` bound".to_owned(),
+            ),
+            BoundOutcome::TraitMissing => {
+                let trait_bound = match bound {
+                    Bound::Trait(trait_ref) => self.display_trait_ref(*trait_ref),
+                    _ => self.display_bound(parameter, *bound),
+                };
+                (
+                    format!(
+                        "the default type `{display}` for `{name}` does not implement \
+                         `{trait_bound}`"
+                    ),
+                    "use a type that implements the trait, or remove the bound".to_owned(),
+                )
+            }
+            BoundOutcome::TraitAmbiguous => {
+                let trait_bound = match bound {
+                    Bound::Trait(trait_ref) => self.display_trait_ref(*trait_ref),
+                    _ => self.display_bound(parameter, *bound),
+                };
+                (
+                    format!(
+                        "the trait bound `{trait_bound}` is ambiguous for the default type \
+                         `{display}`"
+                    ),
+                    "remove one of the overlapping implementations".to_owned(),
+                )
+            }
+            BoundOutcome::TraitRecursive => {
+                let trait_bound = match bound {
+                    Bound::Trait(trait_ref) => self.display_trait_ref(*trait_ref),
+                    _ => self.display_bound(parameter, *bound),
+                };
+                (
+                    format!(
+                        "proving `{trait_bound}` for the default type `{display}` exceeded the \
+                         recursion limit"
+                    ),
+                    "break the cycle in the conditional implementations".to_owned(),
+                )
+            }
+        };
+        self.error(codes::E3120, span, message).help(help).emit();
     }
 
     pub(super) fn substitute_trait_ref(&self, trait_ref: TraitRef, substs: SubstsId) -> TraitRef {
@@ -415,6 +609,23 @@ impl Checker<'_> {
             self_ty,
             self.hir.ty_ctxt().substs(&args),
         )
+    }
+
+    /// Renders a trait reference without a parameter prefix.
+    fn display_trait_ref(&self, trait_ref: TraitRef) -> String {
+        let name = self.hir.definitions().name(trait_ref.trait_def);
+        let name = self.interner.resolve(name);
+        let args = self.hir.ty_ctxt().substs_args(trait_ref.args);
+        if args.is_empty() {
+            name.to_owned()
+        } else {
+            let args = args
+                .iter()
+                .map(|argument| self.ty_text(*argument))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{name}<{args}>")
+        }
     }
 
     fn display_bound(&self, parameter: &GenericParamDef, bound: Bound) -> String {

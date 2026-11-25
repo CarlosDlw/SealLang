@@ -827,6 +827,166 @@ fn duplicate_type_arguments_on_a_trait_path_use_the_argument_span() {
 }
 
 #[test]
+fn defaults_lower_for_every_allowed_owner_and_fill_trailing_arguments() {
+    let (fixture, hir) = lower_clean(
+        "         struct Pair<T, U = i32> { first: T, second: U } \
+         struct Slot<T = i32> { value: T } \
+         enum Maybe<T = bool> { Some(T), None } \
+         union Bits<T: Copy = u8> { value: T } \
+         trait Convert<T = i32> { func convert(self: *Self) -> T; } \
+         type Alias<T = u8> = T; \
+         func use_pair(value: Pair<bool>) -> i32 { value.second } \
+         func use_slot(value: Slot) -> i32 { value.value } \
+         func use_maybe(value: Maybe) -> bool { false } \
+         func use_bits(value: Bits) -> u8 { 0 } \
+         func use_alias(value: Alias) -> u8 { value }",
+    );
+
+    let pair = named_type(&fixture, &hir, "Pair", DefKind::Struct);
+    let pair_generics = hir.generics(pair).expect("Pair generics");
+    assert!(matches!(
+        hir.ty_ctxt()
+            .kind(pair_generics.params[1].default.expect("Pair default")),
+        TyKind::Int(_)
+    ));
+
+    let maybe = named_type(&fixture, &hir, "Maybe", DefKind::Enum);
+    let maybe_default = hir.generics(maybe).expect("Maybe generics").params[0]
+        .default
+        .expect("Maybe default");
+    assert!(matches!(hir.ty_ctxt().kind(maybe_default), TyKind::Bool));
+
+    let bits = named_type(&fixture, &hir, "Bits", DefKind::Union);
+    let bits_default = hir.generics(bits).expect("Bits generics").params[0]
+        .default
+        .expect("Bits default");
+    assert!(matches!(hir.ty_ctxt().kind(bits_default), TyKind::Uint(_)));
+
+    let convert = named_type(&fixture, &hir, "Convert", DefKind::Trait);
+    let convert_generics = hir.generics(convert).expect("Convert generics");
+    assert!(convert_generics.params[0].is_self);
+    assert!(matches!(
+        hir.ty_ctxt()
+            .kind(convert_generics.params[1].default.expect("Convert default")),
+        TyKind::Int(_)
+    ));
+
+    let alias = named_type(&fixture, &hir, "Alias", DefKind::TypeAlias);
+    let alias_default = hir.generics(alias).expect("Alias generics").params[0]
+        .default
+        .expect("Alias default");
+    assert!(matches!(hir.ty_ctxt().kind(alias_default), TyKind::Uint(_)));
+
+    let (_, body) = function(&fixture, &hir, "use_pair");
+    let args = adt_args(&hir, body.params[0].ty);
+    assert_eq!(args.len(), 2);
+    assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
+
+    let (_, body) = function(&fixture, &hir, "use_slot");
+    let args = adt_args(&hir, body.params[0].ty);
+    assert!(matches!(hir.ty_ctxt().kind(args[0]), TyKind::Int(_)));
+
+    let (_, body) = function(&fixture, &hir, "use_maybe");
+    let args = adt_args(&hir, body.params[0].ty);
+    assert!(matches!(hir.ty_ctxt().kind(args[0]), TyKind::Bool));
+
+    let (_, body) = function(&fixture, &hir, "use_bits");
+    let args = adt_args(&hir, body.params[0].ty);
+    assert!(matches!(hir.ty_ctxt().kind(args[0]), TyKind::Uint(_)));
+
+    let (_, body) = function(&fixture, &hir, "use_alias");
+    assert!(matches!(
+        hir.ty_ctxt().kind(body.params[0].ty),
+        TyKind::Uint(_)
+    ));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_default_on_another_declaration_form_reports_its_owner() {
+    let fixture = Fixture::new(
+        "struct S<T> { value: T } \
+         func f<T = i32>() {} \
+         impl<T = i32> S<T> { func m<U = i32>(self: *S<T>) {} }",
+    );
+    let _ = fixture.lower();
+    let reported = fixture
+        .codes()
+        .iter()
+        .filter(|code| code.as_str() == "E3119")
+        .count();
+    assert_eq!(
+        reported,
+        3,
+        "one per unsupported declaration: {:?}",
+        fixture.codes()
+    );
+    fixture.expect("E3119", "the function `f` cannot declare");
+}
+
+#[test]
+fn a_default_must_be_trailing_and_may_only_use_earlier_parameters() {
+    let fixture = Fixture::new("struct Bad<T = i32, U> { first: T, second: U }");
+    let _ = fixture.lower();
+    fixture.expect("E3119", "the parameter `T` has a default, but `U` does not");
+
+    let fixture = Fixture::new("struct Late<T = U, U = i32> { first: T, second: U }");
+    let _ = fixture.lower();
+    fixture.expect("E3119", "mentions `U`");
+}
+
+#[test]
+fn a_default_expansion_cycle_reports_the_full_path() {
+    let fixture = Fixture::new("struct A<T = B> { value: T } struct B<T = A> { value: T }");
+    let _ = fixture.lower();
+    fixture.expect("E3119", "expands recursively");
+    assert!(
+        fixture.diagnostics().iter().any(|diagnostic| diagnostic
+            .helps()
+            .iter()
+            .any(|help| help.contains("`A::T` -> `B::T` -> `A::T`"))),
+        "the cycle path is in the help: {:?}",
+        fixture.diagnostics()
+    );
+}
+
+#[test]
+fn self_is_legal_in_a_trait_default_but_not_in_a_struct_default() {
+    let (fixture, hir) =
+        lower_clean("trait Add<Rhs = Self> { func add(self: *Self, other: Rhs) -> Self; }");
+    let trait_def = named_type(&fixture, &hir, "Add", DefKind::Trait);
+    let generics = hir.generics(trait_def).expect("trait generics");
+    let self_param = &generics.params[0];
+    assert!(self_param.is_self);
+    assert_eq!(
+        generics.params[1].default,
+        Some(hir.ty_ctxt().param_ty(self_param.param))
+    );
+
+    let fixture = Fixture::new("struct Bad<T = Self> { value: T }");
+    let _ = fixture.lower();
+    fixture.expect("E2059", "trait or impl context");
+}
+
+#[test]
+fn type_position_uses_fill_defaults_and_keep_the_arity_errors() {
+    let fixture =
+        Fixture::new("struct Pair<T, U = i32> { first: T, second: U } func f(value: Pair) {}");
+    let _ = fixture.lower();
+    fixture.expect("E2052", "expected 2 type argument(s)");
+
+    let fixture = Fixture::new(
+        "struct Pair<T, U = i32> { first: T, second: U } func f(value: Pair<bool, i32, bool>) {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2052", "expected 2 type argument(s)");
+
+    let fixture = Fixture::new("struct Plain {} func f(value: Plain<i32>) {}");
+    let _ = fixture.lower();
+    fixture.expect("E2053", "not generic");
+}
+
+#[test]
 fn generic_arguments_on_a_non_generic_trait_are_rejected() {
     let fixture = Fixture::new("trait Show {} func f<U: Show<i32>>(value: U) {}");
     let _ = fixture.lower();

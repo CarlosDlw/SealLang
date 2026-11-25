@@ -10,6 +10,29 @@ fn app_module(fixture: &Fixture, hir: &Hir) -> crate::ModuleId {
 }
 
 #[test]
+fn a_public_default_cannot_expose_a_private_type() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "internal struct Secret { internal value: i32 } \
+         public struct Wrapper<T = Secret> { internal value: *T }",
+    )]);
+    let _ = fixture.lower_package();
+    fixture.expect("E3121", "non-public type `Secret`");
+
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "internal struct Secret { internal value: i32 } \
+         internal struct Wrapper<T = Secret> { internal value: *T }",
+    )]);
+    let _ = fixture.lower_package();
+    assert!(
+        !fixture.codes().iter().any(|code| code == "E3121"),
+        "an internal declaration may name an internal default: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
 fn a_public_root_item_is_api_when_the_root_is_exposed() {
     let fixture = Fixture::package(&[("main.sl", "public func answer() -> i32 { 42 }")]);
     let hir = fixture.lower_package();

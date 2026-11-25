@@ -45,6 +45,11 @@ pub struct GenericParamDef {
     pub index: u32,
     /// Bounds that every instantiation must satisfy.
     pub bounds: Vec<Bound>,
+    /// The default type argument, lowered in the declaration's generic scope.
+    ///
+    /// A use site substitutes the arguments resolved for earlier parameters
+    /// into this type. `None` means the parameter has no default.
+    pub default: Option<TyId>,
     /// Whether this is a trait's implicit `Self` parameter.
     pub is_self: bool,
 }
@@ -58,6 +63,7 @@ impl GenericParamDef {
             name,
             index,
             bounds: Vec::new(),
+            default: None,
             is_self: false,
         }
     }
@@ -71,6 +77,12 @@ impl GenericParamDef {
     /// Adds a bound to this parameter.
     pub fn with_bound(mut self, bound: Bound) -> Self {
         self.bounds.push(bound);
+        self
+    }
+
+    /// Records the declared default type argument.
+    pub fn with_default(mut self, default: TyId) -> Self {
+        self.default = Some(default);
         self
     }
 }
@@ -108,6 +120,22 @@ impl Generics {
     /// Returns `true` if this owner declares no parameters of its own.
     pub fn is_empty(&self) -> bool {
         self.params.is_empty()
+    }
+
+    /// Returns the parameters written in source, excluding a trait's implicit
+    /// `Self`.
+    ///
+    /// `Self`, when present, is the first parameter. The debug assertion keeps
+    /// every consumer aligned with that invariant instead of silently skipping
+    /// a user-declared parameter.
+    pub fn explicit_params(&self) -> &[GenericParamDef] {
+        match self.params.first() {
+            Some(first) if first.is_self => {
+                debug_assert!(self.params[1..].iter().all(|param| !param.is_self));
+                &self.params[1..]
+            }
+            _ => &self.params,
+        }
     }
 
     /// Returns the parameter with the given interned type, if it belongs here.

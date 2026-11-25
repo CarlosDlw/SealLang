@@ -113,8 +113,8 @@ impl Lowering<'_> {
         use_span: Span,
     ) -> TyId {
         let target = self.ensure_type_alias_target(definition, use_span);
-        let expected = self.own_generic_count(definition);
-        let Some(substs) = self.lower_type_arguments(args, expected, false, name_span) else {
+        let Some(substs) = self.complete_type_arguments(definition, &[], args, false, name_span)
+        else {
             return self.hir.ty_ctxt_mut().error_ty();
         };
         self.hir.ty_ctxt().substitute(target, substs)

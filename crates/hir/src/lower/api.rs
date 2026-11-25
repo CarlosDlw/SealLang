@@ -104,6 +104,12 @@ impl Lowering<'_> {
     }
 
     fn validate_item(&mut self, def: DefId, kind: DefKind, name_span: Span, span: Span) {
+        if matches!(
+            kind,
+            DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TypeAlias
+        ) {
+            self.validate_public_defaults(def);
+        }
         match kind {
             DefKind::Function | DefKind::ExternFunction => {
                 self.validate_function(def, span);
@@ -121,6 +127,32 @@ impl Lowering<'_> {
             DefKind::TypeAlias => self.validate_type_alias(def, name_span),
             DefKind::OpaqueType => {}
             _ => {}
+        }
+    }
+
+    /// Reports a public default that names a type consumers cannot name.
+    ///
+    /// A default is part of the declaration's surface: a caller that omits the
+    /// argument has to be able to name the resulting type, so a non-public
+    /// default makes the public declaration unusable outside the package.
+    fn validate_public_defaults(&mut self, def: DefId) {
+        let Some(generics) = self.hir.generics(def) else {
+            return;
+        };
+        for parameter in generics.explicit_params() {
+            let Some(default) = parameter.default else {
+                continue;
+            };
+            if matches!(self.hir.ty_ctxt().kind(default), TyKind::Error) {
+                continue;
+            }
+            let span = self.hir.definitions().get(parameter.def).name_span;
+            self.require_api_type(
+                default,
+                span,
+                codes::E3121,
+                "this public default type argument",
+            );
         }
     }
 

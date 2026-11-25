@@ -352,12 +352,14 @@ impl AstBuilder {
         name: Symbol,
         name_span: Span,
         bounds: Vec<BoundId>,
+        default: Option<TypeId>,
         span: Span,
     ) -> GenericParamId {
         self.ast.generic_params.push(GenericParamDecl {
             name,
             name_span,
             bounds,
+            default,
             span,
         })
     }

@@ -127,6 +127,12 @@ impl<T: Copy> Convert<T> for Labeled<T> {
 
 - Parameters are declared as `<T, U: Bound>` after an item, impl, or method
   name. A `where` clause after the header declares the same bounds.
+- A struct, enum, union, trait, or type alias may give a trailing parameter a
+  default: `struct Pair<T, U = i32>`. Defaults must form a suffix (`T, U = i32`
+  is legal; `T = i32, U` is not), may name only earlier parameters, and may use
+  `Self` in a trait. Functions, methods, and impls cannot declare one (`E3119`).
+  A default is lowered in the declaration's scope and must satisfy the
+  parameter's bounds there (`E3120`); a cyclic expansion is `E3119`.
 - Bounds are `Sized`/`?Sized`, `Copy` (structural, checked against the concrete
   type), or a trait reference such as `Convert<U>` (closed-world: the program
   must contain one matching impl). `?Sized` lets a parameter accept `str`, slices,
@@ -140,19 +146,26 @@ impl<T: Copy> Convert<T> for Labeled<T> {
   declare its own after them.
 - Type parameters are `Sized` by default. `?Sized` relaxes that requirement;
   an explicit `Sized` bound or a `Copy` bound makes it sized again. There is no
-  default type argument, specialization, associated type, or const generic in
-  this version.
+  specialization, associated type, or const generic in this version.
 
 ### Inference and explicit arguments
 
-- A type annotation must spell every argument: `Pair<i32, bool>`. A bare `Pair`
-  is an error.
+- A type annotation must supply every argument without a default. Trailing
+  defaults are filled: with `struct Pair<T, U = i32>`, `Pair<bool>` means
+  `Pair<bool, i32>`, and a bare `Pair` is still an error because `T` has no
+  default. A missing argument without a default and an extra argument are both
+  `E2052`.
+- A trait object cannot omit an argument whose default names `Self`, because the
+  object has no concrete self type; writing that argument explicitly is
+  required, as in `*dyn Add<Point>` (`E3119`).
 - An expression may omit arguments; they are inferred from argument types,
   struct field initializers, an enum variant payload, the receiver type, and the
   expected return or binding type. Inference runs both directions, so
   `let x: i32 = make();` instantiates `make<T>` with `i32`.
 - Turbofish makes an argument explicit: `identity::<i32>(value)`,
-  `Pair::<i32, bool> { … }`, `Option::<i32>::None`, `value.method::<u8>(…)`.
+  `Pair::<i32, bool> { … }`, `Option::<i32>::None`, `value.method::<u8>(…)`. An
+  expression that writes no turbofish still infers its arguments; a default is
+  not applied to an omitted expression argument in this version.
 - If no source determines a parameter, the program is rejected naming it; it is
   never defaulted or erased.
 

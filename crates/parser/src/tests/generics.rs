@@ -78,6 +78,77 @@ fn every_generic_item_kind_parses_with_parameters() {
 }
 
 #[test]
+fn defaults_parse_on_every_declaration_form_and_keep_the_parameter_span() {
+    let (fixture, ast) = parse_clean(
+        "struct S<T: Copy = i32> { value: T } \
+         enum E<T = i32> { A(T) } \
+         union U<T = i32> { value: T } \
+         trait Tr<T: Copy = i32> where T: Copy { } \
+         type Alias<T: Copy = i32> = T;",
+    );
+    assert_invariants(&fixture, &ast);
+
+    let declarations = [
+        (ast.program().items()[0], 1),
+        (ast.program().items()[1], 1),
+        (ast.program().items()[2], 1),
+        (ast.program().items()[3], 1),
+        (ast.program().items()[4], 1),
+    ];
+    for (item, param_index) in declarations {
+        let params = match &ast.item(item).kind {
+            ItemKind::Struct(declaration) => &declaration.generics,
+            ItemKind::Enum(declaration) => &declaration.generics,
+            ItemKind::Union(declaration) => &declaration.generics,
+            ItemKind::Trait(declaration) => &declaration.generics,
+            ItemKind::TypeAlias(declaration) => &declaration.generics,
+            other => panic!("unexpected declaration: {other:?}"),
+        };
+        assert_eq!(params.len(), param_index);
+        let declaration = ast.generic_param(params.params[0]);
+        let default = declaration.default.expect("the parameter has a default");
+        assert_eq!(fixture.text(ast.ty(default).span), "i32");
+    }
+
+    let ItemKind::Struct(declaration) = &ast.item(ast.program().items()[0]).kind else {
+        panic!("expected a struct");
+    };
+    let parameter = ast.generic_param(declaration.generics.params[0]);
+    assert_eq!(fixture.text(parameter.span), "T: Copy");
+}
+
+#[test]
+fn defaults_accept_bounds_a_trailing_comma_and_nested_closers() {
+    let (fixture, ast) = parse_clean(
+        "struct Pair<T, U> { first: T, second: U } \
+         struct S<T: Copy = Pair<i32, i32>> { value: T } \
+         struct T2<U = i32,> { value: U }",
+    );
+    assert_invariants(&fixture, &ast);
+    let ItemKind::Struct(s) = &ast.item(ast.program().items()[1]).kind else {
+        panic!("expected a struct");
+    };
+    let default = ast.generic_param(s.generics.params[0]).default;
+    assert!(default.is_some());
+    assert_eq!(args(&ast, default.expect("default")).args.len(), 2);
+}
+
+#[test]
+fn malformed_defaults_recover_without_losing_the_declaration() {
+    let fixture = Fixture::new("struct S<T = > { value: T }");
+    let _ = fixture.parse();
+    fixture.expect("E1004", "expected a type");
+
+    let fixture = Fixture::new("struct S<T = i32 = bool> { value: T }");
+    let _ = fixture.parse();
+    fixture.expect("E1002", "expected `,`");
+
+    let fixture = Fixture::new("struct S<T = i32: Copy> { value: T }");
+    let _ = fixture.parse();
+    fixture.expect("E1002", "expected `,`");
+}
+
+#[test]
 fn trailing_commas_are_accepted_in_every_generic_list() {
     let (fixture, ast) = parse_clean(
         "func f<T, U: Copy + Trait<V,>>(value: Pair<T, U,>) -> T \

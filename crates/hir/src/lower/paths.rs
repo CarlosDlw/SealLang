@@ -55,13 +55,13 @@ impl Lowering<'_> {
         };
 
         self.warn_deprecated(trait_def, path.name_span);
-        let expected = self
-            .hir
-            .generics(trait_def)
-            .map(|generics| generics.params.len() - 1)
-            .unwrap_or(0);
-        let args =
-            self.lower_type_arguments(path.args.as_ref(), expected, false, path.name_span)?;
+        let args = self.complete_type_arguments(
+            trait_def,
+            &[self_ty],
+            path.args.as_ref(),
+            false,
+            path.name_span,
+        )?;
         Some(TraitRef::new(trait_def, self_ty, args))
     }
 

@@ -203,7 +203,7 @@ impl Lowering<'_> {
             }
             TypeKind::Dyn(path) => {
                 let span = self.ast.ty(ty).span;
-                let Some((trait_def, args)) = self.lower_bound_trait_path(&path) else {
+                let Some((trait_def, args)) = self.lower_bound_trait_path(&path, None) else {
                     return self.hir.ty_ctxt_mut().error_ty();
                 };
                 let object = self.hir.ty_ctxt().dyn_ty(trait_def, args);
@@ -430,8 +430,8 @@ impl Lowering<'_> {
             .hir
             .adt(definition)
             .expect("every struct definition reserves an aggregate");
-        let expected = self.hir.ty_ctxt().adt_generic_count(adt) as usize;
-        let Some(args) = self.lower_type_arguments(args, expected, false, name_span) else {
+        let Some(args) = self.complete_type_arguments(definition, &[], args, false, name_span)
+        else {
             return self.hir.ty_ctxt_mut().error_ty();
         };
         self.hir.ty_ctxt().adt_ty_with(adt, args)

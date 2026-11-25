@@ -184,6 +184,7 @@ impl<'a> Checker<'a> {
     /// Builds signatures, extern declarations, and bound diagnostics once.
     pub(crate) fn prepare(mut self) -> Self {
         self.validate_bound_arguments();
+        self.validate_generic_defaults();
         self.build_signatures();
         self.build_externs();
         self

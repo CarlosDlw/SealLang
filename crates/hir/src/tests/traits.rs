@@ -734,6 +734,73 @@ fn type_named(fixture: &Fixture, hir: &crate::Hir, name: &str) -> seal_def::DefI
 }
 
 #[test]
+fn defaults_expand_in_bounds_supertraits_impl_headers_and_objects() {
+    let (fixture, hir) = lower_clean(
+        "trait Add<Rhs = Self> { func add(self: *Self, other: Rhs) -> Self; } \
+         struct Point { x: i32 } \
+         impl Add for Point { func add(self: *Point, other: Point) -> Point { (*self) } } \
+         trait Sum: Add { func total(self: *Self, other: Self) -> Self; } \
+         func bounded<T: Add>(value: *T) {} \
+         trait Read<T = i32> { func read(self: *Self) -> T; } \
+         func object(value: *dyn Read) {}",
+    );
+
+    let implementation = &hir.trait_impls()[0];
+    let args = hir.ty_ctxt().substs_args(implementation.trait_ref.args);
+    assert_eq!(args.len(), 1);
+    assert_eq!(args[0], implementation.trait_ref.self_ty);
+
+    let sum = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| data.kind == DefKind::Trait && fixture.symbol(data.name) == "Sum")
+        .map(|(id, _)| id)
+        .expect("Sum trait");
+    let sum_self = hir.generics(sum).expect("Sum generics").params[0].param;
+    let supertrait = hir
+        .trait_definition(sum)
+        .expect("Sum definition")
+        .supertraits[0];
+    let args = hir.ty_ctxt().substs_args(supertrait.args);
+    assert_eq!(args, vec![hir.ty_ctxt().param_ty(sum_self)]);
+
+    let (bounded, _) = function(&fixture, &hir, "bounded");
+    let bound = hir.generics(bounded).expect("bounded generics").params[0].bounds[0];
+    let Bound::Trait(bound) = bound else {
+        panic!("expected a trait bound");
+    };
+    let args = hir.ty_ctxt().substs_args(bound.args);
+    assert_eq!(
+        args,
+        vec![
+            hir.ty_ctxt()
+                .param_ty(hir.generics(bounded).expect("bounded generics").params[0].param)
+        ]
+    );
+
+    let (_, body) = function(&fixture, &hir, "object");
+    let TyKind::Ref { pointee, .. } = hir.ty_ctxt().kind(body.params[0].ty) else {
+        panic!("expected *dyn Read");
+    };
+    let TyKind::Dyn { args, .. } = hir.ty_ctxt().kind(pointee) else {
+        panic!("expected a trait object");
+    };
+    let args = hir.ty_ctxt().substs_args(args);
+    assert!(matches!(
+        hir.ty_ctxt().kind(args[0]),
+        TyKind::Int(IntTy::I32)
+    ));
+    assert_invariants(&fixture, &hir);
+
+    let fixture = Fixture::new(
+        "trait Add<Rhs = Self> { func add(self: *Self, other: Rhs) -> Self; } \
+         func object(value: *dyn Add) {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3119", "mentions `Self`");
+}
+
+#[test]
 fn a_trait_impl_cannot_declare_a_const_method() {
     let source = "\
 struct Point { x: i32 } \

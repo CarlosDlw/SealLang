@@ -171,7 +171,15 @@ impl Lowering<'_> {
             };
             self.collect_value(item_id, kind, name, name_span, mutable, span);
         }
+    }
 
+    /// Registers impl blocks after every declaration default is lowered.
+    ///
+    /// An impl header can omit a trait argument that has a default, as in
+    /// `impl Add for Point` when `Rhs = Self`. Lowering the header during item
+    /// collection would read the default before its semantic type exists.
+    pub(super) fn collect_impls(&mut self) {
+        let items = self.top_level_items();
         for item in &items {
             self.enter_file(item.file);
             let item_id = item.id;

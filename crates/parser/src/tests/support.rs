@@ -513,14 +513,22 @@ impl Reachability<'_> {
                 self.generic_params.insert(*id),
                 "generic parameter {id:?} visited twice"
             );
-            let (name_span, span, bounds) = {
+            let (name_span, span, bounds, default) = {
                 let param = self.ast.generic_param(*id);
-                (param.name_span, param.span, param.bounds.clone())
+                (
+                    param.name_span,
+                    param.span,
+                    param.bounds.clone(),
+                    param.default,
+                )
             };
             self.assert_span(name_span);
             self.assert_span(span);
             for bound in bounds {
                 self.check_bound(bound);
+            }
+            if let Some(default) = default {
+                self.check_type(default);
             }
         }
     }

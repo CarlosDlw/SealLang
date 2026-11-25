@@ -48,7 +48,11 @@ pub struct GenericParamDecl {
     pub name_span: Span,
     /// Inline bounds in source order.
     pub bounds: Vec<BoundId>,
-    /// The span from the name through the last bound.
+    /// The default type written after `=`, or `None` when the parameter has no
+    /// default. The default's own span is `ast.ty(id).span`.
+    pub default: Option<TypeId>,
+    /// The span from the name through the last bound. The default is not part
+    /// of this span, so bound diagnostics stay precise.
     pub span: Span,
 }
 

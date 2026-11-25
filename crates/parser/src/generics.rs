@@ -49,10 +49,17 @@ impl Parser<'_> {
             } else {
                 Vec::new()
             };
+            // The parameter span covers the name and its bounds, never the
+            // default, so a bound diagnostic on a type alias keeps its span.
             let span = name_span.cover(self.previous_span());
+            let default = if self.eat(TokenKind::Eq) {
+                Some(self.parse_type())
+            } else {
+                None
+            };
             params.push(
                 self.builder
-                    .push_generic_param(name, name_span, bounds, span),
+                    .push_generic_param(name, name_span, bounds, default, span),
             );
 
             if self.eat(TokenKind::Comma) {
