@@ -1792,6 +1792,83 @@ unknown fields, but never to a union that is uninitialized or moved; that is a
 use of an uninitialized value and stays an error.",
 };
 
+/// A propagated carrier has no `Try` implementation.
+pub const E3111: ErrorCode = ErrorCode {
+    code: "E3111",
+    title: "carrier has no `Try` implementation",
+    explanation: "\
+The postfix `?` operator asks a carrier whether it continues with a value or
+breaks with a residual. That behavior is supplied by `Try<Output, Residual>`;
+without an implementation or a visible bound, the compiler cannot select the
+branch call or know the output and residual types.\n\nImplement `Try<Output, Residual>` for the carrier, with `branch` returning
+`ControlFlow<Residual, Output>`, or add a `Try` bound when the carrier is a type
+parameter. The output and residual are never chosen from surrounding context.",
+};
+
+/// A propagated residual has no conversion into the destination.
+pub const E3112: ErrorCode = ErrorCode {
+    code: "E3112",
+    title: "residual cannot convert into the destination",
+    explanation: "\
+A `?` returns early from the innermost function or closure. The value carried by
+the failure path is a residual, and the destination must implement
+`FromResidual<Residual>` so that the residual can become the destination value.\n\nImplement `FromResidual<Residual>` for the destination, or convert the carrier
+explicitly with `map_err`, `ok_or`, or `ok` before applying `?`. A conversion is
+never applied implicitly. Propagation in `main`, tests, and benchmarks has no
+supported destination carrier and needs a fallible helper instead.",
+};
+
+/// A `?` appears in a constant context.
+pub const E3113: ErrorCode = ErrorCode {
+    code: "E3113",
+    title: "`?` is not allowed in a constant context",
+    explanation: "\
+`?` propagates by returning early from the enclosing function or closure. A
+constant initializer and a `const func` body have no runtime return path, and the
+protocol calls are checked as ordinary runtime calls.\n\nMove the fallible work into a non-constant function, or handle the carrier
+explicitly inside the constant expression. There is no const-evaluation fallback
+for propagation.",
+};
+
+/// A closure's return type is unknown at a `?`.
+pub const E3114: ErrorCode = ErrorCode {
+    code: "E3114",
+    title: "cannot infer the closure result for `?`",
+    explanation: "\
+The destination of `?` is the return type of the innermost closure. A closure
+return type that is still an inference variable cannot select
+`FromResidual<Residual>`, and inventing one would make the closure's signature
+depend on the propagation itself.\n\nAnnotate the closure result, or use the closure where a function pointer or
+`Fn` signature fixes the result type. The checker does not defer the conversion
+to a later inference pass.",
+};
+
+/// More than one protocol candidate matches a `?`.
+pub const E3115: ErrorCode = ErrorCode {
+    code: "E3115",
+    title: "`?` is ambiguous for the selected type",
+    explanation: "\
+Propagation selects one `Try` implementation for the carrier and one
+`FromResidual` implementation for the destination. More than one matching
+candidate leaves the output, residual, or conversion undecided, so no call can
+be recorded.\n\nRemove the overlapping bound or implementation, or make the carrier concrete
+enough that only one candidate applies. A carrier has exactly one `Try`
+behavior, and a destination selects its conversion by the exact residual type.",
+};
+
+/// The result of a `?` still contains inference variables.
+pub const E3116: ErrorCode = ErrorCode {
+    code: "E3116",
+    title: "cannot infer the result of `?`",
+    explanation: "\
+A `?` needs a concrete output type and residual type to record its branch call,
+and a concrete destination to select the residual conversion. If any of them is
+still an inference variable after the protocol is selected, later phases would
+have to guess an instantiation.\n\nAdd a type annotation for the carrier, output, residual, or destination, or use
+a protocol implementation whose type arguments are fixed. The checker does not
+default an unresolved result.",
+};
+
 /// Expression types do not match.
 pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
@@ -4958,19 +5035,20 @@ pub static ALL: &[ErrorCode] = &[
     E3070, E3071, E3072, E3073, E3074, E3075, E3076, E3077, E3078, E3080, E3081, E3082, E3083,
     E3084, E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096,
     E3097, E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109,
-    E3110, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012,
-    E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025,
-    E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002,
-    E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015,
-    E5016, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007,
-    E7008, E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012,
-    E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030,
-    E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043,
-    E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084,
-    E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097,
-    E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110,
-    E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130,
-    E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E3110, E3111, E3112, E3113, E3114, E3115, E3116, E4001, E4002, E4003, E4004, E4005, E4006,
+    E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019,
+    E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033,
+    E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009,
+    E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003, E6004, E6005, E7001,
+    E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001, E8002, E8003, E8004, E8005, E8006,
+    E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023, E8024,
+    E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036, E8037,
+    E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061, E8062,
+    E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090, E8091,
+    E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103, E8104,
+    E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123, E8124,
+    E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136, E8137,
+    E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -5398,6 +5476,7 @@ mod tests {
                 "E3084", "E3085", "E3086", "E3087", "E3088", "E3089", "E3090", "E3091", "E3092",
                 "E3093", "E3094", "E3095", "E3096", "E3097", "E3098", "E3099", "E3100", "E3101",
                 "E3102", "E3103", "E3104", "E3105", "E3106", "E3107", "E3108", "E3109", "E3110",
+                "E3111", "E3112", "E3113", "E3114", "E3115", "E3116",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

@@ -36,6 +36,7 @@ mod slice;
 mod slice_patterns;
 mod stmt;
 mod trait_solver;
+mod try_expr;
 mod types;
 mod union_state;
 mod view;

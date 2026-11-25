@@ -47,7 +47,7 @@ mod tests;
 pub use results::{
     CaptureInfo, CaptureStorage, ClosureInfo, Coercion, IndexProtocol, IterationProtocol,
     MethodKind, PlaceProjection, PlaceRoot, ProtocolCall, ReceiverAdjust, ReceiverForm,
-    ResolvedCall, ResolvedMethod, ResolvedPlace, Signature, TypeckResults,
+    ResolvedCall, ResolvedMethod, ResolvedPlace, Signature, TryCall, TryExpression, TypeckResults,
 };
 
 use seal_diagnostics::DiagCtxt;

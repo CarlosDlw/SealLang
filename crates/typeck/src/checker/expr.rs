@@ -311,11 +311,10 @@ impl Checker<'_> {
             ExprKind::Capture { closure, index } => {
                 self.check_capture(expr, closure, index, mode, span)
             }
-            // Propagation is a type-level protocol operation. HIR preserves
-            // the node; the checker installs its selection and destination
-            // rules in the next phase, so the placeholder keeps type checking
-            // total without accepting the operation.
-            ExprKind::Try { .. } => self.error_ty(),
+            ExprKind::Try {
+                operand,
+                question_span,
+            } => self.check_try(expr, operand, question_span, flow),
             ExprKind::Error => self.error_ty(),
         };
 

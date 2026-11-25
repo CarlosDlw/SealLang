@@ -420,6 +420,53 @@ pub struct ProtocolCall {
     pub lowering_instance: Option<Instance>,
 }
 
+/// One call recorded for a `?` expression.
+///
+/// `branch` consumes the carrier and returns the control-flow value.
+/// `from_residual` converts the failure payload into the destination carrier.
+/// `instance` is `Some` for a concrete impl and `None` for a symbolic bound;
+/// `symbolic` always names the trait reference the call was selected from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TryCall {
+    /// The concrete impl function, or `None` for a symbolic bound call.
+    pub instance: Option<DefId>,
+    /// The trait reference that supplies the method.
+    pub symbolic: Option<TraitRef>,
+    /// The complete flattened type arguments for the call.
+    pub parameters: Vec<TyId>,
+    /// The result type of the call.
+    pub ret_ty: TyId,
+}
+
+/// The protocol selection for one `?` expression.
+///
+/// The record carries everything later phases need to lower propagation without
+/// repeating trait lookup: both calls, all protocol types, and the
+/// `ControlFlow` variants and fields that the lowering must project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TryExpression {
+    /// The `Try::branch` call on the carrier.
+    pub branch: TryCall,
+    /// The `FromResidual::from_residual` call on the destination.
+    pub from_residual: TryCall,
+    /// The carrier type, before `branch` consumes it.
+    pub carrier_ty: TyId,
+    /// The successful payload type, which is the type of the `?` expression.
+    pub output_ty: TyId,
+    /// The failure payload type carried in `ControlFlow::Break`.
+    pub residual_ty: TyId,
+    /// The complete `ControlFlow<Residual, Output>` type.
+    pub control_flow_ty: TyId,
+    /// The zero-based `Break` variant index.
+    pub break_variant: usize,
+    /// The zero-based `Continue` variant index.
+    pub continue_variant: usize,
+    /// The zero-based residual field index inside `Break`.
+    pub break_field: usize,
+    /// The zero-based output field index inside `Continue`.
+    pub continue_field: usize,
+}
+
 /// The protocol calls selected for one custom `for` source.
 ///
 /// Built-in ranges, arrays, and slices leave no entry in [`TypeckResults`];
@@ -493,6 +540,7 @@ pub struct TypeckResults {
     places: FxHashMap<HirExprId, ResolvedPlace>,
     methods: FxHashMap<HirExprId, ResolvedMethod>,
     index_protocols: FxHashMap<HirExprId, IndexProtocol>,
+    try_expressions: FxHashMap<HirExprId, TryExpression>,
     iterations: FxHashMap<HirExprId, IterationProtocol>,
     instantiations: FxHashMap<HirExprId, Instance>,
     function_addresses: FxHashMap<HirExprId, Instance>,
@@ -534,6 +582,11 @@ impl TypeckResults {
     /// `None` means the expression uses built-in array or slice indexing.
     pub fn index_protocol(&self, expr: HirExprId) -> Option<&IndexProtocol> {
         self.index_protocols.get(&expr)
+    }
+
+    /// Returns the protocol selected for a `?` expression.
+    pub fn try_expression(&self, expr: HirExprId) -> Option<&TryExpression> {
+        self.try_expressions.get(&expr)
     }
 
     /// Returns the custom iteration protocol selected for a `for` source.
@@ -601,6 +654,7 @@ impl TypeckResults {
         self.places.extend(other.places);
         self.methods.extend(other.methods);
         self.index_protocols.extend(other.index_protocols);
+        self.try_expressions.extend(other.try_expressions);
         self.iterations.extend(other.iterations);
         self.instantiations.extend(other.instantiations);
         self.function_addresses.extend(other.function_addresses);
@@ -635,6 +689,7 @@ impl TypeckResults {
             places: FxHashMap::default(),
             methods: FxHashMap::default(),
             index_protocols: FxHashMap::default(),
+            try_expressions: FxHashMap::default(),
             iterations: FxHashMap::default(),
             instantiations: FxHashMap::default(),
             function_addresses: FxHashMap::default(),
@@ -668,6 +723,10 @@ impl TypeckResults {
 
     pub(crate) fn record_index_protocol(&mut self, expr: HirExprId, protocol: IndexProtocol) {
         self.index_protocols.insert(expr, protocol);
+    }
+
+    pub(crate) fn record_try_expression(&mut self, expr: HirExprId, protocol: TryExpression) {
+        self.try_expressions.insert(expr, protocol);
     }
 
     pub(crate) fn record_iteration(&mut self, source: HirExprId, protocol: IterationProtocol) {

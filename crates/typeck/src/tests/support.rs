@@ -74,6 +74,15 @@ impl Fixture {
         self.check_in_package("test", pointer_width)
     }
 
+    /// Checks a single-file package with an explicit configuration.
+    pub(crate) fn check_with_cfg(
+        &self,
+        cfg: seal_hir::CfgEnvironment,
+        pointer_width: u8,
+    ) -> (Hir, TypeckResults) {
+        self.check_in_package_with_cfg("test", cfg, pointer_width)
+    }
+
     /// Checks a single-file package with an explicit package name.
     ///
     /// `str` methods are owned by the reserved `core` package, so testing them
@@ -83,8 +92,19 @@ impl Fixture {
         package: &str,
         pointer_width: u8,
     ) -> (Hir, TypeckResults) {
+        self.check_in_package_with_cfg(package, seal_hir::CfgEnvironment::default(), pointer_width)
+    }
+
+    /// Checks a single-file package with an explicit name and configuration.
+    pub(crate) fn check_in_package_with_cfg(
+        &self,
+        package: &str,
+        cfg: seal_hir::CfgEnvironment,
+        pointer_width: u8,
+    ) -> (Hir, TypeckResults) {
         let ast = self.parse();
-        let plan = seal_hir::PackagePlan::single(self.interner.intern(package), self.file_id);
+        let mut plan = seal_hir::PackagePlan::single(self.interner.intern(package), self.file_id);
+        plan.packages[0].cfg = cfg;
         let hir = seal_hir::lower_package(
             &plan,
             &[(self.file_id, ast)],

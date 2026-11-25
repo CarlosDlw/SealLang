@@ -46,6 +46,7 @@ mod str_methods;
 mod structs;
 mod support;
 mod traits;
+mod try_expr;
 mod tuples;
 mod union_patterns;
 mod unions;
