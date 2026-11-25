@@ -154,8 +154,10 @@ C ABI, except for `extern struct`.
 checked once against rigid parameters. Every use instantiates with concrete
 arguments and emits one instance per reachable `(definition, arguments)` pair.
 A type annotation MUST supply every argument without a default; a trailing
-default is filled from the already-resolved arguments. Expression arguments may
-be inferred. An argument that cannot be inferred is rejected, never defaulted.
+default is filled from the already-resolved arguments. An expression that writes
+a turbofish MUST supply every parameter without a default, and a written
+trailing default is filled; an expression with no turbofish infers every
+argument. An argument that cannot be inferred is rejected, never defaulted.
 Only struct, enum, union, trait, and type alias declarations MAY declare a
 default; it MUST be on a suffix of the parameters and MUST name only earlier
 parameters, plus `Self` in a trait. A function, method, impl, or non-suffix

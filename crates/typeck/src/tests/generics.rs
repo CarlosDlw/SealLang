@@ -733,6 +733,45 @@ func use_unsized<T: ?Sized + Add>(value: *T) {}";
 }
 
 #[test]
+fn a_partial_turbofish_matches_the_fully_written_type_and_instance() {
+    let source = "\
+struct Pair<T, U = i32> { first: T, second: U } \
+func partial() -> Pair<bool> { Pair::<bool> { first: true, second: 1 } } \
+func full() -> Pair<bool> { Pair::<bool, i32> { first: true, second: 1 } }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, partial_body) = function(&fixture, &hir, "partial");
+    let partial = tail(&hir, partial_body);
+    let (_, full_body) = function(&fixture, &hir, "full");
+    let full = tail(&hir, full_body);
+
+    assert_eq!(expr_ty(&results, partial), expr_ty(&results, full));
+    assert_eq!(
+        results.instantiation(partial),
+        results.instantiation(full),
+        "both spellings resolve to one complete instantiation"
+    );
+}
+
+#[test]
+fn defaulted_constructor_forms_type_check_and_infer_their_fields() {
+    let source = "\
+struct Pair<T, U = i32> { first: T, second: U } \
+impl<T, U> Pair<T, U> { \
+    func new(first: T, second: U) -> Pair<T, U> { Pair { first: first, second: second } } \
+} \
+enum Maybe<T, E = ()> { Some(T), None } \
+type PairAlias<T = bool> = Pair<T>; \
+func main() -> i32 { \
+    let literal: Pair<bool> = Pair::<bool> { first: true, second: 1 }; \
+    let associated: Pair<bool> = Pair::<bool>::new(true, 2); \
+    let variant: Maybe<bool> = Maybe::<bool>::Some(true); \
+    let alias: Pair<bool> = PairAlias::<bool> { first: true, second: 3 }; \
+    literal.second + associated.second + alias.second \
+}";
+    check_clean(source);
+}
+
+#[test]
 fn every_inferred_call_records_a_complete_instantiation() {
     let source = "func identity<T>(value: T) -> T { value } \
                   func main() -> i32 { identity(1) }";

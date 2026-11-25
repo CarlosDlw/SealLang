@@ -2,6 +2,7 @@
 
 mod closures;
 mod collector;
+mod defaults;
 mod drop_glue;
 mod globals;
 mod modules;

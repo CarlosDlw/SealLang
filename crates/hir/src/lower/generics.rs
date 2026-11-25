@@ -1100,6 +1100,21 @@ impl Lowering<'_> {
         .emit();
     }
 
+    /// Lowers an expression turbofish, filling trailing defaults.
+    ///
+    /// `None` means the expression wrote no turbofish: omitted arguments stay
+    /// available for inference, exactly as before. A written partial list is
+    /// completed here, so inference never receives a partial substitution.
+    pub(super) fn complete_expr_arguments(
+        &mut self,
+        owner: DefId,
+        args: Option<&GenericArgs>,
+        span: Span,
+    ) -> Option<seal_ty::SubstsId> {
+        let args = args?;
+        self.complete_type_arguments(owner, &[], Some(args), false, span)
+    }
+
     /// Lowers an expression's explicit type-argument list.
     ///
     /// Omitted arguments remain `None` so type checking can infer them.

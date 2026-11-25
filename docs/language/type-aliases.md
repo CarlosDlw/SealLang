@@ -54,6 +54,11 @@ name only earlier parameters; an invalid default is `E3119`, and one that does
 not satisfy the alias parameter's bounds is `E3120`. Aliases compose with
 structs, enums, arrays, references, function pointers, and other aliases.
 
+The same rule applies to an alias constructor: a written turbofish may omit a
+trailing default, as in `PairAlias::<bool> { … }`. A constructor with no
+turbofish keeps ordinary inference, so `PairAlias { … }` infers its arguments
+from the fields and the expected type instead of applying the default.
+
 A transparent alias cannot enforce a bound on its parameters, so Seal rejects
 one instead of silently ignoring it:
 

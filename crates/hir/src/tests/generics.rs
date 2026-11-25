@@ -987,6 +987,84 @@ fn type_position_uses_fill_defaults_and_keep_the_arity_errors() {
 }
 
 #[test]
+fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
+    let (fixture, hir) = lower_clean(
+        "struct Pair<T, U = i32> { first: T, second: U } \
+         impl<T, U> Pair<T, U> { \
+             func new(first: T, second: U) -> Pair<T, U> { Pair { first: first, second: second } } \
+         } \
+         enum Maybe<T, E = ()> { Some(T), None } \
+         type PairAlias<T = bool> = Pair<T>; \
+         func literal() -> Pair<bool> { Pair::<bool> { first: true, second: 7 } } \
+         func associated() -> Pair<bool> { Pair::<bool>::new(true, 7) } \
+         func variant() -> Maybe<bool> { Maybe::<bool>::Some(true) } \
+         func alias() -> Pair<bool> { PairAlias::<bool> { first: true, second: 7 } } \
+         func bare_literal() -> Pair<bool> { Pair { first: true, second: 7 } } \
+         func bare_associated() -> Pair<bool> { Pair::new(true, 7) }",
+    );
+
+    let (_, body) = function(&fixture, &hir, "literal");
+    let ExprKind::Struct { args, .. } = hir.expr(tail(&hir, body)).kind else {
+        panic!("expected a struct literal");
+    };
+    let args = hir
+        .ty_ctxt()
+        .substs_args(args.expect("the written turbofish is completed"));
+    assert_eq!(args.len(), 2);
+    assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
+
+    let (_, body) = function(&fixture, &hir, "associated");
+    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, body)).kind else {
+        panic!("expected a call");
+    };
+    let ExprKind::Path { args, .. } = hir.expr(callee).kind else {
+        panic!("expected a qualified path");
+    };
+    let args = hir
+        .ty_ctxt()
+        .substs_args(args.expect("the written turbofish is completed"));
+    assert_eq!(args.len(), 2);
+    assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
+
+    let (_, body) = function(&fixture, &hir, "variant");
+    let ExprKind::Variant { args, .. } = hir.expr(tail(&hir, body)).kind else {
+        panic!("expected a variant value");
+    };
+    let args = hir
+        .ty_ctxt()
+        .substs_args(args.expect("the written turbofish is completed"));
+    assert_eq!(args.len(), 2);
+    assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Unit));
+
+    let (_, body) = function(&fixture, &hir, "alias");
+    let ExprKind::Struct { args, .. } = hir.expr(tail(&hir, body)).kind else {
+        panic!("expected an alias constructor");
+    };
+    let args = hir
+        .ty_ctxt()
+        .substs_args(args.expect("the alias constructor completes"));
+    assert_eq!(args.len(), 2);
+    assert!(matches!(hir.ty_ctxt().kind(args[0]), TyKind::Bool));
+    assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
+
+    let (_, body) = function(&fixture, &hir, "bare_literal");
+    let ExprKind::Struct { args, .. } = hir.expr(tail(&hir, body)).kind else {
+        panic!("expected a struct literal");
+    };
+    assert_eq!(args, None);
+
+    let (_, body) = function(&fixture, &hir, "bare_associated");
+    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, body)).kind else {
+        panic!("expected a call");
+    };
+    let ExprKind::Path { args, .. } = hir.expr(callee).kind else {
+        panic!("expected a qualified path");
+    };
+    assert_eq!(args, None);
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
 fn generic_arguments_on_a_non_generic_trait_are_rejected() {
     let fixture = Fixture::new("trait Show {} func f<U: Show<i32>>(value: U) {}");
     let _ = fixture.lower();

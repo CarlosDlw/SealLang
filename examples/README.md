@@ -47,6 +47,10 @@ zero-size allocation, and explicit deallocation. It exits `0`.
 [`066_test_allocator.sl`](066_test_allocator.sl) is the deterministic-failure
 tour: injected failures, live-block accounting, rollback preservation, and
 zero-size attempts. It exits `0`.
+[`067_default_type_parameters.sl`](067_default_type_parameters.sl) is the
+default-argument tour: a defaulted struct, enum, alias, and trait `Self`
+default, partial turbofish on a literal and an associated function, and a bare
+impl header. It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

@@ -531,7 +531,8 @@ mod tests {
 
     use super::{Layout, LayoutCtxt, LayoutError, tag_layout};
     use seal_ty::{
-        AdtId, AdtKind, AdtRepr, FieldDef, IntTy, Sizedness, TyCtxt, TyKind, VariantDef,
+        AdtId, AdtKind, AdtRepr, FieldDef, GenericParamDef, Generics, IntTy, Sizedness, TyCtxt,
+        TyKind, VariantDef,
     };
 
     fn def(index: u32) -> DefId {
@@ -598,6 +599,60 @@ mod tests {
         assert_eq!(layouts[0].layout, Layout::new(4, 4));
         assert_eq!(
             LayoutCtxt::new(&ctxt, 64).layout_of(ctxt.adt_ty(adt)),
+            Ok(Layout::new(8, 4))
+        );
+    }
+
+    #[test]
+    fn a_defaulted_declaration_keeps_the_complete_instance_layout() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let owner = def(0);
+        let adt = ctxt.push_adt(owner, interner.intern("Pair"), AdtKind::Struct);
+        ctxt.set_generic_count(adt, 2);
+        let first = ctxt.push_param(def(100), owner, 0, interner.intern("T"));
+        let second = ctxt.push_param(def(101), owner, 1, interner.intern("U"));
+        let first_ty = ctxt.param_ty(first);
+        let second_ty = ctxt.param_ty(second);
+        ctxt.fill_adt(
+            adt,
+            vec![
+                FieldDef {
+                    def: def(1),
+                    name: Some(interner.intern("first")),
+                    ty: first_ty,
+                },
+                FieldDef {
+                    def: def(2),
+                    name: Some(interner.intern("second")),
+                    ty: second_ty,
+                },
+            ],
+        );
+        ctxt.insert_generics(Generics::new(
+            owner,
+            None,
+            vec![
+                GenericParamDef::new(def(100), first, interner.intern("T"), 0),
+                GenericParamDef::new(def(101), second, interner.intern("U"), 1)
+                    .with_default(ctxt.int_ty(IntTy::I32)),
+            ],
+        ));
+
+        let int = ctxt.int_ty(IntTy::I32);
+        assert_eq!(
+            ctxt.generics(owner).expect("generics").params[1].default,
+            Some(int),
+            "the declaration carries the default"
+        );
+        let first_instance = ctxt.adt_ty_with(adt, ctxt.substs(&[ctxt.bool_ty(), int]));
+        let second_instance = ctxt.adt_ty_with(adt, ctxt.substs(&[ctxt.bool_ty(), int]));
+        assert_eq!(
+            first_instance, second_instance,
+            "equal complete lists intern to one type"
+        );
+        assert_eq!(
+            LayoutCtxt::new(&ctxt, 64).layout_of(first_instance),
             Ok(Layout::new(8, 4))
         );
     }

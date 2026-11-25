@@ -5,12 +5,35 @@ use seal_hir::ExprKind;
 
 use crate::{MethodKind, ReceiverAdjust};
 
-use super::support::{check_clean, check_errors, function, tail};
+use super::support::{check_clean, check_errors, expr_ty, function, tail, ty_text_with};
 
 const SHAPE: &str = "\
 struct Circle { radius: i32 } \
 trait Shape { func area(self: *Self) -> i32; } \
 impl Shape for Circle { func area(self: *Circle) -> i32 { (*self).radius * (*self).radius } }";
+
+#[test]
+fn a_self_default_resolves_through_a_bound_and_an_impl_header() {
+    let source = "\
+trait Add<Rhs = Self> { func add(self: *Self, other: Rhs) -> Self; } \
+struct Point { x: i32 } \
+impl Add for Point { \
+    func add(self: *Point, other: Point) -> Point { Point { x: (*self).x + other.x } } \
+} \
+func call_impl(first: *Point, second: Point) -> Point { first.add(second) } \
+func call_bound<T: Add>(first: *T, second: T) -> T { first.add(second) }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "call_impl");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "Point"
+    );
+    let (_, body) = function(&fixture, &hir, "call_bound");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "T"
+    );
+}
 
 #[test]
 fn a_trait_impl_for_a_primitive_provides_a_callable_method() {

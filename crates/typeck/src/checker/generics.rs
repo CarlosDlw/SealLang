@@ -97,6 +97,9 @@ impl Checker<'_> {
     /// Parameters already bound by an impl header use the matched type.
     /// Explicit method arguments fill the method's own parameters. Everything
     /// else becomes a fresh inference variable.
+    ///
+    /// An explicit list is always complete: HIR fills trailing defaults before
+    /// recording a substitution, so this layer never sees a partial list.
     pub(super) fn instantiate_arguments(
         &mut self,
         generics: &[GenericParamDef],
@@ -227,7 +230,8 @@ impl Checker<'_> {
 
     /// Resolves arguments, reports unbound parameters, and checks bounds.
     ///
-    /// `None` means at least one diagnostic was emitted.
+    /// `None` means at least one diagnostic was emitted. A complete list is
+    /// expected: HIR has already filled every trailing default.
     pub(super) fn finish_arguments(
         &mut self,
         generics: &[GenericParamDef],
@@ -291,7 +295,8 @@ impl Checker<'_> {
     ///
     /// Explicit arguments win. Otherwise an expected instantiation of the same
     /// aggregate supplies every argument, and the remaining parameters become
-    /// fresh variables inferred from the fields.
+    /// fresh variables inferred from the fields. An explicit list is complete:
+    /// HIR fills trailing defaults before this selection runs.
     pub(super) fn aggregate_arguments(
         &mut self,
         adt: AdtId,
@@ -700,7 +705,8 @@ impl Checker<'_> {
     ///
     /// The explicit list belongs to the aggregate in the type namespace, not to
     /// the function. Matching the impl self type maps those aggregate arguments
-    /// back to the impl's own parameters.
+    /// back to the impl's own parameters. The list is complete; HIR fills any
+    /// trailing default before lowering the path.
     pub(super) fn associated_seed(
         &mut self,
         function: DefId,

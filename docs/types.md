@@ -163,9 +163,16 @@ impl<T: Copy> Convert<T> for Labeled<T> {
   expected return or binding type. Inference runs both directions, so
   `let x: i32 = make();` instantiates `make<T>` with `i32`.
 - Turbofish makes an argument explicit: `identity::<i32>(value)`,
-  `Pair::<i32, bool> { … }`, `Option::<i32>::None`, `value.method::<u8>(…)`. An
-  expression that writes no turbofish still infers its arguments; a default is
-  not applied to an omitted expression argument in this version.
+  `Pair::<i32, bool> { … }`, `Option::<i32>::None`, `value.method::<u8>(…)`. On a
+  struct literal, enum variant, associated function, or alias constructor, a
+  written list may omit trailing defaults: `Pair::<bool> { … }` and
+  `Pair::<bool>::new(…)` mean `Pair<bool, i32>`.
+- A bare expression path writes no turbofish and still infers every argument
+  from fields, payloads, arguments, receivers, and the expected type. A default
+  is not consulted as an inference fallback: `Pair { … }` and `Pair::new(…)`
+  infer `U` like any other parameter.
+- Function and method turbofish still spell every declared argument; those
+  declarations cannot have defaults.
 - If no source determines a parameter, the program is rejected naming it; it is
   never defaulted or erased.
 

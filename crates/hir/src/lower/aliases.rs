@@ -134,9 +134,7 @@ impl Lowering<'_> {
         use_span: Span,
     ) -> Option<(DefId, Option<SubstsId>)> {
         if self.hir.definitions().kind(definition) != DefKind::TypeAlias {
-            let adt = self.hir.adt(definition)?;
-            let expected = self.hir.ty_ctxt().adt_generic_count(adt) as usize;
-            let args = self.lower_expr_arguments(args, expected);
+            let args = self.complete_expr_arguments(definition, args, name_span);
             return Some((definition, args));
         }
 
