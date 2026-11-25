@@ -11,7 +11,9 @@ use semver::Version;
 use serde::Serialize;
 
 use crate::error::{ApiError, ApiResult};
-use crate::snapshot::{ApiField, ApiImplementation, ApiItem, ApiSnapshot, ApiVariant};
+use crate::snapshot::{
+    ApiField, ApiGenericParam, ApiImplementation, ApiItem, ApiSnapshot, ApiVariant,
+};
 
 /// The smallest version bump a change requires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -199,6 +201,7 @@ fn compare_item(previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
             ),
         ));
     }
+    compare_generics(&key, &previous.generics, &next.generics, diff);
     if previous.cfg != next.cfg {
         diff.breaking.push(Change::new(
             "cfg-changed",
@@ -284,6 +287,79 @@ fn compare_item(previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
         }
     }
     compare_implementations(&key, previous, next, diff);
+}
+
+fn compare_generics(
+    key: &str,
+    previous: &[ApiGenericParam],
+    next: &[ApiGenericParam],
+    diff: &mut ApiDiff,
+) {
+    let shared = previous.len().min(next.len());
+    for index in 0..shared {
+        let previous = &previous[index];
+        let next = &next[index];
+        let target = format!("{key}::<{}>", previous.name);
+        if previous.name != next.name {
+            diff.breaking.push(Change::new(
+                "generic-parameter-renamed",
+                target.clone(),
+                format!(
+                    "the generic parameter `{}` of `{key}` was renamed to `{}`",
+                    previous.name, next.name
+                ),
+            ));
+        }
+        match (&previous.default, &next.default) {
+            (None, Some(default)) => diff.minor.push(Change::new(
+                "default-added",
+                target,
+                format!(
+                    "the generic parameter `{}` of `{key}` gained the default `{default}`; uses may omit it",
+                    previous.name
+                ),
+            )),
+            (Some(default), None) => diff.breaking.push(Change::new(
+                "default-removed",
+                target,
+                format!(
+                    "the generic parameter `{}` of `{key}` no longer has the default `{default}`; every use must name it",
+                    previous.name
+                ),
+            )),
+            (Some(previous_default), Some(next_default)) if previous_default != next_default => {
+                diff.breaking.push(Change::new(
+                    "default-changed",
+                    target,
+                    format!(
+                        "the default of the generic parameter `{}` of `{key}` changed from `{previous_default}` to `{next_default}`",
+                        previous.name
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    for generic in &previous[shared..] {
+        diff.breaking.push(Change::new(
+            "generic-parameter-removed",
+            format!("{key}::<{}>", generic.name),
+            format!(
+                "the generic parameter `{}` of `{key}` was removed; every use that named it stops compiling",
+                generic.name
+            ),
+        ));
+    }
+    for generic in &next[shared..] {
+        diff.breaking.push(Change::new(
+            "generic-parameter-added",
+            format!("{key}::<{}>", generic.name),
+            format!(
+                "the generic parameter `{}` was added to `{key}`; every use must now name it or rely on a default",
+                generic.name
+            ),
+        ));
+    }
 }
 
 fn compare_implementations(key: &str, previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
@@ -485,6 +561,7 @@ mod tests {
             visibility: "public".to_owned(),
             cfg: None,
             signature: Some(signature.to_owned()),
+            generics: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -496,7 +573,7 @@ mod tests {
 
     fn snapshot(version: &str) -> ApiSnapshot {
         ApiSnapshot {
-            version: 1,
+            version: crate::FORMAT,
             package: "demo".to_owned(),
             package_version: version.to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),
@@ -514,6 +591,7 @@ mod tests {
                 visibility: "public".to_owned(),
                 cfg: None,
                 signature: None,
+                generics: Vec::new(),
                 fields: Vec::new(),
                 variants: vec![ApiVariant {
                     name: "On".to_owned(),
@@ -527,6 +605,72 @@ mod tests {
                 implementations: Vec::new(),
             }],
         }
+    }
+
+    fn generic_snapshot(params: &[(&str, Option<&str>)]) -> ApiSnapshot {
+        let mut snapshot = snapshot("1.0.0");
+        snapshot.items[0].generics = params
+            .iter()
+            .map(|(name, default)| ApiGenericParam {
+                name: (*name).to_owned(),
+                default: default.map(str::to_owned),
+            })
+            .collect();
+        snapshot
+    }
+
+    #[test]
+    fn adding_a_default_is_minor_and_changing_or_removing_it_is_breaking() {
+        let added = check(
+            &generic_snapshot(&[("T", None)]),
+            &generic_snapshot(&[("T", Some("i32"))]),
+        )
+        .unwrap();
+        assert_eq!(added.required_bump(), Bump::Minor);
+        assert_eq!(added.minor[0].kind, "default-added");
+
+        let changed = check(
+            &generic_snapshot(&[("T", Some("i32"))]),
+            &generic_snapshot(&[("T", Some("i64"))]),
+        )
+        .unwrap();
+        assert_eq!(changed.required_bump(), Bump::Major);
+        assert_eq!(changed.breaking[0].kind, "default-changed");
+
+        let removed = check(
+            &generic_snapshot(&[("T", Some("i32"))]),
+            &generic_snapshot(&[("T", None)]),
+        )
+        .unwrap();
+        assert_eq!(removed.required_bump(), Bump::Major);
+        assert_eq!(removed.breaking[0].kind, "default-removed");
+    }
+
+    #[test]
+    fn adding_removing_or_renaming_a_parameter_is_breaking() {
+        let added = check(
+            &generic_snapshot(&[("T", None)]),
+            &generic_snapshot(&[("T", None), ("U", Some("i32"))]),
+        )
+        .unwrap();
+        assert_eq!(added.required_bump(), Bump::Major);
+        assert_eq!(added.breaking[0].kind, "generic-parameter-added");
+
+        let removed = check(
+            &generic_snapshot(&[("T", None), ("U", Some("i32"))]),
+            &generic_snapshot(&[("T", None)]),
+        )
+        .unwrap();
+        assert_eq!(removed.required_bump(), Bump::Major);
+        assert_eq!(removed.breaking[0].kind, "generic-parameter-removed");
+
+        let renamed = check(
+            &generic_snapshot(&[("T", None)]),
+            &generic_snapshot(&[("U", None)]),
+        )
+        .unwrap();
+        assert_eq!(renamed.required_bump(), Bump::Major);
+        assert_eq!(renamed.breaking[0].kind, "generic-parameter-renamed");
     }
 
     #[test]
@@ -686,6 +830,7 @@ mod tests {
             visibility: "public".to_owned(),
             cfg: None,
             signature: None,
+            generics: Vec::new(),
             fields: vec![ApiField {
                 name: Some("x".to_owned()),
                 ty: "i32".to_owned(),
@@ -735,6 +880,7 @@ mod tests {
             visibility: "public".to_owned(),
             cfg: None,
             signature: None,
+            generics: Vec::new(),
             fields: fields
                 .iter()
                 .map(|(name, ty)| ApiField {

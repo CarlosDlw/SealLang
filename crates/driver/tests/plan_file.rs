@@ -449,6 +449,62 @@ fn plan_mode_emits_deprecation_metadata() {
 }
 
 #[test]
+fn plan_mode_emits_default_type_parameters_in_the_api_snapshot() {
+    let (fixture, source) = fixture(
+        "public struct Pair<T, U = i32> { public first: T, public second: U }\n\
+         public enum Maybe<T, E = ()> { Some(T), None }\n\
+         public trait Add<Rhs = Self> { func add(self: *Self, other: Rhs) -> Self; }\n\
+         public type PairAlias<T = bool> = Pair<T>;\n\
+         func main() -> i32 { 0 }\n",
+    );
+    let plan = plan(&source, Some("root::main"), BuildMode::Check, None);
+    let path = write_plan(&fixture.root, &plan);
+    let output_path = fixture.root.join("api.json");
+    let output = run(&[
+        "build",
+        "--emit=api",
+        "--plan-file",
+        &path.display().to_string(),
+        "-o",
+        &output_path.display().to_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output_path).expect("api file")).expect("api json");
+    assert_eq!(snapshot["version"], seal_api::FORMAT);
+    let items = snapshot["items"].as_array().expect("items");
+    let find = |name: &str| {
+        items
+            .iter()
+            .find(|item| item["name"] == name)
+            .unwrap_or_else(|| panic!("the item `{name}` is listed"))
+    };
+
+    let pair = find("Pair");
+    assert_eq!(pair["generics"][0]["name"], "T");
+    assert!(pair["generics"][0].get("default").is_none());
+    assert_eq!(pair["generics"][1]["name"], "U");
+    assert_eq!(pair["generics"][1]["default"], "i32");
+
+    let maybe = find("Maybe");
+    assert_eq!(maybe["generics"][1]["name"], "E");
+    assert_eq!(maybe["generics"][1]["default"], "()");
+
+    let add = find("Add");
+    assert_eq!(add["generics"].as_array().expect("generics").len(), 1);
+    assert_eq!(add["generics"][0]["name"], "Rhs");
+    assert_eq!(add["generics"][0]["default"], "Self");
+
+    let alias = find("PairAlias");
+    assert_eq!(alias["generics"][0]["name"], "T");
+    assert_eq!(alias["generics"][0]["default"], "bool");
+}
+
+#[test]
 fn plan_mode_emits_an_api_snapshot() {
     let (fixture, source) = fixture("func main() -> i32 { 0 }\n");
     let plan = plan(&source, Some("root::main"), BuildMode::Check, None);
@@ -469,7 +525,7 @@ fn plan_mode_emits_an_api_snapshot() {
     );
     let snapshot: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&api).expect("api file")).expect("api json");
-    assert_eq!(snapshot["version"], 1);
+    assert_eq!(snapshot["version"], seal_api::FORMAT);
     assert!(
         snapshot["modules"]
             .as_array()

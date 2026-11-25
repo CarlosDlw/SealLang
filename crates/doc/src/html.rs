@@ -132,6 +132,30 @@ fn render_module(documentation: &Documentation, module: &ModuleDoc) -> String {
     )
 }
 
+fn render_generics(body: &mut String, item: &ItemDoc) {
+    if item.generics.is_empty() {
+        return;
+    }
+    let mut text = item.name.clone();
+    text.push('<');
+    for (index, generic) in item.generics.iter().enumerate() {
+        if index > 0 {
+            text.push_str(", ");
+        }
+        text.push_str(&generic.name);
+        if let Some(default) = &generic.default {
+            text.push_str(" = ");
+            text.push_str(default);
+        }
+    }
+    text.push('>');
+    let _ = writeln!(
+        body,
+        "<pre class=\"signature generics\"><code>{}</code></pre>",
+        escape(&text)
+    );
+}
+
 fn render_item(body: &mut String, item: &ItemDoc) {
     let _ = writeln!(
         body,
@@ -151,6 +175,7 @@ fn render_item(body: &mut String, item: &ItemDoc) {
             escape(cfg)
         );
     }
+    render_generics(body, item);
     if let Some(signature) = &item.signature {
         let _ = writeln!(
             body,

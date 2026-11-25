@@ -1,8 +1,8 @@
 //! The versioned public-API snapshot exchanged by the driver and registry.
 //!
 //! The snapshot is data, not a stable ABI. It records every public module, item,
-//! signature, struct field, and enum variant so a registry can detect a breaking
-//! change before publishing. Unknown fields are preserved on read and ignored on
+//! signature, generic parameter, struct field, and enum variant so a registry
+//! can detect a breaking change before publishing. Unknown fields are preserved on read and ignored on
 //! write, and the digest is computed over the normalized document.
 
 use std::collections::BTreeMap;
@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{ApiError, ApiResult};
 
 /// The only snapshot schema this crate understands.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// One public module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +91,50 @@ pub struct ApiField {
     pub deprecated: Option<ApiDeprecation>,
 }
 
+/// One declared generic parameter.
+///
+/// Parameters stay in declaration order because a default may refer to an
+/// earlier parameter and because every use site supplies them positionally.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ApiGenericParam {
+    /// The source-level parameter name.
+    pub name: String,
+    /// The rendered default type, when the parameter declares one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+impl ApiGenericParam {
+    fn normalize(&mut self) {
+        self.name = self.name.trim().to_owned();
+        if let Some(default) = &mut self.default {
+            *default = default.trim().to_owned();
+        }
+    }
+
+    fn validate(&self, owner: &str) -> ApiResult<()> {
+        if self.name.is_empty()
+            || self
+                .name
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(ApiError::snapshot(format!(
+                "`{owner}` has an empty or invalid generic parameter name"
+            )));
+        }
+        if let Some(default) = &self.default {
+            if default.is_empty() || default.chars().any(char::is_control) {
+                return Err(ApiError::snapshot(format!(
+                    "the generic parameter `{}` of `{owner}` has an empty or invalid default",
+                    self.name
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One public enum variant.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApiVariant {
@@ -148,6 +192,9 @@ pub struct ApiItem {
     /// The rendered signature for functions, methods, and globals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// Declared generic parameters in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generics: Vec<ApiGenericParam>,
     /// Public struct fields in canonical (name) order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<ApiField>,
@@ -209,7 +256,7 @@ impl ApiSnapshot {
     pub fn validate(&self) -> ApiResult<()> {
         if self.version != FORMAT {
             return Err(ApiError::snapshot(format!(
-                "the API snapshot uses version {}, but this tool understands {FORMAT}",
+                "the API snapshot uses version {}, but this tool understands {FORMAT}; regenerate it with the current compiler using `seal api --json`",
                 self.version
             )));
         }
@@ -247,6 +294,26 @@ impl ApiSnapshot {
             }
             if let Some(deprecated) = &item.deprecated {
                 deprecated.validate(&item.key())?;
+            }
+            let mut generic_names = std::collections::BTreeSet::new();
+            let mut default_seen = false;
+            for generic in &item.generics {
+                generic.validate(&item.key())?;
+                if !generic_names.insert(generic.name.as_str()) {
+                    return Err(ApiError::snapshot(format!(
+                        "`{}` declares the generic parameter `{}` twice",
+                        item.key(),
+                        generic.name
+                    )));
+                }
+                if default_seen && generic.default.is_none() {
+                    return Err(ApiError::snapshot(format!(
+                        "`{}` declares the generic parameter `{}` after a defaulted parameter",
+                        item.key(),
+                        generic.name
+                    )));
+                }
+                default_seen |= generic.default.is_some();
             }
             let mut fields = std::collections::BTreeSet::new();
             for field in &item.fields {
@@ -325,6 +392,11 @@ impl ApiSnapshot {
         self.modules
             .sort_by(|left, right| left.path.cmp(&right.path));
         for item in &mut self.items {
+            // Generic parameters keep declaration order: defaults are positional
+            // and may refer to earlier parameters.
+            for generic in &mut item.generics {
+                generic.normalize();
+            }
             item.fields.sort();
             item.variants.sort();
             item.implementations.sort_by(|left, right| {
@@ -400,7 +472,7 @@ mod tests {
 
     fn snapshot() -> ApiSnapshot {
         ApiSnapshot {
-            version: 1,
+            version: FORMAT,
             package: "demo".to_owned(),
             package_version: "1.0.0".to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),
@@ -418,6 +490,7 @@ mod tests {
                 visibility: "public".to_owned(),
                 cfg: None,
                 signature: None,
+                generics: Vec::new(),
                 fields: vec![ApiField {
                     name: Some("x".to_owned()),
                     ty: "i32".to_owned(),
@@ -442,6 +515,86 @@ mod tests {
         assert_eq!(parsed, snapshot);
         assert_eq!(snapshot.hash().unwrap(), parsed.hash().unwrap());
         assert!(snapshot.hash().unwrap().starts_with("sha256:"));
+    }
+
+    #[test]
+    fn generic_parameters_round_trip_in_declaration_order() {
+        let mut snapshot = snapshot();
+        snapshot.items.extend([
+            generic_item("Pair", "struct", &[("T", None), ("U", Some("i32"))]),
+            generic_item("Maybe", "enum", &[("T", None), ("E", Some("()"))]),
+            generic_item("Add", "trait", &[("Rhs", Some("Self"))]),
+            generic_item("PairAlias", "type-alias", &[("T", Some("bool"))]),
+        ]);
+        snapshot.normalize();
+        let bytes = snapshot.canonical_bytes().unwrap();
+        let parsed = ApiSnapshot::parse(&bytes).unwrap();
+        assert_eq!(parsed, snapshot);
+        assert_eq!(snapshot.hash().unwrap(), parsed.hash().unwrap());
+
+        let item = parsed.item_map();
+        let pair = item.get("root::Pair#struct").expect("the struct");
+        assert_eq!(pair.generics.len(), 2);
+        assert_eq!(pair.generics[0].name, "T");
+        assert_eq!(pair.generics[0].default, None);
+        assert_eq!(pair.generics[1].name, "U");
+        assert_eq!(pair.generics[1].default.as_deref(), Some("i32"));
+        assert_eq!(
+            item.get("root::Add#trait").expect("the trait").generics[0]
+                .default
+                .as_deref(),
+            Some("Self")
+        );
+        assert_eq!(
+            item.get("root::PairAlias#type-alias")
+                .expect("the alias")
+                .generics[0]
+                .default
+                .as_deref(),
+            Some("bool")
+        );
+        assert!(
+            item.get("root::Point#struct")
+                .expect("the non-generic struct")
+                .generics
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn invalid_generic_parameters_are_rejected() {
+        let mut duplicate = snapshot();
+        duplicate.items[0].generics = vec![
+            ApiGenericParam {
+                name: "T".to_owned(),
+                default: None,
+            },
+            ApiGenericParam {
+                name: "T".to_owned(),
+                default: None,
+            },
+        ];
+        assert!(duplicate.validate().is_err());
+
+        let mut trailing_plain = snapshot();
+        trailing_plain.items[0].generics = vec![
+            ApiGenericParam {
+                name: "T".to_owned(),
+                default: Some("i32".to_owned()),
+            },
+            ApiGenericParam {
+                name: "U".to_owned(),
+                default: None,
+            },
+        ];
+        assert!(trailing_plain.validate().is_err());
+
+        let mut empty_default = snapshot();
+        empty_default.items[0].generics = vec![ApiGenericParam {
+            name: "T".to_owned(),
+            default: Some(String::new()),
+        }];
+        assert!(empty_default.validate().is_err());
     }
 
     #[test]
@@ -471,6 +624,43 @@ mod tests {
         let text = br#"{"version": 9, "package": "demo", "target": "x"}"#;
         let error = ApiSnapshot::parse(text).unwrap_err();
         assert_eq!(error.code(), "E8090");
+    }
+
+    #[test]
+    fn version_one_is_rejected_with_regeneration_guidance() {
+        let snapshot = snapshot();
+        let mut value = serde_json::to_value(&snapshot).unwrap();
+        value["version"] = serde_json::json!(1);
+        let error = ApiSnapshot::parse(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+        assert_eq!(error.code(), "E8090");
+        assert!(error.message().contains("version 1"));
+        assert!(error.message().contains("understands 2"));
+        assert!(error.message().contains("seal api --json"));
+    }
+
+    fn generic_item(name: &str, kind: &str, params: &[(&str, Option<&str>)]) -> ApiItem {
+        ApiItem {
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            module: "root".to_owned(),
+            canonical: None,
+            visibility: "public".to_owned(),
+            cfg: None,
+            signature: None,
+            generics: params
+                .iter()
+                .map(|(name, default)| ApiGenericParam {
+                    name: (*name).to_owned(),
+                    default: default.map(str::to_owned),
+                })
+                .collect(),
+            fields: Vec::new(),
+            variants: Vec::new(),
+            docs: None,
+            deprecated: None,
+            layout: None,
+            implementations: Vec::new(),
+        }
     }
 
     #[test]

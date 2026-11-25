@@ -265,6 +265,77 @@ fn affected_maps_a_source_change_to_its_package() {
 }
 
 #[test]
+fn semver_check_rejects_a_changed_default_and_accepts_an_added_one() {
+    let fixture = monorepo("semver-defaults");
+    let source = fixture.root.join("crates/alpha/src/lib.sl");
+    let baseline = fixture.root.join("baseline.json");
+
+    write(
+        &source,
+        "public struct Pair<T, U> {\n    public first: T,\n    public second: U,\n}\n\npublic func one() -> i32 { 1 }\n",
+    );
+    let api = output(
+        seal()
+            .arg("api")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("-p")
+            .arg("alpha")
+            .arg("--json"),
+    );
+    assert_success(&api);
+    std::fs::write(&baseline, &api.stdout).expect("baseline");
+
+    write(
+        &source,
+        "public struct Pair<T, U = i32> {\n    public first: T,\n    public second: U,\n}\n\npublic func one() -> i32 { 1 }\n",
+    );
+    let added = output(
+        seal()
+            .arg("semver-check")
+            .arg(&baseline)
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("-p")
+            .arg("alpha"),
+    );
+    assert_success(&added);
+    let added = String::from_utf8_lossy(&added.stdout);
+    assert!(added.contains("default-added"), "{added}");
+    assert!(added.contains("required bump: minor"), "{added}");
+
+    let api = output(
+        seal()
+            .arg("api")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("-p")
+            .arg("alpha")
+            .arg("--json"),
+    );
+    assert_success(&api);
+    std::fs::write(&baseline, &api.stdout).expect("baseline with the default");
+
+    write(
+        &source,
+        "public struct Pair<T, U = i64> {\n    public first: T,\n    public second: U,\n}\n\npublic func one() -> i32 { 1 }\n",
+    );
+    let changed = output(
+        seal()
+            .arg("semver-check")
+            .arg(&baseline)
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("-p")
+            .arg("alpha"),
+    );
+    assert!(!changed.status.success());
+    let changed = String::from_utf8_lossy(&changed.stdout);
+    assert!(changed.contains("default-changed"), "{changed}");
+    assert!(changed.contains("required bump: major"), "{changed}");
+}
+
+#[test]
 fn semver_check_accepts_a_compatible_baseline_file() {
     let fixture = monorepo("semver");
     let api = output(

@@ -646,7 +646,7 @@ mod tests {
             "[package]\nname = \"{name}\"\nversion = \"{version}\"\nlicense = \"MIT\"\nreadme = \"README.md\"\n"
         );
         let api = seal_api::ApiSnapshot {
-            version: 1,
+            version: seal_api::FORMAT,
             package: name.to_owned(),
             package_version: version.to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),

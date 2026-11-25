@@ -201,6 +201,16 @@ published version that has an API snapshot. `seal api --json` prints the
 snapshot and `seal semver-check` compares it with a published version or a local
 file.
 
+API snapshots use format 2, which records each public item's generic parameters
+and their defaults in declaration order. The registry rejects an older format
+with a message naming the supported version, so regenerate the baseline before
+publishing:
+
+```console
+seal api --json > baseline.json
+seal semver-check baseline.json -p my-package
+```
+
 ## Namespaces and tokens
 
 A scoped package `@scope/name` belongs to the namespace `@scope`. An unscoped

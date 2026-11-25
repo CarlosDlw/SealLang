@@ -73,7 +73,7 @@ fn session_with(url: &str, root: &Path, cache: &Path, token: &str) -> RegistrySe
 fn request(name: &str, version: &str) -> PublishRequest {
     let seed = [9u8; 32];
     let api = seal_api::ApiSnapshot {
-        version: 1,
+        version: seal_api::FORMAT,
         package: name.to_owned(),
         package_version: version.to_owned(),
         target: "x86_64-unknown-linux-gnu".to_owned(),

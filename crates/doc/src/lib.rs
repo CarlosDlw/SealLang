@@ -47,6 +47,9 @@ pub struct ItemDoc {
     /// The rendered signature.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// Generic parameters in declaration order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub generics: Vec<GenericDoc>,
     /// The `cfg` condition, when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cfg: Option<String>,
@@ -65,6 +68,16 @@ pub struct ItemDoc {
     /// Attached implementations.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub implementations: Vec<ImplementationDoc>,
+}
+
+/// One documented generic parameter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GenericDoc {
+    /// The parameter name.
+    pub name: String,
+    /// The default type, when declared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
 }
 
 /// One documented field.
@@ -200,6 +213,14 @@ fn item_doc(item: &seal_api::ApiItem) -> ItemDoc {
         kind: item.kind.clone(),
         docs: item.docs.clone(),
         signature: item.signature.clone(),
+        generics: item
+            .generics
+            .iter()
+            .map(|generic| GenericDoc {
+                name: generic.name.clone(),
+                default: generic.default.clone(),
+            })
+            .collect(),
         cfg: item.cfg.clone(),
         deprecated: item.deprecated.as_ref().map(deprecation_doc),
         fields: item
@@ -251,11 +272,11 @@ fn item_doc(item: &seal_api::ApiItem) -> ItemDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seal_api::{ApiDeprecation, ApiField, ApiItem, ApiModule, ApiSnapshot};
+    use seal_api::{ApiDeprecation, ApiField, ApiGenericParam, ApiItem, ApiModule, ApiSnapshot};
 
     fn snapshot() -> ApiSnapshot {
         ApiSnapshot {
-            version: 1,
+            version: seal_api::FORMAT,
             package: "demo".to_owned(),
             package_version: "1.0.0".to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),
@@ -282,6 +303,7 @@ mod tests {
                     visibility: "public".to_owned(),
                     cfg: None,
                     signature: None,
+                    generics: Vec::new(),
                     fields: vec![ApiField {
                         name: Some("x".to_owned()),
                         ty: "i32".to_owned(),
@@ -303,6 +325,7 @@ mod tests {
                     visibility: "public".to_owned(),
                     cfg: Some("target.os == \"linux\"".to_owned()),
                     signature: Some("func value() -> i32".to_owned()),
+                    generics: Vec::new(),
                     fields: Vec::new(),
                     variants: Vec::new(),
                     docs: Some("Returns a value.".to_owned()),
@@ -312,6 +335,78 @@ mod tests {
                 },
             ],
         }
+    }
+
+    fn generic_item(name: &str, kind: &str, params: &[(&str, Option<&str>)]) -> ApiItem {
+        ApiItem {
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            module: "root".to_owned(),
+            canonical: None,
+            visibility: "public".to_owned(),
+            cfg: None,
+            signature: None,
+            generics: params
+                .iter()
+                .map(|(name, default)| ApiGenericParam {
+                    name: (*name).to_owned(),
+                    default: default.map(str::to_owned),
+                })
+                .collect(),
+            fields: Vec::new(),
+            variants: Vec::new(),
+            docs: None,
+            deprecated: None,
+            layout: None,
+            implementations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn generic_parameters_reach_json_and_html_for_struct_trait_and_alias() {
+        let mut snapshot = snapshot();
+        snapshot.items[0].generics = vec![ApiGenericParam {
+            name: "T".to_owned(),
+            default: Some("i32".to_owned()),
+        }];
+        snapshot
+            .items
+            .push(generic_item("Add", "trait", &[("Rhs", Some("Self"))]));
+        let mut alias = generic_item("Alias", "type-alias", &[("T", Some("bool"))]);
+        alias.module = "app".to_owned();
+        snapshot.items.push(alias);
+
+        let documentation = Documentation::from_snapshot(&snapshot);
+        let json = render_json(&documentation).expect("JSON");
+        assert!(json.contains("\"default\": \"i32\""));
+        assert!(json.contains("\"default\": \"Self\""));
+        assert!(json.contains("\"default\": \"bool\""));
+
+        let directory =
+            std::env::temp_dir().join(format!("seal-doc-generics-{}", std::process::id()));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let root = paths
+            .iter()
+            .find(|path| path.ends_with("root.html"))
+            .expect("the root page");
+        let root = std::fs::read_to_string(root).expect("the root page is readable");
+        assert!(
+            root.contains(
+                "<pre class=\"signature generics\"><code>Point&lt;T = i32&gt;</code></pre>"
+            )
+        );
+        assert!(root.contains(
+            "<pre class=\"signature generics\"><code>Add&lt;Rhs = Self&gt;</code></pre>"
+        ));
+        let app = paths
+            .iter()
+            .find(|path| path.ends_with("app.html"))
+            .expect("the app page");
+        let app = std::fs::read_to_string(app).expect("the app page is readable");
+        assert!(app.contains(
+            "<pre class=\"signature generics\"><code>Alias&lt;T = bool&gt;</code></pre>"
+        ));
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
     }
 
     #[test]

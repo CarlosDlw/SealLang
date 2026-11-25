@@ -9,8 +9,8 @@
 use std::path::Path;
 
 use seal_api::{
-    ApiDeprecation, ApiField, ApiImplementation, ApiItem, ApiLayout, ApiModule, ApiSnapshot,
-    ApiVariant,
+    ApiDeprecation, ApiField, ApiGenericParam, ApiImplementation, ApiItem, ApiLayout, ApiModule,
+    ApiSnapshot, ApiVariant,
 };
 use seal_def::{DefId, DefKind, Visibility};
 use seal_hir::Hir;
@@ -135,6 +135,7 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
         visibility,
         cfg,
         signature: None,
+        generics: generics(session, hir, def),
         fields: Vec::new(),
         variants: Vec::new(),
         docs: crate::doc_text::render(session.source_map(), data.doc_span, session.interner()),
@@ -194,6 +195,22 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
         _ => {}
     }
     Some(item)
+}
+
+fn generics(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiGenericParam> {
+    let Some(generics) = hir.generics(def) else {
+        return Vec::new();
+    };
+    generics
+        .explicit_params()
+        .iter()
+        .map(|parameter| ApiGenericParam {
+            name: session.interner().resolve(parameter.name).to_owned(),
+            default: parameter
+                .default
+                .map(|default| display(session, hir, default)),
+        })
+        .collect()
 }
 
 fn fields(

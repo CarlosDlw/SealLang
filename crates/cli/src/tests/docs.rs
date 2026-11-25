@@ -7,7 +7,7 @@ use seal_api::{ApiField, ApiItem, ApiModule, ApiSnapshot};
 
 fn snapshot() -> ApiSnapshot {
     ApiSnapshot {
-        version: 1,
+        version: seal_api::FORMAT,
         package: "demo".to_owned(),
         package_version: "1.0.0".to_owned(),
         target: "x86_64-unknown-linux-gnu".to_owned(),
@@ -26,6 +26,7 @@ fn snapshot() -> ApiSnapshot {
                 visibility: "public".to_owned(),
                 cfg: Some("target.os == \"linux\"".to_owned()),
                 signature: None,
+                generics: Vec::new(),
                 fields: vec![ApiField {
                     name: Some("x".to_owned()),
                     ty: "i32".to_owned(),
@@ -47,6 +48,7 @@ fn snapshot() -> ApiSnapshot {
                 visibility: "public".to_owned(),
                 cfg: None,
                 signature: None,
+                generics: Vec::new(),
                 fields: vec![
                     ApiField {
                         name: Some("float".to_owned()),
