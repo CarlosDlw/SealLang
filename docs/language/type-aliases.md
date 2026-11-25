@@ -51,8 +51,10 @@ type Count = Score<u8>;     // Score<u8>
 A missing argument without a default and an extra argument are normal
 generic-arity diagnostics (`E2052`/`E2053`). Defaults must form a suffix and may
 name only earlier parameters; an invalid default is `E3119`, and one that does
-not satisfy the alias parameter's bounds is `E3120`. Aliases compose with
-structs, enums, arrays, references, function pointers, and other aliases.
+not satisfy the alias parameter's bounds is `E3120`. A default on a public alias
+is part of the API surface: adding one is a minor change, while changing or
+removing one is breaking. Aliases compose with structs, enums, arrays,
+references, function pointers, and other aliases.
 
 The same rule applies to an alias constructor: a written turbofish may omit a
 trailing default, as in `PairAlias::<bool> { … }`. A constructor with no

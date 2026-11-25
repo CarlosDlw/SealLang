@@ -1902,12 +1902,12 @@ pub const E3119: ErrorCode = ErrorCode {
     explanation: "\
 A default type parameter is written `T = Type` after the parameter's bounds.
 Defaults are allowed only on struct, enum, union, trait, and type alias
-declarations. They must be trailing: once a parameter has no default, no later
-parameter may declare one. A default may mention only parameters declared
-before it, plus `Self` in a trait declaration.\n\nDefault expansion must terminate. A chain such as `struct A<T = B>; struct B<U =
-A>;` is a cycle and is rejected with the declarations in the path. A trait
-object cannot use a default that mentions `Self`, because the object has no
-concrete self type; write that argument explicitly.\n\nRemove the default, move it to the trailing parameters, use an earlier
+declarations. They must be trailing: once a parameter has a default, every later
+parameter must also declare one. A default may mention only parameters declared
+before it, plus `Self` in a trait declaration.\n\nDefault expansion must terminate. A chain such as `struct A<T = B> { value: T }
+struct B<U = A> { value: U }` is a cycle and is rejected with the declarations
+in the path. A trait object cannot use a default that mentions `Self`, because
+the object has no concrete self type; write that argument explicitly.\n\nRemove the default, give every later parameter a default, use an earlier
 parameter, write the argument explicitly, or break the cycle.",
 };
 
@@ -1918,9 +1918,9 @@ pub const E3120: ErrorCode = ErrorCode {
     explanation: "\
 A default type argument is checked when the declaration is lowered, with the
 declared bounds of the owner as assumptions. The default must satisfy the
-parameter's implicit `Sized` requirement, every explicit `Sized`, `?Sized`, and
-`Copy` bound, and every trait bound. A `?Sized` parameter accepts unsized
-defaults such as `str`, `[T]`, and `dyn Trait`.\n\nChoose a default that satisfies the bounds, relax the parameter with `?Sized`,
+parameter's implicit `Sized` requirement unless the parameter is `?Sized`, every
+explicit `Sized` or `Copy` bound, and every trait bound. A `?Sized` parameter
+accepts unsized defaults such as `str`, `[T]`, and `dyn Trait`.\n\nChoose a default that satisfies the bounds, relax the parameter with `?Sized`,
 or add the missing trait implementation. A default that mentions a trait's
 `Self` defers only its `Sized` obligation, because the concrete self type is
 not known at the declaration; its other bounds are still checked here.",
@@ -5475,6 +5475,43 @@ mod tests {
         );
         assert_eq!(E1001.code()[1..2].parse::<u8>().expect("digit"), 1);
         assert_eq!(E1009.code()[1..2].parse::<u8>().expect("digit"), 1);
+    }
+
+    #[test]
+    fn default_type_parameter_codes_explain_the_contract() {
+        let entry = lookup("E3119").expect("the code is registered");
+        for fragment in [
+            "once a parameter has a default",
+            "every later",
+            "Self",
+            "break the cycle",
+        ] {
+            assert!(
+                entry.explanation().contains(fragment),
+                "E3119 explanation is missing {fragment:?}"
+            );
+        }
+
+        let entry = lookup("E3120").expect("the code is registered");
+        for fragment in ["?Sized", "Copy", "trait bound", "Self"] {
+            assert!(
+                entry.explanation().contains(fragment),
+                "E3120 explanation is missing {fragment:?}"
+            );
+        }
+
+        let entry = lookup("E3121").expect("the code is registered");
+        for fragment in [
+            "public surface",
+            "consumer",
+            "private or internal",
+            "visibility",
+        ] {
+            assert!(
+                entry.explanation().contains(fragment),
+                "E3121 explanation is missing {fragment:?}"
+            );
+        }
     }
 
     #[test]

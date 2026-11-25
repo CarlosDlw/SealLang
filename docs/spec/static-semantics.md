@@ -153,24 +153,35 @@ C ABI, except for `extern struct`.
 **S21. Generic declarations.** A generic declaration introduces type parameters
 checked once against rigid parameters. Every use instantiates with concrete
 arguments and emits one instance per reachable `(definition, arguments)` pair.
-A type annotation MUST supply every argument without a default; a trailing
-default is filled from the already-resolved arguments. An expression that writes
-a turbofish MUST supply every parameter without a default, and a written
-trailing default is filled; an expression with no turbofish infers every
-argument. An argument that cannot be inferred is rejected, never defaulted.
-Only struct, enum, union, trait, and type alias declarations MAY declare a
-default; it MUST be on a suffix of the parameters and MUST name only earlier
-parameters, plus `Self` in a trait. A function, method, impl, or non-suffix
-default is `E3119`. A default is lowered once in the declaration's generic scope;
-an expansion cycle is `E3119`. It MUST satisfy the parameter's bounds under the
+A parameter MAY declare a default type argument with `= Type`. Only struct,
+enum, union, trait, and type alias declarations MAY declare one; a function,
+method, or impl default is `E3119`.
+
+Defaults MUST form a suffix: once a parameter has a default, every later
+parameter MUST also have one. A default MAY name only earlier parameters of its
+own declaration, plus `Self` in a trait; a non-suffix default or a reference to a
+later parameter is `E3119`. A type annotation and a written expression turbofish
+MUST supply every parameter without a default, and trailing defaults are filled
+from the already-resolved arguments. A missing non-default argument is `E2052`
+and an extra argument is `E2053`. An expression with no turbofish infers every
+argument; a default is never used as an inference fallback.
+
+A default is lowered once in the declaration's generic scope. An expansion
+cycle is `E3119` and leaves the parameter with the error type, so its uses do
+not repeat the diagnostic. It MUST satisfy the parameter's bounds under the
 owner's parameter environment, reported as `E3120` at the declaration. A trait
-default that mentions `Self` defers its `Sized` obligation to the use, and a
-trait object cannot expand such a default (`E3119`). Bounds are `Sized`, `?Sized`,
-`Copy`, or trait bounds. A parameter with a `Copy` bound is sized even when
-`?Sized` is also written, and an explicit `Sized` bound wins over `?Sized`. A
-relaxed parameter's pointer shape and layout are fixed only in each instance;
-the generic body is checked against the rigid parameter and never selects a
-shape. There is no specialization, associated type, or const generic.
+default that mentions `Self` defers only its `Sized` obligation to the use, and a
+trait object cannot expand such a default (`E3119`). When the declaration is
+public, every type named by a default MUST be nameable outside the package;
+otherwise the declaration is `E3121`. Private declarations are unaffected.
+
+Bounds are `Sized`, `?Sized`, `Copy`, or trait bounds. A parameter with a `Copy`
+bound is sized even when `?Sized` is also written, and an explicit `Sized` bound
+wins over `?Sized`. A relaxed parameter's pointer shape and layout are fixed only
+in each instance; the generic body is checked against the rigid parameter and
+never selects a shape. There is no specialization, associated type, const
+generic default, `_` placeholder, or post-inference defaulting. See
+[`../types.md`](../types.md#inference-and-explicit-arguments).
 
 **S22. `Self`.** `Self` is the implementing type in a trait or impl. It is
 rejected in a free function (`E2025`). A trait receiver uses `Self`, `*Self`, or
@@ -500,12 +511,16 @@ trailing default is filled, a missing non-default argument and an extra argument
 are `E2052`/`E2053`. Lowering substitutes the arguments into the target with the
 same operation used for every generic declaration. An alias default follows
 S21: it is part of the declaration, not a later inference step, and a bound on
-the alias parameter is still `E2096`. The target may name a
-primitive, tuple, reference, raw pointer, array, slice, function pointer, C
-signature behind a raw pointer, trait object, struct, enum, opaque type behind a
-raw pointer, type parameter, or another alias. A bound on an alias parameter or
-a `where` clause on the alias is `E2096`: a transparent alias has no operations
-that could enforce it.
+the alias parameter is still `E2096`. An alias constructor with a written
+turbofish fills its trailing defaults; without a turbofish the constructor keeps
+ordinary inference (S21). A public alias default is recorded in the API
+snapshot: adding a default to an existing parameter is minor, while changing or
+removing one is breaking. The target may name a primitive, tuple, reference, raw
+pointer, array, slice, function pointer, C signature behind a raw pointer, trait
+object, struct, enum, opaque type behind a raw pointer, type parameter, or
+another alias. A bound on an alias parameter or a `where` clause on the alias is
+`E2096`: a transparent alias has no operations that could enforce it. See
+[`../language/type-aliases.md`](../language/type-aliases.md).
 
 **S64. Cycles.** An alias target must have a finite expansion. A reference that
 reaches an alias already being expanded is `E2095`, including direct

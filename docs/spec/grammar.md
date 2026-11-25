@@ -165,7 +165,8 @@ each at most once. `unsafe` without `func` is `E3071`. `static func` is
 
 ```text
 generic-params = [ "<" generic-param { "," generic-param } [ "," ] ">" ]
-generic-param  = IDENT [ ":" bounds ] [ "=" type ]
+generic-param  = IDENT [ ":" bounds ] [ default-type ]
+default-type   = "=" type
 bounds         = bound { "+" bound }
 bound          = "?Sized" | "Sized" | "Copy" | trait-path
 trait-path     = IDENT [ generic-args ]
@@ -178,10 +179,13 @@ where-predicate = type ":" bounds
 **G15.** A generic parameter list is never empty (`E1002`). A type argument list
 is never empty (`E1002`). A nested closing `>>` is split into two `>` tokens
 when it closes two lists. A parameter may declare a default after its inline
-bounds (`T: Copy = i32`). The default syntax is accepted by every generic list;
-HIR rejects it on functions, methods, impls, and a non-suffix position with
-`E3119`. The parameter's own span ends at the last bound, so a default does not
-widen bound diagnostics. A trailing comma after a default is accepted.
+bounds (`T: Copy = i32`). Defaulted parameters form a suffix: once a parameter
+declares a default, every later parameter in the same list MUST declare one. The
+default syntax is accepted by every generic list; HIR rejects it on functions,
+methods, impls, and a non-suffix position with `E3119`. A default may name only
+earlier parameters, plus `Self` in a trait. The parameter's own span ends at the
+last bound, so a default does not widen bound diagnostics. A trailing comma
+after a default is accepted.
 
 **G16.** `Sized` is a compiler-owned bound on a generic type parameter, written
 in the inline bound list or in a `where` predicate. `?Sized` relaxes the

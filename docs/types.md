@@ -132,7 +132,8 @@ impl<T: Copy> Convert<T> for Labeled<T> {
   is legal; `T = i32, U` is not), may name only earlier parameters, and may use
   `Self` in a trait. Functions, methods, and impls cannot declare one (`E3119`).
   A default is lowered in the declaration's scope and must satisfy the
-  parameter's bounds there (`E3120`); a cyclic expansion is `E3119`.
+  parameter's bounds there (`E3120`); a cyclic expansion is `E3119`. A default
+  on a public declaration must name a type consumers can name (`E3121`).
 - Bounds are `Sized`/`?Sized`, `Copy` (structural, checked against the concrete
   type), or a trait reference such as `Convert<U>` (closed-world: the program
   must contain one matching impl). `?Sized` lets a parameter accept `str`, slices,
