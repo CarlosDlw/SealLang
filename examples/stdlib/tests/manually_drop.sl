@@ -1,7 +1,8 @@
 // `ManuallyDrop<T>` is the explicit opt-out from drop glue. The tests cover
 // construction, extraction, take, explicit destruction, layout, `Copy`, and
 // constant evaluation. The `?Sized` form is intentionally not exercised: it
-// depends on unsized last fields, which the language does not support yet.
+// depends on the dereference traits, and without them only the explicit
+// destructor would be usable for an unsized payload.
 
 use core::mem::ManuallyDrop as CoreManuallyDrop;
 use std::mem::ManuallyDrop;

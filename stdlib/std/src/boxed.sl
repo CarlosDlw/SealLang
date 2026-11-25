@@ -20,10 +20,11 @@ module boxed;
 // address without a loan; dereferencing either remains `unsafe` and the caller
 // must keep the box alive.
 //
-// `T` is sized in this version. `Box<[T]>`, `Box<str>`, `Box<dyn Trait>`, and
-// unsized fields need the DST and unsized-field work tracked separately.
-// `Box` also does not implement `Deref` yet, so callers use `as_ref`/`as_mut`
-// explicitly until the dereference traits land.
+// `T` is sized in this version. `Box<[T]>`, `Box<str>`, and `Box<dyn Trait>`
+// need the owning DST surface, including constructors and block layouts built
+// from pointer metadata, and are tracked separately. `Box` also does not
+// implement `Deref` yet, so callers use `as_ref`/`as_mut` explicitly until the
+// dereference traits land.
 //
 // The default allocator is `Global`, so `Box<i32>` means
 // `Box<i32, Global>`. Allocation is fallible: `new` and `new_in` return

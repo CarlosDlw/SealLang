@@ -69,10 +69,11 @@ public func take<T: Default>(dest: *mut T) -> T {
 /// `ManuallyDrop<T>` has the size and alignment of `T` and is `Copy` when `T`
 /// is `Copy`. It does not allocate and does not own its storage separately.
 ///
-/// Currently `T` must be `Sized`. The `?Sized` form needs an unsized last field,
-/// which the language does not support yet; see the language guide's `Sized`
-/// chapter. This limitation is independent of the `ManuallyDrop` contract and
-/// will be lifted when unsized fields land.
+/// Currently the declaration keeps `T: Sized`. The `?Sized` form needs the
+/// dereference traits so a borrowed payload can be observed; without them only
+/// the explicit destructor would be usable, because `new`, `into_inner`, and
+/// `take` move `T` by value. This is a container limitation, not part of the
+/// `ManuallyDrop` contract.
 public struct ManuallyDrop<T> {
   value: T,
 }
