@@ -465,6 +465,13 @@ impl crate::MonoMir {
                         // Forgetting has no glue to look up; the place and the
                         // local types were validated with the body.
                     }
+                    StatementKind::DropInPlace { pointer, ty } => {
+                        check_operand(tcx, instance, pointer)?;
+                        check_type(tcx, instance, *ty)?;
+                        if tcx.needs_drop(*ty) && program.drop_glue_id(*ty).is_none() {
+                            return Err(MonoValidationError::MissingDropGlue { ty: *ty });
+                        }
+                    }
                     StatementKind::DropRemaining { place, from } => {
                         check_drop_site(hir, body, program, place)?;
                         check_operand(tcx, instance, from)?;
@@ -877,6 +884,9 @@ fn check_body_globals(
                 }
                 StatementKind::Drop { place, .. } | StatementKind::Forget { place } => {
                     check_place_global(program, constants, place)?;
+                }
+                StatementKind::DropInPlace { pointer, .. } => {
+                    check_operand_global(program, constants, pointer)?;
                 }
                 StatementKind::DropRemaining { place, from } => {
                     check_place_global(program, constants, place)?;

@@ -298,6 +298,7 @@ fn plan_statement(
             Ok(Action::Keep { drops })
         }
         StatementKind::Forget { .. } => Ok(Action::Keep { drops: Vec::new() }),
+        StatementKind::DropInPlace { .. } => Ok(Action::Keep { drops: Vec::new() }),
         StatementKind::DropRemaining { .. } => Ok(Action::Keep { drops: Vec::new() }),
     }
 }

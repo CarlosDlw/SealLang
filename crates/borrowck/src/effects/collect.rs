@@ -46,6 +46,16 @@ pub(super) fn collect(
                     // reaches through a raw pointer.
                     mark_raw_place(place, &mut direct);
                 }
+                StatementKind::DropInPlace { pointer, ty } => {
+                    collect_operand(hir, pointer, &mut direct);
+                    // Drop glue is user code selected by the pointee type, so a
+                    // destructor may read or write any static the summary
+                    // cannot follow.
+                    if hir.ty_ctxt().needs_drop(*ty) {
+                        direct.unknown = true;
+                        direct.touches_raw = true;
+                    }
+                }
                 StatementKind::Drop { place, .. } | StatementKind::DropRemaining { place, .. } => {
                     mark_raw_place(place, &mut direct);
                     // A destructor is user code that may read or write

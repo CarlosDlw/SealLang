@@ -171,6 +171,9 @@ fn transfer(context: &Context, statement: &Statement, dead: bool) -> bool {
             consuming_effect(place, dead, context)
         }
         StatementKind::Forget { place } => consuming_effect(place, dead, context),
+        // Dropping a pointee in place reads only the pointer operand; the
+        // pointee storage is not a place this dataflow tracks.
+        StatementKind::DropInPlace { .. } => dead,
         // The statement consumes what is left of the array, which keeps part of
         // it and may still hold a value in the queried place.
         StatementKind::DropRemaining { place, .. } => match context.effect(place) {

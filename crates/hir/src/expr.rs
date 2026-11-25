@@ -406,6 +406,16 @@ pub enum ExprKind {
         /// The value whose destruction obligation is cancelled.
         operand: HirExprId,
     },
+    /// The core-private `__drop_in_place(pointer)` intrinsic.
+    ///
+    /// The operand is a `*mut T` pointer. It is evaluated once and its pointee
+    /// is dropped without consuming a Seal owner or releasing storage. The
+    /// public `core::ptr::drop_in_place` wrapper is the only safe surface for
+    /// this operation; a user package cannot name the intrinsic at all.
+    DropInPlace {
+        /// The pointer whose pointee is dropped.
+        pointer: HirExprId,
+    },
     /// A prefix operation.
     Unary {
         /// The operator.

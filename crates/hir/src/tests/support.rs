@@ -818,7 +818,8 @@ impl Reachability<'_> {
             }
             ExprKind::Len { operand }
             | ExprKind::Drop { operand }
-            | ExprKind::Forget { operand } => self.check_expr(operand),
+            | ExprKind::Forget { operand }
+            | ExprKind::DropInPlace { pointer: operand } => self.check_expr(operand),
             ExprKind::Struct { adt, args, fields } => {
                 let data = self.hir.definitions().get(adt);
                 assert_eq!(data.kind, DefKind::Struct);

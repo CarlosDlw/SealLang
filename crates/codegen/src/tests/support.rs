@@ -201,9 +201,14 @@ pub(crate) fn build_module<'ctx>(
         inkwell::module::Linkage::External,
     )
     .expect("functions declare");
-    let glues =
-        crate::drop_glue::DropGlues::declare(context, &module, &compiled.hir, &compiled.mono)
-            .expect("drop glue declares");
+    let glues = crate::drop_glue::DropGlues::declare(
+        context,
+        &module,
+        &mapper,
+        &compiled.hir,
+        &compiled.mono,
+    )
+    .expect("drop glue declares");
     glues
         .emit(context, &compiled.hir, &mapper, &compiled.mono, &functions)
         .expect("drop glue emits");
@@ -408,9 +413,14 @@ pub(crate) fn resolve_vtable(
         inkwell::module::Linkage::External,
     )
     .expect("functions declare");
-    let glues =
-        crate::drop_glue::DropGlues::declare(&context, &module, &compiled.hir, &compiled.mono)
-            .expect("drop glue declares");
+    let glues = crate::drop_glue::DropGlues::declare(
+        &context,
+        &module,
+        &mapper,
+        &compiled.hir,
+        &compiled.mono,
+    )
+    .expect("drop glue declares");
     let vtables = crate::vtable::Vtables::declare(
         &module,
         &compiled.hir,

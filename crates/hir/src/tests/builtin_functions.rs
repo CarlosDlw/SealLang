@@ -46,6 +46,52 @@ fn app_with_core(main: &'static str) -> Fixture {
     ])
 }
 
+fn app_with_core_ptr(main: &'static str) -> Fixture {
+    let files: &'static [(&'static str, &'static str)] = Box::leak(Box::new([("main.sl", main)]));
+    Fixture::from_packages(&[
+        PackageSpec {
+            name: "core",
+            files: &[(
+                "ptr.sl",
+                "module ptr;\npublic unsafe func drop_in_place<T: ?Sized>(pointer: *mut T) {\n  __drop_in_place(pointer);\n}",
+            )],
+            exposed: &["ptr"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files,
+            exposed: &[],
+            dependencies: &[("core", 0)],
+        },
+    ])
+}
+
+#[test]
+fn the_core_drop_in_place_wrapper_uses_the_private_builtin() {
+    let fixture = app_with_core_ptr("func main() {}");
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+    let wrapper = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == seal_def::DefKind::Function && fixture.symbol(data.name) == "drop_in_place"
+        })
+        .map(|(id, _)| id)
+        .expect("the core wrapper exists");
+    let body = hir.body_of(wrapper).expect("the wrapper has a body");
+    let call = expr_statement(&hir, hir.block(body.root).statements[0]);
+    assert!(matches!(hir.expr(call).kind, ExprKind::DropInPlace { .. }));
+}
+
+#[test]
+fn a_user_package_cannot_name_the_private_drop_in_place_builtin() {
+    let fixture = app_with_core_ptr("func main() { __drop_in_place(1); }");
+    let _ = fixture.lower_packages();
+    fixture.expect("E2002", "cannot find `__drop_in_place`");
+}
+
 #[test]
 fn a_direct_core_mem_forget_call_lowers_to_a_dedicated_node() {
     let fixture = app_with_core(

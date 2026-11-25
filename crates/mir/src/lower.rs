@@ -1401,6 +1401,22 @@ impl<'a> BodyLowering<'a> {
                     self.assign_constant(dest, Constant::Unit, span);
                 }
             }
+            ExprKind::DropInPlace { pointer } => {
+                let pointer_ty = self.expr_ty(pointer);
+                let ty = match self.hir.ty_ctxt().kind(pointer_ty) {
+                    TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
+                    other => panic!(
+                        "`drop_in_place` received `{other:?}`; type checking requires an exclusive reference"
+                    ),
+                };
+                // The pointer is a `Copy` scalar, so this reads it exactly once
+                // and never moves the pointee or its owner.
+                let pointer = self.lower_operand(pointer);
+                self.push_statement(Statement::drop_in_place(pointer, ty, span));
+                if let Some(dest) = dest {
+                    self.assign_constant(dest, Constant::Unit, span);
+                }
+            }
             ExprKind::Forget { operand } => {
                 // A non-`Copy` value is consumed even when it has no destructor:
                 // the statement cancels its ownership, not a drop call. A

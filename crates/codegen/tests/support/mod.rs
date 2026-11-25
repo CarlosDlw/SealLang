@@ -16,8 +16,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use seal_codegen::{CodegenError, CodegenInput, CodegenOptions, Emit};
+use seal_def::{PackageId, PackageInstanceId};
+use seal_hir::{
+    CfgEnvironment, ModulePath, PackagePlan, PackagePlanDependency, PackagePlanEntry,
+    PackagePlanFile,
+};
+use seal_index::Idx;
 use seal_session::{OptLevel, Options, Session};
-use seal_span::FileName;
+use seal_span::{FileId, FileName};
+use seal_ty::CAbiProperties;
+use seal_version::Edition;
 
 static NEXT_OUTPUT: AtomicU32 = AtomicU32::new(0);
 
@@ -58,6 +66,7 @@ pub(crate) struct LinkOptions {
 /// One code generation request for the test harness.
 struct CompileRequest<'a> {
     source: &'a str,
+    core: Option<(&'a str, &'a str)>,
     output: &'a Path,
     emit: Emit,
     opt_level: OptLevel,
@@ -66,6 +75,24 @@ struct CompileRequest<'a> {
     runtime_archive: Option<PathBuf>,
     links: LinkOptions,
 }
+
+/// The minimal `core::ptr` module that exports `drop_in_place`.
+const CORE_PTR_SOURCE: &str = "\
+module ptr;
+
+public unsafe func drop_in_place<T: ?Sized>(pointer: *mut T) {
+  unsafe { __drop_in_place(pointer); }
+}
+";
+
+/// The minimal `core::mem` module that exports `forget`.
+const CORE_MEM_SOURCE: &str = "\
+module mem;
+
+public func forget<T>(value: T) {
+  __forget(value);
+}
+";
 
 /// Compiles `source` for the host target with native link inputs.
 pub(crate) fn compile_with_links(
@@ -78,6 +105,7 @@ pub(crate) fn compile_with_links(
 ) -> Result<(), CodegenError> {
     compile_for_target_with_runtime_and_links(CompileRequest {
         source,
+        core: None,
         output,
         emit,
         opt_level,
@@ -85,6 +113,28 @@ pub(crate) fn compile_with_links(
         target: seal_target::host_triple(),
         runtime_archive: None,
         links,
+    })
+}
+
+/// Compiles `source` against a minimal `core` package that exposes
+/// `core::ptr::drop_in_place`.
+pub(crate) fn compile_with_core(
+    source: &str,
+    output: &Path,
+    emit: Emit,
+    opt_level: OptLevel,
+    debug_info: bool,
+) -> Result<(), CodegenError> {
+    compile_for_target_with_runtime_and_links(CompileRequest {
+        source,
+        core: Some((CORE_PTR_SOURCE, CORE_MEM_SOURCE)),
+        output,
+        emit,
+        opt_level,
+        debug_info,
+        target: seal_target::host_triple(),
+        runtime_archive: None,
+        links: LinkOptions::default(),
     })
 }
 
@@ -130,6 +180,7 @@ pub(crate) fn compile_for_target_with_runtime(
 ) -> Result<(), CodegenError> {
     compile_for_target_with_runtime_and_links(CompileRequest {
         source,
+        core: None,
         output,
         emit,
         opt_level,
@@ -145,6 +196,7 @@ fn compile_for_target_with_runtime_and_links(
 ) -> Result<(), CodegenError> {
     let CompileRequest {
         source,
+        core,
         output,
         emit,
         opt_level,
@@ -161,14 +213,49 @@ fn compile_for_target_with_runtime_and_links(
     let file = session
         .add_file(FileName::virtual_name("test.sl"), source.to_owned())
         .unwrap_or_else(|_| panic!("source registers"));
-    let source_file = session
-        .source_map()
-        .file(file)
-        .expect("registered source exists");
-
-    let tokens = seal_lexer::lex(&source_file, session.diag(), session.interner());
-    let ast = seal_parser::parse(&tokens, session.diag(), session.interner());
-    let hir = seal_hir::lower(&ast, session.diag(), session.interner());
+    let (hir, file) = match core {
+        None => {
+            let source_file = session
+                .source_map()
+                .file(file)
+                .expect("registered source exists");
+            let tokens = seal_lexer::lex(&source_file, session.diag(), session.interner());
+            let ast = seal_parser::parse(&tokens, session.diag(), session.interner());
+            (
+                seal_hir::lower(&ast, session.diag(), session.interner()),
+                file,
+            )
+        }
+        Some((core_ptr, core_mem)) => {
+            let core_ptr_file = session
+                .add_file(FileName::virtual_name("core_ptr.sl"), core_ptr.to_owned())
+                .unwrap_or_else(|_| panic!("core ptr registers"));
+            let core_mem_file = session
+                .add_file(FileName::virtual_name("core_mem.sl"), core_mem.to_owned())
+                .unwrap_or_else(|_| panic!("core mem registers"));
+            let mut asts = Vec::new();
+            for id in [core_ptr_file, core_mem_file, file] {
+                let source_file = session
+                    .source_map()
+                    .file(id)
+                    .expect("registered source exists");
+                let tokens = seal_lexer::lex(&source_file, session.diag(), session.interner());
+                let ast = seal_parser::parse(&tokens, session.diag(), session.interner());
+                asts.push((id, ast));
+            }
+            let plan = package_plan(session.interner(), &[core_ptr_file, core_mem_file], file);
+            (
+                seal_hir::lower_package(
+                    &plan,
+                    &asts,
+                    session.diag(),
+                    session.interner(),
+                    CAbiProperties::default(),
+                ),
+                file,
+            )
+        }
+    };
     assert!(
         !session.diag().has_errors(),
         "lexing, parsing, or HIR failed"
@@ -258,6 +345,57 @@ fn compile_for_target_with_runtime_and_links(
         },
     )
     .map(|_| ())
+}
+
+/// Builds the `core` plus primary package plan used by [`compile_with_core`].
+fn package_plan(
+    interner: &seal_symbol::Interner,
+    core_files: &[FileId],
+    primary: FileId,
+) -> PackagePlan {
+    let core_name = interner.intern("core");
+    let primary_name = interner.intern("app");
+    PackagePlan {
+        packages: vec![
+            PackagePlanEntry {
+                name: core_name,
+                edition: Edition::CURRENT,
+                instance: PackageInstanceId::from_usize(0),
+                files: core_files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, file)| PackagePlanFile {
+                        file: *file,
+                        primary: index == 0,
+                    })
+                    .collect(),
+                exposed: vec![
+                    ModulePath::new(vec![interner.intern("ptr")]),
+                    ModulePath::new(vec![interner.intern("mem")]),
+                ],
+                dependencies: Vec::new(),
+                cfg: CfgEnvironment::default(),
+                prelude: None,
+            },
+            PackagePlanEntry {
+                name: primary_name,
+                edition: Edition::CURRENT,
+                instance: PackageInstanceId::from_usize(1),
+                files: vec![PackagePlanFile {
+                    file: primary,
+                    primary: true,
+                }],
+                exposed: vec![ModulePath::root()],
+                dependencies: vec![PackagePlanDependency {
+                    alias: core_name,
+                    package: PackageId::from_usize(0),
+                }],
+                cfg: CfgEnvironment::default(),
+                prelude: None,
+            },
+        ],
+        primary: PackageId::from_usize(1),
+    }
 }
 
 /// Runs an executable and returns its exit status.

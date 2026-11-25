@@ -2,7 +2,7 @@
 
 `core::ptr` declares `NonNull<T: ?Sized>`, a private-field wrapper around
 `*raw mut T` whose data word is never null, and the unsafe
-`drop_in_place<T>(pointer: *mut T)` operation. `std::ptr` re-exports the same
+`drop_in_place<T: ?Sized>(pointer: *mut T)` operation. `std::ptr` re-exports the same
 module, so both paths name the canonical declarations. Neither name is in the
 prelude.
 
@@ -39,7 +39,7 @@ involved. The raw-pointer guide covers the safety contract in
 
 ## `drop_in_place`
 
-`core::ptr::drop_in_place<T>(pointer: *mut T)` is an `unsafe func` that runs
+`core::ptr::drop_in_place<T: ?Sized>(pointer: *mut T)` is an `unsafe func` that runs
 the destructor and recursive drop glue of the initialized value behind
 `pointer`. It does not move the value, deallocate storage, or clear bytes, so
 the caller must treat the pointee as uninitialized afterwards:
@@ -78,7 +78,14 @@ be read, moved, or dropped again unless it is reinitialized.
 no Seal owner and returns no value. It is the explicit operation for storage
 whose owner has already been forgotten or is managed manually.
 
-Currently `T` must be `Sized`. Slices, `str`, and trait objects need drop glue
-that reads length or vtable metadata; that dispatch depends on DST drop glue,
-which is not implemented yet. The `?Sized` form will join this function with
-that feature.
+`T` may be unsized. For a slice, the elements drop in order after any prefix
+fields; `str` keeps its bytes opaque and drops only the surrounding prefix and
+container destructor. A trait object, or a DST whose tail is a trait object,
+dispatches the tail destructor through vtable slot 0. A custom DST runs its own
+destructor first, then drops its sized fields and finally its unsized tail with
+the metadata preserved from the original pointer. A pointee with no destructor
+and no droppable fields needs no glue, so the pointer is still evaluated exactly
+once but no drop code runs.
+
+`drop_in_place` accepts the unsized pointee directly; it does not construct a
+`Box`, and `Layout::new::<T>()` keeps its own sized requirement for allocation.

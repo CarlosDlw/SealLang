@@ -277,12 +277,43 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_dst_prefix_can_need_drop_without_a_droppable_tail() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (token_adt, token) = struct_with(&ctxt, &interner, "Token", 0, ctxt.bool_ty());
+        assert_eq!(ctxt.set_drop_method(token_adt, def(9)), None);
+
+        let adt = ctxt.push_adt(def(40), interner.intern("DroppingPrefix"), AdtKind::Struct);
+        ctxt.fill_adt(
+            adt,
+            vec![
+                FieldDef {
+                    def: def(41),
+                    name: Some(interner.intern("head")),
+                    ty: token,
+                },
+                FieldDef {
+                    def: def(42),
+                    name: Some(interner.intern("tail")),
+                    ty: ctxt.slice_ty(ctxt.int_ty(IntTy::I32)),
+                },
+            ],
+        );
+
+        assert!(ctxt.needs_drop(ctxt.adt_ty(adt)));
+    }
+
+    #[test]
     fn unsized_kinds_follow_their_tail() {
         let ctxt = TyCtxt::new();
+        let interner = Interner::new();
         let int = ctxt.int_ty(IntTy::I32);
+        let (token_adt, token) = struct_with(&ctxt, &interner, "Token", 0, ctxt.bool_ty());
+        assert_eq!(ctxt.set_drop_method(token_adt, def(9)), None);
 
         assert!(!ctxt.needs_drop(ctxt.str_ty()));
         assert!(!ctxt.needs_drop(ctxt.slice_ty(int)));
+        assert!(ctxt.needs_drop(ctxt.slice_ty(token)));
         assert!(ctxt.needs_drop(ctxt.dyn_ty(def(50), ctxt.substs(&[]))));
     }
 }

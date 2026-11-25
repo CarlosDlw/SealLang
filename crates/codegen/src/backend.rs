@@ -212,7 +212,7 @@ pub fn emit(input: CodegenInput<'_>, options: &CodegenOptions) -> Result<Artifac
     // at the concrete type's glue, and before bodies, whose drop statements call
     // it.
     let drop_glues =
-        crate::drop_glue::DropGlues::declare(&context, &module, input.hir, input.mono)?;
+        crate::drop_glue::DropGlues::declare(&context, &module, &mapper, input.hir, input.mono)?;
     drop_glues.emit(&context, input.hir, &mapper, input.mono, &functions)?;
     // Vtable globals point at glue and method functions, so both must exist
     // before the globals are initialized.

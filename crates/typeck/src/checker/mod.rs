@@ -9,6 +9,7 @@ mod closure;
 mod coerce;
 mod const_context;
 mod drop;
+mod drop_in_place;
 mod dynamic;
 mod equality;
 mod exhaustive;

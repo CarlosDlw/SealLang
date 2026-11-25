@@ -370,6 +370,16 @@ pub enum ValidationError {
         /// The block containing the move.
         block: BasicBlockId,
     },
+    /// A drop-in-place statement's operand is not the expected `*mut T`.
+    DropInPlaceTypeMismatch {
+        /// The block containing the statement.
+        block: BasicBlockId,
+    },
+    /// A drop-in-place statement names a pointee with no runtime layout.
+    DropInPlacePointeeInvalid {
+        /// The block containing the statement.
+        block: BasicBlockId,
+    },
     /// A trait-object rvalue keeps an inference-variable type.
     InferredRvalueType {
         /// The block containing the rvalue.
@@ -666,6 +676,14 @@ impl fmt::Display for ValidationError {
             Self::MoveFromUnsizedPlace { block } => {
                 write!(f, "block {block:?} moves out of an unsized place")
             }
+            Self::DropInPlaceTypeMismatch { block } => write!(
+                f,
+                "block {block:?} drops in place through a pointer with the wrong type"
+            ),
+            Self::DropInPlacePointeeInvalid { block } => write!(
+                f,
+                "block {block:?} drops in place a pointee with no runtime layout"
+            ),
             Self::InferredRvalueType { block } => write!(
                 f,
                 "block {block:?} holds a trait-object rvalue with an inference-variable type"
@@ -787,6 +805,18 @@ pub(crate) fn validate_body(body: &Body, hir: Option<&Hir>) -> Result<(), Valida
                 StatementKind::Drop { place, .. } => check_drop(hir, body, block, place)?,
                 StatementKind::Forget { place } => {
                     check_forget(hir, body, block, place)?;
+                }
+                StatementKind::DropInPlace { pointer, ty } => {
+                    check_operand(body, block, pointer, hir)?;
+                    if let Some(hir) = hir {
+                        let expected = hir.ty_ctxt().ref_ty_with(RefKind::Exclusive, *ty);
+                        if operand_ty(hir, body, pointer).is_some_and(|found| found != expected) {
+                            return Err(ValidationError::DropInPlaceTypeMismatch { block });
+                        }
+                        if !hir.ty_ctxt().reference_pointee_supported(*ty) {
+                            return Err(ValidationError::DropInPlacePointeeInvalid { block });
+                        }
+                    }
                 }
                 StatementKind::DropRemaining { place, from } => {
                     check_place(hir, body, block, place.clone())?;

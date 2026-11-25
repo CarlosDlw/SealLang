@@ -524,8 +524,18 @@ impl Collector<'_> {
                     self.request_glue(child, depth + 1, chain, span);
                 }
             }
-            crate::GlueChildren::Elements { element, .. } => {
+            crate::GlueChildren::Elements { element, .. }
+            | crate::GlueChildren::SliceElements { element } => {
                 self.request_glue(element, depth + 1, chain, span);
+            }
+            crate::GlueChildren::DynObject => {}
+            crate::GlueChildren::DstFields { fields, tail } => {
+                for child in fields {
+                    self.request_glue(child, depth + 1, chain, span);
+                }
+                if let Some(tail) = tail {
+                    self.request_glue(tail, depth + 1, chain, span);
+                }
             }
         }
     }
@@ -549,6 +559,12 @@ impl Collector<'_> {
                         // Forgetting deliberately runs no destructor and must
                         // not pull its drop glue into the program.
                         self.scan_place(place, span);
+                    }
+                    StatementKind::DropInPlace { pointer, ty } => {
+                        self.scan_operand(pointer, span);
+                        if self.hir.ty_ctxt().needs_drop(*ty) {
+                            self.request_glue(*ty, 0, chain, span);
+                        }
                     }
                     StatementKind::DropRemaining { place, from } => {
                         self.scan_place(place, span);

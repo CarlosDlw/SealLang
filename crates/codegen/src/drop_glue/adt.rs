@@ -46,7 +46,7 @@ impl<'ctx> GlueBuilder<'_, 'ctx> {
                     .build_struct_gep(struct_type, data, index as u32, "field"),
                 "field projection",
             )?;
-            self.call(self.glues.function_for(child)?, pointer)?;
+            self.call_child(child, pointer, None)?;
         }
         if remaining.next().is_some() {
             return Err(CodegenError::internal(format!(
@@ -168,7 +168,7 @@ impl<'ctx> GlueBuilder<'_, 'ctx> {
                     ))
                 })?;
             let pointer = self.offset(data, offset)?;
-            self.call(self.glues.function_for(child)?, pointer)?;
+            self.call_child(child, pointer, None)?;
         }
         if remaining.next().is_some() {
             return Err(CodegenError::internal(format!(

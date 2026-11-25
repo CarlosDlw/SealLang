@@ -96,6 +96,17 @@ impl<'a> Interpreter<'a> {
                             statement.span,
                         ));
                     }
+                    StatementKind::DropInPlace { .. } => {
+                        // Type checking rejects the private intrinsic in a
+                        // constant context. Reaching this arm means a frontend
+                        // invariant broke; never run a destructor here.
+                        return Err(self.error(
+                            EvalErrorKind::Internal(
+                                "`__drop_in_place` reached constant evaluation".to_owned(),
+                            ),
+                            statement.span,
+                        ));
+                    }
                     StatementKind::Drop { place, .. }
                     | StatementKind::DropRemaining { place, .. } => {
                         // A destructor is user code, and compile time may only

@@ -851,11 +851,12 @@ transfer primitives now follow this dependency order:
    `core::default`, so the operation is ordinary library code. The qualified
    `Default::default()` spelling is not part of the language; the bounded
    `T::default()` form is.
-3. `ptr::drop_in_place` reuses drop elaboration and MIR validation for a sized
-   raw place. It is `unsafe` and does not consume ownership, so it must not use
-   the `Forget` statement: running the destructor is its defining effect.
-   Slices, `str`, and trait objects need metadata-aware drop glue and wait for
-   the DST work; the current function accepts a sized `T`.
+3. `ptr::drop_in_place` reuses drop elaboration and MIR validation for a
+   sized or unsized raw place. It is `unsafe` and does not consume ownership,
+   so it must not use the `Forget` statement: running the destructor is its
+   defining effect. Unsized glue takes the data and metadata words, drops any
+   prefix fields, then iterates slice elements, skips `str` bytes, or
+   dispatches a trait-object tail through vtable slot 0.
 4. `needs_drop::<T>()` exposes the existing `TyCtxt::needs_drop` answer as a
    compile-time type query. It adds no runtime operation and no ownership rule.
 5. A `const` form of `forget` is a separate semantic extension: constant

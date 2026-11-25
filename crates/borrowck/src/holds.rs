@@ -232,6 +232,9 @@ fn transfer(
             state.clear(place);
             return;
         }
+        // A drop-in-place reads only its pointer value, which carries no loan
+        // rooted in the pointee storage.
+        StatementKind::DropInPlace { .. } => return,
     };
     if place.is_deref() {
         // Shared references are read-only; a write through one was rejected by

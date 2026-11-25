@@ -192,6 +192,14 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
         StatementKind::Forget { place } => {
             return check_forget(place, statement.span, context);
         }
+        StatementKind::DropInPlace { pointer, .. } => {
+            // The pointer is read like any other `Copy` operand. The destructor
+            // reaches the pointee through a raw pointer, which the aliasing
+            // proof already treats as unconstrained storage.
+            let unknown = operand_unknown(pointer, context);
+            check_operand(statement, pointer, context);
+            return unknown;
+        }
         StatementKind::DropRemaining { place, from } => {
             return check_drop_remaining(place, from, statement, context);
         }

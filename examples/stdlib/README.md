@@ -69,10 +69,12 @@ and verifies the shared view. The tests also cover null rejection,
 `new_unchecked`, copying a non-`Copy` pointee, and string, slice, and
 trait-object metadata.
 
-`core::ptr::drop_in_place` runs a sized value's destructor and recursive drop
-glue without deallocating its storage. The tests cover a direct destructor,
-array elements, fields, a type without a destructor, and the canonical
-`core`/`std` paths. Slices, `str`, and trait objects wait for DST drop glue.
+`core::ptr::drop_in_place` runs a value's destructor and recursive drop glue
+without deallocating its storage. The tests cover a direct destructor, array
+elements, fields, a type without a destructor, and the canonical `core`/`std`
+paths. They also cover slices, `str`, trait objects, custom DSTs with a prefix
+and a tail, empty and zero-sized tails, and a dropless DST pointer evaluated
+once.
 
 ## Allocation
 

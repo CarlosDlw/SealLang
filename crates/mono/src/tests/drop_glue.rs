@@ -60,6 +60,24 @@ fn glue_of_local<'a>(
     program.drop_glue(id)
 }
 
+/// Returns the pointee type of the first parameter of `name`.
+fn parameter_pointee(fixture: &Fixture, hir: &Hir, name: &str) -> TyId {
+    let function = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| fixture.symbol(data.name) == name)
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| panic!("no function named `{name}`"));
+    let body = hir
+        .body_of(function)
+        .unwrap_or_else(|| panic!("`{name}` has no body"));
+    let parameter = body.params[0].ty;
+    match hir.ty_ctxt().kind(parameter) {
+        seal_ty::TyKind::Ref { pointee, .. } | seal_ty::TyKind::RawPtr { pointee, .. } => pointee,
+        other => panic!("the parameter of `{name}` is `{other:?}`, not a pointer"),
+    }
+}
+
 /// Returns the rendered name of the glue's destructor instance.
 fn destructor_name(fixture: &Fixture, hir: &Hir, glue: &DropGlueEntry) -> String {
     let destructor = glue
@@ -284,6 +302,88 @@ fn a_vtable_concrete_type_has_drop_glue() {
     fixture.assert_clean();
     let table = program.vtable(VtableId::from_usize(0));
     assert!(program.drop_glue_id(table.key.concrete).is_some());
+}
+
+#[test]
+fn unsized_glue_shapes_follow_the_tail_and_the_destructor() {
+    let source = format!(
+        "{TOKEN} \
+         trait Show {{ func show(self: *Self) -> i32; }} \
+         impl Show for Token {{ func show(self: *Token) -> i32 {{ 0 }} }} \
+         struct SliceBox<T: ?Sized> {{ head: Token, tail: T }} \
+         struct Plain<T: ?Sized> {{ head: i32, tail: T }} \
+         struct Text<T: ?Sized> {{ head: Token, tail: T }} \
+         func take_slice(value: *SliceBox<[Token]>) {{ }} \
+         func take_object(value: *SliceBox<dyn Show>) {{ }} \
+         func take_text(value: *Text<str>) {{ }} \
+         func take_bare_slice(value: *[Token]) {{ }} \
+         func take_bare_object(value: *dyn Show) {{ }} \
+         func take_plain(value: *Plain<[i32]>) {{ }} \
+         func main() {{ }}"
+    );
+    let fixture = Fixture::new(&source);
+    let (hir, _mir, _program) = fixture.lower_with_destructors(&[("Token", "drop_token")]);
+    fixture.assert_clean();
+
+    let slice_box = parameter_pointee(&fixture, &hir, "take_slice");
+    let glue = crate::drop::glue_shape(&hir, slice_box).expect("the slice-box has glue");
+    let GlueChildren::DstFields { fields, tail } = glue.children else {
+        panic!("a custom DST glue lists prefix and tail, got {glue:?}")
+    };
+    assert_eq!(fields.len(), 1);
+    assert_eq!(
+        fields[0],
+        parameter_pointee(&fixture, &hir, "drop_token"),
+        "the prefix field is the declared Token"
+    );
+    assert!(tail.is_some(), "the slice tail needs its own glue");
+
+    let object_box = parameter_pointee(&fixture, &hir, "take_object");
+    let glue = crate::drop::glue_shape(&hir, object_box).expect("the dyn-box has glue");
+    let GlueChildren::DstFields { fields, tail } = glue.children else {
+        panic!("a dyn-tailed DST lists prefix and tail, got {glue:?}")
+    };
+    assert_eq!(fields.len(), 1);
+    assert!(tail.is_some(), "the dyn tail needs its own glue");
+
+    let text = parameter_pointee(&fixture, &hir, "take_text");
+    let glue = crate::drop::glue_shape(&hir, text).expect("the text DST has glue");
+    let GlueChildren::DstFields { fields, tail } = glue.children else {
+        panic!("a str-tailed DST lists prefix and no tail, got {glue:?}")
+    };
+    assert_eq!(fields.len(), 1);
+    assert_eq!(tail, None, "str is dropless");
+
+    let bare_slice = parameter_pointee(&fixture, &hir, "take_bare_slice");
+    let glue = crate::drop::glue_shape(&hir, bare_slice).expect("the slice has glue");
+    assert!(matches!(glue.children, GlueChildren::SliceElements { .. }));
+
+    let bare_object = parameter_pointee(&fixture, &hir, "take_bare_object");
+    let glue = crate::drop::glue_shape(&hir, bare_object).expect("the object has glue");
+    assert_eq!(glue.children, GlueChildren::DynObject);
+
+    let plain = parameter_pointee(&fixture, &hir, "take_plain");
+    assert!(
+        crate::drop::glue_shape(&hir, plain).is_none(),
+        "a dropless custom DST needs no glue"
+    );
+}
+
+#[test]
+fn a_custom_dst_destructor_is_part_of_its_glue() {
+    let source = format!(
+        "{TOKEN} struct Holder<T: ?Sized> {{ tail: T }} \
+         func drop_holder<T: ?Sized>(value: *Holder<T>) {{ }} \
+         func take(value: *Holder<[Token]>) {{ }} \
+         func main() {{ }}"
+    );
+    let fixture = Fixture::new(&source);
+    let (hir, _mir, _program) =
+        fixture.lower_with_destructors(&[("Token", "drop_token"), ("Holder", "drop_holder")]);
+    fixture.assert_clean();
+    let holder = parameter_pointee(&fixture, &hir, "take");
+    let glue = crate::drop::glue_shape(&hir, holder).expect("the DST has glue");
+    assert!(glue.destructor.is_some());
 }
 
 #[test]

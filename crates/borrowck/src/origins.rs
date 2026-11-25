@@ -397,6 +397,9 @@ fn transfer(
             state.clear(place);
             return;
         }
+        // Dropping a pointee in place reads only the pointer value; the
+        // pointee's origins are not copied into any destination.
+        StatementKind::DropInPlace { .. } => return,
     };
     if place.is_deref() {
         return;

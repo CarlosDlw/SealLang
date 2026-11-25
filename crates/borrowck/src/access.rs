@@ -29,6 +29,7 @@ pub(crate) fn statement_uses(statement: &Statement, uses: &mut LocalSet) {
                 uses.insert(local);
             }
         }
+        StatementKind::DropInPlace { pointer, .. } => operand_uses(pointer, uses),
         StatementKind::DropRemaining { place, from } => {
             if let Some(local) = place.local_id() {
                 uses.insert(local);

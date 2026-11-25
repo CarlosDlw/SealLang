@@ -261,7 +261,7 @@ impl<'ctx> TypeMapper<'ctx> {
     /// pair for trait objects. Opaque types and C signatures are unsized but
     /// thin. A dependent parameter must have been substituted before emission;
     /// guessing either shape here would corrupt the ABI.
-    fn pointer_type(&self, pointee: TyId) -> Result<BasicTypeEnum<'ctx>, CodegenError> {
+    pub(crate) fn pointer_type(&self, pointee: TyId) -> Result<BasicTypeEnum<'ctx>, CodegenError> {
         match self.tcx.pointer_metadata(pointee) {
             PointerMetadata::Thin => Ok(BasicTypeEnum::PointerType(self.pointer())),
             PointerMetadata::Length => Ok(BasicTypeEnum::StructType(self.fat_pointer)),

@@ -72,6 +72,18 @@ pub enum StatementKind {
         /// The value whose destruction obligation is cancelled.
         place: Place,
     },
+    /// Drops the initialized pointee behind `pointer` in place.
+    ///
+    /// The pointer is evaluated once and may be thin or fat. Nothing is moved,
+    /// deallocated, or cleared: the statement records the pointee type so drop
+    /// glue can be selected after monomorphization. A pointee that needs no
+    /// destructor has no runtime representation.
+    DropInPlace {
+        /// The `*mut T` value naming the pointee.
+        pointer: Operand,
+        /// The pointee type `T`, which may be unsized.
+        ty: seal_ty::TyId,
+    },
     /// Drops the elements `from..length` of the array in `place`, in ascending
     /// index order.
     ///
@@ -111,6 +123,15 @@ impl Statement {
     pub fn forget(place: Place, span: Span) -> Self {
         Self {
             kind: StatementKind::Forget { place },
+            span,
+        }
+    }
+
+    /// Creates a statement that drops a pointee in place.
+    #[inline]
+    pub fn drop_in_place(pointer: Operand, ty: seal_ty::TyId, span: Span) -> Self {
+        Self {
+            kind: StatementKind::DropInPlace { pointer, ty },
             span,
         }
     }

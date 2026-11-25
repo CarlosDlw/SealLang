@@ -27,6 +27,10 @@ pub fn instantiate_body(hir: &seal_hir::Hir, body: &Body, instance: Instance) ->
                 StatementKind::Assign { rvalue, .. } => substitute_rvalue(tcx, substs, rvalue),
                 // A place names storage, never a type: only operands carry types.
                 StatementKind::Drop { .. } | StatementKind::Forget { .. } => {}
+                StatementKind::DropInPlace { pointer, ty } => {
+                    substitute_operand(tcx, substs, pointer);
+                    *ty = tcx.substitute(*ty, substs);
+                }
                 StatementKind::DropRemaining { from, .. } => substitute_operand(tcx, substs, from),
             }
         }

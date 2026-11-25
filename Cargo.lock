@@ -1635,6 +1635,7 @@ dependencies = [
  "seal-target",
  "seal-ty",
  "seal-typeck",
+ "seal-version",
 ]
 
 [[package]]

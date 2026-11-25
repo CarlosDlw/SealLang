@@ -124,9 +124,10 @@ value.
 
 ## Current limits
 
-- `T` is sized. `Box<[T]>`, `Box<str>`, `Box<dyn Trait>`, and unsized fields
-  wait for the DST work. `Layout::new::<T>()` and `drop_in_place` already
-  document their sized requirement.
+- `Box` stores a sized `T`. `Box<[T]>`, `Box<str>`, `Box<dyn Trait>`, and
+  unsized fields still wait for the DST work. `drop_in_place` already accepts
+  unsized pointees; `Layout::new::<T>()` keeps its sized requirement because a
+  DST layout needs a runtime metadata word.
 - `Box` does not implement `Deref` or `DerefMut` yet. Use `as_ref`/`as_mut`
   explicitly; the dereference traits are tracked separately.
 - There is no `into_raw_with_allocator`, `from_raw_in`, `allocator` accessor, or

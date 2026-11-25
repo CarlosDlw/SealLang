@@ -12,6 +12,7 @@ mod custom_dst;
 mod deprecated;
 mod drop_builtin;
 mod drop_calls;
+mod drop_in_place;
 mod dyn_types;
 mod enums;
 mod examples;

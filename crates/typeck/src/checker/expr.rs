@@ -240,6 +240,7 @@ impl Checker<'_> {
             ExprKind::OffsetOf { ty, path } => self.check_offset_of(expr, ty, &path, span),
             ExprKind::Drop { operand } => self.check_drop(operand, span, flow),
             ExprKind::Forget { operand } => self.check_forget(operand, span, flow),
+            ExprKind::DropInPlace { pointer } => self.check_drop_in_place(pointer, span, flow),
             ExprKind::Unary { op, operand } => self.check_unary(op, operand, expected, flow, span),
             ExprKind::Binary { op, lhs, rhs } => {
                 self.check_binary(op, lhs, rhs, expected, flow, span)

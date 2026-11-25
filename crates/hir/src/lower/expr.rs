@@ -308,6 +308,8 @@ impl Lowering<'_> {
                     self.lower_raw_view_builtin(callee, &args, span)
                 } else if self.is_owned_view_builtin(callee) {
                     self.lower_owned_view_builtin(callee, &args, span)
+                } else if self.is_private_drop_in_place_builtin(callee) {
+                    self.lower_drop_in_place_call(&args, span)
                 } else if self.is_private_forget_builtin(callee) {
                     self.lower_forget_call("__forget", &args, span)
                 } else if let Some(kind) = self.lower_control_builtin(callee, &args, span) {
@@ -1786,6 +1788,51 @@ impl Lowering<'_> {
         self.interner.resolve(name) == "drop"
             && !self.value_exists(name)
             && self.scopes.lookup(name).is_none()
+    }
+
+    /// Returns `true` when `callee` is the core-private `__drop_in_place`
+    /// builtin.
+    ///
+    /// Like `__forget`, the name exists only while lowering the `core`
+    /// package. The public `core::ptr::drop_in_place` wrapper calls it, and no
+    /// user package can reach it: outside `core` the name is an ordinary
+    /// unresolved function name.
+    fn is_private_drop_in_place_builtin(&self, callee: AstExprId) -> bool {
+        let AstExprKind::Path {
+            name, args: None, ..
+        } = self.ast.expr(callee).kind
+        else {
+            return false;
+        };
+        self.is_core_package()
+            && self.interner.resolve(name) == "__drop_in_place"
+            && !self.value_exists(name)
+            && self.scopes.lookup(name).is_none()
+    }
+
+    /// Lowers the one pointer argument of `__drop_in_place`.
+    fn lower_drop_in_place_call(&mut self, args: &[AstExprId], span: Span) -> ExprKind {
+        match args {
+            [pointer] => ExprKind::DropInPlace {
+                pointer: self.lower_expr(*pointer),
+            },
+            _ => {
+                self.error(
+                    codes::E3008,
+                    span,
+                    format!(
+                        "`__drop_in_place` takes exactly one argument, but {} were supplied",
+                        args.len()
+                    ),
+                )
+                .help("pass the pointer whose pointee is dropped")
+                .emit();
+                for arg in args {
+                    self.lower_expr(*arg);
+                }
+                ExprKind::Error
+            }
+        }
     }
 
     /// Returns `true` when `callee` is the core-private `__forget` builtin.

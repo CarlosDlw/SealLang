@@ -169,6 +169,10 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                         // changes ownership and drop-flag state in MIR.
                         continue;
                     }
+                    StatementKind::DropInPlace { pointer, ty } => {
+                        self.emit_drop_in_place(pointer, *ty)?;
+                        continue;
+                    }
                     StatementKind::DropRemaining { place, from } => {
                         self.emit_drop_remaining(place, from)?;
                         continue;
@@ -217,6 +221,25 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             "drop glue call",
         )?;
         Ok(())
+    }
+
+    /// Emits the glue call for a `DropInPlace` statement.
+    ///
+    /// The pointer operand is loaded once. A sized pointee uses the existing
+    /// one-argument glue; an unsized pointee splits the pointer into its data
+    /// and metadata words and passes both, so `str`, slices, trait objects, and
+    /// custom DSTs share the same ABI. A dropless pointee emits no call.
+    fn emit_drop_in_place(
+        &self,
+        pointer: &seal_mir::Operand,
+        ty: TyId,
+    ) -> Result<(), CodegenError> {
+        if !self.tcx.needs_drop(ty) {
+            return Ok(());
+        }
+        let value = self.load_operand(pointer)?;
+        let (data, metadata) = self.pointer_parts(value, ty)?;
+        self.drop_glues.call(self.builder, ty, data, metadata)
     }
 
     /// Emits the element loop of a `DropRemaining` statement.

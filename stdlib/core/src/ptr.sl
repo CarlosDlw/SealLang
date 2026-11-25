@@ -102,9 +102,10 @@ impl<T: ?Sized> NonNull<T> {
 /// alias while this exclusive reference is live. After the call, the value must
 /// not be read, moved, or dropped again unless it is reinitialized first.
 ///
-/// Currently `T` must be `Sized`. Slices, `str`, and trait objects need drop
-/// glue that reads length or vtable metadata; that dispatch depends on DST drop
-/// glue and is not part of this operation yet.
-public unsafe func drop_in_place<T>(pointer: *mut T) {
-  unsafe { drop(*(pointer as *raw mut T)) }
+/// `T` may be `?Sized`. Slices and custom DSTs drop every tail element, `str`
+/// drops only the prefix and the container destructor, and a trait object or
+/// `dyn` tail dispatches through its vtable. The pointer is evaluated once and
+/// its metadata word is preserved for the whole drop glue.
+public unsafe func drop_in_place<T: ?Sized>(pointer: *mut T) {
+  unsafe { __drop_in_place(pointer); }
 }

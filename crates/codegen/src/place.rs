@@ -5,6 +5,7 @@
 //! projections through a fat pointer or into a slice preserve the metadata the
 //! language type requires.
 
+use inkwell::builder::{Builder, BuilderError};
 use inkwell::values::{BasicValueEnum, PointerValue};
 use seal_llvm_ffi::gep;
 use seal_mir::{Place, Projection};
@@ -12,6 +13,7 @@ use seal_ty::{PointerMetadata, TyId, TyKind};
 
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
+use crate::types::TypeMapper;
 
 /// The address and metadata of a projected place.
 ///
@@ -21,6 +23,43 @@ pub(crate) struct PlaceParts<'ctx> {
     pub(crate) data: PointerValue<'ctx>,
     pub(crate) metadata: Option<BasicValueEnum<'ctx>>,
     pub(crate) ty: TyId,
+}
+
+/// Builds a fat pointer from its data and metadata words.
+///
+/// Shared by function lowering and drop glue, so a destructor call and a
+/// coercion construct the exact same `{ data, metadata }` struct.
+pub(crate) fn build_fat_pointer_value<'ctx>(
+    builder: &Builder<'ctx>,
+    mapper: &TypeMapper<'ctx>,
+    ty: TyId,
+    data: PointerValue<'ctx>,
+    metadata: BasicValueEnum<'ctx>,
+    data_name: &str,
+    metadata_name: &str,
+) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+    let build = |result: Result<inkwell::values::AggregateValueEnum<'ctx>, BuilderError>,
+                 operation: &str| {
+        result
+            .map_err(|error| CodegenError::internal(format!("cannot build {operation}: {error:?}")))
+            .and_then(|value| match value {
+                inkwell::values::AggregateValueEnum::StructValue(value) => Ok(value),
+                other => Err(CodegenError::internal(format!(
+                    "fat pointer construction produced {other:?}"
+                ))),
+            })
+    };
+    let fat_type = mapper.basic(ty)?.into_struct_type();
+    let fat = fat_type.get_undef();
+    let fat = build(
+        builder.build_insert_value(fat, data, 0, data_name),
+        data_name,
+    )?;
+    let fat = build(
+        builder.build_insert_value(fat, metadata, 1, metadata_name),
+        metadata_name,
+    )?;
+    Ok(fat.into())
 }
 
 impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
@@ -251,7 +290,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     }
 
     /// Splits a loaded pointer value into its data and metadata words.
-    fn pointer_parts(
+    pub(crate) fn pointer_parts(
         &self,
         pointer: BasicValueEnum<'ctx>,
         pointee: TyId,
@@ -302,31 +341,15 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         data_name: &str,
         metadata_name: &str,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
-        let fat_type = self.mapper.basic(ty)?.into_struct_type();
-        let mut fat = fat_type.get_undef();
-        let next = self.build(
-            self.builder.build_insert_value(fat, data, 0, data_name),
+        build_fat_pointer_value(
+            self.builder,
+            self.mapper,
+            ty,
+            data,
+            metadata,
             data_name,
-        )?;
-        fat = match next {
-            inkwell::values::AggregateValueEnum::StructValue(value) => value,
-            other => {
-                return Err(CodegenError::internal(format!(
-                    "fat pointer construction produced {other:?}"
-                )));
-            }
-        };
-        let next = self.build(
-            self.builder
-                .build_insert_value(fat, metadata, 1, metadata_name),
             metadata_name,
-        )?;
-        match next {
-            inkwell::values::AggregateValueEnum::StructValue(value) => Ok(value.into()),
-            other => Err(CodegenError::internal(format!(
-                "fat pointer construction produced {other:?}"
-            ))),
-        }
+        )
     }
 
     /// Returns the address `offset` bytes past `pointer`.

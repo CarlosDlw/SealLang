@@ -134,6 +134,10 @@ fn transfer(context: &Context<'_>, statement: &Statement, state: &mut InitPaths<
             drop_place(context, place, state);
             return;
         }
+        StatementKind::DropInPlace { pointer, .. } => {
+            move_operand(pointer, state);
+            return;
+        }
         StatementKind::DropRemaining { place, from } => {
             move_operand(from, state);
             drop_place(context, place, state);

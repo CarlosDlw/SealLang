@@ -3,23 +3,50 @@
 //! A custom dynamically sized struct has a static prefix and a tail whose
 //! layout depends on the pointer's metadata word. Every consumer that needs a
 //! tail address, a value size, or a value alignment goes through this module,
-//! so the formula exists once.
+//! so the formula exists once. Drop glue builds the same [`RuntimeLayout`] as
+//! field projection and `size_of_val`/`align_of_val`.
 
 use inkwell::IntPredicate;
+use inkwell::builder::{Builder, BuilderError};
+use inkwell::context::Context;
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use seal_layout::{DstLayout, VtableLayout, VtableSlot};
 use seal_llvm_ffi::gep;
-use seal_ty::{TyId, TyKind};
+use seal_ty::{TyCtxt, TyId, TyKind};
 
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
+use crate::types::TypeMapper;
 
-impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
+/// Shared builder for metadata-dependent layout operations.
+pub(crate) struct RuntimeLayout<'a, 'ctx> {
+    context: &'ctx Context,
+    builder: &'a Builder<'ctx>,
+    mapper: &'a TypeMapper<'ctx>,
+    tcx: &'a TyCtxt,
+}
+
+impl<'a, 'ctx> RuntimeLayout<'a, 'ctx> {
+    /// Creates the helper for one function or glue body.
+    pub(crate) fn new(
+        context: &'ctx Context,
+        builder: &'a Builder<'ctx>,
+        mapper: &'a TypeMapper<'ctx>,
+        tcx: &'a TyCtxt,
+    ) -> Self {
+        Self {
+            context,
+            builder,
+            mapper,
+            tcx,
+        }
+    }
+
     /// Returns the runtime size and alignment of `ty` for `metadata`.
     ///
     /// `metadata` is the length or vtable word paired with the value's data
     /// address. A sized type has a static layout and ignores the word.
-    pub(crate) fn dynamic_value_layout(
+    pub(crate) fn value_layout(
         &self,
         ty: TyId,
         metadata: BasicValueEnum<'ctx>,
@@ -76,18 +103,18 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     }
 
     /// Returns the address of a custom DST's trailing field.
-    pub(crate) fn dynamic_tail_offset(
+    pub(crate) fn tail_offset(
         &self,
         data: PointerValue<'ctx>,
         dst: &DstLayout,
         metadata: BasicValueEnum<'ctx>,
     ) -> Result<PointerValue<'ctx>, CodegenError> {
-        let (_, tail_align) = self.dynamic_value_layout(dst.tail, metadata)?;
+        let (_, tail_align) = self.value_layout(dst.tail, metadata)?;
         let prefix_size = self
             .mapper
             .usize_type()?
             .const_int(dst.prefix_layout.size(), false);
-        let offset = self.round_up_runtime(prefix_size, tail_align)?;
+        let offset = self.round_up(prefix_size, tail_align)?;
         self.build(
             gep(self.builder, data, self.context.i8_type(), &[offset], true),
             "tail field pointer",
@@ -100,9 +127,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         metadata: BasicValueEnum<'ctx>,
     ) -> Result<(IntValue<'ctx>, IntValue<'ctx>), CodegenError> {
         let usize_ty = self.mapper.usize_type()?;
-        let (tail_size, tail_align) = self.dynamic_value_layout(dst.tail, metadata)?;
+        let (tail_size, tail_align) = self.value_layout(dst.tail, metadata)?;
         let prefix_size = usize_ty.const_int(dst.prefix_layout.size(), false);
-        let tail_offset = self.round_up_runtime(prefix_size, tail_align)?;
+        let tail_offset = self.round_up(prefix_size, tail_align)?;
         let align = self
             .build(
                 self.builder.build_select(
@@ -127,7 +154,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 .build_int_add(tail_offset, tail_size, "dst end"),
             "dst end",
         )?;
-        let size = self.round_up_runtime(end, align)?;
+        let size = self.round_up(end, align)?;
         Ok((size, align))
     }
 
@@ -151,7 +178,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             .into_int_value())
     }
 
-    fn round_up_runtime(
+    fn round_up(
         &self,
         value: IntValue<'ctx>,
         align: IntValue<'ctx>,
@@ -177,5 +204,37 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 .build_and(biased, negative_align, "rounded offset"),
             "rounded offset",
         )
+    }
+
+    fn build<T>(
+        &self,
+        result: Result<T, BuilderError>,
+        operation: &str,
+    ) -> Result<T, CodegenError> {
+        result
+            .map_err(|error| CodegenError::internal(format!("cannot build {operation}: {error:?}")))
+    }
+}
+
+impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
+    /// Returns the runtime size and alignment of `ty` for `metadata`.
+    pub(crate) fn dynamic_value_layout(
+        &self,
+        ty: TyId,
+        metadata: BasicValueEnum<'ctx>,
+    ) -> Result<(IntValue<'ctx>, IntValue<'ctx>), CodegenError> {
+        RuntimeLayout::new(self.context, self.builder, self.mapper, self.tcx)
+            .value_layout(ty, metadata)
+    }
+
+    /// Returns the address of a custom DST's trailing field.
+    pub(crate) fn dynamic_tail_offset(
+        &self,
+        data: PointerValue<'ctx>,
+        dst: &DstLayout,
+        metadata: BasicValueEnum<'ctx>,
+    ) -> Result<PointerValue<'ctx>, CodegenError> {
+        RuntimeLayout::new(self.context, self.builder, self.mapper, self.tcx)
+            .tail_offset(data, dst, metadata)
     }
 }
