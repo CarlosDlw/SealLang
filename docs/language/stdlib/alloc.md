@@ -107,3 +107,28 @@ counting allocator and a refusing allocator, then exercises both through a
 generic `A: Allocator` helper. The trait does not replace the global functions
 above: it is the extension point for owning containers and for allocators with
 different policies.
+
+### `Global`
+
+`Global` is the standard zero-sized backend over the runtime system heap. It
+forwards `allocate` to `alloc` and `deallocate` to `dealloc`, so it has the same
+alignment, allocation-failure, and zero-size behavior as those functions while
+fitting the generic `Allocator` contract:
+
+```seal
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::alloc::Layout;
+
+let mut global = Global {};
+let layout = Layout::new::<u64>();
+match unsafe { global.allocate(layout) } {
+  Result::Ok(pointer) => unsafe { global.deallocate(pointer, layout); },
+  Result::Err(_) => {}
+}
+```
+
+`Global` carries no state, so `size_of::<Global>()` is zero. A generic function
+with `A: Allocator` can receive `Global` and another backend through the same
+signature. The backend does not change the ownership obligations of the caller:
+the returned block is still released exactly once with its creating layout.

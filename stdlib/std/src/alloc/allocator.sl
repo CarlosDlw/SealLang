@@ -12,7 +12,8 @@ use core::result::Result;
 ///
 /// The methods are `unsafe` because the caller must keep the allocation
 /// contract. An implementation must never panic, abort, or report a null
-/// pointer as a successful allocation.
+/// pointer as a successful allocation. [`Global`] is the standard zero-sized
+/// backend over the runtime heap.
 public trait Allocator {
   /// Allocates one uninitialized block for `layout`.
   ///

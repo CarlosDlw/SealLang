@@ -55,6 +55,7 @@ stdlib/
             ├── buffer.sl
             ├── error.sl
             ├── ffi.sl
+            ├── global.sl
             ├── heap.sl
             └── layout.sl
 ```
@@ -70,8 +71,8 @@ exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Default`, `Option`, and `Result` from its prelude, and exposes
 its own `alloc` module. `std::alloc` contains the
 validated layout and error types, the private runtime ABI declarations, the
-unsafe allocation wrappers, the `Allocator` backend contract, and `RawBuffer`;
-the module files are listed in
+unsafe allocation wrappers, the `Allocator` backend contract, `Global`, and
+`RawBuffer`; the module files are listed in
 `std/seal.toml` under
 `[package.api] expose = ["root", "prelude", "alloc"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
@@ -86,7 +87,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "c5af4f76b3f54e245a60c3bf3e34901299f0bfb75772916d0625522a6cae4335"
+digest = "b1fe7f4c3aec6b5a73532ad05abff4a83c1cadc783a3da4afdf3eb471439ad91"
 
 [prelude]
 std = "std::prelude"
@@ -162,7 +163,7 @@ of every package:
   "stdlib": {
     "language": "0.1",
     "version": "0.1.0",
-    "digest": "c5af4f76..."
+    "digest": "b1fe7f4c..."
   },
   "packages": [
     {

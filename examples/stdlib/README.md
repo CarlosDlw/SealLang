@@ -79,16 +79,18 @@ array elements, fields, a type without a destructor, and the canonical
 `std::alloc` is the hosted allocation layer above the runtime heap. It exposes
 validated `Layout` values, `AllocError`, the unsafe `alloc`, `alloc_zeroed`,
 `realloc`, and `dealloc` functions, the unsafe `Allocator` backend contract,
-and `RawBuffer`, the non-`Copy` owner of an untyped block. Allocation failure
-is returned as a value; `dealloc` requires the exact layout that created the
-block, and a Seal block must never be passed to C `free`.
+the zero-sized `Global` backend, and `RawBuffer`, the non-`Copy` owner of an
+untyped block. Allocation failure is returned as a value; `dealloc` requires
+the exact layout that created the block, and a Seal block must never be passed
+to C `free`.
 
 The main program allocates a 16-byte `RawBuffer`, writes into it, grows it to
 32 bytes while preserving the prefix and 8-byte alignment, and drops it. The
 tests cover `Layout` validation, zero-size behavior, aligned and zeroed
 allocation, reallocation growth and shrink, failure preservation, ownership
-moves, repeated resize/drop loops, and the `Allocator` contract through generic
-bounds, custom state, zero-size allocation, and deterministic failure.
+moves, repeated resize/drop loops, the `Allocator` contract through generic
+bounds, custom state, zero-size allocation, and deterministic failure, and the
+`Global` backend through generic dispatch, alignment, and zero-size allocation.
 `RawBuffer` exposes only a raw pointer, so every pointer access in the tests
 stays inside `unsafe`.
 
@@ -104,7 +106,7 @@ canonical propagation, the complete `Option` and `Result` method surface,
 string ranges, UTF-8 validation, safe view construction, iteration, search,
 splitting, Unicode whitespace trimming, ASCII case comparison, `mem` utilities,
 `NonNull` construction and views, allocation layout validation, raw allocation
-and reallocation, the `Allocator` contract, `RawBuffer` ownership, and drop
-behavior. The CLI integration
+and reallocation, the `Allocator` contract, the `Global` backend, `RawBuffer`
+ownership, and drop behavior. The CLI integration
 tests also assert that each extractor panics with its documented message and
 status `101`.

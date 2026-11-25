@@ -41,7 +41,9 @@ generic `?Sized` parameters, and empty values. It exits `0`.
 [`064_allocator.sl`](064_allocator.sl) is the allocator-backend tour: a
 counting allocator, a refusing allocator, generic `A: Allocator` dispatch,
 zero-size allocation, explicit deallocation, and failure as a value. It exits
-`0`.
+`0`. [`065_global_allocator.sl`](065_global_allocator.sl) is the `Global`
+backend tour: a zero-sized allocator, generic dispatch, aligned blocks,
+zero-size allocation, and explicit deallocation. It exits `0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
