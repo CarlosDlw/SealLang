@@ -34,7 +34,7 @@ the compiler.
 | [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, and `drop_in_place` |
-| [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation, `Allocator`, `Global`, and `RawBuffer` |
+| [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 
 ## Paths and identity
 
@@ -76,6 +76,7 @@ std::mem::MaybeUninit<T>
 std::alloc::Layout
 std::alloc::Allocator
 std::alloc::Global
+std::alloc::TestAllocator
 std::alloc::RawBuffer
 ```
 
@@ -173,6 +174,9 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
 - [`examples/065_global_allocator.sl`](../../../examples/065_global_allocator.sl)
   exercises the zero-sized `Global` backend, generic dispatch, alignment, and
   zero-size allocation.
+- [`examples/066_test_allocator.sl`](../../../examples/066_test_allocator.sl)
+  exercises deterministic allocation failure, live-block accounting, rollback,
+  and zero-size attempts.
 - [`examples/stdlib`](../../../examples/stdlib/) selects `std`, uses the hosted
   prelude, and exercises the `core::default`, `core::str`, `core::ptr`,
   `core::mem`, `Default`, `Option`, and `Result` surfaces from its main program

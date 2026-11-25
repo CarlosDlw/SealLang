@@ -44,6 +44,9 @@ zero-size allocation, explicit deallocation, and failure as a value. It exits
 `0`. [`065_global_allocator.sl`](065_global_allocator.sl) is the `Global`
 backend tour: a zero-sized allocator, generic dispatch, aligned blocks,
 zero-size allocation, and explicit deallocation. It exits `0`.
+[`066_test_allocator.sl`](066_test_allocator.sl) is the deterministic-failure
+tour: injected failures, live-block accounting, rollback preservation, and
+zero-size attempts. It exits `0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

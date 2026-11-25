@@ -132,3 +132,39 @@ match unsafe { global.allocate(layout) } {
 with `A: Allocator` can receive `Global` and another backend through the same
 signature. The backend does not change the ownership obligations of the caller:
 the returned block is still released exactly once with its creating layout.
+
+### `TestAllocator`
+
+`TestAllocator` is a deterministic testing backend. Successful allocations use
+the runtime heap, but the configured failure happens before the heap is touched,
+so failure paths do not depend on host memory pressure.
+
+```seal
+use std::alloc::Allocator;
+use std::alloc::Layout;
+use std::alloc::TestAllocator;
+
+let mut allocator = TestAllocator::failing_after(1);
+let layout = Layout::new::<u64>();
+let first = unsafe { allocator.allocate(layout) };
+let second = unsafe { allocator.allocate(layout) };
+
+// `first` is `Ok`; `second` is `Err`. The first block is still live and must
+// be released with its original layout.
+match first {
+  Result::Ok(pointer) => unsafe { allocator.deallocate(pointer, layout); },
+  Result::Err(_) => {}
+}
+match second {
+  Result::Ok(_) => {}
+  Result::Err(_) => {}
+}
+```
+
+`TestAllocator::new()` never injects a failure. `failing_after(n)` allows `n`
+successful allocations and then fails every later attempt; `failing_after(0)`
+fails the first allocation. The accessors `attempts`, `allocations`,
+`deallocations`, `failures`, and `live_blocks` expose the accounting. Zero-size
+allocations consume the same attempt budget and still return a non-null aligned
+dangling pointer. [`examples/066_test_allocator.sl`](../../../examples/066_test_allocator.sl)
+is the runnable tour.

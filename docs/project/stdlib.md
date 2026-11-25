@@ -57,7 +57,8 @@ stdlib/
             ├── ffi.sl
             ├── global.sl
             ├── heap.sl
-            └── layout.sl
+            ├── layout.sl
+            └── test_allocator.sl
 ```
 
 Every package directory contains its own `seal.toml` and source tree. `core`
@@ -71,8 +72,8 @@ exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Default`, `Option`, and `Result` from its prelude, and exposes
 its own `alloc` module. `std::alloc` contains the
 validated layout and error types, the private runtime ABI declarations, the
-unsafe allocation wrappers, the `Allocator` backend contract, `Global`, and
-`RawBuffer`; the module files are listed in
+unsafe allocation wrappers, the `Allocator` backend contract, `Global`,
+`TestAllocator`, and `RawBuffer`; the module files are listed in
 `std/seal.toml` under
 `[package.api] expose = ["root", "prelude", "alloc"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
@@ -87,7 +88,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "b1fe7f4c3aec6b5a73532ad05abff4a83c1cadc783a3da4afdf3eb471439ad91"
+digest = "012a5e2b5fc6827d77405ea6b2d993caf9e9b8618eef9a13bcde70bacb27a0bf"
 
 [prelude]
 std = "std::prelude"
@@ -163,7 +164,7 @@ of every package:
   "stdlib": {
     "language": "0.1",
     "version": "0.1.0",
-    "digest": "b1fe7f4c..."
+    "digest": "012a5e2b..."
   },
   "packages": [
     {
