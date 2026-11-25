@@ -128,6 +128,47 @@ func main() -> i32 { \
 }
 
 #[test]
+fn value_layout_queries_read_slice_string_and_vtable_metadata() {
+    let source = "\
+trait Shape { func area(self: *Self) -> i32; } \
+struct Wide { high: u64, low: u32 } \
+impl Shape for Wide { func area(self: *Wide) -> i32 { (*self).low as i32 } } \
+static WORD: u64 = 0; \
+const WORD_SIZE: usize = size_of_val(&WORD); \
+const TEXT_SIZE: usize = size_of_val(\"seal\"); \
+const SLICE_SIZE: usize = size_of_val(&[1u32, 2, 3][..]); \
+func bytes_of<T: ?Sized>(value: *T) -> usize { size_of_val(value) } \
+func main() -> i32 { \
+  let mut score = 0; \
+  let value = 1u64; \
+  if size_of_val(&value) == 8 { score += 1; } \
+  if align_of_val(&value) == 8 { score += 2; } \
+  let values = [1u32, 2, 3]; \
+  let slice: *[u32] = &values; \
+  if size_of_val(slice) == 12 { score += 4; } \
+  if align_of_val(slice) == 4 { score += 8; } \
+  if bytes_of(slice) == 12 { score += 16; } \
+  let text: *str = \"seal\"; \
+  if size_of_val(text) == 4 { score += 32; } \
+  if align_of_val(text) == 1 { score += 64; } \
+  let wide = Wide { high: 1, low: 2 }; \
+  let object: *dyn Shape = &wide; \
+  if size_of_val(object) == 16 { score += 128; } \
+  if align_of_val(object) == 8 { score += 256; } \
+  let raw: *raw [u32] = slice as *raw [u32]; \
+  if size_of_val(raw) == 12 { score += 512; } \
+  if WORD_SIZE == 8 && TEXT_SIZE == 4 { score += 1024; } \
+  if SLICE_SIZE == 12 { score += 2048; } \
+  let empty_text: *str = \"\"; \
+  if size_of_val(empty_text) == 0 && align_of_val(empty_text) == 1 { score += 4096; } \
+  let empty: *[u32] = &values[0..0]; \
+  if size_of_val(empty) == 0 && align_of_val(empty) == 4 { score += 8192; } \
+  if score == 16383 { 0 } else { score } \
+}";
+    assert_returns(source, 0);
+}
+
+#[test]
 fn type_queries_are_available_in_constant_initializers() {
     let source = "\
 const NAME: *str = type_name::<i32>(); \

@@ -1354,6 +1354,12 @@ impl<'a> BodyLowering<'a> {
                     );
                 }
             }
+            ExprKind::SizeOfVal { operand } => {
+                self.lower_value_layout(expr, dest, span, operand, TypeInfoKind::SizeOfVal);
+            }
+            ExprKind::AlignOfVal { operand } => {
+                self.lower_value_layout(expr, dest, span, operand, TypeInfoKind::AlignOfVal);
+            }
             ExprKind::NeedsDrop { ty } => {
                 if let Some(dest) = dest {
                     let result_ty = self.expr_ty(expr);
@@ -2768,6 +2774,41 @@ impl<'a> BodyLowering<'a> {
     /// A move transfers ownership, which equality must not do. Converting the
     /// move into a `Copy` of the same place keeps the operand's owner
     /// responsible for its drop while still yielding the value.
+    /// Lowers `size_of_val(value)` or `align_of_val(value)`.
+    ///
+    /// The operand is evaluated once and kept as the pointer argument. `ty` is
+    /// its pointee, because monomorphization and the value layout queries both
+    /// reason about the value rather than the pointer.
+    fn lower_value_layout(
+        &mut self,
+        expr: HirExprId,
+        dest: Option<Place>,
+        span: Span,
+        operand: HirExprId,
+        query: TypeInfoKind,
+    ) {
+        let arg = self.lower_operand(operand);
+        let pointer_ty = self.expr_ty(operand);
+        let ty = match self.hir.ty_ctxt().kind(pointer_ty) {
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
+            _ => return,
+        };
+        if let Some(dest) = dest {
+            let result_ty = self.expr_ty(expr);
+            self.assign_rvalue(
+                dest,
+                Rvalue::TypeInfo {
+                    query,
+                    ty,
+                    path: Vec::new(),
+                    arg: Some(arg),
+                    result_ty,
+                },
+                span,
+            );
+        }
+    }
+
     fn lower_operand_for(&mut self, expr: HirExprId, read: bool) -> Operand {
         let operand = self.lower_operand(expr);
         match operand {

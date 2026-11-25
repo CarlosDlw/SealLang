@@ -1011,7 +1011,9 @@ impl Reachability<'_> {
             }
             ExprKind::Panic { message } => self.check_expr(message),
             ExprKind::Exit { code } => self.check_expr(code),
-            ExprKind::TypeOf { operand } => self.check_expr(operand),
+            ExprKind::TypeOf { operand }
+            | ExprKind::SizeOfVal { operand }
+            | ExprKind::AlignOfVal { operand } => self.check_expr(operand),
             ExprKind::TypeName { .. }
             | ExprKind::SizeOf { .. }
             | ExprKind::AlignOf { .. }

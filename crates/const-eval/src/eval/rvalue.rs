@@ -3,6 +3,97 @@
 use super::*;
 
 impl<'a> Interpreter<'a> {
+    /// Returns the runtime size and alignment of a value of `ty`.
+    ///
+    /// A sized value uses the target layout directly. An unsized value reads
+    /// the length or vtable stored in its pointer and combines that metadata
+    /// with the element or concrete layout.
+    fn value_layout(
+        &self,
+        ty: TyId,
+        value: &ConstValue,
+        span: Span,
+    ) -> Result<(u64, u64), EvalError> {
+        if self.tcx.is_sized(ty) {
+            let layout = self
+                .layout
+                .layout_of(ty)
+                .map_err(|error| self.error(EvalErrorKind::Internal(error.to_string()), span))?;
+            return Ok((layout.size(), layout.align()));
+        }
+        match self.tcx.kind(ty) {
+            TyKind::Str => {
+                let length = match value {
+                    ConstValue::Str { value, .. } | ConstValue::RawStr { value, .. } => {
+                        self.interner.resolve(*value).len() as u64
+                    }
+                    _ => {
+                        return Err(self.error(
+                            EvalErrorKind::Internal(
+                                "a string layout query received a non-string pointer".to_owned(),
+                            ),
+                            span,
+                        ));
+                    }
+                };
+                Ok((length, 1))
+            }
+            TyKind::Slice { element } => {
+                let length = match value {
+                    ConstValue::Slice { length, .. } | ConstValue::RawSlice { length, .. } => {
+                        *length
+                    }
+                    _ => {
+                        return Err(self.error(
+                            EvalErrorKind::Internal(
+                                "a slice layout query received a non-slice pointer".to_owned(),
+                            ),
+                            span,
+                        ));
+                    }
+                };
+                let layout = self.layout.layout_of(element).map_err(|error| {
+                    self.error(EvalErrorKind::Internal(error.to_string()), span)
+                })?;
+                let size = layout.size().checked_mul(length).ok_or_else(|| {
+                    self.error(
+                        EvalErrorKind::Internal(
+                            "a slice layout is larger than the address space".to_owned(),
+                        ),
+                        span,
+                    )
+                })?;
+                Ok((size, layout.align()))
+            }
+            TyKind::Dyn { .. } => {
+                let concrete = match value {
+                    ConstValue::Dyn { concrete, .. } | ConstValue::RawDyn { concrete, .. } => {
+                        *concrete
+                    }
+                    _ => {
+                        return Err(self.error(
+                            EvalErrorKind::Internal(
+                                "a trait-object layout query received a non-object pointer"
+                                    .to_owned(),
+                            ),
+                            span,
+                        ));
+                    }
+                };
+                let layout = self.layout.layout_of(concrete).map_err(|error| {
+                    self.error(EvalErrorKind::Internal(error.to_string()), span)
+                })?;
+                Ok((layout.size(), layout.align()))
+            }
+            _ => Err(self.error(
+                EvalErrorKind::Internal(
+                    "a value layout query reached an unsupported pointee".to_owned(),
+                ),
+                span,
+            )),
+        }
+    }
+
     pub(super) fn eval_rvalue(
         &mut self,
         rvalue: &Rvalue,
@@ -148,9 +239,10 @@ impl<'a> Interpreter<'a> {
                 arg,
                 ..
             } => {
-                if let Some(arg) = arg {
-                    self.read_operand(arg, span)?;
-                }
+                let value = match arg {
+                    Some(arg) => Some(self.read_operand(arg, span)?),
+                    None => None,
+                };
                 match query {
                     TypeInfoKind::Name => {
                         let name = self.tcx.display_with(*ty, self.interner).to_string();
@@ -180,6 +272,26 @@ impl<'a> Interpreter<'a> {
                         })?;
                         Ok(ConstValue::Int {
                             bits: u128::from(offset),
+                            ty: destination,
+                        })
+                    }
+                    TypeInfoKind::SizeOfVal | TypeInfoKind::AlignOfVal => {
+                        let value = value.ok_or_else(|| {
+                            self.error(
+                                EvalErrorKind::Internal(
+                                    "a value layout query has no pointer argument".to_owned(),
+                                ),
+                                span,
+                            )
+                        })?;
+                        let (size, align) = self.value_layout(*ty, &value, span)?;
+                        let bits = if matches!(query, TypeInfoKind::SizeOfVal) {
+                            size
+                        } else {
+                            align
+                        };
+                        Ok(ConstValue::Int {
+                            bits: u128::from(bits),
                             ty: destination,
                         })
                     }

@@ -343,6 +343,16 @@ pub enum ExprKind {
         /// The type whose byte alignment is produced.
         ty: TyId,
     },
+    /// The built-in `size_of_val(value)`.
+    SizeOfVal {
+        /// The pointer to the value whose byte size is produced.
+        operand: HirExprId,
+    },
+    /// The built-in `align_of_val(value)`.
+    AlignOfVal {
+        /// The pointer to the value whose byte alignment is produced.
+        operand: HirExprId,
+    },
     /// The built-in `needs_drop::<T>()`.
     NeedsDrop {
         /// The type whose drop glue is queried.

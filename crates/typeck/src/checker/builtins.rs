@@ -7,9 +7,10 @@
 //! so a side effect in the value expression is not silently skipped.
 
 use seal_ast::BinaryOp;
+use seal_error_codes as codes;
 use seal_hir::HirExprId;
 use seal_span::Span;
-use seal_ty::TyId;
+use seal_ty::{TyId, TyKind};
 
 use super::Checker;
 use super::flow::Flow;
@@ -59,6 +60,61 @@ impl Checker<'_> {
             return self.error_ty();
         }
         self.bool_ty()
+    }
+
+    /// Checks `size_of_val(value)` and `align_of_val(value)` as `usize`.
+    ///
+    /// The operand must be a reference or raw pointer. Its pointee may be
+    /// sized, `str`, a slice, a trait object, or a relaxed parameter; the
+    /// concrete answer is computed after monomorphization. Opaque types and C
+    /// signatures have no runtime layout even though their pointers are thin.
+    pub(super) fn check_value_layout(
+        &mut self,
+        operand: HirExprId,
+        span: Span,
+        name: &str,
+        flow: &mut Flow,
+    ) -> TyId {
+        let pointer = self.infer_expr(operand, None, flow);
+        if self.is_error(pointer) {
+            return self.error_ty();
+        }
+        let pointee = match self.hir.ty_ctxt().kind(pointer) {
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
+            _ => {
+                self.error(
+                    codes::E3118,
+                    span,
+                    format!(
+                        "`{name}` requires a reference or raw pointer, found `{}`",
+                        self.ty_text(pointer)
+                    ),
+                )
+                .help("pass a pointer, as in `&value`, `*str`, or `*[T]`")
+                .emit();
+                return self.error_ty();
+            }
+        };
+        if self.is_error(pointee) {
+            return self.error_ty();
+        }
+        if matches!(
+            self.hir.ty_ctxt().kind(pointee),
+            TyKind::Opaque { .. } | TyKind::FnSig(_)
+        ) {
+            self.error(
+                codes::E3118,
+                span,
+                format!(
+                    "`{name}` cannot inspect `{}`, which has no runtime layout",
+                    self.ty_text(pointee)
+                ),
+            )
+            .help("C owns the layout of an opaque type or function signature")
+            .emit();
+            return self.error_ty();
+        }
+        self.usize_ty()
     }
 
     /// Checks `type_of(value)` and types it as `*str`.

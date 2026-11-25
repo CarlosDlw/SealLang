@@ -72,9 +72,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 query,
                 ty,
                 path,
+                arg,
                 result_ty,
-                ..
-            } => self.type_info(*query, *ty, path, *result_ty),
+            } => self.type_info(*query, *ty, path, arg.as_ref(), *result_ty),
             Rvalue::Binary { op, lhs, rhs, span } => {
                 let ty = self.operand_type(lhs)?;
                 let lhs = self.load_operand(lhs)?;

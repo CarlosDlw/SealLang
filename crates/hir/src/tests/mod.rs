@@ -47,5 +47,6 @@ mod type_aliases;
 mod types;
 mod unions;
 mod unsafe_functions;
+mod value_layout;
 mod while_let;
 mod wrappers;

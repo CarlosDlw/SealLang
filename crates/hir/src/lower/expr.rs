@@ -1157,6 +1157,8 @@ impl Lowering<'_> {
             "type_of" => Some(self.lower_type_of_builtin(&type_args, args, span)),
             "size_of" => Some(self.lower_type_layout_builtin(&type_args, args, span, true)),
             "align_of" => Some(self.lower_type_layout_builtin(&type_args, args, span, false)),
+            "size_of_val" => Some(self.lower_value_layout_builtin(&type_args, args, span, true)),
+            "align_of_val" => Some(self.lower_value_layout_builtin(&type_args, args, span, false)),
             "needs_drop" => Some(self.lower_needs_drop_builtin(&type_args, args, span)),
             "offset_of" => Some(self.lower_offset_of_builtin(&type_args, args, span)),
             _ => None,
@@ -1303,6 +1305,32 @@ impl Lowering<'_> {
             ExprKind::SizeOf { ty }
         } else {
             ExprKind::AlignOf { ty }
+        }
+    }
+
+    /// Lowers `size_of_val(value)` or `align_of_val(value)`.
+    fn lower_value_layout_builtin(
+        &mut self,
+        type_args: &Option<seal_ast::GenericArgs>,
+        args: &[AstExprId],
+        span: Span,
+        size: bool,
+    ) -> ExprKind {
+        let name = if size { "size_of_val" } else { "align_of_val" };
+        self.reject_type_arguments(type_args.as_ref(), name);
+        let Some(operand) = self.single_argument(
+            name,
+            args,
+            span,
+            "pass a reference or raw pointer to the value",
+        ) else {
+            return ExprKind::Error;
+        };
+        let operand = self.lower_expr(operand);
+        if size {
+            ExprKind::SizeOfVal { operand }
+        } else {
+            ExprKind::AlignOfVal { operand }
         }
     }
 

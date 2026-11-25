@@ -35,7 +35,9 @@ named, nested, tuple, union, constant, and generic `offset_of` queries. It
 exits `0`. [`062_needs_drop.sl`](062_needs_drop.sl) is the destructor-query
 tour: primitives, pointers, unsized views, aggregates, unions, constants,
 generic instantiations, and a destructor that runs after the query. It exits
-`0`.
+`0`. [`063_size_of_val.sl`](063_size_of_val.sl) is the value-layout tour:
+sized values, slices, strings, trait objects, raw slice pointers, constants,
+generic `?Sized` parameters, and empty values. It exits `0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

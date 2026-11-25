@@ -57,6 +57,61 @@ fn layout_queries_reject_unsized_types() {
 }
 
 #[test]
+fn value_layout_queries_accept_sized_and_unsized_pointers() {
+    check_clean(
+        "trait Shape {}\n\
+         struct Circle { radius: u64 }\n\
+         impl Shape for Circle {}\n\
+         func generic<T: ?Sized>(value: *T) -> usize {\n\
+           size_of_val(value) + align_of_val(value)\n\
+         }\n\
+         func main() -> i32 {\n\
+           let value = 1u64;\n\
+           let values = [1u32, 2, 3];\n\
+           let slice: *[u32] = &values;\n\
+           let text: *str = \"seal\";\n\
+           let circle = Circle { radius: 1 };\n\
+           let object: *dyn Shape = &circle;\n\
+           let raw: *raw [u32] = slice as *raw [u32];\n\
+           let _ = size_of_val(&value);\n\
+           let _ = align_of_val(&value);\n\
+           let _ = size_of_val(slice);\n\
+           let _ = align_of_val(slice);\n\
+           let _ = size_of_val(text);\n\
+           let _ = align_of_val(text);\n\
+           let _ = size_of_val(object);\n\
+           let _ = align_of_val(object);\n\
+           let _ = size_of_val(raw);\n\
+           let _ = generic(slice);\n\
+           0\n\
+         }",
+    );
+}
+
+#[test]
+fn value_layout_queries_reject_bare_values_and_opaque_pointees() {
+    let (bare, _, _) = check_errors("func main() { let _ = size_of_val(1i32); }");
+    bare.expect("E3118", "requires a reference or raw pointer");
+
+    let (opaque, _, _) = check_errors(
+        "extern type Opaque;\n\
+         func inspect(pointer: *raw Opaque) { let _ = align_of_val(pointer); }",
+    );
+    opaque.expect("E3118", "no runtime layout");
+}
+
+#[test]
+fn value_layout_queries_reject_type_arguments_and_wrong_arity() {
+    let with_type = Fixture::new("func main() { let _ = size_of_val::<i32>(&1i32); }");
+    let _ = with_type.check(64);
+    with_type.expect("E2053", "not generic");
+
+    let missing = Fixture::new("func main() { let _ = align_of_val(); }");
+    let _ = missing.check(64);
+    missing.expect("E3008", "takes exactly one argument");
+}
+
+#[test]
 fn needs_drop_queries_are_typed_as_bool() {
     check_clean(
         "func sized() -> bool { needs_drop::<i32>() }\n\

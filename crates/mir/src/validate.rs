@@ -11,7 +11,7 @@ use crate::body::{Body, BodyKind, LocalKind};
 use crate::id::{BasicBlockId, LocalId};
 use crate::operand::Operand;
 use crate::place::Place;
-use crate::rvalue::{CallTarget, IntrinsicReceiver, Rvalue, StrViewKind};
+use crate::rvalue::{CallTarget, IntrinsicReceiver, Rvalue, StrViewKind, TypeInfoKind};
 use crate::statement::StatementKind;
 use crate::terminator::TerminatorKind;
 
@@ -1543,7 +1543,11 @@ fn check_rvalue(
         }
         Rvalue::Len { slice } => check_operand(body, block, slice, hir),
         Rvalue::TypeInfo {
-            ty, arg, result_ty, ..
+            query,
+            ty,
+            arg,
+            result_ty,
+            ..
         } => {
             if let Some(hir) = hir {
                 if contains_infer(hir, *ty) || contains_infer(hir, *result_ty) {
@@ -1553,7 +1557,22 @@ fn check_rvalue(
             if let Some(arg) = arg {
                 check_operand(body, block, arg, hir)?;
                 if let Some(hir) = hir
-                    && operand_ty(hir, body, arg).is_some_and(|operand_ty| operand_ty != *ty)
+                    && operand_ty(hir, body, arg).is_some_and(|operand_ty| {
+                        let expected = if matches!(
+                            query,
+                            TypeInfoKind::SizeOfVal | TypeInfoKind::AlignOfVal
+                        ) {
+                            match hir.ty_ctxt().kind(operand_ty) {
+                                TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+                                    pointee
+                                }
+                                _ => return true,
+                            }
+                        } else {
+                            *ty
+                        };
+                        expected != *ty
+                    })
                 {
                     return Err(ValidationError::RvalueOperandTypeMismatch { block });
                 }

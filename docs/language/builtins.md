@@ -2,7 +2,7 @@
 
 Status: implemented in the current language version.
 
-Seal provides ten built-in expressions beyond `len`, `drop`, and `assert`:
+Seal provides twelve built-in expressions beyond `len`, `drop`, and `assert`:
 
 | Built-in | Result | Availability |
 |----------|--------|--------------|
@@ -14,6 +14,8 @@ Seal provides ten built-in expressions beyond `len`, `drop`, and `assert`:
 | `type_of(value)` | `*str` | every build |
 | `size_of::<T>()` | `usize` | every build |
 | `align_of::<T>()` | `usize` | every build |
+| `size_of_val(value)` | `usize` | every build |
+| `align_of_val(value)` | `usize` | every build |
 | `needs_drop::<T>()` | `bool` | every build |
 | `offset_of::<T>(field.path)` | `usize` | every build |
 
@@ -113,10 +115,12 @@ reports the message and source location without allocating.
 
 ## 4. Type introspection
 
-The six type queries answer static questions at compile time. They do not
-allocate. `type_name` and `type_of` materialize an interned string constant;
-`size_of` and `align_of` produce an integer constant; `needs_drop` produces a
-boolean constant; and `offset_of` produces a byte offset.
+The six type queries answer static questions at compile time. The two
+value-layout queries read the same target layout, but take an evaluated pointer
+so unsized values can supply their runtime metadata. Neither allocates.
+`type_name` and `type_of` materialize an interned string constant; `size_of`
+and `align_of` produce an integer constant; `needs_drop` produces a boolean
+constant; and `offset_of` produces a byte offset.
 
 ### `type_name::<T>()`
 
@@ -180,6 +184,40 @@ The queried type must be sized. `size_of::<str>()`, `align_of::<[T]>()`, and
 `align_of::<dyn Trait>()` are rejected with `E3010`; a type whose array size
 exceeds the target address space is `E3023`. A concrete aggregate is valid even
 when it is generic, and a type parameter is substituted per instantiation.
+
+### `size_of_val(value)` and `align_of_val(value)`
+
+`size_of_val` and `align_of_val` return `usize` for the value reached through a
+reference or raw pointer. [`examples/063_size_of_val.sl`](../../../examples/063_size_of_val.sl)
+is a runnable tour of the supported cases:
+
+```seal
+let value = 1u64;
+size_of_val(&value); // 8
+
+let values = [1u32, 2, 3];
+let slice: *[u32] = &values;
+size_of_val(slice);  // 12
+
+let text: *str = "seal";
+size_of_val(text);   // 4
+align_of_val(text);  // 1
+```
+
+For a sized pointee, both queries equal `size_of::<T>()` and `align_of::<T>()`
+and may be folded during constant evaluation. For an unsized pointee, the
+pointer's metadata supplies the answer:
+
+| Pointee | Size | Alignment |
+|---------|------|-----------|
+| `[T]` | length × `size_of::<T>()` | `align_of::<T>()` |
+| `str` | byte length | `1` |
+| `dyn Trait` | concrete size from the vtable | concrete alignment from the vtable |
+
+Empty slices and strings keep their alignment and report size zero. The operand
+must be a reference or raw pointer; a bare value is `E3118`. Opaque types and C
+function signatures are also rejected with `E3118` because C owns their layout.
+A type argument is `E2053`, and a wrong argument count is `E3008`.
 
 ### `needs_drop::<T>()`
 
@@ -245,14 +283,18 @@ call is `E3010`. A missing field is `E2007`, and an out-of-bounds tuple index is
 
 ### Compile-time evaluation
 
-All six queries are constants, so they may appear in a `const` or `static`
-initializer:
+The six type queries are constants. The value-layout queries are also constant
+when their pointer operand and metadata are known, so all eight may appear in a
+`const` or `static` initializer:
 
 ```seal
 const INTEGER_NAME: *str = type_name::<i32>();
 const POINTER_SIZE: usize = size_of::<*mut u8>();
 const HEADER_NEEDS_DROP: bool = needs_drop::<Header>();
 const HEADER_LENGTH: usize = offset_of::<Header>(length);
+const TEXT_BYTES: usize = size_of_val("seal");
+static WORD: u64 = 0;
+const WORD_SIZE: usize = size_of_val(&WORD);
 
 test func layout_is_stable() {
   assert_eq(POINTER_SIZE, size_of::<usize>());
