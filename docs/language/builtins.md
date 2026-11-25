@@ -184,7 +184,8 @@ when it is generic, and a type parameter is substituted per instantiation.
 ### `needs_drop::<T>()`
 
 `needs_drop` reports whether dropping a value of `T` runs any destructor or
-drop glue:
+drop glue. [`examples/062_needs_drop.sl`](../../../examples/062_needs_drop.sl)
+is a runnable tour of the query:
 
 ```seal
 needs_drop::<u64>()          // false

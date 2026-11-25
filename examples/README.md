@@ -32,7 +32,10 @@ the same methods called at run time. It exits `65`.
 `Option` and `Result`, nested propagation, `ok_or`, `map_err`, and `ok`. It
 exits `0`. [`061_offset_of.sl`](061_offset_of.sl) is the field-layout tour:
 named, nested, tuple, union, constant, and generic `offset_of` queries. It
-exits `0`.
+exits `0`. [`062_needs_drop.sl`](062_needs_drop.sl) is the destructor-query
+tour: primitives, pointers, unsized views, aggregates, unions, constants,
+generic instantiations, and a destructor that runs after the query. It exits
+`0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
