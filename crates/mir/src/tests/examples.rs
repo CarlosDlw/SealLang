@@ -6,7 +6,7 @@ use crate::terminator::TerminatorKind;
 
 use super::support::{function, lower_clean};
 
-const EXAMPLES: [&str; 37] = [
+const EXAMPLES: [&str; 38] = [
     "0001_main.sl",
     "0002_variables.sl",
     "0003_operators.sl",
@@ -44,6 +44,7 @@ const EXAMPLES: [&str; 37] = [
     "041_global_mutation.sl",
     "052_strings.sl",
     "059_const_methods.sl",
+    "061_offset_of.sl",
 ];
 
 fn source(name: &str) -> String {

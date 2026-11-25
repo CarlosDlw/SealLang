@@ -576,6 +576,7 @@ pub struct TypeckResults {
     function_addresses: FxHashMap<HirExprId, Instance>,
     coercions: FxHashMap<HirExprId, Coercion>,
     casts: FxHashMap<HirExprId, CastKind>,
+    offset_paths: FxHashMap<HirExprId, Vec<usize>>,
     closure_info: FxHashMap<DefId, ClosureInfo>,
     closure_adt_owner: FxHashMap<AdtId, DefId>,
     calls: FxHashMap<HirExprId, ResolvedCall>,
@@ -658,6 +659,15 @@ impl TypeckResults {
         self.casts.get(&expr).copied()
     }
 
+    /// Returns the resolved field path of an `offset_of` expression.
+    ///
+    /// The path contains declaration-order field indices. Layout is applied
+    /// later, after monomorphization, so a generic query reports the offset of
+    /// each concrete instantiation.
+    pub fn offset_path(&self, expr: HirExprId) -> Option<&[usize]> {
+        self.offset_paths.get(&expr).map(Vec::as_slice)
+    }
+
     /// Returns the checked signature and environment of a closure.
     pub fn closure_info(&self, closure: DefId) -> Option<&ClosureInfo> {
         self.closure_info.get(&closure)
@@ -699,6 +709,7 @@ impl TypeckResults {
         self.function_addresses.extend(other.function_addresses);
         self.coercions.extend(other.coercions);
         self.casts.extend(other.casts);
+        self.offset_paths.extend(other.offset_paths);
         self.closure_info.extend(other.closure_info);
         self.closure_adt_owner.extend(other.closure_adt_owner);
         self.calls.extend(other.calls);
@@ -735,6 +746,7 @@ impl TypeckResults {
             function_addresses: FxHashMap::default(),
             coercions: FxHashMap::default(),
             casts: FxHashMap::default(),
+            offset_paths: FxHashMap::default(),
             closure_info: FxHashMap::default(),
             closure_adt_owner: FxHashMap::default(),
             calls: FxHashMap::default(),
@@ -791,6 +803,10 @@ impl TypeckResults {
 
     pub(crate) fn record_cast(&mut self, expr: HirExprId, kind: CastKind) {
         self.casts.insert(expr, kind);
+    }
+
+    pub(crate) fn record_offset_path(&mut self, expr: HirExprId, path: Vec<usize>) {
+        self.offset_paths.insert(expr, path);
     }
 
     pub(crate) fn record_closure(&mut self, closure: DefId, adt: AdtId, info: ClosureInfo) {

@@ -78,6 +78,29 @@ func main() -> i32 { \
 }
 
 #[test]
+fn offset_queries_report_declared_layouts() {
+    let source = "\
+struct Inner { prefix: u8, value: u64 } \
+struct Outer { first: u8, inner: Inner, pair: (u8, u32) } \
+struct Pair<T> { head: u8, tail: T } \
+union Slot { byte: u8, word: u64 } \
+const WORD: usize = offset_of::<Outer>(inner.value); \
+func generic_offset<T>() -> usize { offset_of::<Pair<T>>(tail) } \
+func main() -> i32 { \
+  let mut score = 0; \
+  if offset_of::<Outer>(first) == 0 { score += 1; } \
+  if offset_of::<Outer>(inner.value) == 16 { score += 2; } \
+  if offset_of::<Outer>(pair.1) == 28 { score += 4; } \
+  if offset_of::<Slot>(word) == 0 { score += 8; } \
+  if WORD == 16 { score += 16; } \
+  if generic_offset::<u64>() == 8 { score += 32; } \
+  if generic_offset::<u16>() == 2 { score += 64; } \
+  score \
+}";
+    assert_returns(source, 127);
+}
+
+#[test]
 fn type_queries_are_available_in_constant_initializers() {
     let source = "\
 const NAME: *str = type_name::<i32>(); \

@@ -22,6 +22,7 @@ mod generics;
 mod iteration;
 mod literal;
 mod method;
+mod offset_of;
 mod operators;
 mod pattern;
 mod place;

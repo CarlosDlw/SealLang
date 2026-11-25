@@ -190,6 +190,12 @@ impl<'a> TypeckView<'a> {
             .or_else(|| self.declarations.cast_kind(expr))
     }
 
+    fn offset_path(&self, expr: HirExprId) -> Option<&[usize]> {
+        self.body
+            .offset_path(expr)
+            .or_else(|| self.declarations.offset_path(expr))
+    }
+
     fn closure_info(&self, closure: DefId) -> Option<&seal_typeck::ClosureInfo> {
         self.body
             .closure_info(closure)
@@ -1290,6 +1296,7 @@ impl<'a> BodyLowering<'a> {
                         Rvalue::TypeInfo {
                             query: TypeInfoKind::Name,
                             ty,
+                            path: Vec::new(),
                             arg: None,
                             result_ty,
                         },
@@ -1307,6 +1314,7 @@ impl<'a> BodyLowering<'a> {
                         Rvalue::TypeInfo {
                             query: TypeInfoKind::Name,
                             ty,
+                            path: Vec::new(),
                             arg: Some(arg),
                             result_ty,
                         },
@@ -1322,6 +1330,7 @@ impl<'a> BodyLowering<'a> {
                         Rvalue::TypeInfo {
                             query: TypeInfoKind::Size,
                             ty,
+                            path: Vec::new(),
                             arg: None,
                             result_ty,
                         },
@@ -1337,6 +1346,28 @@ impl<'a> BodyLowering<'a> {
                         Rvalue::TypeInfo {
                             query: TypeInfoKind::Align,
                             ty,
+                            path: Vec::new(),
+                            arg: None,
+                            result_ty,
+                        },
+                        span,
+                    );
+                }
+            }
+            ExprKind::OffsetOf { ty, .. } => {
+                if let Some(dest) = dest {
+                    let path = self
+                        .typeck
+                        .offset_path(expr)
+                        .expect("type checking resolves every offset_of query")
+                        .to_vec();
+                    let result_ty = self.expr_ty(expr);
+                    self.assign_rvalue(
+                        dest,
+                        Rvalue::TypeInfo {
+                            query: TypeInfoKind::Offset,
+                            ty,
+                            path,
                             arg: None,
                             result_ty,
                         },

@@ -26,6 +26,7 @@ mod match_advanced;
 mod match_expr;
 mod methods;
 mod modules;
+mod offset_of;
 mod owned_views;
 mod packages;
 mod prelude;

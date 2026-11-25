@@ -30,6 +30,8 @@ method, a const method calling another, values evaluated at compile time, and
 the same methods called at run time. It exits `65`.
 [`060_try_operator.sl`](060_try_operator.sl) is the propagation tour: `?` on
 `Option` and `Result`, nested propagation, `ok_or`, `map_err`, and `ok`. It
+exits `0`. [`061_offset_of.sl`](061_offset_of.sl) is the field-layout tour:
+named, nested, tuple, union, constant, and generic `offset_of` queries. It
 exits `0`.
 
 ```console

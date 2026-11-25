@@ -141,7 +141,13 @@ impl<'a> Interpreter<'a> {
                     ty: destination,
                 })
             }
-            Rvalue::TypeInfo { query, ty, arg, .. } => {
+            Rvalue::TypeInfo {
+                query,
+                ty,
+                path,
+                arg,
+                ..
+            } => {
                 if let Some(arg) = arg {
                     self.read_operand(arg, span)?;
                 }
@@ -165,6 +171,15 @@ impl<'a> Interpreter<'a> {
                         };
                         Ok(ConstValue::Int {
                             bits: u128::from(bits),
+                            ty: destination,
+                        })
+                    }
+                    TypeInfoKind::Offset => {
+                        let offset = self.layout.offset_of(*ty, path).map_err(|error| {
+                            self.error(EvalErrorKind::Internal(error.to_string()), span)
+                        })?;
+                        Ok(ConstValue::Int {
+                            bits: u128::from(offset),
                             ty: destination,
                         })
                     }

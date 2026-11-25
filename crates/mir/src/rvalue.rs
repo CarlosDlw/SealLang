@@ -293,6 +293,8 @@ pub enum TypeInfoKind {
     Size,
     /// The byte alignment of a type, as `usize`.
     Align,
+    /// The byte offset of a field path, as `usize`.
+    Offset,
 }
 
 /// The aggregate being built.
@@ -475,12 +477,15 @@ pub enum Rvalue {
     /// Monomorphization substitutes `ty`, so a query written with a type
     /// parameter reports the concrete type at each call site. `arg` is present
     /// for `type_of(value)` and supplies the evaluated operand the query reads;
-    /// a plain `type_name::<T>()` has no argument.
+    /// a plain `type_name::<T>()` has no argument. `path` carries the resolved
+    /// field indices for `offset_of`; every other query leaves it empty.
     TypeInfo {
         /// Which property is produced.
         query: TypeInfoKind,
         /// The type being inspected.
         ty: TyId,
+        /// Declaration-order field indices for `offset_of`.
+        path: Vec<usize>,
         /// The evaluated argument for `type_of`, if any.
         arg: Option<Operand>,
         /// The type of the produced value (`*str` or `usize`).

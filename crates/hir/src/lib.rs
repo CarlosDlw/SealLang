@@ -59,7 +59,7 @@ pub use cfg::CfgEnvironment;
 pub use closure::{CaptureDef, CaptureSource, ClosureDef};
 pub use deprecation::warn_deprecated;
 pub use export::Export;
-pub use expr::{Expr, ExprKind, Place, Projection};
+pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
 pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
 pub use generics::InherentImpl;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};

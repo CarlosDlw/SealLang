@@ -7,7 +7,7 @@ use seal_def::DefKind;
 
 use super::support::{assert_invariants, lower_clean};
 
-const EXAMPLES: [&str; 39] = [
+const EXAMPLES: [&str; 40] = [
     "0001_main.sl",
     "0002_variables.sl",
     "0003_operators.sl",
@@ -47,6 +47,7 @@ const EXAMPLES: [&str; 39] = [
     "050_panic_builtin.sl",
     "051_exit_builtin.sl",
     "059_const_methods.sl",
+    "061_offset_of.sl",
 ];
 
 fn source(name: &str) -> String {
@@ -245,6 +246,7 @@ fn collect_expr(hir: &Hir, expr: HirExprId, stmts: &mut Vec<StmtKind>, exprs: &m
         | ExprKind::TypeName { .. }
         | ExprKind::SizeOf { .. }
         | ExprKind::AlignOf { .. }
+        | ExprKind::OffsetOf { .. }
         | ExprKind::Error => {}
     }
     exprs.push(kind);

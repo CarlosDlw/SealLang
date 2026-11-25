@@ -31,6 +31,7 @@ mod literals;
 mod match_advanced;
 mod match_expr;
 mod methods;
+mod offset_of;
 mod operators;
 mod owned_views;
 mod raw_casts;

@@ -11,7 +11,7 @@ use super::Lowering;
 use crate::BuiltinFunction;
 use crate::Res;
 use crate::TraitMethodLookup;
-use crate::expr::{Expr, ExprKind};
+use crate::expr::{Expr, ExprKind, OffsetSelector};
 use crate::id::HirExprId;
 use crate::pattern::MatchArm;
 use crate::primitives::primitive_kind;
@@ -1157,6 +1157,7 @@ impl Lowering<'_> {
             "type_of" => Some(self.lower_type_of_builtin(&type_args, args, span)),
             "size_of" => Some(self.lower_type_layout_builtin(&type_args, args, span, true)),
             "align_of" => Some(self.lower_type_layout_builtin(&type_args, args, span, false)),
+            "offset_of" => Some(self.lower_offset_of_builtin(&type_args, args, span)),
             _ => None,
         }
     }
@@ -1304,6 +1305,150 @@ impl Lowering<'_> {
         }
     }
 
+    /// Lowers `offset_of::<T>(field.path)`.
+    ///
+    /// The value argument is a field path, not an expression: it names fields
+    /// of the queried type and is resolved entirely by type checking. Array
+    /// indices and value expressions are rejected because they have no
+    /// compile-time field path.
+    fn lower_offset_of_builtin(
+        &mut self,
+        type_args: &Option<seal_ast::GenericArgs>,
+        args: &[AstExprId],
+        span: Span,
+    ) -> ExprKind {
+        let Some(ty) = self.single_type_argument(type_args.as_ref(), span) else {
+            return ExprKind::Error;
+        };
+        let Some(selector) = (match args {
+            [selector] => Some(*selector),
+            _ => {
+                self.error(
+                    codes::E3008,
+                    span,
+                    format!(
+                        "`offset_of` takes exactly one field path, but {} were supplied",
+                        args.len()
+                    ),
+                )
+                .help("name one field, as in `offset_of::<Point>(x)`")
+                .emit();
+                None
+            }
+        }) else {
+            return ExprKind::Error;
+        };
+        let Some(path) = self.offset_selector(selector) else {
+            return ExprKind::Error;
+        };
+        ExprKind::OffsetOf { ty, path }
+    }
+
+    /// Reads one field path from the selector expression of `offset_of`.
+    ///
+    /// The path is syntactic: `inner.value` and `pair.0` are accepted, while an
+    /// array index, a call, or another computed expression is rejected. A bare
+    /// integer names a tuple element, so `offset_of::<(u8, u16)>(1)` works.
+    fn offset_selector(&mut self, selector: AstExprId) -> Option<Vec<OffsetSelector>> {
+        let mut path = Vec::new();
+        let mut current = selector;
+        loop {
+            let expr = self.ast.expr(current);
+            let span = expr.span;
+            match expr.kind.clone() {
+                AstExprKind::Paren(inner) => current = inner,
+                AstExprKind::Field {
+                    base,
+                    name,
+                    name_span,
+                } => {
+                    path.push(OffsetSelector::Named {
+                        name,
+                        span: name_span,
+                    });
+                    current = base;
+                }
+                AstExprKind::TupleField {
+                    base,
+                    index,
+                    index_span,
+                } => {
+                    path.push(OffsetSelector::Tuple {
+                        index: index as usize,
+                        span: index_span,
+                    });
+                    current = base;
+                }
+                AstExprKind::Path {
+                    name,
+                    name_span,
+                    args: None,
+                } => {
+                    path.push(OffsetSelector::Named {
+                        name,
+                        span: name_span,
+                    });
+                    break;
+                }
+                AstExprKind::Path { args: Some(_), .. } => {
+                    self.invalid_offset_selector(
+                        span,
+                        "a field name in `offset_of` cannot have type arguments",
+                    );
+                    return None;
+                }
+                AstExprKind::Lit(seal_ast::Literal::Int {
+                    value,
+                    suffix: None,
+                    ..
+                }) => {
+                    let Ok(index) = usize::try_from(value) else {
+                        self.error(
+                            codes::E3036,
+                            span,
+                            "the tuple index does not fit the target address space",
+                        )
+                        .help("use a smaller tuple index")
+                        .emit();
+                        return None;
+                    };
+                    path.push(OffsetSelector::Tuple { index, span });
+                    break;
+                }
+                AstExprKind::Lit(seal_ast::Literal::Int { .. }) => {
+                    self.invalid_offset_selector(
+                        span,
+                        "a tuple index in `offset_of` cannot have a type suffix",
+                    );
+                    return None;
+                }
+                AstExprKind::Index { .. } => {
+                    self.invalid_offset_selector(
+                        span,
+                        "`offset_of` does not support array indices; select a named or tuple field",
+                    );
+                    return None;
+                }
+                _ => {
+                    self.invalid_offset_selector(
+                        span,
+                        "`offset_of` expects a field path, such as `x` or `inner.value`",
+                    );
+                    return None;
+                }
+            }
+        }
+        path.reverse();
+        Some(path)
+    }
+
+    /// Reports a selector that is not a field path.
+    fn invalid_offset_selector(&mut self, span: Span, message: &str) {
+        self.error(codes::E3117, span, message)
+            .help("write the field path directly, as in `offset_of::<Point>(x)`")
+            .emit();
+    }
+
     /// Lowers the single type argument of an introspection built-in.
     ///
     /// Value arguments are rejected with the call-arity diagnostic, while a
@@ -1315,9 +1460,7 @@ impl Lowering<'_> {
         args: &[AstExprId],
         span: Span,
     ) -> Option<seal_ty::TyId> {
-        let ty = self
-            .lower_type_arguments(type_args, 1, false, span)
-            .map(|args| self.hir.ty_ctxt().substs_args(args)[0]);
+        let ty = self.single_type_argument(type_args, span);
         if !args.is_empty() {
             self.error(
                 codes::E3008,
@@ -1335,6 +1478,17 @@ impl Lowering<'_> {
             return None;
         }
         ty
+    }
+
+    /// Lowers the sole type argument of a built-in that takes no value
+    /// arguments.
+    fn single_type_argument(
+        &mut self,
+        type_args: Option<&seal_ast::GenericArgs>,
+        span: Span,
+    ) -> Option<seal_ty::TyId> {
+        self.lower_type_arguments(type_args, 1, false, span)
+            .map(|args| self.hir.ty_ctxt().substs_args(args)[0])
     }
 
     /// Rejects explicit type arguments on a non-generic built-in.

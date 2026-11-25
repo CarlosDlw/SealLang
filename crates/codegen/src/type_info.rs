@@ -19,6 +19,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         &self,
         query: TypeInfoKind,
         ty: TyId,
+        path: &[usize],
         result_ty: TyId,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
         match query {
@@ -40,6 +41,10 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     layout.align()
                 };
                 Ok(self.mapper.usize_type()?.const_int(value, false).into())
+            }
+            TypeInfoKind::Offset => {
+                let offset = self.mapper.offset_of(ty, path)?;
+                Ok(self.mapper.usize_type()?.const_int(offset, false).into())
             }
         }
     }

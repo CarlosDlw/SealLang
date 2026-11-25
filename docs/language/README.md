@@ -31,7 +31,7 @@ wins and the guide is corrected.
 | [`prelude.md`](prelude.md) | Plan-selected preludes, injected item exports, lookup precedence, opt-out, diagnostics, and versioning |
 | [`stdlib/`](stdlib/README.md) | `core`/`std`, `Default`, `Option`/`Result` and their methods, postfix `?` propagation, `ok_or`/`map_err`/`ok`, residual markers, `NonNull`, `drop_in_place`, the `mem` utilities and `mem::forget`, strings, allocation, canonical paths, re-exports, moves, and the core/std preludes |
 | [`testing.md`](testing.md) | `test`/`bench` modifiers, implicit `cfg` gating, `assert`/`assert_eq`/`assert_ne`, entry-point rules, unit and integration boundaries, discovery, runner reports, and benchmark measurement |
-| [`builtins.md`](builtins.md) | `panic`, `exit`, equality assertions, type-name and type-of queries, size and alignment queries, compile-time evaluation, and shadowing |
+| [`builtins.md`](builtins.md) | `panic`, `exit`, equality assertions, type-name and type-of queries, size, alignment, and field-offset queries, compile-time evaluation, and shadowing |
 | [`const.md`](const.md) | `const` values, `static` storage, `const func`, constant methods in inherent impls, trait and destructor restrictions, available operations, diagnostics, and run-time behavior |
 
 ## Editions and deprecation

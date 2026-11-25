@@ -103,6 +103,10 @@ pub enum LayoutError {
     NotATuple(TyId),
     /// The enum declares more variants than a `u32` discriminant can address.
     TooManyVariants(AdtId),
+    /// A tuple element index does not belong to the tuple.
+    UnknownTupleField(TyId, usize),
+    /// A field path continues through a type that has no fields.
+    InvalidOffsetPath(TyId),
 }
 
 impl fmt::Display for LayoutError {
@@ -132,6 +136,12 @@ impl fmt::Display for LayoutError {
             Self::NotATuple(ty) => write!(f, "type {ty:?} is not a tuple"),
             Self::TooManyVariants(adt) => {
                 write!(f, "enum {adt:?} has more variants than a `u32` can address")
+            }
+            Self::UnknownTupleField(ty, index) => {
+                write!(f, "tuple {ty:?} has no element {index}")
+            }
+            Self::InvalidOffsetPath(ty) => {
+                write!(f, "type {ty:?} has no field to select")
             }
         }
     }
@@ -204,6 +214,47 @@ impl<'a> LayoutCtxt<'a> {
             .get(index)
             .copied()
             .ok_or(LayoutError::UnknownField(adt, index))
+    }
+
+    /// Returns the byte offset of one field path inside `ty`.
+    ///
+    /// Each index selects a declaration-order field of a struct or union, or a
+    /// tuple element. The path is resolved after monomorphization, so a generic
+    /// aggregate reports the offset of the concrete instantiation. Every
+    /// selected field's layout must be computable for the target.
+    pub fn offset_of(&self, ty: TyId, path: &[usize]) -> Result<u64, LayoutError> {
+        let mut current = ty;
+        let mut offset = 0u64;
+        for &index in path {
+            let (field_offset, field_ty) = match self.tcx.kind(current) {
+                TyKind::Adt { adt, args } => {
+                    let field_ty = {
+                        let definition = self.tcx.adt(adt);
+                        let field = definition
+                            .fields
+                            .get(index)
+                            .ok_or(LayoutError::UnknownField(adt, index))?;
+                        self.tcx.substitute(field.ty, args)
+                    };
+                    let layout = self.field_layout_with(adt, args, index)?;
+                    (layout.offset, field_ty)
+                }
+                TyKind::Tuple(tuple) => {
+                    let elements = self.tcx.tuple_elements(tuple);
+                    let element = *elements
+                        .get(index)
+                        .ok_or(LayoutError::UnknownTupleField(current, index))?;
+                    let layouts = self.tuple_field_layouts(current)?;
+                    (layouts[index].offset, element)
+                }
+                _ => return Err(LayoutError::InvalidOffsetPath(current)),
+            };
+            offset = offset
+                .checked_add(field_offset)
+                .ok_or(LayoutError::TooLarge(ty))?;
+            current = field_ty;
+        }
+        Ok(offset)
     }
 
     /// Returns the layouts of every element of the tuple `ty`, in order.

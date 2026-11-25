@@ -458,6 +458,11 @@ impl<'ctx> TypeMapper<'ctx> {
         self.layouts.layout_of(ty).map_err(layout_error)
     }
 
+    /// Returns the byte offset of a resolved field path inside `ty`.
+    pub(crate) fn offset_of(&self, ty: TyId, path: &[usize]) -> Result<u64, CodegenError> {
+        self.layouts.offset_of(ty, path).map_err(layout_error)
+    }
+
     /// Returns the tag and payload layout of the enum `adt` instantiated with
     /// `args`.
     pub(crate) fn enum_layout(

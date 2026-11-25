@@ -52,6 +52,7 @@ fn all_examples_parse_without_diagnostics() {
         ("040_global_data.sl", 14),
         ("041_global_mutation.sl", 7),
         ("059_const_methods.sl", 6),
+        ("061_offset_of.sl", 8),
     ] {
         let source = example(name);
         let (fixture, ast) = parse_clean(&source);

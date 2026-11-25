@@ -34,6 +34,30 @@ pub enum Projection {
     Index(crate::id::HirExprId),
 }
 
+/// One field selection in an `offset_of` query.
+///
+/// The selector is a field path written as source tokens, not a value
+/// expression: `offset_of::<Point>(origin)` names the field `origin`, and
+/// `offset_of::<Outer>(inner.value)` walks a nested path. Array indices are not
+/// part of the path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffsetSelector {
+    /// A named field of a struct or union.
+    Named {
+        /// The field name.
+        name: Symbol,
+        /// The span of the name, for diagnostics.
+        span: Span,
+    },
+    /// A tuple element selected by its zero-based position.
+    Tuple {
+        /// The element position.
+        index: usize,
+        /// The span of the index, for diagnostics.
+        span: Span,
+    },
+}
+
 impl Place {
     /// Creates the place for a whole definition-rooted place.
     ///
@@ -318,6 +342,17 @@ pub enum ExprKind {
     AlignOf {
         /// The type whose byte alignment is produced.
         ty: TyId,
+    },
+    /// The built-in `offset_of::<T>(field.path)`.
+    ///
+    /// The selector is a field path, not a value expression. It is resolved
+    /// against `ty` during type checking and produces a compile-time byte
+    /// offset, so the path itself is never evaluated at run time.
+    OffsetOf {
+        /// The type whose field offset is produced.
+        ty: TyId,
+        /// The selected field path, from the outermost field inward.
+        path: Vec<OffsetSelector>,
     },
     /// A closure expression.
     ///

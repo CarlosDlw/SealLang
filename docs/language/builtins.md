@@ -2,7 +2,7 @@
 
 Status: implemented in the current language version.
 
-Seal provides eight built-in expressions beyond `len`, `drop`, and `assert`:
+Seal provides nine built-in expressions beyond `len`, `drop`, and `assert`:
 
 | Built-in | Result | Availability |
 |----------|--------|--------------|
@@ -14,6 +14,7 @@ Seal provides eight built-in expressions beyond `len`, `drop`, and `assert`:
 | `type_of(value)` | `*str` | every build |
 | `size_of::<T>()` | `usize` | every build |
 | `align_of::<T>()` | `usize` | every build |
+| `offset_of::<T>(field.path)` | `usize` | every build |
 
 All of them are expressions, not functions. A user function or a local binding
 with the same name shadows the built-in, exactly like `len`, `drop`, and
@@ -111,9 +112,9 @@ reports the message and source location without allocating.
 
 ## 4. Type introspection
 
-The four introspection built-ins answer static questions at compile time. They
+The five introspection built-ins answer static questions at compile time. They
 do not allocate. `type_name` and `type_of` materialize an interned string
-constant; `size_of` and `align_of` produce an integer constant.
+constant; `size_of`, `align_of`, and `offset_of` produce an integer constant.
 
 ### `type_name::<T>()`
 
@@ -178,14 +179,55 @@ The queried type must be sized. `size_of::<str>()`, `align_of::<[T]>()`, and
 exceeds the target address space is `E3023`. A concrete aggregate is valid even
 when it is generic, and a type parameter is substituted per instantiation.
 
+### `offset_of::<T>(field.path)`
+
+`offset_of` reports the byte offset of a field from the beginning of `T`.
+[`examples/061_offset_of.sl`](../../../examples/061_offset_of.sl) is a runnable
+tour of the supported paths:
+
+```seal
+struct Header {
+  tag: u8,
+  length: u64,
+}
+
+struct Packet {
+  header: Header,
+  payload: u32,
+}
+
+let tag = offset_of::<Header>(tag);                 // 0
+let length = offset_of::<Header>(length);           // 8
+let payload = offset_of::<Packet>(payload);         // 16
+let nested = offset_of::<Packet>(header.length);    // 8
+let tuple_element = offset_of::<(u8, u32)>(1);      // 4
+```
+
+The selector is a field path, not a value expression. It starts with a field
+name and continues with `.` for nested named or tuple fields. A tuple element
+may also be selected by a bare integer, so
+`offset_of::<(u8, u32)>(1)` selects element 1. Array indices are not part of a
+field path and are rejected with `E3117`. Structs, unions, and tuples are
+supported; every union field reports offset zero. An enum has no fields outside
+its variants, so selecting one directly is rejected with `E3015`.
+
+The field must be visible at the call site, exactly as in a normal field access.
+The result is a compile-time constant and follows the target layout, including
+pointer width and padding. A generic query records the field path and applies
+the layout after instantiation, so `offset_of::<Pair<T>>(tail)` reports the
+offset for each concrete `T`. The queried type must be sized; otherwise the
+call is `E3010`. A missing field is `E2007`, and an out-of-bounds tuple index is
+`E3036`.
+
 ### Compile-time evaluation
 
-All four queries are constants, so they may appear in a `const` or `static`
+All five queries are constants, so they may appear in a `const` or `static`
 initializer:
 
 ```seal
 const INTEGER_NAME: *str = type_name::<i32>();
 const POINTER_SIZE: usize = size_of::<*mut u8>();
+const HEADER_LENGTH: usize = offset_of::<Header>(length);
 
 test func layout_is_stable() {
   assert_eq(POINTER_SIZE, size_of::<usize>());
