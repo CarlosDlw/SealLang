@@ -33,6 +33,14 @@
 - [`docs/rfcs/0002-postfix-propagation.md`](docs/rfcs/0002-postfix-propagation.md)
   records the accepted `?` protocol, its carrier and destination rules, the
   canonical residual markers, the explicit conversions, and the test matrix.
+- A pattern that matches through a reference can now bind a non-`Copy` field or
+  element. A `Copy` value still binds by value; a non-`Copy` one binds as `*T`
+  when any reference layer is shared and as `*mut T` only when every layer is
+  exclusive. The binding local is a reference, so the payload is neither moved
+  nor dropped, and a guard may read it. `E3018` still rejects an explicit
+  by-value read through a reference, but pattern bindings no longer produce it.
+  Struct, variant, tuple, array, slice, `@`, and or-patterns propagate the
+  binding mode.
 - `[package] edition` is optional and defaults to the current edition, `2026`.
   It is written by `seal new`/`init`, reported by `seal metadata`, and carried
   per package through compile-plan version 3. Version 2 plans still load with

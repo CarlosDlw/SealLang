@@ -6,11 +6,11 @@ use seal_error_codes as codes;
 use seal_hash::FxHashSet;
 use seal_hir::{HirExprId, HirPatternId, MatchArm, PatternKind};
 use seal_span::Span;
-use seal_ty::{TyId, TyKind};
+use seal_ty::{RefKind, TyId, TyKind};
 
 use super::Checker;
 use super::flow::Flow;
-use crate::results::{PlaceProjection, ResolvedPlace};
+use crate::results::{BindingMode, PlaceProjection, ResolvedPlace};
 
 impl Checker<'_> {
     /// Checks a `match` expression.
@@ -108,6 +108,22 @@ impl Checker<'_> {
         flow: &mut Flow,
         place: Option<&ResolvedPlace>,
     ) {
+        self.check_pattern_with_mode(pattern, expected, flow, place, BindingMode::Value);
+    }
+
+    /// Checks a pattern with the binding mode inherited from enclosing patterns.
+    ///
+    /// A shared or exclusive reference makes non-`Copy` payloads bind by
+    /// reference. `Copy` payloads keep their by-value binding, so existing
+    /// patterns observe exactly the same values.
+    fn check_pattern_with_mode(
+        &mut self,
+        pattern: HirPatternId,
+        expected: TyId,
+        flow: &mut Flow,
+        place: Option<&ResolvedPlace>,
+        mode: BindingMode,
+    ) {
         let (span, kind) = {
             let pattern = self.hir.pattern(pattern);
             (pattern.span, pattern.kind.clone())
@@ -116,15 +132,29 @@ impl Checker<'_> {
         match kind {
             PatternKind::Wildcard | PatternKind::Error => {}
             PatternKind::Binding { def, pattern, .. } => {
-                self.results.record_local(def, expected);
+                let binding_mode = if self.is_copy(expected) {
+                    BindingMode::Value
+                } else {
+                    mode
+                };
+                let local_ty = match binding_mode {
+                    BindingMode::Value => expected,
+                    BindingMode::Ref(kind) => self.hir.ty_ctxt().ref_ty_with(kind, expected),
+                };
+                self.results.record_local(def, local_ty);
+                self.results.record_binding_mode(def, binding_mode);
                 flow.assign(def, &[]);
-                // The binding holds the matched value, so an active union field
-                // proven in the matched place is proven here too.
-                if let Some(place) = place {
+                // A by-value binding holds the matched value, so an active
+                // union field proven in the matched place is proven here too.
+                // A reference binding observes borrowed storage and carries no
+                // such fact.
+                if binding_mode == BindingMode::Value
+                    && let Some(place) = place
+                {
                     self.bind_active_facts(flow, place, def);
                 }
                 if let Some(pattern) = pattern {
-                    self.check_pattern(pattern, expected, flow, place);
+                    self.check_pattern_with_mode(pattern, expected, flow, place, mode);
                 }
             }
             PatternKind::Literal(literal) => self.check_pattern_literal(literal, expected, span),
@@ -142,6 +172,10 @@ impl Checker<'_> {
                     return;
                 };
                 let (expected, through_reference) = self.deref_pattern_expected(expected);
+                let child_mode = match through_reference {
+                    Some(kind) => mode.through(kind),
+                    None => mode,
+                };
                 let args = match self.hir.ty_ctxt().kind(expected) {
                     TyKind::Adt {
                         adt: expected_adt,
@@ -172,14 +206,17 @@ impl Checker<'_> {
                     };
                     let child_place = child_pattern_place(
                         place,
-                        !through_reference,
+                        through_reference.is_none(),
                         PlaceProjection::Field(field.def),
                         field_ty,
                     );
-                    self.check_pattern(field_pattern, field_ty, flow, child_place.as_ref());
-                }
-                if through_reference {
-                    self.report_reference_pattern_moves(pattern, span);
+                    self.check_pattern_with_mode(
+                        field_pattern,
+                        field_ty,
+                        flow,
+                        child_place.as_ref(),
+                        child_mode,
+                    );
                 }
             }
             PatternKind::Struct { adt, fields } => {
@@ -187,6 +224,10 @@ impl Checker<'_> {
                     return;
                 };
                 let (expected, through_reference) = self.deref_pattern_expected(expected);
+                let child_mode = match through_reference {
+                    Some(kind) => mode.through(kind),
+                    None => mode,
+                };
                 let args = match self.hir.ty_ctxt().kind(expected) {
                     TyKind::Adt {
                         adt: expected_adt,
@@ -216,7 +257,7 @@ impl Checker<'_> {
                     };
                     let child_place = child_pattern_place(
                         place,
-                        !through_reference,
+                        through_reference.is_none(),
                         if is_union {
                             PlaceProjection::UnionField(field.def)
                         } else {
@@ -227,6 +268,9 @@ impl Checker<'_> {
                     // The subpattern is checked before the field move is
                     // recorded: moving the union first would make a nested
                     // pattern see its own union as already moved.
+                    // A reference binding cannot move the union, and its
+                    // child place is unknown, so the field check reports no
+                    // move while still checking the active field.
                     let union_move = is_union
                         && self.check_union_pattern_field(
                             field.def,
@@ -236,7 +280,13 @@ impl Checker<'_> {
                             flow,
                             span,
                         );
-                    self.check_pattern(field_pattern, field_ty, flow, child_place.as_ref());
+                    self.check_pattern_with_mode(
+                        field_pattern,
+                        field_ty,
+                        flow,
+                        child_place.as_ref(),
+                        child_mode,
+                    );
                     if union_move
                         && let Some(place) = child_place.as_ref()
                         && place.root.is_local()
@@ -244,41 +294,24 @@ impl Checker<'_> {
                         flow.move_out(place.root.def(), &place.path());
                     }
                 }
-                if through_reference {
-                    self.report_reference_pattern_moves(pattern, span);
-                }
             }
             PatternKind::Tuple(elements) => {
-                self.check_tuple_pattern(&elements, expected, flow, span, place);
+                self.check_tuple_pattern(&elements, expected, flow, span, place, mode);
             }
             PatternKind::Array {
                 prefix,
                 has_rest,
                 suffix,
             } => {
-                if let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(expected)
-                    && let TyKind::Slice { element } = self.hir.ty_ctxt().kind(pointee)
-                {
-                    let binds = prefix
-                        .iter()
-                        .chain(suffix.iter())
-                        .any(|pattern| self.pattern_binds_anything(*pattern));
-                    if binds && !self.is_copy(element) {
-                        self.error(
-                            codes::E3018,
-                            span,
-                            format!(
-                                "cannot move a `{}` value out of a slice pattern",
-                                self.ty_text(element)
-                            ),
-                        )
-                        .help(
-                            "the element is not `Copy`; match it with `_` or a literal, or copy it first",
-                        )
-                        .emit();
-                    }
+                let source_ty = expected;
+                let (expected, through_reference) = self.deref_pattern_expected(expected);
+                let child_mode = match through_reference {
+                    Some(kind) => mode.through(kind),
+                    None => mode,
+                };
+                if let TyKind::Slice { element } = self.hir.ty_ctxt().kind(expected) {
                     for pattern in prefix.iter().chain(suffix.iter()) {
-                        self.check_pattern(*pattern, element, flow, None);
+                        self.check_pattern_with_mode(*pattern, element, flow, None, child_mode);
                     }
                     return;
                 }
@@ -286,7 +319,9 @@ impl Checker<'_> {
                     TyKind::Array { element, length } => (element, length),
                     TyKind::Error => {
                         for pattern in prefix.iter().chain(suffix.iter()) {
-                            self.check_pattern(*pattern, expected, flow, None);
+                            self.check_pattern_with_mode(
+                                *pattern, expected, flow, None, child_mode,
+                            );
                         }
                         return;
                     }
@@ -297,7 +332,7 @@ impl Checker<'_> {
                                 span,
                                 format!(
                                     "an array pattern needs an array, found `{}`",
-                                    self.ty_text(expected)
+                                    self.ty_text(source_ty)
                                 ),
                             )
                             .help("match an array value, or use `_`")
@@ -305,7 +340,7 @@ impl Checker<'_> {
                         }
                         let error = self.error_ty();
                         for pattern in prefix.iter().chain(suffix.iter()) {
-                            self.check_pattern(*pattern, error, flow, None);
+                            self.check_pattern_with_mode(*pattern, error, flow, None, child_mode);
                         }
                         return;
                     }
@@ -333,12 +368,12 @@ impl Checker<'_> {
                     .emit();
                 }
                 for element in prefix.iter().chain(suffix.iter()) {
-                    self.check_pattern(*element, element_ty, flow, None);
+                    self.check_pattern_with_mode(*element, element_ty, flow, None, child_mode);
                 }
             }
             PatternKind::Or(alternatives) => {
                 for alternative in alternatives {
-                    self.check_pattern(alternative, expected, flow, place);
+                    self.check_pattern_with_mode(alternative, expected, flow, place, mode);
                 }
             }
         }
@@ -439,15 +474,20 @@ impl Checker<'_> {
         flow: &mut Flow,
         span: Span,
         place: Option<&ResolvedPlace>,
+        mode: BindingMode,
     ) {
         let (expected, through_reference) = self.deref_pattern_expected(expected);
+        let child_mode = match through_reference {
+            Some(kind) => mode.through(kind),
+            None => mode,
+        };
         let declared = match self.hir.ty_ctxt().kind(expected) {
             TyKind::Tuple(tuple) => self.hir.ty_ctxt().tuple_elements(tuple),
             TyKind::Unit => Vec::new(),
             TyKind::Error => {
                 let error = self.error_ty();
                 for element in elements {
-                    self.check_pattern(*element, error, flow, None);
+                    self.check_pattern_with_mode(*element, error, flow, None, child_mode);
                 }
                 return;
             }
@@ -464,7 +504,7 @@ impl Checker<'_> {
                 .emit();
                 let error = self.error_ty();
                 for element in elements {
-                    self.check_pattern(*element, error, flow, None);
+                    self.check_pattern_with_mode(*element, error, flow, None, child_mode);
                 }
                 return;
             }
@@ -491,51 +531,34 @@ impl Checker<'_> {
                 .unwrap_or_else(|| self.error_ty());
             let child_place = child_pattern_place(
                 place,
-                !through_reference,
+                through_reference.is_none(),
                 PlaceProjection::TupleField(position as u32),
                 element_ty,
             );
-            self.check_pattern(*element, element_ty, flow, child_place.as_ref());
-        }
-        if through_reference {
-            self.report_reference_moves_in_patterns(elements, span);
+            self.check_pattern_with_mode(
+                *element,
+                element_ty,
+                flow,
+                child_place.as_ref(),
+                child_mode,
+            );
         }
     }
 
     /// Unwraps the references a struct or variant pattern matches through.
-    fn deref_pattern_expected(&self, mut ty: TyId) -> (TyId, bool) {
-        let mut through_reference = false;
-        while let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(ty) {
+    ///
+    /// The returned kind is shared when any layer is shared: a shared layer
+    /// limits the access even if the inner reference is exclusive.
+    fn deref_pattern_expected(&self, mut ty: TyId) -> (TyId, Option<RefKind>) {
+        let mut through_reference = None;
+        while let TyKind::Ref { pointee, kind } = self.hir.ty_ctxt().kind(ty) {
             ty = pointee;
-            through_reference = true;
+            through_reference = Some(match (through_reference, kind) {
+                (Some(RefKind::Shared), _) | (_, RefKind::Shared) => RefKind::Shared,
+                _ => RefKind::Exclusive,
+            });
         }
         (ty, through_reference)
-    }
-
-    /// Rejects bindings that would move a non-`Copy` value out of a reference
-    /// reached by a struct or variant pattern.
-    fn report_reference_pattern_moves(&mut self, pattern: HirPatternId, span: Span) {
-        self.report_reference_moves_in_patterns(&[pattern], span);
-    }
-
-    fn report_reference_moves_in_patterns(&mut self, patterns: &[HirPatternId], span: Span) {
-        let mut bindings = FxHashSet::default();
-        for pattern in patterns {
-            self.collect_noncopy_bindings(*pattern, &mut bindings);
-        }
-        if let Some(definition) = bindings.into_iter().next() {
-            let ty = self.local_type(definition);
-            self.error(
-                codes::E3018,
-                span,
-                format!(
-                    "cannot move a `{}` value out of a reference in a pattern",
-                    self.ty_text(ty)
-                ),
-            )
-            .help("match only `Copy` fields through a reference, or dereference the value first")
-            .emit();
-        }
     }
 
     /// Returns `true` when a pattern binds at least one value, which means it

@@ -1,10 +1,12 @@
 //! Struct and variant pattern lowering through references.
 
+use seal_ty::RefKind;
+
 use crate::operand::Operand;
 use crate::place::Projection;
 use crate::rvalue::Rvalue;
 
-use super::support::{assignment, function, lower_clean};
+use super::support::{assignment, assignments, function, local_named, lower_clean};
 
 #[test]
 fn a_variant_pattern_reads_the_tag_through_a_reference() {
@@ -33,6 +35,59 @@ fn a_variant_pattern_reads_the_tag_through_a_reference() {
         deref_tag,
         "the tag is read after dereferencing the scrutinee"
     );
+}
+
+#[test]
+fn a_non_copy_field_binding_borrows_the_dereferenced_field() {
+    let (fixture, hir, mir) = lower_clean(
+        "struct Token { value: i32 } \
+         struct Holder { token: Token } \
+         func read(holder: *Holder) -> i32 { \
+           match holder { Holder { token } => (*token).value } \
+         }",
+    );
+    let body = function(&fixture, &hir, &mir, "read");
+    let token = local_named(&fixture, body, "token");
+    assert_eq!(fixture.ty_text(&hir, body.local(token).ty), "*Token");
+
+    let (_, rvalue) = assignments(body)
+        .into_iter()
+        .find(|(place, _)| place.local_id() == Some(token))
+        .expect("the binding is assigned");
+    let Rvalue::Ref { place, kind } = rvalue else {
+        panic!("a non-`Copy` binding borrows its field, got {rvalue:?}");
+    };
+    assert_eq!(*kind, RefKind::Shared);
+    assert!(matches!(
+        place.projections(),
+        [Projection::Deref, Projection::Field(_)]
+    ));
+}
+
+#[test]
+fn an_exclusive_non_copy_field_binding_borrows_exclusively() {
+    let (fixture, hir, mir) = lower_clean(
+        "struct Token { value: i32 } \
+         struct Holder { token: Token } \
+         func write(holder: *mut Holder) -> i32 { \
+           match holder { Holder { token } => (*token).value } \
+         }",
+    );
+    let body = function(&fixture, &hir, &mir, "write");
+    let token = local_named(&fixture, body, "token");
+    assert_eq!(fixture.ty_text(&hir, body.local(token).ty), "*mut Token");
+
+    let (_, rvalue) = assignments(body)
+        .into_iter()
+        .find(|(place, _)| place.local_id() == Some(token))
+        .expect("the binding is assigned");
+    assert!(matches!(
+        rvalue,
+        Rvalue::Ref {
+            kind: RefKind::Exclusive,
+            ..
+        }
+    ));
 }
 
 #[test]

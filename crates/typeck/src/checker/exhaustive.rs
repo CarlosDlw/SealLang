@@ -698,6 +698,7 @@ fn constructors(tcx: &TyCtxt, ty: TyId, covers: &[&Cover], pointer_width: u8) ->
             }
             match tcx.kind(pointee) {
                 TyKind::Slice { element } => Some(slice_constructors(element, covers)),
+                TyKind::Array { element, length } => Some(vec![Ctor::Array { element, length }]),
                 TyKind::Adt { adt, .. } => {
                     if tcx.adt(adt).is_union() {
                         None
@@ -1096,10 +1097,16 @@ fn cover_ctor(cover: &Cover, mut ty: TyId, tcx: &TyCtxt) -> Option<Ctor> {
             TyKind::Unit => Some(Ctor::Tuple { tuple: None }),
             _ => None,
         },
-        Cover::Array { .. } => match tcx.kind(ty) {
-            TyKind::Array { element, length } => Some(Ctor::Array { element, length }),
-            _ => None,
-        },
+        Cover::Array { .. } => {
+            let mut base = ty;
+            while let TyKind::Ref { pointee, .. } = tcx.kind(base) {
+                base = pointee;
+            }
+            match tcx.kind(base) {
+                TyKind::Array { element, length } => Some(Ctor::Array { element, length }),
+                _ => None,
+            }
+        }
         Cover::Opaque | Cover::Wildcard => None,
     }
 }

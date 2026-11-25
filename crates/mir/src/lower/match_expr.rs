@@ -166,8 +166,19 @@ impl BodyLowering<'_> {
             .local_of
             .get(&definition)
             .expect("every pattern binding received a MIR local");
-        let operand = self.place_operand(place, ty);
-        self.assign_operand(Place::local(local), operand, span);
+        let mode = self
+            .typeck
+            .binding_mode(definition)
+            .unwrap_or(seal_typeck::BindingMode::Value);
+        match mode {
+            seal_typeck::BindingMode::Value => {
+                let operand = self.place_operand(place, ty);
+                self.assign_operand(Place::local(local), operand, span);
+            }
+            seal_typeck::BindingMode::Ref(kind) => {
+                self.assign_rvalue(Place::local(local), Rvalue::Ref { place, kind }, span);
+            }
+        }
     }
 
     fn lower_guarded_arm(
@@ -567,13 +578,18 @@ impl BodyLowering<'_> {
                     TyKind::Array { .. } => {
                         self.lower_array_pattern(&parts, place, ty, fail, bindings);
                     }
-                    TyKind::Ref { pointee, .. } => {
-                        let TyKind::Slice { element } = self.hir.ty_ctxt().kind(pointee) else {
+                    TyKind::Ref { pointee, .. } => match self.hir.ty_ctxt().kind(pointee) {
+                        TyKind::Slice { element } => {
+                            self.lower_slice_pattern(&parts, place, element, fail, bindings);
+                        }
+                        TyKind::Array { .. } => {
+                            let place = place.deref();
+                            self.lower_array_pattern(&parts, place, pointee, fail, bindings);
+                        }
+                        _ => {
                             self.current = Some(fail);
-                            return;
-                        };
-                        self.lower_slice_pattern(&parts, place, element, fail, bindings);
-                    }
+                        }
+                    },
                     _ => {
                         self.current = Some(fail);
                     }

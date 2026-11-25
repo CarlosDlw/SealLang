@@ -206,13 +206,16 @@ The ABI is defined by the language, not by a C header:
   runtime length with `Rvalue::Len`, switches on it (equality without `..`, a
   `>=` test with `..`), then indexes the dereferenced slice; suffix positions
   are computed as `length - k`, and the length test proves every index in
-  bounds. A struct or variant pattern applied to a reference first dereferences
-  the scrutinee place, so its tag read and field projections go through the
-  pointer. An or-pattern becomes one
-  such chain per alternative. Bindings are stores from the field or element
-  places, emitted after the whole pattern matched, and a guard is another
-  `SwitchInt` on its boolean result. Falling past the last arm enters an
-  `Unreachable` block, which exhaustiveness checking already made impossible.
+  bounds. A struct, variant, or array pattern applied to a reference first
+  dereferences the scrutinee place, so its tag read and field or element
+  projections go through the pointer. An or-pattern becomes one
+  such chain per alternative. A `Copy` binding is a store from the field or
+  element place; a non-`Copy` binding reached through a reference is an
+  `Rvalue::Ref` of that place, shared when any reference layer is shared and
+  exclusive only when every layer is. Bindings are emitted after the whole
+  pattern matched, and a guard is another `SwitchInt` on its boolean result.
+  Falling past the last arm enters an `Unreachable` block, which exhaustiveness
+  checking already made impossible.
 - Array indexing evaluates the index once, checks it against the length, and
   then emits an inbounds element GEP. The GEP bridge is the audited unsafe
   exception, so the address keeps its provenance and no integer round trip is

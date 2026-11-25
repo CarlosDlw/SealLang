@@ -1,6 +1,8 @@
 //! Union patterns: one named field, irrefutability, guards, and exhaustiveness.
 
-use super::support::{Fixture, check_clean};
+use seal_hir::ExprKind;
+
+use super::support::{Fixture, check_clean, first_binding, function, tail, ty_text_with};
 
 #[test]
 fn a_binding_pattern_names_the_active_field() {
@@ -257,6 +259,34 @@ fn matching_an_inactive_field_through_a_reference_requires_unsafe() {
     );
     let _ = fixture.check(64);
     fixture.expect("E3110", "the active field is unknown");
+}
+
+#[test]
+fn a_non_copy_union_field_binds_by_reference_inside_unsafe() {
+    let (fixture, hir, results) = check_clean(
+        "struct Pair { x: u32 } \
+         union Value { pair: Pair } \
+         func read(value: *Value) -> u32 { \
+           unsafe { match value { Value { pair } => (*pair).x } } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "read");
+    let ExprKind::Unsafe { block } = hir.expr(tail(&hir, body)).kind else {
+        panic!("the function body is an unsafe block");
+    };
+    let matched = hir.block(block).tail.expect("the unsafe block has a tail");
+    let ExprKind::Match { arms, .. } = &hir.expr(matched).kind else {
+        panic!("the unsafe block matches the value");
+    };
+    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*Pair"
+    );
 }
 
 #[test]

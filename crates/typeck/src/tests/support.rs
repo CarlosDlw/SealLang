@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use seal_ast::Ast;
 use seal_def::{DefId, DefKind};
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
-use seal_hir::{Body, ExprKind, Hir, HirExprId, HirStmtId, Res, StmtKind};
+use seal_hir::{
+    Body, ExprKind, Hir, HirExprId, HirPatternId, HirStmtId, MatchArm, PatternKind, Res, StmtKind,
+};
 use seal_span::{FileId, FileName, SourceFile, SourceMap};
 use seal_symbol::{Interner, Symbol};
 use seal_ty::TyId;
@@ -251,6 +253,39 @@ pub(crate) fn let_binding(hir: &Hir, statement: HirStmtId) -> DefId {
     match hir.stmt(statement).kind.clone() {
         StmtKind::Let { local, .. } => local,
         other => panic!("expected a let, got {other:?}"),
+    }
+}
+
+/// Returns the arms of the `match` expression in a function's tail position.
+pub(crate) fn match_arms<'a>(hir: &'a Hir, body: &Body) -> &'a [MatchArm] {
+    let expression = tail(hir, body);
+    match &hir.expr(expression).kind {
+        ExprKind::Match { arms, .. } => arms,
+        other => panic!("expected a match expression, got {other:?}"),
+    }
+}
+
+/// Returns the first binding definition in a pattern, in source order.
+pub(crate) fn first_binding(hir: &Hir, pattern: HirPatternId) -> Option<DefId> {
+    match &hir.pattern(pattern).kind {
+        PatternKind::Binding { def, .. } => Some(*def),
+        PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => fields
+            .iter()
+            .find_map(|(_, pattern)| first_binding(hir, *pattern)),
+        PatternKind::Tuple(elements) => elements
+            .iter()
+            .find_map(|pattern| first_binding(hir, *pattern)),
+        PatternKind::Array { prefix, suffix, .. } => prefix
+            .iter()
+            .chain(suffix.iter())
+            .find_map(|pattern| first_binding(hir, *pattern)),
+        PatternKind::Or(alternatives) => alternatives
+            .iter()
+            .find_map(|pattern| first_binding(hir, *pattern)),
+        PatternKind::Wildcard
+        | PatternKind::Literal(_)
+        | PatternKind::Range { .. }
+        | PatternKind::Error => None,
     }
 }
 

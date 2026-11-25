@@ -984,25 +984,31 @@ subpattern per element and has no rest form, so a different arity is `E3037`. On
 match exactly, and with `..` it must be at least the number of fixed patterns.
 The length itself is not part of the type, so coverage partitions the length
 domain: `[]`, `[only]`, and `[first, .., last]` together are exhaustive, and a
-missing length is reported with a slice witness. Binding an element moves it,
-so a slice whose element type is not `Copy` can only be matched by literals and
-`_` (`E3018`). A range whose start is past its end matches nothing (`E2050`). Lowering reorders
+missing length is reported with a slice witness. Binding an element follows the
+same rule as any other binding: a `Copy` element is copied, while a non-`Copy`
+element reached through a reference binds as `*T` or `*mut T` instead of moving.
+A range whose start is past its end matches nothing (`E2050`). Lowering reorders
 named fields into declaration order, so every later phase sees one canonical
 shape. An `@` binding is a binding with a subpattern: the subpattern must match
 before the name is stored, and the name is available in the arm body and guard
 under the same rules as any other binding.
 
-A struct, tuple, or variant pattern also matches through any number of
+A struct, tuple, variant, or array pattern also matches through any number of
 references (`*T`, `*mut T`): the pattern reads the tag and the fields or
-elements through the reference, so a field or element bound by name must be
-`Copy`, and binding a non-`Copy` field or element is `E3018`. Literal, range, and binding patterns still match the reference
-value itself, so dereference explicitly when the value you compare is behind it.
+elements through the reference. A `Copy` field or element binds by value. A
+non-`Copy` one binds by reference instead of moving out of borrowed storage: a
+shared layer anywhere in the path binds `*T`, and only an entirely exclusive
+path binds `*mut T`. Literal, range, and binding patterns still match the
+reference value itself, so dereference explicitly when the value you compare is
+behind it.
 
 A guard is an `if` expression after the pattern. It must have type `bool`
 (`E3003`) and may read only bindings whose type is `Copy` (`E2045`): a failed
 guard continues with the next arm, so a value the guard moved could not be put
-back. Bindings are materialized only after the whole pattern matched; `Copy`
-bindings are assigned before the guard and the rest after it succeeds.
+back. A non-`Copy` payload bound through a reference has reference type, so it
+is `Copy` and may be read in a guard. Bindings are materialized only after the
+whole pattern matched; `Copy` bindings are assigned before the guard and the
+rest after it succeeds.
 
 Coverage uses the usefulness algorithm from the pattern literature: an arm is
 reachable when some value matches it and no earlier unguarded arm, and a match is
@@ -1058,8 +1064,8 @@ refutable, so no exhaustiveness check applies. Without `else`, the expression
 has type `()` and the then branch must also produce `()`; with `else`, both
 branches must agree on the result type. Matching moves a non-`Copy` field into
 its binding exactly as a match arm does, which means the scrutinee is partially
-or wholly moved afterward. A pattern on a reference follows the reference and
-can bind only fields whose type is `Copy` (`E3018`).
+or wholly moved afterward. A pattern on a reference follows the reference, so a
+non-`Copy` field binds as `*T` or `*mut T` and is not moved.
 
 ## Tuples
 
@@ -1088,10 +1094,10 @@ positional access on a non-tuple is `E3015`. Elements are evaluated in source
 order, and construction initializes every element exactly once.
 
 A tuple pattern is written `(p, q)` and follows the same rules as other
-structural patterns: every element gets one subpattern, it may follow references
-without an explicit dereference, and binding a non-`Copy` element through a
-reference is `E3018`. A tuple is a single constructor for exhaustiveness, so
-coverage depends on its element patterns.
+structural patterns: every element gets one subpattern, and it may follow
+references without an explicit dereference. A non-`Copy` element reached through
+a reference binds as `*T` or `*mut T` instead of moving. A tuple is a single
+constructor for exhaustiveness, so coverage depends on its element patterns.
 
 The layout keeps declaration order with natural alignment and no reordering.
 The size is the end of the last element rounded up to the tuple's alignment; a

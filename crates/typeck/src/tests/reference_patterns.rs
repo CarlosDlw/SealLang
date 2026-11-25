@@ -1,6 +1,6 @@
 //! Struct and variant patterns that match through references.
 
-use super::support::{Fixture, check_clean};
+use super::support::{Fixture, check_clean, first_binding, function, match_arms, ty_text_with};
 
 #[test]
 fn a_struct_pattern_matches_through_a_reference() {
@@ -44,21 +44,169 @@ fn a_nested_reference_field_is_dereferenced_by_its_pattern() {
 }
 
 #[test]
-fn a_non_copy_field_cannot_be_moved_out_of_a_reference() {
-    let fixture = Fixture::new(
-        "struct Token { value: i32 } \
-         struct Holder { token: Token } \
-         func read(holder: *Holder) -> i32 { match holder { Holder { token } => token.value } }",
-    );
-    let _ = fixture.check(64);
-    fixture.expect("E3018", "cannot move a `Token` value out of a reference");
-
-    let (_, _, _) = check_clean(
+fn a_non_copy_field_binds_by_reference() {
+    let (fixture, hir, results) = check_clean(
         "struct Token { value: i32 } \
          struct Holder { token: Token } \
          func read(holder: *Holder) -> i32 { \
-           match holder { Holder { token: Token { value } } => value } \
+           match holder { Holder { token } => (*token).value } \
          }",
+    );
+    let (_, body) = function(&fixture, &hir, "read");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*Token"
+    );
+}
+
+#[test]
+fn an_exclusive_non_copy_field_binds_exclusively() {
+    let (fixture, hir, results) = check_clean(
+        "struct Token { value: i32 } \
+         struct Holder { token: Token } \
+         func write(holder: *mut Holder) -> i32 { \
+           match holder { \
+             Holder { token } => { \
+               (*token).value = 9; \
+               (*token).value \
+             } \
+           } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "write");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*mut Token"
+    );
+}
+
+#[test]
+fn a_shared_layer_makes_a_nested_reference_shared() {
+    for (source, expected) in [
+        (
+            "func read(holder: **Holder) -> i32 { match holder { Holder { token } => (*token).value } }",
+            "*Token",
+        ),
+        (
+            "func read(holder: *mut *Holder) -> i32 { match holder { Holder { token } => (*token).value } }",
+            "*Token",
+        ),
+    ] {
+        let source =
+            format!("struct Token {{ value: i32 }} struct Holder {{ token: Token }} {source}");
+        let (fixture, hir, results) = check_clean(&source);
+        let (_, body) = function(&fixture, &hir, "read");
+        let arms = match_arms(&hir, body);
+        let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+        assert_eq!(
+            ty_text_with(
+                &fixture,
+                &hir,
+                results.local_ty(binding).expect("binding type")
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_at_pattern_keeps_the_reference_binding() {
+    let (fixture, hir, results) = check_clean(
+        "struct Token { value: i32 } \
+         struct Holder { token: Token } \
+         func read(holder: *Holder) -> i32 { \
+           match holder { \
+             Holder { token: whole @ Token { value } } => (*whole).value + value, \
+           } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "read");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*Token"
+    );
+}
+
+#[test]
+fn an_or_pattern_keeps_the_reference_binding() {
+    let (fixture, hir, results) = check_clean(
+        "struct Token { value: i32 } \
+         enum Maybe { Empty, First(Token), Second(Token) } \
+         func read(value: *Maybe) -> i32 { \
+           match value { \
+             Maybe::First(token) | Maybe::Second(token) => (*token).value, \
+             Maybe::Empty => 0, \
+           } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "read");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the payload binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*Token"
+    );
+}
+
+#[test]
+fn an_array_element_through_a_reference_binds_by_reference() {
+    let (fixture, hir, results) = check_clean(
+        "struct Token { value: i32 } \
+         func first(values: *[Token; 2]) -> i32 { \
+           match values { [token, _] => (*token).value } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "first");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the element binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*Token"
+    );
+}
+
+#[test]
+fn a_copy_field_keeps_its_by_value_binding() {
+    let (fixture, hir, results) = check_clean(
+        "struct Point { x: i32 } \
+         func read(point: *Point) -> i32 { match point { Point { x } => x } }",
+    );
+    let (_, body) = function(&fixture, &hir, "read");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "i32"
     );
 }
 

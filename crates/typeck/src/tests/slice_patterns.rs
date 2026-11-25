@@ -1,6 +1,6 @@
 //! Slice patterns: length coverage, bindings, and move restrictions.
 
-use super::support::{Fixture, check_clean};
+use super::support::{Fixture, check_clean, first_binding, function, match_arms, ty_text_with};
 
 #[test]
 fn slice_lengths_can_be_covered_by_three_arms() {
@@ -50,17 +50,23 @@ fn exact_lengths_and_suffixes_are_checked_per_length() {
 }
 
 #[test]
-fn a_non_copy_element_cannot_be_bound() {
-    let fixture = Fixture::new(
+fn a_non_copy_slice_element_binds_by_reference() {
+    let (fixture, hir, results) = check_clean(
         "struct Token { value: i32 } \
          func first(tokens: *[Token]) -> i32 { \
-           match tokens { [token, ..] => token.value, _ => 0 } \
+           match tokens { [token, ..] => (*token).value, _ => 0 } \
          }",
     );
-    let _ = fixture.check(64);
-    fixture.expect(
-        "E3018",
-        "cannot move a `Token` value out of a slice pattern",
+    let (_, body) = function(&fixture, &hir, "first");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the element binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*Token"
     );
 
     let (_, _, _) = check_clean(

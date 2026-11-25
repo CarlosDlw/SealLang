@@ -2123,10 +2123,9 @@ storage uninitialized behind the owner's back. Only `Copy` values may be read
 through a reference by value.
 
 Borrow the pointee instead, as in `&*reference`, or copy the fields you need into
-a new value. The same rule applies to an element bound by a slice pattern: only
-`Copy` elements may be bound, because the slice still owns its storage. Struct
-and variant patterns that match through a reference follow the same rule: only
-`Copy` fields may be bound by name.",
+    a new value. This rule is about reading a pointee by value. A pattern that
+    matches through a reference does not move its fields or elements: a `Copy`
+    value binds by value, and a non-`Copy` one binds as `*T` or `*mut T`.",
 };
 
 /// An empty array literal has no element type to infer.

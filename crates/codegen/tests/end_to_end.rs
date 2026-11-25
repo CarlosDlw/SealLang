@@ -1042,10 +1042,52 @@ fn reference_match_produces_the_language_result_in_debug_and_release() {
         .expect("the reference match example compiles");
         assert_eq!(
             run(output.path()).code(),
-            Some(42),
+            Some(61),
             "wrong result for {suffix}"
         );
     }
+}
+
+#[test]
+fn non_copy_reference_bindings_run_through_arrays_and_alternatives() {
+    let source = "struct Token { value: i32 }\n\
+         enum Maybe { Empty, First(Token), Second(Token) }\n\
+         func read_array(values: *[Token; 2]) -> i32 {\n\
+           match values { [first, second] => (*first).value + (*second).value }\n\
+         }\n\
+         func read_slice(values: *[Token]) -> i32 {\n\
+           match values {\n\
+             [first, ..] => (*first).value,\n\
+             _ => 0,\n\
+           }\n\
+         }\n\
+         func read_alt(value: *Maybe) -> i32 {\n\
+           match value {\n\
+             Maybe::First(token) | Maybe::Second(token) => (*token).value,\n\
+             Maybe::Empty => 0,\n\
+           }\n\
+         }\n\
+         func write(value: *mut Maybe) -> i32 {\n\
+           match value {\n\
+             Maybe::First(token) => {\n\
+               (*token).value = 5;\n\
+               (*token).value\n\
+             }\n\
+             _ => 0,\n\
+           }\n\
+         }\n\
+         func main() -> i32 {\n\
+           let tokens = [Token { value: 20 }, Token { value: 10 }];\n\
+           let mut maybe = Maybe::First(Token { value: 7 });\n\
+           read_array(&tokens)\n\
+             + read_slice(&tokens[..])\n\
+             + read_alt(&maybe)\n\
+             + write(&mut maybe)\n\
+         }\n";
+    let output = TempOutput::new("reference-bindings-non-copy");
+    compile(source, output.path(), Emit::Executable, OptLevel::O2, false)
+        .expect("non-Copy reference bindings compile");
+    assert_eq!(run(output.path()).code(), Some(62));
 }
 
 #[test]

@@ -3,7 +3,8 @@
 use crate::PlaceProjection;
 
 use super::support::{
-    Fixture, check_clean, expr_ty, function, let_binding, statements, tail, ty_text_with,
+    Fixture, check_clean, expr_ty, first_binding, function, let_binding, match_arms, statements,
+    tail, ty_text_with,
 };
 
 #[test]
@@ -115,21 +116,41 @@ fn a_tuple_pattern_on_a_non_tuple_reports_e3037() {
 }
 
 #[test]
-fn tuple_patterns_through_references_follow_the_copy_rule() {
-    check_clean(
+fn tuple_elements_through_references_bind_non_copy_values_by_reference() {
+    let (fixture, hir, results) = check_clean(
+        "struct Point { x: i32 } \
+         func main(pair: *(Point, i32)) -> i32 { \
+           match pair { (point, tag) => (*point).x + tag } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the element binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*Point"
+    );
+
+    let (fixture, hir, results) = check_clean(
         "func main(pair: *(i32, i32)) -> i32 { \
            match pair { (left, right) => left + right } \
          }",
     );
-
-    let fixture = Fixture::new(
-        "struct Point { x: i32 } \
-         func main(pair: *(Point, i32)) -> i32 { \
-           match pair { (point, tag) => point.x + tag } \
-         }",
+    let (_, body) = function(&fixture, &hir, "main");
+    let arms = match_arms(&hir, body);
+    let binding = first_binding(&hir, arms[0].pattern).expect("the element binds");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "i32"
     );
-    let _ = fixture.check(64);
-    fixture.expect("E3018", "out of a reference");
 }
 
 #[test]

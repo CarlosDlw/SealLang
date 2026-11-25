@@ -51,6 +51,35 @@ pub enum PlaceProjection {
     },
 }
 
+/// How a pattern binding receives the value it matches.
+///
+/// A binding normally owns or copies the matched payload. When the pattern
+/// reaches a non-`Copy` payload through a reference, the binding instead holds
+/// a reference to that payload, so matching never moves borrowed storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingMode {
+    /// The binding owns a moved payload or copies a `Copy` payload.
+    Value,
+    /// The binding holds a reference to the payload.
+    Ref(RefKind),
+}
+
+impl BindingMode {
+    /// Returns the mode after matching through one more reference layer.
+    ///
+    /// A shared layer makes the whole path shared: a `*mut T` reached through
+    /// a `*T` may be read, not written. Two exclusive layers keep exclusive
+    /// access.
+    pub const fn through(self, kind: RefKind) -> Self {
+        match (self, kind) {
+            (Self::Ref(RefKind::Shared), _) | (_, RefKind::Shared) => Self::Ref(RefKind::Shared),
+            (Self::Value, RefKind::Exclusive) | (Self::Ref(RefKind::Exclusive), _) => {
+                Self::Ref(RefKind::Exclusive)
+            }
+        }
+    }
+}
+
 /// The storage a place starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlaceRoot {
@@ -536,6 +565,7 @@ pub struct Signature {
 pub struct TypeckResults {
     expr_ty: FxHashMap<HirExprId, TyId>,
     local_ty: FxHashMap<DefId, TyId>,
+    binding_modes: FxHashMap<DefId, BindingMode>,
     signatures: FxHashMap<DefId, Signature>,
     places: FxHashMap<HirExprId, ResolvedPlace>,
     methods: FxHashMap<HirExprId, ResolvedMethod>,
@@ -560,6 +590,14 @@ impl TypeckResults {
     /// Returns the type of a parameter or binding.
     pub fn local_ty(&self, local: DefId) -> Option<TyId> {
         self.local_ty.get(&local).copied()
+    }
+
+    /// Returns how a pattern binding receives its payload.
+    ///
+    /// `None` means the definition is not a pattern binding. A pattern binding
+    /// without an entry is treated as by-value by its consumers.
+    pub fn binding_mode(&self, binding: DefId) -> Option<BindingMode> {
+        self.binding_modes.get(&binding).copied()
     }
 
     /// Returns the signature of a function.
@@ -650,6 +688,7 @@ impl TypeckResults {
     pub fn merge(&mut self, other: Self) {
         self.expr_ty.extend(other.expr_ty);
         self.local_ty.extend(other.local_ty);
+        self.binding_modes.extend(other.binding_modes);
         self.signatures.extend(other.signatures);
         self.places.extend(other.places);
         self.methods.extend(other.methods);
@@ -685,6 +724,7 @@ impl TypeckResults {
         Self {
             expr_ty: FxHashMap::default(),
             local_ty: FxHashMap::default(),
+            binding_modes: FxHashMap::default(),
             signatures: FxHashMap::default(),
             places: FxHashMap::default(),
             methods: FxHashMap::default(),
@@ -707,6 +747,10 @@ impl TypeckResults {
 
     pub(crate) fn record_local(&mut self, local: DefId, ty: TyId) {
         self.local_ty.insert(local, ty);
+    }
+
+    pub(crate) fn record_binding_mode(&mut self, binding: DefId, mode: BindingMode) {
+        self.binding_modes.insert(binding, mode);
     }
 
     pub(crate) fn record_place(&mut self, expr: HirExprId, place: ResolvedPlace) {

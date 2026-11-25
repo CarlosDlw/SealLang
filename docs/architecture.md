@@ -699,8 +699,12 @@ vtable, heap object, or runtime lookup.
     constant indices without
     testing anything else. Or-patterns expand into one test chain per
     alternative, bindings are stored only after the whole pattern matched, and
-    `Copy` bindings are stored before a guard while non-`Copy` ones follow it
-    (`E2045`). Coverage and reachability come from the usefulness algorithm
+    `Copy` bindings are stored before a guard while values moved by a binding
+    follow it (`E2045`). A non-`Copy` field or element reached through a
+    reference binds with `Rvalue::Ref` of the projected place: shared when any
+    layer is shared, exclusive only when every layer is. The binding local then
+    has reference type, so it is `Copy` and the payload is neither moved nor
+    dropped. Coverage and reachability come from the usefulness algorithm
     (`E3032`, `E3033`), and a guard never contributes coverage. Scalar ranges
     are constructors over domain partitions, so adjacent integer or character
     ranges are exhaustive and gaps have concrete witnesses. A slice pattern

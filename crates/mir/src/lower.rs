@@ -136,6 +136,12 @@ impl<'a> TypeckView<'a> {
             .or_else(|| self.declarations.local_ty(local))
     }
 
+    fn binding_mode(&self, binding: DefId) -> Option<seal_typeck::BindingMode> {
+        self.body
+            .binding_mode(binding)
+            .or_else(|| self.declarations.binding_mode(binding))
+    }
+
     fn place(&self, expr: HirExprId) -> Option<&ResolvedPlace> {
         self.body
             .place(expr)

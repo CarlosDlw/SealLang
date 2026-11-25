@@ -1012,8 +1012,11 @@ surface until its implementation and tests land together:
 12. `match` binds each name once (`E2040`), or-pattern alternatives bind the
     same names (`E2041`), and a guard reads only `Copy` bindings (`E2045`). A
     guarded arm never contributes coverage, every match is exhaustive
-    (`E3032`), and no arm is unreachable (`E3033`). Matching moves the
+    (`E3032`), and no arm is unreachable (`E3033`). Matching a value moves the
     scrutinee; a non-`Copy` field binding moves that field out of the value.
+    Matching through a reference does not move: the non-`Copy` field or element
+    binds as `*T` when any layer is shared and as `*mut T` only when every
+    layer is exclusive. The binding local is `Copy`, so a guard may read it.
 13. `dyn Trait` is unsized and never a value. `*dyn Trait` and `*mut dyn Trait`
     are exactly two pointer-sized words, data first and vtable second, and the
     reference kind is preserved by every coercion and reborrow.
