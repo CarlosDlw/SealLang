@@ -94,6 +94,24 @@ if (*view).value != 41 || !result.is_ok() {
 }
 ```
 
+`copied` is available on the reference-shaped instantiations `Result<*T, E>`
+and `Result<*mut T, E>` when `T: Copy`. It consumes the result and copies the
+referenced success payload out; `Err` is preserved. The operation is safe
+because a Seal reference is valid by construction, and it is not available for
+`Result<*raw T, E>`, where dereferencing would require `unsafe`.
+
+```seal
+let value = 41;
+let shared: Result<*i32, i32> = Result::Ok(&value);
+let copied = shared.copied();
+if match copied {
+  Result::Ok(inner) => inner != 41,
+  Result::Err(_) => true,
+} {
+  return 1;
+}
+```
+
 ## Mapping and fallbacks
 
 | Method | Result | Contract |

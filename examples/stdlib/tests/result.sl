@@ -225,3 +225,30 @@ test func ok_keeps_only_the_success_payload() {
     Option::None => true,
   });
 }
+
+test func copied_copies_from_shared_and_exclusive_views() {
+  let value = 41;
+  let shared: Result<*i32, i32> = Result::Ok(&value);
+  let copied = shared.copied();
+  assert(match copied {
+    Result::Ok(inner) => inner == 41,
+    Result::Err(_) => false,
+  });
+
+  let mut mutable = 41;
+  let exclusive: Result<*mut i32, i32> = Result::Ok(&mut mutable);
+  let copied = exclusive.copied();
+  assert(match copied {
+    Result::Ok(inner) => inner == 41,
+    Result::Err(_) => false,
+  });
+
+  assert(match Result::<*i32, i32>::Err(7).copied() {
+    Result::Ok(_) => false,
+    Result::Err(code) => code == 7,
+  });
+  assert(match Result::<*mut i32, i32>::Err(7).copied() {
+    Result::Ok(_) => false,
+    Result::Err(code) => code == 7,
+  });
+}

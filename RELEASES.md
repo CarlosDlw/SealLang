@@ -82,10 +82,11 @@
 - `Option` now covers the feasible query, mapping, composition, extraction, and
   insertion surface: `as_ref`/`as_mut`, the `is_*` predicates, `map`,
   `map_or`/`map_or_else`, `and`/`and_then`, `or`/`or_else`/`xor`, `filter`,
-  `zip`, `unwrap`/`expect`, `unwrap_or`/`unwrap_or_else`, and
-  `get_or_insert`/`get_or_insert_with`/`insert`. `Result` covers
-  `as_ref`/`as_mut`, the `is_*` predicates, `map`/`map_or`/`map_or_else`,
-  `map_err`, `and`/`and_then`, `or`/`or_else`, `ok`/`err`,
+  `zip`, `copied` (for reference payloads with `T: Copy`), `unwrap`/`expect`,
+  `unwrap_or`/`unwrap_or_else`, and `get_or_insert`/`get_or_insert_with`/`insert`.
+  `Result` covers `as_ref`/`as_mut`, the `is_*` predicates,
+  `map`/`map_or`/`map_or_else`, `map_err`, `and`/`and_then`, `or`/`or_else`,
+  `ok`/`err`, `copied` (for reference payloads with `T: Copy`),
   `unwrap`/`expect`, `unwrap_err`/`expect_err`, and
   `unwrap_or`/`unwrap_or_else`. Borrowing methods keep non-`Copy` carriers
   usable; by-value methods move them.

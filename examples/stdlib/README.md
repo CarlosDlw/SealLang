@@ -21,14 +21,15 @@ propagate with postfix `?`: `Option` into another `Option`, and `Result` into a
 
 `Option` also provides `as_ref`/`as_mut`, `is_some`/`is_none`,
 `is_some_and`/`is_none_or`, `map`/`map_or`/`map_or_else`,
-`and`/`and_then`, `or`/`or_else`/`xor`, `filter`, `zip`, `unwrap`/`expect`,
+`and`/`and_then`, `or`/`or_else`/`xor`, `filter`, `zip`, `copied` (for
+reference payloads with `T: Copy`), `unwrap`/`expect`,
 `unwrap_or`/`unwrap_or_else`, and `get_or_insert`/`get_or_insert_with`/`insert`.
 `Result` provides `as_ref`/`as_mut`, `is_ok`/`is_err`,
 `is_ok_and`/`is_err_and`, `map`/`map_or`/`map_or_else`, `map_err`,
-`and`/`and_then`, `or`/`or_else`, `ok`/`err`, `unwrap`/`expect`,
-`unwrap_err`/`expect_err`, and `unwrap_or`/`unwrap_or_else`. By-value methods
-consume the carrier; the borrowing methods keep it usable, including with
-non-`Copy` payloads.
+`and`/`and_then`, `or`/`or_else`, `ok`/`err`, `copied` (for reference payloads
+with `T: Copy`), `unwrap`/`expect`, `unwrap_err`/`expect_err`, and
+`unwrap_or`/`unwrap_or_else`. By-value methods consume the carrier; the
+borrowing methods keep it usable, including with non-`Copy` payloads.
 
 Borrowed strings live in `core::str`; `std::str` is a re-export of the same
 module. Their indices are byte offsets, and the safe `get`/`slice` pair

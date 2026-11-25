@@ -209,6 +209,26 @@ impl<T, E> Result<T, E> {
   }
 }
 
+impl<T: Copy, E> Result<*T, E> {
+  // Copies the referenced success payload out of a shared view.
+  public func copied(self: Result<*T, E>) -> Result<T, E> {
+    match self {
+      Result::Ok(value) => Result::Ok(*value),
+      Result::Err(error) => Result::Err(error),
+    }
+  }
+}
+
+impl<T: Copy, E> Result<*mut T, E> {
+  // Copies the referenced success payload out of an exclusive view.
+  public func copied(self: Result<*mut T, E>) -> Result<T, E> {
+    match self {
+      Result::Ok(value) => Result::Ok(*value),
+      Result::Err(error) => Result::Err(error),
+    }
+  }
+}
+
 func map_error<F, E, G: FnOnce(E) -> F>(error: E, f: G) -> F {
   f(error)
 }

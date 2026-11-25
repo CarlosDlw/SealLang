@@ -270,3 +270,30 @@ test func ok_or_moves_both_inputs() {
     Result::Err(code) => code == 9,
   });
 }
+
+test func copied_copies_from_shared_and_exclusive_views() {
+  let value = 41;
+  let shared: Option<*i32> = Option::Some(&value);
+  let copied = shared.copied();
+  assert(match copied {
+    Option::Some(inner) => inner == 41,
+    Option::None => false,
+  });
+
+  let mut mutable = 41;
+  let exclusive: Option<*mut i32> = Option::Some(&mut mutable);
+  let copied = exclusive.copied();
+  assert(match copied {
+    Option::Some(inner) => inner == 41,
+    Option::None => false,
+  });
+
+  assert(match Option::<*i32>::None.copied() {
+    Option::Some(_) => false,
+    Option::None => true,
+  });
+  assert(match Option::<*mut i32>::None.copied() {
+    Option::Some(_) => false,
+    Option::None => true,
+  });
+}

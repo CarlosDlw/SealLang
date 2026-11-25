@@ -93,6 +93,24 @@ if (*view).value != 41 || !option.is_some() {
 }
 ```
 
+`copied` is available on the reference-shaped instantiations
+`Option<*T>` and `Option<*mut T>` when `T: Copy`. It consumes the option and
+copies the referenced payload out; `None` stays `None`. The operation is safe
+because a Seal reference is valid by construction. It is not available for
+`Option<*raw T>`, where dereferencing would require `unsafe`.
+
+```seal
+let value = 41;
+let shared: Option<*i32> = Option::Some(&value);
+let copied = shared.copied();
+if match copied {
+  Option::Some(inner) => inner != 41,
+  Option::None => true,
+} {
+  return 1;
+}
+```
+
 ## Mapping and fallbacks
 
 | Method | Result | Contract |

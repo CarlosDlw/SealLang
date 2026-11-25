@@ -257,3 +257,23 @@ impl<T> Option<T> {
     }
   }
 }
+
+impl<T: Copy> Option<*T> {
+  // Copies the referenced payload out of a shared view.
+  public func copied(self: Option<*T>) -> Option<T> {
+    match self {
+      Option::Some(value) => Option::Some(*value),
+      Option::None => Option::None,
+    }
+  }
+}
+
+impl<T: Copy> Option<*mut T> {
+  // Copies the referenced payload out of an exclusive view.
+  public func copied(self: Option<*mut T>) -> Option<T> {
+    match self {
+      Option::Some(value) => Option::Some(*value),
+      Option::None => Option::None,
+    }
+  }
+}
