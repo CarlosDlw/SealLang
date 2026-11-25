@@ -33,6 +33,7 @@ mod slices;
 mod str_methods;
 mod straight_line;
 mod support;
+mod try_expr;
 mod tuples;
 mod unions;
 mod unsafe_functions;

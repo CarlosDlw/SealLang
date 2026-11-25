@@ -3,6 +3,7 @@
 mod for_loop;
 mod if_let;
 mod match_expr;
+mod try_expr;
 mod while_let;
 
 use seal_ast::{AssignOp, BinaryOp, Literal, UnaryOp, UpdateOp};
@@ -193,6 +194,12 @@ impl<'a> TypeckView<'a> {
         self.body
             .call(expr)
             .or_else(|| self.declarations.call(expr))
+    }
+
+    fn try_expression(&self, expr: HirExprId) -> Option<&seal_typeck::TryExpression> {
+        self.body
+            .try_expression(expr)
+            .or_else(|| self.declarations.try_expression(expr))
     }
 }
 
@@ -1058,9 +1065,10 @@ impl<'a> BodyLowering<'a> {
             ExprKind::Closure { closure, captures } => {
                 self.lower_closure_expr(expr, closure, &captures, dest, span);
             }
-            // The checker reports propagation as an error type until the
-            // protocol lowering lands; MIR has no control-flow shape for it yet.
-            ExprKind::Try { .. } | ExprKind::Error => {
+            ExprKind::Try { operand, .. } => {
+                self.lower_try(expr, operand, dest, span);
+            }
+            ExprKind::Error => {
                 if let Some(dest) = dest {
                     self.assign_constant(dest, Constant::Unit, span);
                 }

@@ -29,6 +29,7 @@ mod slices;
 mod str_views;
 mod structs;
 mod support;
+mod try_expr;
 mod tuples;
 mod unions;
 mod while_let;
