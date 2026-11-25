@@ -1,5 +1,7 @@
 module mem;
 
+use default::Default;
+
 /// Consumes `value` without running its destructor.
 ///
 /// `forget` takes ownership of the value, so a non-`Copy` argument cannot be
@@ -14,6 +16,46 @@ module mem;
 /// without dropping it.
 public func forget<T>(value: T) {
   __forget(value);
+}
+
+/// Swaps two initialized values through exclusive references.
+///
+/// The values move between the two places without being copied. No destructor
+/// runs during the swap, and each value is dropped exactly once when its new
+/// owner leaves scope. Passing the same pointer for both arguments is a no-op.
+///
+/// Both places must be initialized for the whole call, aligned, and valid for
+/// reads and writes. For a non-`Copy` `T`, the caller must not access either
+/// place through another alias while the exclusive references are live.
+public func swap<T>(left: *mut T, right: *mut T) {
+  if (left as *raw mut T).addr() == (right as *raw mut T).addr() {
+    return;
+  }
+  let temporary = unsafe { (left as *raw mut T).read() };
+  unsafe { (left as *raw mut T).write((right as *raw mut T).read()) };
+  unsafe { (right as *raw mut T).write(temporary); }
+}
+
+/// Replaces the value behind `dest` with `src` and returns the old value.
+///
+/// The old value moves out without running a destructor; the caller receives
+/// it and drops it normally unless it moves it again. `src` moves into the
+/// destination. The destination must be initialized and valid for reads and
+/// writes for the whole call.
+public func replace<T>(dest: *mut T, src: T) -> T {
+  let old = unsafe { (dest as *raw mut T).read() };
+  unsafe { (dest as *raw mut T).write(src); }
+  old
+}
+
+/// Replaces the value behind `dest` with `T::default()` and returns the old
+/// value.
+///
+/// This is `replace(dest, T::default())`. If constructing the default panics,
+/// the destination is untouched. The destination must be initialized and valid
+/// for reads and writes for the whole call.
+public func take<T: Default>(dest: *mut T) -> T {
+  replace(dest, T::default())
 }
 
 /// Stores a `T` without running its destructor.

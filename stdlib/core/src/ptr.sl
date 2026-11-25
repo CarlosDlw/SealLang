@@ -86,3 +86,25 @@ impl<T: ?Sized> NonNull<T> {
     unsafe { raw_view(pointer) }
   }
 }
+
+/// Drops the value behind `pointer` in place.
+///
+/// The function runs the value's destructor and drop glue, including the
+/// destructors of fields and elements. It does not move the value, deallocate
+/// its storage, or clear the bytes: the caller must treat the pointee as
+/// uninitialized afterwards. For a type with no destructor the operation has no
+/// effect.
+///
+/// # Safety
+///
+/// `pointer` must be non-null, aligned, initialized, and valid for reads and
+/// writes for the whole call. The pointee must not be accessed through another
+/// alias while this exclusive reference is live. After the call, the value must
+/// not be read, moved, or dropped again unless it is reinitialized first.
+///
+/// Currently `T` must be `Sized`. Slices, `str`, and trait objects need drop
+/// glue that reads length or vtable metadata; that dispatch depends on DST drop
+/// glue and is not part of this operation yet.
+public unsafe func drop_in_place<T>(pointer: *mut T) {
+  unsafe { drop(*(pointer as *raw mut T)) }
+}

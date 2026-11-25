@@ -1,7 +1,8 @@
 # Standard library
 
-This project selects `stdlib = "std"`. The `std` prelude puts `Option` and
-`Result` in scope without an import, while their variants remain qualified:
+This project selects `stdlib = "std"`. The `std` prelude puts `Default`,
+`Option`, and `Result` in scope without an import, while enum variants remain
+qualified:
 
 ```seal
 func option_or(value: Option<i32>, fallback: i32) -> i32 {
@@ -47,12 +48,15 @@ borrowed views. `eq_ignore_ascii_case` folds only ASCII letters.
 
 ## Memory utilities
 
-`core::mem` exposes `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>`, and
-`std::mem` re-exports the same declarations. `forget` transfers ownership
-without running a destructor; `ManuallyDrop` suppresses a wrapped value's
-destructor until an explicit extraction or drop; and `MaybeUninit` stores
-possibly uninitialized bytes behind an `unsafe` proof obligation. The tests
-cover forget in locals, fields, branches, loops, closures, statics, and
+`core::mem` exposes `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and
+`MaybeUninit<T>`, and `std::mem` re-exports the same declarations. `swap`,
+`replace`, and `take` move initialized values without running the removed
+value's destructor; `take` writes `T::default()` and requires `T: Default`.
+`forget` transfers ownership without running a destructor; `ManuallyDrop`
+suppresses a wrapped value's destructor until an explicit extraction or drop;
+and `MaybeUninit` stores possibly uninitialized bytes behind an `unsafe` proof
+obligation. The tests cover these transfers with drop counters and a custom
+`Default`, forget in locals, fields, branches, loops, closures, statics, and
 constants, plus both wrappers' construction, extraction, copy, and drop rules.
 
 ## Non-null pointers
@@ -64,6 +68,11 @@ main program uses the checked constructor, writes through the exclusive view,
 and verifies the shared view. The tests also cover null rejection,
 `new_unchecked`, copying a non-`Copy` pointee, and string, slice, and
 trait-object metadata.
+
+`core::ptr::drop_in_place` runs a sized value's destructor and recursive drop
+glue without deallocating its storage. The tests cover a direct destructor,
+array elements, fields, a type without a destructor, and the canonical
+`core`/`std` paths. Slices, `str`, and trait objects wait for DST drop glue.
 
 ## Allocation
 

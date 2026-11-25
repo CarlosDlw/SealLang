@@ -23,6 +23,11 @@ stdlib/
 │   ├── seal.toml
 │   └── src/
 │       ├── lib.sl
+│       ├── default.sl
+│       ├── default/
+│       │   ├── containers.sl
+│       │   ├── pointers.sl
+│       │   └── tuples.sl
 │       ├── option.sl
 │       ├── result.sl
 │       ├── try_residual.sl
@@ -54,12 +59,15 @@ stdlib/
 ```
 
 Every package directory contains its own `seal.toml` and source tree. `core`
-defines `Option` and `Result` in `option` and `result`, their canonical `Try`
-and `FromResidual` implementations and marker residuals in `try_residual`, the
-`str` surface in `str` and its submodules, `NonNull` in `ptr`, the safe `forget` wrapper,
-`ManuallyDrop`, and `MaybeUninit` in `mem`, and an internal `char` helper, then
-exposes those modules plus its prelude. `std` re-exports those modules from its root, re-exports both types
-from its prelude, and exposes its own `alloc` module. `std::alloc` contains the
+defines the `Default` trait and its core implementations in `default`, `Option`
+and `Result` in `option` and `result`, their canonical `Try` and `FromResidual`
+implementations and marker residuals in `try_residual`, the `str` surface in
+`str` and its submodules, `NonNull` and `drop_in_place` in `ptr`, `swap`,
+`replace`, `take`, the safe `forget` wrapper, `ManuallyDrop`, and `MaybeUninit`
+in `mem`, and an internal `char` helper, then
+exposes those modules plus its prelude. `std` re-exports those modules from its
+root, re-exports `Default`, `Option`, and `Result` from its prelude, and exposes
+its own `alloc` module. `std::alloc` contains the
 validated layout and error types, the private runtime ABI declarations, the
 unsafe allocation wrappers, and `RawBuffer`; the module files are listed in
 `std/seal.toml` under
@@ -76,7 +84,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "4250eaff7f1fe8b2ba0080ae4085991b7951956d0aaf224ccf2b110bf7f547be"
+digest = "25910f5aa75a8fedc09c98a0ffaeed1d2d4b97d8e53285e37525ec427a3f05ea"
 
 [prelude]
 std = "std::prelude"
@@ -152,7 +160,7 @@ of every package:
   "stdlib": {
     "language": "0.1",
     "version": "0.1.0",
-    "digest": "4250eaff..."
+    "digest": "25910f5a..."
   },
   "packages": [
     {

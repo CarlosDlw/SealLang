@@ -3,9 +3,11 @@
 `core::mem` is the compiler-backed memory module. Its public surface is ordinary
 Seal source: a function whose ownership effect has no source syntax calls a
 private `core`-only intrinsic, while callers see a safe function. The module
-exposes `forget`, the dropless wrapper `ManuallyDrop<T>`, and the
-uninitialized-storage type `MaybeUninit<T>`; all three build on the same
-compiler boundary.
+exposes the ownership-transfer functions `swap`, `replace`, and `take`, the
+leak operation `forget`, the dropless wrapper `ManuallyDrop<T>`, and the
+uninitialized-storage type `MaybeUninit<T>`. `swap`, `replace`, and `take` are
+library code over initialized raw reads and writes; `forget` and the two
+wrappers build on the compiler boundary.
 
 ## `forget`
 
@@ -52,6 +54,47 @@ owner to transfer. The complete model is in
 [`../../memory-model.md`](../../memory-model.md) (D27), and
 [`examples/054_mem_forget.sl`](../../../examples/054_mem_forget.sl) is a runnable
 program with the destructor and `Copy` results asserted.
+
+## `swap`, `replace`, and `take`
+
+These three safe functions move initialized values without running a destructor
+for the value they remove:
+
+```seal
+use std::mem::{replace, swap, take};
+
+func main() -> i32 {
+  let mut left = 1;
+  let mut right = 2;
+
+  swap(&mut left, &mut right);       // left = 2, right = 1
+  let old = replace(&mut left, 3);   // old = 2, left = 3
+  let previous = take(&mut left);    // previous = 3, left = i32::default()
+
+  if old != 2 || previous != 3 || left != 0 { return 1; }
+  0
+}
+```
+
+| Operation | Contract |
+|-----------|----------|
+| `swap<T>(left: *mut T, right: *mut T)` | exchanges two initialized values; equal pointers are a no-op |
+| `replace<T>(dest: *mut T, src: T) -> T` | moves `src` into `dest` and returns the old value |
+| `take<T: Default>(dest: *mut T) -> T` | replaces `dest` with `T::default()` and returns the old value |
+
+All three operations move values; they do not copy and do not schedule a
+destructor for the value removed from its place. The returned value is an
+ordinary owner and is dropped normally unless it moves again. Both places must
+be initialized, aligned, and valid for reads and writes. The caller must not
+use another alias while an exclusive view is live; `swap` requires two
+distinct places unless the pointers are equal.
+
+`take` is `replace(dest, T::default())`. If constructing the default panics, the
+destination is untouched. It requires `T: Default` and uses the bounded
+`T::default()` form. It is not the same operation as the unsafe
+`ManuallyDrop::take`: `ManuallyDrop::take` moves the wrapped value out and
+leaves the wrapper without an active value, while `mem::take` always writes a
+new default value before returning.
 
 ## `ManuallyDrop`
 

@@ -838,19 +838,23 @@ ambiguous).
 
 ### Memory-utility growth path
 
-`mem::forget` fixes the compiler boundary for consuming memory utilities. The
-next primitives follow this dependency order; none is part of the current public
-surface until its implementation and tests land together:
+`mem::forget` fixed the compiler boundary for consuming memory utilities. The
+transfer primitives now follow this dependency order:
 
-1. `mem::swap` and `mem::replace` add `BuiltinFunction` variants and transfer
-   ownership between initialized places. They reuse place validation, move
-   analysis, and drop-flag maintenance, but require a simultaneous transfer so
-   no exit path observes one side as uninitialized.
-2. `mem::take` reuses `mem::replace` with `Default::default()` once the `Default`
-   trait exists; it is library code and needs no new HIR node.
-3. `ptr::drop_in_place` reuses drop elaboration and MIR validation for a raw
-   place. It is `unsafe` and does not consume ownership, so it must not use the
-   `Forget` statement: running the destructor is its defining effect.
+1. `mem::swap` and `mem::replace` are implemented as library functions over
+   initialized raw reads and writes. They move ownership between places without
+   running the old value's destructor and add no `BuiltinFunction` variant.
+   `swap` treats equal pointers as a no-op; the safe reference signature keeps
+   the ordinary exclusive-alias rule at the call boundary.
+2. `mem::take` reuses `mem::replace` with `T::default()`. `Default` is in
+   `core::default`, so the operation is ordinary library code. The qualified
+   `Default::default()` spelling is not part of the language; the bounded
+   `T::default()` form is.
+3. `ptr::drop_in_place` reuses drop elaboration and MIR validation for a sized
+   raw place. It is `unsafe` and does not consume ownership, so it must not use
+   the `Forget` statement: running the destructor is its defining effect.
+   Slices, `str`, and trait objects need metadata-aware drop glue and wait for
+   the DST work; the current function accepts a sized `T`.
 4. `needs_drop::<T>()` exposes the existing `TyCtxt::needs_drop` answer as a
    compile-time type query. It adds no runtime operation and no ownership rule.
 5. A `const` form of `forget` is a separate semantic extension: constant

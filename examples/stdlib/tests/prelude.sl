@@ -13,3 +13,13 @@ test func result_variants() {
   assert(match ok { Result::Ok(value) => value, Result::Err(_) => 0 } == 1);
   assert(match err { Result::Ok(_) => 0, Result::Err(code) => code } == 2);
 }
+
+func default_of<T: Default>() -> T {
+  T::default()
+}
+
+test func default_trait_is_in_the_std_prelude() {
+  let number: i32 = default_of();
+  assert(number == 0);
+  assert(i32::default() == 0);
+}

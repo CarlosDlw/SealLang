@@ -8,3 +8,4 @@ public use core::try_residual as try_residual;
 public use core::str as str;
 public use core::ptr as ptr;
 public use core::mem as mem;
+public use core::default as default;

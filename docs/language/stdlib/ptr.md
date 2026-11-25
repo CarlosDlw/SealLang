@@ -1,9 +1,10 @@
-# Non-null pointers
+# Pointer utilities
 
 `core::ptr` declares `NonNull<T: ?Sized>`, a private-field wrapper around
-`*raw mut T` whose data word is never null. `std::ptr::NonNull` is the same
-nominal type re-exported by the hosted package. The wrapper is not in the
-prelude; import it explicitly from either path.
+`*raw mut T` whose data word is never null, and the unsafe
+`drop_in_place<T>(pointer: *mut T)` operation. `std::ptr` re-exports the same
+module, so both paths name the canonical declarations. Neither name is in the
+prelude.
 
 The safe constructor rejects null and returns an `Option`:
 
@@ -35,3 +36,49 @@ alignment, initialization, lifetime, and aliasing remain the caller's contract.
 `Option<NonNull<T>>` has no promised niche layout, and no allocation is
 involved. The raw-pointer guide covers the safety contract in
 [`../raw-pointers.md#non-null-pointers`](../raw-pointers.md#non-null-pointers).
+
+## `drop_in_place`
+
+`core::ptr::drop_in_place<T>(pointer: *mut T)` is an `unsafe func` that runs
+the destructor and recursive drop glue of the initialized value behind
+`pointer`. It does not move the value, deallocate storage, or clear bytes, so
+the caller must treat the pointee as uninitialized afterwards:
+
+```seal
+use std::mem::forget;
+use std::ptr::drop_in_place;
+
+struct Token {
+  value: i32,
+}
+
+impl Drop for Token {
+  func drop(self: *mut Token) {
+    // Release the resource here.
+  }
+}
+
+func main() -> i32 {
+  let mut token = Token { value: 42 };
+  unsafe {
+    drop_in_place(&mut token);
+  }
+  forget(token); // the storage was dropped in place above
+  0
+}
+```
+
+For a type with no destructor the call has no effect. For an aggregate, the
+destructor runs first and then the fields or elements that need dropping. The
+pointer must be non-null, aligned, initialized, valid for reads and writes, and
+free of conflicting aliases for the call. After it returns, the value must not
+be read, moved, or dropped again unless it is reinitialized.
+
+`drop_in_place` differs from `mem::take` and `ManuallyDrop::take`: it consumes
+no Seal owner and returns no value. It is the explicit operation for storage
+whose owner has already been forgotten or is managed manually.
+
+Currently `T` must be `Sized`. Slices, `str`, and trait objects need drop glue
+that reads length or vtable metadata; that dispatch depends on DST drop glue,
+which is not implemented yet. The `?Sized` form will join this function with
+that feature.
