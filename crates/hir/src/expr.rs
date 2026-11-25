@@ -343,6 +343,11 @@ pub enum ExprKind {
         /// The type whose byte alignment is produced.
         ty: TyId,
     },
+    /// The built-in `needs_drop::<T>()`.
+    NeedsDrop {
+        /// The type whose drop glue is queried.
+        ty: TyId,
+    },
     /// The built-in `offset_of::<T>(field.path)`.
     ///
     /// The selector is a field path, not a value expression. It is resolved

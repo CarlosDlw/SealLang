@@ -1015,6 +1015,7 @@ impl Reachability<'_> {
             ExprKind::TypeName { .. }
             | ExprKind::SizeOf { .. }
             | ExprKind::AlignOf { .. }
+            | ExprKind::NeedsDrop { .. }
             | ExprKind::OffsetOf { .. } => {}
             ExprKind::Path {
                 args,

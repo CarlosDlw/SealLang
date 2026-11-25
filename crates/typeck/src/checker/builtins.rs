@@ -50,6 +50,17 @@ impl Checker<'_> {
         self.str_ref_ty()
     }
 
+    /// Types `needs_drop::<T>()` as `bool`.
+    ///
+    /// The answer depends on the concrete instantiation, so type checking does
+    /// not evaluate it here. It needs no layout, so unsized types are accepted.
+    pub(super) fn check_needs_drop(&self, ty: TyId) -> TyId {
+        if self.is_error(ty) {
+            return self.error_ty();
+        }
+        self.bool_ty()
+    }
+
     /// Checks `type_of(value)` and types it as `*str`.
     ///
     /// The operand is read, not moved, exactly like an equality operand. Its

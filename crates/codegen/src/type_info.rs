@@ -46,6 +46,14 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 let offset = self.mapper.offset_of(ty, path)?;
                 Ok(self.mapper.usize_type()?.const_int(offset, false).into())
             }
+            TypeInfoKind::NeedsDrop => {
+                let needs_drop = self.tcx.needs_drop(ty);
+                Ok(self
+                    .context
+                    .bool_type()
+                    .const_int(u64::from(needs_drop), false)
+                    .into())
+            }
         }
     }
 }

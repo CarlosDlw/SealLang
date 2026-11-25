@@ -183,6 +183,7 @@ impl<'a> Interpreter<'a> {
                             ty: destination,
                         })
                     }
+                    TypeInfoKind::NeedsDrop => Ok(ConstValue::Bool(self.tcx.needs_drop(*ty))),
                 }
             }
             Rvalue::Binary { op, lhs, rhs, .. } => {

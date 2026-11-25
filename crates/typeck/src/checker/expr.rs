@@ -232,6 +232,7 @@ impl Checker<'_> {
             ExprKind::TypeOf { operand } => self.check_type_of(operand, flow),
             ExprKind::SizeOf { ty } => self.check_type_layout(ty, span, "a size query"),
             ExprKind::AlignOf { ty } => self.check_type_layout(ty, span, "an alignment query"),
+            ExprKind::NeedsDrop { ty } => self.check_needs_drop(ty),
             ExprKind::OffsetOf { ty, path } => self.check_offset_of(expr, ty, &path, span),
             ExprKind::Drop { operand } => self.check_drop(operand, span, flow),
             ExprKind::Forget { operand } => self.check_forget(operand, span, flow),

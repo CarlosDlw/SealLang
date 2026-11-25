@@ -1157,6 +1157,7 @@ impl Lowering<'_> {
             "type_of" => Some(self.lower_type_of_builtin(&type_args, args, span)),
             "size_of" => Some(self.lower_type_layout_builtin(&type_args, args, span, true)),
             "align_of" => Some(self.lower_type_layout_builtin(&type_args, args, span, false)),
+            "needs_drop" => Some(self.lower_needs_drop_builtin(&type_args, args, span)),
             "offset_of" => Some(self.lower_offset_of_builtin(&type_args, args, span)),
             _ => None,
         }
@@ -1302,6 +1303,20 @@ impl Lowering<'_> {
             ExprKind::SizeOf { ty }
         } else {
             ExprKind::AlignOf { ty }
+        }
+    }
+
+    /// Lowers `needs_drop::<T>()`.
+    fn lower_needs_drop_builtin(
+        &mut self,
+        type_args: &Option<seal_ast::GenericArgs>,
+        args: &[AstExprId],
+        span: Span,
+    ) -> ExprKind {
+        if let Some(ty) = self.introspection_type("needs_drop", type_args.as_ref(), args, span) {
+            ExprKind::NeedsDrop { ty }
+        } else {
+            ExprKind::Error
         }
     }
 

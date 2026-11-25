@@ -101,6 +101,33 @@ func main() -> i32 { \
 }
 
 #[test]
+fn needs_drop_reports_destructor_glue() {
+    let source = "\
+struct Handle { id: i32 } \
+impl Drop for Handle { func drop(self: *mut Handle) {} } \
+struct Plain { value: i32 } \
+struct Wrapper<T> { value: T } \
+union Bits { first: i32, second: u32 } \
+func query<T>() -> bool { needs_drop::<T>() } \
+const HAS_DROP: bool = needs_drop::<Handle>(); \
+func main() -> i32 { \
+  let mut score = 0; \
+  if needs_drop::<Handle>() { score += 1; } \
+  if !needs_drop::<Plain>() { score += 2; } \
+  if !needs_drop::<*mut Handle>() { score += 4; } \
+  if !needs_drop::<str>() { score += 8; } \
+  if needs_drop::<(i32, Handle)>() { score += 16; } \
+  if needs_drop::<[Handle; 2]>() { score += 32; } \
+  if needs_drop::<Wrapper<Handle>>() { score += 64; } \
+  if query::<Handle>() && !query::<i32>() { score += 128; } \
+  if HAS_DROP { score += 256; } \
+  if !needs_drop::<Bits>() { score += 512; } \
+  if score == 1023 { 0 } else { score } \
+}";
+    assert_returns(source, 0);
+}
+
+#[test]
 fn type_queries_are_available_in_constant_initializers() {
     let source = "\
 const NAME: *str = type_name::<i32>(); \

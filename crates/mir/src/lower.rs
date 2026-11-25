@@ -1354,6 +1354,22 @@ impl<'a> BodyLowering<'a> {
                     );
                 }
             }
+            ExprKind::NeedsDrop { ty } => {
+                if let Some(dest) = dest {
+                    let result_ty = self.expr_ty(expr);
+                    self.assign_rvalue(
+                        dest,
+                        Rvalue::TypeInfo {
+                            query: TypeInfoKind::NeedsDrop,
+                            ty,
+                            path: Vec::new(),
+                            arg: None,
+                            result_ty,
+                        },
+                        span,
+                    );
+                }
+            }
             ExprKind::OffsetOf { ty, .. } => {
                 if let Some(dest) = dest {
                     let path = self

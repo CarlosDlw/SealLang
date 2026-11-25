@@ -295,6 +295,8 @@ pub enum TypeInfoKind {
     Align,
     /// The byte offset of a field path, as `usize`.
     Offset,
+    /// Whether dropping a value runs a destructor, as `bool`.
+    NeedsDrop,
 }
 
 /// The aggregate being built.

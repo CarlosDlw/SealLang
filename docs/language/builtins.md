@@ -2,7 +2,7 @@
 
 Status: implemented in the current language version.
 
-Seal provides nine built-in expressions beyond `len`, `drop`, and `assert`:
+Seal provides ten built-in expressions beyond `len`, `drop`, and `assert`:
 
 | Built-in | Result | Availability |
 |----------|--------|--------------|
@@ -14,6 +14,7 @@ Seal provides nine built-in expressions beyond `len`, `drop`, and `assert`:
 | `type_of(value)` | `*str` | every build |
 | `size_of::<T>()` | `usize` | every build |
 | `align_of::<T>()` | `usize` | every build |
+| `needs_drop::<T>()` | `bool` | every build |
 | `offset_of::<T>(field.path)` | `usize` | every build |
 
 All of them are expressions, not functions. A user function or a local binding
@@ -112,9 +113,10 @@ reports the message and source location without allocating.
 
 ## 4. Type introspection
 
-The five introspection built-ins answer static questions at compile time. They
-do not allocate. `type_name` and `type_of` materialize an interned string
-constant; `size_of`, `align_of`, and `offset_of` produce an integer constant.
+The six type queries answer static questions at compile time. They do not
+allocate. `type_name` and `type_of` materialize an interned string constant;
+`size_of` and `align_of` produce an integer constant; `needs_drop` produces a
+boolean constant; and `offset_of` produces a byte offset.
 
 ### `type_name::<T>()`
 
@@ -179,6 +181,27 @@ The queried type must be sized. `size_of::<str>()`, `align_of::<[T]>()`, and
 exceeds the target address space is `E3023`. A concrete aggregate is valid even
 when it is generic, and a type parameter is substituted per instantiation.
 
+### `needs_drop::<T>()`
+
+`needs_drop` reports whether dropping a value of `T` runs any destructor or
+drop glue:
+
+```seal
+needs_drop::<u64>()          // false
+needs_drop::<*mut Handle>()  // false
+needs_drop::<Handle>()       // true when Handle implements Drop
+needs_drop::<(u8, Handle)>() // true: a tuple propagates from its fields
+```
+
+Arrays and tuples propagate from their elements. Scalars, references, `str`,
+slices, and trait objects are `false`. `ManuallyDrop<T>` and `MaybeUninit<T>`
+are `false` because they never run the wrapped destructor; a union without a
+declared `Drop` implementation is also `false`.
+
+In a generic function the answer is resolved for each concrete instantiation.
+The query needs no layout, so unsized types are accepted. A missing type
+argument is `E2052`, and value arguments are rejected with `E3008`.
+
 ### `offset_of::<T>(field.path)`
 
 `offset_of` reports the byte offset of a field from the beginning of `T`.
@@ -221,12 +244,13 @@ call is `E3010`. A missing field is `E2007`, and an out-of-bounds tuple index is
 
 ### Compile-time evaluation
 
-All five queries are constants, so they may appear in a `const` or `static`
+All six queries are constants, so they may appear in a `const` or `static`
 initializer:
 
 ```seal
 const INTEGER_NAME: *str = type_name::<i32>();
 const POINTER_SIZE: usize = size_of::<*mut u8>();
+const HEADER_NEEDS_DROP: bool = needs_drop::<Header>();
 const HEADER_LENGTH: usize = offset_of::<Header>(length);
 
 test func layout_is_stable() {

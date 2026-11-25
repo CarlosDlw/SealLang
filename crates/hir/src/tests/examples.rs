@@ -246,6 +246,7 @@ fn collect_expr(hir: &Hir, expr: HirExprId, stmts: &mut Vec<StmtKind>, exprs: &m
         | ExprKind::TypeName { .. }
         | ExprKind::SizeOf { .. }
         | ExprKind::AlignOf { .. }
+        | ExprKind::NeedsDrop { .. }
         | ExprKind::OffsetOf { .. }
         | ExprKind::Error => {}
     }

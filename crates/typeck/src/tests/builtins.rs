@@ -57,6 +57,27 @@ fn layout_queries_reject_unsized_types() {
 }
 
 #[test]
+fn needs_drop_queries_are_typed_as_bool() {
+    check_clean(
+        "func sized() -> bool { needs_drop::<i32>() }\n\
+         func unsized() -> bool { needs_drop::<str>() }\n\
+         func generic<T>() -> bool { needs_drop::<T>() }\n\
+         func main() -> i32 { 0 }",
+    );
+}
+
+#[test]
+fn needs_drop_rejects_value_arguments_and_missing_type_arguments() {
+    let with_value = Fixture::new("func main() { let _ = needs_drop::<i32>(1); }");
+    let _ = with_value.check(64);
+    with_value.expect("E3008", "takes no value arguments");
+
+    let missing = Fixture::new("func main() { let _ = needs_drop(); }");
+    let _ = missing.check(64);
+    missing.expect("E2052", "expected 1 type argument");
+}
+
+#[test]
 fn type_name_accepts_unsized_types() {
     check_clean(
         "func name() -> *str { type_name::<str>() }\n\
