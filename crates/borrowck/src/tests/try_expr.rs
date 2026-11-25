@@ -1,6 +1,6 @@
 //! Move checking across postfix propagation.
 
-use super::support::check_errors;
+use super::support::{check_clean, check_errors};
 
 /// Protocol definitions used by the propagation fixtures.
 const STUBS: &str = "\
@@ -19,6 +19,48 @@ impl<T, E> FromResidual<E> for Result<T, E> { \
 
 fn with_stubs(body: &str) -> String {
     format!("{STUBS} {body}")
+}
+
+#[test]
+fn a_shared_borrow_live_across_successful_propagation_is_allowed() {
+    check_clean(&with_stubs(
+        "struct Holder { value: i32 } \
+         func convert(value: Result<i32, i32>) -> Result<i32, i32> { \
+             let holder = Holder { value: 7 }; \
+             let shared = &holder.value; \
+             let output = value?; \
+             Result::Ok(output + *shared) \
+         }",
+    ));
+}
+
+#[test]
+fn propagation_inside_a_loop_uses_a_fresh_carrier_each_iteration() {
+    check_clean(&with_stubs(
+        "func make(value: i32) -> Result<i32, i32> { Result::Ok(value) } \
+         func convert() -> Result<i32, i32> { \
+             let mut index = 0; \
+             while index < 3 { \
+                 let output = make(index)?; \
+                 let _ = output; \
+                 index = index + 1; \
+             } \
+             Result::Ok(index) \
+         }",
+    ));
+}
+
+#[test]
+fn moving_a_borrowed_carrier_is_rejected() {
+    let fixture = check_errors(&with_stubs(
+        "func convert(value: Result<i32, i32>) -> Result<i32, i32> { \
+             let shared = &value; \
+             let output = value?; \
+             let _ = shared; \
+             Result::Ok(output) \
+         }",
+    ));
+    fixture.expect("E5002", "borrowed");
 }
 
 #[test]

@@ -122,6 +122,72 @@ fn a_generic_index_function_is_instantiated_twice() {
 }
 
 #[test]
+fn generic_propagation_selects_direct_protocol_calls_per_instance() {
+    let source = "\
+        enum Result<T, E> { Ok(T), Err(E) } \
+        impl<T, E> Try<T, E> for Result<T, E> { \
+            func branch(self: Self) -> ControlFlow<E, T> { \
+                match self { \
+                    Result::Ok(value) => ControlFlow::Continue(value), \
+                    Result::Err(error) => ControlFlow::Break(error), \
+                } \
+            } \
+        } \
+        impl<T, E> FromResidual<E> for Result<T, E> { \
+            func from_residual(error: E) -> Self { Result::Err(error) } \
+        } \
+        struct Carrier { code: i32 } \
+        impl Try<i32, i32> for Carrier { \
+            func branch(self: Self) -> ControlFlow<i32, i32> { \
+                ControlFlow::Continue(self.code) \
+            } \
+        } \
+        struct DestA { code: i32 } \
+        impl FromResidual<i32> for DestA { \
+            func from_residual(error: i32) -> Self { DestA { code: error } } \
+        } \
+        struct DestB { code: i32 } \
+        impl FromResidual<i32> for DestB { \
+            func from_residual(error: i32) -> Self { DestB { code: error } } \
+        } \
+        func propagate<T: Try<i32, i32>, D: FromResidual<i32>>(carrier: T, fallback: D) -> D { \
+            let value = carrier?; \
+            let _ = value; \
+            fallback \
+        } \
+        func main() -> i32 { \
+            let first = propagate::<Carrier, DestA>(Carrier { code: 1 }, DestA { code: 0 }); \
+            let second = propagate::<Result<i32, i32>, DestB>(Result::Ok(2), DestB { code: 0 }); \
+            let _ = first; \
+            let _ = second; \
+            0 \
+        }";
+    let (fixture, hir, _mir, program) = collect_clean(source);
+    program.validate(&hir).expect("the program is valid");
+    let first = instance_named(&fixture, &hir, &program, "propagate<Carrier, DestA>");
+    let second = instance_named(
+        &fixture,
+        &hir,
+        &program,
+        "propagate<Result<i32, i32>, DestB>",
+    );
+    let first_defs = direct_defs(&first.body);
+    let second_defs = direct_defs(&second.body);
+    assert_eq!(first_defs.len(), 2, "one `branch` and one `from_residual`");
+    assert_eq!(second_defs.len(), 2, "one `branch` and one `from_residual`");
+    assert_ne!(
+        first_defs, second_defs,
+        "each instantiation selects its own protocol impls"
+    );
+    let called: Vec<String> = first_defs
+        .iter()
+        .map(|def| fixture.symbol(hir.definitions().name(*def)))
+        .collect();
+    assert!(called.contains(&"branch".to_owned()));
+    assert!(called.contains(&"from_residual".to_owned()));
+}
+
+#[test]
 fn a_generic_iterator_loop_is_instantiated_twice() {
     let source = "\
         struct First { value: i32 } \

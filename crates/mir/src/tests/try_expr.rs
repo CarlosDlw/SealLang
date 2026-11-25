@@ -146,17 +146,34 @@ fn payload_destination(
     None
 }
 
-fn drop_count(body: &Body, local: LocalId) -> usize {
-    body.blocks
-        .iter()
-        .flat_map(|block| &block.statements)
-        .filter(|statement| {
-            matches!(
+fn drop_locations(body: &Body, local: LocalId) -> Vec<(BasicBlockId, usize)> {
+    let mut locations = Vec::new();
+    for (block_id, block) in body.blocks.iter_enumerated() {
+        for (position, statement) in block.statements.iter().enumerate() {
+            if matches!(
                 &statement.kind,
                 StatementKind::Drop { place, .. } if place.local_id() == Some(local)
-            )
-        })
-        .count()
+            ) {
+                locations.push((block_id, position));
+            }
+        }
+    }
+    locations
+}
+
+fn drop_count(body: &Body, local: LocalId) -> usize {
+    drop_locations(body, local).len()
+}
+
+/// Lowers a fixture with destructors, elaborates drops, and validates the MIR.
+fn lower_elaborated(source: &str, destructors: &[&str]) -> (Fixture, seal_hir::Hir, crate::Mir) {
+    let fixture = Fixture::new(source);
+    let (hir, mut mir) = fixture.lower_with_destructors(destructors);
+    fixture.assert_clean();
+    crate::elaborate_drops(&hir, &mut mir).expect("drop elaboration maintains its invariants");
+    mir.validate_with(&hir)
+        .expect("drop elaboration maintains the MIR invariants");
+    (fixture, hir, mir)
 }
 
 #[test]
@@ -210,12 +227,7 @@ fn a_failing_propagation_converts_the_residual_and_leaves_the_frame() {
              Result::Ok(tracked) \
          }",
     );
-    let fixture = Fixture::new(&source);
-    let (hir, mut mir) = fixture.lower_with_destructors(&["Tracked"]);
-    fixture.assert_clean();
-    crate::elaborate_drops(&hir, &mut mir).expect("drop elaboration maintains its invariants");
-    mir.validate_with(&hir)
-        .expect("drop elaboration maintains the MIR invariants");
+    let (fixture, hir, mir) = lower_elaborated(&source, &["Tracked"]);
     let body = function(&fixture, &hir, &mir, "convert");
 
     let (_, break_target, _) = propagation_switch(body);
@@ -290,12 +302,7 @@ fn a_discarded_output_is_still_dropped_on_success() {
              Result::Ok(Tracked { value: 0 }) \
          }",
     );
-    let fixture = Fixture::new(&source);
-    let (hir, mut mir) = fixture.lower_with_destructors(&["Tracked"]);
-    fixture.assert_clean();
-    crate::elaborate_drops(&hir, &mut mir).expect("drop elaboration maintains its invariants");
-    mir.validate_with(&hir)
-        .expect("drop elaboration maintains the MIR invariants");
+    let (fixture, hir, mir) = lower_elaborated(&source, &["Tracked"]);
     let body = function(&fixture, &hir, &mir, "convert");
 
     let continue_field = hir.control_flow_defs().field(ControlFlowVariant::Continue);
@@ -360,5 +367,127 @@ fn a_non_copy_carrier_is_moved_into_branch() {
     assert!(
         matches!(args.first(), Some(Operand::Move(place)) if place.local_id() == Some(local_named(&fixture, body, "value"))),
         "the non-`Copy` carrier is moved into `branch`"
+    );
+}
+
+#[test]
+fn a_destructor_local_is_dropped_once_on_each_path() {
+    let source = with_stubs(
+        "struct Tracked { value: i32 } \
+         func convert(value: Result<Tracked, Tracked>) -> Result<Tracked, Tracked> { \
+             let tracked = Tracked { value: 9 }; \
+             let output = value?; \
+             Result::Ok(output) \
+         }",
+    );
+    let (fixture, hir, mir) = lower_elaborated(&source, &["Tracked"]);
+    let body = function(&fixture, &hir, &mir, "convert");
+    let (_, break_target, _) = propagation_switch(body);
+    let tracked = local_named(&fixture, body, "tracked");
+    let locations = drop_locations(body, tracked);
+
+    assert_eq!(locations.len(), 2, "one drop site on each path");
+    assert!(
+        locations.iter().any(|(block, _)| *block == break_target),
+        "the failure path drops the live local before returning"
+    );
+    assert!(
+        locations.iter().any(|(block, _)| *block != break_target),
+        "the success path drops it when the function scope ends"
+    );
+}
+
+#[test]
+fn propagation_in_a_loop_keeps_one_drop_site_per_exit() {
+    let source = with_stubs(
+        "struct Tracked { value: i32 } \
+         func make(value: i32) -> Result<i32, i32> { Result::Ok(value) } \
+         func convert() -> Result<i32, i32> { \
+             let tracked = Tracked { value: 9 }; \
+             let mut index = 0; \
+             while index < 3 { \
+                 let step = Tracked { value: index }; \
+                 let output = make(index)?; \
+                 let _ = output; \
+                 index = index + 1; \
+             } \
+             Result::Ok(0) \
+         }",
+    );
+    let (fixture, hir, mir) = lower_elaborated(&source, &["Tracked"]);
+    let body = function(&fixture, &hir, &mir, "convert");
+    let (_, break_target, _) = propagation_switch(body);
+    let step = local_named(&fixture, body, "step");
+    let tracked = local_named(&fixture, body, "tracked");
+
+    assert_eq!(
+        drop_count(body, step),
+        2,
+        "one drop at the body end and one when `?` leaves the loop"
+    );
+    assert_eq!(
+        drop_count(body, tracked),
+        2,
+        "the outer local is dropped on the loop exit and on the early return"
+    );
+    assert!(
+        drop_locations(body, step)
+            .iter()
+            .any(|(block, _)| *block == break_target),
+        "the early return drops the current iteration's local"
+    );
+}
+
+#[test]
+fn propagation_in_a_nested_scope_drops_only_entered_scopes() {
+    let source = with_stubs(
+        "struct Tracked { value: i32 } \
+         func convert(value: Result<i32, i32>) -> Result<i32, i32> { \
+             let outer = Tracked { value: 0 }; \
+             { \
+                 let inner = Tracked { value: 1 }; \
+                 let output = value?; \
+                 let _ = output; \
+             }; \
+             let later = Tracked { value: 2 }; \
+             Result::Ok(0) \
+         }",
+    );
+    let (fixture, hir, mir) = lower_elaborated(&source, &["Tracked"]);
+    let body = function(&fixture, &hir, &mir, "convert");
+    let (_, break_target, _) = propagation_switch(body);
+    let outer = local_named(&fixture, body, "outer");
+    let inner = local_named(&fixture, body, "inner");
+    let later = local_named(&fixture, body, "later");
+
+    assert_eq!(
+        drop_count(body, inner),
+        2,
+        "nested block end and early return"
+    );
+    assert_eq!(
+        drop_count(body, outer),
+        2,
+        "the function end and the early return each drop the outer local"
+    );
+    assert_eq!(
+        drop_count(body, later),
+        1,
+        "the later local only drops on success"
+    );
+
+    let failure_drops: Vec<LocalId> = body.blocks[break_target]
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Drop { place, .. } => place.local_id(),
+            _ => None,
+        })
+        .collect();
+    assert!(failure_drops.contains(&inner));
+    assert!(failure_drops.contains(&outer));
+    assert!(
+        !failure_drops.contains(&later),
+        "a local declared after the propagation was never initialized"
     );
 }
