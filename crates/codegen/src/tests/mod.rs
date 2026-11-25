@@ -12,4 +12,5 @@ mod globals;
 mod noalias;
 mod provenance;
 mod support;
+mod try_expr;
 mod unions;
