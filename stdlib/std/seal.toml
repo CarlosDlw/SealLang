@@ -10,4 +10,4 @@ implicit-prelude = false
 core = { path = "../core" }
 
 [package.api]
-expose = ["root", "prelude", "alloc"]
+expose = ["root", "prelude", "alloc", "boxed"]

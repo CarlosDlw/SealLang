@@ -1027,8 +1027,9 @@ static owner can lend a view whose loan follows the caller. The body records a
 raw-memory touch, so it is excluded from the `noalias` proof even though the
 view itself is checked.
 - **Cost and growth.** The primitive adds no runtime allocation, check, or
-metadata rebuild. `Box<T>`, `Vec<T>`, and `String` can wrap it behind safe
-methods, and `dyn Trait` or generic pointees use the same loan and codegen model.
+metadata rebuild. `std::boxed::Box<T, A = Global>` wraps it behind safe
+`as_ref`/`as_mut` methods; `Vec<T>`, `String`, and `dyn Trait` or generic
+pointees use the same loan and codegen model.
 
 ## C interoperability
 

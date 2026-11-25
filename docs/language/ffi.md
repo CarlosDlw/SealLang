@@ -794,13 +794,15 @@ system and explicit unsafe gate:
 | Link request | `#[link(name = "m")]`, build script | `link "m";` in the block, or `-l m` |
 | Variadic declaration | `fn printf(fmt: *const c_char, ...)` | `func printf(format: *raw u8, ...)` |
 | Variadic definition | unstable | not part of the surface |
-| Owning C memory | `Box::from_raw`, `CString` | explicit C free function; no owning wrapper |
+| Owning C memory | `Box::from_raw`, `CString` | explicit C free function; `Box` owns Seal `Global` blocks only |
 | Unwinding | `"C-unwind"`, `catch_unwind` | never across the boundary; panics abort |
 
 The main differences are consequences of scope: Seal has no owning C heap
-types, so `CString`, `CStr`, `Box`, and `Vec` wrappers do not exist; `c"..."`
-plus `with_len`/`as_str` covers the same ground. `std::alloc::RawBuffer` owns
-untyped Seal allocations, not C memory, and it does not add a typed container.
+types, so `CString`, `CStr`, and `Vec` wrappers do not exist; `c"..."` plus
+`with_len`/`as_str` covers the same ground. `std::boxed::Box` owns one sized
+Seal `Global` allocation, not a C allocation, and must not be passed to a C
+free function. `std::alloc::RawBuffer` owns untyped Seal allocations, not C
+memory, and it does not add a typed container.
 Seal also has no `#[repr(C)]` attribute because C layout is a distinct
 declaration form, `extern struct`, which cannot be confused with the default
 layout.

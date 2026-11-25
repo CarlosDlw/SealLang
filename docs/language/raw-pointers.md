@@ -1093,9 +1093,10 @@ unsafe code should be the smallest possible island.
 | `*T` with `T: ?Sized` | `*const T` (generic) | Each instance fixes one or two words; no dictionary or type tag is added |
 
 Seal has `core::ptr::NonNull` for a non-null raw pointer wrapper,
-`core::mem::MaybeUninit<T>` for uninitialized storage, and
-`core::mem::ManuallyDrop<T>` for dropless storage, but no owning typed wrappers
-such as `Box`, `Vec`, or `CString`.
+`core::mem::MaybeUninit<T>` for uninitialized storage,
+`core::mem::ManuallyDrop<T>` for dropless storage, and
+`std::boxed::Box<T, A = Global>` for one sized owned value. `Vec` and `CString`
+are not part of the shipped surface yet.
 The hosted standard library exposes an explicit allocator as `std::alloc`:
 validated `Layout` values, `AllocError`, unsafe
 `alloc`/`alloc_zeroed`/`realloc`/`dealloc`, and the non-`Copy` `RawBuffer` owner
@@ -1111,14 +1112,15 @@ in this chapter.
 
 ### Growth path: typed containers
 
-`owned_view` is the compiler-side growth hook for typed containers. A future
-`Box<T>`, `Vec<T>`, and `String` can store a raw pointer and expose `as_ref`,
-`as_slice`, and `as_str` as safe methods whose returned reference borrows the
-container. Each wrapper calls `owned_view` internally and keeps its allocation
-or UTF-8 invariant private, so safe callers never reconstruct a view themselves.
-The same MIR rvalue and loan model supports an owned view of `dyn Trait` by
-copying the source's vtable word, without changing the representation of
-references or adding a new unchecked cast to safe code.
+`owned_view` is the compiler-side growth hook for typed containers.
+`std::boxed::Box<T, A = Global>` stores a non-null raw pointer and exposes
+`as_ref` and `as_mut` as safe methods whose returned reference borrows the box;
+`Vec<T>` and `String` can follow the same shape with `as_slice` and `as_str`.
+Each wrapper calls `owned_view` internally and keeps its allocation or UTF-8
+invariant private, so safe callers never reconstruct a view themselves. The same
+MIR rvalue and loan model supports an owned view of `dyn Trait` by copying the
+source's vtable word, without changing the representation of references or
+adding a new unchecked cast to safe code.
 
 Keeping the conversion explicit also keeps the cost visible: no container is
 required for a program to use `owned_view`, and adding one does not change the

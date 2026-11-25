@@ -103,7 +103,7 @@ fn both_standard_library_examples_run_and_test() {
         let tests = output(seal().arg("test").arg("--project").arg(&fixture.root));
         assert_success(&tests);
         let stdout = String::from_utf8_lossy(&tests.stdout);
-        for test in [
+        let mut expected = vec![
             "option_variants",
             "result_variants",
             "option_propagation_success",
@@ -113,7 +113,15 @@ fn both_standard_library_examples_run_and_test() {
             "ok_or_converts_both_variants",
             "map_err_converts_both_variants",
             "ok_converts_both_variants",
-        ] {
+        ];
+        if name == "stdlib" {
+            expected.extend([
+                "box_default_new_uses_global_and_views_work",
+                "box_custom_allocator_tracks_allocation_and_deallocation",
+                "box_into_inner_moves_before_drop_and_releases_the_allocator",
+            ]);
+        }
+        for test in expected {
             assert!(
                 stdout.contains(test),
                 "{name} did not run `{test}`:\n{stdout}"

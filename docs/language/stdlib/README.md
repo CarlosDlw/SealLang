@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, and `std::alloc` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, and `std::boxed` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -35,14 +35,15 @@ the compiler.
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, and `drop_in_place` |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
+| [`boxed.md`](boxed.md) | `Box<T, A = Global>`: owned sized values, safe views, custom allocators, raw ownership, leak, and drop order |
 
 ## Paths and identity
 
 `core` exposes its `root`, `default`, `option`, `result`, `try_residual`, `str`,
 `ptr`, `mem`, and `prelude` modules. `std` re-exports `core::default`,
 `core::option`, `core::result`, `core::try_residual`, `core::str`, `core::ptr`,
-and `core::mem` from its root, and exposes `alloc` as its own module, so these
-paths all name the same canonical declarations:
+and `core::mem` from its root, and exposes `alloc` and `boxed` as its own
+modules, so these paths all name the same canonical declarations:
 
 ```seal
 core::default::Default
@@ -78,6 +79,7 @@ std::alloc::Allocator
 std::alloc::Global
 std::alloc::TestAllocator
 std::alloc::RawBuffer
+std::boxed::Box
 ```
 
 The prelude aliases are canonical too:
@@ -109,7 +111,8 @@ produces the usual unused-import warning.
 ## Prelude
 
 `core::prelude` re-exports `Default`, `Option`, and `Result`. `std::prelude`
-re-exports the same three names through `core`. `NonNull` is not a prelude name.
+re-exports the same three names through `core`. `NonNull` and `Box` are not
+prelude names; import them from `std::ptr` and `std::boxed`.
 A package with `implicit-prelude = true` (the default) can therefore write those
 names without an import in both `std` and `core` modes:
 
@@ -152,8 +155,10 @@ public use core::option::Option;
 public use core::result::Result;
 ```
 
-This keeps one definition of `Default`, `Option`, and `Result` in the program,
-whether a file reaches them through `core`, `std`, or the prelude. It also keeps
+The root does not re-export `alloc` or `boxed`; those are hosted modules
+provided by their own source files. This keeps one definition of `Default`,
+`Option`, and `Result` in the program, whether a file reaches them through
+`core`, `std`, or the prelude. It also keeps
 the bootstrap honest: `core` and `std` select `stdlib = "none"` and
 `implicit-prelude = false`, so neither library injects itself.
 
@@ -177,6 +182,10 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
 - [`examples/066_test_allocator.sl`](../../../examples/066_test_allocator.sl)
   exercises deterministic allocation failure, live-block accounting, rollback,
   and zero-size attempts.
+- [`examples/068_box.sl`](../../../examples/068_box.sl) exercises the owned
+  `Box` surface, default and custom allocators, safe views, extraction, drop
+  order, allocation failure, raw ownership, leak, zero-sized payloads, and
+  nesting.
 - [`examples/stdlib`](../../../examples/stdlib/) selects `std`, uses the hosted
   prelude, and exercises the `core::default`, `core::str`, `core::ptr`,
   `core::mem`, `Default`, `Option`, and `Result` surfaces from its main program

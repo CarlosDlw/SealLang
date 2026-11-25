@@ -2,6 +2,7 @@
 
 use std::alloc::Layout;
 use std::alloc::RawBuffer;
+use std::boxed::Box;
 use std::ptr::NonNull;
 
 func option_or(value: Option<i32>, fallback: i32) -> i32 {
@@ -132,6 +133,22 @@ func main() -> i32 {
     }
   }
   drop(buffer);
+
+  // `Box` owns one sized value. Its default `Global` allocator releases the
+  // block once, and the explicit views avoid a raw dereference in safe code.
+  let mut boxed = match Box::new(41) {
+    Result::Ok(boxed) => boxed,
+    Result::Err(_) => {
+      return 18;
+    }
+  };
+  if *boxed.as_ref() != 41 {
+    return 19;
+  }
+  unsafe { *boxed.as_mut() = 42; }
+  if boxed.into_inner() != 42 {
+    return 20;
+  }
 
   // `NonNull` removes only the null obligation. The field is private, so the
   // checked constructor is the only safe way to build one.

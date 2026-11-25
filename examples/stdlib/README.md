@@ -95,6 +95,17 @@ and the `TestAllocator` failure budget and live-block accounting. `RawBuffer`
 exposes only a raw pointer, so every pointer access in the tests stays inside
 `unsafe`.
 
+`std::boxed::Box<T, A = Global>` owns one sized value. `Box::new` uses the global
+backend; `new_in` stores a custom allocator with the pointer. `as_ref`/`as_mut`
+are safe views with the box's loan, while `as_ptr`/`as_mut_ptr` expose raw
+addresses. `into_inner` moves the value out and releases the block; the normal
+`Drop` path drops the value in place and then releases the block. `into_raw`,
+`leak`, and `from_raw` cover the `Global` raw-owner round trip. The main program
+exercises shared and exclusive views plus extraction, and the tests cover the
+default and custom allocators, allocator destructors, failure, zero-sized
+payloads, raw ownership, leak, raw addresses, nesting, and the default type
+argument.
+
 ```console
 $ seal run --bin stdlib --project .
 $ echo $?
@@ -108,6 +119,7 @@ string ranges, UTF-8 validation, safe view construction, iteration, search,
 splitting, Unicode whitespace trimming, ASCII case comparison, `mem` utilities,
 `NonNull` construction and views, allocation layout validation, raw allocation
 and reallocation, the `Allocator` contract, the `Global` backend, the
-`TestAllocator` backend, `RawBuffer` ownership, and drop behavior. The CLI integration
+`TestAllocator` backend, `RawBuffer` ownership, `Box` views and ownership paths,
+and drop behavior. The CLI integration
 tests also assert that each extractor panics with its documented message and
 status `101`.

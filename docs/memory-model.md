@@ -762,11 +762,12 @@ check. A body that creates a view reaches storage through a raw pointer, so the
 A `*mut str` view is writable in the type system but has no safe mutating method
 surface: writes require raw operations and must preserve the UTF-8 invariant.
 
-This is the growth hook for typed containers. `Box<T>`, `Vec<T>`, and `String`
-can keep their allocation private and expose `as_ref`, `as_slice`, and `as_str`
-as safe methods that call `owned_view` internally. A `dyn Trait` view reuses
-the same owner loan and two-word representation without adding a second
-reference model or an unchecked cast to safe code.
+This is the growth hook for typed containers. `std::boxed::Box<T, A = Global>`
+keeps its allocation private and exposes `as_ref`/`as_mut` as safe methods that
+call `owned_view` internally; `Vec<T>` and `String` can follow with `as_slice`
+and `as_str`. A `dyn Trait` view reuses the same owner loan and two-word
+representation without adding a second reference model or an unchecked cast to
+safe code.
 
 ### D27 — `mem::forget` leaks a value without running its destructor
 

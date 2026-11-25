@@ -50,6 +50,7 @@ stdlib/
         ├── lib.sl
         ├── prelude.sl
         ├── alloc.sl
+        ├── boxed.sl
         └── alloc/
             ├── allocator.sl
             ├── buffer.sl
@@ -70,12 +71,13 @@ implementations and marker residuals in `try_residual`, the `str` surface in
 in `mem`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Default`, `Option`, and `Result` from its prelude, and exposes
-its own `alloc` module. `std::alloc` contains the
-validated layout and error types, the private runtime ABI declarations, the
-unsafe allocation wrappers, the `Allocator` backend contract, `Global`,
-`TestAllocator`, and `RawBuffer`; the module files are listed in
-`std/seal.toml` under
-`[package.api] expose = ["root", "prelude", "alloc"]`. Both manifests set
+its own `alloc` and `boxed` modules. `std::alloc` contains the validated layout
+and error types, the private runtime ABI declarations, the unsafe allocation
+wrappers, the `Allocator` backend contract, `Global`, `TestAllocator`, and
+`RawBuffer`. `std::boxed` contains the owning sized `Box<T, A = Global>` and its
+safe views, extraction, raw-owner, and leak operations. The module files are
+listed in `std/seal.toml` under
+`[package.api] expose = ["root", "prelude", "alloc", "boxed"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
 itself. Both package manifests also declare `edition = "2026"`. The language
 surface is documented in
@@ -88,7 +90,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "012a5e2b5fc6827d77405ea6b2d993caf9e9b8618eef9a13bcde70bacb27a0bf"
+digest = "ae185e9a1ffff6d4c0b55e6e99f8613be94ab75deee8cbf6753a9831ad4e0912"
 
 [prelude]
 std = "std::prelude"
@@ -164,7 +166,7 @@ of every package:
   "stdlib": {
     "language": "0.1",
     "version": "0.1.0",
-    "digest": "012a5e2b..."
+    "digest": "ae185e9a..."
   },
   "packages": [
     {

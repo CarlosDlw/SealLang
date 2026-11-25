@@ -51,6 +51,11 @@ zero-size attempts. It exits `0`.
 default-argument tour: a defaulted struct, enum, alias, and trait `Self`
 default, partial turbofish on a literal and an associated function, and a bare
 impl header. It exits `42`.
+[`068_box.sl`](068_box.sl) is the owned-box tour: the default `Global` backend,
+custom allocators with drop accounting, safe shared and exclusive views,
+extraction, destructor order, allocation failure, raw ownership, leak,
+zero-sized payloads, raw addresses, nesting, and the default type argument. It
+exits `0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
