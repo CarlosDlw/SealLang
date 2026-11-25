@@ -67,7 +67,7 @@ impl Checker<'_> {
                     span,
                     format!("cannot slice a value of type `{}`", self.ty_text(base_ty)),
                 )
-                .help("only arrays and slice references can be sliced")
+                .help("only arrays, slice references, and unsized slice tails can be sliced")
                 .emit();
             }
             self.check_bounds(start, end, self.usize_ty(), flow);
@@ -151,6 +151,11 @@ impl Checker<'_> {
             TyKind::Array { element, length } => Some(SliceSource {
                 element,
                 length: Some(length),
+                reference: None,
+            }),
+            TyKind::Slice { element } => Some(SliceSource {
+                element,
+                length: None,
                 reference: None,
             }),
             TyKind::Ref { kind, pointee } => match self.hir.ty_ctxt().kind(pointee) {

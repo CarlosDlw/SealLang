@@ -366,6 +366,12 @@ impl<'a> Interpreter<'a> {
                 let _ = ty;
                 Ok(ConstValue::Array(vec![value; *count as usize]))
             }
+            Rvalue::MakeUnsized { .. } => Err(self.error(
+                EvalErrorKind::Panic(
+                    "custom dynamically sized values are not supported in constants".to_owned(),
+                ),
+                span,
+            )),
             Rvalue::MakeTraitObject {
                 source,
                 source_ty,

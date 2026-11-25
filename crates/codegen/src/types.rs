@@ -148,6 +148,9 @@ impl<'ctx> TypeMapper<'ctx> {
             if self.tcx.adt_generic_count(adt) != 0 {
                 continue;
             }
+            if self.tcx.is_custom_dst(self.tcx.adt_ty(adt)) {
+                continue;
+            }
             self.adt(adt, self.tcx.empty_substs())?;
         }
         Ok(())
@@ -232,9 +235,10 @@ impl<'ctx> TypeMapper<'ctx> {
             | TyKind::Dyn { .. }
             | TyKind::Opaque { .. }
             | TyKind::FnSig(_) => {
-                return Err(CodegenError::internal(
-                    "an unsized type has no LLVM value type; only its reference is representable",
-                ));
+                return Err(CodegenError::internal(format!(
+                    "the unsized type `{}` has no LLVM value type; only its reference is representable",
+                    self.tcx.display_with(ty, self.interner)
+                )));
             }
             TyKind::Infer(_) => {
                 return Err(CodegenError::internal(
@@ -390,6 +394,12 @@ impl<'ctx> TypeMapper<'ctx> {
     /// argument list and keeps the historical `seal.adt.<index>.<name>` type
     /// name; each generic instantiation receives a unique suffix.
     pub(crate) fn adt(&self, adt: AdtId, args: SubstsId) -> Result<StructType<'ctx>, CodegenError> {
+        if self.tcx.is_custom_dst(self.tcx.adt_ty_with(adt, args)) {
+            return Err(CodegenError::internal(format!(
+                "the custom DST `{:?}` has no LLVM value type; only its pointer is representable",
+                self.tcx.adt_ty_with(adt, args)
+            )));
+        }
         let key = (adt, args);
         if let Some(found) = self.adts.borrow().get(&key).copied() {
             return Ok(found);
@@ -481,6 +491,17 @@ impl<'ctx> TypeMapper<'ctx> {
         bits: u16,
     ) -> Result<inkwell::types::IntType<'ctx>, CodegenError> {
         self.integer(Some(bits))
+    }
+
+    /// Returns the static prefix and unsized tail of a custom DST.
+    pub(crate) fn dst_layout(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+    ) -> Result<seal_layout::DstLayout, CodegenError> {
+        self.layouts
+            .dst_layout_with(adt, args)
+            .map_err(layout_error)
     }
 
     /// Returns the layout of every field of `adt` instantiated with `args`, in

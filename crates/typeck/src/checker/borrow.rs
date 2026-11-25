@@ -75,8 +75,8 @@ impl Checker<'_> {
 
         if let Some(pointee) = self.bare_fat_raw_borrow_pointee(operand)
             && matches!(
-                self.hir.ty_ctxt().kind(pointee),
-                TyKind::Slice { .. } | TyKind::Str | TyKind::Dyn { .. }
+                self.hir.ty_ctxt().pointer_metadata(pointee),
+                seal_ty::PointerMetadata::Length | seal_ty::PointerMetadata::Vtable
             )
         {
             self.error(
@@ -99,10 +99,7 @@ impl Checker<'_> {
                 .results
                 .place(operand)
                 .is_some_and(|place| place.contains_deref());
-        if !self.is_sized(ty)
-            && !matches!(self.hir.ty_ctxt().kind(ty), TyKind::Str)
-            && !pointer_derived
-        {
+        if !self.is_sized(ty) && !pointer_derived {
             self.error(
                 codes::E3024,
                 self.hir.expr(operand).span,

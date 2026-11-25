@@ -123,6 +123,17 @@ impl Lowering<'_> {
             return;
         };
 
+        if self.hir.ty_ctxt().is_custom_dst(self_ty) {
+            self.error(
+                codes::E3076,
+                span,
+                format!("`{type_name}` is unsized, so it cannot implement `Copy`"),
+            )
+            .help("`Copy` values are duplicated by value, which requires a statically known size")
+            .emit();
+            return;
+        }
+
         if !self.impl_covers_declaration(implementation) {
             let mut error = self.error(
                 codes::E3076,

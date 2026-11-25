@@ -14,7 +14,7 @@ use seal_mir::{
 use seal_span::Span;
 use seal_ty::{Instance, PointerMetadata, TyCtxt, TyId, TyKind};
 
-use crate::vtable::{VtableKey, key_of};
+use crate::vtable::{VtableKey, key_of, key_of_unsize};
 use crate::{MonoProgram, MonoVTable, VtableId};
 
 /// A broken only-monomorphic invariant.
@@ -540,6 +540,21 @@ fn check_rvalue(
             }
             Ok(())
         }
+        Rvalue::MakeUnsized {
+            source,
+            source_ty,
+            target_ty,
+        } => {
+            check_operand(tcx, instance, source)?;
+            check_type(tcx, instance, *source_ty)?;
+            check_type(tcx, instance, *target_ty)?;
+            if let Some(key) = key_of_unsize(tcx, *source_ty, *target_ty)
+                && program.vtable_id(key).is_none()
+            {
+                return Err(MonoValidationError::MissingVtable { instance, span });
+            }
+            Ok(())
+        }
         Rvalue::DynamicCall {
             object_trait_ref,
             receiver,
@@ -895,7 +910,9 @@ fn check_rvalue_globals(
         Rvalue::Use(operand) | Rvalue::Cast { operand, .. } => {
             check_operand_global(program, constants, operand)
         }
-        Rvalue::MakeTraitObject { source, .. } => check_operand_global(program, constants, source),
+        Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
+            check_operand_global(program, constants, source)
+        }
         Rvalue::Ref { place, .. } => check_place_global(program, constants, place),
         Rvalue::OwnedView { owner, source, .. } => {
             check_place_global(program, constants, owner)?;

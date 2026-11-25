@@ -22,6 +22,8 @@ enum OffsetFailure {
     Enum(TyId),
     /// The aggregate does not declare the selected name.
     MissingField { ty: TyId, name: Symbol },
+    /// The selected field is an unsized tail with a dynamic offset.
+    UnsizedTail(TyId),
 }
 
 impl Checker<'_> {
@@ -39,9 +41,11 @@ impl Checker<'_> {
         if self.is_error(ty) {
             return self.error_ty();
         }
-        let ty = self.storage_ty(ty, span, "an offset query");
-        if self.is_error(ty) {
-            return self.error_ty();
+        if !self.hir.ty_ctxt().is_custom_dst(ty) {
+            let ty = self.storage_ty(ty, span, "an offset query");
+            if self.is_error(ty) {
+                return self.error_ty();
+            }
         }
         if let Some(path) = self.resolve_offset_path(ty, path) {
             self.results.record_offset_path(expr, path);
@@ -71,7 +75,18 @@ impl Checker<'_> {
                                                 .iter()
                                                 .position(|candidate| candidate.def == field.def)
                                                 .expect("a declared field has an index");
-                                            Ok((index, field.def, tcx.substitute(field.ty, args)))
+                                            if tcx
+                                                .unsized_tail(adt, args)
+                                                .is_some_and(|tail| tail.field_index == index)
+                                            {
+                                                Err(OffsetFailure::UnsizedTail(current))
+                                            } else {
+                                                Ok((
+                                                    index,
+                                                    field.def,
+                                                    tcx.substitute(field.ty, args),
+                                                ))
+                                            }
                                         }
                                         None => {
                                             Err(OffsetFailure::MissingField { ty: current, name })
@@ -177,6 +192,18 @@ impl Checker<'_> {
                     ),
                 )
                 .help("check the field name against the declaration")
+                .emit();
+            }
+            OffsetFailure::UnsizedTail(ty) => {
+                self.error(
+                    codes::E3122,
+                    span,
+                    format!(
+                        "cannot take the offset of the unsized tail of `{}`",
+                        self.ty_text(ty)
+                    ),
+                )
+                .help("the tail offset depends on the value's metadata; select a prefix field instead")
                 .emit();
             }
         }

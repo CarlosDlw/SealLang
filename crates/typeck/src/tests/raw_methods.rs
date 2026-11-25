@@ -126,7 +126,7 @@ fn as_str_rejects_a_non_byte_slice() {
 #[test]
 fn length_rejects_a_thin_pointer() {
     let (fixture, _, _) = check_errors("func f(p: *raw i32) -> usize { p.len() }");
-    fixture.expect("E3075", "requires a raw pointer to a slice or `str`");
+    fixture.expect("E3075", "requires a raw pointer with length metadata");
 }
 
 #[test]

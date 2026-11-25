@@ -69,6 +69,7 @@ mod const_value;
 mod constant;
 mod debug;
 mod drop_glue;
+mod dynamic_layout;
 mod entry;
 mod equality;
 mod error;

@@ -4,6 +4,9 @@
 //! module owns the single table that decides which conversion a pair of types
 //! performs, so type checking, MIR, and code generation never duplicate it.
 
+use seal_def::DefId;
+
+use crate::id::SubstsId;
 use crate::kind::{IntTy, RefKind, UintTy};
 use crate::{PointerMetadata, TyCtxt, TyId, TyKind};
 
@@ -148,24 +151,33 @@ impl TyCtxt {
 
     /// Returns `true` when two fat pointees carry compatible metadata.
     ///
-    /// Any two slices share the length representation, and a trait object can
-    /// only change to the same principal trait with the same arguments, because
-    /// the vtable is selected by that pair.
+    /// Every pointee with length metadata shares one representation, including
+    /// `str`, slices, and custom DSTs with a length tail. A vtable can only
+    /// change to the same principal trait with the same arguments, because the
+    /// vtable layout is selected by that pair; custom DSTs recurse to their
+    /// tail for the answer.
     fn same_pointer_metadata(&self, source: TyId, target: TyId) -> bool {
-        match (self.kind(source), self.kind(target)) {
-            (TyKind::Str, TyKind::Str) => true,
-            (TyKind::Slice { .. }, TyKind::Slice { .. }) => true,
-            (
-                TyKind::Dyn {
-                    trait_def: source_trait,
-                    args: source_args,
-                },
-                TyKind::Dyn {
-                    trait_def: target_trait,
-                    args: target_args,
-                },
-            ) => source_trait == target_trait && source_args == target_args,
+        match (self.pointer_metadata(source), self.pointer_metadata(target)) {
+            (PointerMetadata::Length, PointerMetadata::Length) => true,
+            (PointerMetadata::Vtable, PointerMetadata::Vtable) => self
+                .vtable_metadata(source)
+                .zip(self.vtable_metadata(target))
+                .is_some_and(|(source, target)| source == target),
             _ => false,
+        }
+    }
+
+    /// Returns the principal trait and its arguments for a vtable pointee.
+    ///
+    /// A custom DST's vtable belongs to its trailing field, so nested tails
+    /// recurse to the same terminal metadata.
+    fn vtable_metadata(&self, ty: TyId) -> Option<(DefId, SubstsId)> {
+        match self.kind(ty) {
+            TyKind::Dyn { trait_def, args } => Some((trait_def, args)),
+            TyKind::Adt { adt, args } => self
+                .unsized_tail(adt, args)
+                .and_then(|tail| self.vtable_metadata(tail.field_ty)),
+            _ => None,
         }
     }
 

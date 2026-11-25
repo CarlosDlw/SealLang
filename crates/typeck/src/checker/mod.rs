@@ -443,7 +443,7 @@ impl<'a> Checker<'a> {
             format!("{what} cannot have the unsized type `{}`", self.ty_text(ty)),
         )
         .help(
-            "use a reference, such as `*str`, `*[T]`, or `*dyn Trait`, to store the value indirectly",
+            "use a reference, such as `*str`, `*[T]`, `*dyn Trait`, or `*CustomDst`, to store the value indirectly",
         )
         .emit();
     }

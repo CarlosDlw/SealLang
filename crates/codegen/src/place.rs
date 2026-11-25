@@ -78,11 +78,6 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             "cannot project a field from `{ty:?}` during code generation"
                         )));
                     };
-                    if metadata.is_some() {
-                        return Err(CodegenError::internal(format!(
-                            "cannot project a field from the unsized type `{ty:?}`"
-                        )));
-                    }
                     let definition = self.tcx.adt(adt);
                     let index = definition
                         .fields
@@ -93,12 +88,31 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                                 "field {field:?} does not belong to aggregate {adt:?}"
                             ))
                         })?;
-                    let struct_type = self.mapper.adt(adt, args)?;
-                    data = self.build(
-                        self.builder
-                            .build_struct_gep(struct_type, data, index as u32, "field"),
-                        "field projection",
-                    )?;
+                    if metadata.is_some() || self.tcx.is_custom_dst(ty) {
+                        let dst = self.mapper.dst_layout(adt, args)?;
+                        if index < dst.tail_field {
+                            data = self.offset_ptr(data, dst.prefix_fields[index].offset)?;
+                            metadata = None;
+                        } else if index == dst.tail_field {
+                            let word = metadata.ok_or_else(|| {
+                                CodegenError::internal(format!(
+                                    "the custom DST place for `{ty:?}` has no metadata word"
+                                ))
+                            })?;
+                            data = self.dynamic_tail_offset(data, &dst, word)?;
+                        } else {
+                            return Err(CodegenError::internal(format!(
+                                "field index {index} is outside the custom DST `{ty:?}`"
+                            )));
+                        }
+                    } else {
+                        let struct_type = self.mapper.adt(adt, args)?;
+                        data = self.build(
+                            self.builder
+                                .build_struct_gep(struct_type, data, index as u32, "field"),
+                            "field projection",
+                        )?;
+                    }
                     ty = self.tcx.substitute(definition.fields[index].ty, args);
                 }
                 Projection::UnionField(field) => {

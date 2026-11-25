@@ -371,6 +371,19 @@ pub enum Rvalue {
         /// The resulting trait-object pointer type.
         target_ty: TyId,
     },
+    /// Converts a thin pointer to a custom DST pointer.
+    ///
+    /// `source` holds a thin pointer to a sized value. Code generation
+    /// recomputes the structural unsizing plan and appends the length or vtable
+    /// metadata selected by the target's trailing field.
+    MakeUnsized {
+        /// The thin pointer value.
+        source: Operand,
+        /// The source pointer type, whose pointee is sized.
+        source_ty: TyId,
+        /// The resulting custom DST pointer type.
+        target_ty: TyId,
+    },
     /// Borrows a place, written `&place` or `&mut place`.
     ///
     /// A shared reference (`*T`) keeps the borrowed place alive and permits

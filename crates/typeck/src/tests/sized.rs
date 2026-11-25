@@ -69,7 +69,6 @@ fn a_relaxed_parameter_is_still_rejected_by_value() {
         "func local<T: ?Sized>() { let value: T; }",
         "func parameter<T: ?Sized>(value: T) {}",
         "func result<T: ?Sized>() -> T { loop {} }",
-        "struct Direct<T: ?Sized> { value: T }",
         "enum DirectEnum<T: ?Sized> { Value(T) }",
         "func array<T: ?Sized>(value: [T; 2]) {}",
         "func slice<T: ?Sized>(value: [T]) {}",
@@ -79,6 +78,25 @@ fn a_relaxed_parameter_is_still_rejected_by_value() {
         let (fixture, _, _) = check_errors(source);
         fixture.expect("E3010", "unsized");
     }
+}
+
+#[test]
+fn a_direct_tail_declaration_is_a_legal_custom_dst() {
+    let (fixture, hir, _) = check_clean("struct Direct<T: ?Sized> { value: T } func main() {}");
+    let entry = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == seal_def::DefKind::Struct && fixture.symbol(data.name) == "Direct"
+        })
+        .map(|(id, _)| id)
+        .expect("the struct is declared");
+    let adt = hir.adt(entry).expect("the struct has an aggregate");
+    let text = hir.ty_ctxt().str_ty();
+    let instance = hir
+        .ty_ctxt()
+        .adt_ty_with(adt, hir.ty_ctxt().substs(&[text]));
+    assert!(hir.ty_ctxt().is_custom_dst(instance));
 }
 
 #[test]

@@ -79,6 +79,32 @@ pub(crate) fn key_of(tcx: &TyCtxt, source_ty: TyId, target_ty: TyId) -> Option<V
     VtableKey::from_coercion(tcx, source_ty, target_ty)
 }
 
+/// Derives a vtable key from a structural custom DST unsizing plan.
+///
+/// Only a plan whose terminal step is `ConcreteToDyn` carries a vtable. An
+/// array-to-slice plan has no vtable, so this returns `None` for it.
+pub(crate) fn key_of_unsize(tcx: &TyCtxt, source_ty: TyId, target_ty: TyId) -> Option<VtableKey> {
+    let source_pointee = match tcx.kind(source_ty) {
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
+        _ => return None,
+    };
+    let target_pointee = match tcx.kind(target_ty) {
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
+        _ => return None,
+    };
+    let plan = tcx.unsize_plan(source_pointee, target_pointee)?;
+    match plan.terminal {
+        seal_ty::UnsizeTerminal::ConcreteToDyn {
+            concrete,
+            trait_ref,
+        } => Some(VtableKey {
+            concrete,
+            trait_ref,
+        }),
+        seal_ty::UnsizeTerminal::ArrayToSlice { .. } => None,
+    }
+}
+
 /// Resolves every method entry for `key`.
 ///
 /// The layout is computed from the instantiated principal trait. Each method

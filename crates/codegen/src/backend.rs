@@ -26,7 +26,7 @@ use seal_session::OptLevel;
 use seal_span::{FileId, SourceMap};
 use seal_symbol::Interner;
 use seal_target::{RuntimePolicy, TargetSpec};
-use seal_ty::{Instance, RefKind, TyId, TyKind};
+use seal_ty::{Instance, PointerMetadata, RefKind, TyId, TyKind};
 
 use crate::artifact;
 use crate::const_value::ConstValues;
@@ -674,9 +674,10 @@ pub(crate) fn symbol(hir: &Hir, interner: &Interner, instance: Instance) -> Stri
 /// through it, so the promise holds without a whole-program proof. An exclusive
 /// `*mut T` parameter is `noalias` only when the facts proved that the callee
 /// never reaches the pointee through an unknown pointer and that every call site
-/// keeps the argument disjoint from every other reference. A `*str`, `*mut str`,
-/// `*dyn Trait`, or `*mut dyn Trait` parameter is a fat pointer, which LLVM
-/// cannot annotate, so it keeps the ordinary ABI.
+/// keeps the argument disjoint from every other reference. A fat pointer
+/// parameter, including a slice, string, trait object, or custom DST reference,
+/// keeps the ordinary ABI because LLVM cannot annotate a struct value as
+/// `readonly` or `noalias`.
 fn add_reference_attributes<'ctx>(
     context: &'ctx Context,
     function: FunctionValue<'ctx>,
@@ -688,10 +689,7 @@ fn add_reference_attributes<'ctx>(
         let TyKind::Ref { kind, pointee } = hir.ty_ctxt().kind(parameter.ty) else {
             continue;
         };
-        if matches!(
-            hir.ty_ctxt().kind(pointee),
-            TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. }
-        ) {
+        if hir.ty_ctxt().pointer_metadata(pointee) != PointerMetadata::Thin {
             continue;
         }
         let attribute = match kind {

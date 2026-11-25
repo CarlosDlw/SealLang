@@ -34,11 +34,12 @@ mod kind;
 mod metadata;
 mod substs;
 mod template;
+mod unsize;
 
 pub use abi::{Abi, CallConv};
 pub use adt::{AdtDef, AdtKind, AdtRepr, FieldDef, VariantDef};
 pub use cast::{CastKind, NumericCastKind};
-pub use ctxt::{ImplHead, TyCtxt};
+pub use ctxt::{ImplHead, TyCtxt, UnsizedTail};
 pub use display::TyDisplay;
 pub use ffi::{FfiPosition, NotFfiSafe, safety};
 pub use fn_ptr::{ClosureKind, FnPtrDef};
@@ -54,3 +55,4 @@ pub use kind::{FloatTy, IntTy, RawPtrKind, RefKind, TyKind, UintTy};
 pub use metadata::PointerMetadata;
 pub use seal_target::CAbiProperties;
 pub use template::{TemplateMatch, TemplateUnifier, match_template, unify_templates};
+pub use unsize::{UnsizePlan, UnsizeTerminal};

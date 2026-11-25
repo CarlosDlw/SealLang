@@ -61,6 +61,11 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             source,
             source_ty,
             target_ty,
+        }
+        | Rvalue::MakeUnsized {
+            source,
+            source_ty,
+            target_ty,
         } => {
             substitute_operand(tcx, substs, source);
             *source_ty = tcx.substitute(*source_ty, substs);

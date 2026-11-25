@@ -48,12 +48,23 @@ impl Lowering<'_> {
             visiting.pop();
             return;
         }
+        // An external struct has its own C-layout diagnostics in type checking,
+        // including the dedicated error for an unsized field, so lowering must
+        // not replace that diagnosis with the general aggregate one.
+        let skip_unsized = self.hir.extern_structs().contains(&adt);
         if definition.is_struct() || definition.is_union() {
-            self.check_fields(adt, None, &definition.fields, visiting, checked);
+            self.check_fields(
+                adt,
+                None,
+                &definition.fields,
+                visiting,
+                checked,
+                skip_unsized,
+            );
         } else {
             for (index, variant) in definition.variants.iter().enumerate() {
                 let index = VariantIdx::from_usize(index);
-                self.check_fields(adt, Some(index), &variant.fields, visiting, checked);
+                self.check_fields(adt, Some(index), &variant.fields, visiting, checked, false);
             }
         }
 
@@ -67,6 +78,7 @@ impl Lowering<'_> {
         fields: &[FieldDef],
         visiting: &mut Vec<AdtId>,
         checked: &mut FxHashSet<AdtId>,
+        skip_unsized: bool,
     ) {
         for (index, field) in fields.iter().enumerate() {
             let field_span = self.hir.definitions().get(field.def).span;
@@ -88,19 +100,32 @@ impl Lowering<'_> {
             }
 
             let definition = self.hir.ty_ctxt().adt(adt);
-            let c_repr = definition.is_c_repr();
-            if !c_repr && !self.hir.ty_ctxt().is_sized(field.ty) {
+            let last_field = index + 1 == fields.len();
+            let legal_tail = definition.is_struct()
+                && !definition.is_c_repr()
+                && last_field
+                && self.hir.ty_ctxt().is_legal_tail(field.ty);
+            if !skip_unsized && !self.hir.ty_ctxt().is_sized(field.ty) && !legal_tail {
                 let ty = self
                     .hir
                     .ty_ctxt()
                     .display_with(field.ty, self.interner)
                     .to_string();
+                let help = if !definition.is_struct() {
+                    "only a struct may have a dynamically sized tail"
+                } else if definition.is_c_repr() {
+                    "a C-representation struct must be sized; remove the representation or store the value behind a pointer"
+                } else if !last_field {
+                    "move the unsized field to the end of the struct"
+                } else {
+                    "use `str`, `[T]`, a trait object, or another custom DST as the last field"
+                };
                 self.error(
                     codes::E3010,
                     field_span,
                     format!("a field cannot have the unsized type `{ty}`"),
                 )
-                .help("store the value behind a reference, such as `*str`")
+                .help(help)
                 .emit();
                 let error = self.hir.ty_ctxt().error_ty();
                 self.replace_field(adt, variant, index, error);

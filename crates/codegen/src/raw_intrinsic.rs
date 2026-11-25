@@ -123,8 +123,13 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         &self,
         pointer: &RawPointer<'ctx>,
     ) -> Result<PointerValue<'ctx>, CodegenError> {
-        match self.tcx.kind(pointer.pointee) {
-            TyKind::Slice { .. } | TyKind::Str | TyKind::Dyn { .. } => {
+        match self.tcx.pointer_metadata(pointer.pointee) {
+            // `Opaque` and C signatures are unsized but represented by a thin
+            // word, so their metadata is unknown without making the pointer fat.
+            seal_ty::PointerMetadata::Thin | seal_ty::PointerMetadata::Unknown => {
+                Ok(pointer.value.into_pointer_value())
+            }
+            seal_ty::PointerMetadata::Length | seal_ty::PointerMetadata::Vtable => {
                 let fat = pointer.value.into_struct_value();
                 Ok(self
                     .build(
@@ -133,14 +138,17 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     )?
                     .into_pointer_value())
             }
-            _ => Ok(pointer.value.into_pointer_value()),
+            seal_ty::PointerMetadata::Dependent(_) => Err(CodegenError::internal(format!(
+                "`data` received a pointer with dependent metadata for `{:?}`",
+                pointer.pointee
+            ))),
         }
     }
 
-    /// Returns the length word of a slice or string pointer.
+    /// Returns the length word of a pointer with length metadata.
     fn raw_length(&self, pointer: &RawPointer<'ctx>) -> Result<IntValue<'ctx>, CodegenError> {
-        match self.tcx.kind(pointer.pointee) {
-            TyKind::Slice { .. } | TyKind::Str => {
+        match self.tcx.pointer_metadata(pointer.pointee) {
+            seal_ty::PointerMetadata::Length => {
                 let fat = pointer.value.into_struct_value();
                 Ok(self
                     .build(
@@ -150,7 +158,8 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     .into_int_value())
             }
             other => Err(CodegenError::internal(format!(
-                "`len` received a pointer to `{other:?}`"
+                "`len` received a pointer with `{other:?}` metadata for `{:?}`",
+                pointer.pointee
             ))),
         }
     }
@@ -158,8 +167,8 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     /// Returns whether the pointer carries a metadata word.
     fn raw_is_fat(&self, pointer: &RawPointer<'ctx>) -> bool {
         matches!(
-            self.tcx.kind(pointer.pointee),
-            TyKind::Slice { .. } | TyKind::Str | TyKind::Dyn { .. }
+            self.tcx.pointer_metadata(pointer.pointee),
+            seal_ty::PointerMetadata::Length | seal_ty::PointerMetadata::Vtable
         )
     }
 

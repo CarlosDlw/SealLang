@@ -158,6 +158,15 @@ pub(crate) fn resolve_body(
                         }));
                     }
                 }
+                Rvalue::MakeUnsized {
+                    source_ty,
+                    target_ty,
+                    ..
+                } => {
+                    if let Some(key) = vtable::key_of_unsize(tcx, *source_ty, *target_ty) {
+                        events.push(BodyEvent::Vtable { key, span });
+                    }
+                }
                 Rvalue::MakeTraitObject {
                     source_ty,
                     target_ty,

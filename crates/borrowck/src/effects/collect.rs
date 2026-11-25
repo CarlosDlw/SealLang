@@ -98,7 +98,9 @@ pub(super) fn collect_rvalue(
         Rvalue::Use(operand) | Rvalue::Cast { operand, .. } => {
             collect_operand(hir, operand, direct);
         }
-        Rvalue::MakeTraitObject { source, .. } => collect_operand(hir, source, direct),
+        Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
+            collect_operand(hir, source, direct)
+        }
         Rvalue::Ref { place, kind } => {
             mark_raw_place(place, direct);
             if let Some(path) = GlobalPath::from_place(hir, place) {

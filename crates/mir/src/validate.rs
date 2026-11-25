@@ -192,6 +192,21 @@ pub enum ValidationError {
         /// The block containing the conversion.
         block: BasicBlockId,
     },
+    /// A custom DST conversion does not start from a thin pointer.
+    UnsizedSourceNotThin {
+        /// The block containing the conversion.
+        block: BasicBlockId,
+    },
+    /// A custom DST conversion does not produce a custom DST pointer.
+    UnsizedTargetNotDst {
+        /// The block containing the conversion.
+        block: BasicBlockId,
+    },
+    /// A custom DST conversion has no structural unsizing plan.
+    UnsizedPlanMissing {
+        /// The block containing the conversion.
+        block: BasicBlockId,
+    },
     /// An operand's type differs from the type recorded on its rvalue.
     RvalueOperandTypeMismatch {
         /// The block containing the rvalue.
@@ -512,6 +527,18 @@ impl fmt::Display for ValidationError {
             Self::TraitObjectKindMismatch { block } => write!(
                 f,
                 "block {block:?} changes pointer sharedness in a trait-object conversion"
+            ),
+            Self::UnsizedSourceNotThin { block } => write!(
+                f,
+                "block {block:?} unsizes a pointer whose pointee is not sized"
+            ),
+            Self::UnsizedTargetNotDst { block } => write!(
+                f,
+                "block {block:?} unsizes to a pointee that is not a custom DST"
+            ),
+            Self::UnsizedPlanMissing { block } => write!(
+                f,
+                "block {block:?} has no structural plan for its unsizing conversion"
             ),
             Self::RvalueOperandTypeMismatch { block } => write!(
                 f,
@@ -1044,6 +1071,47 @@ fn check_trait_object_conversion(
     Ok(())
 }
 
+/// Checks that `source_ty` is a thin pointer and `target_ty` is a custom DST
+/// pointer with a structural plan.
+fn check_unsize_conversion(
+    body: &Body,
+    block: BasicBlockId,
+    source: &Operand,
+    source_ty: TyId,
+    target_ty: TyId,
+    hir: &Hir,
+) -> Result<(), ValidationError> {
+    let tcx = hir.ty_ctxt();
+    if contains_infer(hir, source_ty) || contains_infer(hir, target_ty) {
+        return Err(ValidationError::InferredRvalueType { block });
+    }
+    let source_pointee =
+        pointer_parts(tcx, source_ty).ok_or(ValidationError::UnsizedSourceNotThin { block })?;
+    let target_pointee =
+        pointer_parts(tcx, target_ty).ok_or(ValidationError::UnsizedTargetNotDst { block })?;
+    if !tcx.is_sized(source_pointee) {
+        return Err(ValidationError::UnsizedSourceNotThin { block });
+    }
+    if !tcx.is_custom_dst(target_pointee) {
+        return Err(ValidationError::UnsizedTargetNotDst { block });
+    }
+    if operand_ty(hir, body, source).is_some_and(|ty| ty != source_ty) {
+        return Err(ValidationError::RvalueOperandTypeMismatch { block });
+    }
+    if tcx.unsize_plan(source_pointee, target_pointee).is_none() {
+        return Err(ValidationError::UnsizedPlanMissing { block });
+    }
+    Ok(())
+}
+
+/// Returns the pointee of a reference or raw pointer.
+fn pointer_parts(tcx: &seal_ty::TyCtxt, ty: TyId) -> Option<TyId> {
+    match tcx.kind(ty) {
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => Some(pointee),
+        _ => None,
+    }
+}
+
 /// The parts of a dynamic call that validation compares with the trait layout.
 struct DynamicCallParts<'a> {
     receiver: &'a Operand,
@@ -1301,6 +1369,17 @@ fn check_rvalue(
             check_operand(body, block, source, hir)?;
             if let Some(hir) = hir {
                 check_trait_object_conversion(body, block, source, *source_ty, *target_ty, hir)?;
+            }
+            Ok(())
+        }
+        Rvalue::MakeUnsized {
+            source,
+            source_ty,
+            target_ty,
+        } => {
+            check_operand(body, block, source, hir)?;
+            if let Some(hir) = hir {
+                check_unsize_conversion(body, block, source, *source_ty, *target_ty, hir)?;
             }
             Ok(())
         }

@@ -119,6 +119,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 source_ty,
                 target_ty,
             } => self.make_trait_object(source, *source_ty, *target_ty),
+            Rvalue::MakeUnsized {
+                source,
+                source_ty,
+                target_ty,
+            } => self.make_unsized(source, *source_ty, *target_ty),
             Rvalue::DynamicCall {
                 object_trait_ref,
                 slot,
@@ -216,6 +221,15 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 self.place_ptr(base)?,
                 self.mapper.usize_type()?.const_int(length, false),
             ),
+            TyKind::Slice { element } => {
+                let parts = self.place_parts(base)?;
+                let length = parts.metadata.ok_or_else(|| {
+                    CodegenError::internal(format!(
+                        "a bare slice place `{base_ty:?}` has no length metadata"
+                    ))
+                })?;
+                (element, parts.data, length.into_int_value())
+            }
             TyKind::Ref { pointee, .. } => match self.tcx.kind(pointee) {
                 TyKind::Array { element, length } => {
                     let pointer = self
@@ -345,6 +359,16 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
 
     fn slice_len(&self, slice: &seal_mir::Operand) -> Result<BasicValueEnum<'ctx>, CodegenError> {
         let ty = self.operand_type(slice)?;
+        if matches!(self.tcx.kind(ty), TyKind::Slice { .. })
+            && let Some(place) = slice.place()
+        {
+            let parts = self.place_parts(&place)?;
+            return parts.metadata.ok_or_else(|| {
+                CodegenError::internal(format!(
+                    "a bare slice place `{ty:?}` has no length metadata"
+                ))
+            });
+        }
         let fat = self.load_operand(slice)?.into_struct_value();
         let _ = self.mapper.basic(ty)?;
         self.build(

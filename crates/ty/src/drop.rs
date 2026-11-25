@@ -228,12 +228,61 @@ mod tests {
     }
 
     #[test]
-    fn unsized_kinds_never_need_drop() {
+    fn a_custom_dst_follows_its_tail_and_its_own_destructor() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let (token_adt, token) = struct_with(&ctxt, &interner, "Token", 0, ctxt.bool_ty());
+        assert_eq!(ctxt.set_drop_method(token_adt, def(9)), None);
+
+        let adt = ctxt.push_adt(def(20), interner.intern("DroppingTail"), AdtKind::Struct);
+        ctxt.fill_adt(
+            adt,
+            vec![
+                FieldDef {
+                    def: def(21),
+                    name: Some(interner.intern("head")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(22),
+                    name: Some(interner.intern("tail")),
+                    ty: ctxt.slice_ty(token),
+                },
+            ],
+        );
+        let ty = ctxt.adt_ty(adt);
+        assert!(ctxt.needs_drop(ty));
+
+        let plain = ctxt.push_adt(def(30), interner.intern("PlainTail"), AdtKind::Struct);
+        ctxt.fill_adt(
+            plain,
+            vec![
+                FieldDef {
+                    def: def(31),
+                    name: Some(interner.intern("head")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(32),
+                    name: Some(interner.intern("tail")),
+                    ty: ctxt.slice_ty(int),
+                },
+            ],
+        );
+        assert!(!ctxt.needs_drop(ctxt.adt_ty(plain)));
+
+        assert_eq!(ctxt.set_drop_method(plain, def(10)), None);
+        assert!(ctxt.needs_drop(ctxt.adt_ty(plain)));
+    }
+
+    #[test]
+    fn unsized_kinds_follow_their_tail() {
         let ctxt = TyCtxt::new();
         let int = ctxt.int_ty(IntTy::I32);
 
         assert!(!ctxt.needs_drop(ctxt.str_ty()));
         assert!(!ctxt.needs_drop(ctxt.slice_ty(int)));
-        assert!(!ctxt.needs_drop(ctxt.dyn_ty(def(50), ctxt.substs(&[]))));
+        assert!(ctxt.needs_drop(ctxt.dyn_ty(def(50), ctxt.substs(&[]))));
     }
 }

@@ -232,6 +232,13 @@ pub enum Coercion {
         /// The trait-object pointer type after the coercion.
         target: TyId,
     },
+    /// A pointer to a sized value becomes a pointer to a custom DST.
+    Unsized {
+        /// The pointer type before the coercion.
+        source: TyId,
+        /// The pointer type after the coercion.
+        target: TyId,
+    },
     /// A closure without captures becomes a function pointer.
     ClosureToFnPtr {
         /// The closure whose body provides the function.

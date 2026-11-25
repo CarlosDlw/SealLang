@@ -203,7 +203,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             unknown |= operand_unknown(operand, context);
             check_operand(statement, operand, context);
         }
-        Rvalue::MakeTraitObject { source, .. } => {
+        Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
             unknown |= operand_unknown(source, context);
             check_operand(statement, source, context);
         }

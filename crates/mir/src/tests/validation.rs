@@ -285,6 +285,105 @@ fn a_string_view_cannot_record_bounds_it_does_not_use() {
 }
 
 #[test]
+fn custom_dst_unsizing_requires_a_thin_source_and_a_dst_target() {
+    let source = "\
+struct SliceBox<T: ?Sized> {
+  head: i32,
+  tail: T,
+}
+
+func convert(value: *SliceBox<[i32; 3]>) -> *SliceBox<[i32]> {
+  value
+}
+";
+    let (fixture, hir, mir) = lower_clean(source);
+    let mut body = function(&fixture, &hir, &mir, "convert").clone();
+    let rvalue = body
+        .blocks
+        .iter_mut()
+        .flat_map(|block| block.statements.iter_mut())
+        .find_map(|statement| match &mut statement.kind {
+            StatementKind::Assign {
+                rvalue: rvalue @ Rvalue::MakeUnsized { .. },
+                ..
+            } => Some(rvalue),
+            _ => None,
+        })
+        .expect("the body unsizes the pointer");
+    let Rvalue::MakeUnsized {
+        source_ty,
+        target_ty,
+        ..
+    } = rvalue
+    else {
+        unreachable!("the selected rvalue is an unsizing conversion");
+    };
+    let thin = *source_ty;
+    let fat = *target_ty;
+
+    *source_ty = fat;
+    assert_eq!(
+        body.validate_with(&hir),
+        Err(ValidationError::UnsizedSourceNotThin { block: body.entry })
+    );
+
+    let rvalue = body
+        .blocks
+        .iter_mut()
+        .flat_map(|block| block.statements.iter_mut())
+        .find_map(|statement| match &mut statement.kind {
+            StatementKind::Assign {
+                rvalue: rvalue @ Rvalue::MakeUnsized { .. },
+                ..
+            } => Some(rvalue),
+            _ => None,
+        })
+        .expect("the body unsizes the pointer");
+    let Rvalue::MakeUnsized {
+        source_ty,
+        target_ty,
+        ..
+    } = rvalue
+    else {
+        unreachable!("the selected rvalue is an unsizing conversion");
+    };
+    *source_ty = thin;
+    *target_ty = thin;
+    assert_eq!(
+        body.validate_with(&hir),
+        Err(ValidationError::UnsizedTargetNotDst { block: body.entry })
+    );
+}
+
+#[test]
+fn an_unsized_place_can_be_reborrowed_without_moving() {
+    let source = "\
+struct SliceBox<T: ?Sized> {
+  head: i32,
+  tail: T,
+}
+
+func borrow(value: *SliceBox<[i32]>) -> *SliceBox<[i32]> {
+  &*value
+}
+";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "borrow");
+    assert!(body.blocks.iter().any(|block| {
+        block.statements.iter().any(|statement| {
+            matches!(
+                statement.kind,
+                StatementKind::Assign {
+                    rvalue: Rvalue::Ref { .. },
+                    ..
+                }
+            )
+        })
+    }));
+    assert_eq!(body.validate_with(&hir), Ok(()));
+}
+
+#[test]
 fn a_call_must_match_its_targets_parameter_count() {
     let source = "func identity(value: i32) -> i32 { value } \
                   func main() -> i32 { identity(1) }";

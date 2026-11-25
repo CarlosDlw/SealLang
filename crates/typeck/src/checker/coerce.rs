@@ -84,6 +84,9 @@ impl Checker<'_> {
         found: seal_ty::TyId,
         expected: seal_ty::TyId,
     ) -> seal_ty::TyId {
+        if let Some(pointee) = self.custom_dst_pointee(expected) {
+            return self.coerce_to_custom_dst(expr, found, expected, pointee);
+        }
         match self.coerce_to_trait_object(expr, found, expected) {
             Ok(true) => {
                 self.results.record_coercion(
@@ -346,7 +349,148 @@ impl Checker<'_> {
         Err(())
     }
 
-    fn report_missing_trait_object_impl(
+    /// Returns the pointee of `ty` when it is a legal custom DST.
+    fn custom_dst_pointee(&self, ty: seal_ty::TyId) -> Option<seal_ty::TyId> {
+        let tcx = self.hir.ty_ctxt();
+        let (_, pointee) = tcx.ref_parts(ty)?;
+        tcx.is_custom_dst(pointee).then_some(pointee)
+    }
+
+    /// Coerces a thin pointer to a sized value into a pointer to a custom DST.
+    fn coerce_to_custom_dst(
+        &mut self,
+        expr: HirExprId,
+        source: seal_ty::TyId,
+        target: seal_ty::TyId,
+        target_pointee: seal_ty::TyId,
+    ) -> seal_ty::TyId {
+        let span = self.hir.expr(expr).span;
+        let Some((source_kind, source_pointee)) = self.hir.ty_ctxt().ref_parts(source) else {
+            self.error(
+                codes::E3047,
+                span,
+                format!(
+                    "cannot coerce `{}` to the custom DST pointer `{}`",
+                    self.ty_text(source),
+                    self.ty_text(target)
+                ),
+            )
+            .help("a custom DST coercion requires a pointer to a sized value")
+            .emit();
+            return self.error_ty();
+        };
+        let (target_kind, _) = self
+            .hir
+            .ty_ctxt()
+            .ref_parts(target)
+            .expect("a custom DST pointer has pointer parts");
+        if source_kind != target_kind {
+            self.error(
+                codes::E3047,
+                span,
+                format!(
+                    "cannot coerce `{}` to `{}` because the reference kinds differ",
+                    self.ty_text(source),
+                    self.ty_text(target)
+                ),
+            )
+            .help("reborrow the pointer explicitly, as in `&*pointer`, to share a `*mut` value")
+            .emit();
+            return self.error_ty();
+        }
+        if !self.is_sized(source_pointee) {
+            self.error(
+                codes::E3047,
+                span,
+                format!(
+                    "cannot coerce `{}` because its pointee is unsized",
+                    self.ty_text(source)
+                ),
+            )
+            .help("only a pointer to a sized value can be unsized")
+            .emit();
+            return self.error_ty();
+        }
+        let Some(plan) = self
+            .hir
+            .ty_ctxt()
+            .unsize_plan(source_pointee, target_pointee)
+        else {
+            self.error(
+                codes::E3047,
+                span,
+                format!(
+                    "cannot coerce `{}` to `{}` because their layouts do not agree",
+                    self.ty_text(source),
+                    self.ty_text(target)
+                ),
+            )
+            .help(
+                "unsizing requires the same struct definition, identical prefix fields, and a legal unsized tail",
+            )
+            .emit();
+            return self.error_ty();
+        };
+        if !self.prove_unsize_terminal(span, target_pointee, plan.terminal) {
+            return self.error_ty();
+        }
+        self.results
+            .record_coercion(expr, Coercion::Unsized { source, target });
+        self.results.record_expr(expr, target);
+        target
+    }
+
+    /// Proves the trait obligation of a structural unsizing terminal.
+    ///
+    /// An `ArrayToSlice` terminal has no obligation. A `ConcreteToDyn` terminal
+    /// needs `Concrete: Trait`; this reports the missing, ambiguous, or recursive
+    /// proof and returns `false` so the caller can produce the error type.
+    pub(super) fn prove_unsize_terminal(
+        &mut self,
+        span: seal_span::Span,
+        target_pointee: seal_ty::TyId,
+        terminal: seal_ty::UnsizeTerminal,
+    ) -> bool {
+        let seal_ty::UnsizeTerminal::ConcreteToDyn { trait_ref, .. } = terminal else {
+            return true;
+        };
+        let target_tail = match self.hir.ty_ctxt().kind(target_pointee) {
+            TyKind::Adt { adt, args } => self
+                .hir
+                .ty_ctxt()
+                .unsized_tail(adt, args)
+                .map(|tail| tail.field_ty)
+                .unwrap_or(target_pointee),
+            _ => target_pointee,
+        };
+        match self.prove_trait(trait_ref) {
+            Proof::Proven => true,
+            Proof::Missing => {
+                self.report_missing_trait_object_impl(span, trait_ref.self_ty, target_tail);
+                false
+            }
+            Proof::Ambiguous => {
+                self.report_ambiguous_trait_object_impl(span, trait_ref.self_ty, target_tail);
+                false
+            }
+            Proof::Recursive => {
+                self.error(
+                    codes::E3046,
+                    span,
+                    format!(
+                        "cannot prove a unique implementation of `{}` for `{}`",
+                        self.ty_text(target_tail),
+                        self.ty_text(trait_ref.self_ty)
+                    ),
+                )
+                .help("the proof depends on itself; remove the recursive bound")
+                .emit();
+                false
+            }
+        }
+    }
+
+    pub(super) fn report_missing_trait_object_impl(
         &self,
         span: seal_span::Span,
         source: seal_ty::TyId,
@@ -365,7 +509,7 @@ impl Checker<'_> {
         .emit();
     }
 
-    fn report_ambiguous_trait_object_impl(
+    pub(super) fn report_ambiguous_trait_object_impl(
         &self,
         span: seal_span::Span,
         source: seal_ty::TyId,

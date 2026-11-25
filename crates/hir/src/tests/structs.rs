@@ -133,8 +133,39 @@ fn recursion_through_a_reference_is_accepted() {
 }
 
 #[test]
-fn unsized_fields_are_rejected() {
-    let fixture = Fixture::new("struct Bad { text: str } func main() {}");
+fn every_legal_tail_shape_is_accepted() {
+    let sources = [
+        "struct SliceTail { head: i32, tail: [i32] } func main() {}",
+        "struct TextTail { tail: str } func main() {}",
+        "trait Shape { func area(self: *Self) -> i32; } \
+         struct ObjectTail { head: i32, tail: dyn Shape } func main() {}",
+        "struct ParameterTail<T: ?Sized> { head: i32, tail: T } \
+         struct NestedTail<T: ?Sized> { head: i32, tail: ParameterTail<T> } func main() {}",
+        "struct OnlyTail<T: ?Sized> { tail: T } func main() {}",
+    ];
+    for source in sources {
+        let _ = lower_clean(source);
+    }
+}
+
+#[test]
+fn only_a_legal_trailing_field_may_be_unsized() {
+    let (fixture, hir) = lower_clean("struct TextBox { tag: i32, text: str } func main() {}");
+    let definition = struct_def(&fixture, &hir, "TextBox");
+    let adt = hir.adt(definition).expect("the struct has an aggregate");
+    assert!(hir.ty_ctxt().is_custom_dst(hir.ty_ctxt().adt_ty(adt)));
+
+    let fixture = Fixture::new("struct Bad { text: str, tag: i32 } func main() {}");
+    let _ = fixture.lower();
+    fixture.expect("E3010", "unsized");
+
+    let fixture = Fixture::new(
+        "extern type FILE; struct OpaqueTail { head: i32, tail: FILE } func main() {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3087", "no size or alignment");
+
+    let fixture = Fixture::new("struct BadSlice { tail: [str] } func main() {}");
     let _ = fixture.lower();
     fixture.expect("E3010", "unsized");
 }

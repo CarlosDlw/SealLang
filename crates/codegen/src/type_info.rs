@@ -165,6 +165,20 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     .into_int_value()
                     .into())
             }
+            TyKind::Adt { .. } if self.tcx.is_custom_dst(ty) => {
+                let fat = pointer.into_struct_value();
+                let metadata = self.build(
+                    self.builder
+                        .build_extract_value(fat, 1, "custom DST metadata"),
+                    "custom DST metadata",
+                )?;
+                let (size, align) = self.dynamic_value_layout(ty, metadata)?;
+                Ok(if matches!(query, TypeInfoKind::SizeOfVal) {
+                    size.into()
+                } else {
+                    align.into()
+                })
+            }
             other => Err(CodegenError::internal(format!(
                 "a value layout query reached the unsupported pointee `{other:?}`"
             ))),

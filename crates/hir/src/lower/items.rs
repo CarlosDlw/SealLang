@@ -587,6 +587,7 @@ impl Lowering<'_> {
                 .emit();
             }
             if !self.hir.ty_ctxt().is_sized(self_ty)
+                && !self.hir.ty_ctxt().is_custom_dst(self_ty)
                 && !matches!(self.hir.ty_ctxt().kind(self_ty), TyKind::Error)
             {
                 let display = self.display_ty(self_ty);
@@ -688,6 +689,7 @@ impl Lowering<'_> {
         }
 
         if !self.hir.ty_ctxt().is_sized(self_ty)
+            && !self.hir.ty_ctxt().is_custom_dst(self_ty)
             && !matches!(self.hir.ty_ctxt().kind(self_ty), TyKind::Error)
         {
             let display = self.display_ty(self_ty);

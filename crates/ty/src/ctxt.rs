@@ -22,6 +22,15 @@ use crate::id::{
 use crate::kind::{FloatTy, IntTy, RawPtrKind, RefKind, TyKind, UintTy};
 use crate::metadata::PointerMetadata;
 
+/// The trailing unsized field of a legal custom dynamically sized struct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UnsizedTail {
+    /// The field's index in declaration order.
+    pub field_index: usize,
+    /// The field's instantiated type.
+    pub field_ty: TyId,
+}
+
 /// The outer constructor of an impl target or trait goal.
 ///
 /// Two types can only be equal when their heads are equal, so grouping impls
@@ -317,9 +326,78 @@ impl TyCtxt {
                 Sizedness::Sized => PointerMetadata::Thin,
                 Sizedness::MaybeUnsized => PointerMetadata::Dependent(param),
             },
+            TyKind::Adt { adt, args } => match self.unsized_tail(adt, args) {
+                Some(tail) => self.pointer_metadata(tail.field_ty),
+                None if self.is_sized(pointee) => PointerMetadata::Thin,
+                None => PointerMetadata::Unknown,
+            },
             _ if self.is_sized(pointee) => PointerMetadata::Thin,
             _ => PointerMetadata::Unknown,
         }
+    }
+
+    /// Returns the legal trailing unsized field of `adt`, if it has one.
+    ///
+    /// The result is `Some` only for a Rust-representation struct with at
+    /// least one field whose last field is a legal unsized tail and whose
+    /// earlier fields are all sized. The tail is substituted with `args`.
+    pub fn unsized_tail(&self, adt: AdtId, args: SubstsId) -> Option<UnsizedTail> {
+        self.unsized_tail_inner(adt, args, &mut FxHashSet::default())
+    }
+
+    fn unsized_tail_inner(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+        visiting: &mut FxHashSet<(AdtId, SubstsId)>,
+    ) -> Option<UnsizedTail> {
+        let definition = self.adt(adt);
+        if !definition.is_struct() || definition.is_c_repr() || definition.fields.is_empty() {
+            return None;
+        }
+        let key = (adt, args);
+        if !visiting.insert(key) {
+            return None;
+        }
+        let tail_index = definition.fields.len() - 1;
+        let tail_ty = self.substitute(definition.fields[tail_index].ty, args);
+        let prefix_sized = definition.fields[..tail_index].iter().all(|field| {
+            let field_ty = self.substitute(field.ty, args);
+            self.is_sized_inner(field_ty, &mut FxHashSet::default())
+        });
+        let legal_tail = self.is_legal_tail_inner(tail_ty, visiting);
+        visiting.remove(&key);
+        (prefix_sized && legal_tail).then_some(UnsizedTail {
+            field_index: tail_index,
+            field_ty: tail_ty,
+        })
+    }
+
+    /// Returns whether `ty` can legally be the trailing field of a struct.
+    ///
+    /// The set is closed: `str`, a slice of a sized element, a trait object,
+    /// a `?Sized` parameter, or another legal custom DST. Opaque types and C
+    /// signatures are unsized but thin, so they cannot carry a tail word.
+    pub fn is_legal_tail(&self, ty: TyId) -> bool {
+        self.is_legal_tail_inner(ty, &mut FxHashSet::default())
+    }
+
+    fn is_legal_tail_inner(&self, ty: TyId, visiting: &mut FxHashSet<(AdtId, SubstsId)>) -> bool {
+        match self.kind(ty) {
+            TyKind::Str | TyKind::Dyn { .. } => true,
+            TyKind::Slice { element } => self.is_sized_inner(element, &mut FxHashSet::default()),
+            TyKind::Param(param) => self.param_sizedness(param) == Sizedness::MaybeUnsized,
+            TyKind::Adt { adt, args } => self.unsized_tail_inner(adt, args, visiting).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Returns whether `ty` is a legal custom dynamically sized struct.
+    pub fn is_custom_dst(&self, ty: TyId) -> bool {
+        matches!(
+            self.kind(ty),
+            TyKind::Adt { adt, args } if self.unsized_tail(adt, args).is_some()
+        )
     }
 
     /// Returns whether a safe reference to `pointee` has a representable
@@ -333,6 +411,7 @@ impl TyCtxt {
     pub fn reference_pointee_supported(&self, pointee: TyId) -> bool {
         match self.kind(pointee) {
             TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. } | TyKind::Param(_) => true,
+            TyKind::Adt { adt, args } if self.unsized_tail(adt, args).is_some() => true,
             TyKind::Opaque { .. }
             | TyKind::FnSig(_)
             | TyKind::Never
@@ -1358,16 +1437,16 @@ impl TyCtxt {
     /// A declared destructor makes an aggregate answer `true` on its own; a
     /// reference to any such aggregate does not, because dropping a reference
     /// never drops the pointee. Scalars, `bool`, `char`, `str`, `()`, `!`,
-    /// references, and slices are trivially disposable. Arrays and tuples
+    /// and references are trivially disposable. Arrays, slices, and tuples
     /// propagate from their elements, and an aggregate without a destructor
     /// spreads the question over every field of every variant.
     ///
     /// A type parameter reports `true`, conservatively: monomorphization
     /// replaces it with a concrete type, whose drop glue is empty when that type
     /// has no destructor. Reporting `false` would skip the destructor of every
-    /// type argument that has one. A trait object reports `false` because it
-    /// never exists by value. An unresolved variable reports `false`; the caller
-    /// must resolve it first, as with [`TyCtxt::is_copy`].
+    /// type argument that has one. A trait object reports `true` because an
+    /// unsized tail drops through its vtable. An unresolved variable reports
+    /// `false`; the caller must resolve it first, as with [`TyCtxt::is_copy`].
     pub fn needs_drop(&self, ty: TyId) -> bool {
         self.needs_drop_with(ty, &ParamEnv::new())
     }
@@ -1390,7 +1469,9 @@ impl TyCtxt {
     ) -> bool {
         match self.kind(ty) {
             TyKind::Param(param) => !env.has_copy(param),
-            TyKind::Array { element, .. } => self.needs_drop_inner(element, env, visiting),
+            TyKind::Array { element, .. } | TyKind::Slice { element } => {
+                self.needs_drop_inner(element, env, visiting)
+            }
             TyKind::Tuple(tuple) => self
                 .tuple_elements(tuple)
                 .iter()
@@ -1430,7 +1511,10 @@ impl TyCtxt {
                 visiting.remove(&key);
                 needs_drop
             }
-            TyKind::Dyn { .. } => false,
+            // A trait object owns a concrete value whose destructor is
+            // selected by the vtable. It never exists by value, but an unsized
+            // tail still needs its drop glue.
+            TyKind::Dyn { .. } => true,
             _ => false,
         }
     }
@@ -1832,12 +1916,12 @@ mod tests {
     }
 
     #[test]
-    fn dyn_is_unsized_not_copy_and_needs_no_drop() {
+    fn dyn_is_unsized_not_copy_and_drops_through_its_vtable() {
         let ctxt = TyCtxt::new();
         let object = ctxt.dyn_ty(def(0), ctxt.empty_substs());
         assert!(!ctxt.is_copy(object));
         assert!(!ctxt.is_sized(object));
-        assert!(!ctxt.needs_drop(object));
+        assert!(ctxt.needs_drop(object));
         assert!(!ctxt.contains_reference(object));
         assert!(!ctxt.contains_exclusive_reference(object));
         assert_eq!(
@@ -2240,6 +2324,184 @@ mod tests {
         assert!(!ctxt.needs_drop(first));
         assert_eq!(ctxt.fn_ptr_parts(first), Some(definition));
         assert_eq!(ctxt.fn_ptr_parts(int), None);
+    }
+
+    #[test]
+    fn a_legal_tail_makes_a_custom_dst_with_recursive_metadata() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let slice = ctxt.slice_ty(int);
+        let (_, ty) = struct_fields(&ctxt, &interner, "SliceBox", 0, &[int, slice]);
+
+        assert!(ctxt.is_custom_dst(ty));
+        assert!(!ctxt.is_sized(ty));
+        assert!(ctxt.reference_pointee_supported(ty));
+        assert_eq!(ctxt.pointer_metadata(ty), PointerMetadata::Length);
+        let TyKind::Adt { adt, args } = ctxt.kind(ty) else {
+            panic!("the test type is an aggregate");
+        };
+        let tail = ctxt
+            .unsized_tail(adt, args)
+            .expect("the last field is a legal tail");
+        assert_eq!(tail.field_index, 1);
+        assert_eq!(tail.field_ty, slice);
+
+        let (_, outer) = struct_fields(&ctxt, &interner, "Outer", 10, &[int, ty]);
+        assert!(ctxt.is_custom_dst(outer));
+        assert_eq!(ctxt.pointer_metadata(outer), PointerMetadata::Length);
+    }
+
+    #[test]
+    fn custom_dst_metadata_follows_the_tail_kind() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let adt = ctxt.push_adt(def(30), interner.intern("Box"), AdtKind::Struct);
+        ctxt.set_generic_count(adt, 1);
+        let param = ctxt.push_param(def(130), def(30), 0, interner.intern("T"));
+        ctxt.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        let param_ty = ctxt.param_ty(param);
+        ctxt.fill_adt(
+            adt,
+            vec![
+                FieldDef {
+                    def: def(31),
+                    name: Some(interner.intern("head")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(32),
+                    name: Some(interner.intern("tail")),
+                    ty: param_ty,
+                },
+            ],
+        );
+
+        let text = ctxt.adt_ty_with(adt, ctxt.substs(&[ctxt.str_ty()]));
+        let slice = ctxt.adt_ty_with(adt, ctxt.substs(&[ctxt.slice_ty(int)]));
+        let object = ctxt.adt_ty_with(
+            adt,
+            ctxt.substs(&[ctxt.dyn_ty(def(50), ctxt.empty_substs())]),
+        );
+        let dependent = ctxt.adt_ty_with(adt, ctxt.substs(&[param_ty]));
+        assert_eq!(ctxt.pointer_metadata(text), PointerMetadata::Length);
+        assert_eq!(ctxt.pointer_metadata(slice), PointerMetadata::Length);
+        assert_eq!(ctxt.pointer_metadata(object), PointerMetadata::Vtable);
+        assert_eq!(
+            ctxt.pointer_metadata(dependent),
+            PointerMetadata::Dependent(param)
+        );
+    }
+
+    #[test]
+    fn structural_unsizing_reaches_nested_tails() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let adt = ctxt.push_adt(def(20), interner.intern("Box"), AdtKind::Struct);
+        ctxt.set_generic_count(adt, 1);
+        let param = ctxt.push_param(def(120), def(20), 0, interner.intern("T"));
+        ctxt.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        let param_ty = ctxt.param_ty(param);
+        ctxt.fill_adt(
+            adt,
+            vec![
+                FieldDef {
+                    def: def(21),
+                    name: Some(interner.intern("head")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(22),
+                    name: Some(interner.intern("tail")),
+                    ty: param_ty,
+                },
+            ],
+        );
+        let array = ctxt.array_ty(int, 3);
+        let slice = ctxt.slice_ty(int);
+        let source = ctxt.adt_ty_with(adt, ctxt.substs(&[array]));
+        let target = ctxt.adt_ty_with(adt, ctxt.substs(&[slice]));
+        let plan = ctxt.unsize_plan(source, target).expect("array unsizing");
+        assert_eq!(plan.path, vec![1]);
+        assert_eq!(
+            plan.terminal,
+            crate::UnsizeTerminal::ArrayToSlice { length: 3 }
+        );
+        assert!(ctxt.unsize_plan(target, source).is_none());
+        assert!(ctxt.unsize_plan(source, target).is_some());
+
+        let object = ctxt.adt_ty_with(
+            adt,
+            ctxt.substs(&[ctxt.dyn_ty(def(50), ctxt.empty_substs())]),
+        );
+        let concrete = ctxt.adt_ty_with(adt, ctxt.substs(&[int]));
+        let plan = ctxt
+            .unsize_plan(concrete, object)
+            .expect("the tail can become a trait object");
+        assert_eq!(plan.path, vec![1]);
+        assert!(matches!(
+            plan.terminal,
+            crate::UnsizeTerminal::ConcreteToDyn { concrete: tail, .. } if tail == int
+        ));
+
+        let wide = ctxt.array_ty(ctxt.int_ty(IntTy::I64), 3);
+        let mismatched = ctxt.adt_ty_with(adt, ctxt.substs(&[wide]));
+        assert!(ctxt.unsize_plan(mismatched, target).is_none());
+        let text = ctxt.adt_ty_with(adt, ctxt.substs(&[ctxt.str_ty()]));
+        assert!(ctxt.unsize_plan(source, text).is_none());
+
+        let pair = ctxt.push_adt(def(40), interner.intern("PairTail"), AdtKind::Struct);
+        ctxt.set_generic_count(pair, 2);
+        let tail_param = ctxt.push_param(def(140), def(40), 0, interner.intern("T"));
+        let head_param = ctxt.push_param(def(141), def(40), 1, interner.intern("U"));
+        ctxt.set_param_sizedness(tail_param, Sizedness::MaybeUnsized);
+        ctxt.fill_adt(
+            pair,
+            vec![
+                FieldDef {
+                    def: def(41),
+                    name: Some(interner.intern("head")),
+                    ty: ctxt.param_ty(head_param),
+                },
+                FieldDef {
+                    def: def(42),
+                    name: Some(interner.intern("tail")),
+                    ty: ctxt.param_ty(tail_param),
+                },
+            ],
+        );
+        let pair_source = ctxt.adt_ty_with(pair, ctxt.substs(&[array, int]));
+        let pair_target = ctxt.adt_ty_with(pair, ctxt.substs(&[slice, ctxt.int_ty(IntTy::I64)]));
+        assert!(ctxt.unsize_plan(pair_source, pair_target).is_none());
+
+        let outer = ctxt.push_adt(def(30), interner.intern("Outer"), AdtKind::Struct);
+        ctxt.set_generic_count(outer, 1);
+        let outer_param = ctxt.push_param(def(130), def(30), 0, interner.intern("T"));
+        ctxt.set_param_sizedness(outer_param, Sizedness::MaybeUnsized);
+        let outer_param_ty = ctxt.param_ty(outer_param);
+        ctxt.fill_adt(
+            outer,
+            vec![
+                FieldDef {
+                    def: def(31),
+                    name: Some(interner.intern("head")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(32),
+                    name: Some(interner.intern("inner")),
+                    ty: ctxt.adt_ty_with(adt, ctxt.substs(&[outer_param_ty])),
+                },
+            ],
+        );
+        let outer_source = ctxt.adt_ty_with(outer, ctxt.substs(&[array]));
+        let outer_target = ctxt.adt_ty_with(outer, ctxt.substs(&[slice]));
+        let plan = ctxt
+            .unsize_plan(outer_source, outer_target)
+            .expect("nested tails unsize recursively");
+        assert_eq!(plan.path, vec![1, 1]);
     }
 
     #[test]

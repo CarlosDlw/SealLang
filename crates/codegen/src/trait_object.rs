@@ -10,7 +10,8 @@ use inkwell::types::{BasicMetadataTypeEnum, BasicType};
 use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, ValueKind};
 use seal_layout::VtableLayout;
 use seal_mir::Operand;
-use seal_ty::{TraitRef, TyId};
+use seal_mono::VtableKey;
+use seal_ty::{TraitRef, TyId, TyKind, UnsizeTerminal};
 
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
@@ -36,6 +37,69 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             .vtables
             .global_for_coercion(self.tcx, source_ty, target_ty)?;
         self.build_dyn_pointer(data, table.as_pointer_value(), target_ty)
+    }
+
+    /// Builds a custom DST pointer from a thin pointer and metadata.
+    pub(crate) fn make_unsized(
+        &self,
+        source: &Operand,
+        source_ty: TyId,
+        target_ty: TyId,
+    ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+        let data = match self.load_operand(source)? {
+            BasicValueEnum::PointerValue(pointer) => pointer,
+            other => {
+                return Err(CodegenError::internal(format!(
+                    "a custom DST coercion source is not a thin pointer: {other:?}"
+                )));
+            }
+        };
+        let source_pointee = match self.tcx.kind(source_ty) {
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
+            other => {
+                return Err(CodegenError::internal(format!(
+                    "a custom DST coercion source is not a pointer: {other:?}"
+                )));
+            }
+        };
+        let target_pointee = match self.tcx.kind(target_ty) {
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
+            other => {
+                return Err(CodegenError::internal(format!(
+                    "a custom DST coercion target is not a pointer: {other:?}"
+                )));
+            }
+        };
+        let plan = self
+            .tcx
+            .unsize_plan(source_pointee, target_pointee)
+            .ok_or_else(|| {
+                CodegenError::internal(format!(
+                    "the custom DST coercion from `{source_ty:?}` to `{target_ty:?}` has no plan"
+                ))
+            })?;
+        match plan.terminal {
+            UnsizeTerminal::ArrayToSlice { length } => {
+                let length = self.mapper.usize_type()?.const_int(length, false);
+                self.build_fat_pointer(
+                    target_ty,
+                    data,
+                    length.into(),
+                    "unsized data",
+                    "slice length",
+                )
+            }
+            UnsizeTerminal::ConcreteToDyn {
+                concrete,
+                trait_ref,
+            } => {
+                let table = self.vtables.global_for_key(VtableKey {
+                    concrete,
+                    trait_ref,
+                })?;
+                self.build_dyn_pointer(data, table.as_pointer_value(), target_ty)
+            }
+        }
     }
 
     /// Emits a dynamic call through the receiver's embedded vtable.

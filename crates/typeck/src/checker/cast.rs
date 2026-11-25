@@ -13,6 +13,7 @@ use seal_span::Span;
 use seal_ty::{CastKind, FnSigId, Instance, RawPtrKind, TraitRef, TyId, TyKind};
 
 use super::trait_solver::Proof;
+use crate::results::Coercion;
 
 use super::Checker;
 use super::flow::Flow;
@@ -133,6 +134,12 @@ impl Checker<'_> {
             return self.error_ty();
         }
 
+        if let Some(result) =
+            self.check_explicit_custom_dst_cast(expr, source, target, as_span.cover(target_span))
+        {
+            return result;
+        }
+
         let Some(kind) = self.hir.ty_ctxt().cast_kind(source, target) else {
             // Only the integer conversions get their own dependent-metadata
             // diagnostic: whether the pointer is thin or fat decides if the
@@ -174,6 +181,89 @@ impl Checker<'_> {
         }
         self.results.record_cast(expr, kind);
         target
+    }
+
+    /// Checks an explicit cast that structurally unsizes a pointer.
+    ///
+    /// This runs before the primitive cast table because the conversion is not
+    /// a metadata-preserving raw cast: the target gains a length or vtable
+    /// word. It accepts reference-to-raw and raw-to-raw, matching the explicit
+    /// cast boundary; reference-to-reference unsizing remains implicit.
+    fn check_explicit_custom_dst_cast(
+        &mut self,
+        expr: HirExprId,
+        source: TyId,
+        target: TyId,
+        span: Span,
+    ) -> Option<TyId> {
+        let target_pointee = match self.hir.ty_ctxt().kind(target) {
+            TyKind::RawPtr { pointee, .. } => pointee,
+            _ => return None,
+        };
+        if !self.hir.ty_ctxt().is_custom_dst(target_pointee) {
+            return None;
+        }
+        let (source_pointee, source_is_shared, source_is_raw) =
+            match self.hir.ty_ctxt().kind(source) {
+                TyKind::Ref {
+                    kind: seal_ty::RefKind::Shared,
+                    pointee,
+                } => (pointee, true, false),
+                TyKind::Ref { pointee, .. } => (pointee, false, false),
+                TyKind::RawPtr { pointee, .. } => (pointee, false, true),
+                _ => {
+                    self.error(
+                        codes::E3047,
+                        span,
+                        format!(
+                            "cannot cast `{}` to the custom DST pointer `{}`",
+                            self.ty_text(source),
+                            self.ty_text(target)
+                        ),
+                    )
+                    .help("a custom DST cast requires a pointer to a sized value")
+                    .emit();
+                    return Some(self.error_ty());
+                }
+            };
+        if !self.is_sized(source_pointee) {
+            return None;
+        }
+        let plan = self
+            .hir
+            .ty_ctxt()
+            .unsize_plan(source_pointee, target_pointee)?;
+        let target_mutable = matches!(
+            self.hir.ty_ctxt().kind(target),
+            TyKind::RawPtr {
+                kind: seal_ty::RawPtrKind::Mut,
+                ..
+            }
+        );
+        if source_is_shared && target_mutable {
+            self.error(
+                codes::E3047,
+                span,
+                "a shared reference cannot become a mutable raw pointer",
+            )
+            .help("start from `&mut` or a mutable raw pointer")
+            .emit();
+            return Some(self.error_ty());
+        }
+        if !self.prove_unsize_terminal(span, target_pointee, plan.terminal) {
+            return Some(self.error_ty());
+        }
+        let kind = if source_is_raw {
+            CastKind::RawToRaw
+        } else {
+            CastKind::RefToRaw {
+                mutable: target_mutable,
+            }
+        };
+        self.results.record_cast(expr, kind);
+        self.results
+            .record_coercion(expr, Coercion::Unsized { source, target });
+        Some(target)
     }
 
     /// Checks `operand as func(...)`.

@@ -183,7 +183,9 @@ fn transfer(context: &Context<'_>, statement: &Statement, state: &mut InitPaths<
                 move_operand(arg, state);
             }
         }
-        Rvalue::MakeTraitObject { source, .. } => move_operand(source, state),
+        Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
+            move_operand(source, state)
+        }
         Rvalue::OwnedView { source, .. } | Rvalue::RawView { source, .. } => {
             move_operand(source, state)
         }

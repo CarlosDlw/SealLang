@@ -22,7 +22,7 @@ pub(super) enum RawPointeeIssue {
     NotMutable,
     /// The intrinsic reads or writes whole `T` values, but `T` is unsized.
     Unsized(TyId),
-    /// `len` needs slice or string metadata.
+    /// `len` needs length metadata.
     MissingLength,
     /// `with_len` needs a thin pointer to a sized pointee.
     MissingThinSize(TyId),
@@ -66,9 +66,9 @@ impl Checker<'_> {
                 self.error(
                     codes::E3075,
                     span,
-                    "`len` requires a raw pointer to a slice or `str`",
+                    "`len` requires a raw pointer with length metadata",
                 )
-                .help("a thin raw pointer has no length metadata")
+                .help("a thin pointer and a vtable pointer have no length metadata")
                 .emit();
             }
             RawPointeeIssue::MissingThinSize(pointee) => {
@@ -128,7 +128,7 @@ pub(super) fn check(
         return Some(RawPointeeIssue::Unsized(element));
     }
     match intrinsic {
-        IntrinsicOp::PtrLen if !matches!(tcx.kind(element), TyKind::Slice { .. } | TyKind::Str) => {
+        IntrinsicOp::PtrLen if tcx.pointer_metadata(element) != PointerMetadata::Length => {
             Some(RawPointeeIssue::MissingLength)
         }
         IntrinsicOp::PtrWithLen if !tcx.is_sized(element) => {

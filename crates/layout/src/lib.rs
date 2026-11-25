@@ -27,7 +27,7 @@ mod layout;
 mod vtable;
 
 pub use layout::{
-    EnumLayout, FieldLayout, Layout, LayoutCtxt, LayoutError, VariantLayout, tag_layout,
+    DstLayout, EnumLayout, FieldLayout, Layout, LayoutCtxt, LayoutError, VariantLayout, tag_layout,
 };
 pub use vtable::{
     VTABLE_HEADER_SLOTS, VtableEntry, VtableEntryKind, VtableLayout, VtableLayoutError, VtableSlot,

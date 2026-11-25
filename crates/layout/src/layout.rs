@@ -39,6 +39,19 @@ pub struct FieldLayout {
     pub layout: Layout,
 }
 
+/// The static prefix and unsized tail of a custom dynamically sized struct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DstLayout {
+    /// The layout of the prefix, before any tail padding.
+    pub prefix_layout: Layout,
+    /// Prefix fields in declaration order, with offsets from the start.
+    pub prefix_fields: Vec<FieldLayout>,
+    /// The declaration-order index of the unsized tail field.
+    pub tail_field: usize,
+    /// The tail field's type.
+    pub tail: TyId,
+}
+
 /// Where the fields of one enum variant live inside the enum value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VariantLayout {
@@ -85,6 +98,8 @@ pub enum LayoutError {
     Recursive(AdtId),
     /// The type has no compile-time size.
     Unsized(TyId),
+    /// The selected field is the unsized tail, whose offset is dynamic.
+    UnsizedFieldOffset(AdtId, usize),
     /// The type is still an inference variable.
     Unknown(TyId),
     /// The type is a declared parameter and has no layout before instantiation.
@@ -114,6 +129,12 @@ impl fmt::Display for LayoutError {
         match self {
             Self::Recursive(adt) => write!(f, "aggregate {adt:?} is recursive by value"),
             Self::Unsized(ty) => write!(f, "type {ty:?} has no static size"),
+            Self::UnsizedFieldOffset(adt, index) => {
+                write!(
+                    f,
+                    "field {index} of aggregate {adt:?} is the unsized tail, so its offset is dynamic"
+                )
+            }
             Self::Unknown(ty) => write!(f, "type {ty:?} was not inferred"),
             Self::Parameter(param) => {
                 write!(
@@ -188,6 +209,74 @@ impl<'a> LayoutCtxt<'a> {
         self.aggregate_fields(adt, args, &mut vec![(adt, args)])
     }
 
+    /// Returns the static prefix layout and tail type of a custom DST.
+    pub fn dst_layout(&self, adt: AdtId) -> Result<DstLayout, LayoutError> {
+        self.dst_layout_with(adt, self.tcx.empty_substs())
+    }
+
+    /// Returns the static prefix layout and tail type of `adt` with `args`.
+    pub fn dst_layout_with(&self, adt: AdtId, args: SubstsId) -> Result<DstLayout, LayoutError> {
+        let ty = self.tcx.adt_ty_with(adt, args);
+        let Some(tail) = self.tcx.unsized_tail(adt, args) else {
+            return Err(LayoutError::Unsized(ty));
+        };
+        let definition = self.tcx.adt(adt);
+        if !definition.is_struct() {
+            return Err(LayoutError::NotAStruct(adt));
+        }
+        let prefix_fields = self.prefix_field_layouts(adt, args, tail.field_index, ty)?;
+        let mut end = 0u64;
+        let mut align = 1u64;
+        for field in &prefix_fields {
+            end = end
+                .checked_add(field.layout.size)
+                .ok_or(LayoutError::TooLarge(ty))?;
+            end = round_up(end, field.layout.align);
+            align = align.max(field.layout.align);
+        }
+        Ok(DstLayout {
+            prefix_layout: Layout::new(end, align),
+            prefix_fields,
+            tail_field: tail.field_index,
+            tail: tail.field_ty,
+        })
+    }
+
+    /// Returns only the prefix fields of a custom DST.
+    pub fn prefix_field_layouts_with(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+    ) -> Result<Vec<FieldLayout>, LayoutError> {
+        let ty = self.tcx.adt_ty_with(adt, args);
+        let Some(tail) = self.tcx.unsized_tail(adt, args) else {
+            return Err(LayoutError::Unsized(ty));
+        };
+        self.prefix_field_layouts(adt, args, tail.field_index, ty)
+    }
+
+    fn prefix_field_layouts(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+        tail_field: usize,
+        ty: TyId,
+    ) -> Result<Vec<FieldLayout>, LayoutError> {
+        let definition = self.tcx.adt(adt);
+        let mut offset = 0u64;
+        let mut fields = Vec::with_capacity(tail_field);
+        for field in &definition.fields[..tail_field] {
+            let field_ty = self.tcx.substitute(field.ty, args);
+            let layout = self.layout_inner(field_ty, &mut vec![(adt, args)])?;
+            offset = round_up(offset, layout.align);
+            fields.push(FieldLayout { offset, layout });
+            offset = offset
+                .checked_add(layout.size)
+                .ok_or(LayoutError::TooLarge(ty))?;
+        }
+        Ok(fields)
+    }
+
     /// Returns the tag and payload layout of the non-generic enum `adt`.
     pub fn enum_layout(&self, adt: AdtId) -> Result<EnumLayout, LayoutError> {
         self.enum_layout_with(adt, self.tcx.empty_substs())
@@ -236,7 +325,18 @@ impl<'a> LayoutCtxt<'a> {
                             .ok_or(LayoutError::UnknownField(adt, index))?;
                         self.tcx.substitute(field.ty, args)
                     };
-                    let layout = self.field_layout_with(adt, args, index)?;
+                    let layout = if let Some(tail) = self.tcx.unsized_tail(adt, args) {
+                        let dst = self.dst_layout_with(adt, args)?;
+                        if index == tail.field_index {
+                            return Err(LayoutError::UnsizedFieldOffset(adt, index));
+                        }
+                        dst.prefix_fields
+                            .get(index)
+                            .copied()
+                            .ok_or(LayoutError::UnknownField(adt, index))?
+                    } else {
+                        self.field_layout_with(adt, args, index)?
+                    };
                     (layout.offset, field_ty)
                 }
                 TyKind::Tuple(tuple) => {
@@ -299,6 +399,9 @@ impl<'a> LayoutCtxt<'a> {
         stack: &mut Vec<(AdtId, SubstsId)>,
     ) -> Result<Layout, LayoutError> {
         let pointer = u64::from(self.pointer_width) / 8;
+        if self.tcx.is_custom_dst(ty) {
+            return Err(LayoutError::Unsized(ty));
+        }
         let layout = match self.tcx.kind(ty) {
             TyKind::Bool => Layout::new(1, 1),
             TyKind::Char => Layout::new(4, 4),
@@ -1580,5 +1683,138 @@ mod tests {
         assert_eq!(fields[1].offset, 8);
         assert_eq!(fields[2].offset, 16);
         assert_eq!(layouts.layout_of(ty), Ok(Layout::new(24, 8)));
+    }
+
+    fn generic_tail_struct(
+        ctxt: &TyCtxt,
+        interner: &Interner,
+        owner: u32,
+        name: &str,
+        prefix: &[FieldDef],
+    ) -> seal_ty::TyId {
+        let adt = ctxt.push_adt(def(owner), interner.intern(name), AdtKind::Struct);
+        ctxt.set_generic_count(adt, 1);
+        let param = ctxt.push_param(def(owner + 100), def(owner), 0, interner.intern("T"));
+        ctxt.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        let mut fields = prefix.to_vec();
+        fields.push(FieldDef {
+            def: def(owner + 50),
+            name: Some(interner.intern("tail")),
+            ty: ctxt.param_ty(param),
+        });
+        ctxt.fill_adt(adt, fields);
+        let slice = ctxt.slice_ty(ctxt.int_ty(IntTy::I32));
+        ctxt.adt_ty_with(adt, ctxt.substs(&[slice]))
+    }
+
+    #[test]
+    fn a_custom_dst_splits_into_prefix_and_tail() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let owner = 20;
+        let adt = ctxt.push_adt(def(owner), interner.intern("SliceBox"), AdtKind::Struct);
+        ctxt.set_generic_count(adt, 1);
+        let param = ctxt.push_param(def(120), def(owner), 0, interner.intern("T"));
+        ctxt.set_param_sizedness(param, Sizedness::MaybeUnsized);
+        ctxt.fill_adt(
+            adt,
+            vec![
+                FieldDef {
+                    def: def(21),
+                    name: Some(interner.intern("head")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(22),
+                    name: Some(interner.intern("tail")),
+                    ty: ctxt.param_ty(param),
+                },
+            ],
+        );
+        let slice = ctxt.slice_ty(int);
+        let ty = ctxt.adt_ty_with(adt, ctxt.substs(&[slice]));
+        let layouts = LayoutCtxt::new(&ctxt, 64);
+        let dst = layouts
+            .dst_layout_with(adt, ctxt.substs(&[slice]))
+            .expect("the tail is legal");
+        assert_eq!(dst.prefix_layout, Layout::new(4, 4));
+        assert_eq!(dst.prefix_fields.len(), 1);
+        assert_eq!(dst.prefix_fields[0].offset, 0);
+        assert_eq!(dst.tail_field, 1);
+        assert_eq!(dst.tail, slice);
+        assert_eq!(layouts.layout_of(ty), Err(LayoutError::Unsized(ty)));
+        let reference = ctxt.ref_ty_with(seal_ty::RefKind::Shared, ty);
+        assert_eq!(layouts.layout_of(reference), Ok(Layout::new(16, 8)));
+        assert_eq!(
+            LayoutCtxt::new(&ctxt, 32).layout_of(reference),
+            Ok(Layout::new(8, 4))
+        );
+        assert_eq!(layouts.offset_of(ty, &[0]), Ok(0));
+        assert_eq!(
+            layouts.offset_of(ty, &[1]),
+            Err(LayoutError::UnsizedFieldOffset(adt, 1))
+        );
+    }
+
+    #[test]
+    fn a_tail_only_struct_and_nested_tail_keep_their_static_prefix() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let bare = generic_tail_struct(&ctxt, &interner, 30, "Bare", &[]);
+        let TyKind::Adt { adt, args } = ctxt.kind(bare) else {
+            panic!("the test type is an aggregate");
+        };
+        let layouts = LayoutCtxt::new(&ctxt, 64);
+        let dst = layouts
+            .dst_layout_with(adt, args)
+            .expect("the tail is legal");
+        assert_eq!(dst.prefix_layout, Layout::new(0, 1));
+        assert!(dst.prefix_fields.is_empty());
+
+        let inner = generic_tail_struct(
+            &ctxt,
+            &interner,
+            40,
+            "Inner",
+            &[FieldDef {
+                def: def(41),
+                name: Some(interner.intern("flag")),
+                ty: ctxt.uint_ty(seal_ty::UintTy::U8),
+            }],
+        );
+        let TyKind::Adt {
+            adt: inner_adt,
+            args: inner_args,
+        } = ctxt.kind(inner)
+        else {
+            panic!("the nested tail is an aggregate");
+        };
+        let outer_adt = ctxt.push_adt(def(50), interner.intern("Outer"), AdtKind::Struct);
+        ctxt.fill_adt(
+            outer_adt,
+            vec![
+                FieldDef {
+                    def: def(51),
+                    name: Some(interner.intern("head")),
+                    ty: int,
+                },
+                FieldDef {
+                    def: def(52),
+                    name: Some(interner.intern("inner")),
+                    ty: ctxt.adt_ty_with(inner_adt, inner_args),
+                },
+            ],
+        );
+        let outer = ctxt.adt_ty(outer_adt);
+        let dst = layouts
+            .dst_layout_with(outer_adt, ctxt.empty_substs())
+            .expect("the nested tail is legal");
+        assert_eq!(dst.prefix_layout, Layout::new(4, 4));
+        assert_eq!(dst.prefix_fields[0].offset, 0);
+        assert_eq!(dst.tail_field, 1);
+        assert_eq!(dst.tail, ctxt.adt_ty_with(inner_adt, inner_args));
+        assert_eq!(layouts.layout_of(outer), Err(LayoutError::Unsized(outer)));
     }
 }

@@ -1376,8 +1376,9 @@ impl Checker<'_> {
     /// Returns the thin pointer type produced by `data()`.
     ///
     /// A slice keeps its element type, a string yields `u8`, and a trait object
-    /// yields `()`: the erased representation has no useful pointee type, and
-    /// the address is only an opaque handle for byte-level work.
+    /// or custom DST yields `()`: the erased representation has no useful
+    /// pointee type, and the address is only an opaque handle for byte-level
+    /// work.
     fn data_pointer_ty(&self, receiver_ty: TyId) -> TyId {
         let tcx = self.hir.ty_ctxt();
         let TyKind::RawPtr { kind, pointee } = tcx.kind(receiver_ty) else {
@@ -1387,6 +1388,7 @@ impl Checker<'_> {
             TyKind::Slice { element } => element,
             TyKind::Str => self.u8_ty(),
             TyKind::Dyn { .. } => self.unit(),
+            _ if tcx.is_custom_dst(pointee) => self.unit(),
             _ => pointee,
         };
         tcx.raw_ptr_ty_with(kind, thin)

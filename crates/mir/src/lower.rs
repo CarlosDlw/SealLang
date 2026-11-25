@@ -812,6 +812,21 @@ impl<'a> BodyLowering<'a> {
                     span,
                 );
             }
+            Coercion::Unsized { source, target } => {
+                let source_place = self.new_temp(source, span);
+                self.lower_expr_into_uncoerced(expr, Some(source_place.clone()));
+                let source_operand = self.place_operand(source_place, source);
+                let target_place = dest.unwrap_or_else(|| self.new_temp(target, span));
+                self.assign_rvalue(
+                    target_place,
+                    Rvalue::MakeUnsized {
+                        source: source_operand,
+                        source_ty: source,
+                        target_ty: target,
+                    },
+                    span,
+                );
+            }
             Coercion::ClosureToFnPtr { closure, target } => {
                 let closure_ty = self.expr_ty(expr);
                 let instance = self.closure_instance(closure, closure_ty);
@@ -1584,6 +1599,21 @@ impl<'a> BodyLowering<'a> {
                     let operand = self.lower_operand(operand);
                     if let Some(dest) = dest {
                         self.assign_operand(dest, operand, span);
+                    }
+                    return;
+                }
+                if let Some(Coercion::Unsized { .. }) = self.typeck.coercion(expr) {
+                    let operand = self.lower_operand(operand);
+                    if let Some(dest) = dest {
+                        self.assign_rvalue(
+                            dest,
+                            Rvalue::MakeUnsized {
+                                source: operand,
+                                source_ty: from,
+                                target_ty: to,
+                            },
+                            span,
+                        );
                     }
                     return;
                 }
@@ -3052,6 +3082,15 @@ impl<'a> BodyLowering<'a> {
                     self.lower_expr_into(*index, Some(temp.clone()));
                     if constant.is_none() {
                         let length_operand = if *dynamic_length {
+                            // A bare `[T]` place, such as a custom DST tail,
+                            // carries its own length metadata. A dereference
+                            // records the pointer place instead, because the
+                            // slice value itself has no standalone storage.
+                            if slice_reference.is_none()
+                                && matches!(self.hir.ty_ctxt().kind(ty), TyKind::Slice { .. })
+                            {
+                                slice_reference = Some(Place::with_root(root, projections.clone()));
+                            }
                             let reference = slice_reference.clone().unwrap_or_else(|| {
                                 panic!(
                                     "a slice index has no slice reference; this is a compiler bug"
@@ -3116,6 +3155,7 @@ impl<'a> BodyLowering<'a> {
                 let slice = self.hir.ty_ctxt().slice_ty(element);
                 self.hir.ty_ctxt().ref_ty_with(kind, slice)
             }
+            TyKind::Slice { .. } => self.hir.ty_ctxt().ref_ty_with(kind, ty),
             TyKind::Ref { pointee, .. } => self.hir.ty_ctxt().ref_ty_with(kind, pointee),
             _ => ty,
         };
@@ -3142,6 +3182,18 @@ impl<'a> BodyLowering<'a> {
                 }
                 _ => self.constant_length(0),
             },
+            TyKind::Slice { .. } => {
+                let length_ty = self.usize_ty();
+                let length = self.new_temp(length_ty, span);
+                self.assign_rvalue(
+                    length.clone(),
+                    Rvalue::Len {
+                        slice: Operand::Copy(base_place.clone()),
+                    },
+                    span,
+                );
+                Operand::Copy(length)
+            }
             _ => self.constant_length(0),
         };
         let start_operand = start.map(|start| self.lower_operand(start));
