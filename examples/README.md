@@ -55,7 +55,14 @@ impl header. It exits `42`.
 custom allocators with drop accounting, safe shared and exclusive views,
 extraction, destructor order, allocation failure, raw ownership, leak,
 zero-sized payloads, raw addresses, nesting, and the default type argument. It
-exits `0`.
+exits `0`. [`069_dst_structs.sl`](069_dst_structs.sl) is the slice-and-`str`
+custom-DST tour: a trailing slice field, structural unsizing, a zero-sized
+prefix, dynamic size and alignment, static prefix offsets, raw `len`/`data`,
+and `drop_in_place` order for elements and opaque string bytes. It exits `0`.
+[`070_dst_trait_tail.sl`](070_dst_trait_tail.sl) is the `dyn`-tail custom-DST
+tour: one struct type with two concrete vtables, runtime tail offsets,
+vtable-dispatched methods and destructors, and drop order through the tail.
+It exits `0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

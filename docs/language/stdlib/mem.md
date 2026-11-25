@@ -146,10 +146,10 @@ aggregate dropless: the wrapper cannot implement `Drop` itself (`E2116`), and
 nesting it in a union does not require the payload to be dropless. `MaybeUninit`
 uses it as the active-field substrate.
 
-Currently `T` must be `Sized`. The `?Sized` form requires an unsized last field
-and depends on the language's DST support, which is not implemented yet. This is
-a deliberate temporary limitation, not a property of the `ManuallyDrop`
-contract; it will be removed together with unsized fields.
+Currently `T` must be `Sized`. Custom DSTs and trailing unsized fields are now
+part of the language, but `ManuallyDrop<T: ?Sized>` remains a separate
+container API in item 11/25 of the project order. Its `Sized` requirement is a
+deliberate container limitation, not a property of the `ManuallyDrop` contract.
 
 ## `MaybeUninit`
 

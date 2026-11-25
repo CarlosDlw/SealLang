@@ -114,9 +114,11 @@ allocation's provenance. `usize`/`isize` casts and `addr`/`expose_addr` observe
 an address but do not create a usable provenance; an integer-built pointer may
 be compared, tested for null, and stored, but an access through it is outside
 the language contract. `with_addr` preserves metadata; `offset_from` requires
-both pointers to belong to one allocation. Non-wrapping arithmetic is inbounds;
-wrapping arithmetic may leave the allocation but an access through the result is
-still constrained by D16.
+both pointers to belong to one allocation. A custom DST pointer carries its
+tail's metadata recursively; `len` reads it only when it is a length, and
+`data` discards it. Non-wrapping arithmetic is inbounds; wrapping arithmetic may
+leave the allocation but an access through the result is still constrained by
+D16.
 
 **D16. Undefined behavior.** The following are undefined behavior when reached
 through an unchecked operation in `unsafe` or across a foreign boundary:
@@ -143,10 +145,14 @@ reverse declaration order, followed by parameters. A struct runs its declared
 destructor and then drops fields that need it in declaration order; an enum
 drops only the active variant's fields; a union runs its own destructor once and
 drops no field, because every field is dropless (D35); an array drops elements
-in increasing index order. A moved value is not dropped at the source. `drop(value)` drops
-immediately; `mem::forget(value)` consumes the value and runs no destructor, so
-its resources leak. A `static` is never dropped. A panic does not unwind and
-does not run the destructors of frames it abandons.
+in increasing index order. A custom DST has no automatic scope drop because no
+unsized value is owned. `drop_in_place` runs its declared destructor with the
+fat pointer, then its sized prefix fields in declaration order, then its tail:
+slice elements in increasing index order, no `str` elements, a `dyn` vtable drop
+slot, or a nested custom DST's unsized glue. A moved value is not dropped at the
+source. `drop(value)` drops immediately; `mem::forget(value)` consumes the value
+and runs no destructor, so its resources leak. A `static` is never dropped. A
+panic does not unwind and does not run the destructors of frames it abandons.
 
 **D18. Overwrite.** Assigning to an initialized place whose type needs a
 destructor drops the old value before storing the new one. A path-dependent drop
@@ -159,12 +165,16 @@ definitely dead drop site is removed.
 [`../types.md`](../types.md#layout): natural alignment, declaration order, no
 reordering, enum tag first, deterministic padding. A union has no tag: every
 field is at offset zero, and its size is the largest field rounded up to the
-strictest field alignment (D32). Layout does not depend on the host C compiler
-except for `extern struct`. A zero-sized value occupies no bytes but has
-alignment 1; a `static` of zero-sized type still has a distinct address.
-A pointer whose pointee was a relaxed parameter is a concrete thin or fat
-pointer after substitution: `?Sized` erases to that specialized value and adds
-no dictionary, type tag, allocation, or runtime metadata word.
+strictest field alignment (D32). A custom DST keeps the prefix offsets static
+and places its tail at `round_up(prefix_size, tail_align)`, with complete size
+`round_up(tail_offset + tail_size, max(prefix_align, tail_align))`; a `dyn` tail
+reads its size and alignment from the concrete vtable, so its offset is a
+runtime value. Layout does not depend on the host C compiler except for
+`extern struct`. A zero-sized value occupies no bytes but has alignment 1; a
+`static` of zero-sized type still has a distinct address. A pointer whose
+pointee was a relaxed parameter is a concrete thin or fat pointer after
+substitution: `?Sized` erases to that specialized value and adds no dictionary,
+type tag, allocation, or runtime metadata word.
 
 **D20. Internal ABI.** Seal function pointers and calls use the internal Seal
 ABI, not the C ABI. A `func` value is one pointer-sized word; a closure is an
@@ -247,13 +257,14 @@ introduce a runtime check.
 
 **D31. Raw views copy the pointer representation.** A `raw_view` has no run-time
 representation of its own. Producing the result copies the source pointer's
-bits; a sized pointee is exactly one pointer word, while `str`, a slice, and a
-trait object copy the two-word `{ data, metadata }` pair. There is no
+bits; a sized pointee is exactly one pointer word, while `str`, a slice, a trait
+object, and a custom DST copy the two-word `{ data, metadata }` pair. There is no
 allocation, pointee copy, length recomputation, UTF-8 check, vtable construction
 or selection, metadata rebuild, or runtime check. The source is evaluated once,
 and its value is not modified. A dependent instance fixes the representation
 with its concrete argument: one word for a sized pointee and the existing
-`{ data, metadata }` pair for `str`, a slice, or a trait object. Substitution
+`{ data, metadata }` pair for `str`, a slice, a trait object, or a custom DST.
+Substitution
 never reruns the copy or rebuilds metadata, and an opaque or C-signature
 instance is rejected before code generation.
 

@@ -37,6 +37,37 @@ alignment, initialization, lifetime, and aliasing remain the caller's contract.
 involved. The raw-pointer guide covers the safety contract in
 [`../raw-pointers.md#non-null-pointers`](../raw-pointers.md#non-null-pointers).
 
+## Raw length and data
+
+The raw pointer methods `len` and `data` read the metadata word without
+requiring an owner loan. They are available on the pointer, not on `NonNull`,
+but `NonNull::as_ptr` preserves both words, so the same operations work after
+the wrapper is opened.
+
+`len` requires `Length` metadata. It returns the element count for a slice and
+the byte count for `str`. A custom DST whose tail is a slice or `str` returns
+the same word recursively through its tail. A thin pointer, a vtable-metadata
+pointer, and a `dyn` tail report `E3075`; the vtable is never read as a length.
+
+```seal
+struct SliceBox<T: ?Sized> {
+  head: i32,
+  tail: T,
+}
+
+func words(value: *raw SliceBox<[i32]>) -> usize {
+  value.len()
+}
+```
+
+`data` returns a thin pointer with the same mutability and drops the metadata.
+The result is the element pointer for a slice, `*raw u8`/`*raw mut u8` for
+`str`, and `*raw ()`/`*raw mut ()` for a trait object or a custom DST. A custom
+DST has no nameable element type, so the unit pointee is the only honest thin
+type; reconstructing the original pointer from that address and a separately
+kept length is the caller's responsibility. The raw-pointer guide has the full
+contract in [`../raw-pointers.md#7-fat-pointers-strings-slices-trait-objects-and-custom-dsts`](../raw-pointers.md#7-fat-pointers-strings-slices-trait-objects-and-custom-dsts).
+
 ## `drop_in_place`
 
 `core::ptr::drop_in_place<T: ?Sized>(pointer: *mut T)` is an `unsafe func` that runs
@@ -89,3 +120,5 @@ once but no drop code runs.
 
 `drop_in_place` accepts the unsized pointee directly; it does not construct a
 `Box`, and `Layout::new::<T>()` keeps its own sized requirement for allocation.
+The pointer may name a bare `str`, a slice, a trait object, or a custom DST; the
+metadata word is preserved through the call and drives the tail drop.

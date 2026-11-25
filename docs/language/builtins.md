@@ -180,10 +180,12 @@ width for `isize`, `usize`, and references. They follow the same layout rules
 as storage, so `size_of` and `align_of` agree with field offsets and allocation
 sizes.
 
-The queried type must be sized. `size_of::<str>()`, `align_of::<[T]>()`, and
-`align_of::<dyn Trait>()` are rejected with `E3010`; a type whose array size
-exceeds the target address space is `E3023`. A concrete aggregate is valid even
-when it is generic, and a type parameter is substituted per instantiation.
+The queried type must be sized. `size_of::<str>()`, `align_of::<[T]>()`,
+`align_of::<dyn Trait>()`, and `size_of::<S<[T]>>()` for a custom DST are
+rejected with `E3010`; a type whose array size exceeds the target address space
+is `E3023`. A concrete aggregate is valid even when it is generic, and a type
+parameter is substituted per instantiation. A custom DST has no single
+type-level size, so its value queries use `size_of_val`/`align_of_val`.
 
 ### `size_of_val(value)` and `align_of_val(value)`
 
@@ -213,8 +215,11 @@ pointer's metadata supplies the answer:
 | `[T]` | length × `size_of::<T>()` | `align_of::<T>()` |
 | `str` | byte length | `1` |
 | `dyn Trait` | concrete size from the vtable | concrete alignment from the vtable |
+| custom DST `S<Tail>` | prefix formula with the tail's runtime size | prefix formula with the tail's runtime alignment |
 
-Empty slices and strings keep their alignment and report size zero. The operand
+Empty slices and strings keep their alignment and report size zero. A custom
+DST's tail offset is rounded to the tail alignment, and a `dyn` tail reads both
+answers from the concrete vtable. The operand
 must be a reference or raw pointer; a bare value is `E3118`. Opaque types and C
 function signatures are also rejected with `E3118` because C owns their layout.
 A type argument is `E2053`, and a wrong argument count is `E3008`.
@@ -232,10 +237,13 @@ needs_drop::<Handle>()       // true when Handle implements Drop
 needs_drop::<(u8, Handle)>() // true: a tuple propagates from its fields
 ```
 
-Arrays and tuples propagate from their elements. Scalars, references, `str`,
-slices, and trait objects are `false`. `ManuallyDrop<T>` and `MaybeUninit<T>`
-are `false` because they never run the wrapped destructor; a union without a
-declared `Drop` implementation is also `false`.
+Arrays and tuples propagate from their elements. Scalars and references are
+`false`; `str` is `false`; a slice propagates from its element; a trait object
+is `true` because its vtable owns the drop decision. A custom DST is `true`
+when its declared destructor, any prefix field, or its tail needs drop.
+`ManuallyDrop<T>` and `MaybeUninit<T>` are `false` because they never run the
+wrapped destructor; a union without a declared `Drop` implementation is also
+`false`.
 
 In a generic function the answer is resolved for each concrete instantiation.
 The query needs no layout, so unsized types are accepted. A missing type
@@ -275,11 +283,16 @@ its variants, so selecting one directly is rejected with `E3015`.
 
 The field must be visible at the call site, exactly as in a normal field access.
 The result is a compile-time constant and follows the target layout, including
-pointer width and padding. A generic query records the field path and applies
-the layout after instantiation, so `offset_of::<Pair<T>>(tail)` reports the
-offset for each concrete `T`. The queried type must be sized; otherwise the
-call is `E3010`. A missing field is `E2007`, and an out-of-bounds tuple index is
-`E3036`.
+pointer width and padding, and the tail's runtime offset is never guessed. A
+generic query records the field path and applies the layout after instantiation,
+so `offset_of::<Pair<T>>(tail)` reports the offset for each concrete `T`.
+
+The container may be a custom DST when the selected field is a sized prefix
+field; the offset is then static and independent of the tail. Selecting the
+unsized tail is `E3122`, because a `dyn` tail's offset comes from the vtable and
+a relaxed tail's alignment is not known at the declaration. A sized container
+that overflows the address space is `E3023`. A missing field is `E2007`, and an
+out-of-bounds tuple index is `E3036`.
 
 ### Compile-time evaluation
 

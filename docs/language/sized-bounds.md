@@ -3,8 +3,8 @@
 Every type parameter is `Sized` by default: a function may store it in a local,
 accept it by value, and return it. The `?Sized` bound relaxes that requirement
 for one parameter, which lets the parameter stand for `str`, a slice, a trait
-object, an opaque C type, or a C function signature. The parameter then appears
-only behind a reference or raw pointer.
+object, a custom DST, an opaque C type, or a C function signature. The parameter
+then appears only behind a reference or raw pointer.
 
 ```seal
 func first<T>(value: T) -> T {
@@ -90,7 +90,7 @@ The following uses of a relaxed parameter are rejected with `E3010`:
 | Local binding | `let value = unsafe { *pointer };` |
 | Parameter | `func take<T: ?Sized>(value: T) {}` |
 | Return type | `func take<T: ?Sized>() -> T {}` |
-| Struct or enum field | `struct Boxed<T: ?Sized> { value: T }` |
+| Struct field before the last | `struct Boxed<T: ?Sized> { value: T, count: usize }` |
 | Enum payload | `enum Maybe<T: ?Sized> { Some(T), None }` |
 | Array element | `let values: [T; 4];` |
 | Slice element | `let values: *[T];` |
@@ -105,10 +105,30 @@ func take<T: ?Sized>(value: T) {}
 // error[E3010]: parameter cannot have the unsized type `T`
 ```
 
+A struct may use the relaxed parameter as its **last** field; the declaration is
+then a custom DST and the struct itself is unsized. The field must be trailing
+and there must be exactly one unsized field:
+
+```seal
+struct Boxed<T: ?Sized> {
+  value: T,
+}
+
+struct Prefixed<T: ?Sized> {
+  count: usize,
+  value: T,
+}
+```
+
+The full declaration, layout, and drop rules are in
+[`dynamically-sized-types.md`](dynamically-sized-types.md). The enum, tuple,
+array, local, parameter, return, `const`, and `static` restrictions above still
+apply to the resulting custom DST; only the trailing struct field is relaxed.
+
 An unsized value may still be named as a type argument where only its pointer
-shape is needed: `*T` instantiated with `str`, `[u8]`, or `dyn Trait` is sized.
-An opaque `extern type` can also be named as an argument; see
-[section 6](#6-opaque-types-and-c-boundaries).
+shape is needed: `*T` instantiated with `str`, `[u8]`, `dyn Trait`, or a legal
+custom DST is sized. An opaque `extern type` can also be named as an argument;
+see [section 6](#6-opaque-types-and-c-boundaries).
 
 ## 3. The shape is chosen per instance
 
@@ -121,6 +141,7 @@ argument is known. The compiler records one of these metadata kinds:
 | `str` | `{ data, length }` | 2 words |
 | `[T]` | `{ data, length }` | 2 words |
 | `dyn Trait` | `{ data, vtable }` | 2 words |
+| a legal custom DST | same as its tail, recursively | 2 words |
 | `extern type` | thin | 1 word |
 | C function signature | thin | 1 word |
 | a relaxed parameter | no shape until substitution | not a layout |
@@ -155,11 +176,11 @@ The concrete specialization carries no dictionary, type tag, or extra runtime
 metadata word. A two-word pointer is the same `{ data, metadata }` pair a
 concrete `*str` or `*dyn Trait` has.
 
-## 4. Strings, slices, and trait objects
+## 4. Strings, slices, trait objects, and custom DSTs
 
-The same generic body accepts all three unsized pointees. Operations that only
-copy the pointer work uniformly; operations that need the length or vtable must
-run on a concrete type:```seal
+The same generic body accepts every unsized pointee. Operations that only copy
+the pointer work uniformly; operations that need the length or vtable must run
+on a concrete type:```seal
 func identity<T: ?Sized>(pointer: *T) -> *T {
   pointer
 }
@@ -339,9 +360,10 @@ size. These operations are always legal:
 | Restore a reference with `raw_view` | `unsafe { raw_view(p) }` |
 
 The `raw_view` result is dependent on the instance. A sized argument copies one
-word, while `str`, a slice, and a trait object copy the two-word representation
-already stored in the source pointer. Monomorphization validates the source,
-loan place, and result; an opaque or C-signature instance is `E3108`.
+word, while `str`, a slice, a trait object, and a custom DST copy the two-word
+representation already stored in the source pointer. Monomorphization validates
+the source, loan place, and result; an opaque or C-signature instance is
+`E3108`.
 
 These operations are rejected before monomorphization, because they need the
 concrete metadata kind:
@@ -372,7 +394,10 @@ func advance<T: ?Sized>(pointer: *raw T) -> *raw T {
 Concrete pointees keep their existing contracts. `add` on `*raw [i32]` is
 `E3075` until `data()` discards the length; `write` on `*raw i32` is `E3075`
 because the pointer is not mutable; `len` on `*raw i32` is `E3075` because a
-thin pointer has no length.
+thin pointer has no length. A concrete custom DST pointer accepts `len` only
+when its tail metadata is `Length`, and accepts `data` for every legal tail;
+`data` returns a thin `*raw ()`/`*raw mut ()`. The dependent `T: ?Sized` case
+still reports `E3108` until substitution.
 
 ## 8. Casts in detail
 
@@ -389,6 +414,9 @@ or when a reference becomes a raw pointer of the same pointee.
 | `*raw [u8]` | `*raw [i32]` | allowed; both carry a length |
 | `*raw str` | `*raw str` | allowed |
 | `*raw dyn Trait` | `*raw dyn Trait` | allowed only for the same trait and arguments |
+| `*raw S<[u8]>` | `*raw S<str>` | allowed; both tails carry a length, and the caller must preserve UTF-8 |
+| `*raw S<[T; N]>` | `*raw S<[T]>` | allowed as a structural unsize; the data address is unchanged |
+| `*raw S<Concrete>` | `*raw S<dyn Trait>` | allowed when `Concrete` implements `Trait` and the prefix agrees |
 | `*raw T` | `*raw i32` | `E3074`; the pointee changed and `T` is dependent |
 | `*raw i32` | `*raw u8` | allowed; both are thin |
 | `*raw [i32]` | `*raw str` | `E3074`; length metadata alone does not prove the bytes are UTF-8 |
@@ -407,10 +435,13 @@ or when a reference becomes a raw pointer of the same pointee.
 | `E2099` | `?Sized` or `Sized` is malformed or in a position other than a generic type parameter |
 | `E3010` | A value of the relaxed parameter is stored by value, or `T` is used where a sized type is required |
 | `E3024` | An unsized place cannot be borrowed; borrow a slice range instead |
+| `E3046` | A terminal `dyn` tail has no unique trait implementation |
+| `E3047` | A structural unsize has no legal plan, including a mismatched prefix or source |
 | `E3074` | A pointer cast changes metadata in a way the language does not allow |
 | `E3075` | A raw intrinsic's concrete contract is unmet: mutable receiver, sized pointee, length metadata, or byte-slice pointee |
 | `E3088` | A dependent pointer is passed through `...` |
 | `E3108` | The operation needs the pointee's concrete metadata, but the pointee is a relaxed parameter or has no layout |
+| `E3122` | `offset_of` selected the unsized tail of a custom DST |
 
 Every failure has one primary diagnostic. Later stages see the error type and do
 not add a storage, borrow, or code generation error on top.
@@ -438,6 +469,11 @@ aggregate with one-word and two-word instances; identity through `*str` and
 concrete read through a raw pointer stored in the aggregate. It allocates
 nothing and exits with status `42` at `-O0` and `-O2`.
 
+[`examples/069_dst_structs.sl`](../../examples/069_dst_structs.sl) and
+[`examples/070_dst_trait_tail.sl`](../../examples/070_dst_trait_tail.sl) extend
+the same surface with custom DST tails, layout, and drop; their guide is
+[`dynamically-sized-types.md`](dynamically-sized-types.md).
+
 ```console
 $ sealc run examples/055_sized_bound.sl -O 0
 $ echo $?
@@ -458,8 +494,8 @@ $ echo $?
 | `str`, slices, and trait objects are the only two-word pointees | Same set, plus custom DSTs |
 | Opaque C types and C signatures are thin pointers | `extern type` is unstable; opaque C types usually use `c_void` |
 
-Seal does not support custom DSTs, unsized locals, unsized returns, or
-`Box<T: ?Sized>` in this version. Those forms are tracked separately and do not
+Seal supports custom DSTs as pointer pointees, but not unsized locals, unsized
+returns, or `Box<T: ?Sized>`. Those forms are tracked separately and do not
 change the meaning of the bound described here.
 
 ## 13. Quick reference
@@ -481,3 +517,5 @@ T: ?Sized + Trait pointer receiver and vtable dispatch
 | `size_of::<Handle<T>>()` | accepted; the aggregate is sized when it stores pointers |
 | safe `*T` with `T = Handle` (opaque) | `E3108` after substitution |
 | `*raw T` with `T = Handle` | accepted; thin pointer |
+| `size_of::<S<[T]>>()` | `E3010`; use `size_of_val` |
+| `offset_of::<S<[T]>>(tail)` | `E3122`; prefix fields are accepted |

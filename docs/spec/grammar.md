@@ -4,7 +4,9 @@ This chapter is the complete concrete syntax of Seal `0.1`. It is an
 acceptance grammar: a source file is a Seal file only when it can be derived
 from `file`. Static restrictions that cannot be expressed in EBNF — visibility
 placement, `Sized` fields, impl coherence, and so on — are rules in
-[`static-semantics.md`](static-semantics.md), not extra grammar.
+[`static-semantics.md`](static-semantics.md), not extra grammar. Custom DSTs
+introduce no production: a trailing unsized field uses the ordinary field and
+type syntax, and the tail restrictions are static rules (S15, S76).
 
 Notation: `{ x }` is zero or more repetitions, `[ x ]` is optional, `x | y` is a
 choice, `"x"` is a literal token, and `IDENT`, `INT`, `FLOAT`, `STR`, and `CSTR`

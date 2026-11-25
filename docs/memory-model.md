@@ -53,8 +53,8 @@ whose element type is `Copy`, and a tuple whose elements are all `Copy`. A
 struct, enum, or union is `Copy` only after an explicit `impl Copy` that covers
 the whole declaration and only when every field of every variant, or every union
 field, is `Copy`. Not
-copied: `str`, slices, and `dyn Trait` (unsized), and every nominal aggregate
-without that implementation, even one whose fields are all `Copy`.
+copied: `str`, slices, `dyn Trait`, and custom DSTs (unsized), and every nominal
+aggregate without that implementation, even one whose fields are all `Copy`.
 
 The property is duplicated bitwise, with no allocation and no user-defined copy
 hook; field reads still copy `Copy` fields individually. `Copy` and `Drop` are
@@ -72,7 +72,9 @@ destroyed in declaration order. A move transfers the destruction obligation. No
 exit path may skip a live owner's destructor unless the owner was deliberately
 forgotten, and no value is destroyed twice. Safe code can leak on purpose with
 `mem::forget`, which transfers ownership to no owner and suppresses every
-destructor for that value (D27).
+destructor for that value (D27). A custom DST has no owning value and therefore
+no automatic scope drop; its explicit `drop_in_place` path runs the destructor,
+the prefix fields, and the metadata-described tail in that order.
 
 ### D4 — `*T` is a reference, not a raw pointer
 
@@ -219,14 +221,15 @@ field or element out marks that path moved and leaves its siblings usable.
 
 ### D10 — Values are sized
 
-Locals, parameters, return values, by-value operands, struct fields, enum
-variant fields, tuple elements, and array elements must have a size known at
-compile time. `str`, slices, and `dyn Trait` are unsized and can only appear
-behind a reference. A tuple is sized when every element is, an array when its
-element is,
-and its size must fit the target address space (`E3023`). Recursive types are only possible through a
-reference, which indirection makes finite; a struct, enum, or union that contains
-itself by value is `E3016`.
+Locals, parameters, return values, by-value operands, enum variant fields, tuple
+elements, and array elements must have a size known at compile time. `str`,
+slices, `dyn Trait`, and a legal custom DST are unsized and can only appear
+behind a reference or raw pointer. A named `struct` may declare exactly one
+trailing unsized field; the prefix fields remain sized, and the struct is then
+a custom DST. A tuple is sized when every element is, an array when its element
+is, and its size must fit the target address space (`E3023`). Recursive types
+are only possible through a reference, which indirection makes finite; a
+struct, enum, or union that contains itself by value is `E3016`.
 
 ### D11 — No address-dependent semantics in safe code
 
@@ -287,7 +290,12 @@ tuples alike. A union has no offsets to assign: every field is at zero. An enum
 starts with
 the smallest unsigned tag that addresses every variant, followed by a payload at
 the next multiple of the widest variant field alignment; the payload is as large
-as the largest variant and the whole value is padded to its alignment. The
+as the largest variant and the whole value is padded to its alignment. A custom
+DST keeps the same prefix rule and adds its tail after it:
+`tail_offset = round_up(prefix_size, tail_align)`, `align = max(prefix_align,
+tail_align)`, and `size = round_up(tail_offset + tail_size, align)`. A `dyn`
+tail takes both tail values from the concrete vtable, so the tail offset is a
+runtime value; a slice or `str` tail has a static alignment. The
 aggregate owns its fields: moving it moves all of them, and moving one field out
 leaves the rest initialized, which is what the move-path initializer tracks
 (D9). A borrow may select a struct field (`&p.x`), which is what lets a sibling
@@ -315,7 +323,10 @@ the source reference's pointee is resolved through the may-name analysis.
 Array-to-slice coercion (`&array` where `*[T]` is expected) is a reference
 conversion, not a copy: it keeps the same data address, derives the length from
 the array type, and records the same loan. A slice is neither `Copy`, `Sized`,
-nor owning; its reference is `Copy` and carries the loan.
+nor owning; its reference is `Copy` and carries the loan. A slice may also be
+the tail of a custom DST; its length metadata is then the metadata of the whole
+struct pointer, and the dynamic tail offset is computed from the element
+alignment.
 
 The same view rule governs `str`. A `*str` is a fat borrowed view whose length
 is a byte count, and every safe operation that returns a string view
@@ -588,7 +599,10 @@ thin: `pointer_metadata` answers `Thin` for both, so a pointer never infers its
 shape from `is_sized`. A pointer to a relaxed parameter answers `Dependent`
 until substitution; monomorphization resolves it to a thin or two-word value,
 rejects one whose concrete size exceeds the target address space (`E3023`), and
-rejects a safe reference that resolves to opaque storage (`E3108`).
+rejects a safe reference that resolves to opaque storage (`E3108`). A pointer
+to a custom DST answers with the metadata of its tail recursively: `Length` for
+a slice or `str` tail, `Vtable` for a `dyn` tail, and `Dependent` for a relaxed
+nested tail. A concrete custom DST never has a thin or unknown pointer shape.
 
 Non-wrapping arithmetic (`add`, `sub`, `offset`, `byte_add`, `byte_offset`) is
 an inbounds operation: the result must stay within the allocation or at its
@@ -856,7 +870,9 @@ transfer primitives now follow this dependency order:
    so it must not use the `Forget` statement: running the destructor is its
    defining effect. Unsized glue takes the data and metadata words, drops any
    prefix fields, then iterates slice elements, skips `str` bytes, or
-   dispatches a trait-object tail through vtable slot 0.
+   dispatches a trait-object tail through vtable slot 0. A custom DST runs its
+   own destructor with the fat pointer first, then drops the sized prefix in
+   declaration order, and finally the tail at the metadata-derived offset.
 4. `needs_drop::<T>()` exposes the existing `TyCtxt::needs_drop` answer as a
    compile-time type query. It adds no runtime operation and no ownership rule.
 5. A `const` form of `forget` is a separate semantic extension: constant
@@ -900,7 +916,8 @@ transfer primitives now follow this dependency order:
   registry for nominal ADTs, so an `Adt` is `Copy` only when its implementation
   was registered and every field of every variant passes the same query.
   `Str`, `Slice`, and `Dyn` are never `Copy` or `Sized`; a reference to any of
-  them is both, and is a two-word value. On a declared parameter the structural
+  them is both, and is a two-word value. A legal custom DST is unsized and
+  non-`Copy`; its pointer copies the tail's metadata and is two words. On a declared parameter the structural
   queries follow the final bounds: `is_copy` is false without a `Copy` bound,
   `is_sized` is true unless the parameter is relaxed with `?Sized` (an explicit
   `Sized` or `Copy` bound makes it sized again), `needs_drop` is false, and both
@@ -1005,16 +1022,20 @@ transfer primitives now follow this dependency order:
    and moving the active field out leaves the union without an active field. A
    tuple is `Copy` exactly when every element is, and moving one element leaves
    its siblings initialized.
-10. A struct, enum, or union cannot contain itself by value (`E3016`), and every
-    field and tuple element is `Sized` (`E3010`). An enum is sized when every
-    field of every variant is; a tuple when every element is; a union when every
-    field is.
+10. A struct, enum, or union cannot contain itself by value (`E3016`). Every
+    field and tuple element is `Sized` (`E3010`) except the single trailing
+    field of a legal custom DST; that struct is unsized and only a pointer to
+    it is a value. An enum is sized when every field of every variant is; a
+    tuple when every element is; a union when every field is.
 11. Layout is deterministic: declaration order, natural alignment, no
     reordering, so offsets are stable across phases and targets with the same
     data model. An enum adds a tag followed by an aligned payload, and the tag
     is the smallest unsigned integer that addresses every variant. A union has
     no tag and every field is at offset zero; its size is the largest field
-    rounded up to the strictest alignment.
+    rounded up to the strictest alignment. A custom DST places its tail at
+    `round_up(prefix_size, tail_align)` and rounds the complete size to
+    `max(prefix_align, tail_align)`; the prefix offsets stay static, while a
+    `dyn` tail offset comes from the vtable.
 12. `match` binds each name once (`E2040`), or-pattern alternatives bind the
     same names (`E2041`), and a guard reads only `Copy` bindings (`E2045`). A
     guarded arm never contributes coverage, every match is exhaustive
@@ -1069,9 +1090,9 @@ transfer primitives now follow this dependency order:
     accepted because every static allocation exists before evaluation.
 28. A raw pointer is `Copy`, `Sized`, and destructor-free. `*raw T` and
     `*raw mut T` are distinct types, and neither unifies with a reference.
-    A sized pointee gives one word; `str`, a slice, or a trait object gives a
-    two-word `{ data, metadata }` value. An opaque type or C signature is thin
-    although unsized. A pointer to a relaxed parameter has no fixed answer: the
+    A sized pointee gives one word; `str`, a slice, a trait object, or a
+    concrete custom DST gives a two-word `{ data, metadata }` value. An opaque
+    type or C signature is thin although unsized. A pointer to a relaxed parameter has no fixed answer: the
     concrete instance chooses one or two words, and a safe reference that
     resolves to opaque storage is rejected with `E3108`.
 29. A cast from a reference may only preserve or discard permission; it may not

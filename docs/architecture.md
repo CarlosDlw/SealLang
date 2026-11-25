@@ -875,8 +875,8 @@ vtable, heap object, or runtime lookup.
 84. **Raw pointers are a type, not a reference.** `*raw T` and `*raw mut T`
     are distinct interned types with `RawPtrKind`; both are `Copy`, `Sized`,
     nullable, and never unify with references. A sized pointee is one word; a
-    string, slice, or trait object is the same two-word `{ data, metadata }`
-    shape as its reference counterpart.
+    string, slice, trait object, or custom DST is the same two-word
+    `{ data, metadata }` shape as its reference counterpart.
 85. **Pointer casts are classified once.** Type checking, MIR, and code
     generation share `CastKind::{RefToRaw, RawToRaw, RawToInt, IntToRaw}`.
     Reference casts preserve pointee and may only discard permission,

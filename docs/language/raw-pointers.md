@@ -105,6 +105,7 @@ Rules:
 | `*raw str`, `*raw mut str` | 16 | 8 |
 | `*raw [T]`, `*raw mut [T]` | 16 | 8 |
 | `*raw dyn Trait`, `*raw mut dyn Trait` | 16 | 8 |
+| `*raw S<Tail>`, `*raw mut S<Tail>` for a custom DST | 16 | 8 |
 
 The pointer width follows the target, so a 32-bit target uses 4-byte words.
 The two-word forms are `{ data, metadata }`: data first, then length or vtable.
@@ -117,8 +118,9 @@ The metadata is opaque to the language except through `len()` and `data()`.
 one word: `*raw Handle` and `*raw extern "c" func(...)` are thin, because only C
 needs to know where the object ends. A safe `*Handle` is rejected (`E3087`) and
 `*extern "c" func(...)` is not a value type at all (`E3099`), so the raw pointer
-is the only spelling the surface accepts. Only `str`, a slice, and a trait
-object add a metadata word.
+is the only spelling the surface accepts. Only `str`, a slice, a trait object,
+and a custom DST add a metadata word. A custom DST copies the metadata of its
+own tail, recursively.
 
 A pointer to a `?Sized` parameter has no single shape:
 
@@ -136,7 +138,8 @@ func identity<T: ?Sized>(value: *T) -> *T {
 
 - `*T` and `*raw T` are one word when the instance supplies a sized argument,
   `{ data, length }` for `str` or a slice, and `{ data, vtable }` for a trait
-  object. `HandleBox<Handle>` is one word; `HandleBox<str>` is two.
+  object. A custom DST uses the shape of its tail. `HandleBox<Handle>` is one
+  word; `HandleBox<str>` is two.
 - The generic body never guesses the shape. `size_of::<*T>()` and
   `align_of::<*T>()` are constants of the concrete instance, `size_of::<T>()` is
   rejected (`E3010`), and an instance whose concrete size exceeds the target
@@ -599,13 +602,14 @@ func main() -> i32 {
 
 The generic body is accepted while `T` is still a parameter. Monomorphization
 substitutes the concrete pointee: a sized argument copies one pointer word, and
-`str`, a slice, or a trait object copies the existing two-word pair. An
+`str`, a slice, a trait object, or a custom DST copies the existing two-word
+pair. An
 instantiation with an opaque type or a C function signature has no reference
 representation and is rejected with `E3108`; it never reaches code generation.
 
 `raw_view` is unsafe (`E3070` outside an `unsafe` block). It accepts a sized
-concrete pointee, `str`, `[T]`, `dyn Trait`, and a type parameter whose concrete
-instance resolves to one of those shapes. A concrete opaque type or C function
+concrete pointee, `str`, `[T]`, `dyn Trait`, a custom DST, and a type parameter
+whose concrete instance resolves to one of those shapes. A concrete opaque type or C function
 signature in source is rejected with `E3109`, as are `Never` and unresolved
 inference; a dependent instance that resolves to opaque or C storage is `E3108`
 after substitution. The primitive is not available in a constant
@@ -660,8 +664,8 @@ thin, string, slice, and trait-object layout at `-O0` and `-O2`.
 `NonNull` removes only the null obligation. The address must still be aligned,
 initialized, inside a live allocation, and alias-compatible at every access;
 `as_ref`/`as_mut` carry no owner loan. The wrapper is `Copy` for every pointee,
-including `str`, slices, and trait objects, and it keeps the pointee's thin or
-fat representation. It does not own the pointee, run a destructor, allocate, or
+including `str`, slices, trait objects, and custom DSTs, and it keeps the
+pointee's thin or fat representation. It does not own the pointee, run a destructor, allocate, or
 create a checked loan. `Option<NonNull<T>>` has no promised niche layout, and
 `NonNull` is not part of the prelude. The complete module surface is in
 [`stdlib/ptr.md#non-null-pointers`](stdlib/ptr.md#non-null-pointers).
@@ -716,9 +720,10 @@ the distance is zero.
 
 ### Fat pointers and arithmetic
 
-A `*raw str`, `*raw [T]`, or `*raw dyn Trait` carries metadata. Arithmetic on
-the fat value is not available (`E3075`), because adding to the data word would
-leave the length or vtable describing the wrong object. Call `data()` first:
+A `*raw str`, `*raw [T]`, `*raw dyn Trait`, or a pointer to a custom DST carries
+metadata. Arithmetic on the fat value is not available (`E3075`), because adding
+to the data word would leave the length or vtable describing the wrong object.
+Call `data()` first:
 
 ```seal
 let values = [10, 20, 30];
@@ -772,10 +777,11 @@ The pointee is not read, the value is not moved, and length/vtable metadata does
 not participate. Ordering comparisons (`<`, `<=`, `>`, `>=`) are not available for raw pointers
 (`E3002`).
 
-## 7. Fat pointers: strings, slices, and trait objects
+## 7. Fat pointers: strings, slices, trait objects, and custom DSTs
 
-Only these three pointees are fat. An opaque type and a C signature are unsized
-but thin; see [Unsized and generic pointees](#unsized-and-generic-pointees).
+A `str`, a slice, a trait object, and a custom DST are fat. An opaque type and a
+C signature are unsized but thin; see
+[Unsized and generic pointees](#unsized-and-generic-pointees).
 
 ### Raw string pointers
 
@@ -838,6 +844,39 @@ counterpart. `data()` yields a thin `*raw ()` because the erased representation
 has no useful pointee type; use it only as an opaque address. Dynamic calls
 through the original `*raw dyn Trait` are not part of this surface; the pointer
 is useful for carrying or inspecting the data address and metadata.
+
+### Raw custom-DST pointers
+
+A pointer to a custom DST copies the metadata of its tail. A slice or `str` tail
+makes it a `{ data, length }` value; a `dyn` tail makes it `{ data, vtable }`.
+The raw field projection still follows the dynamic tail offset:
+
+```seal
+struct SliceBox<T: ?Sized> {
+  head: i32,
+  tail: T,
+}
+
+func tail_head(value: *raw SliceBox<[i32]>) -> i32 {
+  unsafe {
+    let tail: *[i32] = &(*value).tail;
+    tail[0]
+  }
+}
+```
+
+`len()` is available only for a length tail and returns the tail element count
+for a slice or the byte count for `str`. A `dyn` tail has vtable metadata, so
+`len()` is `E3075`. `data()` returns `*raw ()`/`*raw mut ()` for a custom DST,
+because the tail type does not name a thin element type. The data word and the
+metadata word stay together in the original pointer; dropping the metadata
+requires the caller to keep the length separately.
+
+A raw custom-DST pointer can be produced by an explicit reference-to-raw cast or
+a raw-to-raw structural unsize. The unsafe contract is the same as for any fat
+pointer: the data address must name an initialized value and the metadata must
+describe that exact value. The full tail and layout rules are in
+[`dynamically-sized-types.md`](dynamically-sized-types.md).
 
 ## 8. Provenance and the unsafe contract
 

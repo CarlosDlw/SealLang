@@ -315,8 +315,8 @@ The ABI is defined by the language, not by a C header:
   which is what makes `size_of::<*T>()` one or two words per concrete pointee.
 - A `*raw T` or `*raw mut T` has the same one-word representation as a
   reference when the pointee is sized, and the same two-word `{ data, metadata }`
-  representation when the pointee is `str`, a slice, or a trait object. An
-  opaque type or C signature is thin. A pointee that was a relaxed parameter is
+  representation when the pointee is `str`, a slice, a trait object, or a custom
+  DST. An opaque type or C signature is thin. A pointee that was a relaxed parameter is
   already substituted when the function is emitted, so the backend never has to
   choose a shape. The kind
   is a static permission; copying the value copies the pointer, not the

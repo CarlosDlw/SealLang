@@ -102,26 +102,31 @@ not a type kind of its own: it is a declaration that expands to one of these
 kinds (S61–S65).
 
 **S15. Well-formedness.** Every stored value MUST be `Sized`: locals,
-parameters, return values, fields, tuple elements, array elements, and enum
-payloads. `str`, `[T]`, and `dyn Trait` are unsized and appear only behind a
-reference or raw pointer. A struct, enum, or union cannot contain itself by
-value (`E3016`). An array's total size must fit the target address space (`E3023`).
-A type parameter is `Sized` by default. `?Sized` relaxes that requirement; an
-explicit `Sized` bound or a `Copy` bound restores it. A relaxed parameter still
-cannot be stored by value: only a pointer to it is sized. Arrays, slices, and
-tuples reject an unsized element, and `const` and `static` require a `Sized`
-type (`E3010`, `E3056`, `E3057`).
+parameters, return values, tuple elements, array elements, and enum payloads.
+`str`, `[T]`, `dyn Trait`, and a legal custom DST are unsized and appear only
+behind a reference or raw pointer. A named `struct` MAY declare exactly one
+trailing unsized field; every earlier field MUST be `Sized`, and the tail MUST
+be `str`, `[T]` with a sized element, `dyn Trait`, a `?Sized` parameter, or a
+nested legal custom DST. The resulting struct is a custom DST (S76). An enum,
+union, tuple, array, `extern struct`, and opaque or C-signature tail cannot use
+this form. A struct, enum, or union cannot contain itself by value (`E3016`).
+An array's total size must fit the target address space (`E3023`). A type
+parameter is `Sized` by default. `?Sized` relaxes that requirement; an explicit
+`Sized` bound or a `Copy` bound restores it. A relaxed parameter still cannot be
+stored by value: only a pointer to it is sized. `const` and `static` require a
+`Sized` type (`E3010`, `E3056`, `E3057`).
 
 **S16. References.** `*T` is shared, non-null, non-owning, and `Copy`; `*mut T`
 is exclusive, non-null, non-owning, and `Copy`. They never unify. `*str` and
 `*[T]` are two-word fat references; `*dyn Trait` is `{ data, vtable }`. A
-reference's pointee is always live and initialized for the loan's lifetime.
-There is no lifetime syntax and no region parameter in a type.
+reference to a custom DST is two words and carries the metadata of its tail,
+recursively. A reference's pointee is always live and initialized for the
+loan's lifetime. There is no lifetime syntax and no region parameter in a type.
 
 **S17. Raw pointers.** `*raw T` and `*raw mut T` are nullable, `Copy`, `Sized`,
-and provenance-carrying. A sized pointee gives one word; `str`, a slice, or a
-trait object gives two words. An opaque type and a C function signature are
-unsized but give one word. A pointer to a `?Sized` parameter has no fixed shape
+and provenance-carrying. A sized pointee gives one word; `str`, a slice, a trait
+object, or a custom DST gives two words. An opaque type and a C function
+signature are unsized but give one word. A pointer to a `?Sized` parameter has no fixed shape
 until monomorphization substitutes the argument; operations that need the
 metadata are rejected before that point (`E3108`). Raw pointers never unify with
 references. A mutable raw pointer may be cast to a shared one; the reverse is
@@ -137,18 +142,30 @@ is `Copy` exactly when every element is; an array is `Copy` when its element is.
 
 **S19. Type properties.** `Copy`, `Sized`, and `needs_drop` are derived as in
 [`../types.md`](../types.md#type-properties). A struct or enum is `Sized` when
-every field of every variant is; a union when every field is; a tuple when every
-element is; an array when its element is. A union's fields are dropless by
-construction (S68), so a union's `needs_drop` comes only from its own `Drop`. Every pointer is `Sized` even when its pointee is not; a pointer
-whose pointee is a relaxed parameter has no layout until substitution. A trait
-object's `needs_drop` comes from its vtable drop slot.
+every field of every variant is, except that a named struct with a legal
+trailing unsized field is a custom DST and is not `Sized`; a union is `Sized`
+when every field is; a tuple when every element is; an array when its element
+is. A custom DST is never `Copy`; its `needs_drop` includes its declared
+destructor, every prefix field, and its tail. A slice derives `needs_drop` from
+its element, `str` is `false`, and a trait object is `true` because its vtable
+owns the decision. A union's fields are dropless by construction (S68), so a
+union's `needs_drop` comes only from its own `Drop`. Every pointer is `Sized`
+even when its pointee is not; a pointer whose pointee is a relaxed parameter
+has no layout until substitution.
 
 **S20. Equality and layout.** Type equality is identity after interning. Layout
 is deterministic: declaration order, natural alignment, no reordering; enum tag
 first, then aligned payload; every union field at offset zero; arrays and tuples
-as specified in
-[`../types.md`](../types.md#layout). Layout is part of the language, not the host
-C ABI, except for `extern struct`.
+as specified in [`../types.md`](../types.md#layout). A custom DST keeps its
+prefix offsets static and places the tail at
+`round_up(prefix_size, tail_align)`, with complete alignment
+`max(prefix_align, tail_align)` and complete size
+`round_up(tail_offset + tail_size, align)`. A `dyn` tail takes its size and
+alignment from the concrete vtable, so its offset is a runtime value; a slice or
+`str` tail has a static alignment. `offset_of` accepts a sized prefix field and
+rejects the unsized tail (`E3122`); `size_of` and `align_of` reject a custom DST
+(`E3010`), while `size_of_val` and `align_of_val` apply the formula. Layout is
+part of the language, not the host C ABI, except for `extern struct`.
 
 **S21. Generic declarations.** A generic declaration introduces type parameters
 checked once against rigid parameters. Every use instantiates with concrete
@@ -326,10 +343,15 @@ be initialized once; reassignment requires `mut`.
 declaration order; parameters follow the body's locals; struct fields drop in
 declaration order after the struct's destructor; an enum drops only its active
 variant; a union runs its own destructor once and never a field's, because
-fields are dropless; an array drops elements in increasing index order. A move transfers the
-obligation. `drop(value)` consumes and drops immediately; `mem::forget(value)`
-consumes and deliberately leaks, running nothing. A `static` is never dropped.
-A constant cannot drop a value that needs a destructor (`E4028`).
+fields are dropless; an array drops elements in increasing index order. A move
+transfers the obligation. A custom DST has no automatic value drop because no
+unsized value is owned; `core::ptr::drop_in_place` runs its declared destructor
+with the fat pointer, then its sized prefix fields in declaration order, then
+its tail (slice elements, no `str` elements, a `dyn` vtable slot, or a nested
+custom DST's unsized glue). `drop(value)` consumes and drops immediately;
+`mem::forget(value)` consumes and deliberately leaks, running nothing. A
+`static` is never dropped. A constant cannot drop a value that needs a
+destructor (`E4028`).
 
 **S42. Borrowing.** `&place` creates a shared loan of type `*T`; `&mut place`
 creates an exclusive loan of type `*mut T`. Shared loans may overlap and allow
@@ -544,12 +566,12 @@ source type is `E3109`. The call requires an `unsafe` context (`E3070`). The
 result is `*T` for a `*raw T` source and `*mut T` for a `*raw mut T` source;
 the source kind is never implicitly converted. The argument is evaluated once.
 
-A sized concrete pointee, `str`, `[T]`, `dyn Trait`, and a named type parameter
-are accepted. A parameter is dependent: each instance chooses the shape, and
-monomorphization validates the substituted source, loan place, and result. An
-instance that resolves to a sized type, `str`, a slice, or a trait object is
-accepted; an instance that resolves to an opaque type or a C function signature
-is `E3108`. Opaque types, C function signatures, `Never`, the error type, and
+A sized concrete pointee, `str`, `[T]`, `dyn Trait`, a custom DST, and a named
+type parameter are accepted. A parameter is dependent: each instance chooses
+the shape, and monomorphization validates the substituted source, loan place,
+and result. An instance that resolves to a sized type, `str`, a slice, a trait
+object, or a custom DST is accepted; an instance that resolves to an opaque type
+or a C function signature is `E3108`. Opaque types, C function signatures, `Never`, the error type, and
 unresolved inference in source are `E3109`. The pointee must not be changed by
 the operation. A fat result copies the source's length or vtable; the builtin
 does not rebuild metadata. The builtin may not appear while a constant is
@@ -629,3 +651,50 @@ monomorphization, which must substitute the concrete `Try` and `FromResidual`
 instances. `Try`, `FromResidual`, and `ControlFlow` are compiler-owned names;
 their declarations are `E2066`/`E2118`, and a user-defined `ControlFlow` is not
 an additional carrier.
+
+**S76. Custom dynamically sized structs.** A named `struct` MAY declare exactly
+one trailing field whose type is unsized; every other field MUST be `Sized`.
+The tail MUST be `str`, `[T]` with a sized `T`, `dyn Trait`, a type parameter
+declared `?Sized`, or a legal custom DST. An enum variant field, union field,
+tuple element, array element, `extern struct` field, opaque type, C signature,
+`!`, `Infer`, or `Error` cannot be the tail; a second unsized field or an
+unsized interior field is `E3010`. The declaration is checked before bodies.
+
+A pointer to a custom DST is two words. Its metadata is the metadata of the
+tail, recursively: `Length` for `str`/slices, `Vtable` for `dyn`, `Dependent`
+for a relaxed parameter until substitution, and the nested tail's metadata for a
+nested custom DST. A concrete custom DST pointer is never thin or unknown.
+
+Layout uses the static prefix and the metadata-described tail:
+`tail_offset = round_up(prefix_size, tail_align)`,
+`align = max(prefix_align, tail_align)`, and
+`size = round_up(tail_offset + tail_size, align)`. A slice or `str` tail has a
+static alignment; a `dyn` tail reads size and alignment from the vtable, so its
+offset is a runtime value. `offset_of` accepts a sized prefix field and rejects
+the tail (`E3122`); `size_of`/`align_of` reject the type (`E3010`), while
+`size_of_val`/`align_of_val` apply the formula. A `?Sized` tail operation that
+needs concrete metadata before substitution is `E3108`.
+
+A sized `S<[T; N]>` or `S<Concrete>` may be unsized to `S<[T]>` or
+`S<dyn Trait>` only at a pointer boundary. The source and target MUST be the
+same struct definition with identical substituted prefix fields; the data
+address is unchanged and only metadata is appended. A missing or ambiguous
+terminal trait implementation is `E3046`; every other failed structural plan is
+`E3047`. No value is copied, allocated, or re-laid-out. A safe array-to-`str`
+unsize does not exist; a raw cast MAY reinterpret compatible length metadata as
+`str` only when the caller has established the UTF-8 invariant.
+
+A custom DST value is never stored: locals, parameters, returns, `const`,
+`static`, enum payloads, union fields, tuple elements, and array elements remain
+`Sized` (`E3010`, `E3056`, `E3057`). A prefix field projection is a sized place;
+a tail projection keeps the parent metadata and applies the runtime offset. A
+borrow of an unsized place is legal only through a dereference or a field of
+such a place (`E3024`). Moving or copying the tail is rejected. A custom DST
+cannot implement `Copy` (`E3076`); a by-value receiver is `E3010`.
+
+A custom DST has no automatic scope drop because no unsized value is owned.
+`core::ptr::drop_in_place<T: ?Sized>` runs its declared destructor with the fat
+pointer, then its sized prefix fields in declaration order, then its tail: slice
+elements in order, no `str` elements, a `dyn` vtable slot, or a nested custom
+DST's unsized glue. A by-value C custom DST and a fat pointer passed to C are
+`E3084`. A custom DST value in constant evaluation is `E4027`.

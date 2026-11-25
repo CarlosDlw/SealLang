@@ -42,11 +42,14 @@ reference follow the target pointer width — 4 bytes on a 32-bit target — whi
 | Raw string pointer | `*raw str`, `*raw mut str` | 2 × pointer | pointer | yes | yes | no |
 | Raw slice pointer | `*raw [T]`, `*raw mut [T]` | 2 × pointer | pointer | yes | yes | no |
 | Raw trait-object pointer | `*raw dyn Trait`, `*raw mut dyn Trait` | 2 × pointer | pointer | yes | yes | no |
+| Raw custom DST pointer | `*raw S<Tail>`, `*raw mut S<Tail>` | 2 × pointer | pointer | yes | yes | no |
 | C function signature | not written alone | unsized | unsized | no | no | no |
 | C function pointer | `*raw extern "c" func(...) -> R` | pointer | pointer | yes | yes | no |
 | Seal function pointer | `func(...) -> R`, `unsafe func(...) -> R` | pointer | pointer | yes | yes | no |
 | Closure | inferred, not nameable | computed | computed | structural | yes | no |
 | Aggregate | `S` | computed | computed | no | yes, if every field is | no |
+| Custom DST | `S<Tail>` with a trailing unsized field | metadata-dependent | metadata-dependent | no | no | no |
+| Custom DST reference | `*S<Tail>`, `*mut S<Tail>` | 2 × pointer | pointer | yes | yes | no |
 | C-layout aggregate | `extern struct S` | computed | computed | opt-in | yes, if every field is | opt-in |
 | Opaque type | `extern type T`, `c_void` | unsized | unsized | no | no | no |
 | Enum | `E` | computed | computed | no | yes, if every variant field is | no |
@@ -188,7 +191,8 @@ time and are not stored in the value.
 
 A pointer to a relaxed parameter has no single layout. `*T` is one word when the
 instance supplies a sized argument and two words when it supplies `str`, a
-slice, or a trait object, so the instance decides the size, alignment, and ABI.
+slice, a trait object, or a custom DST, so the instance decides the size,
+alignment, and ABI.
 The generic body never guesses: `size_of::<*T>()` and `align_of::<*T>()` are
 per-instance constants, `size_of::<T>()` stays rejected (`E3010`), and a layout
 that only overflows the target address space after substitution is `E3023`.
@@ -561,10 +565,11 @@ loan, so the pointee stays borrowed until the last use of every copy. Neither
 kind supports arithmetic, pointer casts, or null values. A reference is a machine
 pointer, except `*str`, `*[T]`, and `*mut [T]`, which are two-word fat pointers
 holding a data address and a length, and `*dyn Trait`/`*mut dyn Trait`, whose
-second word addresses the vtable. A pointer to a `?Sized` parameter takes the
-shape of its concrete instance: thin for `i32` or an opaque handle,
-`{ data, length }` for `str` or a slice, and `{ data, vtable }` for a trait
-object.
+second word addresses the vtable. A pointer to a custom DST is also two words;
+its metadata is the metadata of the tail, recursively. A pointer to a `?Sized`
+parameter takes the shape of its concrete instance: thin for `i32` or an opaque
+handle, `{ data, length }` for `str` or a slice, and `{ data, vtable }` for a
+trait object.
 
 Borrowing writes the place, not the type: `&place` creates `*T` and
 `&mut place` creates `*mut T`. `&mut place` requires a writable place — a `mut`
@@ -597,8 +602,10 @@ Raw pointers are the opt-in unsafe pointer type. They are written `*raw T` and
 identifier elsewhere. The type is nullable and supports arithmetic and casts;
 it is not a reference and never unifies with `*T` or `*mut T`. A raw pointer is
 `Copy`, `Sized`, has no destructor, and carries no borrow-checked loan. Its
-layout is one word for a sized pointee and two words for `str`, a slice, or a
-trait object; the second word is the length or vtable metadata.
+layout is one word for a sized pointee and two words for `str`, a slice, a trait
+object, or a custom DST; the second word is the length or vtable metadata.
+`len()` accepts a custom DST whose tail has length metadata, and `data()`
+returns a thin `*raw ()`/`*raw mut ()` for it, matching the trait-object case.
 
 ```seal
 static VALUE: i32 = 7;
@@ -847,6 +854,14 @@ dereference and does not move out of the reference.
 An aggregate may contain itself only behind a reference. A recursive field by
 value has no finite size and is rejected during type checking before layout
 runs.
+
+A named `struct` may declare exactly one trailing field whose type is unsized.
+The fields before it form the static prefix, and the struct becomes a custom
+DST. The tail may be `str`, `[T]`, `dyn Trait`, a `?Sized` parameter, or a
+nested legal custom DST; an enum, union, `extern struct`, tuple, or array cannot
+use this form. A custom DST value is never stored; only its pointer is a value.
+The complete rules are in
+[`language/dynamically-sized-types.md`](language/dynamically-sized-types.md).
 
 ## Enums
 
@@ -1800,9 +1815,9 @@ kinds and never unify. The compiler answers three structural queries:
 
 | Query | Rule |
 |-------|------|
-| `Copy` | Scalars, `()`, `!`, every reference, including `*dyn Trait` and `*mut dyn Trait`, and both raw pointer kinds are copied bitwise. An array is `Copy` when its element is; a tuple when every element is. A struct, enum, or union is `Copy` only with an explicit `impl Copy` covering the declaration and every field (of every variant); without it, the aggregate is not `Copy`, even when all fields are. `str`, slices, and `dyn Trait` are never `Copy`. |
-| `Sized` | Every type has a compile-time size except `str`, slices, `dyn Trait`, opaque types, C function signatures, an unresolved `Infer`, and a `?Sized` parameter. A struct is sized when every field is; an enum when every field of every variant is; an array when its element is; a tuple when every element is. Every pointer is sized even when its pointee is not. |
-| `needs_drop` | An aggregate with a declared destructor answers `true`; otherwise an array, tuple, struct, and enum derive the answer from their elements or fields. A trait object's vtable points its drop slot at the concrete type's glue, which runs the destructor and then drops the parts that need it. |
+| `Copy` | Scalars, `()`, `!`, every reference, including `*dyn Trait` and `*mut dyn Trait`, and both raw pointer kinds are copied bitwise. An array is `Copy` when its element is; a tuple when every element is. A struct, enum, or union is `Copy` only with an explicit `impl Copy` covering the declaration and every field (of every variant); without it, the aggregate is not `Copy`, even when all fields are. `str`, slices, `dyn Trait`, and a custom DST are never `Copy`. |
+| `Sized` | Every type has a compile-time size except `str`, slices, `dyn Trait`, a custom DST with a trailing unsized field, opaque types, C function signatures, an unresolved `Infer`, and a `?Sized` parameter. A struct is sized when every field is and no legal unsized tail is declared; an enum when every field of every variant is; an array when its element is; a tuple when every element is. Every pointer is sized even when its pointee is not. |
+| `needs_drop` | An aggregate with a declared destructor answers `true`; otherwise an array, tuple, struct, and enum derive the answer from their elements or fields. A slice derives from its element; `str` is `false`; a trait object is `true`, because its vtable points its drop slot at the concrete type's glue. A custom DST is `true` when its destructor, a prefix field, or its tail needs drop. |
 
 `Copy` and a destructor are mutually exclusive (`E3068`), and there is no
 user-defined copy hook. An opt-in implementation is validated once during HIR
@@ -1856,8 +1871,9 @@ Layout is deterministic and defined by the language, not by the host C ABI:
    `char` is 4 bytes, and every integer and float has its width.
 2. Every reference uses the target pointer width. `*str` is two words: data and
    length, both pointer-sized. `*dyn Trait` and `*mut dyn Trait` are two words:
-   data and vtable, both pointer-sized. A pointer to a `?Sized` parameter has
-   the layout of its concrete argument and none before instantiation.
+   data and vtable, both pointer-sized. A pointer to a custom DST is two words:
+   data and the tail's metadata. A pointer to a `?Sized` parameter has the
+   layout of its concrete argument and none before instantiation.
 3. Fields and tuple elements keep declaration order; there is no reordering,
    packing, or overlapping. Each field starts at the next multiple of its
    alignment.
@@ -1872,8 +1888,8 @@ Layout is deterministic and defined by the language, not by the host C ABI:
    enum, which is what code generation and debug information use.
 6. A tuple is laid out exactly like a struct with positional fields: natural
 alignment, no reordering, and trailing padding rounded to its alignment.
-7. `()`, `!`, and `Error` are zero-sized with alignment 1. `str`, slices, and
-   `dyn Trait` have no layout of their own.
+7. `()`, `!`, and `Error` are zero-sized with alignment 1. `str`, slices,
+   `dyn Trait`, and custom DSTs have no layout of their own.
 8. An array has the element's alignment and `length × size(element)` bytes. It
    adds no padding between elements beyond the element's own size, which already
    includes its trailing padding.
@@ -1881,6 +1897,11 @@ alignment, no reordering, and trailing padding rounded to its alignment.
 10. A closure is laid out exactly like a struct whose fields are its captures in
     first-mention order, with natural alignment and trailing padding. An empty
     environment is a zero-sized value with alignment 1.
+11. A custom DST places its tail at `round_up(prefix_size, tail_align)` and
+    rounds the complete size to `max(prefix_align, tail_align)`. The prefix
+    fields keep their static offsets. A `dyn` tail takes its size and alignment
+    from the concrete vtable, so its offset is a runtime value; a slice or
+    `str` tail has a static alignment.
 
 | Type | Size | Align | Offsets |
 |------|-----:|------:|---------|
@@ -1895,6 +1916,8 @@ alignment, no reordering, and trailing padding rounded to its alignment.
 | `*i32` on a 64-bit target | 8 | 8 | none |
 | `*str` on a 64-bit target | 16 | 8 | data at 0, length at 8 |
 | `*dyn Shape` on a 64-bit target | 16 | 8 | data at 0, vtable at 8 |
+| `SliceBox<[u32]>` with `head: u32` and tail `[u32; 3]` | 16 | 4 | head at 0, tail at 4 |
+| `Frame<[u8]>` with `tag: u8` and an empty tail | 1 | 1 | tag at 0, tail at 1 |
 | `func(i32) -> i32` on a 64-bit target | 8 | 8 | none |
 | `\|x: i32\| x + 1` with no captures | 0 | 1 | none |
 | `move \|\| token` holding `Token { value: i32 }` | 4 | 4 | capture at 0 |
@@ -1902,8 +1925,10 @@ alignment, no reordering, and trailing padding rounded to its alignment.
 Code generation materializes one stack slot per local, uses struct GEPs for
 struct fields and tuple elements, indexes arrays with a bounds-checked byte
 offset, and passes references as pointers — or as a `{ data, length }` pair for
-`*str` and a `{ data, vtable }` pair for `*dyn Trait`. `()` and `!` are
-zero-sized structs in the ABI.
+`*str`, a `{ data, vtable }` pair for `*dyn Trait`, and the same pair for a
+custom DST. A custom DST prefix field uses a static offset; a tail field uses
+the metadata-derived dynamic offset. `()` and `!` are zero-sized structs in the
+ABI.
 
 ## Loops
 
