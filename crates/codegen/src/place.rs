@@ -1,22 +1,36 @@
 //! Place address computation.
+//!
+//! A place carries a data address and, for an unsized pointee, one metadata
+//! word. Projections that stay inside a prefix keep only the data address;
+//! projections through a fat pointer or into a slice preserve the metadata the
+//! language type requires.
 
-use inkwell::values::PointerValue;
+use inkwell::values::{BasicValueEnum, PointerValue};
 use seal_llvm_ffi::gep;
 use seal_mir::{Place, Projection};
-use seal_ty::{TyId, TyKind};
+use seal_ty::{PointerMetadata, TyId, TyKind};
 
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
 
+/// The address and metadata of a projected place.
+///
+/// `ty` is the place type after every projection. `metadata` is present exactly
+/// when that type needs a fat pointer representation.
+pub(crate) struct PlaceParts<'ctx> {
+    pub(crate) data: PointerValue<'ctx>,
+    pub(crate) metadata: Option<BasicValueEnum<'ctx>>,
+    pub(crate) ty: TyId,
+}
+
 impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
-    /// Computes the address of `place`, projecting through fields and shared
-    /// references.
+    /// Computes the address and metadata of `place`.
     ///
     /// A local root is a stack slot and a static root is the address of its
     /// global. A const root never reaches code generation: MIR materializes it
     /// into a temporary, so a const root here is an invariant violation.
-    pub(crate) fn place_ptr(&self, place: &Place) -> Result<PointerValue<'ctx>, CodegenError> {
-        let (mut pointer, mut ty) = match place.root {
+    pub(crate) fn place_parts(&self, place: &Place) -> Result<PlaceParts<'ctx>, CodegenError> {
+        let (mut data, mut ty) = match place.root {
             seal_mir::PlaceRoot::Local(local) => (self.alloca(local), self.local_type(local)),
             seal_mir::PlaceRoot::Static(def) => {
                 if let Some((global, ty)) = self.externals.static_global(def) {
@@ -36,6 +50,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 )));
             }
         };
+        let mut metadata = None;
         for projection in &place.projections {
             match projection {
                 Projection::Deref | Projection::RawDeref => {
@@ -47,33 +62,14 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             )));
                         }
                     };
-                    let reference_type = self.mapper.basic(ty)?;
-                    let reference = self.build(
-                        self.builder
-                            .build_load(reference_type, pointer, "dereference"),
+                    let pointer_type = self.mapper.basic(ty)?;
+                    let pointer = self.build(
+                        self.builder.build_load(pointer_type, data, "dereference"),
                         "reference load",
                     )?;
-                    pointer = match self.tcx.kind(pointee) {
-                        TyKind::Slice { .. } => {
-                            let fat = reference.into_struct_value();
-                            self.build(
-                                self.builder.build_extract_value(fat, 0, "slice data"),
-                                "slice data",
-                            )?
-                            .into_pointer_value()
-                        }
-                        TyKind::Str => {
-                            return Err(CodegenError::internal(
-                                "a string reference cannot be dereferenced into a sized place",
-                            ));
-                        }
-                        TyKind::Dyn { .. } => {
-                            return Err(CodegenError::internal(
-                                "a trait-object reference has no sized place; reborrow it instead",
-                            ));
-                        }
-                        _ => reference.into_pointer_value(),
-                    };
+                    let (next_data, next_metadata) = self.pointer_parts(pointer, pointee)?;
+                    data = next_data;
+                    metadata = next_metadata;
                     ty = pointee;
                 }
                 Projection::Field(field) => {
@@ -82,6 +78,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             "cannot project a field from `{ty:?}` during code generation"
                         )));
                     };
+                    if metadata.is_some() {
+                        return Err(CodegenError::internal(format!(
+                            "cannot project a field from the unsized type `{ty:?}`"
+                        )));
+                    }
                     let definition = self.tcx.adt(adt);
                     let index = definition
                         .fields
@@ -93,9 +94,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             ))
                         })?;
                     let struct_type = self.mapper.adt(adt, args)?;
-                    pointer = self.build(
+                    data = self.build(
                         self.builder
-                            .build_struct_gep(struct_type, pointer, index as u32, "field"),
+                            .build_struct_gep(struct_type, data, index as u32, "field"),
                         "field projection",
                     )?;
                     ty = self.tcx.substitute(definition.fields[index].ty, args);
@@ -106,6 +107,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             "cannot project a union field from `{ty:?}` during code generation"
                         )));
                     };
+                    if metadata.is_some() {
+                        return Err(CodegenError::internal(format!(
+                            "cannot project a union field from the unsized type `{ty:?}`"
+                        )));
+                    }
                     let definition = self.tcx.adt(adt);
                     if !definition.is_union() {
                         return Err(CodegenError::internal(format!(
@@ -133,6 +139,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             "cannot project a tuple element from `{ty:?}` during code generation"
                         )));
                     };
+                    if metadata.is_some() {
+                        return Err(CodegenError::internal(format!(
+                            "cannot project a tuple element from the unsized type `{ty:?}`"
+                        )));
+                    }
                     let element =
                         self.tcx
                             .tuple_element(tuple, *index as usize)
@@ -142,9 +153,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                                 ))
                             })?;
                     let tuple_type = self.mapper.basic(ty)?.into_struct_type();
-                    pointer = self.build(
+                    data = self.build(
                         self.builder
-                            .build_struct_gep(tuple_type, pointer, *index, "tuple element"),
+                            .build_struct_gep(tuple_type, data, *index, "tuple element"),
                         "tuple element projection",
                     )?;
                     ty = element;
@@ -155,6 +166,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             "cannot project an enum field from `{ty:?}` during code generation"
                         )));
                     };
+                    if metadata.is_some() {
+                        return Err(CodegenError::internal(format!(
+                            "cannot project an enum field from the unsized type `{ty:?}`"
+                        )));
+                    }
                     let definition = self.tcx.adt(adt);
                     let variant_def = definition.variant(*variant).ok_or_else(|| {
                         CodegenError::internal(format!(
@@ -181,7 +197,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                                 "enum {adt:?} has no layout for variant {variant:?} field {index}"
                             ))
                         })?;
-                    pointer = self.offset_ptr(pointer, offset)?;
+                    data = self.offset_ptr(data, offset)?;
                     ty = self.tcx.substitute(variant_def.fields[index].ty, args);
                 }
                 Projection::Index { local, constant } => {
@@ -199,12 +215,104 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             .load_operand(&seal_mir::Operand::Copy(Place::local(*local)))?
                             .into_int_value(),
                     };
-                    pointer = self.index_ptr(pointer, index, element)?;
+                    data = self.index_ptr(data, index, element)?;
+                    // The selected element is sized; a later field projection
+                    // starts from a thin place even when the indexed sequence
+                    // was a slice with a length word.
+                    metadata = None;
                     ty = element;
                 }
             }
         }
-        Ok(pointer)
+        Ok(PlaceParts { data, metadata, ty })
+    }
+
+    /// Computes the data address of `place`.
+    ///
+    /// This is the thin view used by sized value access. An unsized place still
+    /// has a data address, but its metadata is only available through
+    /// [`Self::place_parts`].
+    pub(crate) fn place_ptr(&self, place: &Place) -> Result<PointerValue<'ctx>, CodegenError> {
+        Ok(self.place_parts(place)?.data)
+    }
+
+    /// Splits a loaded pointer value into its data and metadata words.
+    fn pointer_parts(
+        &self,
+        pointer: BasicValueEnum<'ctx>,
+        pointee: TyId,
+    ) -> Result<(PointerValue<'ctx>, Option<BasicValueEnum<'ctx>>), CodegenError> {
+        match self.tcx.pointer_metadata(pointee) {
+            PointerMetadata::Thin => match pointer {
+                BasicValueEnum::PointerValue(pointer) => Ok((pointer, None)),
+                other => Err(CodegenError::internal(format!(
+                    "a thin pointer to `{pointee:?}` is not an LLVM pointer: {other:?}"
+                ))),
+            },
+            PointerMetadata::Length | PointerMetadata::Vtable => {
+                let BasicValueEnum::StructValue(fat) = pointer else {
+                    return Err(CodegenError::internal(format!(
+                        "a fat pointer to `{pointee:?}` is not an LLVM struct: {pointer:?}"
+                    )));
+                };
+                let data = self
+                    .build(
+                        self.builder.build_extract_value(fat, 0, "pointer data"),
+                        "pointer data",
+                    )?
+                    .into_pointer_value();
+                let metadata = self.build(
+                    self.builder.build_extract_value(fat, 1, "pointer metadata"),
+                    "pointer metadata",
+                )?;
+                Ok((data, Some(metadata)))
+            }
+            PointerMetadata::Dependent(_) => Err(CodegenError::internal(format!(
+                "a pointer to the dependent pointee `{pointee:?}` reached code generation"
+            ))),
+            PointerMetadata::Unknown => Err(CodegenError::internal(format!(
+                "a pointer to the unresolved pointee `{pointee:?}` reached code generation"
+            ))),
+        }
+    }
+
+    /// Builds a fat pointer from its data and metadata words.
+    ///
+    /// The target type determines the LLVM struct, so this helper works for
+    /// both `{ data, length }` and `{ data, vtable }` references.
+    pub(crate) fn build_fat_pointer(
+        &self,
+        ty: TyId,
+        data: PointerValue<'ctx>,
+        metadata: BasicValueEnum<'ctx>,
+        data_name: &str,
+        metadata_name: &str,
+    ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+        let fat_type = self.mapper.basic(ty)?.into_struct_type();
+        let mut fat = fat_type.get_undef();
+        let next = self.build(
+            self.builder.build_insert_value(fat, data, 0, data_name),
+            data_name,
+        )?;
+        fat = match next {
+            inkwell::values::AggregateValueEnum::StructValue(value) => value,
+            other => {
+                return Err(CodegenError::internal(format!(
+                    "fat pointer construction produced {other:?}"
+                )));
+            }
+        };
+        let next = self.build(
+            self.builder
+                .build_insert_value(fat, metadata, 1, metadata_name),
+            metadata_name,
+        )?;
+        match next {
+            inkwell::values::AggregateValueEnum::StructValue(value) => Ok(value.into()),
+            other => Err(CodegenError::internal(format!(
+                "fat pointer construction produced {other:?}"
+            ))),
+        }
     }
 
     /// Returns the address `offset` bytes past `pointer`.
@@ -274,7 +382,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         for projection in &place.projections {
             match projection {
                 Projection::Deref | Projection::RawDeref => {
-                    let pointee = match self.tcx.kind(ty) {
+                    ty = match self.tcx.kind(ty) {
                         TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
                         other => {
                             return Err(CodegenError::internal(format!(
@@ -282,12 +390,6 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             )));
                         }
                     };
-                    if matches!(self.tcx.kind(pointee), TyKind::Str) {
-                        return Err(CodegenError::internal(
-                            "a string reference has no sized pointee",
-                        ));
-                    }
-                    ty = pointee;
                 }
                 Projection::Field(field) => {
                     let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {

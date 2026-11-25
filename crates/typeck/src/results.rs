@@ -232,13 +232,6 @@ pub enum Coercion {
         /// The trait-object pointer type after the coercion.
         target: TyId,
     },
-    /// A trait-object pointer is reborrowed, copying its data and vtable pair.
-    TraitObjectReborrow {
-        /// The source pointer type.
-        source: TyId,
-        /// The resulting reference type.
-        target: TyId,
-    },
     /// A closure without captures becomes a function pointer.
     ClosureToFnPtr {
         /// The closure whose body provides the function.

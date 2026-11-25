@@ -540,13 +540,6 @@ fn check_rvalue(
             }
             Ok(())
         }
-        Rvalue::TraitObjectReborrow {
-            source, from, to, ..
-        } => {
-            check_operand(tcx, instance, source)?;
-            check_type(tcx, instance, *from)?;
-            check_type(tcx, instance, *to)
-        }
         Rvalue::DynamicCall {
             object_trait_ref,
             receiver,
@@ -903,10 +896,6 @@ fn check_rvalue_globals(
             check_operand_global(program, constants, operand)
         }
         Rvalue::MakeTraitObject { source, .. } => check_operand_global(program, constants, source),
-        Rvalue::TraitObjectReborrow { source, place, .. } => {
-            check_operand_global(program, constants, source)?;
-            check_place_global(program, constants, place)
-        }
         Rvalue::Ref { place, .. } => check_place_global(program, constants, place),
         Rvalue::OwnedView { owner, source, .. } => {
             check_place_global(program, constants, owner)?;

@@ -99,13 +99,6 @@ pub(super) fn collect_rvalue(
             collect_operand(hir, operand, direct);
         }
         Rvalue::MakeTraitObject { source, .. } => collect_operand(hir, source, direct),
-        Rvalue::TraitObjectReborrow { source, place, .. } => {
-            collect_operand(hir, source, direct);
-            mark_raw_place(place, direct);
-            if let Some(path) = GlobalPath::from_place(hir, place) {
-                direct.read(path);
-            }
-        }
         Rvalue::Ref { place, kind } => {
             mark_raw_place(place, direct);
             if let Some(path) = GlobalPath::from_place(hir, place) {

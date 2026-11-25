@@ -579,10 +579,6 @@ impl Collector<'_> {
         match rvalue {
             Rvalue::Use(operand) | Rvalue::Cast { operand, .. } => self.scan_operand(operand, span),
             Rvalue::MakeTraitObject { source, .. } => self.scan_operand(source, span),
-            Rvalue::TraitObjectReborrow { source, place, .. } => {
-                self.scan_operand(source, span);
-                self.scan_place(place, span);
-            }
             Rvalue::Ref { place, .. } => self.scan_place(place, span),
             Rvalue::OwnedView { owner, source, .. } => {
                 self.scan_place(owner, span);

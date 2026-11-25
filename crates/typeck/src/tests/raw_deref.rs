@@ -159,21 +159,25 @@ fn a_dependent_pointer_cannot_load_its_unsized_place() {
 }
 
 #[test]
-fn a_dependent_pointer_cannot_be_borrowed_as_an_unsized_place() {
+fn a_dependent_pointer_cannot_be_mutably_borrowed_through_a_read_only_raw_pointer() {
     let (fixture, _, _) =
         check_errors("func f<T: ?Sized>(pointer: *raw T) -> *mut T { unsafe { &mut *pointer } }");
     assert_eq!(
         fixture.codes(),
-        ["E3024"],
-        "the unsupported borrow is the only cause: {:?}",
+        ["E3075"],
+        "the read-only raw pointer is the only cause: {:?}",
         fixture.codes()
     );
-    fixture.expect("E3024", "cannot borrow the unsized type");
+    fixture.expect("E3075", "cannot borrow through a `*raw T` pointer");
 }
 
 #[test]
-fn a_safe_slice_reference_keeps_the_unsupported_borrow() {
-    let (fixture, _, _) = check_errors("func f(pointer: *[u8]) -> *[u8] { &*pointer }");
-    assert_eq!(fixture.codes(), ["E3024"]);
-    fixture.expect("E3024", "cannot borrow the unsized type `[u8]`");
+fn a_safe_slice_reference_can_be_reborrowed() {
+    let (fixture, hir, results) = check_clean("func f(pointer: *[u8]) -> *[u8] { &*pointer }");
+    let (_, body) = function(&fixture, &hir, "f");
+    let expr = tail(&hir, body);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, expr)),
+        "*[u8]"
+    );
 }

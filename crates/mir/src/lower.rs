@@ -812,20 +812,6 @@ impl<'a> BodyLowering<'a> {
                     span,
                 );
             }
-            Coercion::TraitObjectReborrow { source, target } => {
-                let (place, pointer) = self.lower_reborrow_parts(expr, source, span);
-                let target_place = dest.unwrap_or_else(|| self.new_temp(target, span));
-                self.assign_rvalue(
-                    target_place,
-                    Rvalue::TraitObjectReborrow {
-                        source: pointer,
-                        place,
-                        from: source,
-                        to: target,
-                    },
-                    span,
-                );
-            }
             Coercion::ClosureToFnPtr { closure, target } => {
                 let closure_ty = self.expr_ty(expr);
                 let instance = self.closure_instance(closure, closure_ty);
@@ -953,24 +939,6 @@ impl<'a> BodyLowering<'a> {
                 Operand::Copy(reference)
             }
         }
-    }
-
-    /// Returns the pointee place and source pointer of a recorded dyn reborrow.
-    fn lower_reborrow_parts(
-        &mut self,
-        expr: HirExprId,
-        source_ty: TyId,
-        span: Span,
-    ) -> (Place, Operand) {
-        let ExprKind::Borrow { operand, .. } = self.hir.expr(expr).kind.clone() else {
-            panic!("a trait-object reborrow must be a borrow expression; this is a compiler bug")
-        };
-        let ExprKind::Deref { operand: pointer } = self.hir.expr(operand).kind.clone() else {
-            panic!("a trait-object reborrow must dereference a pointer; this is a compiler bug")
-        };
-        let (pointer_place, source) =
-            self.lower_pointer_place_and_operand(pointer, source_ty, span);
-        (pointer_place.deref(), source)
     }
 
     /// Lowers a pointer value as both storage and the operand read from it.
@@ -1163,10 +1131,17 @@ impl<'a> BodyLowering<'a> {
                     // A borrow stored beyond this statement keeps its storage
                     // alive; one consumed by the statement does not.
                     self.promote_borrowed_temp(&place, &dest);
+                    // A borrow of an array can become a slice reference and
+                    // needs the dedicated slice construction. A borrow of an
+                    // existing slice place is an ordinary `Ref`: the place
+                    // already carries the length metadata.
                     let is_slice = matches!(
                         self.hir.ty_ctxt().kind(ty),
                         TyKind::Ref { pointee, .. }
                             if matches!(self.hir.ty_ctxt().kind(pointee), TyKind::Slice { .. })
+                    ) && matches!(
+                        self.hir.ty_ctxt().kind(self.expr_ty(operand)),
+                        TyKind::Array { .. }
                     );
                     if is_slice {
                         self.assign_rvalue(
@@ -2355,14 +2330,14 @@ impl<'a> BodyLowering<'a> {
             ReceiverAdjust::None => self.lower_operand(receiver),
             ReceiverAdjust::SharedReborrow => {
                 let source_ty = self.expr_ty(receiver);
-                let (pointer_place, source) =
+                let (pointer_place, _) =
                     self.lower_pointer_place_and_operand(receiver, source_ty, span);
                 let place = pointer_place.deref();
                 let target = self
                     .hir
                     .ty_ctxt()
                     .ref_ty_with(RefKind::Shared, resolved.receiver_ty);
-                self.materialize_reborrow(source, place, source_ty, target, span)
+                self.materialize_ref(place, RefKind::Shared, target, span)
             }
             ReceiverAdjust::SharedBorrow | ReceiverAdjust::ExclusiveBorrow => {
                 let ExprKind::Deref { operand: pointer } = self.hir.expr(receiver).kind.clone()
@@ -2373,7 +2348,7 @@ impl<'a> BodyLowering<'a> {
                     )
                 };
                 let source_ty = self.expr_ty(pointer);
-                let (pointer_place, source) =
+                let (pointer_place, _) =
                     self.lower_pointer_place_and_operand(pointer, source_ty, span);
                 let place = pointer_place.deref();
                 let kind = if resolved.receiver_adjust == ReceiverAdjust::ExclusiveBorrow {
@@ -2382,31 +2357,15 @@ impl<'a> BodyLowering<'a> {
                     RefKind::Shared
                 };
                 let target = self.hir.ty_ctxt().ref_ty_with(kind, resolved.receiver_ty);
-                self.materialize_reborrow(source, place, source_ty, target, span)
+                self.materialize_ref(place, kind, target, span)
             }
         }
     }
 
-    /// Materializes one reborrow into a temporary and returns a copy of it.
-    fn materialize_reborrow(
-        &mut self,
-        source: Operand,
-        place: Place,
-        from: TyId,
-        to: TyId,
-        span: Span,
-    ) -> Operand {
+    /// Materializes one reference into a temporary and returns a copy of it.
+    fn materialize_ref(&mut self, place: Place, kind: RefKind, to: TyId, span: Span) -> Operand {
         let temporary = self.new_temp(to, span);
-        self.assign_rvalue(
-            temporary.clone(),
-            Rvalue::TraitObjectReborrow {
-                source,
-                place,
-                from,
-                to,
-            },
-            span,
-        );
+        self.assign_rvalue(temporary.clone(), Rvalue::Ref { place, kind }, span);
         Operand::Copy(temporary)
     }
 

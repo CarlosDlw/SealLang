@@ -7,7 +7,6 @@ use seal_ty::{RawPtrKind, RefKind, TyId, TyKind};
 
 use super::flow::Flow;
 use super::{Checker, PlaceMode};
-use crate::results::Coercion;
 
 impl Checker<'_> {
     /// Types `&place` as `*T` and `&mut place` as `*mut T`, where `T` is the
@@ -24,7 +23,6 @@ impl Checker<'_> {
     /// declared `mut`, or a place whose last dereference is `*mut T`.
     pub(super) fn check_borrow(
         &mut self,
-        expr: HirExprId,
         operand: HirExprId,
         kind: RefKind,
         expected: Option<TyId>,
@@ -96,16 +94,21 @@ impl Checker<'_> {
         if self.is_error(ty) {
             return ty;
         }
-        if matches!(self.hir.ty_ctxt().kind(ty), TyKind::Dyn { .. }) {
-            return self.check_dynamic_borrow(expr, operand, kind, ty);
-        }
-        if !self.is_sized(ty) && !matches!(self.hir.ty_ctxt().kind(ty), TyKind::Str) {
+        let pointer_derived = matches!(self.hir.expr(operand).kind, ExprKind::Deref { .. })
+            || self
+                .results
+                .place(operand)
+                .is_some_and(|place| place.contains_deref());
+        if !self.is_sized(ty)
+            && !matches!(self.hir.ty_ctxt().kind(ty), TyKind::Str)
+            && !pointer_derived
+        {
             self.error(
                 codes::E3024,
                 self.hir.expr(operand).span,
                 format!("cannot borrow the unsized type `{}`", self.ty_text(ty)),
             )
-            .help("borrow a slice range instead, as in `&values[..]`")
+            .help("borrow through a pointer, as in `&*pointer`, or borrow a slice range")
             .emit();
             return self.error_ty();
         }
@@ -142,59 +145,6 @@ impl Checker<'_> {
             return expected;
         }
         reference
-    }
-
-    /// Reborrows a dyn place reached through a trait-object pointer.
-    ///
-    /// The new reference copies the data and vtable pair. It never creates a new
-    /// vtable or inspects the concrete type, so the coercion records the source
-    /// pointer type for later lowering.
-    fn check_dynamic_borrow(
-        &mut self,
-        expr: HirExprId,
-        operand: HirExprId,
-        kind: RefKind,
-        object: TyId,
-    ) -> TyId {
-        let Some((pointer_ty, pointer_kind)) = self.dyn_pointer_source(operand) else {
-            self.error(
-                codes::E3024,
-                self.hir.expr(operand).span,
-                "cannot borrow a bare trait-object place",
-            )
-            .help("borrow through a trait-object pointer, as in `&*pointer`")
-            .emit();
-            return self.error_ty();
-        };
-        if kind.is_exclusive() && !pointer_kind {
-            self.report_mutable_borrow(operand);
-            return self.error_ty();
-        }
-        let target = self.ref_ty(kind, object);
-        self.results.record_coercion(
-            expr,
-            Coercion::TraitObjectReborrow {
-                source: pointer_ty,
-                target,
-            },
-        );
-        target
-    }
-
-    /// Returns the pointer type and kind behind `*pointer`, when the pointer
-    /// reaches a trait object.
-    fn dyn_pointer_source(&self, operand: HirExprId) -> Option<(TyId, bool)> {
-        let ExprKind::Deref { operand: pointer } = self.hir.expr(operand).kind else {
-            return None;
-        };
-        let pointer_ty = self.results.expr_ty(pointer)?;
-        let tcx = self.hir.ty_ctxt();
-        if let Some((kind, pointee)) = tcx.ref_parts(pointer_ty) {
-            return matches!(tcx.kind(pointee), TyKind::Dyn { .. })
-                .then_some((pointer_ty, kind.is_exclusive()));
-        }
-        let (kind, pointee) = tcx.raw_parts(pointer_ty)?;
-        matches!(tcx.kind(pointee), TyKind::Dyn { .. }).then_some((pointer_ty, kind.is_mut()))
     }
 
     /// Returns the pointee of a raw pointer dereferenced directly by a borrow.

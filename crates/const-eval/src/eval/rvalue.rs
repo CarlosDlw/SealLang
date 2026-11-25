@@ -375,7 +375,6 @@ impl<'a> Interpreter<'a> {
                 let value = self.read_operand(source, span)?;
                 self.make_dyn_value(value, *target_ty, span)
             }
-            Rvalue::TraitObjectReborrow { source, .. } => self.read_operand(source, span),
             Rvalue::Call { target, args, .. } => self.eval_call(*target, args, span),
             Rvalue::IndirectCall { .. } => {
                 Err(self.error(EvalErrorKind::FunctionPointerCall, span))

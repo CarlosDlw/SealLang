@@ -371,21 +371,6 @@ pub enum Rvalue {
         /// The resulting trait-object pointer type.
         target_ty: TyId,
     },
-    /// Reborrows a trait-object place, copying its data and vtable pair.
-    ///
-    /// `source` is the fat pointer used by code generation. `place` is the
-    /// pointee place used by borrow checking, so the loan is registered on the
-    /// pointed-to storage and never on the pointer variable itself.
-    TraitObjectReborrow {
-        /// The source fat pointer.
-        source: Operand,
-        /// The pointee place the new loan covers.
-        place: Place,
-        /// The source pointer type.
-        from: TyId,
-        /// The resulting pointer type.
-        to: TyId,
-    },
     /// Borrows a place, written `&place` or `&mut place`.
     ///
     /// A shared reference (`*T`) keeps the borrowed place alive and permits

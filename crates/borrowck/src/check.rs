@@ -207,19 +207,6 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             unknown |= operand_unknown(source, context);
             check_operand(statement, source, context);
         }
-        Rvalue::TraitObjectReborrow {
-            source, place, to, ..
-        } => {
-            unknown |= operand_unknown(source, context);
-            check_operand(statement, source, context);
-            unknown |= context.keys_of(place).is_unknown();
-            check_borrow(
-                place,
-                loans::reborrow_kind(context.hir, *to),
-                statement.span,
-                context,
-            );
-        }
         Rvalue::DynamicCall {
             method,
             receiver,

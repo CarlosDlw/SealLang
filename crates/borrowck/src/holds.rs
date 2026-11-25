@@ -261,8 +261,7 @@ fn transfer(
         Rvalue::OwnedView { .. }
         | Rvalue::RawView { .. }
         | Rvalue::SliceRef { .. }
-        | Rvalue::StrView { .. }
-        | Rvalue::TraitObjectReborrow { .. } => {
+        | Rvalue::StrView { .. } => {
             let mut loans = LoanSet::default();
             if let Some(loan) = loan {
                 loans.insert(loan);

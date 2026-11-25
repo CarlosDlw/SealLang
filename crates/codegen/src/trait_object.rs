@@ -1,4 +1,4 @@
-//! Lowering trait-object construction, reborrows, and dynamic calls.
+//! Lowering trait-object construction and dynamic calls.
 //!
 //! A trait-object pointer is the pair `{ data, vtable }`. Construction takes
 //! the already-loaded thin source pointer and the vtable global selected by the
@@ -36,38 +36,6 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             .vtables
             .global_for_coercion(self.tcx, source_ty, target_ty)?;
         self.build_dyn_pointer(data, table.as_pointer_value(), target_ty)
-    }
-
-    /// Copies the data and vtable pair of `source` into the target pointer.
-    ///
-    /// The vtable is never rebuilt: reborrowing changes only the static
-    /// mutability of the reference. When the source and target types are
-    /// identical, the loaded pair is returned as-is.
-    pub(crate) fn reborrow_trait_object(
-        &self,
-        source: &Operand,
-        from: TyId,
-        to: TyId,
-    ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
-        if from == to {
-            return self.load_operand(source);
-        }
-        // Both pointer kinds share the same two-pointer representation; only
-        // the static mutability in the type differs.
-        let fat = self.load_operand(source)?.into_struct_value();
-        let data = self
-            .build(
-                self.builder.build_extract_value(fat, 0, "dyn.data"),
-                "trait-object data",
-            )?
-            .into_pointer_value();
-        let table = self
-            .build(
-                self.builder.build_extract_value(fat, 1, "dyn.vtable"),
-                "trait-object vtable",
-            )?
-            .into_pointer_value();
-        self.build_dyn_pointer(data, table, to)
     }
 
     /// Emits a dynamic call through the receiver's embedded vtable.
@@ -161,24 +129,6 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         table: inkwell::values::PointerValue<'ctx>,
         ty: TyId,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
-        let fat_type = self.mapper.basic(ty)?.into_struct_type();
-        let mut fat = fat_type.get_undef();
-        let fields: [BasicValueEnum<'ctx>; 2] = [data.into(), table.into()];
-        for (index, value) in fields.into_iter().enumerate() {
-            let next = self.build(
-                self.builder
-                    .build_insert_value(fat, value, index as u32, "dyn field"),
-                "trait-object construction",
-            )?;
-            fat = match next {
-                inkwell::values::AggregateValueEnum::StructValue(value) => value,
-                other => {
-                    return Err(CodegenError::internal(format!(
-                        "trait-object construction produced {other:?}"
-                    )));
-                }
-            };
-        }
-        Ok(fat.into())
+        self.build_fat_pointer(ty, data, table.into(), "dyn data", "dyn vtable")
     }
 }

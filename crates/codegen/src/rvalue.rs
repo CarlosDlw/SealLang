@@ -32,7 +32,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 to,
             } => self.cast(*kind, operand, *from, *to),
             Rvalue::Discriminant(place) => self.discriminant(place),
-            Rvalue::Ref { place, .. } => self.reference_value(place),
+            Rvalue::Ref { place, kind } => self.reference_value(place, *kind),
             Rvalue::OwnedView { source, ty, .. } => {
                 let value = self.load_operand(source)?;
                 let expected = self.mapper.basic(*ty)?;
@@ -119,9 +119,6 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 source_ty,
                 target_ty,
             } => self.make_trait_object(source, *source_ty, *target_ty),
-            Rvalue::TraitObjectReborrow {
-                source, from, to, ..
-            } => self.reborrow_trait_object(source, *from, *to),
             Rvalue::DynamicCall {
                 object_trait_ref,
                 slot,
@@ -136,26 +133,39 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
 
     /// Produces the value of `&place` or `&mut place`.
     ///
-    /// A sized place is its address. An unsized place reached by dereferencing
-    /// a fat reference has no address of its own: the reference value already
-    /// carries the data word and the metadata word, so the borrow copies that
-    /// pair. The loan itself was registered by borrow checking on the pointee
-    /// place, exactly as for a sized pointee.
+    /// A sized place is its address. An unsized place carries a data word and
+    /// one metadata word, so the borrow builds the exact thin or fat reference
+    /// from the same [`crate::place::PlaceParts`] used by field projections.
+    /// The loan itself was registered by borrow checking on the pointee place,
+    /// exactly as for a sized pointee.
     fn reference_value(
         &self,
         place: &seal_mir::Place,
+        kind: seal_ty::RefKind,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
-        if self.tcx.is_sized(self.place_type(place)?) {
-            return Ok(self.place_ptr(place)?.into());
+        let parts = self.place_parts(place)?;
+        if self.tcx.is_sized(parts.ty) {
+            if parts.metadata.is_some() {
+                return Err(CodegenError::internal(
+                    "a sized reference place carried pointer metadata",
+                ));
+            }
+            return Ok(parts.data.into());
         }
-        let mut base = place.clone();
-        if !matches!(base.projections.last(), Some(seal_mir::Projection::Deref)) {
-            return Err(CodegenError::internal(
-                "an unsized reference does not name a whole pointee during code generation",
-            ));
-        }
-        base.projections.pop();
-        self.load_operand(&Operand::Copy(base))
+        let metadata = parts.metadata.ok_or_else(|| {
+            CodegenError::internal(format!(
+                "an unsized reference place `{:?}` has no metadata word",
+                parts.ty
+            ))
+        })?;
+        let reference_ty = self.tcx.ref_ty_with(kind, parts.ty);
+        self.build_fat_pointer(
+            reference_ty,
+            parts.data,
+            metadata,
+            "reference data",
+            "reference metadata",
+        )
     }
 
     fn discriminant(&self, place: &seal_mir::Place) -> Result<BasicValueEnum<'ctx>, CodegenError> {
@@ -330,32 +340,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         data_name: &str,
         length_name: &str,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
-        let fat_type = self.mapper.basic(ty)?.into_struct_type();
-        let mut fat = fat_type.get_undef();
-        let data: BasicValueEnum<'ctx> = data.into();
-        let next = self.build(
-            self.builder.build_insert_value(fat, data, 0, data_name),
-            data_name,
-        )?;
-        fat = match next {
-            inkwell::values::AggregateValueEnum::StructValue(value) => value,
-            other => {
-                return Err(CodegenError::internal(format!(
-                    "fat pointer construction produced {other:?}"
-                )));
-            }
-        };
-        let length: BasicValueEnum<'ctx> = length.into();
-        let next = self.build(
-            self.builder.build_insert_value(fat, length, 1, length_name),
-            length_name,
-        )?;
-        match next {
-            inkwell::values::AggregateValueEnum::StructValue(value) => Ok(value.into()),
-            other => Err(CodegenError::internal(format!(
-                "fat pointer construction produced {other:?}"
-            ))),
-        }
+        self.build_fat_pointer(ty, data, length.into(), data_name, length_name)
     }
 
     fn slice_len(&self, slice: &seal_mir::Operand) -> Result<BasicValueEnum<'ctx>, CodegenError> {

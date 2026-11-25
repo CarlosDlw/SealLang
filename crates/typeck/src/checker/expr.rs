@@ -115,9 +115,7 @@ impl Checker<'_> {
         let ty = match kind {
             ExprKind::Lit(literal) => self.literal_ty(literal, expected, span, false),
             ExprKind::Path { res, .. } => self.check_path(expr, res, span, expected, flow, mode),
-            ExprKind::Borrow { operand, kind } => {
-                self.check_borrow(expr, operand, kind, expected, flow)
-            }
+            ExprKind::Borrow { operand, kind } => self.check_borrow(operand, kind, expected, flow),
             ExprKind::OwnedView { owner, source } => {
                 self.check_owned_view(owner, source, span, flow)
             }

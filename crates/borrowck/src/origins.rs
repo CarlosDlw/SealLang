@@ -442,12 +442,6 @@ fn transfer(
                 state.clear(place);
             }
         }
-        Rvalue::TraitObjectReborrow {
-            place: borrowed, ..
-        } => {
-            let origins = keys_of(state, borrowed, const_locals);
-            state.assign(place, origins);
-        }
         Rvalue::DynamicCall { receiver, args, .. } => {
             if destination_holds_references {
                 let mut origins = operand_origins(hir, body, program, state, receiver);

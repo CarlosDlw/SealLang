@@ -504,13 +504,11 @@ fn shared_reborrow_of_mut_dyn_is_allowed() {
     let (_, body) = function(&fixture, &hir, "read");
     let statement = statements(&hir, body)[0];
     let borrow = let_init(&hir, statement);
-    assert!(matches!(
-        results.coercion(borrow),
-        Some(Coercion::TraitObjectReborrow {
-            source,
-            target
-        }) if source != target
-    ));
+    assert_eq!(results.coercion(borrow), None);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, borrow)),
+        "*dyn Shape"
+    );
 }
 
 #[test]
@@ -532,10 +530,11 @@ fn shared_reborrow_works_in_let_and_argument_position() {
     let ExprKind::Call { args, .. } = hir.expr(call).kind.clone() else {
         panic!("expected a call");
     };
-    assert!(matches!(
-        results.coercion(args[0]),
-        Some(Coercion::TraitObjectReborrow { .. })
-    ));
+    assert_eq!(results.coercion(args[0]), None);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, args[0])),
+        "*dyn Shape"
+    );
 }
 
 #[test]

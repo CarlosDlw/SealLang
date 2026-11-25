@@ -71,12 +71,6 @@ pub(crate) fn rvalue_uses(rvalue: &Rvalue, uses: &mut LocalSet) {
             operand_uses(source, uses);
         }
         Rvalue::MakeTraitObject { source, .. } => operand_uses(source, uses),
-        Rvalue::TraitObjectReborrow { source, place, .. } => {
-            operand_uses(source, uses);
-            if let Some(local) = place.local_id() {
-                uses.insert(local);
-            }
-        }
         Rvalue::DynamicCall { receiver, args, .. } => {
             operand_uses(receiver, uses);
             for arg in args {

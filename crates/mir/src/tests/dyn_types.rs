@@ -1,12 +1,12 @@
 //! Trait-object coercions, reborrows, and dynamic calls in MIR.
 
 use seal_layout::VtableLayout;
-use seal_ty::TyKind;
+use seal_ty::{RefKind, TyKind};
 
 use crate::body::Body;
 use crate::rvalue::Rvalue;
 use crate::statement::StatementKind;
-use crate::validate::ValidationError;
+use crate::validate::{ValidationError, place_ty};
 
 use super::support::{function, lower_clean};
 
@@ -89,21 +89,21 @@ fn dynamic_call_uses_the_trait_method_signature() {
 }
 
 #[test]
-fn reborrow_preserves_data_and_vtable() {
+fn reborrow_is_a_plain_reference_to_the_dyn_place() {
     let source =
         format!("{SHAPE} func shared(object: *mut dyn Shape) -> *dyn Shape {{ &*object }}");
     let (fixture, hir, mir) = lower_clean(&source);
     let body = function(&fixture, &hir, &mir, "shared");
-    let Rvalue::TraitObjectReborrow { from, to, .. } = first_rvalue(body, |rvalue| {
-        matches!(rvalue, Rvalue::TraitObjectReborrow { .. })
-    }) else {
+    let Rvalue::Ref { place, kind } =
+        first_rvalue(body, |rvalue| matches!(rvalue, Rvalue::Ref { .. }))
+    else {
         unreachable!();
     };
-    assert_eq!(fixture.ty_text(&hir, *from), "*mut dyn Shape");
-    assert_eq!(fixture.ty_text(&hir, *to), "*dyn Shape");
-    let (_, from_object) = hir.ty_ctxt().ref_parts(*from).expect("from is a pointer");
-    let (_, to_object) = hir.ty_ctxt().ref_parts(*to).expect("to is a pointer");
-    assert_eq!(from_object, to_object);
+    assert_eq!(*kind, RefKind::Shared);
+    assert_eq!(
+        fixture.ty_text(&hir, place_ty(&hir, body, place)),
+        "dyn Shape"
+    );
 }
 
 #[test]
@@ -126,7 +126,11 @@ fn reborrow_does_not_create_a_new_vtable() {
     assert_eq!(
         rvalues
             .iter()
-            .filter(|rvalue| matches!(rvalue, Rvalue::TraitObjectReborrow { .. }))
+            .filter(|rvalue| matches!(
+                rvalue,
+                Rvalue::Ref { place, .. }
+                    if matches!(hir.ty_ctxt().kind(place_ty(&hir, body, place)), TyKind::Dyn { .. })
+            ))
             .count(),
         1
     );

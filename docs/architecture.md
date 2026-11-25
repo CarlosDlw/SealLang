@@ -727,8 +727,9 @@ vtable, heap object, or runtime lookup.
     no associated functions (`E2065`). A trait remains usable statically.
     Coercion is selected only at an expected-type boundary, preserves the
     reference kind, requires an implemented trait (`E3046`), and is recorded on
-    the expression as `Coercion::TraitObject`. A coerced dyn pointer reborrows
-    as `Coercion::TraitObjectReborrow` with the same loan.
+    the expression as `Coercion::TraitObject`. A reborrow of a dyn place is an
+    ordinary `Rvalue::Ref`: code generation copies the data and vtable words
+    instead of building a new table.
 66. **Vtables have one deterministic key and slot order.** Monomorphization
     collects one vtable per reachable `(concrete type, fully substituted trait
     reference)` pair and one concrete method instance per slot. The key contains
@@ -739,8 +740,9 @@ vtable, heap object, or runtime lookup.
     reference differs from the receiver's pointee.
 67. **Vtable construction and dispatch are explicit in MIR and IR.**
     `MakeTraitObject` copies the data address and the table address without
-    copying the value, and `TraitObjectReborrow` copies the pair without a new
-    loan. `DynamicCall` loads the recorded slot from the receiver's own vtable
+    copying the value. A reborrow is an ordinary `Rvalue::Ref` over the dyn
+    place, so it copies the pair without a new loan. `DynamicCall` loads the
+    recorded slot from the receiver's own vtable
     and emits an indirect call; code generation never looks up a vtable from the
     concrete type at runtime. The drop slot is the concrete type's own drop
     glue: monomorphization collects one glue per vtable type, and the backend

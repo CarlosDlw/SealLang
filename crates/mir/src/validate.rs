@@ -298,16 +298,6 @@ pub enum ValidationError {
         /// The block containing the cast.
         block: BasicBlockId,
     },
-    /// A dyn reborrow does not preserve the trait reference.
-    TraitObjectReborrowMismatch {
-        /// The block containing the reborrow.
-        block: BasicBlockId,
-    },
-    /// A dyn reborrow loans a place that is not the target pointee.
-    TraitObjectReborrowPlaceMismatch {
-        /// The block containing the reborrow.
-        block: BasicBlockId,
-    },
     /// A dynamic call receiver is not a trait-object pointer.
     DynamicReceiverNotObject {
         /// The block containing the call.
@@ -605,14 +595,6 @@ impl fmt::Display for ValidationError {
             Self::CastTypeNotConcrete { block } => write!(
                 f,
                 "block {block:?} casts a type that is not concrete and numeric"
-            ),
-            Self::TraitObjectReborrowMismatch { block } => write!(
-                f,
-                "block {block:?} reborrows between different trait-object types"
-            ),
-            Self::TraitObjectReborrowPlaceMismatch { block } => write!(
-                f,
-                "block {block:?} reborrows a place that is not the target pointee"
             ),
             Self::DynamicReceiverNotObject { block } => write!(
                 f,
@@ -1062,37 +1044,6 @@ fn check_trait_object_conversion(
     Ok(())
 }
 
-fn check_trait_object_reborrow(
-    body: &Body,
-    block: BasicBlockId,
-    source: &Operand,
-    place: &Place,
-    from: TyId,
-    to: TyId,
-    hir: &Hir,
-) -> Result<(), ValidationError> {
-    let tcx = hir.ty_ctxt();
-    if contains_infer(hir, from) || contains_infer(hir, to) {
-        return Err(ValidationError::InferredRvalueType { block });
-    }
-    if operand_ty(hir, body, source).is_some_and(|ty| ty != from) {
-        return Err(ValidationError::RvalueOperandTypeMismatch { block });
-    }
-    let Some((from_kind, from_object, from_ref)) = dyn_pointer(tcx, from) else {
-        return Err(ValidationError::TraitObjectReborrowMismatch { block });
-    };
-    let Some((to_kind, to_object, to_ref)) = dyn_pointer(tcx, to) else {
-        return Err(ValidationError::TraitObjectReborrowMismatch { block });
-    };
-    if from_object != to_object || from_ref != to_ref || (!from_kind && to_kind) {
-        return Err(ValidationError::TraitObjectReborrowMismatch { block });
-    }
-    if place_ty(hir, body, place) != to_object {
-        return Err(ValidationError::TraitObjectReborrowPlaceMismatch { block });
-    }
-    Ok(())
-}
-
 /// The parts of a dynamic call that validation compares with the trait layout.
 struct DynamicCallParts<'a> {
     receiver: &'a Operand,
@@ -1350,19 +1301,6 @@ fn check_rvalue(
             check_operand(body, block, source, hir)?;
             if let Some(hir) = hir {
                 check_trait_object_conversion(body, block, source, *source_ty, *target_ty, hir)?;
-            }
-            Ok(())
-        }
-        Rvalue::TraitObjectReborrow {
-            source,
-            place,
-            from,
-            to,
-        } => {
-            check_operand(body, block, source, hir)?;
-            check_place(hir, body, block, place.clone())?;
-            if let Some(hir) = hir {
-                check_trait_object_reborrow(body, block, source, place, *from, *to, hir)?;
             }
             Ok(())
         }

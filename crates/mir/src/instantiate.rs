@@ -66,13 +66,6 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             *source_ty = tcx.substitute(*source_ty, substs);
             *target_ty = tcx.substitute(*target_ty, substs);
         }
-        Rvalue::TraitObjectReborrow {
-            source, from, to, ..
-        } => {
-            substitute_operand(tcx, substs, source);
-            *from = tcx.substitute(*from, substs);
-            *to = tcx.substitute(*to, substs);
-        }
         Rvalue::DynamicCall {
             object_trait_ref,
             receiver,

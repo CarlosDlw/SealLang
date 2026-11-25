@@ -252,8 +252,9 @@ The ABI is defined by the language, not by a C header:
   the pointee.
 - A trait-object pointer is the fat pointer `{ data, vtable }`. `MakeTraitObject`
   stores the concrete data address and the address of that pair's vtable
-  constant; `TraitObjectReborrow` copies the two words and records the new loan
-  without changing either. The vtable starts with the concrete type's drop glue
+  constant; an ordinary `Rvalue::Ref` over a dyn place copies the two words and
+  records the new loan without changing either. The vtable starts with the
+  concrete type's drop glue
   (`seal.drop.glue.<fingerprint>`, an internal `void (ptr)` that runs the
   destructor and then drops fields, the active variant, or array elements),
   size, and alignment, followed by method pointers in the shared `seal-layout`

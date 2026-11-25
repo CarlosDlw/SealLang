@@ -242,6 +242,71 @@ fn a_borrow_through_a_reference_value_runs() {
 }
 
 #[test]
+fn a_dyn_pointer_reborrow_copies_its_pair_from_a_local_and_a_call() {
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; }
+        struct Square { side: i32 }
+        impl Shape for Square { func area(self: *Square) -> i32 { (*self).side } }
+        func identity(object: *dyn Shape) -> *dyn Shape { object }
+        func main() -> i32 {
+            let square = Square { side: 42 };
+            let object: *dyn Shape = &square;
+            let from_local = &*object;
+            let from_call = &*identity(object);
+            if from_local.area() != 42 { return 1; }
+            from_call.area()
+        }";
+    assert_exit_at_both_levels(source, 42, "dyn-reborrow");
+}
+
+#[test]
+fn an_exclusive_dyn_reborrow_keeps_the_exclusive_kind() {
+    let source = "\
+        trait Bump { func bump(self: *mut Self); }
+        struct Counter { value: i32 }
+        impl Bump for Counter { func bump(self: *mut Counter) { (*self).value += 1; } }
+        func identity(object: *mut dyn Bump) -> *mut dyn Bump { object }
+        func main() -> i32 {
+            let mut counter = Counter { value: 41 };
+            let object: *mut dyn Bump = &mut counter;
+            let exclusive = &mut *identity(object);
+            exclusive.bump();
+            counter.value
+        }";
+    assert_exit_at_both_levels(source, 42, "dyn-reborrow-exclusive");
+}
+
+#[test]
+fn a_str_reborrow_copies_the_data_and_length_words() {
+    let source = "\
+        func identity(text: *str) -> *str { text }
+        func main() -> i32 {
+            let text = \"hello\";
+            let from_local = &*text;
+            let from_call = &*identity(text);
+            if from_local.len() != 5 { return 1; }
+            if from_call.len() != 5 { return 2; }
+            42
+        }";
+    assert_exit_at_both_levels(source, 42, "str-reborrow");
+}
+
+#[test]
+fn a_slice_reborrow_copies_the_data_and_length_words() {
+    let source = "\
+        func identity(values: *[i32]) -> *[i32] { values }
+        func main() -> i32 {
+            let values = [40, 2];
+            let slice = &values[..];
+            let from_local = &*slice;
+            let from_call = &*identity(slice);
+            if from_local[0] != 40 { return 1; }
+            from_call[0] + from_call[1]
+        }";
+    assert_exit_at_both_levels(source, 42, "slice-reborrow");
+}
+
+#[test]
 fn exclusive_references_write_through_the_pointer() {
     let output = TempOutput::new("exclusive-references");
     compile(
