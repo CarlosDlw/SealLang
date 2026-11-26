@@ -18,8 +18,8 @@ where it is accepted.
 
 ```text
 file          = [ module-decl ] { use-decl } { item } EOF
-module-decl   = "module" IDENT { "::" IDENT } ";"
-use-decl      = item-modifiers "use" use-path ";"
+module-decl   = item-prefix "module" IDENT { "::" IDENT } ";"
+use-decl      = item-prefix "use" use-path ";"
 use-path      = use-root { "::" IDENT } [ "::" ( use-group | "*" ) ] [ "as" IDENT ]
 use-root      = "root" | IDENT
 use-group     = "{" use-item { "," use-item } [ "," ] "}"
@@ -40,40 +40,50 @@ use path. It cannot appear inside a group, before another segment, or with an
 **G4.** `module` and `use` are contextual words. They are declarations only in
 the positions above; elsewhere they are ordinary identifiers.
 
-## Modifiers
+## Declaration prefix and modifiers
 
 ```text
-item-modifiers = { visibility | cfg-modifier | deprecation | test-modifier
-                 | bench-modifier | export-modifier }
+item-prefix    = { attribute | legacy-test | visibility | cfg-modifier
+                 | deprecation | bench-modifier | export-modifier }
+member-prefix  = { attribute | legacy-test | cfg-modifier | deprecation }
+extern-member-prefix = { attribute | legacy-test | deprecation }
+
+attribute      = "@" IDENT [ "(" [ attribute-args ] ")" ]
+attribute-args = attribute-arg { "," attribute-arg } [ "," ]
+attribute-arg  = IDENT ":" attribute-value | attribute-value
+attribute-value = STR | INT | "true" | "false" | attribute-path
+attribute-path = IDENT { "::" IDENT }
+legacy-test    = "test"
+
 visibility     = "public" | "internal" | "private"
 cfg-modifier   = "cfg" "(" cfg-expr ")"
 deprecation    = "deprecated" "(" deprecation-entry { "," deprecation-entry } [ "," ] ")"
 deprecation-entry = "since" ":" STR
                   | "note" ":" STR
                   | "replacement" ":" STR
-test-modifier  = "test"
 bench-modifier = "bench"
 export-modifier = "export" STR
 ```
 
-**G5.** Each modifier occurs at most once. A duplicate is `E1001`. `test` and
-`bench` are mutually exclusive (`E1001`). An empty `deprecated()` is rejected;
-`since` is required and MUST be a semantic version; `note` and `replacement` are
-optional and non-empty. Values are at most 256 bytes and contain no control
-characters (`E1001`).
+**G5.** Each modifier occurs at most once. A duplicate modifier is `E1001`.
+`bench` is the only harness modifier; `@test` and `bench` are mutually exclusive
+(`E2123`). An empty `deprecated()` is rejected; `since` is required and MUST be
+a semantic version; `note` and `replacement` are optional and non-empty. Values
+are at most 256 bytes and contain no control characters (`E1001`).
 
 **G6.** `deprecated` is a modifier only when followed by `(`. Without it,
 `deprecated` is an identifier.
 
-**G7.** Modifiers are written before the item, field, or method they modify.
-Whether a given modifier is meaningful for a construct is defined by the static
-rules: for example, `export` applies only to functions and `impl` takes no
-visibility.
+**G7.** Attributes and modifiers are written before the item, field, or method
+they annotate. They may be interleaved in any order; documentation comments
+MUST precede the whole prefix. Whether a given prefix element is meaningful for
+a construct is defined by the static rules: for example, `export` applies only
+to functions and `impl` takes no visibility (G51, S78).
 
 ## Items
 
 ```text
-item = item-modifiers ( function-item | const-item | static-item | struct-item
+item = item-prefix ( function-item | const-item | static-item | struct-item
      | type-alias-item | enum-item | union-item | impl-item | trait-item
      | extern-item | opaque-type-item )
 
@@ -89,7 +99,7 @@ static-item   = "static" [ "mut" ] IDENT ":" type "=" expression ";"
 struct-item   = "struct" IDENT generic-params
                 where-clause "{" [ fields ] "}"
 fields        = field { "," field } [ "," ]
-field         = item-modifiers IDENT ":" type
+field         = item-prefix IDENT ":" type
 
 union-item    = "union" IDENT generic-params where-clause
                 "{" [ fields ] "}"
@@ -97,22 +107,21 @@ union-item    = "union" IDENT generic-params where-clause
 enum-item     = "enum" IDENT generic-params where-clause
                 "{" [ variants ] "}"
 variants      = variant { "," variant } [ "," ]
-variant       = variant-modifiers IDENT [ tuple-fields | named-fields ]
-variant-modifiers = { cfg-modifier | deprecation }
+variant       = member-prefix IDENT [ tuple-fields | named-fields ]
 tuple-fields  = "(" type { "," type } [ "," ] ")"
 named-fields  = "{" [ fields ] "}"
 
 trait-item    = "trait" IDENT generic-params
                 [ ":" trait-bound { "+" trait-bound } ] where-clause
                 "{" { trait-method } "}"
-trait-method  = { cfg-modifier | deprecation }
+trait-method  = member-prefix
                 [ "unsafe" ] "func" IDENT generic-params
                 "(" [ params ] ")" [ "->" type ] where-clause
                 ( ";" | block )
 trait-bound   = trait-path
 
 impl-item     = "impl" generic-params impl-header
-                where-clause "{" { item-modifiers function-item } "}"
+                where-clause "{" { item-prefix function-item } "}"
 impl-header   = trait-path "for" type
               | type [ "for" type ]
 
@@ -122,8 +131,7 @@ extern-item   = "extern" STR "{" { extern-member } "}"
               | "extern" "struct" IDENT generic-params
                 where-clause "{" [ fields ] "}"
 extern-member = "link" STR ";"
-              | extern-function
-              | extern-static
+              | extern-member-prefix ( extern-function | extern-static )
 extern-function = "func" IDENT "(" [ extern-params ] ")"
                   [ "->" type ] [ "link_name" STR ] ";"
 extern-params = extern-param { "," extern-param } [ "," ] [ "..." ]
@@ -145,11 +153,13 @@ default block; `impl` and `trait` bodies contain functions/methods only. An
 **G10.** A `variant` has exactly one field form: unit (neither suffix), positional
 (`(T, ...)`, at least one type), or named (`{ field: T, ... }`). Mixing forms is
 `E1010`. Named variant fields inherit the variant's visibility and cannot carry
-`public`, `internal`, `private`, `test`, `bench`, or `export`.
+`public`, `internal`, `private`, `bench`, or `export`; an attribute is parsed
+there and rejected by its target rule (S78).
 
 **G11.** An `extern` block member inherits the block ABI. A member may carry
-`deprecated(...)`; visibility, `cfg`, `test`, `bench`, and `export` on a member
-are rejected (`E2079`/`E2085`). A nested `extern` is rejected (`E3092`).
+`deprecated(...)` and attributes; visibility, `cfg`, `bench`, and `export` on a
+member are rejected (`E2079`/`E2085`), and an attribute is checked against its
+target rule (S78). A nested `extern` is rejected (`E3092`).
 
 **G12.** A variadic `extern` parameter list ends in `...` and has at least one
 fixed named parameter (`E3088`). Seal functions and Seal function types are
@@ -516,19 +526,21 @@ an editor.
 **G46.** A type alias is `type Name<...> = Type;`. `type` is contextual: it
 starts an alias only at item-start position, and remains an identifier
 everywhere else. The target is ordinary type syntax. The alias accepts the
-ordinary visibility, `cfg`, and `deprecated(...)` modifiers; `test`, `bench`,
-`export`, and `unsafe` do not apply (`E1001`/`E3071`). A missing `=` or `;` is
-`E1002`. A bound on an alias parameter or a `where` clause on the alias is
-retained by the parser and rejected by lowering (`E2096`). `extern type`
-remains the separate opaque-type production.
+ordinary visibility, `cfg`, `deprecated(...)`, and attribute prefixes; a `@test`
+attribute is rejected by its target rule (`E2120`), while `bench`, `export`, and
+`unsafe` do not apply (`E1001`/`E3071`). A missing `=` or `;` is `E1002`. A bound
+on an alias parameter or a `where` clause on the alias is retained by the parser
+and rejected by lowering (`E2096`). `extern type` remains the separate
+opaque-type production.
 
 **G47.** A union item is `union Name<...> where ... { field: Type, ... }`. The
 field list is the struct field list, so fields are named, may carry the ordinary
 field visibility, and may be empty only syntactically: lowering requires at
 least one field (`E2110`). There is no positional or tuple union form. `union`
 is contextual: it starts an item only at item-start position and is an ordinary
-identifier elsewhere. The ordinary visibility, `cfg`, `deprecated(...)`, `test`,
-and `bench` modifiers apply. `extern union` is a malformed external declaration
+identifier elsewhere. The ordinary visibility, `cfg`, `deprecated(...)`, and
+`bench` modifiers apply; a `@test` attribute is parsed and rejected by its
+target rule (`E2120`). `extern union` is a malformed external declaration
 (`E1015`) because a C union's active member is not a Seal contract.
 
 **G48.** A union literal uses the `struct-literal` production and names exactly
@@ -547,6 +559,19 @@ and `unsafe` qualifiers as a free function in either order. In an inherent impl
 an `unsafe func` signature; `const` there is `E1001`. An implementation of a
 trait parses the marker like any other method, and lowering rejects it with
 `E1016` because the trait contract has no constness component.
+
+**G51.** A declaration attribute is `@name` or `@name(args)`. The name is a
+single identifier; attribute names are compiler-owned and are not reserved
+words. Arguments are positional or `name: value`; a value is a string, integer,
+boolean, or `::` path, and a trailing comma is accepted. Nested argument lists,
+arbitrary expressions, and negative, floating, character, or C-string literals
+are `E1017`. Attributes may appear in the prefix of an item, module declaration,
+import, field, variant, trait method, impl method, or extern member; they are
+kept in source order and documentation comments must precede the prefix. The
+canonical test attribute is `@test`, which is word-only. The legacy `test` word
+is a word-only compatibility alias normalized to `@test`; it does not consume an
+argument list. `@` in a pattern remains the binding token. Target, argument,
+duplicate, unknown-name, and conflict rules are S78.
 
 ## Grammar diagnostics
 
@@ -569,6 +594,7 @@ The stable syntax codes are:
 | `E1014` | file-scope item inside a block |
 | `E1015` | `extern union` declaration |
 | `E1016` | `const func` in a trait implementation |
+| `E1017` | malformed declaration attribute |
 | `E2069` | invalid module declaration position or duplicate |
 | `E2075` | reserved `root` in a module/import position |
 | `E2076` | retired; glob imports are supported |

@@ -578,6 +578,38 @@
 #                                          ^ source.seal
 #                                           ^ source.seal punctuation.brackets.curly.seal
 >
+>@test
+#^ source.seal meta.attribute.seal punctuation.definition.attribute.seal
+# ^^^^ source.seal meta.attribute.seal entity.name.function.attribute.seal
+>func attribute_entry() {}
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^^^^^^^^^^^^ source.seal entity.name.function.seal
+#                    ^ source.seal punctuation.brackets.round.seal
+#                     ^ source.seal punctuation.brackets.round.seal
+#                      ^ source.seal
+#                       ^ source.seal punctuation.section.block.begin.seal
+#                        ^ source.seal punctuation.brackets.curly.seal
+>
+>@derive(Copy, Clone)
+#^ source.seal meta.attribute.seal punctuation.definition.attribute.seal
+# ^^^^^^ source.seal meta.attribute.seal entity.name.function.attribute.seal
+#       ^ source.seal meta.attribute.seal punctuation.brackets.round.seal
+#        ^^^^ source.seal meta.attribute.seal entity.name.type.attribute.seal
+#            ^ source.seal meta.attribute.seal punctuation.separator.comma.seal
+#             ^ source.seal meta.attribute.seal
+#              ^^^^^ source.seal meta.attribute.seal entity.name.type.attribute.seal
+#                   ^ source.seal meta.attribute.seal punctuation.brackets.round.seal
+>func attribute_arguments() {}
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^^^^^^^^^^^^^^^^ source.seal entity.name.function.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^ source.seal punctuation.brackets.round.seal
+#                          ^ source.seal
+#                           ^ source.seal punctuation.section.block.begin.seal
+#                            ^ source.seal punctuation.brackets.curly.seal
+>
 >test func read<T: ?Sized + Copy>(value: *T, callback: func(i32) -> i32) -> i32 where T: Sized {
 #^^^^ source.seal keyword.other.test.seal
 #    ^ source.seal

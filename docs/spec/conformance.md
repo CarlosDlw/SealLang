@@ -26,7 +26,7 @@ commit.
 | Grammar area | Implementation | Primary tests |
 |--------------|----------------|---------------|
 | `file`, `module-decl`, `use-decl` | `crates/parser/src/parser.rs`, `module.rs` | `crates/parser/src/tests/{modules,imports}.rs` |
-| `item-modifiers`, `deprecation`, `cfg` | `crates/parser/src/modifiers.rs`, `cfg.rs` | `crates/parser/src/tests/{visibility,deprecated,cfg}.rs` |
+| Declaration prefix, attributes, and modifiers | `crates/parser/src/{attributes,modifiers,cfg}.rs` | `crates/parser/src/tests/{attributes,visibility,deprecated,cfg}.rs`; `crates/attributes/src/tests.rs` |
 | Functions, constants, statics | `crates/parser/src/parser.rs` | `crates/parser/src/tests/{items,stmts,globals}.rs` |
 | Structs, enums, variants, fields | `crates/parser/src/parser.rs`, `extern_item.rs` | `crates/parser/src/tests/{structs,enums,tuple_variants,extern_items}.rs` |
 | Unions, union literals and patterns | `crates/parser/src/parser.rs`, `extern_item.rs` | `crates/parser/src/tests/unions.rs` |
@@ -41,7 +41,7 @@ commit.
 | Lexical tokens, literals, trivia | `crates/lexer/src/*` | `crates/lexer/src/tests/{tokens,numbers,literals,trivia,recovery}.rs` |
 
 The grammar is an acceptance grammar, not a description of recovery. `E1001`
-through `E1016` and the external/modifier codes are the normative rejection
+through `E1017` and the external/modifier codes are the normative rejection
 codes; the parser's total tree and synchronization points are implementation
 requirements for editors (G45). A recovered file is never a conforming program.
 
@@ -52,6 +52,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Modules, imports, re-exports, visibility | S1–S8, S13 | `crates/hir/src/tests/{modules,imports,reexports,prelude,api,packages}.rs`; `examples/multi-module`, `examples/workspace` |
 | Variant imports, globs, constructors, patterns, prelude | G3, G39, S3–S5, S7–S9, S77 | `crates/parser/src/tests/{imports,match_expr}.rs`; `crates/hir/src/tests/{variant_imports,glob_imports,reexports,prelude}.rs`; `crates/typeck/src/tests/variant_imports.rs`; `crates/driver/tests/{variant_api,examples}.rs`; `examples/stdlib/tests/variant_imports.sl`; `examples/071_variant_constructors.sl`; `examples/072_glob_imports.sl` |
 | Namespaces, scopes, definitions | S9–S12 | `crates/hir/src/tests/{resolve,modules,imports}.rs`; `crates/parser/src/tests/items.rs` |
+| Declaration attributes and test entry points | G51, S78 | `crates/parser/src/tests/attributes.rs`; `crates/attributes/src/tests.rs`; `crates/hir/src/tests/attributes.rs`; `crates/codegen/tests/harness.rs`; `crates/driver/tests/attributes.rs`; `crates/cli/tests/project_cli.rs::seal_test_discovers_an_attribute_test`; `examples/stdlib/tests/attributes.sl` |
 | Types, generics, traits, object safety | S14–S27 | `crates/typeck/src/tests/{types,generics,traits,dyn_types,fn_traits,fn_ptrs,sized}.rs`; `crates/hir/src/tests/{traits,generics,dyn_types}.rs` |
 | `Sized` bounds and per-instance pointer metadata | G16, S15, S17, S19, S21 | `crates/parser/src/tests/generics.rs::{sized_and_relaxed_sized_bounds_parse_in_every_order,malformed_sized_bounds_are_rejected,relaxed_sized_is_rejected_in_non_parameter_positions,duplicate_relaxed_sized_is_rejected_once}`; `crates/hir/src/tests/generics.rs::{sizedness_is_the_final_answer_after_inline_and_where_bounds,duplicate_relaxed_sized_across_inline_and_where_is_rejected,sized_trait_declarations_are_rejected_but_type_names_remain_legal}`; `crates/layout/src/layout.rs::{a_pointer_to_a_relaxed_parameter_has_dependent_layout,a_pointer_holding_relaxed_aggregate_has_thin_and_fat_layouts,opaque_and_c_signature_pointers_are_thin}`; `crates/typeck/src/tests/{sized,raw_casts,raw_methods,raw_deref,ffi}.rs`; `crates/ty/src/ffi.rs::a_dependent_pointer_is_not_ffi_safe`; `crates/mono/src/tests/sized.rs`; `crates/error-codes/src/lib.rs::sized_codes_explain_the_bound_contract` |
 | Expressions, coercions, casts, calls | S28–S38 | `crates/typeck/src/tests/{operators,casts,calls,methods,fn_ptrs,fn_traits,closures,indexing_protocol}.rs` |
@@ -125,8 +126,9 @@ The conformance claim is not only the happy path. The following must stay green:
   numeric separators, suffixes, BOM, bare CR, bidi characters, and control
   characters (`crates/lexer/src/tests/{recovery,literals,numbers,trivia}.rs`);
 - grammar boundaries: empty generic lists, missing delimiters, mixed variant
-  fields, module/import position, invalid modifiers, malformed `cfg`, and
-  recovery (`crates/parser/src/tests/{errors,recovery,visibility,cfg,imports}.rs`);
+  fields, module/import position, invalid modifiers, malformed `cfg`, malformed
+  attributes, and recovery
+  (`crates/parser/src/tests/{errors,recovery,attributes,visibility,cfg,imports}.rs`);
 - static failures: wrong namespaces, private access, missing trait methods,
   overlapping impls, non-exhaustive matches, moved values, uninitialized reads,
   aliasing conflicts, unsupported casts, non-`Sized` storage, metadata-dependent

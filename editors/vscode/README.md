@@ -61,7 +61,8 @@ ordinary identifiers elsewhere.
 
 Type a prefix and press Tab. Snippets cover `func`, `struct`, `enum`, `trait`,
 `impl`, `type`, `const`, `static`, `match`, `if`, `while`, `for`, `unsafe`,
-`cfg`, `deprecated`, `extern`, `export`, `link`, `test`, and `bench`.
+`cfg`, `deprecated`, `extern`, `export`, `link`, the `@test` declaration
+attribute, and `bench`.
 
 ## Development
 

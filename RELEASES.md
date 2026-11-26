@@ -20,6 +20,11 @@
 
 ### Language evolution
 
+- Declaration attributes use `@name` or `@name(args)` in a declaration prefix.
+  `@test` is the canonical test attribute; the existing `test func` spelling is
+  a word-only compatibility alias and remains supported. Attributes are
+  validated before `cfg` selection, and a test entry point is omitted from
+  normal builds.
 - The normative language specification lives in
   [`docs/spec/`](docs/spec/README.md). It covers the lexical grammar, complete
   concrete grammar, static and dynamic semantics, and the conformance matrix for

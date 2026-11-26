@@ -36,9 +36,9 @@ language version stays exact and rejects an unimplemented `0.2`.
 
 ## Marking a declaration deprecated
 
-`deprecated(...)` is a contextual modifier, like `test`, `bench`, and `public`.
-It is consumed only at the start of a declaration, so `deprecated` remains a
-valid identifier everywhere else.
+`deprecated(...)` is a contextual modifier, like `bench` and `public`. It is
+consumed only at the start of a declaration, so `deprecated` remains a valid
+identifier everywhere else. `@test` is a declaration attribute, not a modifier.
 
 ```seal
 deprecated(

@@ -300,10 +300,11 @@ $ seal bench --iterations 1000 --samples 5 --save bench-baseline.json
 $ seal bench --baseline bench-baseline.json --threshold 15
 ```
 
-A function declared `test func` or `bench func` is a harness entry point. The
-modifier is configuration-aware: test functions exist in `cfg(test)` builds and
-benchmark functions in `cfg(bench)` builds, so ordinary builds neither type-check
-nor emit them. `assert(condition)`, `assert(condition, "message")`,
+A free function declared with `@test` or `bench func` is a harness entry point.
+The legacy `test func` spelling remains a compatibility alias for `@test`. Both
+forms are configuration-aware: test functions exist in `cfg(test)` builds and
+benchmark functions in `cfg(bench)` builds, so ordinary builds neither
+type-check nor emit them. `assert(condition)`, `assert(condition, "message")`,
 `assert_eq(left, right[, message])`, and `assert_ne(left, right[, message])`
 are available inside those functions; a failed assertion panics with the source
 span and the optional message. A package without a `[targets]` table

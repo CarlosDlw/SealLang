@@ -11,7 +11,8 @@
   "Test function": {
     "prefix": "testfunc",
     "body": [
-      "test func ${1:name}() {",
+      "@test",
+      "func ${1:name}() {",
       "  $0",
       "}"
     ],

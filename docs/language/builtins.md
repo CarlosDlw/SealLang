@@ -87,7 +87,8 @@ The equality assertions are available only in test and benchmark builds, like
 `assert`. Using either in a normal build is `E8105`.
 
 ```seal
-test func arithmetic_works() {
+@test
+func arithmetic_works() {
   assert_eq(2 + 2, 4);
   assert_ne(2 + 2, 5, "addition changed");
 }
@@ -309,7 +310,8 @@ const TEXT_BYTES: usize = size_of_val("seal");
 static WORD: u64 = 0;
 const WORD_SIZE: usize = size_of_val(&WORD);
 
-test func layout_is_stable() {
+@test
+func layout_is_stable() {
   assert_eq(POINTER_SIZE, size_of::<usize>());
   assert_eq(INTEGER_NAME, "i32");
 }

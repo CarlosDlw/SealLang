@@ -21,9 +21,10 @@ type Points = *Point;
 ```
 
 The declaration accepts the ordinary `public`, `internal`, `private`, `cfg`, and
-`deprecated(...)` modifiers. It does not accept `test`, `bench`, `export`, or
-`unsafe`; those report a syntax error. `type` is contextual, so it can still be
-used as an identifier away from item-start position.
+`deprecated(...)` modifiers. A `@test` attribute is rejected by its target rule
+(`E2120`); `bench`, `export`, and `unsafe` report a syntax error. `type` is
+contextual, so it can still be used as an identifier away from item-start
+position.
 
 `extern type Name;` is a different declaration: it introduces an opaque C type.
 A type alias always has a target after `=` and ends with `;`.

@@ -299,7 +299,7 @@ The chapters apply the principles in order, from values to projects:
 | [`modules.md`](modules.md) | Names, visibility, configuration, and package APIs |
 | [`editions.md`](editions.md) | Package-scoped editions, deprecation, and lint control |
 | [`stdlib/`](stdlib/README.md) | `core`/`std`, `Option`/`Result`, paths, propagation, and the prelude |
-| [`testing.md`](testing.md) | Test and benchmark modifiers, harness generation, and assertions |
+| [`testing.md`](testing.md) | The `@test` attribute, the `bench` modifier, harness generation, and assertions |
 | [`../project/manifest.md`](../project/manifest.md) | The project and package contract |
 | [`../project/builds.md`](../project/builds.md) | The deterministic action graph and cache |
 | [`../project/architecture.md`](../project/architecture.md) | How the compiler and project layers fit together |

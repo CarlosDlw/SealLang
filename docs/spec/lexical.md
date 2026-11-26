@@ -93,10 +93,16 @@ listed grammar positions:
 | `use` | item position before any non-import item |
 | `public`, `internal`, `private` | prefix of an item, field, or method |
 | `cfg` | prefix modifier, when followed by `(` |
-| `test`, `bench` | prefix modifier of an item |
+| `bench` | prefix modifier of an item |
 | `deprecated` | prefix modifier, when followed by `(` |
 | `export` | prefix modifier, when followed by a string literal |
 | `extern` | before a string, `struct`, `union`, or `type` |
+
+`test` is not a modifier. It is the attribute name in `@test`, and, for
+compatibility, a word-only declaration-prefix alias for that attribute. Both
+spellings produce the same typed attribute; `test(...)` is not an attribute
+form. Attribute names, including `test`, are not reserved, and `@` remains the
+pattern-binding punctuation outside a declaration prefix.
 | `union` | item position, when followed by an identifier |
 | `raw` | immediately after `*` in a type |
 | `link`, `link_name` | inside an `extern` item, in their grammar positions |

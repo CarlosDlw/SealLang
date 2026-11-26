@@ -2,11 +2,11 @@
 
 Status: implemented in the current language version.
 
-A test or a benchmark is an ordinary function with a configuration-aware
-modifier. The compiler generates one harness entry point per target, and the
-project tool runs each selected function in its own process. That design keeps
-the language surface small: there is no `#[test]` attribute, no test runtime
-visible to normal code, and no global registration step.
+A test is an ordinary function marked with the `@test` attribute; a benchmark is
+an ordinary function with the `bench` modifier. The compiler generates one
+harness entry point per target, and the project tool runs each selected function
+in its own process. That design keeps the language surface small: there is no
+test runtime visible to normal code and no global registration step.
 
 This chapter describes the language rules. The command-line options are in
 [`tests and benchmarks`](../project/cli.md#tests-and-benchmarks); the target
@@ -19,61 +19,74 @@ func double(value: i32) -> i32 {
   value * 2
 }
 
-test func doubles_positive_numbers() {
+@test
+func doubles_positive_numbers() {
   assert(double(2) == 4);
 }
 
-test func doubles_zero() {
+@test
+func doubles_zero() {
   assert(double(0) == 0, "zero must stay zero");
 }
 ```
 
-`test` is a contextual modifier. It is parsed only in the prefix of an item, so
-existing code that uses `test` as an identifier keeps working. A function may
-be declared with `test func`, or with the modifier followed by a visibility:
+`@test` is a declaration attribute. It is parsed only in a declaration prefix,
+so existing code that uses `test` as an identifier keeps working. Attributes and
+modifiers may be interleaved; the canonical form places the attribute before a
+visibility and any other modifier:
 
 ```seal
-internal test func uses_a_private_helper() {
+@test
+internal func uses_a_private_helper() {
   assert(hidden() == 7);
 }
 ```
+
+The word `test` remains accepted as a word-only compatibility alias for `@test`,
+so an existing `test func` declaration keeps working. It is normalized to the
+same attribute and does not take an argument list. New code should use `@test`.
 
 A visibility on a test is accepted syntactically but has no API effect. In a
 harness build the function is made `internal` so the generated entry point can
 reach it; in every other build the item does not exist. Test functions never
 enter the public API.
 
-The modifier applies only to free functions. `test` on an import, module
-declaration, or enum variant is rejected. `test` and `bench` are mutually
-exclusive, and each may be written at most once:
+`@test` applies only to free functions. It is rejected on an import, module
+declaration, impl, trait, associated function, field, variant, extern block, or
+extern member. `@test` and `bench` are mutually exclusive, and a test attribute
+may be written at most once (including `@test` together with the legacy
+`test`):
 
 | Declaration | Code |
 |-------------|------|
-| `test bench func f()` | `E1001` |
-| `test test func f()` | `E1001` |
-| `test module app::util;` | `E2079` |
-| `test use app::util::f;` | `E2079` |
-| `test import` on an enum variant | `E1001` |
-| `test` on a trait method | `E1001` |
+| `@test` combined with `bench func f()` | `E2123` |
+| `@test` written twice, or `@test` plus legacy `test` | `E2122` |
+| Unknown attribute name | `E2119` |
+| `@test` on a module, import, impl, trait, field, variant, or non-free function | `E2120` |
+| Arguments on `@test` | `E2121` |
+| Malformed attribute syntax or argument list | `E1017` |
+| Repeated `bench` modifier | `E1001` |
 
 Functions associated with an `impl` block are not entry points. The harness
 collects free functions whose module path is part of the target, so test code
 belongs in a module file or in the package root.
 
-The modifier is available in every package, including dependency packages. A
+The attribute is available in every package, including dependency packages. A
 dependency compiled as part of an integration test does not receive
 `cfg(test)`, so its test functions are omitted from that compilation.
 
 ## 2. Configuration gating
 
-`test` and `bench` are configuration modifiers, not runtime flags. They behave
-as if the declaration also carried the matching `cfg` condition:
+`@test` and `bench` are configuration gates, not runtime flags. They behave as
+if the declaration also carried the matching `cfg` condition:
 
-- `test func` exists only when the package is compiled with `cfg(test)`;
+- an `@test` function (or its legacy `test func` spelling) exists only when the
+  package is compiled with `cfg(test)`;
 - `bench func` exists only when the package is compiled with `cfg(bench)`.
 
 A normal `seal build`, `seal check`, or `seal run` therefore never type-checks
-or emits a test body. This is intentional: a test may use `assert`, private
+or emits a test body. Its attribute syntax is still parsed and validated before
+configuration selection. This is intentional: a test may use `assert`, private
 setup helpers, or APIs that only make sense in a harness, and a production build
 must not pay for them.
 
@@ -83,7 +96,7 @@ A test target sets `cfg(test)` for its primary package. A benchmark target sets
 | Build | `cfg(test)` | `cfg(bench)` | Collected entries |
 |-------|:-----------:|:------------:|-------------------|
 | normal build/check | off | off | none |
-| test target | on | off | `test func` |
+| test target | on | off | `@test` (and legacy `test func`) |
 | benchmark target | off | on | `bench func` |
 
 Explicit configuration still works outside a harness:
@@ -114,7 +127,8 @@ restricted to a literal so a failing test never needs formatting, allocation, or
 a formatting subsystem.
 
 ```seal
-test func valid_range() {
+@test
+func valid_range() {
   let value = 7;
   assert(value > 0, "the value must be positive");
 }
@@ -135,7 +149,8 @@ FAIL valid_range (10 ms)
 `assert_eq` and `assert_ne` are the equality forms of the same intrinsic:
 
 ```seal
-test func arithmetic_works() {
+@test
+func arithmetic_works() {
   assert_eq(2 + 2, 4);
   assert_ne(2 + 2, 5, "addition changed");
 }
@@ -173,9 +188,9 @@ user function named `assert`, `drop`, or `len`.
 
 ## 4. Entry-point contract
 
-A `test` or `bench` function must be callable by the generated harness. The
-harness validates the signature after type checking, so a malformed entry point
-is reported even when its body type-checks:
+An `@test` function or a `bench func` must be callable by the generated harness.
+The harness validates the signature after type checking, so a malformed entry
+point is reported even when its body type-checks:
 
 - it must be a free function;
 - it must have no generic parameters;
@@ -185,7 +200,8 @@ is reported even when its body type-checks:
 Any violation is `E8107`. Move setup into the body or into a helper:
 
 ```seal
-test func parser_accepts_empty_input() {
+@test
+func parser_accepts_empty_input() {
   let input = "";
   assert(input.len() == 0);
 }
@@ -200,7 +216,8 @@ internal func triple(value: i32) -> i32 {
   value * 3
 }
 
-test func module_tests_are_discovered() {
+@test
+func module_tests_are_discovered() {
   assert(triple(3) == 9);
 }
 ```
@@ -223,7 +240,8 @@ func hidden() -> i32 {
   7
 }
 
-test func uses_private_helper() {
+@test
+func uses_private_helper() {
   assert(hidden() == 7);
 }
 ```
@@ -237,7 +255,8 @@ can use only the library's public API:
 ```seal
 use fixture::double;
 
-test func integration_uses_the_public_api() {
+@test
+func integration_uses_the_public_api() {
   assert(double(21) == 42);
 }
 ```
@@ -377,9 +396,13 @@ reported as command failures, not as measurements.
 
 | Situation | Code |
 |-----------|------|
-| `test` and `bench` on the same function, or a repeated modifier | `E1001` |
-| `test`/`bench` on an import or module declaration | `E2079` |
-| `test`/`bench` on a non-function item or variant | `E1001` |
+| `@test` combined with `bench func`, or `@test` written twice | `E2123` / `E2122` |
+| Unknown attribute name | `E2119` |
+| `@test` on a module, import, or non-free function | `E2120` |
+| Arguments on `@test` | `E2121` |
+| Malformed attribute syntax | `E1017` |
+| `bench` on an import or module declaration | `E2079` |
+| `bench` on a non-function item or variant, or a repeated `bench` | `E1001` |
 | `assert` in a normal build | `E8105` |
 | `assert` with a non-literal message | `E8106` |
 | `assert` with the wrong number of arguments | `E3008` |

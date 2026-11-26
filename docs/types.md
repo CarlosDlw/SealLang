@@ -95,8 +95,9 @@ type arguments, every use is the target type, with the same size, alignment,
 
 Aliases are file-scope items and share the type namespace with structs, enums,
 opaque types, and traits. They accept visibility, `cfg`, and `deprecated(...)`,
-but not `test`, `bench`, `export`, or `unsafe`. A bound on an alias parameter is
-rejected (`E2096`), and an expansion cycle is rejected (`E2095`).
+but not a `@test` attribute (`E2120`), `bench`, `export`, or `unsafe`. A bound on
+an alias parameter is rejected (`E2096`), and an expansion cycle is rejected
+(`E2095`).
 
 ## Generic types
 

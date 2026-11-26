@@ -49,6 +49,12 @@ private func hidden() -> i32 { 0 }
 
 func as_shape(shape: dyn Shape) -> i32 { 0 }
 
+@test
+func attribute_entry() {}
+
+@derive(Copy, Clone)
+func attribute_arguments() {}
+
 test func read<T: ?Sized + Copy>(value: *T, callback: func(i32) -> i32) -> i32 where T: Sized {
   let mut total = 0i32;
   let text = c"seal\n";

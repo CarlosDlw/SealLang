@@ -16,6 +16,9 @@
       "include": "#numbers"
     },
     {
+      "include": "#attributes"
+    },
+    {
       "include": "#module-declaration"
     },
     {
@@ -353,6 +356,78 @@
           "captures": {
             "2": {
               "name": "storage.type.numeric.seal"
+            }
+          }
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "name": "meta.attribute.seal",
+          "begin": "(?<![\\p{L}\\p{N}_])(@)([\\p{L}_][\\p{L}\\p{N}_]*)(\\()",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.attribute.seal"
+            },
+            "2": {
+              "name": "entity.name.function.attribute.seal"
+            },
+            "3": {
+              "name": "punctuation.brackets.round.seal"
+            }
+          },
+          "end": "\\)",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.brackets.round.seal"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "include": "#strings"
+            },
+            {
+              "include": "#numbers"
+            },
+            {
+              "name": "variable.other.member.attribute.seal",
+              "match": "\\b[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*:)"
+            },
+            {
+              "name": "keyword.operator.key-value.seal",
+              "match": ":"
+            },
+            {
+              "name": "keyword.operator.namespace.seal",
+              "match": "::"
+            },
+            {
+              "name": "punctuation.separator.comma.seal",
+              "match": ","
+            },
+            {
+              "name": "constant.language.boolean.seal",
+              "match": "\\b(?:true|false)\\b"
+            },
+            {
+              "name": "entity.name.type.attribute.seal",
+              "match": "[\\p{L}_][\\p{L}\\p{N}_]*"
+            }
+          ]
+        },
+        {
+          "name": "meta.attribute.seal",
+          "match": "(?<![\\p{L}\\p{N}_])(@)([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.attribute.seal"
+            },
+            "2": {
+              "name": "entity.name.function.attribute.seal"
             }
           }
         }

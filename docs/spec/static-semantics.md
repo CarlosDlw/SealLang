@@ -99,9 +99,10 @@ an initializer. A block-scope `const func` is not a statement (`E1014`).
 
 **S13. Module position.** A module declaration is at most once and first in its
 file; imports precede every non-import item. A module declaration takes no
-visibility, `test`, `bench`, or `deprecation` modifier (`E2079`). An `impl` and
-an `extern` block take no deprecation (`E2079`). An import takes no `private`,
-`test`, `bench`, or `export` (`E2079`).
+visibility, `bench`, or `deprecation` modifier (`E2079`), and a `@test`
+attribute on it is `E2120`. An `impl` and an `extern` block take no deprecation
+(`E2079`). An import takes no `private`, `bench`, or `export` (`E2079`), and a
+`@test` attribute on it is `E2120`.
 
 ## Types
 
@@ -536,9 +537,10 @@ written target. An alias never changes a value's ownership or evaluation order.
 **S62. Declaration rules.** An alias is a file-scope item. Its name follows the
 type-namespace uniqueness rules (S9): a same-name struct, enum, opaque type,
 trait, or alias is `E2005` (or `E2083` across module fragments). `public`,
-`internal`, `private`, `cfg`, and `deprecated(...)` have their ordinary meaning
-(S6, S56). `test`, `bench`, `export`, and `unsafe` do not apply (`E1001`/
-`E3071`). The declaration requires `=` and `;` (`E1002`).
+`internal`, `private`, `cfg`, `deprecated(...)`, and declaration attributes have
+their ordinary meaning (S6, S56, S78). A `@test` attribute is `E2120`, while
+`bench`, `export`, and `unsafe` do not apply (`E1001`/`E3071`). The declaration
+requires `=` and `;` (`E1002`).
 
 **S63. Expansion and generics.** An alias may declare type parameters and is
 used with one type argument per parameter unless the parameter has a default; a
@@ -657,7 +659,8 @@ residual type. An unresolved output, residual, or destination after selection is
 `E3116`.
 
 `?` is rejected in a constant initializer or `const func` (`E3113`) and has no
-supported destination in `main`, `test func`, or `bench func` (`E3112`). A
+supported destination in `main`, an `@test` function (including the legacy
+`test func` spelling), or `bench func` (`E3112`). A
 closure whose return type is still an inference variable is `E3114`; annotate
 the closure or constrain its signature. A generic call remains symbolic until
 monomorphization, which must substitute the concrete `Try` and `FromResidual`
@@ -770,3 +773,30 @@ No variant import, glob, re-export, or prelude binding has a run-time
 representation. Every form lowers to the same variant node as the qualified
 spelling, so layout, drop, monomorphization, ABI, and evaluation order are
 unchanged.
+
+## Declaration attributes
+
+**S78. Declaration attributes and test entry points.** Attribute names are
+compiler-owned; `@test` is the only built-in declaration attribute, and any
+other name is `E2119`. `@test` applies only to a free function: a module,
+import, impl, trait, associated function, impl method, trait method, type
+declaration, field, variant, extern block, or extern member carrying it is
+`E2120`. It takes no arguments (`E2121`) and is written at most once (`E2122`);
+the legacy `test` word is the same attribute, so `@test` plus `test` is also a
+duplicate. `@test` combined with the `bench` modifier is `E2123`. An attribute is
+validated on every parsed declaration before `cfg` selection, so an unknown,
+misplaced, duplicated, or malformed attribute in inactive code is still an
+error; a malformed attribute argument list is `E1017` (G51).
+
+A `@test` function is a free function with no generic parameters, no parameters,
+and a unit return type (`E8107`). It is compiled and run only in a test build,
+is omitted from a normal build, and is not an entry point for `seal run`. Under
+`cfg(test)`, the implementation gives a `@test` function internal visibility so
+the generated harness can call it without exposing it to dependents. An `@test`
+function has no effect on layout, the public API, or the exported symbols of a
+normal build. The test build defines `cfg(test)`, so ordinary `cfg` rules apply
+to the function and to its callers.
+
+The legacy `test` word remains a word-only compatibility alias for `@test` in a
+declaration prefix (G51). It cannot carry arguments, is not a general modifier,
+and is an ordinary identifier outside the prefix.
