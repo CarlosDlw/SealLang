@@ -210,23 +210,31 @@ Bounds are `Sized`, `?Sized`, `Copy`, or trait bounds. A parameter with a `Copy`
 bound is sized even when `?Sized` is also written, and an explicit `Sized` bound
 wins over `?Sized`. A relaxed parameter's pointer shape and layout are fixed only
 in each instance; the generic body is checked against the rigid parameter and
-never selects a shape. There is no specialization, associated type, const
-generic default, `_` placeholder, or post-inference defaulting. See
+never selects a shape. There is no specialization, const
+generic default, `_` placeholder, or post-inference defaulting. An associated
+type is declared by a trait and chosen per implementation (S79–S86); it is a
+type, not a parameter, so it is never written in a declaration's parameter
+list. See
 [`../types.md`](../types.md#inference-and-explicit-arguments).
 
 **S22. `Self`.** `Self` is the implementing type in a trait or impl. It is
 rejected in a free function (`E2025`). A trait receiver uses `Self`, `*Self`, or
 `*mut Self`; an impl writes the concrete type. `Self` in a non-receiver
-parameter or return type is allowed only for static dispatch; it prevents the
-trait from being object-safe.
+parameter or return type is allowed only for static dispatch; a bare `Self`
+there prevents the trait from being object-safe. A projection rooted at `Self`
+such as `Self::Item` is different: it is dispatchable because the trait object
+binds the associated type (S84).
 
 ## Traits and implementations
 
-**S23. Trait contracts.** A trait declares methods with optional default bodies.
-An impl MUST provide every method without a default (`E2022`), provide nothing
-else (`E2023`), and match the receiver, parameters, and return type after
-substitution (`E2024`). A default body is checked once with `Self` and the
-implicit `Self: Trait` bound.
+**S23. Trait contracts.** A trait declares methods with optional default bodies
+and associated types with no body. An impl MUST provide every method without a
+default (`E2022`), define every declared associated type exactly once
+(`E3126`/`E3124`), provide nothing else (`E2023`/`E3125`), and match the
+receiver, parameters, and return type after substitution and normalization
+(`E2024`). A default body is checked once with `Self` and the implicit
+`Self: Trait` bound; that bound is also what lets a signature-only method name
+`Self::Item`.
 
 **S24. Coherence.** A type implements a trait once. An identical header is
 `E2021`; overlapping headers are `E2058`; bounds do not make impls disjoint.
@@ -836,3 +844,118 @@ The legacy `test` and `bench` words remain word-only compatibility aliases in a
 declaration prefix (G51); `cfg(...)` and `deprecated(...)` remain ordinary
 modifier aliases. None is a general modifier, and each is an ordinary identifier
 outside its listed prefix position.
+
+## Associated types
+
+**S79. Declarations and definitions.** A trait declares an associated type with
+`type Name;`, optionally bounded: `type Name: ?Sized;`, `type Name: Copy;`, or
+`type Name: Other;`. The declaration is `Sized` by default; `?Sized` relaxes it
+and an explicit `Sized` or `Copy` bound restores it. The declaration has no
+visibility of its own: it is exactly as visible as the trait. Names share the
+trait's method namespace, so a name used by both is `E3124`. An inactive `cfg`
+declaration does not exist and requires no definition; a `deprecated`
+declaration warns at each projection use and at the definition. A parameter list
+on the declaration is `E3123` (G56), and a trait declaration with `= Type` is
+`E3123`.
+
+An implementation supplies exactly one definition per declared associated type,
+written as `type Name = Type;` in its body or as `Name = Type` in its header.
+A missing definition is `E3126`, a definition for an undeclared name is `E3125`,
+and supplying both spellings for one name is `E3124`. A definition cannot
+repeat the declared bounds (`E3123`), and a `type` item in an inherent impl is
+`E3123`. An inactive definition does not satisfy an active declaration. A
+definition is lowered in the impl's generic scope with `Self` as the impl's
+self type and may name another associated type of the same implementation; a
+cycle is `E3129`.
+
+**S80. Projections and equality.** `<T as Trait<Args>>::Name` is a type, and
+`T::Name` and `Self::Name` are shorthands for it. A projection's identity is its
+declaration, its self type, and its trait arguments (plus the declaration's own
+arguments once generic associated types exist). Two projections are equal only
+when those parts are equal; a projection and a concrete type are equal only
+after normalization (S81). Shorthand resolution requires exactly one trait
+reference visible at that position — the parameter environment and its
+supertraits for a type parameter, the enclosing trait for `Self` in a trait, and
+the principal trait for `Self` in an impl member — that declares the name. Zero
+candidates and several candidates are both `E3129`, and the help names the
+qualified spelling, which always resolves. A shorthand whose base is a concrete
+type is `E3129`; a qualified projection on a concrete base reports `E3129` when
+no implementation of the trait exists for that type.
+
+**S81. Normalization.** Normalization is a deterministic query, never an
+inference step. It rebuilds a structural type with normalized children and
+resolves each projection in order: normalize the self type; for a type
+parameter, use the binding the parameter environment or one of its supertraits
+provides (`Resolved`), report `Rigid` when the unique declaration is unbound,
+`Missing` when no visible trait declares the name, and `Ambiguous` when several
+do; for a `dyn` type, use the object's binding for the declaration's trait, or
+`Missing`; for any other self type, select the implementation with a full
+structural match of the self type and the trait arguments, substitute the
+implementation's arguments into its stored definition, and normalize the
+result. Zero matches are `Missing` and several are `Ambiguous`. Normalization
+is bounded: a repeated `(declaration, self type, arguments)` on the active stack
+or a depth beyond 32 reports `Ambiguous`. It reports no diagnostics and returns
+the same type identity when nothing changed.
+
+**S82. Equality bindings.** A binding `Name = Type` on a trait path constrains
+the projection: a goal `T: Trait<Name = Type>` is proven only by an environment
+reference or an implementation that agrees, and a coercion to
+`*dyn Trait<Name = Type>` proves the same obligation (`E3131` on disagreement).
+A binding set is canonical: sorted by declaration and duplicate-free. A binding
+is legal on a bound, a `where` predicate, a supertrait, an impl header, and a
+`dyn` type (`E3127` elsewhere). The implementation header stores its bindings in
+the implementation's associated-type map, not in the trait reference used for
+coherence, so two impl headers that differ only in a binding still overlap
+(S86). A header binding must name an associated type of the principal trait; a
+supertrait's associated type is `E3125`. The binding's right-hand side is
+lowered in the impl's scope with `Self` and must satisfy the declared bounds
+(`E3128`).
+
+**S83. Well-formedness of a projection.** A projection is well-formed only when
+the goal `self_ty: Trait<Args>` holds, with every binding the trait path carries,
+proved by the ordinary solver. Normalization deliberately ignores implementation
+`where` clauses, so a conditional implementation can supply a definition while
+the goal is still false; the checker reports the failed goal as `E3039` and the
+program is rejected. A projection never resolves an inference variable, and an
+inference variable never unifies with a projection unless the projection is
+identical. `size_of::<T::Item>()` in a generic body is rejected like
+`size_of::<T>()`; a `?Sized` projection stored by value is `E3010`.
+
+**S84. Trait objects and bindings.** A `?Sized` associated type may be a
+pointer pointee. A trait object must bind every associated type of its principal
+trait: a missing binding is `E3130` at the `dyn` type and an unknown name is
+`E3125`. A supertrait's associated type must be determined by the principal
+trait's declaration (`trait Sub: Trait<Item = i32>`) or by the object's own
+bindings; when neither determines it, the supertrait projection is `E3130`. The
+object's bindings are part of its type identity, its vtable key, and every
+coercion obligation. A `Self`-rooted projection in a parameter or return type is
+dispatchable, so `func get(self: *Self) -> *Self::Item` does not make the trait
+unsafe for `dyn`. A trait with an associated type whose bound depends on `Self`
+is not dyn-compatible and reports `E2065` once per `dyn` use.
+
+**S85. Sized, Copy, Drop, and layout.** Before monomorphization a projection
+answers from its declaration: `Sized` unless declared `?Sized`, `Copy` only when
+`Copy` is declared, droppable unless it is `Copy`, `PointerMetadata::Thin` when
+sized and `Dependent` when relaxed, a legal struct tail only when `?Sized`, and
+conservatively as possibly containing a reference, an exclusive reference, and
+a raw pointer. One case overrides the declaration: when the self type and the
+arguments are concrete and normalization fully resolves the projection, every
+query answers from the definition the implementation chooses. Without that, a
+struct whose `?Sized` tail is filled with an array would stay unsized in the
+instance that has a concrete layout. A projection never changes field offsets,
+ABI, vtable layout, or drop order for the same concrete instance.
+
+**S86. Coherence, configuration, and monomorphization.** Two implementations
+that differ only in an associated-type header binding overlap and are `E2058`;
+the orphan rule is unchanged and applies to a binding that names a foreign type.
+Normalization resolves several structural matches as `Ambiguous`, which is the
+coherent answer until specialization exists. `cfg` filters each declaration and
+definition independently. Monomorphization normalizes every type after
+substitution, so a concrete instance never carries a projection; a projection
+that still names a parameter is a typed internal error in monomorphization,
+layout, code generation, and constant evaluation. An aggregate field keeps the
+projection its definition declares, and collection, validation, layout,
+unsizing, and code generation resolve it through the implementation's
+definition. Type, instance, and vtable hashes include the projection structure
+and the `dyn` bindings, so two objects that differ only in a binding never share
+a symbol.

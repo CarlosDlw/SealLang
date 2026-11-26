@@ -20,8 +20,8 @@ use seal_def::{DefData, DefId, DefKind};
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
 use seal_ty::{
-    GenericParamDef, GenericSignature, Generics, TraitDef, TraitMethodDef, TraitMethodReceiver,
-    TraitRef, TyId,
+    AssocTypeDef, Bound, GenericParamDef, GenericSignature, Generics, TraitDef, TraitMethodDef,
+    TraitMethodReceiver, TraitRef, TyId,
 };
 
 use crate::Hir;
@@ -139,6 +139,55 @@ pub(super) fn build_method(
     )
     .with_body(false);
     (method_def, definition)
+}
+
+/// Creates one associated-type declaration of a compiler-provided trait.
+///
+/// A compiler-provided trait declares an associated type the same way a source
+/// trait does, so a future reserved protocol can name `Self::Item` without the
+/// installer learning a second shape.
+///
+/// No reserved protocol declares an associated type yet. The helper is the
+/// documented entry point for the next one and is exercised by
+/// `crates/hir/src/tests/builtin_assoc_types.rs`.
+#[allow(dead_code)]
+pub(super) fn create_assoc_type(
+    hir: &mut Hir,
+    interner: &Interner,
+    trait_def: DefId,
+    name: &str,
+    bounds: Vec<Bound>,
+) -> AssocTypeDef {
+    let name = interner.intern(name);
+    let definition = hir.define(DefData::new(
+        DefKind::AssocType,
+        name,
+        Span::default(),
+        Span::default(),
+        Some(trait_def),
+        false,
+    ));
+    let generics = Generics::new(definition, Some(trait_def), Vec::new());
+    hir.ty_ctxt_mut().insert_generics(generics.clone());
+    bounds.into_iter().fold(
+        AssocTypeDef::new(definition, name, generics),
+        |definition, bound| definition.with_bound(bound),
+    )
+}
+
+/// Adds an associated-type declaration to an installed compiler-provided trait.
+///
+/// The trait declaration is replaced, which also indexes the associated type by
+/// its own definition. Installing after the trait keeps the existing protocol
+/// installers unchanged.
+#[allow(dead_code)]
+pub(super) fn install_assoc_type(hir: &mut Hir, trait_def: DefId, declaration: AssocTypeDef) {
+    let mut definition = hir
+        .ty_ctxt()
+        .trait_def(trait_def)
+        .expect("a compiler-provided trait is installed before its associated types");
+    definition.assoc_types.push(declaration);
+    hir.ty_ctxt_mut().insert_trait_def(definition);
 }
 
 /// Stores the completed semantic trait declaration.

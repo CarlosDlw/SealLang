@@ -60,17 +60,28 @@ The tail may be:
 - `[T]`, where `T` is `Sized`;
 - `dyn Trait`;
 - a type parameter declared `T: ?Sized`;
+- an associated type declared `?Sized`, written `T::Item` or
+  `<T as Trait>::Item`;
 - another legal custom DST whose own tail recursively satisfies these rules.
 
 The last field is the only unsized field. A zero-field struct cannot gain an
 unsized field. A struct with only the tail is legal; its prefix has size zero
 and alignment one.
 
+A projection tail is legal when its declaration is `?Sized`. The declaration
+alone does not make the instance unsized: the compiler resolves the projection
+through the implementation that matches the substituted base, and the instance
+uses that definition. One declaration can therefore describe a sized value for
+one argument and a custom DST for another. Before substitution, a tail whose
+projection still names a parameter is treated as possibly unsized, with
+`Dependent` metadata, like a relaxed parameter.
+
 These declarations are rejected before any body is checked:
 
 | Declaration | Error |
 |-------------|-------|
 | An unsized field before the last, or a second unsized field | `E3010` |
+| A trailing field whose projection is declared `Sized` | `E3010` |
 | An enum variant field, union field, tuple element, or array element of custom DST type | `E3010` |
 | A `const` or `static` of custom DST type | `E3057` / `E3056` |
 | An `extern struct`, or an unsized field in a C-layout struct | `E3084` |
@@ -111,6 +122,7 @@ tail, recursively:
 | `[T]` | element count | 2 |
 | `dyn Trait` | vtable address | 2 |
 | `T: ?Sized` | dependent until substitution | unknown before substitution |
+| `T::Item` with `type Item: ?Sized` | dependent until substitution | unknown before substitution |
 | A custom DST with a `str` or slice tail | length, recursively | 2 |
 | A custom DST with a `dyn` tail | vtable, recursively | 2 |
 

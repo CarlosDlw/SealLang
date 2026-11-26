@@ -67,7 +67,10 @@ the imported-constructor tour: explicit `Some`, `None`, `Ok`, `Err`, and user
 enum imports in expressions and patterns. It exits `0`.
 [`072_glob_imports.sl`](072_glob_imports.sl) is the glob tour: a module glob,
 an enum glob, a local enum, and an explicit import that shadows the glob. It
-exits `0`.
+exits `0`. [`073_associated_types.sl`](073_associated_types.sl) is the
+associated-type tour: a trait declaration, a body definition, `Self::` and
+qualified projections, a generic body, a trait-object binding, and a default
+method that names `Self::Item`. It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

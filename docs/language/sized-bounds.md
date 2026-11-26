@@ -130,6 +130,14 @@ shape is needed: `*T` instantiated with `str`, `[u8]`, `dyn Trait`, or a legal
 custom DST is sized. An opaque `extern type` can also be named as an argument;
 see [section 6](#6-opaque-types-and-c-boundaries).
 
+An associated type declared `?Sized` behaves like a relaxed parameter: the
+declaration fixes the property, the definition fixes the pointer shape per
+instance, and a projection that still names a parameter has no fixed metadata
+until monomorphization. `type Item: ?Sized;` may be a pointer pointee and a
+struct's trailing unsized field; `type Item;` is thin and sized. A `?Sized`
+projection cannot be stored by value (`E3010`). See
+[`associated-types.md`](associated-types.md#5-sizedness-copy-drop-and-layout).
+
 ## 3. The shape is chosen per instance
 
 A pointer to a relaxed parameter has no fixed layout before the concrete
@@ -145,6 +153,7 @@ argument is known. The compiler records one of these metadata kinds:
 | `extern type` | thin | 1 word |
 | C function signature | thin | 1 word |
 | a relaxed parameter | no shape until substitution | not a layout |
+| a parameter-rooted `?Sized` projection | no shape until substitution | not a layout |
 
 This answer is independent of sizedness: an opaque type and a C signature are
 unsized yet produce one-word pointers. `Sized` is not the test for a two-word

@@ -151,7 +151,10 @@ impl<T: Copy> Convert<T> for Labeled<T> {
   declare its own after them.
 - Type parameters are `Sized` by default. `?Sized` relaxes that requirement;
   an explicit `Sized` bound or a `Copy` bound makes it sized again. There is no
-  specialization, associated type, or const generic in this version.
+  specialization or const generic in this version. A trait may declare an
+  associated type, however: it is a type chosen per implementation, not a
+  parameter, and it is named as `T::Item` or `<T as Trait>::Item` (see
+  [`language/associated-types.md`](language/associated-types.md)).
 
 ### Inference and explicit arguments
 
@@ -1607,6 +1610,44 @@ receiver (`E3031`). A trait may declare an associated function with no receiver,
 which is called as `Struct::name()` like an inherent one and may also have a
 default body.
 
+#### Associated types
+
+A trait may declare a type that every implementation chooses. The declaration is
+written with `type Name;` inside the trait body and may carry bounds, including
+`?Sized`. An implementation supplies exactly one definition, either as
+`type Name = Type;` in the body or as `Trait<Name = Type>` in the header:
+
+```seal
+struct Numbers { value: i32 }
+
+trait Container {
+  type Item;
+  func first(self: *Self) -> Self::Item;
+}
+
+impl Container for Numbers {
+  type Item = i32;
+  func first(self: *Numbers) -> i32 { (*self).value }
+}
+
+func read<T: Container>(value: *T) -> T::Item {
+  value.first()
+}
+```
+
+`Self::Name` names the projection inside the trait, `T::Name` resolves it
+through a bound, and `<T as Trait>::Name` is the qualified form that always
+resolves. The shorthand requires exactly one visible trait that declares the
+name; zero or several candidates are `E3129`. A projection on a concrete base
+with no implementation is also `E3129` rather than a failed proof inside a body.
+
+A declaration is `Sized` unless it is written `?Sized`; a `Copy` or trait bound
+is an obligation on every definition (`E3128`). Monomorphization replaces every
+projection with the chosen type before layout, so no representation, ABI, or
+vtable slot is added. The declaration cannot have a default type and the
+parameter list is reserved (`E3123`); the complete rules are in
+[`language/associated-types.md`](language/associated-types.md).
+
 ### Trait objects and dynamic dispatch
 
 `dyn Trait` is an unsized type denoting any value of a concrete type implementing
@@ -1653,11 +1694,21 @@ the trait is `E3046`. Coercion keeps the data address and records the original
 loan, so it neither copies the value nor allocates.
 
 A trait is usable as a trait object only when every method is dispatchable: a
-receiver of `*Self` or `*mut Self`, no `Self` in any other parameter or return
-type, no generic method type parameters, and no associated function. Violations
-are `E2065` when the `dyn` type is formed, not when the trait is declared; the
-same trait remains usable for static dispatch. Supertraits must themselves be
-dispatchable, and their methods are part of the principal object's vtable.
+receiver of `*Self` or `*mut Self`, no bare `Self` in any other parameter or
+return type, no generic method type parameters, and no associated function.
+A `Self`-rooted projection such as `*Self::Item` is allowed, because the object
+binds the type. Violations are `E2065` when the `dyn` type is formed, not when
+the trait is declared; the same trait remains usable for static dispatch.
+Supertraits must themselves be dispatchable, and their methods are part of the
+principal object's vtable.
+
+A trait object of a trait with associated types must write every one of them as
+a binding: `*dyn Container<Item = i32>`. A missing binding is `E3130`, an
+unknown name is `E3125`, and a coercion whose implementation chooses another
+type is `E3131`. A supertrait's associated type is determined by the
+supertrait declaration (`trait Sub: Container<Item = i32>`) or by the object's
+own bindings. The binding is part of the object's type identity and its vtable
+key, so two objects that differ only in an associated type never share a vtable.
 
 Lookup on a trait object starts with the principal trait, then its supertraits
 depth-first in declaration order, with duplicate methods kept once. A method
@@ -1989,4 +2040,6 @@ pointers reuse the pointer layout; closures reuse the aggregate layout over
 their capture fields; owning heap types will add field-derived destructors.
 None of these requires changing the identity, layout, or ownership model above:
 `TyId` equality, declaration-order layout, and the move/borrow rules stay the
-same.
+same. An associated type is resolved to the chosen type before layout, so it
+adds no representation; a generic associated type would append its own
+arguments to the projection's payload without changing identity or layout.

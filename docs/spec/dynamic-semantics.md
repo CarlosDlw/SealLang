@@ -339,3 +339,16 @@ qualified spelling. Imported patterns perform the same tag test and payload
 projection as qualified patterns, so matching order, moves, drops, and
 exhaustiveness are unchanged. Removing or adding an import never changes a
 symbol name, layout, ABI, optimizations, or the result at `-O0` or `-O2`.
+
+**D38. Associated types are erased.** A projection has no run-time
+representation. Monomorphization substitutes the concrete type the
+implementation chooses before layout, so the instance that runs contains only
+that type: the same field offsets, size, alignment, ABI, drop glue, and
+instructions as if the definition had been written directly. Resolving a
+projection allocates nothing, dispatches through no vtable, and reads no runtime
+type metadata. An aggregate whose field or unsized tail is a projection is laid
+out from the resolved definition, and a `dyn` object carries the binding only in
+its compile-time type and vtable key, never as an extra word. A projection that
+survives monomorphization is an internal invariant violation, not a program that
+runs with a guessed layout. `size_of_val` and `align_of_val` read the concrete
+metadata of the instance exactly as they do for a written type.

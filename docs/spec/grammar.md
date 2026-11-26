@@ -117,7 +117,9 @@ named-fields  = "{" [ fields ] "}"
 
 trait-item    = "trait" IDENT generic-params
                 [ ":" trait-bound { "+" trait-bound } ] where-clause
-                "{" { trait-method } "}"
+                "{" { trait-member } "}"
+trait-member  = assoc-type-decl | trait-method
+assoc-type-decl = "type" IDENT [ generic-params ] [ ":" bounds ] ";"
 trait-method  = member-prefix
                 [ "unsafe" ] "func" IDENT generic-params
                 "(" [ params ] ")" [ "->" type ] where-clause
@@ -125,7 +127,9 @@ trait-method  = member-prefix
 trait-bound   = trait-path
 
 impl-item     = "impl" generic-params impl-header
-                where-clause "{" { item-prefix function-item } "}"
+                where-clause "{" { impl-member } "}"
+impl-member   = item-prefix ( function-item | assoc-type-def )
+assoc-type-def = "type" IDENT generic-params "=" type ";"
 impl-header   = trait-path "for" type
               | type [ "for" type ]
 
@@ -148,8 +152,8 @@ type-alias-item = "type" IDENT generic-params where-clause "=" type ";"
 ```
 
 **G8.** A `func` declaration has a body. A trait method has either `;` or a
-default block; `impl` and `trait` bodies contain functions/methods only. An
-`extern` function is a declaration: no body, no generic parameters.
+default block; `impl` and `trait` bodies contain functions/methods and `type`
+items only. An `extern` function is a declaration: no body, no generic parameters.
 
 **G9.** `const mut` is not a form (`E1013`). `static` takes at most one `mut`
 (`E1013`). `const` and `static` require both a type and an initializer (`E1012`).
@@ -187,8 +191,10 @@ default-type   = "=" type
 bounds         = bound { "+" bound }
 bound          = "?Sized" | "Sized" | "Copy" | trait-path
 trait-path     = IDENT [ generic-args ]
-generic-args   = "<" type { "," type } [ "," ] ">"
-               | "::" "<" type { "," type } [ "," ] ">"
+generic-args   = "<" generic-argument { "," generic-argument } [ "," ] ">"
+               | "::" "<" generic-argument { "," generic-argument } [ "," ] ">"
+generic-argument = type | generic-arg-binding
+generic-arg-binding = IDENT "=" type
 where-clause   = [ "where" where-predicate { "," where-predicate } [ "," ] ]
 where-predicate = type ":" bounds
 ```
@@ -223,7 +229,7 @@ is missing is `E1002`.
 
 ```text
 type          = pointer-type | tuple-type | array-type | slice-type
-              | dyn-type | fn-type | c-fn-type | type-path
+              | dyn-type | fn-type | c-fn-type | type-path | qualified-type
 
 pointer-type  = "*" [ "raw" ] [ "mut" ] ( type | c-fn-type )
 tuple-type    = "(" ")" | "(" type ")" | "(" type "," [ type { "," type } [ "," ] ] ")"
@@ -235,6 +241,7 @@ fn-type       = [ "unsafe" ] "func" "(" [ type { "," type } [ "," ] ] ")"
 c-fn-type     = "extern" STR "func" "(" [ type { "," type } [ "," ] [ "..." ] ] ")"
                 [ "->" type ]
 type-path     = IDENT [ generic-args ] { "::" IDENT [ generic-args ] }
+qualified-type = "<" type "as" trait-path ">" "::" IDENT [ generic-args ]
 ```
 
 **G18.** `*T` is a shared reference, `*mut T` an exclusive reference, `*raw T`
@@ -582,6 +589,41 @@ The legacy `test` word, `bench` word, `cfg(...)`, and `deprecated(...)` are
 compatibility aliases with the same semantics. `@` in a pattern remains the
 binding token. Target, argument, duplicate, unknown-name, and conflict rules are
 S78.
+
+**G52.** An associated-type declaration in a trait body is
+`type Name [<...>] [: Bounds];`. It takes no visibility modifier, because the
+declaration is part of the trait's surface; the declaration prefix still accepts
+`cfg` and `deprecated(...)`. A non-empty parameter list is a generic associated
+type and is rejected with `E3123` (G56). Writing `= Type` in a trait body is
+`E3123`: an implementation chooses the type. A missing `;` is `E1002`. A name
+that repeats another declaration or a method of the same trait is `E3124`.
+
+**G53.** An associated-type definition in a trait implementation is
+`type Name = Type;`. The `=` and the target type are required (`E1002`), and a
+bound list on the definition is `E3123` because the declaration owns the
+bounds. A definition in an inherent impl parses and is rejected by lowering
+(`E3123`). A duplicate definition, or a definition that repeats a header
+binding for the same name, is `E3124`.
+
+**G54.** An equality binding is `Name = Type` inside a generic argument list.
+It is accepted on a trait path in a bound, a `where` predicate, a supertrait, an
+impl header, and a `dyn` type. A binding without a type after `=` is `E1002`,
+and a bound entry `Name: Bounds` in the same position is `E3127` with the help
+to write `Name = Type` or to put the bound on the declaration. Bindings are not
+accepted in a type path, an expression turbofish, or a `use` declaration; the
+placement is `E3127`.
+
+**G55.** A qualified projection is `<Type as Trait>::Name`, optionally followed
+by an argument list. The nested closer is split by G44, so
+`<Pair<i32> as Trait<A = u8>>::Name` parses. A missing `as`, `>`, `::`, or name
+is `E1002` and recovers at the nearest type or item boundary, so one malformed
+projection does not cascade. A concrete base with no implementation is reported
+at lowering (`E3129`), not by the parser.
+
+**G56.** A parameter list on an associated-type declaration, definition, or
+projection parses and is rejected with `E3123` (`a generic associated type is
+not supported`). The syntax is reserved for a later language item, so the
+failure is one targeted diagnostic rather than a parse cascade.
 
 ## Grammar diagnostics
 
