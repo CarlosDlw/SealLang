@@ -77,6 +77,37 @@ dispatches through `Allocator`, stores the backend with the pointer, and uses
 view. `Vec<T>` and `String` remain future wrappers over the same allocator and
 view primitives. See [`boxed.md`](boxed.md) for the complete `Box` contract.
 
+### `Layout` reference
+
+| Operation | Contract |
+|-----------|----------|
+| `Layout::new::<T>()` | Infallible layout of one `T`: `size_of::<T>()` and `align_of::<T>()`. |
+| `Layout::from_size_align(size, align)` | Validates a byte size and alignment; returns `LayoutError` instead of panicking. |
+| `Layout::array::<T>(count)` | Layout of `count` consecutive `T` values; the element multiplication is checked first, so a zero-sized element can repeat without overflow. |
+| `size(self: Layout) -> usize` | The byte size stored in the layout. |
+| `align(self: Layout) -> usize` | The alignment stored in the layout. |
+
+`Layout` is `Copy` and owns no memory. A layout is valid only when its
+alignment is non-zero and a power of two, and its size rounded up to that
+alignment fits in `isize::MAX`. `LayoutError` has exactly two variants:
+`AlignmentNotPowerOfTwo` for the zero or non-power-of-two case, and
+`SizeOverflow` for a size that exceeds the limit (including the checked
+multiplication in `array`).
+
+### `RawBuffer` reference
+
+| Operation | Contract |
+|-----------|----------|
+| `empty()` | Null pointer, zero capacity, and a zero-size layout with alignment one. |
+| `new(layout)` | Allocates one uninitialized block; a zero-size layout returns an empty buffer and a failure returns `AllocError` without changing state. |
+| `layout(self: *RawBuffer) -> Layout` | The exact layout of the current block; an empty buffer keeps the last alignment, or one after `empty()`. |
+| `capacity(self: *RawBuffer) -> usize` | The byte size of the current block. |
+| `as_ptr(self: *RawBuffer) -> *raw mut u8` | Null when empty; otherwise aligned and valid for `capacity()` bytes. Invalid after `resize`, `drop`, or moving the owner. |
+| `resize(self: *mut RawBuffer, new_size) -> Result<(), AllocError>` | Preserves the alignment and the first `min(old_size, new_size)` bytes; zero releases the block, and a failed resize leaves the old block intact. |
+
+`AllocError` is a zero-sized marker: allocation failure is an ordinary value,
+never a panic, an abort, or a null pointer presented as success.
+
 ### `Allocator`
 
 `Allocator` names a memory backend. A container or helper can receive the

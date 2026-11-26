@@ -28,6 +28,23 @@ core operations are:
 - `trim`, `trim_start`, and `trim_end` over Unicode whitespace;
 - `eq_ignore_ascii_case`.
 
+Iteration returns small non-allocating cursor types, each a `public struct`
+with private fields that implements `Iterator` for its item type:
+
+| Type | Item | Construction |
+|------|------|--------------|
+| `Bytes` | `u8` | `bytes()` |
+| `Chars` | `char` | `chars()`; also the `*str` `IntoIterator` item, so `for ch in text` yields `char` |
+| `CharIndices` | `(usize, char)` | `char_indices()` |
+| `Split` | `*str` | `split(separator)` |
+| `Lines` | `*str` | `lines()` |
+| `SplitWhitespace` | `*str` | `split_whitespace()` |
+
+Every cursor borrows the source string and keeps its loan for as long as it is
+used. No cursor allocates, and advancing one reads only bytes inside the
+string: the byte cursor is O(1), and the scalar cursors decode the next UTF-8
+scalar at the current boundary.
+
 `from_utf8(*[u8]) -> Option<*str>` validates external bytes in place and returns
 a borrowing view; `from_utf8_unchecked` is an `unsafe func` for bytes the caller
 already validated. Neither constructor allocates. The full byte-index,
