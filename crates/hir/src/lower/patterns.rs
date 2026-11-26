@@ -17,7 +17,7 @@ use seal_span::Span;
 use seal_symbol::Symbol;
 use seal_ty::VariantIdx;
 
-use super::Lowering;
+use super::{Lowering, ValueRes};
 use crate::id::HirPatternId;
 use crate::pattern::{Pattern, PatternKind};
 
@@ -58,6 +58,15 @@ enum RawPatternKind {
     },
     Or(Vec<RawPattern>),
     Error,
+}
+
+/// Source spans of a variant pattern's two name parts.
+#[derive(Clone, Copy)]
+struct VariantSpans {
+    /// The span of the enum name, or of the bare variant name.
+    type_span: Span,
+    /// The span of the variant name.
+    name_span: Span,
 }
 
 /// Definitions available while one arm is lowered.
@@ -109,6 +118,11 @@ impl Lowering<'_> {
                 span,
                 pattern: pattern.map(|pattern| Box::new(self.build_raw_pattern(pattern))),
             },
+            AstPatternKind::Path {
+                name,
+                name_span,
+                fields,
+            } => self.build_raw_path(name, name_span, fields),
             AstPatternKind::Literal(literal) => RawPatternKind::Literal(literal),
             AstPatternKind::Range {
                 start,
@@ -162,6 +176,62 @@ impl Lowering<'_> {
             AstPatternKind::Error => RawPatternKind::Error,
         };
         RawPattern { kind, span }
+    }
+
+    /// Lowers a bare path pattern, which may name a variant or bind a value.
+    fn build_raw_path(
+        &mut self,
+        name: Symbol,
+        name_span: Span,
+        fields: VariantPatternFields,
+    ) -> RawPatternKind {
+        let unit = matches!(&fields, VariantPatternFields::Unit);
+        if unit && self.scopes.lookup(name).is_some() {
+            return RawPatternKind::Binding {
+                name,
+                span: name_span,
+                pattern: None,
+            };
+        }
+
+        if let Some(ValueRes::Variant { adt, variant, .. }) = self.variant_res(name) {
+            let variant_def = self
+                .variant_definition_at(adt, variant)
+                .expect("a resolved variant belongs to its enum");
+            let type_name = self.hir.definitions().get(adt).name;
+            return self.build_raw_variant_resolved(
+                adt,
+                type_name,
+                variant,
+                &variant_def,
+                VariantSpans {
+                    type_span: name_span,
+                    name_span,
+                },
+                fields,
+            );
+        }
+
+        if unit {
+            return RawPatternKind::Binding {
+                name,
+                span: name_span,
+                pattern: None,
+            };
+        }
+
+        self.error(
+            codes::E2032,
+            name_span,
+            format!(
+                "cannot find variant `{}` in this scope",
+                self.interner.resolve(name)
+            ),
+        )
+        .help("import the variant, or qualify it as `Enum::Variant`")
+        .emit();
+        self.discard_variant_fields(fields);
+        RawPatternKind::Error
     }
 
     fn build_raw_variant(
@@ -242,9 +312,33 @@ impl Lowering<'_> {
         };
         let variant_def = adt_def
             .variant(variant)
-            .expect("a registered variant belongs to its enum")
-            .clone();
-        self.warn_deprecated(definition, type_span);
+            .expect("a registered variant belongs to its enum");
+        self.build_raw_variant_resolved(
+            definition,
+            type_name,
+            variant,
+            variant_def,
+            VariantSpans {
+                type_span,
+                name_span,
+            },
+            fields,
+        )
+    }
+
+    /// Resolves the field patterns of an already identified variant.
+    fn build_raw_variant_resolved(
+        &mut self,
+        definition: DefId,
+        type_name: Symbol,
+        variant: VariantIdx,
+        variant_def: &seal_ty::VariantDef,
+        spans: VariantSpans,
+        fields: VariantPatternFields,
+    ) -> RawPatternKind {
+        let name = variant_def.name;
+        let name_span = spans.name_span;
+        self.warn_deprecated(definition, spans.type_span);
         self.warn_deprecated(variant_def.def, name_span);
 
         match fields {

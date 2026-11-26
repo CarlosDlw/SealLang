@@ -946,21 +946,13 @@ impl Reachability<'_> {
             } => {
                 self.assert_span(type_span);
                 self.assert_span(name_span);
-                match fields {
-                    VariantPatternFields::Unit => {}
-                    VariantPatternFields::Positional(patterns) => {
-                        for pattern in patterns {
-                            self.check_pattern(pattern);
-                        }
-                    }
-                    VariantPatternFields::Named { fields, .. } => {
-                        for field in fields {
-                            self.assert_span(field.name_span);
-                            self.assert_span(field.span);
-                            self.check_pattern(field.pattern);
-                        }
-                    }
-                }
+                self.check_variant_fields(fields);
+            }
+            PatternKind::Path {
+                name_span, fields, ..
+            } => {
+                self.assert_span(name_span);
+                self.check_variant_fields(fields);
             }
             PatternKind::Struct {
                 name_span, fields, ..
@@ -996,6 +988,24 @@ impl Reachability<'_> {
             | PatternKind::Literal(_)
             | PatternKind::Range { .. }
             | PatternKind::Error => {}
+        }
+    }
+
+    fn check_variant_fields(&mut self, fields: VariantPatternFields) {
+        match fields {
+            VariantPatternFields::Unit => {}
+            VariantPatternFields::Positional(patterns) => {
+                for pattern in patterns {
+                    self.check_pattern(pattern);
+                }
+            }
+            VariantPatternFields::Named { fields, .. } => {
+                for field in fields {
+                    self.assert_span(field.name_span);
+                    self.assert_span(field.span);
+                    self.check_pattern(field.pattern);
+                }
+            }
         }
     }
 

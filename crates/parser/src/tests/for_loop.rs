@@ -28,8 +28,8 @@ fn for_loops_parse_sequences_patterns_and_both_range_forms() {
     else {
         panic!("expected a for loop over a sequence");
     };
-    let PatternKind::Binding { name, .. } = &ast.pattern(*pattern).kind else {
-        panic!("expected a binding pattern");
+    let PatternKind::Path { name, .. } = &ast.pattern(*pattern).kind else {
+        panic!("expected a path pattern");
     };
     assert_eq!(fixture.symbol(*name), "value");
     assert_eq!(ast.block(*loop_body).statements.len(), 1);
@@ -45,7 +45,7 @@ fn for_loops_parse_sequences_patterns_and_both_range_forms() {
     assert!(*inclusive);
     assert!(matches!(
         &ast.pattern(*pattern).kind,
-        PatternKind::Binding { .. }
+        PatternKind::Path { .. }
     ));
 }
 

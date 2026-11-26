@@ -181,22 +181,22 @@ impl Parser<'_> {
                 } else if self.at(TokenKind::LBrace) {
                     self.parse_struct_pattern(symbol, token.span)
                 } else if self.at(TokenKind::LParen) {
-                    self.error(
-                        codes::E1011,
-                        token.span,
-                        "an enum pattern must name its enum",
-                    )
-                    .help("write `Enum::Variant(...)` or `Enum::Variant { ... }`")
-                    .emit();
                     let fields = self.parse_variant_pattern_fields();
                     let span = token.span.cover(self.previous_span());
-                    let _ = fields;
-                    self.builder.push_pattern(PatternKind::Error, span)
+                    self.builder.push_pattern(
+                        PatternKind::Path {
+                            name: symbol,
+                            name_span: token.span,
+                            fields,
+                        },
+                        span,
+                    )
                 } else {
                     self.builder.push_pattern(
-                        PatternKind::Binding {
+                        PatternKind::Path {
                             name: symbol,
-                            pattern: None,
+                            name_span: token.span,
+                            fields: VariantPatternFields::Unit,
                         },
                         token.span,
                     )

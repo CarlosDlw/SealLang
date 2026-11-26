@@ -78,6 +78,27 @@ fn struct_patterns_ranges_bindings_and_blocks_parse() {
 }
 
 #[test]
+fn a_named_bare_pattern_remains_a_struct_pattern() {
+    let (fixture, ast) = parse_clean(
+        "struct Point { x: i32 } func pick(point: Point) -> i32 { match point { Point { x } => x } }",
+    );
+    assert_invariants(&fixture, &ast);
+
+    let declaration = function(&ast, 1);
+    let tail = body(&ast, declaration)
+        .tail
+        .expect("the function has a tail expression");
+    let ExprKind::Match { arms, .. } = &ast.expr(tail).kind else {
+        panic!("expected a match expression");
+    };
+    let PatternKind::Struct { name, fields, .. } = &ast.pattern(arms[0].pattern).kind else {
+        panic!("expected a struct pattern");
+    };
+    assert_eq!(fixture.symbol(*name), "Point");
+    assert_eq!(fields.len(), 1);
+}
+
+#[test]
 fn array_patterns_match_each_element_in_order() {
     let (fixture, ast) = parse_clean(
         "func pick(values: [i32; 2]) -> i32 { \
@@ -106,7 +127,7 @@ fn array_patterns_match_each_element_in_order() {
     assert_eq!(prefix.len(), 2);
     assert!(matches!(
         &ast.pattern(prefix[0]).kind,
-        PatternKind::Binding { .. }
+        PatternKind::Path { .. }
     ));
     assert!(matches!(
         &ast.pattern(prefix[1]).kind,

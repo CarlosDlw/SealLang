@@ -60,6 +60,18 @@ pub enum PatternKind {
         /// The subpattern after `@`, if any.
         pattern: Option<PatternId>,
     },
+    /// A bare path such as `value`, `None`, or `Some(value)`.
+    ///
+    /// A bare name may name an imported variant or introduce a binding. The
+    /// distinction needs name resolution, so it is made during lowering.
+    Path {
+        /// The name written in the pattern.
+        name: Symbol,
+        /// The span of the name.
+        name_span: Span,
+        /// The fields matched by the path, if any.
+        fields: VariantPatternFields,
+    },
     /// A scalar literal such as `0`, `-1`, `'x'`, or `true`.
     Literal(PatternLiteral),
     /// An inclusive or exclusive scalar range such as `0..=9` or `'a'..'z'`.

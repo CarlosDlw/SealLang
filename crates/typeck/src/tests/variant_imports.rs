@@ -141,6 +141,57 @@ fn the_constructor_and_the_qualified_form_have_the_same_type() {
 }
 
 #[test]
+fn imported_variants_check_exhaustively_in_a_match() {
+    let _ = check_clean(
+        "use root::Option::{Some, None}; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { Some(value) => value, None => 0 } \
+         }",
+    );
+}
+
+#[test]
+fn imported_variants_check_in_match_guards() {
+    let _ = check_clean(
+        "use root::Option::{Some, None}; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { \
+             Some(value) if value > 0 => value, \
+             Some(_) => 0, \
+             None => 0, \
+           } \
+         }",
+    );
+}
+
+#[test]
+fn an_imported_variant_checks_in_if_let() {
+    let _ = check_clean(
+        "use root::Option::Some; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           if let Some(value) = option { value } else { 0 } \
+         }",
+    );
+}
+
+#[test]
+fn an_imported_variant_checks_in_while_let() {
+    let _ = check_clean(
+        "use root::Option::Some; \
+         enum Option { Some(i32), None } \
+         func next() -> Option { Option::None } \
+         func main() -> i32 { \
+           let mut total = 0; \
+           while let Some(value) = next() { total += value; } \
+           total \
+         }",
+    );
+}
+
+#[test]
 fn a_const_annotation_checks_the_constructor_payload() {
     let fixture = super::support::Fixture::new(
         "use root::Option::Some; \

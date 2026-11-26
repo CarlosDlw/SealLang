@@ -63,7 +63,7 @@ fn a_match_expression_parses_patterns_fields_and_bodies() {
     assert_eq!(patterns.len(), 1);
     assert!(matches!(
         &ast.pattern(patterns[0]).kind,
-        PatternKind::Binding { .. }
+        PatternKind::Path { .. }
     ));
 
     let PatternKind::Variant { name, fields, .. } = &ast.pattern(arms[2].pattern).kind else {
@@ -146,19 +146,71 @@ fn scalar_literals_are_patterns() {
 }
 
 #[test]
-fn a_plain_name_is_a_binding() {
-    let (fixture, ast) = parse_clean("func main() -> i32 { match 1 { value => value } }");
+fn a_plain_name_is_a_path_candidate_and_an_at_pattern_is_a_binding() {
+    let (fixture, ast) =
+        parse_clean("func main() -> i32 { match 1 { value => value, other @ 0 => other } }");
     assert_invariants(&fixture, &ast);
 
     let arms = match_arms(&ast, 0);
-    let PatternKind::Binding { name: symbol, .. } = &ast.pattern(arms[0].pattern).kind else {
-        panic!("expected a binding pattern");
+    let PatternKind::Path {
+        name: symbol,
+        fields,
+        ..
+    } = &ast.pattern(arms[0].pattern).kind
+    else {
+        panic!("expected a path pattern");
     };
     assert_eq!(fixture.symbol(*symbol), "value");
+    assert!(matches!(fields, VariantPatternFields::Unit));
     assert!(matches!(
         &ast.expr(arms[0].body).kind,
         ExprKind::Path { .. }
     ));
+
+    let PatternKind::Binding {
+        name: symbol,
+        pattern: Some(_),
+    } = &ast.pattern(arms[1].pattern).kind
+    else {
+        panic!("expected an `@` binding pattern");
+    };
+    assert_eq!(fixture.symbol(*symbol), "other");
+}
+
+#[test]
+fn an_unqualified_positional_variant_is_a_path() {
+    let (fixture, ast) =
+        parse_clean("func main(value: i32) -> i32 { match value { Some(value) => value } }");
+    assert_invariants(&fixture, &ast);
+
+    let arms = match_arms(&ast, 0);
+    let PatternKind::Path {
+        name,
+        fields: VariantPatternFields::Positional(patterns),
+        ..
+    } = &ast.pattern(arms[0].pattern).kind
+    else {
+        panic!("expected an unqualified variant path");
+    };
+    assert_eq!(fixture.symbol(*name), "Some");
+    assert_eq!(patterns.len(), 1);
+    assert!(matches!(
+        &ast.pattern(patterns[0]).kind,
+        PatternKind::Path { .. }
+    ));
+}
+
+#[test]
+fn an_unqualified_unit_variant_is_a_path() {
+    let (fixture, ast) = parse_clean("func main(value: i32) -> i32 { match value { None => 0 } }");
+    assert_invariants(&fixture, &ast);
+
+    let arms = match_arms(&ast, 0);
+    let PatternKind::Path { name, fields, .. } = &ast.pattern(arms[0].pattern).kind else {
+        panic!("expected an unqualified variant path");
+    };
+    assert_eq!(fixture.symbol(*name), "None");
+    assert!(matches!(fields, VariantPatternFields::Unit));
 }
 
 #[test]

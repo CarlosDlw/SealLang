@@ -583,10 +583,31 @@ impl<'a> Lowering<'a> {
         if let Some(definition) = self.module_def(Namespace::Value, name) {
             return Some(self.value_res_for(definition));
         }
-        self.imported_value(name).or_else(|| {
+        self.imported_value(name, true).or_else(|| {
             self.prelude_def(name, Namespace::Value)
                 .map(|definition| self.value_res_for(definition))
         })
+    }
+
+    /// Resolves `name` as a variant without falling back to an ordinary item.
+    ///
+    /// Pattern lowering accepts only variants as path targets. An import is
+    /// marked used only when it resolves to a variant, so a pattern binding
+    /// that shadows an imported value does not use that import.
+    pub(super) fn variant_res(&self, name: Symbol) -> Option<ValueRes> {
+        if let Some(definition) = self.module_def(Namespace::Value, name) {
+            let value = self.value_res_for(definition);
+            return matches!(value, ValueRes::Variant { .. }).then_some(value);
+        }
+        if let Some(value) = self.imported_value(name, false) {
+            if matches!(value, ValueRes::Variant { .. }) {
+                self.mark_import_used(name);
+                return Some(value);
+            }
+            return None;
+        }
+        let value = self.value_res_for(self.prelude_def(name, Namespace::Value)?);
+        matches!(value, ValueRes::Variant { .. }).then_some(value)
     }
 
     /// Classifies one value definition, recovering a variant's enum and index.
@@ -766,7 +787,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Resolves an unqualified value through the current file's imports.
-    fn imported_value(&self, name: Symbol) -> Option<ValueRes> {
+    fn imported_value(&self, name: Symbol, mark_used: bool) -> Option<ValueRes> {
         let table = self.imports.get(self.current_file)?;
         let binding = table.get(name)?;
         let value = match binding.target {
@@ -786,12 +807,17 @@ impl<'a> Lowering<'a> {
             } => self.imported_variant(module, enum_name, variant_name),
             _ => None,
         };
-        if value.is_some() {
-            if let Some(used) = self.used_imports.borrow_mut().get_mut(self.current_file) {
-                used.insert(name);
-            }
+        if value.is_some() && mark_used {
+            self.mark_import_used(name);
         }
         value
+    }
+
+    /// Records that the current file used the import bound to `name`.
+    fn mark_import_used(&self, name: Symbol) {
+        if let Some(used) = self.used_imports.borrow_mut().get_mut(self.current_file) {
+            used.insert(name);
+        }
     }
 
     /// Resolves one variant import to its canonical definition.

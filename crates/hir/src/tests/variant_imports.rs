@@ -3,11 +3,12 @@
 use seal_def::DefKind;
 use seal_diagnostics::Level;
 
+use crate::pattern::{MatchArm, PatternKind};
 use crate::tests::support::{
     Fixture, PackageSpec, child_module, function, item_in_module, lower_clean, lower_package_clean,
     root_module, tail,
 };
-use crate::{ExprKind, Hir, ImportTarget};
+use crate::{Body, ExprKind, Hir, ImportTarget};
 
 fn import(fixture: &Fixture, hir: &Hir, name: &str) -> ImportTarget {
     hir.imports(fixture.file_id())
@@ -15,6 +16,13 @@ fn import(fixture: &Fixture, hir: &Hir, name: &str) -> ImportTarget {
         .get(fixture.interner.intern(name))
         .unwrap_or_else(|| panic!("no import named `{name}`"))
         .target
+}
+
+fn match_arms<'a>(hir: &'a Hir, body: &Body) -> &'a [MatchArm] {
+    match &hir.expr(tail(hir, body)).kind {
+        ExprKind::Match { arms, .. } => arms,
+        other => panic!("expected a match expression, got {other:?}"),
+    }
 }
 
 fn enum_def(fixture: &Fixture, hir: &Hir, name: &str) -> seal_def::DefId {
@@ -427,4 +435,219 @@ fn a_qualified_variant_path_still_resolves() {
         hir.expr(tail(&hir, body)).kind,
         ExprKind::Variant { .. }
     ));
+}
+
+#[test]
+fn an_imported_positional_variant_resolves_in_a_pattern() {
+    let (fixture, hir) = lower_clean(
+        "use root::Option::Some; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { Some(value) => value, Option::None => 0 } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let arms = match_arms(&hir, body);
+    let PatternKind::Variant {
+        adt,
+        variant,
+        fields,
+    } = &hir.pattern(arms[0].pattern).kind
+    else {
+        panic!("the imported variant did not resolve as a pattern");
+    };
+    assert_eq!(*adt, enum_def(&fixture, &hir, "Option"));
+    assert_eq!(fields.len(), 1);
+    assert_eq!(
+        fixture.symbol(
+            hir.ty_ctxt()
+                .adt(hir.adt(*adt).expect("the enum has an ADT"))
+                .variant(*variant)
+                .expect("the variant exists")
+                .name
+        ),
+        "Some"
+    );
+}
+
+#[test]
+fn an_imported_unit_variant_resolves_in_a_pattern() {
+    let (fixture, hir) = lower_clean(
+        "use root::Option::None; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { Option::Some(value) => value, None => 0 } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let arms = match_arms(&hir, body);
+    let PatternKind::Variant {
+        adt,
+        variant,
+        fields,
+    } = &hir.pattern(arms[1].pattern).kind
+    else {
+        panic!("the imported unit variant did not resolve as a pattern");
+    };
+    assert_eq!(*adt, enum_def(&fixture, &hir, "Option"));
+    assert!(fields.is_empty());
+    assert_eq!(
+        fixture.symbol(
+            hir.ty_ctxt()
+                .adt(hir.adt(*adt).expect("the enum has an ADT"))
+                .variant(*variant)
+                .expect("the variant exists")
+                .name
+        ),
+        "None"
+    );
+}
+
+#[test]
+fn a_bare_pattern_without_a_variant_remains_a_binding() {
+    let (fixture, hir) =
+        lower_clean("func main(value: i32) -> i32 { match value { other => other } }");
+    let (_, body) = function(&fixture, &hir, "main");
+    let arms = match_arms(&hir, body);
+    let PatternKind::Binding { name, .. } = &hir.pattern(arms[0].pattern).kind else {
+        panic!("an unresolved bare name must remain a binding");
+    };
+    assert_eq!(fixture.symbol(*name), "other");
+}
+
+#[test]
+fn a_local_shadows_a_variant_import_in_a_bare_pattern() {
+    let (fixture, hir) = lower_clean(
+        "use root::Option::Some; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           let first = Some(1); \
+           let Some = 2; \
+           let result = Some; \
+           let _ = first; \
+           match option { Some => result, None => 0 } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let arms = match_arms(&hir, body);
+    let PatternKind::Binding { name, .. } = &hir.pattern(arms[0].pattern).kind else {
+        panic!("a local named `Some` must keep the bare pattern a binding");
+    };
+    assert_eq!(fixture.symbol(*name), "Some");
+}
+
+#[test]
+fn a_local_does_not_shadow_a_fielded_variant_pattern() {
+    let (fixture, hir) = lower_clean(
+        "use root::Option::Some; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           let Some = 2; \
+           match option { Some(value) => value + Some, None => 0 } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let arms = match_arms(&hir, body);
+    assert!(matches!(
+        &hir.pattern(arms[0].pattern).kind,
+        PatternKind::Variant { .. }
+    ));
+}
+
+#[test]
+fn a_variant_import_used_only_by_a_pattern_is_not_unused() {
+    let _ = lower_clean(
+        "use root::Option::Some; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { Some(value) => value, Option::None => 0 } \
+         }",
+    );
+}
+
+#[test]
+fn a_deprecated_variant_pattern_warns_at_the_pattern_name() {
+    let source = "use root::E::Old; \
+                  enum E { deprecated(since: \"0.4.0\") Old(i32), New } \
+                  func main(value: E) -> i32 { \
+                    match value { Old(inner) => inner, E::New => 0 } \
+                  }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+    let pattern_start = source.rfind("Old(").expect("the pattern is in the source");
+    assert!(
+        fixture.diagnostics().iter().any(|diagnostic| {
+            diagnostic.level() == Level::Warning
+                && diagnostic
+                    .message()
+                    .contains("`Old` is deprecated since 0.4.0")
+                && diagnostic
+                    .labels()
+                    .iter()
+                    .any(|label| label.span.lo().to_usize() == pattern_start)
+        }),
+        "the pattern use must warn at its own name span"
+    );
+}
+
+#[test]
+fn a_fielded_variant_without_an_import_is_unknown() {
+    let fixture = Fixture::new(
+        "enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { Some(value) => value, Option::None => 0 } \
+         }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2032", "cannot find variant `Some` in this scope");
+}
+
+#[test]
+fn a_resolved_unit_variant_with_fields_is_rejected() {
+    let fixture = Fixture::new(
+        "use root::Option::None; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { None(value) => value, Option::Some(value) => value } \
+         }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2042", "does not have positional fields");
+}
+
+#[test]
+fn a_resolved_tuple_variant_without_fields_is_rejected() {
+    let fixture = Fixture::new(
+        "use root::Option::Some; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { Some => 0, Option::None => 0 } \
+         }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2043", "has 1 field(s), but the pattern has none");
+}
+
+#[test]
+fn a_resolved_tuple_variant_with_the_wrong_arity_is_rejected() {
+    let fixture = Fixture::new(
+        "use root::Option::Some; \
+         enum Option { Some(i32), None } \
+         func main(option: Option) -> i32 { \
+           match option { Some(first, second) => first + second, Option::None => 0 } \
+         }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2043", "takes 1 field pattern(s), but 2 were supplied");
+}
+
+#[test]
+fn a_named_bare_pattern_is_still_a_struct_pattern() {
+    let fixture = Fixture::new(
+        "use root::Shape::Point; \
+         enum Shape { Point { x: i32 } } \
+         func main(shape: Shape) -> i32 { match shape { Point { x } => x } }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2015", "is a value, not a type");
 }

@@ -139,7 +139,7 @@ fn a_parenthesized_pattern_is_not_a_one_element_tuple() {
     };
     assert!(matches!(
         ast.pattern(arms[0].pattern).kind,
-        PatternKind::Binding { .. }
+        PatternKind::Path { .. }
     ));
 }
 
