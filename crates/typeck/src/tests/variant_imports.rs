@@ -1,8 +1,88 @@
 //! Type checking for unqualified variant constructors.
 
 use super::support::{
-    Fixture, check_clean, expr_ty, function, let_binding, statements, tail, ty_text_with,
+    Fixture, check_clean, check_package_clean, expr_ty, function, let_binding, statements, tail,
+    ty_text_with,
 };
+
+#[test]
+fn a_module_glob_imports_functions_and_types_into_their_namespaces() {
+    let (fixture, hir, results) = check_package_clean(&[
+        (
+            "main.sl",
+            "use math::*;\nuse shapes::*;\n\
+             func main() -> i32 {\n\
+               let point: Point = Point { x: 40 };\n\
+               add(point.x, 2)\n\
+             }",
+        ),
+        (
+            "math.sl",
+            "module math;\n\
+             internal func add(left: i32, right: i32) -> i32 { left + right }",
+        ),
+        (
+            "shapes.sl",
+            "module shapes;\ninternal struct Point { internal x: i32 }",
+        ),
+    ]);
+    let (_, body) = function(&fixture, &hir, "main");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "i32"
+    );
+}
+
+#[test]
+fn a_glob_imported_ambiguous_pattern_is_rejected() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use a::OptionA::*;\nuse b::OptionB::*;\n\
+             func main(value: a::OptionA) -> i32 {\n\
+               match value { Some(inner) => inner, None => 0 }\n\
+             }",
+        ),
+        (
+            "a.sl",
+            "module a;\ninternal enum OptionA { Some(i32), None }",
+        ),
+        (
+            "b.sl",
+            "module b;\ninternal enum OptionB { Some(i32), None }",
+        ),
+    ]);
+    let _ = fixture.check(64);
+    fixture.expect("E2105", "ambiguous");
+}
+
+#[test]
+fn a_glob_import_infers_the_enum_arguments_from_its_payload() {
+    let (fixture, hir, results) = check_clean(
+        "use root::Option::*; \
+         enum Option<T> { Some(T), None } \
+         func main() -> Option<i32> { Some(10) }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "Option<i32>"
+    );
+}
+
+#[test]
+fn a_glob_imported_unit_variant_uses_the_expected_arguments() {
+    let (fixture, hir, results) = check_clean(
+        "use root::Option::*; \
+         enum Option<T> { Some(T), None } \
+         func main() -> Option<i32> { None }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "Option<i32>"
+    );
+}
 
 #[test]
 fn a_constructor_infers_the_enum_arguments_from_its_payload() {

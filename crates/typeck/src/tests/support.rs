@@ -8,7 +8,8 @@ use seal_ast::Ast;
 use seal_def::{DefId, DefKind};
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_hir::{
-    Body, ExprKind, Hir, HirExprId, HirPatternId, HirStmtId, MatchArm, PatternKind, Res, StmtKind,
+    Body, ExprKind, Hir, HirExprId, HirPatternId, HirStmtId, MatchArm, PackagePlanFile,
+    PatternKind, Res, StmtKind,
 };
 use seal_span::{FileId, FileName, SourceFile, SourceMap};
 use seal_symbol::{Interner, Symbol};
@@ -43,8 +44,8 @@ pub(crate) struct Fixture {
     map: Arc<SourceMap>,
     dcx: DiagCtxt,
     interner: Interner,
-    file: Arc<SourceFile>,
     file_id: FileId,
+    files: Vec<(FileId, Arc<SourceFile>)>,
     recording: Recording,
 }
 
@@ -61,15 +62,48 @@ impl Fixture {
             map,
             dcx,
             interner: Interner::new(),
-            file,
             file_id: id,
+            files: vec![(id, file)],
             recording,
         }
     }
 
-    fn parse(&self) -> Ast {
-        let lexed = seal_lexer::lex(&self.file, &self.dcx, &self.interner);
+    /// Creates a fixture whose files are compiled as one package.
+    ///
+    /// The first file is the package entry point; module membership comes from
+    /// each file's `module` declaration.
+    pub(crate) fn package(files: &[(&str, &str)]) -> Self {
+        assert!(!files.is_empty(), "a package needs at least one file");
+        let map = Arc::new(SourceMap::new());
+        let mut registered = Vec::with_capacity(files.len());
+        for (name, source) in files {
+            let id = map
+                .add_file(FileName::virtual_name(*name), (*source).to_owned())
+                .unwrap_or_else(|_| panic!("test source `{name}` registers"));
+            registered.push((id, map.file(id).expect("registered file exists")));
+        }
+        let recording = Recording::default();
+        let dcx = DiagCtxt::new(Box::new(recording.clone()), Arc::clone(&map));
+        Self {
+            map,
+            dcx,
+            interner: Interner::new(),
+            file_id: registered[0].0,
+            files: registered,
+            recording,
+        }
+    }
+
+    fn parse_file(&self, file: &SourceFile) -> Ast {
+        let lexed = seal_lexer::lex(file, &self.dcx, &self.interner);
         seal_parser::parse(&lexed, &self.dcx, &self.interner)
+    }
+
+    fn parse_all(&self) -> Vec<(FileId, Ast)> {
+        self.files
+            .iter()
+            .map(|(id, file)| (*id, self.parse_file(file)))
+            .collect()
     }
 
     pub(crate) fn check(&self, pointer_width: u8) -> (Hir, TypeckResults) {
@@ -104,12 +138,21 @@ impl Fixture {
         cfg: seal_hir::CfgEnvironment,
         pointer_width: u8,
     ) -> (Hir, TypeckResults) {
-        let ast = self.parse();
+        let asts = self.parse_all();
         let mut plan = seal_hir::PackagePlan::single(self.interner.intern(package), self.file_id);
         plan.packages[0].cfg = cfg;
+        plan.packages[0].files = self
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, (file, _))| PackagePlanFile {
+                file: *file,
+                primary: index == 0,
+            })
+            .collect();
         let hir = seal_hir::lower_package(
             &plan,
-            &[(self.file_id, ast)],
+            &asts,
             &self.dcx,
             &self.interner,
             seal_ty::CAbiProperties::default(),
@@ -189,6 +232,15 @@ impl Fixture {
 
 pub(crate) fn check_clean(source: &str) -> (Fixture, Hir, TypeckResults) {
     let fixture = Fixture::new(source);
+    let (hir, results) = fixture.check(64);
+    fixture.assert_clean();
+    assert_invariants(&fixture, &hir, &results);
+    (fixture, hir, results)
+}
+
+/// Checks a multi-file package and asserts that no diagnostic was reported.
+pub(crate) fn check_package_clean(files: &[(&str, &str)]) -> (Fixture, Hir, TypeckResults) {
+    let fixture = Fixture::package(files);
     let (hir, results) = fixture.check(64);
     fixture.assert_clean();
     assert_invariants(&fixture, &hir, &results);

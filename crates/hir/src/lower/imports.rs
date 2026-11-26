@@ -13,7 +13,10 @@ use seal_error_codes as codes;
 use seal_span::{FileId, Span};
 use seal_symbol::{Interner, Symbol};
 
-use crate::module::{ImportBinding, ImportTable, ImportTarget, ModuleGraph};
+use crate::module::{
+    ExportTarget, GlobCandidate, GlobEntry, ImportBinding, ImportTable, ImportTarget, ItemClass,
+    ModuleGraph,
+};
 
 /// One fully expanded import or re-export.
 #[derive(Clone)]
@@ -23,6 +26,8 @@ pub(super) struct Leaf {
     pub(super) names: Vec<(Symbol, Span)>,
     pub(super) alias: Option<(Symbol, Span)>,
     pub(super) span: Span,
+    /// The `*` span when this leaf is a glob.
+    pub(super) glob: Option<Span>,
 }
 
 /// Resolves every `use` declaration of every file.
@@ -86,6 +91,10 @@ fn resolve_declaration(
 ) {
     let leaves = expand(path);
     for leaf in leaves {
+        if leaf.glob.is_some() {
+            resolve_glob(graph, table, package, module, &leaf, dcx, interner);
+            continue;
+        }
         let local = local_name(&leaf, interner);
         let had_binding = table.get(local).is_some();
         resolve_leaf(graph, table, package, module, &leaf, dcx, interner);
@@ -115,6 +124,7 @@ pub(super) fn expand(path: &UsePath) -> Vec<Leaf> {
             .zip(path.alias_span)
             .or_else(|| path.alias.map(|alias| (alias, path.span))),
         span: path.span,
+        glob: None,
     }];
 
     for segment in &path.segments {
@@ -122,6 +132,11 @@ pub(super) fn expand(path: &UsePath) -> Vec<Leaf> {
             UseSegment::Name { name, span } => {
                 for leaf in &mut leaves {
                     leaf.names.push((*name, *span));
+                }
+            }
+            UseSegment::Glob { span } => {
+                for leaf in &mut leaves {
+                    leaf.glob = Some(*span);
                 }
             }
             UseSegment::Group { items, .. } => {
@@ -141,6 +156,224 @@ pub(super) fn expand(path: &UsePath) -> Vec<Leaf> {
         }
     }
     leaves
+}
+
+fn resolve_glob(
+    graph: &ModuleGraph,
+    table: &mut ImportTable,
+    package: PackageId,
+    module: ModuleId,
+    leaf: &Leaf,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+) {
+    let glob_span = leaf
+        .glob
+        .expect("a glob leaf records the span of its `*` segment");
+    let mut current = match resolve_root(graph, package, leaf, dcx, interner) {
+        Some(module) => module,
+        None => return,
+    };
+
+    let mut enum_target = None;
+    for (index, (name, span)) in leaf.names.iter().enumerate() {
+        if let Some(lookup) = graph.module_lookup(current, *name) {
+            if !module_target_reachable(
+                graph,
+                package,
+                lookup.module,
+                lookup.export,
+                *span,
+                dcx,
+                interner,
+            ) {
+                return;
+            }
+            current = lookup.module;
+            continue;
+        }
+        let Some(item) = graph.item_lookup(current, *name) else {
+            unresolved(dcx, interner, *span, *name);
+            return;
+        };
+        if index + 1 != leaf.names.len() {
+            dcx.error(format!(
+                "`{}` is not a module and cannot prefix another segment",
+                interner.resolve(*name)
+            ))
+            .code(codes::E2073.diag_code())
+            .primary(*span, "this segment is not a module")
+            .help("name a module, or end the path at an enum glob")
+            .emit();
+            return;
+        }
+        enum_target = Some(item);
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(enum_item) = enum_target {
+        if enum_item.info.class != ItemClass::Enum {
+            glob_target_not_members(dcx, interner, enum_item.info.span, enum_item.name);
+            return;
+        }
+        let accessible = visible(
+            graph,
+            package,
+            module,
+            enum_item.module,
+            enum_item.info.visibility,
+            enum_item.export,
+            enum_item.info.span,
+            dcx,
+            interner,
+        );
+        if !accessible {
+            return;
+        }
+        let glob = table.push_glob(GlobEntry {
+            span: leaf.span,
+            glob_span,
+        });
+        let variants = graph
+            .variant_names(enum_item.module, enum_item.name)
+            .expect("an enum item has a variant registry entry");
+        for variant in variants {
+            candidates.push((
+                *variant,
+                GlobCandidate {
+                    target: ImportTarget::Variant {
+                        module: enum_item.module,
+                        enum_name: enum_item.name,
+                        variant_name: *variant,
+                    },
+                    glob,
+                    declaration_span: enum_item.info.span,
+                },
+            ));
+        }
+    } else {
+        let glob = table.push_glob(GlobEntry {
+            span: leaf.span,
+            glob_span,
+        });
+        expand_module_glob(graph, package, module, current, glob, &mut candidates);
+    }
+
+    candidates.sort_by(|(left_name, left), (right_name, right)| {
+        left_name
+            .cmp(right_name)
+            .then(left.declaration_span.cmp(&right.declaration_span))
+    });
+    for (name, candidate) in candidates {
+        table.add_glob_candidate(name, candidate);
+    }
+}
+
+fn expand_module_glob(
+    graph: &ModuleGraph,
+    package: PackageId,
+    from: ModuleId,
+    target: ModuleId,
+    glob: usize,
+    candidates: &mut Vec<(Symbol, GlobCandidate)>,
+) {
+    for (&(item_module, name), info) in &graph.items {
+        if item_module != target
+            || !visibility_ok(graph, package, from, item_module, info.visibility, None)
+        {
+            continue;
+        }
+        candidates.push((
+            name,
+            GlobCandidate {
+                target: ImportTarget::Item {
+                    module: item_module,
+                    name,
+                    namespace: info.namespace,
+                },
+                glob,
+                declaration_span: info.span,
+            },
+        ));
+    }
+
+    for (&(owner, name), binding) in &graph.exports {
+        if owner != target {
+            continue;
+        }
+        let target = match binding.target {
+            ExportTarget::Module { module } => {
+                if !visibility_ok(
+                    graph,
+                    package,
+                    from,
+                    module,
+                    binding.visibility,
+                    Some(*binding),
+                ) {
+                    continue;
+                }
+                ImportTarget::Module { module }
+            }
+            ExportTarget::Item {
+                module,
+                name: target_name,
+                namespace,
+            } => {
+                if !visibility_ok(
+                    graph,
+                    package,
+                    from,
+                    module,
+                    binding.visibility,
+                    Some(*binding),
+                ) {
+                    continue;
+                }
+                ImportTarget::Item {
+                    module,
+                    name: target_name,
+                    namespace,
+                }
+            }
+        };
+        candidates.push((
+            name,
+            GlobCandidate {
+                target,
+                glob,
+                declaration_span: binding.span,
+            },
+        ));
+    }
+
+    for (&(parent, name), child) in &graph.children {
+        if parent != target {
+            continue;
+        }
+        if graph.modules[*child].package != package && !graph.modules[*child].exposed {
+            continue;
+        }
+        candidates.push((
+            name,
+            GlobCandidate {
+                target: ImportTarget::Module { module: *child },
+                glob,
+                declaration_span: graph.modules[*child].declaration_span,
+            },
+        ));
+    }
+}
+
+fn glob_target_not_members(dcx: &DiagCtxt, interner: &Interner, span: Span, name: Symbol) {
+    dcx.error(format!(
+        "`{}` does not expose any names to a glob",
+        interner.resolve(name)
+    ))
+    .code(codes::E2104.diag_code())
+    .primary(span, "this target is not a module or enum")
+    .help("write `use path::module::*;` or `use path::Enum::*;`")
+    .emit();
 }
 
 fn resolve_leaf(
@@ -429,6 +662,33 @@ fn non_enum_variant_prefix(
     }
 }
 
+fn module_target_reachable(
+    graph: &ModuleGraph,
+    package: PackageId,
+    target: ModuleId,
+    export: Option<crate::module::ExportBinding>,
+    span: Span,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+) -> bool {
+    if !export_reachable(graph, package, export, span, dcx, interner) {
+        return false;
+    }
+    let target_package = graph.modules[target].package;
+    if target_package != package && !graph.modules[target].exposed {
+        dcx.error(format!(
+            "the module `{}` is not part of the public API",
+            graph.modules[target].path.display(interner)
+        ))
+        .code(codes::E2080.diag_code())
+        .primary(span, "this import reaches a private module")
+        .help("expose the module in `[package.api]`, or keep the import inside its package")
+        .emit();
+        return false;
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bind_module(
     graph: &ModuleGraph,
@@ -442,21 +702,10 @@ fn bind_module(
     dcx: &DiagCtxt,
     interner: &Interner,
 ) {
-    if !export_reachable(graph, package, export, leaf.span, dcx, interner) {
+    if !module_target_reachable(graph, package, target, export, leaf.span, dcx, interner) {
         return;
     }
     let target_package = graph.modules[target].package;
-    if target_package != package && !graph.modules[target].exposed {
-        dcx.error(format!(
-            "the module `{}` is not part of the public API",
-            graph.modules[target].path.display(interner)
-        ))
-        .code(codes::E2080.diag_code())
-        .primary(leaf.span, "this import reaches a private module")
-        .help("expose the module in `[package.api]`, or keep the import inside its package")
-        .emit();
-        return;
-    }
     let visibility = if target_package == package {
         Visibility::Internal
     } else {
@@ -476,6 +725,69 @@ fn bind_module(
     );
 }
 
+/// Why a name cannot be reached from an importing module.
+#[derive(Clone, Copy)]
+enum VisibilityFailure {
+    ExportInternal,
+    ExportNotExposed,
+    NotPublic,
+    ModuleNotExposed,
+    Private,
+}
+
+/// Returns why `target_module`'s name is invisible, without reporting.
+fn visibility_failure(
+    graph: &ModuleGraph,
+    package: PackageId,
+    from: ModuleId,
+    target_module: ModuleId,
+    visibility: Visibility,
+    export: Option<crate::module::ExportBinding>,
+) -> Option<VisibilityFailure> {
+    if let Some(export) = export {
+        let owner = export.module;
+        let owner_package = graph.modules[owner].package;
+        if export.visibility == Visibility::Internal && owner_package != package {
+            return Some(VisibilityFailure::ExportInternal);
+        }
+        if owner_package != package && !graph.modules[owner].exposed {
+            return Some(VisibilityFailure::ExportNotExposed);
+        }
+    }
+    let target_package = graph.modules[target_module].package;
+    if target_package != package {
+        if visibility != Visibility::Public {
+            return Some(VisibilityFailure::NotPublic);
+        }
+        if !graph.modules[target_module].exposed {
+            return Some(VisibilityFailure::ModuleNotExposed);
+        }
+        return None;
+    }
+    if visibility != Visibility::Private {
+        return None;
+    }
+    if graph.modules[from]
+        .path
+        .starts_with(&graph.modules[target_module].path)
+    {
+        return None;
+    }
+    Some(VisibilityFailure::Private)
+}
+
+/// Returns whether a name is visible from `from`, without reporting.
+fn visibility_ok(
+    graph: &ModuleGraph,
+    package: PackageId,
+    from: ModuleId,
+    target_module: ModuleId,
+    visibility: Visibility,
+    export: Option<crate::module::ExportBinding>,
+) -> bool {
+    visibility_failure(graph, package, from, target_module, visibility, export).is_none()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn visible(
     graph: &ModuleGraph,
@@ -488,12 +800,35 @@ fn visible(
     dcx: &DiagCtxt,
     interner: &Interner,
 ) -> bool {
-    if !export_reachable(graph, package, export, item_span, dcx, interner) {
-        return false;
-    }
-    let target_package = graph.modules[target_module].package;
-    if target_package != package {
-        if visibility != Visibility::Public {
+    let Some(failure) = visibility_failure(graph, package, from, target_module, visibility, export)
+    else {
+        return true;
+    };
+    match failure {
+        VisibilityFailure::ExportInternal => {
+            dcx.error("the re-export is internal to its package")
+                .code(codes::E2072.diag_code())
+                .primary(
+                    item_span,
+                    "this re-export is not visible outside its package",
+                )
+                .help("use a public re-export, or keep the import inside the package")
+                .emit();
+        }
+        VisibilityFailure::ExportNotExposed => {
+            let owner = export
+                .expect("an export failure carries its export binding")
+                .module;
+            dcx.error(format!(
+                "the re-export module `{}` is not exposed",
+                graph.modules[owner].path.display(interner)
+            ))
+            .code(codes::E2080.diag_code())
+            .primary(item_span, "this re-export is not reachable")
+            .help("expose the module in `[package.api]`")
+            .emit();
+        }
+        VisibilityFailure::NotPublic => {
             dcx.error(format!(
                 "the item is `{}` and is not visible outside its package",
                 visibility.as_str()
@@ -502,9 +837,8 @@ fn visible(
             .primary(item_span, "declared here")
             .help("make the item `public`, or keep the import inside its package")
             .emit();
-            return false;
         }
-        if !graph.modules[target_module].exposed {
+        VisibilityFailure::ModuleNotExposed => {
             dcx.error(format!(
                 "the item is public, but the module `{}` is not exposed",
                 graph.modules[target_module].path.display(interner)
@@ -513,23 +847,17 @@ fn visible(
             .primary(item_span, "declared here")
             .help("expose the module in `[package.api]`")
             .emit();
-            return false;
         }
-        return true;
+        VisibilityFailure::Private => {
+            dcx.error("the item is private and is not visible from this module")
+                .code(codes::E2072.diag_code())
+                .primary(item_span, "declared here")
+                .help(
+                    "make the item `internal`, or import it from a module inside the declaring one",
+                )
+                .emit();
+        }
     }
-    if visibility != Visibility::Private {
-        return true;
-    }
-    let from_path = &graph.modules[from].path;
-    let target_path = &graph.modules[target_module].path;
-    if from_path.starts_with(target_path) {
-        return true;
-    }
-    dcx.error("the item is private and is not visible from this module")
-        .code(codes::E2072.diag_code())
-        .primary(item_span, "declared here")
-        .help("make the item `internal`, or import it from a module inside the declaring one")
-        .emit();
     false
 }
 

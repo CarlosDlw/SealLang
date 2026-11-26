@@ -80,6 +80,11 @@ pub enum UseSegment {
         /// The span of the name.
         span: Span,
     },
+    /// A trailing glob, such as `*` in `use module::*;`.
+    Glob {
+        /// The span of the `*`.
+        span: Span,
+    },
     /// A braced group, such as `{Circle, Polygon as Poly}`.
     Group {
         /// The grouped imports, in source order.

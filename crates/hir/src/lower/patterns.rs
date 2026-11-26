@@ -194,7 +194,7 @@ impl Lowering<'_> {
             };
         }
 
-        if let Some(ValueRes::Variant { adt, variant, .. }) = self.variant_res(name) {
+        if let Some(ValueRes::Variant { adt, variant, .. }) = self.variant_res(name, name_span) {
             let variant_def = self
                 .variant_definition_at(adt, variant)
                 .expect("a resolved variant belongs to its enum");
@@ -242,7 +242,7 @@ impl Lowering<'_> {
         name_span: Span,
         fields: VariantPatternFields,
     ) -> RawPatternKind {
-        let Some(definition) = self.type_def(type_name) else {
+        let Some(definition) = self.type_def(type_name, type_span) else {
             self.report_missing_pattern_type(type_name, type_span);
             self.discard_variant_fields(fields);
             return RawPatternKind::Error;
@@ -573,7 +573,7 @@ impl Lowering<'_> {
         fields: &[NamedPatternField],
         has_rest: bool,
     ) -> RawPatternKind {
-        let Some(definition) = self.type_def(name) else {
+        let Some(definition) = self.type_def(name, name_span) else {
             self.report_missing_pattern_type(name, name_span);
             for field in fields {
                 self.build_raw_pattern(field.pattern);

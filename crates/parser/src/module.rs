@@ -194,20 +194,38 @@ impl Parser<'_> {
         while self.at(TokenKind::ColonColon) {
             self.bump();
             if self.eat(TokenKind::Star) {
-                self.error(
-                    codes::E2076,
-                    self.previous_span(),
-                    "glob imports are not supported",
-                )
-                .help("import each name explicitly, for example `use a::b::{C, D};`")
-                .emit();
+                let span = self.previous_span();
+                path_end = span;
+                segments.push(UseSegment::Glob { span });
+                if self.at(TokenKind::ColonColon) {
+                    self.error(
+                        codes::E1005,
+                        self.current_span(),
+                        "a glob must be the last segment of an import path",
+                    )
+                    .help("remove the segments after `*`")
+                    .emit();
+                    self.skip_to_semicolon_or_item();
+                    incomplete_group = true;
+                } else if self.at(TokenKind::As) {
+                    self.error(
+                        codes::E1005,
+                        self.current_span(),
+                        "a glob cannot have an alias",
+                    )
+                    .help("remove `as ...`, or import the names explicitly")
+                    .emit();
+                    self.skip_to_semicolon_or_item();
+                    incomplete_group = true;
+                }
                 break;
             }
             if self.at(TokenKind::LBrace) {
                 let (group, closed) = self.parse_use_group();
                 path_end = match &group {
-                    UseSegment::Group { span, .. } => *span,
-                    UseSegment::Name { span, .. } => *span,
+                    UseSegment::Group { span, .. }
+                    | UseSegment::Glob { span }
+                    | UseSegment::Name { span, .. } => *span,
                 };
                 segments.push(group);
                 incomplete_group = !closed;
@@ -292,6 +310,18 @@ impl Parser<'_> {
 
         let mut items = Vec::new();
         while !self.is_eof() && !self.at(TokenKind::RBrace) && !self.at_group_boundary() {
+            if self.at(TokenKind::Star) {
+                self.error(
+                    codes::E1005,
+                    self.current_span(),
+                    "a glob cannot be combined with other names in an import group",
+                )
+                .help("write the glob as its own import, such as `use a::*;`")
+                .emit();
+                self.bump();
+                self.eat(TokenKind::Comma);
+                continue;
+            }
             if !matches!(self.current_kind(), TokenKind::Ident(_)) {
                 let found = self.describe(self.current_kind());
                 self.error(

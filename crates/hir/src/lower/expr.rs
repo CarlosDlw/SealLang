@@ -1,7 +1,7 @@
 //! Expression lowering.
 
 use seal_ast::{ExprId as AstExprId, ExprKind as AstExprKind, PrimitiveType};
-use seal_def::DefId;
+use seal_def::{DefId, ModuleId};
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
@@ -86,14 +86,14 @@ impl Lowering<'_> {
                 root_span,
                 args,
                 segments,
-            } => self.lower_path_multi(root, root_span, args.as_ref(), &segments, span),
+            } => self.lower_path_multi(root, root_span, args.as_ref(), &segments),
             AstExprKind::StructMulti {
                 root,
                 root_span,
                 args,
                 segments,
                 fields,
-            } => self.lower_struct_multi(root, root_span, args.as_ref(), &segments, &fields, span),
+            } => self.lower_struct_multi(root, root_span, args.as_ref(), &segments, &fields),
             AstExprKind::Unary { op, operand } => ExprKind::Unary {
                 op,
                 operand: self.lower_expr(operand),
@@ -470,13 +470,18 @@ impl Lowering<'_> {
                 name_span,
             );
         }
-        let Some(type_def) = self.type_def(type_name) else {
+        if self.type_def(type_name, type_span).is_none()
+            && let Some(module) = self.module_named(type_name, type_span)
+        {
+            return self.lower_module_item_value(module, name, name_span, function_args, None);
+        }
+        let Some(type_def) = self.type_def(type_name, type_span) else {
             if self.import_failed(type_name) {
                 return ExprKind::Error;
             }
             let missing = self.interner.resolve(type_name);
             if self
-                .trait_def(type_name)
+                .trait_def(type_name, type_span)
                 .is_some_and(|trait_def| self.hir.is_drop_trait(trait_def))
             {
                 self.error(
@@ -487,7 +492,7 @@ impl Lowering<'_> {
                 .help("the compiler runs `drop` when the value goes out of scope; remove this call")
                 .emit();
             } else if self
-                .trait_def(type_name)
+                .trait_def(type_name, type_span)
                 .is_some_and(|trait_def| self.hir.is_copy_trait(trait_def))
             {
                 self.error(
@@ -1010,7 +1015,8 @@ impl Lowering<'_> {
                 if self.scopes.lookup(name).is_some() {
                     return None;
                 }
-                let Some(ValueRes::Variant { adt, variant, def }) = self.value_res(name) else {
+                let Some(ValueRes::Variant { adt, variant, def }) = self.value_res(name, name_span)
+                else {
                     return None;
                 };
                 self.warn_deprecated(adt, name_span);
@@ -1052,7 +1058,7 @@ impl Lowering<'_> {
                 name,
                 name_span,
             } => {
-                let definition = self.type_def(type_name)?;
+                let definition = self.type_def(type_name, type_span)?;
                 if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
                     self.warn_deprecated(definition, type_span);
                 }
@@ -1100,7 +1106,7 @@ impl Lowering<'_> {
         if self.scopes.lookup(name).is_some() {
             return None;
         }
-        let ValueRes::Variant { adt, variant, def } = self.value_res(name)? else {
+        let ValueRes::Variant { adt, variant, def } = self.value_res(name, name_span)? else {
             return None;
         };
         self.warn_deprecated(adt, name_span);
@@ -2051,11 +2057,10 @@ impl Lowering<'_> {
         root_span: Span,
         args: Option<&seal_ast::GenericArgs>,
         segments: &[seal_ast::PathSegment],
-        span: Span,
     ) -> ExprKind {
         if let [last] = segments {
-            let module = self.module_named(root);
-            let is_type = self.type_def(root).is_some();
+            let module = self.module_named(root, root_span);
+            let is_type = self.type_def(root, root_span).is_some();
             if is_type && module.is_some() {
                 self.error(
                     codes::E2074,
@@ -2084,16 +2089,28 @@ impl Lowering<'_> {
         let Some((module, Some(last))) = self.resolve_module_path(root, root_span, segments) else {
             return ExprKind::Error;
         };
+        self.lower_module_item_value(module, last.name, last.name_span, last.args.as_ref(), args)
+    }
+
+    /// Lowers an item reached through a module-qualified path.
+    fn lower_module_item_value(
+        &mut self,
+        module: ModuleId,
+        name: Symbol,
+        name_span: Span,
+        function_args: Option<&seal_ast::GenericArgs>,
+        root_args: Option<&seal_ast::GenericArgs>,
+    ) -> ExprKind {
         if let Some((definition, export)) =
-            self.module_item(module, last.name, crate::module::Namespace::Value)
+            self.module_item(module, name, crate::module::Namespace::Value)
         {
-            if !self.export_reachable(export, last.name_span) {
+            if !self.export_reachable(export, name_span) {
                 return ExprKind::Error;
             }
-            if !self.require_visible(definition, last.name_span) {
+            if !self.require_visible(definition, name_span) {
                 return ExprKind::Error;
             }
-            self.warn_deprecated(definition, last.name_span);
+            self.warn_deprecated(definition, name_span);
             let res = match self.hir.definitions().kind(definition) {
                 seal_def::DefKind::Const => crate::Res::Const(definition),
                 seal_def::DefKind::Static | seal_def::DefKind::ExternStatic => {
@@ -2105,7 +2122,7 @@ impl Lowering<'_> {
                 crate::Res::Function(function) => self.own_generic_count(function),
                 _ => 0,
             };
-            let generic = last.args.as_ref().or(args);
+            let generic = function_args.or(root_args);
             let args = self.lower_expr_arguments(generic, expected);
             return ExprKind::Path {
                 res,
@@ -2114,42 +2131,42 @@ impl Lowering<'_> {
             };
         }
 
-        let name = self.interner.resolve(last.name);
+        let display = self.interner.resolve(name);
         if self
-            .module_item(module, last.name, crate::module::Namespace::Type)
+            .module_item(module, name, crate::module::Namespace::Type)
             .is_some()
         {
             self.error(
                 codes::E2010,
-                last.name_span,
-                format!("`{name}` is a type, not a value"),
+                name_span,
+                format!("`{display}` is a type, not a value"),
             )
             .help("construct it with a struct literal, or name a function")
             .emit();
         } else if self
-            .module_item(module, last.name, crate::module::Namespace::Trait)
+            .module_item(module, name, crate::module::Namespace::Trait)
             .is_some()
         {
             self.error(
                 codes::E2027,
-                last.name_span,
-                format!("`{name}` is a trait, not a value"),
+                name_span,
+                format!("`{display}` is a trait, not a value"),
             )
             .help("call one of its methods on a value of an implementing type")
             .emit();
-        } else if self.hir.child_module(module, last.name).is_some() {
+        } else if self.hir.child_module(module, name).is_some() {
             self.error(
                 codes::E2086,
-                span,
-                format!("`{name}` is a module, not a value"),
+                name_span,
+                format!("`{display}` is a module, not a value"),
             )
             .help("name an item inside the module")
             .emit();
         } else {
             self.error(
                 codes::E2002,
-                last.name_span,
-                format!("cannot find `{name}` in this module"),
+                name_span,
+                format!("cannot find `{display}` in this module"),
             )
             .help("check the path, or declare the item in the module")
             .emit();
@@ -2165,73 +2182,79 @@ impl Lowering<'_> {
         args: Option<&seal_ast::GenericArgs>,
         segments: &[seal_ast::PathSegment],
         fields: &[seal_ast::FieldInit],
-        span: Span,
     ) -> ExprKind {
         let initializers = self.lower_initializers(fields);
         let Some((module, Some(last))) = self.resolve_module_path(root, root_span, segments) else {
             return ExprKind::Error;
         };
+        self.lower_module_struct_value(
+            module,
+            last.name,
+            last.name_span,
+            last.args.as_ref().or(args),
+            initializers,
+        )
+    }
+
+    /// Lowers a struct literal reached through a module-qualified path.
+    fn lower_module_struct_value(
+        &mut self,
+        module: ModuleId,
+        name: Symbol,
+        name_span: Span,
+        type_args: Option<&seal_ast::GenericArgs>,
+        initializers: Vec<(Symbol, Span, HirExprId)>,
+    ) -> ExprKind {
         let Some((definition, export)) =
-            self.module_item(module, last.name, crate::module::Namespace::Type)
+            self.module_item(module, name, crate::module::Namespace::Type)
         else {
-            let name = self.interner.resolve(last.name);
+            let display = self.interner.resolve(name);
             if self
-                .module_item(module, last.name, crate::module::Namespace::Trait)
+                .module_item(module, name, crate::module::Namespace::Trait)
                 .is_some()
             {
                 self.error(
                     codes::E2027,
-                    last.name_span,
-                    format!("`{name}` is a trait, not a struct"),
+                    name_span,
+                    format!("`{display}` is a trait, not a struct"),
                 )
                 .help("build a value of a struct that implements it")
                 .emit();
             } else if self
-                .module_item(module, last.name, crate::module::Namespace::Value)
+                .module_item(module, name, crate::module::Namespace::Value)
                 .is_some()
             {
                 self.error(
                     codes::E2011,
-                    last.name_span,
-                    format!("`{name}` is a value, not a struct"),
+                    name_span,
+                    format!("`{display}` is a value, not a struct"),
                 )
                 .help("a struct literal starts with a struct name")
                 .emit();
             } else {
                 self.error(
                     codes::E2002,
-                    last.name_span,
-                    format!("cannot find type `{name}` in this module"),
+                    name_span,
+                    format!("cannot find type `{display}` in this module"),
                 )
                 .help("declare it with `struct`, or check the path")
                 .emit();
             }
-            let _ = span;
             return ExprKind::Error;
         };
-        if !self.export_reachable(export, last.name_span)
-            || !self.require_visible(definition, last.name_span)
+        if !self.export_reachable(export, name_span) || !self.require_visible(definition, name_span)
         {
             return ExprKind::Error;
         }
         if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
-            self.warn_deprecated(definition, last.name_span);
+            self.warn_deprecated(definition, name_span);
         }
-        let Some((definition, type_args)) = self.nominal_type_for_path(
-            definition,
-            last.args.as_ref().or(args),
-            last.name_span,
-            last.name_span,
-        ) else {
+        let Some((definition, type_args)) =
+            self.nominal_type_for_path(definition, type_args, name_span, name_span)
+        else {
             return ExprKind::Error;
         };
-        self.lower_struct_value(
-            definition,
-            last.name,
-            last.name_span,
-            type_args,
-            initializers,
-        )
+        self.lower_struct_value(definition, name, name_span, type_args, initializers)
     }
 
     fn lower_struct_literal(
@@ -2243,7 +2266,7 @@ impl Lowering<'_> {
     ) -> ExprKind {
         let initializers = self.lower_initializers(fields);
 
-        let Some(definition) = self.type_def(name) else {
+        let Some(definition) = self.type_def(name, name_span) else {
             if self.import_failed(name) {
                 return ExprKind::Error;
             }
@@ -2443,7 +2466,18 @@ impl Lowering<'_> {
     ) -> ExprKind {
         let initializers = self.lower_initializers(fields);
 
-        let Some(definition) = self.type_def(type_name) else {
+        if self.type_def(type_name, type_span).is_none()
+            && let Some(module) = self.module_named(type_name, type_span)
+        {
+            return self.lower_module_struct_value(
+                module,
+                name,
+                name_span,
+                type_args,
+                initializers,
+            );
+        }
+        let Some(definition) = self.type_def(type_name, type_span) else {
             if self.import_failed(type_name) {
                 return ExprKind::Error;
             }

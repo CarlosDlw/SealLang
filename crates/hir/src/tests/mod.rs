@@ -19,6 +19,7 @@ mod examples;
 mod fn_traits;
 mod for_loop;
 mod generics;
+mod glob_imports;
 mod globals;
 mod if_let;
 mod imports;

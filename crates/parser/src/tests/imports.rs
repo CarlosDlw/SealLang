@@ -41,6 +41,7 @@ fn absolute_imports_keep_every_segment() {
         .iter()
         .map(|segment| match segment {
             UseSegment::Name { name, .. } => fixture.symbol(*name),
+            UseSegment::Glob { .. } => panic!("unexpected glob"),
             UseSegment::Group { .. } => panic!("unexpected group"),
         })
         .collect();
@@ -81,16 +82,47 @@ fn a_whole_path_alias_is_recorded_with_its_own_span() {
 }
 
 #[test]
-fn glob_imports_are_rejected() {
-    for source in ["use geometry::*;", "use geometry::shapes::*;"] {
-        let fixture = Fixture::new(source);
-        let ast = fixture.parse();
-        assert_eq!(fixture.codes(), ["E2076"], "source: {source}");
-        assert!(matches!(
-            ast.item(ast.program().items()[0]).kind,
-            ItemKind::Use(_)
-        ));
-    }
+fn a_trailing_glob_is_its_own_segment() {
+    let (fixture, ast) = parse_clean("use geometry::shapes::*;");
+    let declaration = sole_use(&ast);
+    assert_eq!(declaration.path.segments.len(), 2);
+    let UseSegment::Name { name, .. } = &declaration.path.segments[0] else {
+        panic!("expected a named prefix");
+    };
+    assert_eq!(fixture.symbol(*name), "shapes");
+    let UseSegment::Glob { span } = &declaration.path.segments[1] else {
+        panic!("expected a trailing glob");
+    };
+    assert_eq!(fixture.text(*span), "*");
+    assert_eq!(fixture.text(declaration.path.span), "geometry::shapes::*");
+    assert_invariants(&fixture, &ast);
+}
+
+#[test]
+fn a_glob_inside_a_group_is_rejected_once() {
+    let fixture = Fixture::new("use geometry::{Circle, *};");
+    let ast = fixture.parse();
+    assert_eq!(fixture.codes(), ["E1005"]);
+    fixture.expect("E1005", "cannot be combined with other names");
+    assert_invariants(&fixture, &ast);
+}
+
+#[test]
+fn a_glob_before_another_segment_is_rejected_once() {
+    let fixture = Fixture::new("use geometry::*::Circle;");
+    let ast = fixture.parse();
+    assert_eq!(fixture.codes(), ["E1005"]);
+    fixture.expect("E1005", "must be the last segment");
+    assert_invariants(&fixture, &ast);
+}
+
+#[test]
+fn a_glob_alias_is_rejected_once() {
+    let fixture = Fixture::new("use geometry::* as all;");
+    let ast = fixture.parse();
+    assert_eq!(fixture.codes(), ["E1005"]);
+    fixture.expect("E1005", "cannot have an alias");
+    assert_invariants(&fixture, &ast);
 }
 
 #[test]

@@ -80,6 +80,27 @@ func main() -> i32 {
 }
 
 #[test]
+fn glob_imported_variant_constructors_produce_the_qualified_values() {
+    assert_runs(
+        "glob-imported-variant-constructors",
+        r#"
+use root::Option::*;
+
+enum Option<T> { Some(T), None }
+
+func main() -> i32 {
+  let present = Some(40);
+  let absent: Option<i32> = None;
+  let value = match present { Some(payload) => payload, None => 0 };
+  let empty = match absent { Some(_) => 1, None => 0 };
+  value + 2 + empty
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn imported_variant_constructors_produce_the_qualified_values() {
     assert_runs(
         "imported-variant-constructors",

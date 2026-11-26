@@ -44,7 +44,7 @@ pub(crate) fn resolve_reexports(
     dcx: &DiagCtxt,
     interner: &Interner,
 ) {
-    let pending = collect(graph, asts, interner);
+    let pending = collect(graph, asts, dcx, interner);
     let declared: FxHashSet<(ModuleId, Symbol)> = pending
         .iter()
         .filter_map(|entry| local_name(&entry.leaf).map(|(name, _)| (entry.module, name)))
@@ -113,6 +113,7 @@ pub(crate) fn resolve_reexports(
 fn collect(
     graph: &ModuleGraph,
     asts: &[(FileId, &seal_ast::Ast)],
+    dcx: &DiagCtxt,
     interner: &Interner,
 ) -> Vec<Pending> {
     let mut pending = Vec::new();
@@ -144,6 +145,14 @@ fn collect(
             }
             let visibility = visibility_from(visibility);
             for leaf in expand(&declaration.path) {
+                if let Some(span) = leaf.glob {
+                    dcx.error("a glob cannot be re-exported")
+                        .code(codes::E2107.diag_code())
+                        .primary(span, "this glob would publish an unstable set of names")
+                        .help("re-export each name explicitly, or publish the module itself")
+                        .emit();
+                    continue;
+                }
                 pending.push(Pending {
                     package,
                     module,

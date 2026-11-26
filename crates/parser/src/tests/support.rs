@@ -407,6 +407,7 @@ impl Reachability<'_> {
         for segment in &path.segments {
             match segment {
                 UseSegment::Name { span, .. } => self.assert_span(*span),
+                UseSegment::Glob { span } => self.assert_span(*span),
                 UseSegment::Group { items, span } => {
                     self.assert_span(*span);
                     for item in items {

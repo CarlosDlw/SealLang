@@ -364,6 +364,26 @@ pub enum ImportTarget {
     },
 }
 
+/// One glob import declaration in a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GlobEntry {
+    /// The span of the whole `use` declaration.
+    pub(crate) span: Span,
+    /// The span of the `*` segment.
+    pub(crate) glob_span: Span,
+}
+
+/// One name contributed by a glob import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GlobCandidate {
+    /// The canonical target the name denotes.
+    pub(crate) target: ImportTarget,
+    /// The index of the glob that contributed this candidate.
+    pub(crate) glob: usize,
+    /// The declaration span of the target, used for deterministic ordering.
+    pub(crate) declaration_span: Span,
+}
+
 /// One resolved import binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImportBinding {
@@ -386,6 +406,10 @@ pub struct ImportBinding {
 pub struct ImportTable {
     bindings: FxHashMap<Symbol, ImportBinding>,
     order: Vec<(Symbol, Span)>,
+    /// Glob declarations in source order.
+    globs: Vec<GlobEntry>,
+    /// Candidate names contributed by globs, keyed by local name.
+    glob_candidates: FxHashMap<Symbol, Vec<GlobCandidate>>,
     /// Local names whose import failed. They are not bindings, but later
     /// resolution must not report the same missing name again.
     poisoned: FxHashSet<Symbol>,
@@ -438,6 +462,42 @@ impl ImportTable {
         self.order.push((name, binding.span));
         self.bindings.insert(name, binding);
         true
+    }
+
+    /// Registers one glob declaration and returns its table index.
+    pub(crate) fn push_glob(&mut self, entry: GlobEntry) -> usize {
+        let index = self.globs.len();
+        self.globs.push(entry);
+        index
+    }
+
+    /// Adds one candidate contributed by a glob.
+    pub(crate) fn add_glob_candidate(&mut self, name: Symbol, candidate: GlobCandidate) {
+        self.glob_candidates
+            .entry(name)
+            .or_default()
+            .push(candidate);
+    }
+
+    /// Returns every candidate a glob contributes for `name`, sorted by
+    /// `(name, declaration span)` at insertion time.
+    #[inline]
+    pub(crate) fn glob_candidates(&self, name: Symbol) -> &[GlobCandidate] {
+        self.glob_candidates
+            .get(&name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Returns every glob declaration with its table index, in source order.
+    pub(crate) fn globs(&self) -> impl Iterator<Item = (usize, GlobEntry)> + '_ {
+        self.globs.iter().copied().enumerate()
+    }
+
+    /// Returns one glob declaration by table index.
+    #[inline]
+    pub(crate) fn glob(&self, index: usize) -> Option<GlobEntry> {
+        self.globs.get(index).copied()
     }
 }
 

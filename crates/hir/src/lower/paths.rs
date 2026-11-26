@@ -27,7 +27,7 @@ impl Lowering<'_> {
         path: &TraitPath,
         self_ty: TyId,
     ) -> Option<TraitRef> {
-        let Some(trait_def) = self.trait_def(path.name) else {
+        let Some(trait_def) = self.trait_def(path.name, path.name_span) else {
             let name = self.interner.resolve(path.name);
             if self.type_exists(path.name) {
                 self.error(
@@ -126,16 +126,16 @@ impl Lowering<'_> {
 
     /// Returns the module named by `name` in the current file, without
     /// reporting an error or marking an import used.
-    pub(super) fn module_named(&self, name: Symbol) -> Option<ModuleId> {
+    pub(super) fn module_named(&self, name: Symbol, span: Span) -> Option<ModuleId> {
         let package = self.hir.package(self.current_package);
         if let Some(module) = self.hir.child_module(package.root, name) {
             return Some(module);
         }
-        if let Some(table) = self.imports.get(self.current_file)
-            && let Some(crate::module::ImportTarget::Module { module }) =
-                table.get(name).map(|binding| binding.target)
-        {
+        if let Some(module) = self.imported_module(name, span) {
             return Some(module);
+        }
+        if self.glob_ambiguous(name) {
+            return None;
         }
         package
             .dependencies
@@ -158,7 +158,7 @@ impl Lowering<'_> {
             }
             return self.module_if_reachable(module, span);
         }
-        if let Some(module) = self.imported_module(root) {
+        if let Some(module) = self.imported_module(root, span) {
             return Some(module);
         }
         if self.import_failed(root) {

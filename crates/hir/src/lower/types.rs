@@ -284,7 +284,7 @@ impl Lowering<'_> {
                     return self.hir.ty_ctxt().param_ty(param);
                 }
 
-                if let Some(definition) = self.type_def(symbol) {
+                if let Some(definition) = self.type_def(symbol, path.name_span) {
                     let span = self.ast.ty(ty).span;
                     return self.lower_type_definition(
                         definition,
