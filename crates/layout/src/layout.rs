@@ -460,10 +460,15 @@ impl<'a> LayoutCtxt<'a> {
             }
             TyKind::Infer(_) => return Err(LayoutError::Unknown(ty)),
             TyKind::Param(param) => return Err(LayoutError::Parameter(param)),
-            // The declaration says whether a projection is sized, but its
+            // The declaration says whether a projection is sized. Its
             // representation belongs to the definition, which monomorphization
-            // substitutes. Computing a size here would be a guess.
-            TyKind::Projection { .. } => return Err(LayoutError::Projection(ty)),
+            // substitutes: when the base and arguments are already concrete the
+            // definition decides, and a projection that still names a parameter
+            // has no representation to compute.
+            TyKind::Projection { .. } => match self.tcx.concrete_definition(ty) {
+                Some(definition) => self.layout_inner(definition, stack)?,
+                None => return Err(LayoutError::Projection(ty)),
+            },
             TyKind::Adt { adt, args } => {
                 let definition = self.tcx.adt(adt);
                 match definition.kind {
@@ -762,14 +767,35 @@ mod tests {
     }
 
     #[test]
-    fn an_unnormalized_projection_has_no_layout() {
+    fn a_concrete_projection_takes_the_layout_of_its_definition() {
         let ctxt = TyCtxt::new();
         let interner = Interner::new();
         let (_, projection) = associated(&ctxt, &interner, ctxt.int_ty(IntTy::I32));
         assert_eq!(
             LayoutCtxt::new(&ctxt, 64).layout_of(projection),
+            Ok(Layout::new(4, 4))
+        );
+    }
+
+    #[test]
+    fn a_parameter_rooted_projection_has_no_layout() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (self_ty, _) = associated(&ctxt, &interner, ctxt.int_ty(IntTy::I32));
+        let owner = def(310);
+        let parameter = ctxt.push_param(def(311), owner, 0, interner.intern("T"));
+        let parameter_ty = ctxt.param_ty(parameter);
+        let assoc = ctxt
+            .trait_def(def(300))
+            .expect("the trait exists")
+            .assoc_types[0]
+            .def;
+        let projection = ctxt.projection_ty(assoc, parameter_ty, ctxt.empty_substs());
+        assert_eq!(
+            LayoutCtxt::new(&ctxt, 64).layout_of(projection),
             Err(LayoutError::Projection(projection))
         );
+        assert_ne!(parameter_ty, self_ty);
     }
 
     #[test]

@@ -52,7 +52,7 @@ use seal_hash::FxHashMap;
 use seal_index::{Idx, IndexVec};
 use seal_mir::Body;
 pub use seal_ty::Instance;
-use seal_ty::TyId;
+use seal_ty::{TyCtxt, TyId};
 
 pub use collector::{
     MAX_DEPTH, MAX_GLUE_DEPTH, MAX_GLUES, MAX_INSTANCES, MAX_VTABLES, MonoItem, collect,
@@ -220,6 +220,16 @@ impl MonoProgram {
     #[inline]
     pub fn drop_glue_id(&self, ty: TyId) -> Option<DropGlueId> {
         self.drop_glue_ids.get(&ty).copied()
+    }
+
+    /// Returns the ID assigned to the glue that drops `ty`.
+    ///
+    /// An aggregate field keeps the projection its definition declares, while
+    /// collection files the glue under the type the implementation resolves it
+    /// to. A drop site therefore asks for the definition, not the projection.
+    #[inline]
+    pub fn drop_glue_id_for(&self, tcx: &TyCtxt, ty: TyId) -> Option<DropGlueId> {
+        self.drop_glue_id(tcx.concrete_definition(ty).unwrap_or(ty))
     }
 
     /// Returns `true` when the program contains no instances.

@@ -120,6 +120,81 @@ fn noalias_is_withheld_from_a_generic_exclusive_parameter() {
 }
 
 #[test]
+fn a_projection_typed_local_is_moved_once() {
+    // The declaration is the evidence for `Copy`: without it, `T::Item` is an
+    // ordinary value type, so the second move consumes a place that is empty.
+    let fixture = check_errors(
+        "trait Container { type Item; func take(self: *Self) -> Self::Item; }\n\n\
+         func twice<T: Container>(value: *T) -> T::Item {\n\
+           let item = value.take();\n\
+           let first = item;\n\
+           let second = item;\n\
+           second\n\
+         }\n",
+    );
+    fixture.expect("E5005", "moved");
+}
+
+#[test]
+fn a_copy_projection_is_reused_by_value() {
+    check_clean(
+        "trait Container { type Item: Copy; func take(self: *Self) -> Self::Item; }\n\n\
+         func twice<T: Container>(value: *T) -> T::Item {\n\
+           let item = value.take();\n\
+           let first = item;\n\
+           let second = item;\n\
+           first\n\
+         }\n",
+    );
+}
+
+#[test]
+fn a_projection_typed_local_is_not_proven_to_alias_nothing() {
+    // `T::Item` may be a reference or a raw pointer, so a body that holds one
+    // keeps the conservative answers and an exclusive parameter is not proven
+    // free of aliasing.
+    let fixture = Fixture::new(
+        "trait Container { type Item; func take(self: *Self) -> Self::Item; }\n\n\
+         func run<T: Container>(value: *mut T, item: *mut T::Item) -> i32 {\n\
+           let held = value.take();\n\
+           let other = item;\n\
+           0\n\
+         }\n",
+    );
+    let (hir, _mir, facts) = fixture.check_facts();
+    let run = function_owner(&fixture, &hir, "run");
+    assert!(
+        !facts.noalias_functions().contains(&run),
+        "a body that touches a projection keeps the conservative answer"
+    );
+
+    let tcx = hir.ty_ctxt();
+    let body = hir.body_of(run).expect("the body is lowered");
+    let held = body
+        .params
+        .iter()
+        .filter_map(|param| {
+            tcx.ref_parts(param.ty)
+                .map(|(_, pointee)| pointee)
+                .or_else(|| tcx.raw_parts(param.ty).map(|(_, pointee)| pointee))
+        })
+        .find(|pointee| matches!(tcx.kind(*pointee), seal_ty::TyKind::Projection { .. }))
+        .expect("one parameter points at the projection");
+    assert!(
+        tcx.contains_reference(held),
+        "a projection may hide a reference"
+    );
+    assert!(
+        tcx.contains_exclusive_reference(held),
+        "a projection may hide an exclusive reference"
+    );
+    assert!(
+        tcx.contains_raw_pointer(held),
+        "a projection may hide a raw pointer"
+    );
+}
+
+#[test]
 fn a_generic_reference_argument_is_checked_with_the_same_rules() {
     check_clean(
         "trait Peek { func peek(self: *Self) -> i32; }\n\n\

@@ -362,6 +362,12 @@ impl Lowering<'_> {
         let mut order = Vec::with_capacity(assoc_items.len());
         let mut seen: FxHashMap<Symbol, Span> = FxHashMap::default();
         for assoc_item in assoc_items {
+            // A declaration under a false configuration does not exist: the trait
+            // must not require an implementation for it, exactly like an inactive
+            // method declaration.
+            if !self.item_enabled(assoc_item) {
+                continue;
+            }
             let ItemKind::AssocTypeDecl(declaration) = &self.ast.item(assoc_item).kind else {
                 continue;
             };
@@ -1127,6 +1133,9 @@ impl Lowering<'_> {
                 }
                 continue;
             };
+            // Supplying the definition names the declaration, so a deprecated
+            // associated type warns once per implementation entry.
+            self.warn_deprecated(assoc, entry.name_span);
             match (entry.definition, entry.binding) {
                 (Some((definition, _)), Some((_, binding_span))) => {
                     let definition_span = entry

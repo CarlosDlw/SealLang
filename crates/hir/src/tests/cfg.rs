@@ -131,6 +131,48 @@ fn cfg_attributes_on_impl_methods_filter_each_method() {
 }
 
 #[test]
+fn cfg_attributes_on_associated_types_filter_each_declaration() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "trait Container {\n\
+           @cfg(feature(\"extra\")) type Present;\n\
+           @cfg(feature(\"off\")) type Hidden;\n\
+         }\n\
+         struct Value {}\n\
+         impl Container for Value { type Present = u8; }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(environment(&["extra"]));
+    fixture.assert_clean();
+    let declared = hir
+        .definitions()
+        .iter_enumerated()
+        .filter(|(_, data)| data.kind == DefKind::AssocType)
+        .map(|(_, data)| fixture.symbol(data.name))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        declared,
+        vec!["Present"],
+        "only the active declaration exists, so only it needs a definition"
+    );
+}
+
+#[test]
+fn an_inactive_associated_type_definition_does_not_satisfy_a_declaration() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "trait Container { type Item; }\n\
+         struct Value {}\n\
+         impl Container for Value {\n\
+           @cfg(feature(\"off\")) type Item = u8;\n\
+         }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(environment(&[]));
+    fixture.expect("E3126", "requires the associated type `Item`");
+}
+
+#[test]
 fn an_undeclared_environment_value_is_reported() {
     let fixture = Fixture::package(&[(
         "main.sl",

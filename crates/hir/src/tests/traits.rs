@@ -5,7 +5,9 @@ use seal_ty::{Bound, IntTy, RefKind, TyKind, UintTy};
 
 use crate::{ExprKind, ReceiverKind, Res, TraitMethodLookup};
 
-use super::support::{Fixture, assert_invariants, function, lower_clean, path_res, tail};
+use super::support::{
+    Fixture, PackageSpec, assert_invariants, function, lower_clean, path_res, tail,
+};
 
 const SHAPE: &str = "\
 struct Circle { radius: i32 } \
@@ -1025,6 +1027,101 @@ fn a_projection_with_two_candidate_traits_is_ambiguous() {
         codes.iter().any(|code| code == "E3129"),
         "the ambiguity is reported: {codes:?}"
     );
+}
+
+#[test]
+fn impls_that_differ_only_in_a_header_binding_overlap() {
+    // Two concrete implementations of one trait for one type are the duplicate
+    // family, whatever bindings they choose.
+    let fixture = Fixture::new(
+        "trait Container { type Item; } \
+         struct Bytes { value: u8 } \
+         impl Container<Item = u8> for Bytes { } \
+         impl Container<Item = i32> for Bytes { }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2021", "already");
+
+    // Two generic implementations whose headers unify are the overlap family:
+    // the binding is not part of the header, so it cannot make them disjoint.
+    let fixture = Fixture::new(
+        "trait Container { type Item; } \
+         struct Pair<T> { value: T } \
+         impl<T> Container<Item = u8> for Pair<T> { } \
+         impl<T> Container<Item = i32> for Pair<T> { }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2058", "overlaps");
+}
+
+#[test]
+fn a_header_binding_that_names_a_foreign_type_keeps_the_orphan_rule() {
+    // The binding is not part of the impl header, so it neither creates nor
+    // repairs an orphan violation: the local trait on a foreign type is legal.
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use app::Foreign;\n\
+             trait Container { type Item; }\n\
+             impl Container for u8 { type Item = Foreign; }\n\
+             func main() -> i32 { 0 }",
+        ),
+        (
+            "app.sl",
+            "module app;\ninternal struct Foreign { internal value: i32 }",
+        ),
+    ]);
+    let _ = fixture.lower_package();
+    fixture.assert_clean();
+
+    // Implementing a foreign trait for a foreign type is still the orphan error.
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use app::Foreign;\n\
+             use app::Marker;\n\
+             impl Marker for Foreign { }\n\
+             func main() -> i32 { 0 }",
+        ),
+        (
+            "app.sl",
+            "module app;\n\
+             internal struct Foreign { internal value: i32 }\n\
+             internal trait Marker { }",
+        ),
+    ]);
+    let _ = fixture.lower_package();
+    fixture.assert_clean();
+
+    // Across packages the decision is unchanged: the header decides, and a
+    // binding may name a type from the dependency.
+    let fixture = Fixture::from_packages(&[
+        PackageSpec {
+            name: "geometry",
+            files: &[(
+                "geometry.sl",
+                "public struct Point { public x: i32 }\n\
+                 public trait Marker { type Item; }",
+            )],
+            exposed: &[],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files: &[(
+                "main.sl",
+                "use geometry::Marker;\n\
+                 use geometry::Point;\n\
+                 struct Local { value: i32 }\n\
+                 impl Marker for Local { type Item = Point; }\n\
+                 func main() {}",
+            )],
+            exposed: &[],
+            dependencies: &[("geometry", 0)],
+        },
+    ]);
+    let _ = fixture.lower_packages();
+    fixture.assert_clean();
 }
 
 #[test]

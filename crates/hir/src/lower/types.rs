@@ -851,6 +851,9 @@ impl Lowering<'_> {
         }
         match declaring.as_slice() {
             [(trait_ref, assoc)] => {
+                // The declaration carries the deprecation, and naming it through
+                // a projection is the only way to use it.
+                self.warn_deprecated(*assoc, span);
                 self.hir
                     .ty_ctxt()
                     .projection_ty(*assoc, trait_ref.self_ty, trait_ref.args)

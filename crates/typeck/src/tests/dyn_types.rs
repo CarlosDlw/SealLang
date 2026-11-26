@@ -240,6 +240,75 @@ fn a_method_call_through_an_object_binding_returns_the_bound_type() {
 }
 
 #[test]
+fn an_object_method_with_an_exclusive_receiver_and_a_projection_dispatches() {
+    let source = "\
+        trait Container { \
+            type Item; \
+            func first(self: *Self) -> Self::Item; \
+            func reset(self: *mut Self) -> *mut Self::Item; \
+        } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+            func reset(self: *mut Bytes) -> *mut u8 { &mut (*self).value } \
+        } \
+        func read(object: *mut dyn Container<Item = u8>) -> u8 { \
+            let pointer = object.reset(); \
+            *pointer \
+        }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "read");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "u8"
+    );
+}
+
+#[test]
+fn a_supertrait_method_returning_a_self_projection_dispatches_through_dyn() {
+    let source = "\
+        trait Base { type Item; func first(self: *Self) -> Self::Item; } \
+        trait Child: Base<Item = u8> { } \
+        struct Bytes { value: u8 } \
+        impl Base for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+        } \
+        impl Child for Bytes { } \
+        func read(object: *dyn Child) -> u8 { object.first() }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "read");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "u8"
+    );
+}
+
+#[test]
+fn a_self_dependent_associated_bound_is_reported_once_per_use() {
+    let source = "\
+        trait Compare<T> { } \
+        trait Container { type Item: Compare<Self>; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { type Item = u8; } \
+        impl Compare<Bytes> for u8 { } \
+        struct Holder { first: *dyn Container<Item = u8>, second: *dyn Container<Item = u8> }";
+    let (fixture, _, _) = check_errors(source);
+    let diagnostics = fixture.diagnostics();
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .code()
+                .is_some_and(|code| code.as_str() == "E2065")
+        })
+        .map(seal_diagnostics::Diagnostic::message)
+        .collect();
+    assert_eq!(messages.len(), 2, "one report per dyn use: {messages:?}");
+}
+
+#[test]
 fn coercion_with_wrong_impl_arguments_is_e3046() {
     let source = "\
         trait Convert<T> { } \

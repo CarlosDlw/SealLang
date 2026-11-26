@@ -86,20 +86,25 @@ impl<'a> Solver<'a> {
             };
             self.collect_supertrait_goals(candidate, goal, &mut found);
         }
-        // A bound in the environment is itself a proof obligation already
-        // assumed for this body, and so is every supertrait it guarantees.
-        match found.len() {
-            0 => Proof::Missing,
-            1 => Proof::Proven,
-            _ => Proof::Ambiguous,
+        // A bound in the environment is itself a proof obligation already assumed
+        // for this body, and so is every supertrait it guarantees. Several bounds
+        // may reach the same goal (`T: Left + Right` where both extend `Base`):
+        // that is one proof, not an ambiguity, because the goal is one trait
+        // reference and every path delivers exactly that reference.
+        if found.is_empty() {
+            Proof::Missing
+        } else {
+            Proof::Proven
         }
     }
 
-    /// Adds `candidate` and its supertraits that structurally match `goal`.
+    /// Adds the trait reference that matches `goal`, found through `candidate`.
     ///
-    /// A goal with bindings is proven only by a bound with the same bindings: a
-    /// bare `T: Trait` is not evidence that `T: Trait<A = u8>`. The equality used
-    /// here includes the bindings, so a missing one is never silently accepted.
+    /// A goal with bindings is proven only by a reference with the same bindings:
+    /// a bare `T: Trait` is not evidence that `T: Trait<A = u8>`. The equality
+    /// used here includes the bindings, so a missing one is never silently
+    /// accepted. The match is recorded by its own reference, so a diamond of
+    /// supertraits contributes one entry instead of one per path.
     fn collect_supertrait_goals(
         &mut self,
         candidate: &TraitRef,
@@ -125,8 +130,8 @@ impl<'a> Solver<'a> {
             };
             if instantiated.trait_def == goal.trait_def && self.trait_refs_equal(instantiated, goal)
             {
-                if !found.contains(candidate) {
-                    found.push(*candidate);
+                if !found.contains(&instantiated) {
+                    found.push(instantiated);
                 }
                 return;
             }

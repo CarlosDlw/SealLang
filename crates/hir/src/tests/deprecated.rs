@@ -113,6 +113,44 @@ fn deprecated_warnings(fixture: &Fixture) -> Vec<seal_diagnostics::Diagnostic> {
 }
 
 #[test]
+fn a_deprecated_associated_type_warns_at_its_projection_and_its_definition() {
+    let fixture = Fixture::new(
+        "trait Container {\n\
+           @deprecated(since: \"0.2.0\")\n\
+           type Item;\n\
+         }\n\
+         struct Bytes { value: u8 }\n\
+         impl Container for Bytes { type Item = u8; }\n\
+         func read<T: Container>(value: *T) -> T::Item { value.first() }",
+    );
+    let hir = fixture.lower();
+    let warnings = deprecated_warnings(&fixture);
+    let messages: Vec<&str> = warnings
+        .iter()
+        .map(seal_diagnostics::Diagnostic::message)
+        .collect();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message.contains("`Item`"))
+            .count(),
+        2,
+        "the projection and the definition each name the declaration: {messages:?}"
+    );
+    let declaration = definition(&fixture, &hir, DefKind::AssocType, "Item");
+    assert_eq!(
+        fixture.symbol(
+            hir.definitions()
+                .get(declaration)
+                .deprecated
+                .expect("the declaration records its deprecation")
+                .since
+        ),
+        "0.2.0"
+    );
+}
+
+#[test]
 fn every_resolved_hir_use_warns_at_its_use_span() {
     let fixture = Fixture::new(
         "deprecated(since: \"0.2.0\", note: \"use new\", replacement: \"new\")\n\

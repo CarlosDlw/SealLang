@@ -389,7 +389,14 @@ fn check_concrete_type(
     match tcx.kind(ty) {
         TyKind::Param(_) => Err(ConcreteDefect::Parameter { ty, span }),
         TyKind::Infer(_) => Err(ConcreteDefect::Inference { ty, span }),
-        TyKind::Projection { .. } => Err(ConcreteDefect::Projection { ty, span }),
+        // A projection the implementation already resolves is not a residue: the
+        // definition is the type this instance stores, and an aggregate field can
+        // name one. What cannot pass is a projection still waiting for an
+        // argument, which is exactly what `concrete_definition` rejects.
+        TyKind::Projection { .. } => match tcx.concrete_definition(ty) {
+            Some(definition) => check_concrete_type(tcx, definition, span, visited),
+            None => Err(ConcreteDefect::Projection { ty, span }),
+        },
         TyKind::Ref { pointee, .. } => {
             check_pointee_metadata(tcx, ty, pointee, span)?;
             if matches!(tcx.kind(pointee), TyKind::Opaque { .. } | TyKind::FnSig(_)) {
@@ -493,7 +500,7 @@ impl crate::MonoMir {
                     StatementKind::DropInPlace { pointer, ty } => {
                         check_operand(tcx, instance, pointer)?;
                         check_type(tcx, instance, *ty)?;
-                        if tcx.needs_drop(*ty) && program.drop_glue_id(*ty).is_none() {
+                        if tcx.needs_drop(*ty) && program.drop_glue_id_for(tcx, *ty).is_none() {
                             return Err(MonoValidationError::MissingDropGlue { ty: *ty });
                         }
                     }
@@ -533,7 +540,7 @@ fn check_drop_site(
     place: &seal_mir::Place,
 ) -> Result<(), MonoValidationError> {
     let ty = seal_mir::place_ty(hir, body, place);
-    if hir.ty_ctxt().needs_drop(ty) && program.drop_glue_id(ty).is_none() {
+    if hir.ty_ctxt().needs_drop(ty) && program.drop_glue_id_for(hir.ty_ctxt(), ty).is_none() {
         return Err(MonoValidationError::MissingDropGlue { ty });
     }
     Ok(())
@@ -1173,7 +1180,10 @@ fn check_type(
     match tcx.kind(ty) {
         TyKind::Param(_) => Err(MonoValidationError::TypeParameter { instance }),
         TyKind::Infer(_) => Err(MonoValidationError::InferenceVariable { instance }),
-        TyKind::Projection { .. } => Err(MonoValidationError::ProjectionType { instance, ty }),
+        TyKind::Projection { .. } => match tcx.concrete_definition(ty) {
+            Some(definition) => check_type(tcx, instance, definition),
+            None => Err(MonoValidationError::ProjectionType { instance, ty }),
+        },
         TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
             check_type(tcx, instance, pointee)
         }

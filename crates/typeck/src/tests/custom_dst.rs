@@ -323,6 +323,58 @@ fn a_custom_dst_is_rejected_at_every_value_storage_boundary() {
 }
 
 #[test]
+fn a_projection_tail_unsizes_and_carries_length_metadata() {
+    let source = "
+        trait Container { type Item: ?Sized; }
+        struct Three {}
+        struct Slice {}
+        impl Container for Three { type Item = [i32; 3]; }
+        impl Container for Slice { type Item = [i32]; }
+        struct Tail<T: Container> { head: i32, tail: T::Item }
+        func convert(value: *Tail<Three>) -> *Tail<Slice> { value }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "convert");
+    assert!(
+        matches!(
+            results.coercion(tail(&hir, body)),
+            Some(Coercion::Unsized { .. })
+        ),
+        "the projection tail unsizes structurally"
+    );
+
+    // The concrete tail supplies a length word, so a raw length query is legal.
+    check_clean(source);
+    check_clean(
+        "
+        trait Container { type Item: ?Sized; }
+        struct Slice {}
+        impl Container for Slice { type Item = [i32]; }
+        struct Tail<T: Container> { head: i32, tail: T::Item }
+        func words(value: *raw Tail<Slice>) -> usize { value.len() }",
+    );
+
+    // Before monomorphization the metadata depends on the argument, so the same
+    // query through a parameter is rejected rather than assumed thin.
+    let (fixture, _, _) = check_errors(
+        "
+        trait Container { type Item: ?Sized; }
+        struct Tail<T: Container> { head: i32, tail: T::Item }
+        func words<T: Container>(value: *raw Tail<T>) -> usize { value.len() }",
+    );
+    fixture.expect("E3108", "concrete metadata");
+}
+
+#[test]
+fn only_a_trailing_projection_may_be_unsized() {
+    let (fixture, _, _) = check_errors(
+        "
+        trait Container { type Item: ?Sized; }
+        struct Wrong<T: Container> { tail: T::Item, head: i32 }",
+    );
+    fixture.expect("E3010", "a field cannot have the unsized type");
+}
+
+#[test]
 fn a_length_tail_is_required_for_raw_len() {
     let source = "
         trait Area { func area(self: *Self) -> i32; }

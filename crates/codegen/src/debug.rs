@@ -512,11 +512,16 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                     "an uninstantiated type parameter reached debug information",
                 ));
             }
-            TyKind::Projection { .. } => {
-                return Err(CodegenError::internal(
-                    "an unnormalized associated type reached debug information",
-                ));
-            }
+            // An aggregate field can name a projection the implementation
+            // resolves; its debug type is the definition's.
+            TyKind::Projection { .. } => match self.tcx.concrete_definition(ty) {
+                Some(definition) => return self.di_type(definition),
+                None => {
+                    return Err(CodegenError::internal(
+                        "an unnormalized associated type reached debug information",
+                    ));
+                }
+            },
         };
         self.types.borrow_mut().insert(ty, created);
         Ok(created)

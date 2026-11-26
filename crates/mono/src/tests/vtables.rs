@@ -92,6 +92,56 @@ fn two_concrete_types_produce_two_vtables() {
 }
 
 #[test]
+fn objects_that_differ_only_in_a_binding_get_distinct_symbols() {
+    // One implementation per type, so a second binding set can only be written
+    // as a key; the symbol has to keep the two apart anyway.
+    let source = "\
+        trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+        } \
+        func object(value: *Bytes) -> *dyn Container<Item = u8> { value }";
+    let (fixture, hir, _mir, program) = collect_clean(source);
+    assert_eq!(program.vtables().len(), 1);
+    let key = program.vtable(VtableId::from_usize(0)).key;
+    let tcx = hir.ty_ctxt();
+    let assoc = tcx
+        .trait_def(key.trait_ref.trait_def)
+        .expect("the principal trait exists")
+        .assoc_types[0]
+        .def;
+    let other_bindings = tcx.bindings(&[(assoc, tcx.int_ty(IntTy::I32))]);
+    let other = VtableKey {
+        concrete: key.concrete,
+        trait_ref: key.trait_ref.with_bindings(other_bindings),
+    };
+    assert_ne!(key.trait_ref.bindings, other.trait_ref.bindings);
+    assert_ne!(
+        vtable_name(&hir, fixture.interner(), &key),
+        vtable_name(&hir, fixture.interner(), &other),
+        "the symbol keeps the two objects apart"
+    );
+    assert_ne!(vtable_hash(&hir, &key), vtable_hash(&hir, &other));
+}
+
+#[test]
+fn an_identical_object_is_collected_once() {
+    let source = "\
+        trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+        } \
+        func first_object(value: *Bytes) -> *dyn Container<Item = u8> { value } \
+        func second_object(value: *Bytes) -> *dyn Container<Item = u8> { value }";
+    let (_fixture, _hir, _mir, program) = collect_clean(source);
+    assert_eq!(program.vtables().len(), 1, "the same object is one table");
+}
+
+#[test]
 fn two_traits_for_one_concrete_type_produce_two_vtables() {
     let source = "\
         struct Circle { radius: i32 } \

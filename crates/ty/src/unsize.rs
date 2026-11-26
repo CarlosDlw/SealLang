@@ -104,7 +104,11 @@ impl TyCtxt {
                 let target_tail = self.unsized_tail(target_adt, target_args)?;
                 let definition = self.adt(target_adt);
                 let source_tail_field = definition.fields.get(target_tail.field_index)?;
+                // A tail written as an associated type resolves to the definition
+                // this instance chose, so the structural comparison sees the same
+                // type the target's tail names.
                 let source_tail = self.substitute(source_tail_field.ty, source_args);
+                let source_tail = self.concrete_definition(source_tail).unwrap_or(source_tail);
                 let prefix_matches =
                     definition.fields[..target_tail.field_index]
                         .iter()

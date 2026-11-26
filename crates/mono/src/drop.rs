@@ -189,10 +189,13 @@ pub(crate) fn glue_shape(hir: &Hir, ty: TyId) -> Option<DropGlue> {
             destructor: None,
             children: GlueChildren::DynObject,
         }),
-        // A projection here means monomorphization left a type incomplete. It
-        // names no destructor, so no glue is recorded; the validation of the
-        // concrete body is what reports the defect.
-        TyKind::Projection { .. } => None,
+        // An aggregate field can name a projection its implementation resolves;
+        // its glue is the definition's. A projection that still names a
+        // parameter left monomorphization incomplete, so it names no destructor
+        // and the body validation reports the defect.
+        TyKind::Projection { .. } => tcx
+            .concrete_definition(ty)
+            .and_then(|definition| glue_shape(hir, definition)),
         _ => None,
     }
 }

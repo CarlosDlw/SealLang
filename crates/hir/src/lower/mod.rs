@@ -443,9 +443,12 @@ impl<'a> Lowering<'a> {
         self.lower_enums();
         self.lower_impl_assoc_types();
         self.lower_extern_declarations();
-        self.validate_aggregates();
         self.mark_compiler_wrappers();
         self.build_trait_definitions();
+        // Aggregate validation reads the sizedness, `Copy`, and drop answers of
+        // every field, and an associated type answers from its declaration, so
+        // the trait definitions have to exist first.
+        self.validate_aggregates();
         self.validate_supertraits();
         self.validate_coherence();
         self.validate_try_impls();

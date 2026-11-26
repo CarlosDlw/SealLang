@@ -207,6 +207,15 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         Ok(())
     }
 
+    /// Returns the declared glue that drops `ty`.
+    ///
+    /// An aggregate field names the projection its definition declares while
+    /// collection keys the glue by the type the implementation resolves it to.
+    fn drop_glue(&self, ty: TyId) -> Result<FunctionValue<'ctx>, CodegenError> {
+        let key = self.tcx.concrete_definition(ty).unwrap_or(ty);
+        self.drop_glues.function_for(key)
+    }
+
     /// Emits the glue call for one drop statement.
     ///
     /// A drop of a type that needs no destructor has no glue and no statement
@@ -217,7 +226,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         if !self.tcx.needs_drop(ty) {
             return Ok(());
         }
-        let glue = self.drop_glues.function_for(ty)?;
+        let glue = self.drop_glue(ty)?;
         let address = self.place_ptr(place)?;
         self.build(
             self.builder.build_call(glue, &[address.into()], "drop"),
@@ -240,6 +249,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         if !self.tcx.needs_drop(ty) {
             return Ok(());
         }
+        // A field place can name a projection the implementation defines; the
+        // pointee and its glue are the definition's.
+        let ty = self.tcx.concrete_definition(ty).unwrap_or(ty);
         let value = self.load_operand(pointer)?;
         let (data, metadata) = self.pointer_parts(value, ty)?;
         self.drop_glues.call(self.builder, ty, data, metadata)
@@ -264,7 +276,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         if !self.tcx.needs_drop(element) {
             return Ok(());
         }
-        let glue = self.drop_glues.function_for(element)?;
+        let glue = self.drop_glue(element)?;
         let address = self.place_ptr(place)?;
         let start = self.load_operand(from)?.into_int_value();
         let usize_type = self.mapper.usize_type()?;

@@ -463,6 +463,10 @@ impl Collector<'_> {
     ///
     /// The entry and its ID exist before any child is visited, so a type that
     /// reaches the same glue again stops instead of recursing forever.
+    ///
+    /// An aggregate field can name a projection its implementation resolves.
+    /// The glue belongs to the definition, which is also the key a drop site
+    /// asks for, so the definition replaces the projection here.
     fn request_glue_inner(
         &mut self,
         ty: TyId,
@@ -471,6 +475,7 @@ impl Collector<'_> {
         span: Span,
         required: bool,
     ) {
+        let ty = self.hir.ty_ctxt().concrete_definition(ty).unwrap_or(ty);
         if self.glue_ids.contains_key(&ty) {
             return;
         }

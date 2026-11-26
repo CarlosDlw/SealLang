@@ -347,9 +347,12 @@ impl TyCtxt {
                 Sizedness::Sized => PointerMetadata::Thin,
                 Sizedness::MaybeUnsized => PointerMetadata::Dependent(self.param_ty(param)),
             },
-            TyKind::Projection { assoc, .. } => match self.assoc_type_sizedness(assoc) {
-                Sizedness::Sized => PointerMetadata::Thin,
-                Sizedness::MaybeUnsized => PointerMetadata::Dependent(pointee),
+            TyKind::Projection { assoc, .. } => match self.concrete_projection(pointee) {
+                Some(definition) => self.pointer_metadata(definition),
+                None => match self.assoc_type_sizedness(assoc) {
+                    Sizedness::Sized => PointerMetadata::Thin,
+                    Sizedness::MaybeUnsized => PointerMetadata::Dependent(pointee),
+                },
             },
             TyKind::Adt { adt, args } => match self.unsized_tail(adt, args) {
                 Some(tail) => self.pointer_metadata(tail.field_ty),
@@ -386,6 +389,9 @@ impl TyCtxt {
         }
         let tail_index = definition.fields.len() - 1;
         let tail_ty = self.substitute(definition.fields[tail_index].ty, args);
+        // A tail written as an associated type is the type this instance chose,
+        // so every consumer of the tail sees the definition, not the projection.
+        let tail_ty = self.concrete_projection(tail_ty).unwrap_or(tail_ty);
         let prefix_sized = definition.fields[..tail_index].iter().all(|field| {
             let field_ty = self.substitute(field.ty, args);
             self.is_sized_inner(field_ty, &mut FxHashSet::default())
@@ -412,9 +418,10 @@ impl TyCtxt {
             TyKind::Str | TyKind::Dyn { .. } => true,
             TyKind::Slice { element } => self.is_sized_inner(element, &mut FxHashSet::default()),
             TyKind::Param(param) => self.param_sizedness(param) == Sizedness::MaybeUnsized,
-            TyKind::Projection { assoc, .. } => {
-                self.assoc_type_sizedness(assoc) == Sizedness::MaybeUnsized
-            }
+            TyKind::Projection { assoc, .. } => match self.concrete_projection(ty) {
+                Some(definition) => self.is_legal_tail_inner(definition, visiting),
+                None => self.assoc_type_sizedness(assoc) == Sizedness::MaybeUnsized,
+            },
             TyKind::Adt { adt, args } => self.unsized_tail_inner(adt, args, visiting).is_some(),
             _ => false,
         }
@@ -1497,10 +1504,14 @@ impl TyCtxt {
             TyKind::Param(param) => env.has_copy(param),
             // The declaration decides: `Copy` entails `Sized`, and lowering
             // rejects a definition that is not `Copy` for a `Copy` associated
-            // type before this query is used.
-            TyKind::Projection { assoc, .. } => self
-                .assoc_type_def(assoc)
-                .is_some_and(|declaration| declaration.has_copy()),
+            // type before this query is used. A concrete projection answers from
+            // the definition it resolves to.
+            TyKind::Projection { assoc, .. } => match self.concrete_projection(ty) {
+                Some(definition) => self.is_copy_inner(definition, env, visiting),
+                None => self
+                    .assoc_type_def(assoc)
+                    .is_some_and(|declaration| declaration.has_copy()),
+            },
             TyKind::Adt { adt, args } => {
                 // A closure is not a user aggregate: its environment is Copy
                 // exactly when type checking recorded that every capture is.
@@ -1566,10 +1577,13 @@ impl TyCtxt {
             | TyKind::Infer(_) => false,
             TyKind::Param(param) => self.param_sizedness(param) == Sizedness::Sized,
             // The declaration decides: a projection is sized unless it is
-            // declared `?Sized`, exactly like a generic parameter.
-            TyKind::Projection { assoc, .. } => {
-                self.assoc_type_sizedness(assoc) == Sizedness::Sized
-            }
+            // declared `?Sized`, exactly like a generic parameter. A projection
+            // whose base and arguments are concrete resolves to the definition,
+            // and that definition decides for this instance.
+            TyKind::Projection { assoc, .. } => match self.concrete_projection(ty) {
+                Some(definition) => self.is_sized_inner(definition, visiting),
+                None => self.assoc_type_sizedness(assoc) == Sizedness::Sized,
+            },
             // A function pointer is one machine word, whatever its signature
             // contains: the parameters and result describe calls, not storage.
             TyKind::FnPtr(_) => true,
@@ -1690,10 +1704,14 @@ impl TyCtxt {
         match self.kind(ty) {
             TyKind::Param(param) => !env.has_copy(param),
             // A `Copy` associated type cannot run a destructor; every other one
-            // may, because the definition is only known per implementation.
-            TyKind::Projection { assoc, .. } => !self
-                .assoc_type_def(assoc)
-                .is_some_and(|declaration| declaration.has_copy()),
+            // may, because the definition is only known per implementation. A
+            // concrete projection asks the definition it resolves to.
+            TyKind::Projection { assoc, .. } => match self.concrete_projection(ty) {
+                Some(definition) => self.needs_drop_inner(definition, env, visiting),
+                None => !self
+                    .assoc_type_def(assoc)
+                    .is_some_and(|declaration| declaration.has_copy()),
+            },
             TyKind::Array { element, .. } | TyKind::Slice { element } => {
                 self.needs_drop_inner(element, env, visiting)
             }
@@ -1742,6 +1760,36 @@ impl TyCtxt {
             TyKind::Dyn { .. } => true,
             _ => false,
         }
+    }
+
+    /// Returns the type a projection names when nothing is left to substitute.
+    ///
+    /// This is the answer for a query that compares types structurally: unsizing,
+    /// layout, and the property queries. It returns `None` for a projection that
+    /// still contains a declared parameter or an inference variable, which stays
+    /// unresolved until it is substituted.
+    pub fn concrete_definition(&self, ty: TyId) -> Option<TyId> {
+        self.concrete_projection(ty)
+    }
+
+    /// Returns the definition of a projection that names no declared parameter.
+    ///
+    /// A property query answers from the declaration, which is the only sound
+    /// rule while the argument is unknown. When the base and the arguments are
+    /// concrete, the definition is already knowable, so the query answers from it
+    /// instead: a struct whose `?Sized` tail an implementation fills with an array
+    /// is sized in that instance, and layout has to see that.
+    ///
+    /// The result is only accepted when normalization fully resolves the
+    /// projection. A base or an argument that still contains an inference
+    /// variable falls back to the declaration, exactly like a parameter does.
+    fn concrete_projection(&self, ty: TyId) -> Option<TyId> {
+        if !matches!(self.kind(ty), TyKind::Projection { .. }) || self.contains_param(ty) {
+            return None;
+        }
+        let normalized = self.normalize(ty, &ParamEnv::new());
+        (normalized.status == crate::NormalizeStatus::Resolved && normalized.ty != ty)
+            .then_some(normalized.ty)
     }
 
     /// Returns `true` if `ty` is, or contains by value, a reference.

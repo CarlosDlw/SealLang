@@ -99,21 +99,20 @@ fn a_projection_that_survives_monomorphization_is_rejected() {
         .expect("the trait is lowered")
         .assoc_types[0]
         .def;
-    let bytes = hir.ty_ctxt().adt_ty(
-        hir.adt(
-            hir.definitions()
-                .iter_enumerated()
-                .find(|(_, data)| {
-                    data.kind == seal_def::DefKind::Struct && fixture.symbol(data.name) == "Bytes"
-                })
-                .map(|(id, _)| id)
-                .expect("the struct is declared"),
-        )
-        .expect("the struct is an aggregate"),
-    );
+    // A projection that still names the parameter has no definition: this is the
+    // residue monomorphization must never leave behind. A projection rooted at a
+    // concrete type is resolved by its implementation and is a valid storage
+    // type instead.
+    let owner = mono.instance.def;
+    let parameter = hir
+        .flattened_generics(owner)
+        .first()
+        .expect("read is generic")
+        .param;
+    let parameter_ty = hir.ty_ctxt().param_ty(parameter);
     let projection = hir
         .ty_ctxt()
-        .projection_ty(assoc, bytes, hir.ty_ctxt().empty_substs());
+        .projection_ty(assoc, parameter_ty, hir.ty_ctxt().empty_substs());
     mono.body.locals[Body::return_local()].ty = projection;
     let malformed = program_with(mono);
     let rejected = malformed.validate(&hir);

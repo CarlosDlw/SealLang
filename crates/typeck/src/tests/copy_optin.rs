@@ -243,6 +243,77 @@ fn a_conditional_wrapper_is_copy_inside_a_generic_body() {
 }
 
 #[test]
+fn a_copy_associated_type_is_copied_by_value() {
+    // The declaration is the evidence: `Item: Copy` makes the projection copyable
+    // in a generic body, which the checker cannot learn from an implementation.
+    check_clean(
+        "trait Container { type Item: Copy; func take(self: *Self) -> Self::Item; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { type Item = u8; func take(self: *Bytes) -> u8 { (*self).value } } \
+         func twice<T: Container>(value: *T) -> i32 { \
+           let item = value.take(); \
+           let first = item; \
+           let second = item; \
+           0 \
+         } \
+         func main() -> i32 { let bytes = Bytes { value: 1 }; twice(&bytes) }",
+    );
+}
+
+#[test]
+fn a_copy_projection_is_copy_inside_an_aggregate() {
+    check_clean(
+        "trait Container { type Item: Copy; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { type Item = u8; } \
+         struct Pair<T: Container> { left: T::Item, right: T::Item } \
+         impl<T: Container> Copy for Pair<T> {} \
+         func reuse<T: Container>(pair: Pair<T>) -> i32 { \
+           let copy = pair; \
+           let again = pair; \
+           0 \
+         }",
+    );
+}
+
+#[test]
+fn a_projection_that_runs_a_destructor_cannot_be_a_union_field() {
+    // A `Copy` declaration keeps the field dropless, which is the union rule.
+    check_clean(
+        "trait Container { type Item: Copy; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { type Item = u8; } \
+         union Slot { value: <Bytes as Container>::Item }",
+    );
+
+    let (fixture, _, _) = check_errors(
+        "trait Holder { type Item; } \
+         struct Token { value: i32 } \
+         impl Drop for Token { func drop(self: *mut Token) {} } \
+         impl Holder for Token { type Item = Token; } \
+         union Bad { value: <Token as Holder>::Item }",
+    );
+    fixture.expect("E2112", "may run a destructor");
+}
+
+#[test]
+fn a_projection_local_is_dropped_at_the_end_of_its_scope() {
+    // A parameter-rooted projection is conservatively droppable before
+    // monomorphization, so the local takes part in drop elaboration like any
+    // other value and the concrete instance decides what runs.
+    check_clean(
+        "trait Container { type Item; func take(self: *Self) -> Self::Item; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { type Item = u8; func take(self: *Bytes) -> u8 { (*self).value } } \
+         func scoped<T: Container>(value: *T) -> i32 { \
+           let item = value.take(); \
+           0 \
+         } \
+         func main() -> i32 { let bytes = Bytes { value: 1 }; scoped(&bytes) }",
+    );
+}
+
+#[test]
 fn copy_cannot_be_used_as_a_type() {
     let (fixture, _, _) = check_errors("func take(value: Copy) {}");
     fixture.expect("E2027", "is a trait, not a type");

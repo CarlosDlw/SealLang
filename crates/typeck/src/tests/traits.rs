@@ -101,6 +101,76 @@ fn a_call_that_violates_a_bound_binding_is_rejected() {
 }
 
 #[test]
+fn only_the_qualified_form_resolves_between_two_traits() {
+    let ambiguous = "\
+        trait Left { type Item; func left(self: *Self) -> Self::Item; } \
+        trait Right { type Item; func right(self: *Self) -> Self::Item; } \
+        func pick<T: Left + Right>(value: *T) -> T::Item { value.left() }";
+    let fixture = Fixture::new(ambiguous);
+    let _ = fixture.check(64);
+    fixture.expect("E3129", "is ambiguous");
+
+    let qualified = "\
+        trait Left { type Item; func left(self: *Self) -> Self::Item; } \
+        trait Right { type Item; func right(self: *Self) -> Self::Item; } \
+        func pick<T: Left + Right>(value: *T) -> <T as Left>::Item { value.left() } \
+        func call(value: *Bytes) -> u8 { pick(value) } \
+        struct Bytes { value: u8 } \
+        impl Left for Bytes { type Item = u8; func left(self: *Bytes) -> u8 { (*self).value } } \
+        impl Right for Bytes { type Item = i32; func right(self: *Bytes) -> i32 { 0 } }";
+    check_clean(qualified);
+}
+
+#[test]
+fn a_diamond_names_one_declaration_and_a_shadowing_supertrait_two() {
+    // The diamond reaches `Base` once, so the shorthand is not ambiguous.
+    check_clean(
+        "trait Base { type Item; func item(self: *Self) -> Self::Item; } \
+         trait Left: Base { } \
+         trait Right: Base { } \
+         func read<T: Left + Right>(value: *T) -> T::Item { value.item() }",
+    );
+
+    // A supertrait that redeclares the same name is a second declaration.
+    let fixture = Fixture::new(
+        "trait Base { type Item; } \
+         trait Sub: Base { type Item; } \
+         func read<T: Sub>(value: *T) -> T::Item { value.item() }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E3129", "is ambiguous");
+}
+
+#[test]
+fn each_cycle_reports_exactly_one_diagnostic() {
+    let cases = [
+        (
+            "trait Container { type Item; } \
+             struct Bytes { value: u8 } \
+             impl Container for Bytes { type Item = Self::Item; }",
+            "E3129",
+        ),
+        (
+            "trait Container { type Item; type Other; } \
+             struct Bytes { value: u8 } \
+             impl Container for Bytes { type Item = Self::Other; type Other = Self::Item; }",
+            "E3129",
+        ),
+        ("trait Left: Right { } trait Right: Left { }", "E2064"),
+    ];
+    for (source, code) in cases {
+        let fixture = Fixture::new(source);
+        let _ = fixture.check(64);
+        let codes = fixture.codes();
+        assert_eq!(
+            codes.iter().filter(|candidate| *candidate == code).count(),
+            1,
+            "one cycle is one {code}: {codes:?}"
+        );
+    }
+}
+
+#[test]
 fn a_projection_over_a_concrete_type_without_an_implementation_is_one_diagnostic() {
     let source = "\
         trait Container { type Item; } \

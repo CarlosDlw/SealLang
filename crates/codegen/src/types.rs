@@ -190,15 +190,20 @@ impl<'ctx> TypeMapper<'ctx> {
     /// Returns the LLVM type of `ty`.
     pub(crate) fn basic(&self, ty: TyId) -> Result<BasicTypeEnum<'ctx>, CodegenError> {
         let basic = match self.tcx.kind(ty) {
-            // Monomorphization replaces every projection with the type the
-            // implementation chooses, so a survivor is an internal invariant
-            // violation, never a user error.
-            TyKind::Projection { .. } => {
-                return Err(CodegenError::internal(format!(
-                    "associated type `{}` reached code generation unnormalized",
-                    self.tcx.display(ty)
-                )));
-            }
+            // Monomorphization normalizes every type an instance body names, but
+            // an aggregate field keeps the projection its definition declares.
+            // The implementation answers for it, so code generation lays the
+            // field out as the definition. Only a projection still waiting for an
+            // argument is an internal invariant violation.
+            TyKind::Projection { .. } => match self.tcx.concrete_definition(ty) {
+                Some(definition) => return self.basic(definition),
+                None => {
+                    return Err(CodegenError::internal(format!(
+                        "associated type `{}` reached code generation unnormalized",
+                        self.tcx.display(ty)
+                    )));
+                }
+            },
             TyKind::Bool => BasicTypeEnum::IntType(self.context.bool_type()),
             TyKind::Char => BasicTypeEnum::IntType(self.context.i32_type()),
             TyKind::Int(int) => BasicTypeEnum::IntType(self.integer(int.bits())?),
