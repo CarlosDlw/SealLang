@@ -9,13 +9,13 @@
 use std::path::Path;
 
 use seal_api::{
-    ApiDeprecation, ApiField, ApiGenericParam, ApiImplementation, ApiItem, ApiLayout, ApiModule,
-    ApiSnapshot, ApiVariant,
+    ApiAssociatedType, ApiDeprecation, ApiField, ApiGenericParam, ApiImplementation, ApiItem,
+    ApiLayout, ApiModule, ApiSnapshot, ApiVariant,
 };
 use seal_def::{DefId, DefKind, Visibility};
 use seal_hir::Hir;
 use seal_session::Session;
-use seal_ty::{AdtId, AdtKind, TyId, TyKind};
+use seal_ty::{AdtId, AdtKind, Bound, TraitRef, TyId, TyKind};
 
 use crate::cli::plan::path_string;
 
@@ -136,6 +136,7 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
         cfg,
         signature: None,
         generics: generics(session, hir, def),
+        associated_types: Vec::new(),
         fields: Vec::new(),
         variants: Vec::new(),
         docs: crate::doc_text::render(session.source_map(), data.doc_span, session.interner()),
@@ -157,6 +158,9 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
             item.signature = hir
                 .type_alias_target(def)
                 .map(|ty| format!("= {}", display(session, hir, ty)));
+        }
+        DefKind::Trait => {
+            item.associated_types = associated_types(session, hir, def);
         }
         DefKind::Variant => {
             let parent = data
@@ -207,6 +211,66 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
         _ => {}
     }
     Some(item)
+}
+
+fn associated_types(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiAssociatedType> {
+    let Some(trait_def) = hir.trait_definition(def) else {
+        return Vec::new();
+    };
+    trait_def
+        .assoc_types
+        .iter()
+        .map(|assoc_type| ApiAssociatedType {
+            name: session.interner().resolve(assoc_type.name).to_owned(),
+            bounds: assoc_type
+                .bounds
+                .iter()
+                .map(|bound| bound_text(session, hir, *bound))
+                .collect(),
+        })
+        .collect()
+}
+
+/// Renders one declared bound without the parameter name.
+fn bound_text(session: &Session, hir: &Hir, bound: Bound) -> String {
+    match bound {
+        Bound::Copy => "Copy".to_owned(),
+        Bound::Sized { relaxed: false } => "Sized".to_owned(),
+        Bound::Sized { relaxed: true } => "?Sized".to_owned(),
+        Bound::Trait(trait_ref) => trait_ref_text(session, hir, trait_ref),
+    }
+}
+
+/// Renders a trait reference with its arguments and equality bindings.
+fn trait_ref_text(session: &Session, hir: &Hir, trait_ref: TraitRef) -> String {
+    let ty_ctxt = hir.ty_ctxt();
+    let name = session
+        .interner()
+        .resolve(hir.definitions().get(trait_ref.trait_def).name);
+    let mut arguments: Vec<String> = ty_ctxt
+        .substs_args(trait_ref.args)
+        .into_iter()
+        .map(|ty| display(session, hir, ty))
+        .collect();
+    arguments.extend(
+        ty_ctxt
+            .bindings_entries(trait_ref.bindings)
+            .into_iter()
+            .map(|(assoc, ty)| {
+                format!(
+                    "{} = {}",
+                    session
+                        .interner()
+                        .resolve(hir.definitions().get(assoc).name),
+                    display(session, hir, ty)
+                )
+            }),
+    );
+    if arguments.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}<{}>", arguments.join(", "))
+    }
 }
 
 fn generics(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiGenericParam> {
@@ -308,6 +372,7 @@ fn implementations(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiImplement
         implementations.push(ApiImplementation {
             trait_name: None,
             methods,
+            associated_types: Vec::new(),
         });
     }
     for implementation in hir.trait_impls() {
@@ -328,6 +393,19 @@ fn implementations(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiImplement
                 .methods
                 .iter()
                 .map(|(name, _)| session.interner().resolve(*name).to_owned())
+                .collect(),
+            associated_types: implementation
+                .assoc_types
+                .iter()
+                .map(|(assoc, ty)| {
+                    format!(
+                        "{} = {}",
+                        session
+                            .interner()
+                            .resolve(hir.definitions().get(*assoc).name),
+                        display(session, hir, *ty)
+                    )
+                })
                 .collect(),
         });
     }

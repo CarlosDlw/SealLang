@@ -12,7 +12,8 @@ use serde::Serialize;
 
 use crate::error::{ApiError, ApiResult};
 use crate::snapshot::{
-    ApiField, ApiGenericParam, ApiImplementation, ApiItem, ApiSnapshot, ApiVariant,
+    ApiAssociatedType, ApiField, ApiGenericParam, ApiImplementation, ApiItem, ApiSnapshot,
+    ApiVariant,
 };
 
 /// The smallest version bump a change requires.
@@ -202,6 +203,12 @@ fn compare_item(previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
         ));
     }
     compare_generics(&key, &previous.generics, &next.generics, diff);
+    compare_associated_types(
+        &key,
+        &previous.associated_types,
+        &next.associated_types,
+        diff,
+    );
     if previous.cfg != next.cfg {
         diff.breaking.push(Change::new(
             "cfg-changed",
@@ -362,14 +369,21 @@ fn compare_generics(
     }
 }
 
+/// The observable surface of one implementation, merged by trait name.
+#[derive(Default)]
+struct ImplementationSurface<'a> {
+    methods: BTreeSet<&'a str>,
+    associated_types: std::collections::BTreeMap<&'a str, &'a str>,
+}
+
 fn compare_implementations(key: &str, previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
     let previous_impls = implementation_map(&previous.implementations);
     let next_impls = implementation_map(&next.implementations);
-    for (name, methods) in &previous_impls {
+    for (name, surface) in &previous_impls {
         match next_impls.get(name) {
-            Some(next_methods) => {
-                for method in methods {
-                    if !next_methods.contains(method) {
+            Some(next_surface) => {
+                for method in &surface.methods {
+                    if !next_surface.methods.contains(method) {
                         diff.breaking.push(Change::new(
                             "method-removed",
                             format!("{key}::{name}::{method}"),
@@ -377,12 +391,40 @@ fn compare_implementations(key: &str, previous: &ApiItem, next: &ApiItem, diff: 
                         ));
                     }
                 }
-                for method in next_methods {
-                    if !methods.contains(method) {
+                for method in &next_surface.methods {
+                    if !surface.methods.contains(method) {
                         diff.minor.push(Change::new(
                             "method-added",
                             format!("{key}::{name}::{method}"),
                             format!("the method `{method}` was added to `{key}`"),
+                        ));
+                    }
+                }
+                for (assoc, ty) in &surface.associated_types {
+                    match next_surface.associated_types.get(assoc) {
+                        Some(next_ty) if next_ty == ty => {}
+                        Some(next_ty) => diff.breaking.push(Change::new(
+                            "associated-type-binding-changed",
+                            format!("{key}::{name}::{assoc}"),
+                            format!(
+                                "the implementation `{name}` of `{key}` chose `{next_ty}` for `{assoc}` instead of `{ty}`"
+                            ),
+                        )),
+                        None => diff.breaking.push(Change::new(
+                            "associated-type-binding-removed",
+                            format!("{key}::{name}::{assoc}"),
+                            format!(
+                                "the implementation `{name}` of `{key}` no longer defines `{assoc}`"
+                            ),
+                        )),
+                    }
+                }
+                for assoc in next_surface.associated_types.keys() {
+                    if !surface.associated_types.contains_key(assoc) {
+                        diff.minor.push(Change::new(
+                            "associated-type-binding-added",
+                            format!("{key}::{name}::{assoc}"),
+                            format!("the implementation `{name}` of `{key}` now defines `{assoc}`"),
                         ));
                     }
                 }
@@ -407,19 +449,91 @@ fn compare_implementations(key: &str, previous: &ApiItem, next: &ApiItem, diff: 
 
 fn implementation_map(
     implementations: &[ApiImplementation],
-) -> std::collections::BTreeMap<String, std::collections::BTreeSet<&str>> {
-    let mut map: std::collections::BTreeMap<String, std::collections::BTreeSet<&str>> =
+) -> std::collections::BTreeMap<String, ImplementationSurface<'_>> {
+    let mut map: std::collections::BTreeMap<String, ImplementationSurface<'_>> =
         std::collections::BTreeMap::new();
     for implementation in implementations {
         let name = implementation
             .trait_name
             .clone()
             .unwrap_or_else(|| "inherent".to_owned());
-        map.entry(name)
-            .or_default()
+        let surface = map.entry(name).or_default();
+        surface
+            .methods
             .extend(implementation.methods.iter().map(String::as_str));
+        for binding in &implementation.associated_types {
+            let (assoc, ty) = binding
+                .split_once(" = ")
+                .expect("validated snapshots render every binding as `Name = Type`");
+            surface.associated_types.insert(assoc, ty);
+        }
     }
     map
+}
+
+fn compare_associated_types(
+    key: &str,
+    previous: &[ApiAssociatedType],
+    next: &[ApiAssociatedType],
+    diff: &mut ApiDiff,
+) {
+    let shared = previous.len().min(next.len());
+    for index in 0..shared {
+        let previous = &previous[index];
+        let next = &next[index];
+        let target = format!("{key}::{}", previous.name);
+        if previous.name != next.name {
+            diff.breaking.push(Change::new(
+                "associated-type-renamed",
+                target,
+                format!(
+                    "the associated type `{}` of `{key}` was renamed to `{}`",
+                    previous.name, next.name
+                ),
+            ));
+            continue;
+        }
+        if previous.bounds != next.bounds {
+            diff.breaking.push(Change::new(
+                "associated-type-bound-changed",
+                target,
+                format!(
+                    "the bounds of the associated type `{}` of `{key}` changed from `{}` to `{}`",
+                    previous.name,
+                    bounds_text(&previous.bounds),
+                    bounds_text(&next.bounds)
+                ),
+            ));
+        }
+    }
+    for assoc_type in &previous[shared..] {
+        diff.breaking.push(Change::new(
+            "associated-type-removed",
+            format!("{key}::{}", assoc_type.name),
+            format!(
+                "the associated type `{}` of `{key}` was removed; every use that named it stops compiling",
+                assoc_type.name
+            ),
+        ));
+    }
+    for assoc_type in &next[shared..] {
+        diff.breaking.push(Change::new(
+            "associated-type-added",
+            format!("{key}::{}", assoc_type.name),
+            format!(
+                "the associated type `{}` was added to `{key}`; every implementation must now define it",
+                assoc_type.name
+            ),
+        ));
+    }
+}
+
+fn bounds_text(bounds: &[String]) -> String {
+    if bounds.is_empty() {
+        "none".to_owned()
+    } else {
+        bounds.join(" + ")
+    }
 }
 
 fn compare_variant(key: &str, previous: &ApiVariant, next: &ApiVariant, diff: &mut ApiDiff) {
@@ -562,6 +676,7 @@ mod tests {
             cfg: None,
             signature: Some(signature.to_owned()),
             generics: Vec::new(),
+            associated_types: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -592,6 +707,7 @@ mod tests {
                 cfg: None,
                 signature: None,
                 generics: Vec::new(),
+                associated_types: Vec::new(),
                 fields: Vec::new(),
                 variants: vec![ApiVariant {
                     name: "On".to_owned(),
@@ -617,6 +733,7 @@ mod tests {
             cfg: None,
             signature: Some("Mode::On".to_owned()),
             generics: Vec::new(),
+            associated_types: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -709,6 +826,151 @@ mod tests {
         assert_eq!(renamed.breaking[0].kind, "generic-parameter-renamed");
     }
 
+    fn trait_snapshot(associated_types: &[(&str, &[&str])]) -> ApiSnapshot {
+        let mut snapshot = snapshot("1.0.0");
+        snapshot.items[0].name = "Container".to_owned();
+        snapshot.items[0].kind = "trait".to_owned();
+        snapshot.items[0].variants.clear();
+        snapshot.items[0].associated_types = associated_types
+            .iter()
+            .map(|(name, bounds)| ApiAssociatedType {
+                name: (*name).to_owned(),
+                bounds: bounds.iter().map(|bound| (*bound).to_owned()).collect(),
+            })
+            .collect();
+        snapshot
+    }
+
+    #[test]
+    fn adding_or_removing_an_associated_type_declaration_is_breaking() {
+        let added = check(
+            &trait_snapshot(&[("Item", &[])]),
+            &trait_snapshot(&[("Item", &[]), ("Extra", &[])]),
+        )
+        .unwrap();
+        assert_eq!(added.required_bump(), Bump::Major);
+        assert_eq!(added.breaking[0].kind, "associated-type-added");
+        assert!(
+            added.breaking[0]
+                .detail
+                .contains("every implementation must now define it")
+        );
+
+        let removed = check(
+            &trait_snapshot(&[("Item", &[]), ("Extra", &[])]),
+            &trait_snapshot(&[("Item", &[])]),
+        )
+        .unwrap();
+        assert_eq!(removed.required_bump(), Bump::Major);
+        assert_eq!(removed.breaking[0].kind, "associated-type-removed");
+    }
+
+    #[test]
+    fn renaming_an_associated_type_is_breaking() {
+        let diff = check(
+            &trait_snapshot(&[("Item", &[])]),
+            &trait_snapshot(&[("Value", &[])]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "associated-type-renamed");
+        assert!(diff.breaking[0].detail.contains("`Value`"));
+    }
+
+    #[test]
+    fn changing_an_associated_type_bound_is_breaking() {
+        let diff = check(
+            &trait_snapshot(&[("Item", &["Copy"])]),
+            &trait_snapshot(&[("Item", &["?Sized"])]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "associated-type-bound-changed");
+        assert!(diff.breaking[0].detail.contains("from `Copy` to `?Sized`"));
+
+        let added = check(
+            &trait_snapshot(&[("Item", &[])]),
+            &trait_snapshot(&[("Item", &["?Sized"])]),
+        )
+        .unwrap();
+        assert_eq!(added.breaking[0].kind, "associated-type-bound-changed");
+        assert!(added.breaking[0].detail.contains("from `none`"));
+    }
+
+    #[test]
+    fn an_unchanged_associated_type_needs_only_a_patch() {
+        let diff = check(
+            &trait_snapshot(&[("Item", &["?Sized"]), ("Target", &[])]),
+            &trait_snapshot(&[("Item", &["?Sized"]), ("Target", &[])]),
+        )
+        .unwrap();
+        assert!(diff.is_empty());
+        assert_eq!(diff.required_bump(), Bump::Patch);
+    }
+
+    fn implementation_snapshot(bindings: &[&str]) -> ApiSnapshot {
+        let mut snapshot = snapshot("1.0.0");
+        snapshot.items[0].implementations = vec![ApiImplementation {
+            trait_name: Some("Container".to_owned()),
+            methods: vec!["first".to_owned()],
+            associated_types: bindings
+                .iter()
+                .map(|binding| (*binding).to_owned())
+                .collect(),
+        }];
+        snapshot
+    }
+
+    #[test]
+    fn adding_an_implementation_binding_is_minor() {
+        let diff = check(
+            &implementation_snapshot(&[]),
+            &implementation_snapshot(&["Item = i32"]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Minor);
+        assert_eq!(diff.minor[0].kind, "associated-type-binding-added");
+        assert_eq!(diff.minor[0].target, "root::Mode#enum::Container::Item");
+    }
+
+    #[test]
+    fn removing_an_implementation_binding_is_breaking() {
+        let diff = check(
+            &implementation_snapshot(&["Item = i32"]),
+            &implementation_snapshot(&[]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "associated-type-binding-removed");
+    }
+
+    #[test]
+    fn changing_an_implementation_binding_is_breaking() {
+        let diff = check(
+            &implementation_snapshot(&["Item = i32"]),
+            &implementation_snapshot(&["Item = u8"]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "associated-type-binding-changed");
+        assert!(
+            diff.breaking[0]
+                .detail
+                .contains("`u8` for `Item` instead of `i32`")
+        );
+    }
+
+    #[test]
+    fn an_unchanged_implementation_binding_needs_only_a_patch() {
+        let diff = check(
+            &implementation_snapshot(&["Item = i32"]),
+            &implementation_snapshot(&["Item = i32"]),
+        )
+        .unwrap();
+        assert!(diff.is_empty());
+        assert_eq!(diff.required_bump(), Bump::Patch);
+    }
+
     #[test]
     fn identical_snapshots_need_only_a_patch() {
         let diff = check(&snapshot("1.0.0"), &snapshot("1.0.1")).unwrap();
@@ -796,6 +1058,7 @@ mod tests {
         with_method.items[0].implementations = vec![ApiImplementation {
             trait_name: None,
             methods: vec!["len".to_owned()],
+            associated_types: Vec::new(),
         }];
         let diff = check(&snapshot("1.0.0"), &with_method).unwrap();
         assert_eq!(diff.required_bump(), Bump::Minor);
@@ -867,6 +1130,7 @@ mod tests {
             cfg: None,
             signature: None,
             generics: Vec::new(),
+            associated_types: Vec::new(),
             fields: vec![ApiField {
                 name: Some("x".to_owned()),
                 ty: "i32".to_owned(),
@@ -917,6 +1181,7 @@ mod tests {
             cfg: None,
             signature: None,
             generics: Vec::new(),
+            associated_types: Vec::new(),
             fields: fields
                 .iter()
                 .map(|(name, ty)| ApiField {

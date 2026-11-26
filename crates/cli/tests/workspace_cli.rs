@@ -361,3 +361,59 @@ fn semver_check_accepts_a_compatible_baseline_file() {
     );
     assert_success(&result);
 }
+
+#[test]
+fn semver_check_rejects_a_removed_associated_type() {
+    let fixture = monorepo("semver-associated-types");
+    let source = fixture.root.join("crates/alpha/src/lib.sl");
+    let baseline = fixture.root.join("baseline.json");
+
+    write(
+        &source,
+        "public trait Container {\n    type Item;\n    func first(self: *Self) -> Self::Item;\n}\n\npublic func one() -> i32 { 1 }\n",
+    );
+    let api = output(
+        seal()
+            .arg("api")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("-p")
+            .arg("alpha")
+            .arg("--json"),
+    );
+    assert_success(&api);
+    std::fs::write(&baseline, &api.stdout).expect("baseline");
+
+    let identical = output(
+        seal()
+            .arg("semver-check")
+            .arg(&baseline)
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("-p")
+            .arg("alpha"),
+    );
+    assert_success(&identical);
+
+    write(
+        &source,
+        "public trait Container {\n    func first(self: *Self) -> i32;\n}\n\npublic func one() -> i32 { 1 }\n",
+    );
+    let removed = output(
+        seal()
+            .arg("semver-check")
+            .arg(&baseline)
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("-p")
+            .arg("alpha"),
+    );
+    assert!(!removed.status.success());
+    let removed = String::from_utf8_lossy(&removed.stdout);
+    assert!(removed.contains("associated-type-removed"), "{removed}");
+    assert!(
+        removed.contains("every use that named it stops compiling"),
+        "{removed}"
+    );
+    assert!(removed.contains("required bump: major"), "{removed}");
+}

@@ -13,6 +13,6 @@ pub mod snapshot;
 pub use error::{ApiError, ApiResult};
 pub use semver::{ApiDiff, Bump, Change, check, enforce, required_bump};
 pub use snapshot::{
-    ApiDeprecation, ApiField, ApiGenericParam, ApiImplementation, ApiItem, ApiLayout, ApiModule,
-    ApiSnapshot, ApiVariant, FORMAT,
+    ApiAssociatedType, ApiDeprecation, ApiField, ApiGenericParam, ApiImplementation, ApiItem,
+    ApiLayout, ApiModule, ApiSnapshot, ApiVariant, FORMAT,
 };

@@ -505,6 +505,71 @@ fn plan_mode_emits_default_type_parameters_in_the_api_snapshot() {
 }
 
 #[test]
+fn plan_mode_emits_associated_types_and_implementation_bindings() {
+    let (fixture, source) = fixture(
+        "public trait Container {\n\
+           type Item;\n\
+           type Target: ?Sized;\n\
+           func first(self: *Self) -> Self::Item;\n\
+         }\n\n\
+         public struct Numbers { public value: i32 }\n\n\
+         impl Container for Numbers {\n\
+           type Item = i32;\n\
+           type Target = i32;\n\
+           func first(self: *Numbers) -> i32 { (*self).value }\n\
+         }\n\n\
+         func main() -> i32 { 0 }\n",
+    );
+    let plan = plan(&source, Some("root::main"), BuildMode::Check, None);
+    let path = write_plan(&fixture.root, &plan);
+    let output_path = fixture.root.join("api.json");
+    let output = run(&[
+        "build",
+        "--emit=api",
+        "--plan-file",
+        &path.display().to_string(),
+        "-o",
+        &output_path.display().to_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output_path).expect("api file")).expect("api json");
+    assert_eq!(snapshot["version"], 3);
+    let items = snapshot["items"].as_array().expect("items");
+    let container = items
+        .iter()
+        .find(|item| item["name"] == "Container")
+        .expect("the trait is listed");
+    assert_eq!(container["kind"], "trait");
+    let associated_types = container["associated_types"]
+        .as_array()
+        .expect("the trait declares associated types");
+    assert_eq!(associated_types.len(), 2);
+    assert_eq!(associated_types[0]["name"], "Item");
+    assert!(
+        associated_types[0].get("bounds").is_none(),
+        "an unbounded declaration omits `bounds`: {:#?}",
+        associated_types[0]
+    );
+    assert_eq!(associated_types[1]["name"], "Target");
+    assert_eq!(associated_types[1]["bounds"][0], "?Sized");
+
+    let numbers = items
+        .iter()
+        .find(|item| item["name"] == "Numbers")
+        .expect("the struct is listed");
+    let implementation = &numbers["implementations"][0];
+    assert_eq!(implementation["trait"], "Container");
+    assert_eq!(implementation["methods"][0], "first");
+    assert_eq!(implementation["associated_types"][0], "Item = i32");
+    assert_eq!(implementation["associated_types"][1], "Target = i32");
+}
+
+#[test]
 fn plan_mode_emits_an_api_snapshot() {
     let (fixture, source) = fixture("func main() -> i32 { 0 }\n");
     let plan = plan(&source, Some("root::main"), BuildMode::Check, None);

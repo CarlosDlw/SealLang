@@ -196,6 +196,21 @@ fn render_item(body: &mut String, item: &ItemDoc) {
             layout.size, layout.align
         );
     }
+    if !item.associated_types.is_empty() {
+        body.push_str("<h3>Associated types</h3><ul class=\"associated-types\">");
+        for assoc_type in &item.associated_types {
+            let _ = write!(body, "<li><code>{}</code>", escape(&assoc_type.name));
+            if !assoc_type.bounds.is_empty() {
+                let _ = write!(
+                    body,
+                    ": <code>{}</code>",
+                    escape(&assoc_type.bounds.join(" + "))
+                );
+            }
+            body.push_str("</li>");
+        }
+        body.push_str("</ul>");
+    }
     if !item.fields.is_empty() {
         body.push_str("<h3>Fields</h3><ul class=\"fields\">");
         for field in &item.fields {
@@ -267,6 +282,18 @@ fn render_item(body: &mut String, item: &ItemDoc) {
                     .collect::<Vec<_>>()
                     .join(", "),
             );
+            if !implementation.associated_types.is_empty() {
+                let _ = write!(
+                    body,
+                    "<div class=\"associated-types\">Associated types: {}</div>",
+                    implementation
+                        .associated_types
+                        .iter()
+                        .map(|binding| format!("<code>{}</code>", escape(binding)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
             body.push_str("</li>");
         }
         body.push_str("</ul>");

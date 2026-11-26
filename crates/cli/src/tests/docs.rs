@@ -27,6 +27,7 @@ fn snapshot() -> ApiSnapshot {
                 cfg: Some("target.os == \"linux\"".to_owned()),
                 signature: None,
                 generics: Vec::new(),
+                associated_types: Vec::new(),
                 fields: vec![ApiField {
                     name: Some("x".to_owned()),
                     ty: "i32".to_owned(),
@@ -49,6 +50,7 @@ fn snapshot() -> ApiSnapshot {
                 cfg: None,
                 signature: None,
                 generics: Vec::new(),
+                associated_types: Vec::new(),
                 fields: vec![
                     ApiField {
                         name: Some("float".to_owned()),

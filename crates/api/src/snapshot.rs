@@ -1,8 +1,8 @@
 //! The versioned public-API snapshot exchanged by the driver and registry.
 //!
 //! The snapshot is data, not a stable ABI. It records every public module, item,
-//! signature, generic parameter, struct field, and enum variant so a registry
-//! can detect a breaking change before publishing. Unknown fields are preserved on read and ignored on
+//! signature, generic parameter, associated type, struct field, and enum variant
+//! so a registry can detect a breaking change before publishing. Unknown fields are preserved on read and ignored on
 //! write, and the digest is computed over the normalized document.
 
 use std::collections::BTreeMap;
@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{ApiError, ApiResult};
 
 /// The only snapshot schema this crate understands.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// One public module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +135,49 @@ impl ApiGenericParam {
     }
 }
 
+/// One associated type declared by a public trait.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ApiAssociatedType {
+    /// The declaration name.
+    pub name: String,
+    /// Declared bounds, rendered in source order; empty when unbounded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bounds: Vec<String>,
+}
+
+impl ApiAssociatedType {
+    fn normalize(&mut self) {
+        self.name = self.name.trim().to_owned();
+        for bound in &mut self.bounds {
+            *bound = bound.trim().to_owned();
+        }
+    }
+
+    fn validate(&self, owner: &str) -> ApiResult<()> {
+        if self.name.is_empty()
+            || self
+                .name
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(ApiError::snapshot(format!(
+                "`{owner}` declares an associated type with an empty or invalid name"
+            )));
+        }
+        if self
+            .bounds
+            .iter()
+            .any(|bound| bound.is_empty() || bound.chars().any(char::is_control))
+        {
+            return Err(ApiError::snapshot(format!(
+                "the associated type `{}` of `{owner}` has an empty or invalid bound",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// One public enum variant.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApiVariant {
@@ -169,6 +212,9 @@ pub struct ApiImplementation {
     /// Method names in declaration order.
     #[serde(default)]
     pub methods: Vec<String>,
+    /// Associated-type bindings rendered as `Name = Type`, sorted by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associated_types: Vec<String>,
 }
 
 /// One public item.
@@ -195,6 +241,9 @@ pub struct ApiItem {
     /// Declared generic parameters in declaration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generics: Vec<ApiGenericParam>,
+    /// Associated types declared by a public trait, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associated_types: Vec<ApiAssociatedType>,
     /// Public struct fields in canonical (name) order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<ApiField>,
@@ -322,6 +371,47 @@ impl ApiSnapshot {
                 }
                 default_seen |= generic.default.is_some();
             }
+            let mut associated_types = std::collections::BTreeSet::new();
+            for assoc_type in &item.associated_types {
+                assoc_type.validate(&item.key())?;
+                if !associated_types.insert(assoc_type.name.as_str()) {
+                    return Err(ApiError::snapshot(format!(
+                        "`{}` declares the associated type `{}` twice",
+                        item.key(),
+                        assoc_type.name
+                    )));
+                }
+            }
+            for implementation in &item.implementations {
+                let owner = implementation.trait_name.as_deref().unwrap_or("inherent");
+                let mut bindings = std::collections::BTreeSet::new();
+                for binding in &implementation.associated_types {
+                    let Some((name, ty)) = split_binding(binding) else {
+                        return Err(ApiError::snapshot(format!(
+                            "the implementation `{owner}` of `{}` has the malformed binding `{binding}`",
+                            item.key()
+                        )));
+                    };
+                    if name.is_empty()
+                        || ty.is_empty()
+                        || name
+                            .chars()
+                            .any(|character| character.is_whitespace() || character.is_control())
+                        || ty.chars().any(char::is_control)
+                    {
+                        return Err(ApiError::snapshot(format!(
+                            "the implementation `{owner}` of `{}` has an empty or invalid binding `{binding}`",
+                            item.key()
+                        )));
+                    }
+                    if !bindings.insert(name) {
+                        return Err(ApiError::snapshot(format!(
+                            "the implementation `{owner}` of `{}` binds the associated type `{name}` twice",
+                            item.key()
+                        )));
+                    }
+                }
+            }
             let mut fields = std::collections::BTreeSet::new();
             for field in &item.fields {
                 if let Some(deprecated) = &field.deprecated {
@@ -404,13 +494,25 @@ impl ApiSnapshot {
             for generic in &mut item.generics {
                 generic.normalize();
             }
+            // Declarations keep source order: a consumer reads them in the
+            // order the trait lists them. Bindings are a set, so they sort.
+            for assoc_type in &mut item.associated_types {
+                assoc_type.normalize();
+            }
             item.fields.sort();
             item.variants.sort();
             item.implementations.sort_by(|left, right| {
                 left.trait_name
                     .cmp(&right.trait_name)
                     .then_with(|| left.methods.cmp(&right.methods))
+                    .then_with(|| left.associated_types.cmp(&right.associated_types))
             });
+            for implementation in &mut item.implementations {
+                for binding in &mut implementation.associated_types {
+                    *binding = binding.trim().to_owned();
+                }
+                implementation.associated_types.sort();
+            }
             for variant in &mut item.variants {
                 variant.fields.sort();
             }
@@ -429,6 +531,15 @@ impl ApiItem {
     pub fn key(&self) -> String {
         format!("{}::{}#{}", self.module, self.name, self.kind)
     }
+}
+
+/// Splits a rendered `Name = Type` binding at the separator this crate writes.
+///
+/// The binding text is produced by the compiler, so the first separator is
+/// always the one between the name and the definition; a nested binding inside
+/// a `dyn` type comes later in the string.
+fn split_binding(binding: &str) -> Option<(&str, &str)> {
+    binding.split_once(" = ")
 }
 
 /// Returns whether `kind` is one of the item kinds the snapshot schema defines.
@@ -517,6 +628,7 @@ mod tests {
                 cfg: None,
                 signature: None,
                 generics: Vec::new(),
+                associated_types: Vec::new(),
                 fields: vec![ApiField {
                     name: Some("x".to_owned()),
                     ty: "i32".to_owned(),
@@ -653,14 +765,14 @@ mod tests {
     }
 
     #[test]
-    fn version_one_is_rejected_with_regeneration_guidance() {
+    fn version_two_is_rejected_with_regeneration_guidance() {
         let snapshot = snapshot();
         let mut value = serde_json::to_value(&snapshot).unwrap();
-        value["version"] = serde_json::json!(1);
+        value["version"] = serde_json::json!(2);
         let error = ApiSnapshot::parse(&serde_json::to_vec(&value).unwrap()).unwrap_err();
         assert_eq!(error.code(), "E8090");
-        assert!(error.message().contains("version 1"));
-        assert!(error.message().contains("understands 2"));
+        assert!(error.message().contains("version 2"));
+        assert!(error.message().contains("understands 3"));
         assert!(error.message().contains("seal api --json"));
     }
 
@@ -680,6 +792,7 @@ mod tests {
                     default: default.map(str::to_owned),
                 })
                 .collect(),
+            associated_types: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -687,6 +800,105 @@ mod tests {
             layout: None,
             implementations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn associated_types_round_trip_in_declaration_order_with_bounds() {
+        let mut snapshot = snapshot();
+        let mut assoc = generic_item("Container", "trait", &[]);
+        assoc.associated_types = vec![
+            ApiAssociatedType {
+                name: "Item".to_owned(),
+                bounds: Vec::new(),
+            },
+            ApiAssociatedType {
+                name: "Target".to_owned(),
+                bounds: vec!["?Sized".to_owned(), "Copy".to_owned()],
+            },
+        ];
+        snapshot.items.push(assoc);
+        snapshot.normalize();
+        let bytes = snapshot.canonical_bytes().unwrap();
+        let parsed = ApiSnapshot::parse(&bytes).unwrap();
+        assert_eq!(parsed, snapshot);
+        let item = parsed.item_map();
+        let container = item.get("root::Container#trait").expect("the trait");
+        assert_eq!(container.associated_types.len(), 2);
+        assert_eq!(container.associated_types[0].name, "Item");
+        assert!(container.associated_types[0].bounds.is_empty());
+        assert_eq!(container.associated_types[1].name, "Target");
+        assert_eq!(container.associated_types[1].bounds, ["?Sized", "Copy"]);
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("\"associated_types\""));
+        assert!(text.contains("\"bounds\":[\"?Sized\",\"Copy\"]"));
+    }
+
+    #[test]
+    fn an_empty_associated_type_list_is_omitted_from_json() {
+        let bytes = snapshot().canonical_bytes().unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(!text.contains("associated_types"), "{text}");
+    }
+
+    #[test]
+    fn invalid_associated_types_are_rejected() {
+        let mut duplicate = snapshot();
+        duplicate.items[0].associated_types = vec![
+            ApiAssociatedType {
+                name: "Item".to_owned(),
+                bounds: Vec::new(),
+            },
+            ApiAssociatedType {
+                name: "Item".to_owned(),
+                bounds: Vec::new(),
+            },
+        ];
+        assert!(duplicate.validate().is_err());
+
+        let mut empty_name = snapshot();
+        empty_name.items[0].associated_types = vec![ApiAssociatedType {
+            name: String::new(),
+            bounds: Vec::new(),
+        }];
+        assert!(empty_name.validate().is_err());
+
+        let mut empty_bound = snapshot();
+        empty_bound.items[0].associated_types = vec![ApiAssociatedType {
+            name: "Item".to_owned(),
+            bounds: vec![String::new()],
+        }];
+        assert!(empty_bound.validate().is_err());
+    }
+
+    #[test]
+    fn implementation_bindings_round_trip_sorted_and_are_validated() {
+        let mut snapshot = snapshot();
+        snapshot.items[0].implementations = vec![ApiImplementation {
+            trait_name: Some("Container".to_owned()),
+            methods: vec!["first".to_owned()],
+            associated_types: vec!["Item = i32".to_owned(), "Extra = dyn Tr<A = u8>".to_owned()],
+        }];
+        snapshot.normalize();
+        assert_eq!(
+            snapshot.items[0].implementations[0].associated_types,
+            ["Extra = dyn Tr<A = u8>", "Item = i32"]
+        );
+        let bytes = snapshot.canonical_bytes().unwrap();
+        let parsed = ApiSnapshot::parse(&bytes).unwrap();
+        assert_eq!(parsed, snapshot);
+
+        let mut malformed = snapshot.clone();
+        malformed.items[0].implementations[0].associated_types = vec!["Item".to_owned()];
+        assert!(malformed.validate().is_err());
+
+        let mut empty_type = snapshot.clone();
+        empty_type.items[0].implementations[0].associated_types = vec!["Item = ".to_owned()];
+        assert!(empty_type.validate().is_err());
+
+        let mut duplicate = snapshot;
+        duplicate.items[0].implementations[0].associated_types =
+            vec!["Item = i32".to_owned(), "Item = u8".to_owned()];
+        assert!(duplicate.validate().is_err());
     }
 
     #[test]

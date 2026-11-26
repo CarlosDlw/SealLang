@@ -50,6 +50,9 @@ pub struct ItemDoc {
     /// Generic parameters in declaration order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub generics: Vec<GenericDoc>,
+    /// Associated types declared by a trait, in declaration order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub associated_types: Vec<AssociatedTypeDoc>,
     /// The `cfg` condition, when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cfg: Option<String>,
@@ -78,6 +81,16 @@ pub struct GenericDoc {
     /// The default type, when declared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+}
+
+/// One documented associated-type declaration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AssociatedTypeDoc {
+    /// The declaration name.
+    pub name: String,
+    /// Declared bounds, rendered in source order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bounds: Vec<String>,
 }
 
 /// One documented field.
@@ -144,6 +157,9 @@ pub struct ImplementationDoc {
     pub trait_name: Option<String>,
     /// The method names.
     pub methods: Vec<String>,
+    /// Associated-type bindings rendered as `Name = Type`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub associated_types: Vec<String>,
 }
 
 /// The complete documentation document.
@@ -221,6 +237,14 @@ fn item_doc(item: &seal_api::ApiItem) -> ItemDoc {
                 default: generic.default.clone(),
             })
             .collect(),
+        associated_types: item
+            .associated_types
+            .iter()
+            .map(|assoc_type| AssociatedTypeDoc {
+                name: assoc_type.name.clone(),
+                bounds: assoc_type.bounds.clone(),
+            })
+            .collect(),
         cfg: item.cfg.clone(),
         deprecated: item.deprecated.as_ref().map(deprecation_doc),
         fields: item
@@ -264,6 +288,7 @@ fn item_doc(item: &seal_api::ApiItem) -> ItemDoc {
             .map(|implementation| ImplementationDoc {
                 trait_name: implementation.trait_name.clone(),
                 methods: implementation.methods.clone(),
+                associated_types: implementation.associated_types.clone(),
             })
             .collect(),
     }
@@ -304,6 +329,7 @@ mod tests {
                     cfg: None,
                     signature: None,
                     generics: Vec::new(),
+                    associated_types: Vec::new(),
                     fields: vec![ApiField {
                         name: Some("x".to_owned()),
                         ty: "i32".to_owned(),
@@ -326,6 +352,7 @@ mod tests {
                     cfg: Some("target.os == \"linux\"".to_owned()),
                     signature: Some("func value() -> i32".to_owned()),
                     generics: Vec::new(),
+                    associated_types: Vec::new(),
                     fields: Vec::new(),
                     variants: Vec::new(),
                     docs: Some("Returns a value.".to_owned()),
@@ -353,6 +380,7 @@ mod tests {
                     default: default.map(str::to_owned),
                 })
                 .collect(),
+            associated_types: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -406,6 +434,79 @@ mod tests {
         assert!(app.contains(
             "<pre class=\"signature generics\"><code>Alias&lt;T = bool&gt;</code></pre>"
         ));
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
+    }
+
+    #[test]
+    fn associated_types_reach_json_and_html_for_a_trait_and_its_implementation() {
+        let mut snapshot = snapshot();
+        let mut container = generic_item("Container", "trait", &[]);
+        container.associated_types = vec![
+            seal_api::ApiAssociatedType {
+                name: "Item".to_owned(),
+                bounds: Vec::new(),
+            },
+            seal_api::ApiAssociatedType {
+                name: "Target".to_owned(),
+                bounds: vec!["?Sized".to_owned()],
+            },
+        ];
+        snapshot.items.push(container);
+        let mut numbers = generic_item("Numbers", "struct", &[]);
+        numbers.implementations = vec![seal_api::ApiImplementation {
+            trait_name: Some("Container".to_owned()),
+            methods: vec!["first".to_owned()],
+            associated_types: vec!["Item = i32".to_owned(), "Target = i32".to_owned()],
+        }];
+        snapshot.items.push(numbers);
+
+        let documentation = Documentation::from_snapshot(&snapshot);
+        let json = render_json(&documentation).expect("JSON");
+        assert!(json.contains("\"associated_types\""));
+        assert!(json.contains("\"Target\""));
+        assert!(json.contains("\"?Sized\""));
+        assert!(json.contains("\"Item = i32\""));
+
+        let directory = std::env::temp_dir().join(format!("seal-doc-assoc-{}", std::process::id()));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let root = paths
+            .iter()
+            .find(|path| path.ends_with("root.html"))
+            .expect("the root page");
+        let root = std::fs::read_to_string(root).expect("the root page is readable");
+        assert!(root.contains("<h3>Associated types</h3>"), "{root}");
+        assert!(root.contains("<li><code>Item</code></li>"), "{root}");
+        assert!(
+            root.contains("<li><code>Target</code>: <code>?Sized</code></li>"),
+            "{root}"
+        );
+        assert!(
+            root.contains("Associated types: <code>Item = i32</code>, <code>Target = i32</code>"),
+            "{root}"
+        );
+        assert!(
+            root.contains("<li>trait <code>Container</code>: <code>first</code>"),
+            "{root}"
+        );
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
+    }
+
+    #[test]
+    fn a_trait_without_associated_types_renders_without_the_section() {
+        let mut snapshot = snapshot();
+        snapshot.items.push(generic_item("Plain", "trait", &[]));
+        let documentation = Documentation::from_snapshot(&snapshot);
+        let directory = std::env::temp_dir().join(format!("seal-doc-plain-{}", std::process::id()));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let root = paths
+            .iter()
+            .find(|path| path.ends_with("root.html"))
+            .expect("the root page");
+        let root = std::fs::read_to_string(root).expect("the root page is readable");
+        assert!(root.contains("<h2>Plain <span class=\"kind\">trait</span></h2>"));
+        assert!(!root.contains("Associated types"), "{root}");
+        let json = render_json(&documentation).expect("JSON");
+        assert!(!json.contains("associated_types"), "{json}");
         std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
     }
 

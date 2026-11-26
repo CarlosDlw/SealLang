@@ -1,6 +1,8 @@
 //! API compatibility tests at the CLI boundary.
 
-use seal_api::{ApiGenericParam, ApiItem, ApiModule, ApiSnapshot, Bump};
+use seal_api::{
+    ApiAssociatedType, ApiGenericParam, ApiImplementation, ApiItem, ApiModule, ApiSnapshot, Bump,
+};
 
 fn snapshot(signature: &str) -> ApiSnapshot {
     ApiSnapshot {
@@ -23,6 +25,7 @@ fn snapshot(signature: &str) -> ApiSnapshot {
             cfg: None,
             signature: Some(signature.to_owned()),
             generics: Vec::new(),
+            associated_types: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -72,6 +75,66 @@ fn a_signature_change_is_breaking() {
     )
     .expect("compatible snapshots");
     assert_eq!(diff.required_bump(), Bump::Major);
+}
+
+fn trait_snapshot(bounds: &[&str]) -> ApiSnapshot {
+    let mut snapshot = snapshot("func value() -> i32");
+    snapshot.items[0].name = "Container".to_owned();
+    snapshot.items[0].kind = "trait".to_owned();
+    snapshot.items[0].signature = None;
+    snapshot.items[0].associated_types = vec![ApiAssociatedType {
+        name: "Item".to_owned(),
+        bounds: bounds.iter().map(|bound| (*bound).to_owned()).collect(),
+    }];
+    snapshot
+}
+
+fn implementation_snapshot(bindings: &[&str]) -> ApiSnapshot {
+    let mut snapshot = snapshot("func value() -> i32");
+    snapshot.items[0].implementations = vec![ApiImplementation {
+        trait_name: Some("Container".to_owned()),
+        methods: Vec::new(),
+        associated_types: bindings
+            .iter()
+            .map(|binding| (*binding).to_owned())
+            .collect(),
+    }];
+    snapshot
+}
+
+#[test]
+fn a_changed_associated_type_bound_is_breaking() {
+    let diff = seal_api::check(&trait_snapshot(&["Copy"]), &trait_snapshot(&["?Sized"]))
+        .expect("compatible snapshots");
+    assert_eq!(diff.required_bump(), Bump::Major);
+    assert_eq!(diff.breaking[0].kind, "associated-type-bound-changed");
+}
+
+#[test]
+fn an_added_binding_is_minor_and_a_changed_binding_is_breaking() {
+    let added = seal_api::check(
+        &implementation_snapshot(&[]),
+        &implementation_snapshot(&["Item = i32"]),
+    )
+    .expect("compatible snapshots");
+    assert_eq!(added.required_bump(), Bump::Minor);
+    assert_eq!(added.minor[0].kind, "associated-type-binding-added");
+
+    let changed = seal_api::check(
+        &implementation_snapshot(&["Item = i32"]),
+        &implementation_snapshot(&["Item = u8"]),
+    )
+    .expect("compatible snapshots");
+    assert_eq!(changed.required_bump(), Bump::Major);
+    assert_eq!(changed.breaking[0].kind, "associated-type-binding-changed");
+
+    let removed = seal_api::check(
+        &implementation_snapshot(&["Item = i32"]),
+        &implementation_snapshot(&[]),
+    )
+    .expect("compatible snapshots");
+    assert_eq!(removed.required_bump(), Bump::Major);
+    assert_eq!(removed.breaking[0].kind, "associated-type-binding-removed");
 }
 
 #[test]
