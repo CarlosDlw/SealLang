@@ -1340,7 +1340,7 @@ pub const E2078: ErrorCode = ErrorCode {
 A file may bind a local name only once. A second import with the same local\nname makes every use ambiguous, even when both imports reach the same item.\n\nRemove one import, or alias one of them with `as`.",
 };
 
-/// A visibility or test modifier is not legal on this construct.
+/// A modifier is not legal on this construct.
 pub const E2079: ErrorCode = ErrorCode {
     code: "E2079",
     title: "modifier is not valid here",
@@ -1348,9 +1348,9 @@ pub const E2079: ErrorCode = ErrorCode {
 Visibility describes who may name a declaration, so it only applies to items
 and fields that have a name in a namespace. Imports are private to their file,
 an implementation is reached through its type, and a trait method inherits the
-trait's visibility. `test` marks a function, not a module, import, field,
-variant, or implementation. `cfg` selects an item or import; it does not select
-a field or variant.\n\nRemove the modifier, or move it to the declaration that owns the behavior.",
+trait's visibility. `cfg` selects an item or import; it does not select a field
+or variant. `@test` is an attribute, so a misplaced test is reported by the
+attribute target check instead.\n\nRemove the modifier, or move it to the declaration that owns the behavior.",
 };
 
 /// A public item is declared in a module the package does not expose.
@@ -1748,8 +1748,8 @@ pub const E2122: ErrorCode = ErrorCode {
     explanation: "\
 An attribute may appear at most once on a declaration unless its registration
 explicitly combines repeated values. Two `@test` attributes, or `@test` next to
-the legacy `test` modifier, describe the same entry point twice and make the
-source ambiguous.\n\nKeep one spelling. `@test` is canonical; `test func` remains a compatibility
+the legacy `test` word, describe the same entry point twice and make the source
+ambiguous.\n\nKeep one spelling. `@test` is canonical; `test func` remains a compatibility
 alias for existing code.",
 };
 

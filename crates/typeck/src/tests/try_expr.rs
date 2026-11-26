@@ -440,12 +440,13 @@ fn propagation_in_a_test_function_is_e3112_with_the_helper_help() {
 }
 
 #[test]
-fn equality_assertions_are_allowed_in_an_attribute_test() {
-    check_cfg_clean(
+fn equality_assertions_are_allowed_in_both_test_spellings() {
+    for source in [
         "@test\nfunc check() { assert_eq(1, 1); assert_ne(1, 2); }",
-        true,
-        false,
-    );
+        "test func check() { assert_eq(1, 1); assert_ne(1, 2); }",
+    ] {
+        check_cfg_clean(source, true, false);
+    }
 }
 
 #[test]

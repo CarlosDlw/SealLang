@@ -158,14 +158,19 @@ fn imports_accept_reexport_visibility_and_reject_other_modifiers() {
         assert_eq!(declaration.visibility, Some(expected), "source: {source}");
         assert_invariants(&fixture, &ast);
     }
-    for source in [
-        "private use geometry::Circle;",
-        "test use geometry::Circle;",
-    ] {
-        let fixture = Fixture::new(source);
-        fixture.parse();
-        assert_eq!(fixture.codes(), ["E2079"], "source: {source}");
-    }
+    let source = "private use geometry::Circle;";
+    let fixture = Fixture::new(source);
+    fixture.parse();
+    assert_eq!(fixture.codes(), ["E2079"], "source: {source}");
+}
+
+#[test]
+fn a_legacy_test_on_an_import_is_left_to_hir_target_validation() {
+    let (fixture, ast) = parse_clean("test use geometry::Circle;");
+    let item = ast.item(ast.program().items()[0]);
+    assert_eq!(item.attributes.len(), 1);
+    assert_eq!(fixture.symbol(item.attributes[0].name), "test");
+    assert_invariants(&fixture, &ast);
 }
 
 #[test]

@@ -59,8 +59,6 @@ pub struct DefData {
     pub doc_span: Option<Span>,
     /// The source `cfg(...)` condition, when the declaration has one.
     pub cfg: Option<Symbol>,
-    /// Whether the function was declared with the contextual `test` modifier.
-    pub is_test: bool,
     /// Whether the function was declared with the contextual `bench` modifier.
     pub is_bench: bool,
     /// Deprecation metadata attached to the declaration, when present.
@@ -102,7 +100,6 @@ impl DefData {
             docs: None,
             doc_span: None,
             cfg: None,
-            is_test: false,
             is_bench: false,
             deprecated: None,
             file: None,
@@ -194,11 +191,6 @@ impl Definitions {
         self.defs[id].cfg = cfg;
     }
 
-    /// Records whether a definition is a test entry point.
-    pub fn set_test(&mut self, id: DefId, is_test: bool) {
-        self.defs[id].is_test = is_test;
-    }
-
     /// Records whether a definition is a benchmark entry point.
     pub fn set_bench(&mut self, id: DefId, is_bench: bool) {
         self.defs[id].is_bench = is_bench;
@@ -207,11 +199,6 @@ impl Definitions {
     /// Records the deprecation metadata of a definition.
     pub fn set_deprecated(&mut self, id: DefId, deprecated: Option<Deprecation>) {
         self.defs[id].deprecated = deprecated;
-    }
-
-    /// Returns whether `id` is a test entry point.
-    pub fn is_test(&self, id: DefId) -> bool {
-        self.defs[id].is_test
     }
 
     /// Returns whether `id` is a benchmark entry point.

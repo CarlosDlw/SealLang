@@ -193,15 +193,6 @@ impl<'a> Parser<'a> {
                     .help("remove the visibility; a module is always internal to its package")
                     .emit();
                 }
-                if modifiers.is_test {
-                    self.error(
-                        codes::E2079,
-                        self.current_span(),
-                        "a module declaration cannot be a test",
-                    )
-                    .help("remove `test`; it applies to functions")
-                    .emit();
-                }
                 if modifiers.is_bench {
                     self.error(
                         codes::E2079,
@@ -249,11 +240,6 @@ impl<'a> Parser<'a> {
                 .emit();
             self.item_modifiers.export = None;
             self.item_modifiers.export_span = None;
-        }
-        if self.item_modifiers.is_test && !self.at_function_start() {
-            self.error(codes::E1001, start, "`test` applies only to functions")
-                .help("remove `test` from this declaration")
-                .emit();
         }
         if self.item_modifiers.is_bench && !self.at_function_start() {
             self.error(codes::E1001, start, "`bench` applies only to functions")
@@ -356,11 +342,6 @@ impl<'a> Parser<'a> {
             )
             .help("place `cfg` on the trait or on the item that uses the method")
             .emit();
-        }
-        if modifiers.is_test {
-            self.error(codes::E1001, span, "a trait method cannot be a test")
-                .help("remove `test`")
-                .emit();
         }
         if modifiers.is_bench {
             self.error(codes::E1001, span, "a trait method cannot be a benchmark")
@@ -1215,15 +1196,6 @@ impl<'a> Parser<'a> {
             .help("place `cfg` on the enum or on the code that matches the variant")
             .emit();
         }
-        if modifiers.is_test {
-            self.error(
-                codes::E1001,
-                self.current_span(),
-                "a variant cannot be a test",
-            )
-            .help("remove `test`; it applies to functions")
-            .emit();
-        }
         if modifiers.is_bench {
             self.error(
                 codes::E1001,
@@ -1367,15 +1339,6 @@ impl<'a> Parser<'a> {
                     "a variant field cannot have a `cfg` condition",
                 )
                 .help("place `cfg` on the enum or on the code that matches the variant")
-                .emit();
-            }
-            if modifiers.is_test {
-                self.error(
-                    codes::E1001,
-                    self.current_span(),
-                    "a variant field cannot be a test",
-                )
-                .help("remove `test`; it applies to functions")
                 .emit();
             }
             if modifiers.is_bench {

@@ -3,6 +3,8 @@
 //! The parser records attribute syntax without deciding which attributes exist.
 //! A declaration prefix may interleave attributes and the existing modifiers, so
 //! `@test public func` and `public @test func` describe the same declaration.
+//! The legacy `test` modifier is normalized here into the same syntax node, so
+//! downstream phases have one representation for both spellings.
 
 use seal_ast::{
     Attribute, AttributeArg, AttributeArgs, AttributePath, AttributePathSegment, AttributeValue,
@@ -31,6 +33,10 @@ impl Parser<'_> {
         loop {
             if self.at(TokenKind::At) {
                 prefix.attributes.push(self.parse_attribute());
+                continue;
+            }
+            if self.at_name("test") {
+                prefix.attributes.push(self.parse_legacy_test());
                 continue;
             }
             let before = self.index;
@@ -96,16 +102,6 @@ impl Parser<'_> {
                 into.deprecated = Some(deprecated);
             }
         }
-        if next.is_test {
-            if into.is_test {
-                self.error(codes::E1001, span, "`test` is written only once")
-                    .help("remove the duplicate modifier")
-                    .emit();
-            } else {
-                into.is_test = true;
-                into.test_span = next.test_span;
-            }
-        }
         if next.is_bench {
             if into.is_bench {
                 self.error(codes::E1001, span, "`bench` is written only once")
@@ -116,15 +112,20 @@ impl Parser<'_> {
                 into.bench_span = next.bench_span;
             }
         }
-        if into.is_test && into.is_bench {
-            self.error(
-                codes::E1001,
-                span,
-                "a function cannot be both a test and a benchmark",
-            )
-            .help("keep `test` or `bench`, not both")
-            .emit();
-            into.is_bench = false;
+    }
+
+    /// Normalizes the legacy `test` modifier into a bare attribute.
+    ///
+    /// The word is consumed only in a declaration prefix. It remains an ordinary
+    /// identifier elsewhere, and a following `(` is not consumed: `test(...)`
+    /// is not a second spelling of an attribute with arguments.
+    fn parse_legacy_test(&mut self) -> Attribute {
+        let span = self.bump().span;
+        Attribute {
+            name: self.interner.intern("test"),
+            name_span: span,
+            args: None,
+            span,
         }
     }
 

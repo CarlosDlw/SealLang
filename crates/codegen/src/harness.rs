@@ -341,7 +341,7 @@ fn entries(hir: &Hir, interner: &Interner, kind: HarnessKind) -> Result<Vec<Entr
     let mut entries = Vec::new();
     for (definition, data) in hir.definitions().iter_enumerated() {
         let selected = match kind {
-            HarnessKind::Test => data.is_test,
+            HarnessKind::Test => hir.is_test(definition),
             HarnessKind::Bench => data.is_bench,
         };
         if !selected || data.kind != DefKind::Function || data.parent.is_some() {

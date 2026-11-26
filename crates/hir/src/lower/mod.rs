@@ -451,12 +451,10 @@ impl<'a> Lowering<'a> {
         let modifiers = self.ast.item(item_id).modifiers;
         let cfg = &self.hir.package(self.current_package).cfg;
         let has_test_attribute = self.has_test_attribute(self.current_file, item_id);
-        // `test` and `bench` are configuration modifiers: the item exists only
-        // in the matching harness build, so normal builds never type-check or
-        // generate test bodies. `@test` carries the same gate through HIR.
-        if ((modifiers.is_test || has_test_attribute) && !cfg.test)
-            || (modifiers.is_bench && !cfg.bench)
-        {
+        // `@test` and `bench` are configuration gates: the item exists only in
+        // the matching harness build, so normal builds never type-check or
+        // generate test bodies.
+        if (has_test_attribute && !cfg.test) || (modifiers.is_bench && !cfg.bench) {
             return false;
         }
         let Some(condition) = modifiers.cfg else {
@@ -476,9 +474,7 @@ impl<'a> Lowering<'a> {
             for &id in source.ast.program().items() {
                 let modifiers = source.ast.item(id).modifiers;
                 let has_test_attribute = self.has_test_attribute(file, id);
-                if ((modifiers.is_test || has_test_attribute) && !cfg.test)
-                    || (modifiers.is_bench && !cfg.bench)
-                {
+                if (has_test_attribute && !cfg.test) || (modifiers.is_bench && !cfg.bench) {
                     continue;
                 }
                 if modifiers
@@ -1372,7 +1368,7 @@ impl<'a> Lowering<'a> {
         // that declares a test. Making a test entry point internal under its
         // own configuration keeps it reachable without exposing it in normal
         // builds, where the harness does not exist.
-        let harness_visible = ((modifiers.is_test || is_test_attribute)
+        let harness_visible = (is_test_attribute
             && self.hir.package(self.current_package).cfg.test)
             || (modifiers.is_bench && self.hir.package(self.current_package).cfg.bench);
         let visibility = if harness_visible {
@@ -1383,9 +1379,6 @@ impl<'a> Lowering<'a> {
         self.hir
             .definitions_mut()
             .set_visibility(definition, crate::module::visibility_from(visibility));
-        self.hir
-            .definitions_mut()
-            .set_test(definition, modifiers.is_test || is_test_attribute);
         self.hir
             .definitions_mut()
             .set_bench(definition, modifiers.is_bench);

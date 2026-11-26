@@ -50,7 +50,7 @@ fn mixing_the_attribute_with_the_legacy_modifier_is_e2122() {
         "attribute-legacy-duplicate",
         "@test\ntest func check() {}\n\nfunc main() {}\n",
         "E2122",
-        "entry point is declared twice",
+        "is written twice",
     );
 }
 

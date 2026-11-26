@@ -43,10 +43,6 @@ pub struct Modifiers {
     pub has_visibility: bool,
     /// A `cfg(...)` condition, when present.
     pub cfg: Option<CfgExprId>,
-    /// Whether the item was declared with the contextual `test` modifier.
-    pub is_test: bool,
-    /// The span of the `test` modifier, for attribute conflict diagnostics.
-    pub test_span: Option<Span>,
     /// Whether the item was declared with the contextual `bench` modifier.
     pub is_bench: bool,
     /// The span of the `bench` modifier, for attribute conflict diagnostics.
@@ -67,8 +63,6 @@ impl Modifiers {
             visibility: Visibility::Private,
             has_visibility: false,
             cfg: None,
-            is_test: false,
-            test_span: None,
             is_bench: false,
             bench_span: None,
             export: None,
@@ -80,10 +74,6 @@ impl Modifiers {
     /// Returns `true` when no modifier was written.
     #[inline]
     pub const fn is_empty(self) -> bool {
-        !self.has_visibility
-            && self.cfg.is_none()
-            && !self.is_test
-            && !self.is_bench
-            && self.deprecated.is_none()
+        !self.has_visibility && self.cfg.is_none() && !self.is_bench && self.deprecated.is_none()
     }
 }

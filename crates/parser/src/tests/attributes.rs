@@ -210,6 +210,41 @@ fn a_doc_comment_after_an_attribute_is_not_attached() {
 }
 
 #[test]
+fn the_legacy_test_word_normalizes_to_the_same_attribute() {
+    for source in ["@test\nfunc run() {}", "test func run() {}"] {
+        let (fixture, ast) = parse_clean(source);
+        let item = ast.item(ast.program().items()[0]);
+        assert_eq!(item.attributes.len(), 1, "source: {source}");
+        let attribute = &item.attributes[0];
+        assert_eq!(fixture.symbol(attribute.name), "test");
+        assert!(attribute.args.is_none());
+        assert_eq!(
+            fixture.text(attribute.span),
+            if source.starts_with('@') {
+                "@test"
+            } else {
+                "test"
+            }
+        );
+        assert!(item.modifiers.is_empty());
+        assert_invariants(&fixture, &ast);
+    }
+}
+
+#[test]
+fn legacy_and_attribute_test_forms_are_both_recorded() {
+    let (fixture, ast) = parse_clean("test\n@test\nfunc run() {}");
+    let item = ast.item(ast.program().items()[0]);
+    let names = item
+        .attributes
+        .iter()
+        .map(|attribute| fixture.symbol(attribute.name))
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["test", "test"]);
+    assert_invariants(&fixture, &ast);
+}
+
+#[test]
 fn test_is_usable_as_a_function_name() {
     let (fixture, ast) = parse_clean("func test() -> i32 { 0 }");
     let item = ast.item(ast.program().items()[0]);

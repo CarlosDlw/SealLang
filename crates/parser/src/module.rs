@@ -115,7 +115,8 @@ impl Parser<'_> {
     ///
     /// A plain import is file-scoped. `public use` and `internal use` are
     /// re-exports from the declaring module; `private use` has no meaning and is
-    /// rejected. `test` and `bench` are rejected with one diagnostic.
+    /// rejected. `bench` is rejected here; a normalized `test` attribute is
+    /// carried to HIR for target validation.
     pub(crate) fn parse_use(&mut self, mut modifiers: Modifiers) -> ItemId {
         let start = self.current_span();
         self.bump();
@@ -138,12 +139,6 @@ impl Parser<'_> {
         } else {
             None
         };
-        if modifiers.is_test {
-            self.error(codes::E2079, start, "an import cannot be a test")
-                .help("remove `test`; it applies to functions")
-                .emit();
-            modifiers.is_test = false;
-        }
         if modifiers.is_bench {
             self.error(codes::E2079, start, "an import cannot be a benchmark")
                 .help("remove `bench`; it applies to functions")

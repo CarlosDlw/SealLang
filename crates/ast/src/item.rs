@@ -19,7 +19,7 @@ use crate::module::{ModuleDecl, UseDecl};
 pub struct Item {
     /// What the item is.
     pub kind: ItemKind,
-    /// Visibility, `cfg`, and test modifiers written before the item.
+    /// Visibility, `cfg`, and `bench` modifiers written before the item.
     pub modifiers: Modifiers,
     /// Attributes written in the item prefix, in source order.
     pub attributes: Vec<Attribute>,

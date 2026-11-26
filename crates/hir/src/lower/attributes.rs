@@ -67,7 +67,7 @@ impl Lowering<'_> {
             self.report_attribute_error(&error);
         }
         let typed = validation.attributes;
-        self.check_legacy_test_modifier(modifiers, &typed);
+        self.check_test_bench_conflict(modifiers, &typed);
         if !typed.is_empty() {
             self.item_attributes.insert((file, item_id), typed);
         }
@@ -160,11 +160,12 @@ impl Lowering<'_> {
         }
     }
 
-    /// Rejects the legacy `test`/`bench` modifiers next to a typed `@test`.
+    /// Rejects a typed `@test` next to the legacy `bench` modifier.
     ///
-    /// The parser still models these modifiers as bits during this phase, so the
-    /// duplicate and conflict diagnostics need to compare both representations.
-    fn check_legacy_test_modifier(
+    /// The legacy `test` word is normalized into the same attribute list by the
+    /// parser, so duplicates are already covered by registry validation. Only
+    /// the remaining `bench` modifier needs a cross-representation check.
+    fn check_test_bench_conflict(
         &mut self,
         modifiers: seal_ast::Modifiers,
         attributes: &[seal_attributes::Attribute],
@@ -175,22 +176,6 @@ impl Lowering<'_> {
         else {
             return;
         };
-        if modifiers.is_test {
-            let modifier_span = modifiers.test_span.unwrap_or(attribute.span);
-            let (first, second) = if modifier_span.lo() < attribute.span.lo() {
-                (modifier_span, attribute.span)
-            } else {
-                (attribute.span, modifier_span)
-            };
-            self.error(
-                codes::E2122,
-                second,
-                "the `test` entry point is declared twice",
-            )
-            .secondary(first, "the first declaration is here")
-            .help("keep one spelling: `@test` is canonical, `test func` is the compatibility alias")
-            .emit();
-        }
         if modifiers.is_bench {
             self.error(
                 codes::E2123,

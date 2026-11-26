@@ -204,7 +204,6 @@ fn module_modifiers_are_rejected_with_one_diagnostic() {
         "public module a;",
         "internal module a;",
         "private module a;",
-        "test module a;",
     ] {
         let fixture = Fixture::new(source);
         let ast = fixture.parse();
@@ -212,6 +211,15 @@ fn module_modifiers_are_rejected_with_one_diagnostic() {
         assert_eq!(ast.program().items().len(), 1);
         assert_invariants(&fixture, &ast);
     }
+}
+
+#[test]
+fn a_legacy_test_on_a_module_is_left_to_hir_target_validation() {
+    let (fixture, ast) = parse_clean("test module a;");
+    let item = ast.item(ast.program().items()[0]);
+    assert_eq!(item.attributes.len(), 1);
+    assert_eq!(fixture.symbol(item.attributes[0].name), "test");
+    assert_invariants(&fixture, &ast);
 }
 
 #[test]

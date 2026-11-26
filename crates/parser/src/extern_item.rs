@@ -187,15 +187,6 @@ impl Parser<'_> {
                 ))
                 .emit();
             }
-            if field_modifiers.is_test {
-                self.error(
-                    codes::E1001,
-                    self.current_span(),
-                    "a field cannot be a test",
-                )
-                .help("remove `test`; it applies to functions")
-                .emit();
-            }
             let (field_name, field_name_span) = self.expect_ident("a field name");
             let _ = self.expect(TokenKind::Colon, "`:` after the field name");
             let ty = self.parse_type();
@@ -372,15 +363,14 @@ impl Parser<'_> {
             .emit();
             modifiers.cfg = None;
         }
-        if modifiers.is_test || modifiers.is_bench {
+        if modifiers.is_bench {
             self.error(
                 codes::E2079,
                 self.current_span(),
-                "an `extern` block member cannot be a test or benchmark",
+                "an `extern` block member cannot be a benchmark",
             )
-            .help("remove `test` and `bench`; they apply to functions")
+            .help("remove `bench`; it applies to functions")
             .emit();
-            modifiers.is_test = false;
             modifiers.is_bench = false;
         }
         if modifiers.export_span.is_some() {

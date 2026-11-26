@@ -49,7 +49,7 @@ fn test_attributes_become_harness_entries() {
 fn a_test_in_a_module_keeps_its_module_path_in_the_harness_name() {
     let output = TempOutput::new("attribute-harness-module");
     compile_harness(
-        "module checks;\n@test\nfunc nested() {}",
+        "module checks;\n@test\nfunc nested() {}\ntest func legacy_nested() {}",
         output.path(),
         OptLevel::O0,
         HarnessKind::Test,
@@ -62,8 +62,10 @@ fn a_test_in_a_module_keeps_its_module_path_in_the_harness_name() {
         .expect("the harness runs");
     assert_eq!(listed.status.code(), Some(0));
     assert_eq!(
-        String::from_utf8_lossy(&listed.stdout).trim(),
-        "checks::nested"
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["checks::nested", "checks::legacy_nested"]
     );
 }
 

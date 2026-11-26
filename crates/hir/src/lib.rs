@@ -241,10 +241,10 @@ impl Hir {
 
     /// Returns whether `def` is a test entry point.
     ///
-    /// During the attribute migration this accepts both the typed attribute and
-    /// the legacy `test` modifier recorded on the definition.
+    /// The legacy `test` word is normalized to `AttributeKind::Test` during
+    /// parsing, so this is the only semantic representation.
     pub fn is_test(&self, def: DefId) -> bool {
-        self.has_attribute(def, AttributeKind::Test) || self.definitions.is_test(def)
+        self.has_attribute(def, AttributeKind::Test)
     }
 
     /// Returns every package in the compilation.

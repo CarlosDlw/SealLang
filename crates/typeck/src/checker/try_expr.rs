@@ -419,7 +419,7 @@ impl Checker<'_> {
         if data.kind != DefKind::Function {
             return None;
         }
-        if self.hir.definitions().is_test(owner) {
+        if self.hir.is_test(owner) {
             return Some(TryEntry::Test);
         }
         if self.hir.definitions().is_bench(owner) {

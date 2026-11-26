@@ -1,9 +1,10 @@
 //! Contextual modifier parsing.
 //!
-//! `public`, `internal`, `private`, `cfg`, `test`, and `deprecated` are ordinary
+//! `public`, `internal`, `private`, `cfg`, `bench`, and `deprecated` are ordinary
 //! identifiers outside the prefix of an item, field, or method. The parser only
 //! consumes them in that position, so existing code that uses those names keeps
-//! working.
+//! working. The legacy `test` word is normalized by the attribute-prefix parser
+//! instead of setting a modifier bit.
 
 use seal_ast::{Deprecation, Modifiers, Visibility};
 use seal_error_codes as codes;
@@ -95,19 +96,6 @@ impl Parser<'_> {
                 continue;
             }
 
-            if self.at_name("test") {
-                let span = self.bump().span;
-                if modifiers.is_test {
-                    self.error(codes::E1001, span, "`test` is written only once")
-                        .help("remove the duplicate modifier")
-                        .emit();
-                } else {
-                    modifiers.is_test = true;
-                    modifiers.test_span = Some(span);
-                }
-                continue;
-            }
-
             if self.at_name("bench") {
                 let span = self.bump().span;
                 if modifiers.is_bench {
@@ -122,17 +110,6 @@ impl Parser<'_> {
             }
 
             break;
-        }
-
-        if modifiers.is_test && modifiers.is_bench {
-            self.error(
-                codes::E1001,
-                self.current_span(),
-                "a function cannot be both a test and a benchmark",
-            )
-            .help("keep `test` or `bench`, not both")
-            .emit();
-            modifiers.is_bench = false;
         }
 
         modifiers

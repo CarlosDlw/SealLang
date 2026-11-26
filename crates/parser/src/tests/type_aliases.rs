@@ -80,14 +80,14 @@ fn missing_semicolon_recovers_with_a_diagnostic() {
 }
 
 #[test]
-fn test_and_bench_are_not_valid_on_an_alias() {
+fn a_legacy_test_on_an_alias_is_left_to_hir_target_validation() {
     let fixture = super::support::Fixture::new("test type Id = i32;");
     let ast = fixture.parse();
-    fixture.expect("E1001", "`test` applies only to functions");
-    assert!(matches!(
-        ast.item(ast.program().items()[0]).kind,
-        ItemKind::TypeAlias(_)
-    ));
+    fixture.assert_clean();
+    let item = ast.item(ast.program().items()[0]);
+    assert_eq!(item.attributes.len(), 1);
+    assert_eq!(fixture.symbol(item.attributes[0].name), "test");
+    assert!(matches!(item.kind, ItemKind::TypeAlias(_)));
 }
 
 #[test]

@@ -126,14 +126,24 @@ fn cfg_on_a_variant_is_rejected_and_the_variant_survives() {
 }
 
 #[test]
-fn test_applies_only_to_functions() {
+fn the_legacy_test_word_is_recorded_as_an_attribute() {
     let (fixture, ast) = parse_clean("test func focused() {}");
-    assert!(ast.item(ast.program().items()[0]).modifiers.is_test);
+    let item = ast.item(ast.program().items()[0]);
+    assert_eq!(item.attributes.len(), 1);
+    assert_eq!(fixture.symbol(item.attributes[0].name), "test");
+    assert!(item.attributes[0].args.is_none());
+    assert_eq!(fixture.text(item.attributes[0].span), "test");
+    assert!(item.modifiers.is_empty());
     assert_invariants(&fixture, &ast);
+}
 
-    let rejected = Fixture::new("test struct S {}");
-    rejected.parse();
-    assert_eq!(rejected.codes(), ["E1001"]);
+#[test]
+fn a_legacy_test_on_a_non_function_is_left_to_hir_target_validation() {
+    let (fixture, ast) = parse_clean("test struct S {}");
+    let item = ast.item(ast.program().items()[0]);
+    assert_eq!(item.attributes.len(), 1);
+    assert_eq!(fixture.symbol(item.attributes[0].name), "test");
+    assert_invariants(&fixture, &ast);
 }
 
 #[test]
