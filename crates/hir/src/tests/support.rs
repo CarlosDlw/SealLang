@@ -391,6 +391,11 @@ impl Fixture {
     pub(crate) fn symbol(&self, symbol: Symbol) -> String {
         self.interner.resolve(symbol).to_owned()
     }
+
+    /// Returns the entry file's id, for tests that inspect file-scoped tables.
+    pub(crate) fn file_id(&self) -> seal_span::FileId {
+        self.files[0]
+    }
 }
 
 /// Parses a module path written with `::`, or `root`.

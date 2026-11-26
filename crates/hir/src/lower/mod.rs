@@ -29,6 +29,27 @@ use crate::module::{ImportTable, Namespace};
 use crate::res::Res;
 use crate::{Block, Hir, HirBlockId, Protocol};
 
+/// What an unqualified value name resolves to before it is lowered.
+///
+/// A variant is not a module item, so it keeps its enum and variant index
+/// separate from ordinary item definitions. The distinction is what lets an
+/// expression build [`crate::ExprKind::Variant`] without pretending the
+/// constructor is a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValueRes {
+    /// A function, constant, static, or other ordinary value item.
+    Item(DefId),
+    /// An enum variant.
+    Variant {
+        /// The enum definition.
+        adt: DefId,
+        /// The variant's index in its enum.
+        variant: seal_ty::VariantIdx,
+        /// The variant definition.
+        def: DefId,
+    },
+}
+
 mod aggregates;
 mod aliases;
 mod api;
@@ -455,14 +476,22 @@ impl<'a> Lowering<'a> {
             };
             return Some(res);
         }
-        if let Some(definition) = self.value_def(name) {
-            self.warn_deprecated(definition, span);
-            let res = match self.hir.definitions().kind(definition) {
-                DefKind::Const => Res::Const(definition),
-                DefKind::Static | DefKind::ExternStatic => Res::Static(definition),
-                _ => Res::Function(definition),
-            };
-            return Some(res);
+        if let Some(value) = self.value_res(name) {
+            return Some(match value {
+                ValueRes::Item(definition) => {
+                    self.warn_deprecated(definition, span);
+                    match self.hir.definitions().kind(definition) {
+                        DefKind::Const => Res::Const(definition),
+                        DefKind::Static | DefKind::ExternStatic => Res::Static(definition),
+                        _ => Res::Function(definition),
+                    }
+                }
+                ValueRes::Variant { adt, variant, def } => {
+                    self.warn_deprecated(adt, span);
+                    self.warn_deprecated(def, span);
+                    Res::Variant { adt, variant, def }
+                }
+            });
         }
         if self.type_def(name).is_some() {
             self.error(
@@ -550,10 +579,56 @@ impl<'a> Lowering<'a> {
         false
     }
 
-    pub(super) fn value_def(&self, name: Symbol) -> Option<DefId> {
-        self.module_def(Namespace::Value, name)
-            .or_else(|| self.imported(name, Namespace::Value))
-            .or_else(|| self.prelude_def(name, Namespace::Value))
+    pub(super) fn value_res(&self, name: Symbol) -> Option<ValueRes> {
+        if let Some(definition) = self.module_def(Namespace::Value, name) {
+            return Some(self.value_res_for(definition));
+        }
+        self.imported_value(name).or_else(|| {
+            self.prelude_def(name, Namespace::Value)
+                .map(|definition| self.value_res_for(definition))
+        })
+    }
+
+    /// Classifies one value definition, recovering a variant's enum and index.
+    fn value_res_for(&self, definition: DefId) -> ValueRes {
+        if self.hir.definitions().kind(definition) != DefKind::Variant {
+            return ValueRes::Item(definition);
+        }
+        let data = self.hir.definitions().get(definition);
+        let adt = data
+            .parent
+            .expect("every variant is owned by its enum definition");
+        let variant = self
+            .hir
+            .variant(adt, data.name)
+            .expect("every variant is registered in its enum");
+        ValueRes::Variant {
+            adt,
+            variant,
+            def: definition,
+        }
+    }
+
+    /// Returns the variant definition and index of `enum_def`'s `variant_name`.
+    pub(super) fn variant_definition(
+        &self,
+        enum_def: DefId,
+        variant_name: Symbol,
+    ) -> Option<(seal_ty::VariantIdx, seal_ty::VariantDef)> {
+        let adt = self.hir.adt(enum_def)?;
+        let variant = self.hir.variant(enum_def, variant_name)?;
+        let definition = self.hir.ty_ctxt().adt(adt).variant(variant)?.clone();
+        Some((variant, definition))
+    }
+
+    /// Returns the variant definition of a resolved variant index.
+    pub(super) fn variant_definition_at(
+        &self,
+        enum_def: DefId,
+        variant: seal_ty::VariantIdx,
+    ) -> Option<seal_ty::VariantDef> {
+        let adt = self.hir.adt(enum_def)?;
+        self.hir.ty_ctxt().adt(adt).variant(variant).cloned()
     }
 
     /// Returns the type declared as `name` in the current module or imported.
@@ -654,7 +729,7 @@ impl<'a> Lowering<'a> {
 
     /// Returns `true` when the current module or an import names a value.
     pub(super) fn value_exists(&self, name: Symbol) -> bool {
-        self.value_def(name).is_some()
+        self.value_res(name).is_some()
     }
 
     /// Returns `true` when the current module or an import names a type.
@@ -688,6 +763,53 @@ impl<'a> Lowering<'a> {
             Namespace::Type => self.local_type(name),
             Namespace::Trait => self.local_trait(name),
         }
+    }
+
+    /// Resolves an unqualified value through the current file's imports.
+    fn imported_value(&self, name: Symbol) -> Option<ValueRes> {
+        let table = self.imports.get(self.current_file)?;
+        let binding = table.get(name)?;
+        let value = match binding.target {
+            crate::module::ImportTarget::Item {
+                module,
+                name: target,
+                namespace: Namespace::Value,
+            } => self
+                .globals
+                .get(&(module, target))
+                .copied()
+                .map(|definition| self.value_res_for(definition)),
+            crate::module::ImportTarget::Variant {
+                module,
+                enum_name,
+                variant_name,
+            } => self.imported_variant(module, enum_name, variant_name),
+            _ => None,
+        };
+        if value.is_some() {
+            if let Some(used) = self.used_imports.borrow_mut().get_mut(self.current_file) {
+                used.insert(name);
+            }
+        }
+        value
+    }
+
+    /// Resolves one variant import to its canonical definition.
+    fn imported_variant(
+        &self,
+        module: ModuleId,
+        enum_name: Symbol,
+        variant_name: Symbol,
+    ) -> Option<ValueRes> {
+        let enum_def = self.types.get(&(module, enum_name)).copied()?;
+        let variant = self.hir.variant(enum_def, variant_name)?;
+        let adt = self.hir.adt(enum_def)?;
+        let def = self.hir.ty_ctxt().adt(adt).variant(variant)?.def;
+        Some(ValueRes::Variant {
+            adt: enum_def,
+            variant,
+            def,
+        })
     }
 
     /// Resolves an unqualified name through the current file's imports.
@@ -772,14 +894,31 @@ impl<'a> Lowering<'a> {
             let used = self.used_imports.borrow();
             let used = used.get(index);
             for (name, binding) in table.iter() {
-                if let crate::module::ImportTarget::Item {
-                    module,
-                    name: target,
-                    namespace,
-                } = binding.target
-                    && let Some((definition, _)) = self.module_item(module, target, namespace)
-                {
-                    self.warn_deprecated(definition, binding.span);
+                match binding.target {
+                    crate::module::ImportTarget::Item {
+                        module,
+                        name: target,
+                        namespace,
+                    } => {
+                        if let Some((definition, _)) = self.module_item(module, target, namespace) {
+                            self.warn_deprecated(definition, binding.span);
+                        }
+                    }
+                    crate::module::ImportTarget::Variant {
+                        module,
+                        enum_name,
+                        variant_name,
+                    } => {
+                        if let Some(enum_def) = self.types.get(&(module, enum_name)).copied() {
+                            self.warn_deprecated(enum_def, binding.span);
+                            if let Some((_, definition)) =
+                                self.variant_definition(enum_def, variant_name)
+                            {
+                                self.warn_deprecated(definition.def, binding.span);
+                            }
+                        }
+                    }
+                    crate::module::ImportTarget::Module { .. } => {}
                 }
                 if used.is_some_and(|used| used.contains(&name)) {
                     continue;

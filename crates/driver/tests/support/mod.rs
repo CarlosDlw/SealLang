@@ -67,5 +67,9 @@ pub(crate) fn reject(name: &str, source: &str, code: &str, fragment: &str) -> Ou
         stderr.contains(fragment),
         "{name}: expected {fragment:?} in: {stderr}"
     );
+    assert!(
+        stderr.contains("--> "),
+        "{name}: the diagnostic has no rendered source location: {stderr}"
+    );
     output
 }

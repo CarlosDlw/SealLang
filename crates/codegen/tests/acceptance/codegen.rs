@@ -80,6 +80,27 @@ func main() -> i32 {
 }
 
 #[test]
+fn imported_variant_constructors_produce_the_qualified_values() {
+    assert_runs(
+        "imported-variant-constructors",
+        r#"
+use root::Option::{Some, None};
+
+enum Option<T> { Some(T), None }
+
+func main() -> i32 {
+  let present = Some(40);
+  let absent: Option<i32> = None;
+  let value = match present { Option::Some(payload) => payload, Option::None => 0 };
+  let empty = match absent { Option::Some(_) => 1, Option::None => 0 };
+  value + 2 + empty
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn recursive_generic_functions_with_a_fixed_argument_terminate() {
     assert_runs(
         "recursive-generic",

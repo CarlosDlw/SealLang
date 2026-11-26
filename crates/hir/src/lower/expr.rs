@@ -8,6 +8,7 @@ use seal_span::Span;
 use seal_symbol::Symbol;
 
 use super::Lowering;
+use super::ValueRes;
 use crate::BuiltinFunction;
 use crate::Res;
 use crate::TraitMethodLookup;
@@ -29,36 +30,43 @@ impl Lowering<'_> {
             AstExprKind::Lit(literal) => ExprKind::Lit(literal),
             AstExprKind::Path {
                 name,
-                name_span: _,
+                name_span,
                 args,
-            } => match self.resolve(name, span) {
-                Some(res) => {
-                    let expected = match res {
-                        crate::Res::Function(function)
-                        | crate::Res::TraitFunction { function, .. } => {
-                            self.own_generic_count(function)
+            } => {
+                if let Some(kind) = self.lower_bare_variant_path(name, name_span, args.as_ref()) {
+                    kind
+                } else {
+                    match self.resolve(name, span) {
+                        Some(res) => {
+                            let expected = match res {
+                                crate::Res::Function(function)
+                                | crate::Res::TraitFunction { function, .. } => {
+                                    self.own_generic_count(function)
+                                }
+                                crate::Res::Const(_)
+                                | crate::Res::Static(_)
+                                | crate::Res::Variant { .. }
+                                | crate::Res::Local(_)
+                                | crate::Res::Capture { .. } => 0,
+                            };
+                            let args = self.lower_expr_arguments(args.as_ref(), expected);
+                            match res {
+                                // A captured value is not a path into a scope: the
+                                // environment slot is the only way to reach it.
+                                crate::Res::Capture { closure, index } => {
+                                    ExprKind::Capture { closure, index }
+                                }
+                                res => ExprKind::Path {
+                                    res,
+                                    args,
+                                    function_args: None,
+                                },
+                            }
                         }
-                        crate::Res::Const(_)
-                        | crate::Res::Static(_)
-                        | crate::Res::Local(_)
-                        | crate::Res::Capture { .. } => 0,
-                    };
-                    let args = self.lower_expr_arguments(args.as_ref(), expected);
-                    match res {
-                        // A captured value is not a path into a scope: the
-                        // environment slot is the only way to reach it.
-                        crate::Res::Capture { closure, index } => {
-                            ExprKind::Capture { closure, index }
-                        }
-                        res => ExprKind::Path {
-                            res,
-                            args,
-                            function_args: None,
-                        },
+                        None => ExprKind::Error,
                     }
                 }
-                None => ExprKind::Error,
-            },
+            }
             AstExprKind::PathQualified {
                 type_name,
                 type_span,
@@ -993,33 +1001,166 @@ impl Lowering<'_> {
     /// becomes a positional variant value; otherwise it falls through to the
     /// ordinary function-call path.
     fn lower_variant_call(&mut self, callee: AstExprId, args: &[AstExprId]) -> Option<ExprKind> {
-        let AstExprKind::PathQualified {
-            type_name,
-            type_span,
-            type_args,
-            name,
-            name_span,
-        } = self.ast.expr(callee).kind.clone()
-        else {
+        match self.ast.expr(callee).kind.clone() {
+            AstExprKind::Path {
+                name,
+                name_span,
+                args: type_args,
+            } => {
+                if self.scopes.lookup(name).is_some() {
+                    return None;
+                }
+                let Some(ValueRes::Variant { adt, variant, def }) = self.value_res(name) else {
+                    return None;
+                };
+                self.warn_deprecated(adt, name_span);
+                self.warn_deprecated(def, name_span);
+                if let Some(type_args) = type_args {
+                    let variant_name = self.interner.resolve(name);
+                    self.error(
+                        codes::E2109,
+                        type_args.span,
+                        format!("the variant `{variant_name}` cannot take type arguments here"),
+                    )
+                    .help(
+                        "annotate the binding instead, or use the qualified `Option::<T>::Variant(...)` form",
+                    )
+                    .emit();
+                    for arg in args {
+                        self.lower_expr(*arg);
+                    }
+                    return Some(ExprKind::Error);
+                }
+                let variant_def = self
+                    .variant_definition_at(adt, variant)
+                    .expect("a resolved variant belongs to its enum");
+                let path = self.interner.resolve(name).to_owned();
+                Some(self.lower_variant_arguments(
+                    adt,
+                    variant,
+                    &variant_def,
+                    &path,
+                    args,
+                    name_span,
+                    None,
+                ))
+            }
+            AstExprKind::PathQualified {
+                type_name,
+                type_span,
+                type_args,
+                name,
+                name_span,
+            } => {
+                let definition = self.type_def(type_name)?;
+                if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
+                    self.warn_deprecated(definition, type_span);
+                }
+                let (definition, type_args) = self.nominal_type_for_path(
+                    definition,
+                    type_args.as_ref(),
+                    type_span,
+                    type_span,
+                )?;
+                let adt = self.hir.adt(definition)?;
+                let adt_def = self.hir.ty_ctxt().adt(adt);
+                if !adt_def.is_enum() {
+                    return None;
+                }
+                let variant = self.hir.variant(definition, name)?;
+                let variant_def = adt_def.variant(variant)?.clone();
+                let enum_name = self.interner.resolve(type_name).to_owned();
+                let variant_name = self.interner.resolve(name).to_owned();
+                let path = format!("{enum_name}::{variant_name}");
+                Some(self.lower_variant_arguments(
+                    definition,
+                    variant,
+                    &variant_def,
+                    &path,
+                    args,
+                    name_span,
+                    type_args,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Lowers a bare variant path used as a value instead of a call.
+    ///
+    /// A local binding with the same name wins, so the ordinary path lowering
+    /// still handles shadowing. Only an imported or prelude variant reaches the
+    /// construction branch.
+    fn lower_bare_variant_path(
+        &mut self,
+        name: Symbol,
+        name_span: Span,
+        type_args: Option<&seal_ast::GenericArgs>,
+    ) -> Option<ExprKind> {
+        if self.scopes.lookup(name).is_some() {
+            return None;
+        }
+        let ValueRes::Variant { adt, variant, def } = self.value_res(name)? else {
             return None;
         };
-        let definition = self.type_def(type_name)?;
-        if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
-            self.warn_deprecated(definition, type_span);
+        self.warn_deprecated(adt, name_span);
+        self.warn_deprecated(def, name_span);
+        if let Some(type_args) = type_args {
+            let variant_name = self.interner.resolve(name);
+            self.error(
+                codes::E2109,
+                type_args.span,
+                format!("the variant `{variant_name}` cannot take type arguments here"),
+            )
+            .help("annotate the binding instead, or use the qualified `Option::<T>::Variant` form")
+            .emit();
+            for argument in &type_args.args {
+                let _ = self.lower_type_inner(*argument, false, false);
+            }
+            return Some(ExprKind::Error);
         }
-        let (definition, type_args) =
-            self.nominal_type_for_path(definition, type_args.as_ref(), type_span, type_span)?;
-        let adt = self.hir.adt(definition)?;
-        let adt_def = self.hir.ty_ctxt().adt(adt);
-        if !adt_def.is_enum() {
-            return None;
+        let variant_def = self
+            .variant_definition_at(adt, variant)
+            .expect("a resolved variant belongs to its enum");
+        if !variant_def.is_unit() {
+            let variant_name = self.interner.resolve(name);
+            let help = if variant_def.is_tuple() {
+                format!("call it with `{variant_name}(...)`")
+            } else {
+                format!("construct it with `{variant_name} {{ ... }}`")
+            };
+            self.error(
+                codes::E2106,
+                name_span,
+                format!("the variant `{variant_name}` has fields"),
+            )
+            .help(help)
+            .emit();
+            return Some(ExprKind::Error);
         }
-        let variant = self.hir.variant(definition, name)?;
-        let variant_def = adt_def.variant(variant)?.clone();
-        let enum_name = self.interner.resolve(type_name).to_owned();
-        let variant_name = self.interner.resolve(name).to_owned();
-        let path = format!("{enum_name}::{variant_name}");
+        Some(ExprKind::Variant {
+            adt,
+            variant,
+            args: None,
+            fields: Vec::new(),
+        })
+    }
 
+    /// Validates the fields of one variant construction and builds the HIR node.
+    ///
+    /// Qualified and bare spellings share every check, so their diagnostics and
+    /// resulting trees cannot diverge.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_variant_arguments(
+        &mut self,
+        adt: DefId,
+        variant: seal_ty::VariantIdx,
+        variant_def: &seal_ty::VariantDef,
+        path: &str,
+        args: &[AstExprId],
+        name_span: Span,
+        type_args: Option<seal_ty::SubstsId>,
+    ) -> ExprKind {
         if variant_def.is_unit() {
             let code = if args.is_empty() {
                 codes::E2039
@@ -1037,7 +1178,7 @@ impl Lowering<'_> {
             for arg in args {
                 self.lower_expr(*arg);
             }
-            return Some(ExprKind::Error);
+            return ExprKind::Error;
         }
 
         if !variant_def.is_tuple() {
@@ -1051,7 +1192,7 @@ impl Lowering<'_> {
             for arg in args {
                 self.lower_expr(*arg);
             }
-            return Some(ExprKind::Error);
+            return ExprKind::Error;
         }
 
         if args.len() != variant_def.fields.len() {
@@ -1073,7 +1214,7 @@ impl Lowering<'_> {
             for arg in args {
                 self.lower_expr(*arg);
             }
-            return Some(ExprKind::Error);
+            return ExprKind::Error;
         }
 
         let fields = variant_def
@@ -1082,12 +1223,12 @@ impl Lowering<'_> {
             .zip(args)
             .map(|(field, arg)| (field.def, self.lower_expr(*arg)))
             .collect();
-        Some(ExprKind::Variant {
-            adt: definition,
+        ExprKind::Variant {
+            adt,
             variant,
             args: type_args,
             fields,
-        })
+        }
     }
 
     /// Turns a resolved associated function into a callable path.

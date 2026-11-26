@@ -51,6 +51,41 @@ fn scalars_keep_their_types_and_bits() {
 }
 
 #[test]
+fn imported_variant_constructors_evaluate_like_qualified_ones() {
+    let fixture = clean(
+        "use root::Option::{Some, None}; \
+         enum Option<T> { Some(T), None } \
+         const PRESENT: Option<i32> = Some(42); \
+         const ABSENT: Option<i32> = None;",
+    );
+    let ConstValue::Variant {
+        variant, fields, ..
+    } = fixture.value("PRESENT")
+    else {
+        panic!("PRESENT is not a variant value");
+    };
+    assert_eq!(
+        *variant,
+        seal_ty::VariantIdx::from_u32(0).expect("small index")
+    );
+    assert!(matches!(
+        fields.as_slice(),
+        [(_, ConstValue::Int { bits: 42, .. })]
+    ));
+    let ConstValue::Variant {
+        variant, fields, ..
+    } = fixture.value("ABSENT")
+    else {
+        panic!("ABSENT is not a variant value");
+    };
+    assert_eq!(
+        *variant,
+        seal_ty::VariantIdx::from_u32(1).expect("small index")
+    );
+    assert!(fields.is_empty());
+}
+
+#[test]
 fn string_len_and_boundaries_are_evaluated() {
     let fixture = clean(
         "const LENGTH: usize = \"hello\".len(); \

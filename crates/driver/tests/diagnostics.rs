@@ -11,6 +11,82 @@ mod support;
 use support::{SourceFile, reject};
 
 #[test]
+fn importing_a_variant_from_a_struct_reports_e2108() {
+    reject(
+        "variant-import-struct",
+        r#"use root::Point::Origin;
+
+struct Point { x: i32 }
+
+func main() {}
+"#,
+        "E2108",
+        "is not an enum",
+    );
+}
+
+#[test]
+fn a_fielded_variant_used_as_a_value_reports_e2106() {
+    reject(
+        "variant-bare-constructor",
+        r#"use root::Option::Some;
+
+enum Option<T> { Some(T), None }
+
+func main() { let constructor = Some; }
+"#,
+        "E2106",
+        "has fields",
+    );
+}
+
+#[test]
+fn type_arguments_on_a_bare_variant_report_e2109() {
+    reject(
+        "variant-type-arguments",
+        r#"use root::Option::Some;
+
+enum Option<T> { Some(T), None }
+
+func main() { let value = Some::<i32>(1); }
+"#,
+        "E2109",
+        "cannot take type arguments",
+    );
+}
+
+#[test]
+fn an_unknown_imported_variant_reports_e2032() {
+    reject(
+        "variant-unknown",
+        r#"use root::Option::Nope;
+
+enum Option<T> { Some(T), None }
+
+func main() {}
+"#,
+        "E2032",
+        "has no variant `Nope`",
+    );
+}
+
+#[test]
+fn a_variant_import_through_a_type_alias_reports_e2097() {
+    reject(
+        "variant-import-alias",
+        r#"use root::Alias::Some;
+
+enum Option<T> { Some(T), None }
+type Alias = Option;
+
+func main() {}
+"#,
+        "E2097",
+        "type alias",
+    );
+}
+
+#[test]
 fn moving_an_array_element_reports_e5015() {
     reject(
         "move-array-element",

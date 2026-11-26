@@ -1,0 +1,153 @@
+//! Type checking for unqualified variant constructors.
+
+use super::support::{
+    Fixture, check_clean, expr_ty, function, let_binding, statements, tail, ty_text_with,
+};
+
+#[test]
+fn a_constructor_infers_the_enum_arguments_from_its_payload() {
+    let (fixture, hir, results) = check_clean(
+        "use root::Option::Some; \
+         enum Option<T> { Some(T), None } \
+         func main() -> Option<i32> { Some(10) }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "Option<i32>"
+    );
+}
+
+#[test]
+fn a_constructor_follows_the_expected_enum_arguments() {
+    let (fixture, hir, results) = check_clean(
+        "use root::Option::Some; \
+         enum Option<T> { Some(T), None } \
+         func main() { let value: Option<bool> = Some(true); }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let local = let_binding(&hir, statements(&hir, body)[0]);
+    let local_ty = results.local_ty(local).expect("binding type");
+    assert_eq!(ty_text_with(&fixture, &hir, local_ty), "Option<bool>");
+}
+
+#[test]
+fn a_unit_constructor_uses_the_expected_enum_arguments() {
+    let (fixture, hir, results) = check_clean(
+        "use root::Option::None; \
+         enum Option<T> { Some(T), None } \
+         func main() -> Option<i32> { None }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "Option<i32>"
+    );
+}
+
+#[test]
+fn a_unit_constructor_without_a_context_needs_annotations() {
+    let fixture = Fixture::new(
+        "use root::Option::None; \
+         enum Option<T> { Some(T), None } \
+         func main() { let absent = None; }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E3038", "cannot infer type parameter");
+}
+
+#[test]
+fn a_constructor_with_the_wrong_arity_is_rejected() {
+    let fixture = super::support::Fixture::new(
+        "use root::Option::{Some, None}; \
+         enum Option<T> { Some(T), None } \
+         func main() { let missing = Some(); let extra = Some(1, 2); }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E2038", "takes 1 field(s)");
+}
+
+#[test]
+fn a_unit_constructor_called_with_parentheses_is_rejected() {
+    let fixture = super::support::Fixture::new(
+        "use root::Option::None; \
+         enum Option<T> { Some(T), None } \
+         func main() { let absent = None(); }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E2039", "without parentheses");
+}
+
+#[test]
+fn a_named_variant_cannot_be_called_positionally() {
+    let fixture = super::support::Fixture::new(
+        "use root::Shape::Point; \
+         enum Shape { Point { x: i32 } } \
+         func main() { let point = Point(1); }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E2037", "has named fields");
+}
+
+#[test]
+fn a_fielded_constructor_used_as_a_value_is_rejected() {
+    let fixture = super::support::Fixture::new(
+        "use root::Option::Some; \
+         enum Option<T> { Some(T), None } \
+         func main() { let constructor = Some; }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E2106", "has fields");
+}
+
+#[test]
+fn explicit_type_arguments_on_a_bare_call_are_rejected() {
+    let fixture = super::support::Fixture::new(
+        "use root::Option::Some; \
+         enum Option<T> { Some(T), None } \
+         func main() { let value = Some::<i32>(1); }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E2109", "cannot take type arguments");
+}
+
+#[test]
+fn explicit_type_arguments_on_a_bare_unit_value_are_rejected() {
+    let fixture = super::support::Fixture::new(
+        "use root::Option::None; \
+         enum Option<T> { Some(T), None } \
+         func main() { let absent = None::<i32>; }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E2109", "cannot take type arguments");
+}
+
+#[test]
+fn the_constructor_and_the_qualified_form_have_the_same_type() {
+    let (fixture, hir, results) = check_clean(
+        "use root::Option::Some; \
+         enum Option<T> { Some(T), None } \
+         func main() -> Option<i32> { \
+           let unqualified = Some(1); \
+           let qualified = Option::Some(1); \
+           if true { unqualified } else { qualified } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "Option<i32>"
+    );
+}
+
+#[test]
+fn a_const_annotation_checks_the_constructor_payload() {
+    let fixture = super::support::Fixture::new(
+        "use root::Option::Some; \
+         enum Option<T> { Some(T), None } \
+         const PRESENT: Option<i32> = Some(true); \
+         func main() {}",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E3001", "mismatched types");
+}

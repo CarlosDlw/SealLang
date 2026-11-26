@@ -162,7 +162,8 @@ fn resolve_leaf(
         None => (None, &[][..]),
     };
 
-    for (name, span) in prefix {
+    let mut enum_prefix = None;
+    for (index, (name, span)) in prefix.iter().enumerate() {
         match graph.module_lookup(current, *name) {
             Some(lookup) => {
                 if !export_reachable(graph, package, lookup.export, *span, dcx, interner) {
@@ -171,8 +172,27 @@ fn resolve_leaf(
                 current = lookup.module;
             }
             None => {
-                unresolved(dcx, interner, *span, *name);
-                return;
+                let Some(item) = graph.item_lookup(current, *name) else {
+                    unresolved(dcx, interner, *span, *name);
+                    return;
+                };
+                if index + 1 != prefix.len() {
+                    dcx.error(format!(
+                        "`{}` is not a module and cannot prefix another segment",
+                        interner.resolve(*name)
+                    ))
+                    .code(codes::E2073.diag_code())
+                    .primary(*span, "this segment is not a module")
+                    .help("name a module, or end the path at a variant of this enum")
+                    .emit();
+                    return;
+                }
+                if item.info.class != crate::module::ItemClass::Enum {
+                    non_enum_variant_prefix(dcx, interner, item.info.class, *name, *span);
+                    return;
+                }
+                enum_prefix = Some(item);
+                break;
             }
         }
     }
@@ -188,6 +208,13 @@ fn resolve_leaf(
         );
         return;
     };
+
+    if let Some(enum_item) = enum_prefix {
+        bind_variant(
+            graph, table, package, module, enum_item, name, name_span, leaf, dcx, interner,
+        );
+        return;
+    }
 
     let child = graph.module_lookup(current, name);
     let item = graph.item_lookup(current, name);
@@ -289,6 +316,115 @@ fn resolve_root(
             .help("name a top-level module of this package, a dependency alias, or `root`")
             .emit();
             None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_variant(
+    graph: &ModuleGraph,
+    table: &mut ImportTable,
+    package: PackageId,
+    module: ModuleId,
+    enum_item: crate::module::ItemLookup,
+    variant_name: Symbol,
+    variant_span: Span,
+    leaf: &Leaf,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+) {
+    let accessible = visible(
+        graph,
+        package,
+        module,
+        enum_item.module,
+        enum_item.info.visibility,
+        enum_item.export,
+        enum_item.info.span,
+        dcx,
+        interner,
+    );
+    if !accessible {
+        return;
+    }
+    let Some(variants) = graph.variant_names(enum_item.module, enum_item.name) else {
+        dcx.bug("an enum item has no variant registry entry");
+    };
+    if !variants.contains(&variant_name) {
+        let enum_name = interner.resolve(enum_item.name);
+        let declared: Vec<String> = variants
+            .iter()
+            .map(|variant| format!("`{}`", interner.resolve(*variant)))
+            .collect();
+        let help = if declared.is_empty() {
+            "this enum declares no variants".to_owned()
+        } else {
+            format!("the enum declares {}", declared.join(", "))
+        };
+        dcx.error(format!(
+            "the enum `{enum_name}` has no variant `{}`",
+            interner.resolve(variant_name)
+        ))
+        .code(codes::E2032.diag_code())
+        .primary(variant_span, "this variant is not declared")
+        .help(help)
+        .emit();
+        return;
+    }
+    let local = leaf.alias.map_or(variant_name, |(alias, _)| alias);
+    let local_span = leaf.alias.map_or(variant_span, |(_, span)| span);
+    insert(
+        graph,
+        table,
+        module,
+        local,
+        local_span,
+        ImportTarget::Variant {
+            module: enum_item.module,
+            enum_name: enum_item.name,
+            variant_name,
+        },
+        enum_item
+            .export
+            .map_or(enum_item.info.visibility, |binding| binding.visibility),
+        leaf.span,
+        dcx,
+        interner,
+    );
+}
+
+fn non_enum_variant_prefix(
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    class: crate::module::ItemClass,
+    name: Symbol,
+    span: Span,
+) {
+    match class {
+        crate::module::ItemClass::TypeAlias => {
+            dcx.error(format!(
+                "the type alias `{}` cannot name an enum for a variant import",
+                interner.resolve(name)
+            ))
+            .code(codes::E2097.diag_code())
+            .primary(span, "this prefix is a type alias")
+            .help("use the underlying enum name")
+            .emit();
+        }
+        crate::module::ItemClass::Enum => {
+            dcx.bug("an enum prefix is not reported as a non-enum prefix");
+        }
+        crate::module::ItemClass::NominalType
+        | crate::module::ItemClass::Trait
+        | crate::module::ItemClass::Value => {
+            dcx.error(format!(
+                "`{}` is not an enum, so it has no variants",
+                interner.resolve(name)
+            ))
+            .code(codes::E2108.diag_code())
+            .primary(span, "this prefix is not an enum")
+            .help("name the enum that declares the variant")
+            .emit();
         }
     }
 }

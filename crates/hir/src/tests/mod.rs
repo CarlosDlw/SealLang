@@ -48,5 +48,6 @@ mod types;
 mod unions;
 mod unsafe_functions;
 mod value_layout;
+mod variant_imports;
 mod while_let;
 mod wrappers;

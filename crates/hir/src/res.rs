@@ -27,6 +27,15 @@ pub enum Res {
     Const(DefId),
     /// A static item or block-scope static declaration.
     Static(DefId),
+    /// An enum variant used as a value.
+    Variant {
+        /// The enum definition.
+        adt: DefId,
+        /// The variant's index in its enum.
+        variant: seal_ty::VariantIdx,
+        /// The variant definition.
+        def: DefId,
+    },
     /// A parameter or `let` binding.
     Local(DefId),
     /// A value the enclosing closure captures.
@@ -50,7 +59,11 @@ impl Res {
     #[inline]
     pub const fn def(self) -> DefId {
         match self {
-            Self::Function(def) | Self::Const(def) | Self::Static(def) | Self::Local(def) => def,
+            Self::Function(def)
+            | Self::Const(def)
+            | Self::Static(def)
+            | Self::Variant { def, .. }
+            | Self::Local(def) => def,
             Self::TraitFunction { function, .. } => function,
             Self::Capture { closure, .. } => closure,
         }

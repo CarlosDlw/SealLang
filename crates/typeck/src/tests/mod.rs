@@ -55,4 +55,5 @@ mod union_patterns;
 mod unions;
 mod unsafe_functions;
 mod user_methods;
+mod variant_imports;
 mod while_let;

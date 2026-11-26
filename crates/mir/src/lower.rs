@@ -1002,6 +1002,17 @@ impl<'a> BodyLowering<'a> {
                     self.assign_operand(dest, operand, span);
                 }
             }
+            // A variant is always a variant expression; a path that still
+            // resolves to one is recovery from an earlier error.
+            ExprKind::Path {
+                res: Res::Variant { .. },
+                ..
+            } => {
+                debug_assert!(false, "a variant path must lower to a variant expression");
+                if let Some(dest) = dest {
+                    self.assign_constant(dest, Constant::Unit, span);
+                }
+            }
             ExprKind::Path {
                 res: Res::Const(def),
                 ..

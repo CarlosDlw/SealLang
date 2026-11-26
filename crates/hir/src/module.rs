@@ -349,6 +349,19 @@ pub enum ImportTarget {
         /// The item's namespace.
         namespace: Namespace,
     },
+    /// One enum variant, imported as a value.
+    ///
+    /// Variants are not module items: the canonical target keeps the enum's
+    /// declaring module and name so the import never depends on how the enum
+    /// was reached.
+    Variant {
+        /// The module that declares the enum.
+        module: ModuleId,
+        /// The declared enum name.
+        enum_name: Symbol,
+        /// The declared variant name.
+        variant_name: Symbol,
+    },
 }
 
 /// One resolved import binding.
@@ -573,9 +586,29 @@ pub(crate) struct ItemLookup {
 /// The graph needs names and visibility to validate imports before any
 /// [`DefId`] exists. The lowering pass then creates the definitions and reports
 /// duplicates against these declarations.
+/// The declaration class the import resolver needs before lowering.
+///
+/// The semantic namespace is not enough to tell an enum from a struct or a
+/// type alias, which decides whether a variant path is legal and which
+/// diagnostic explains the failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ItemClass {
+    /// An enum, the only type that declares variants.
+    Enum,
+    /// A struct, union, or opaque type; nominal but without variants.
+    NominalType,
+    /// A transparent type alias.
+    TypeAlias,
+    /// A trait.
+    Trait,
+    /// A function, constant, static, or external declaration.
+    Value,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ItemInfo {
     pub(crate) namespace: Namespace,
+    pub(crate) class: ItemClass,
     pub(crate) visibility: Visibility,
     pub(crate) span: Span,
 }
@@ -590,6 +623,10 @@ pub(crate) struct ModuleGraph {
     pub(crate) file_package: FxHashMap<FileId, PackageId>,
     pub(crate) children: FxHashMap<(ModuleId, Symbol), ModuleId>,
     pub(crate) items: FxHashMap<(ModuleId, Symbol), ItemInfo>,
+    /// Variant names of every enum, keyed by the enum's canonical module and
+    /// name. An enum with no variants has an empty entry, so the key itself
+    /// distinguishes an enum from a struct or a type alias.
+    pub(crate) variants: FxHashMap<(ModuleId, Symbol), Vec<Symbol>>,
     pub(crate) exports: FxHashMap<(ModuleId, Symbol), ExportBinding>,
     pub(crate) export_order: Vec<(ModuleId, Symbol)>,
     /// Resolved preludes, installed after re-exports settle.
@@ -615,6 +652,7 @@ impl ModuleGraph {
             file_package: FxHashMap::default(),
             children: FxHashMap::default(),
             items: FxHashMap::default(),
+            variants: FxHashMap::default(),
             exports: FxHashMap::default(),
             export_order: Vec::new(),
             preludes: FxHashMap::default(),
@@ -716,6 +754,14 @@ impl ModuleGraph {
             module,
             export: Some(export),
         })
+    }
+
+    /// Returns the variant names of the enum declared as `name` in `module`.
+    ///
+    /// `None` means the name is not an enum; an empty slice means the enum
+    /// declares no variants.
+    pub(crate) fn variant_names(&self, module: ModuleId, name: Symbol) -> Option<&[Symbol]> {
+        self.variants.get(&(module, name)).map(Vec::as_slice)
     }
 
     /// Looks up an item, falling back to a resolved item re-export.
@@ -885,26 +931,55 @@ impl ModuleGraph {
             {
                 continue;
             }
-            let (name, namespace) = match &item.kind {
-                ItemKind::Struct(declaration) => (declaration.name, Namespace::Type),
-                ItemKind::Union(declaration) => (declaration.name, Namespace::Type),
-                ItemKind::Enum(declaration) => (declaration.name, Namespace::Type),
-                ItemKind::OpaqueType(declaration) => (declaration.name, Namespace::Type),
-                ItemKind::TypeAlias(declaration) => (declaration.name, Namespace::Type),
-                ItemKind::Trait(declaration) => (declaration.name, Namespace::Trait),
-                ItemKind::Func(declaration) => (declaration.name, Namespace::Value),
-                ItemKind::Const(declaration) => (declaration.name, Namespace::Value),
-                ItemKind::Static(declaration) => (declaration.name, Namespace::Value),
-                ItemKind::ExternFunc(declaration) => (declaration.name, Namespace::Value),
-                ItemKind::ExternStatic(declaration) => (declaration.name, Namespace::Value),
+            let (name, namespace, class) = match &item.kind {
+                ItemKind::Struct(declaration) => {
+                    (declaration.name, Namespace::Type, ItemClass::NominalType)
+                }
+                ItemKind::Union(declaration) => {
+                    (declaration.name, Namespace::Type, ItemClass::NominalType)
+                }
+                ItemKind::Enum(declaration) => (declaration.name, Namespace::Type, ItemClass::Enum),
+                ItemKind::OpaqueType(declaration) => {
+                    (declaration.name, Namespace::Type, ItemClass::NominalType)
+                }
+                ItemKind::TypeAlias(declaration) => {
+                    (declaration.name, Namespace::Type, ItemClass::TypeAlias)
+                }
+                ItemKind::Trait(declaration) => {
+                    (declaration.name, Namespace::Trait, ItemClass::Trait)
+                }
+                ItemKind::Func(declaration) => {
+                    (declaration.name, Namespace::Value, ItemClass::Value)
+                }
+                ItemKind::Const(declaration) => {
+                    (declaration.name, Namespace::Value, ItemClass::Value)
+                }
+                ItemKind::Static(declaration) => {
+                    (declaration.name, Namespace::Value, ItemClass::Value)
+                }
+                ItemKind::ExternFunc(declaration) => {
+                    (declaration.name, Namespace::Value, ItemClass::Value)
+                }
+                ItemKind::ExternStatic(declaration) => {
+                    (declaration.name, Namespace::Value, ItemClass::Value)
+                }
                 ItemKind::Module(_) | ItemKind::Use(_) | ItemKind::Impl(_) => continue,
                 _ => continue,
             };
             self.items.entry((module, name)).or_insert(ItemInfo {
                 namespace,
+                class,
                 visibility: visibility_from(item.modifiers.visibility),
                 span: item.span,
             });
+            if let ItemKind::Enum(declaration) = &item.kind {
+                let variants = declaration
+                    .variants
+                    .iter()
+                    .map(|variant| ast.variant(*variant).name)
+                    .collect();
+                self.variants.entry((module, name)).or_insert(variants);
+            }
         }
     }
 

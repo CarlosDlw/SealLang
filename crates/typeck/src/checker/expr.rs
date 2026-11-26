@@ -537,6 +537,9 @@ impl Checker<'_> {
             // A capture is reached through `ExprKind::Capture`; a path that
             // still resolves to one is recovery from another error.
             Res::Capture { .. } => self.error_ty(),
+            // A variant path is lowered to `ExprKind::Variant`; a path that
+            // still resolves to one is recovery from another error.
+            Res::Variant { .. } => self.error_ty(),
             Res::TraitFunction { .. } => {
                 self.error(
                     codes::E3099,
