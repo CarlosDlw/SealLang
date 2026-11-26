@@ -17,6 +17,7 @@ seal-unicode = { path = "crates/unicode" }
 seal-span = { path = "crates/span" }
 seal-lexer = { path = "crates/lexer" }
 seal-ast = { path = "crates/ast" }
+seal-attributes = { path = "crates/attributes" }
 seal-parser = { path = "crates/parser" }
 seal-ty = { path = "crates/ty" }
 seal-def = { path = "crates/def" }

@@ -2,6 +2,7 @@
 
 mod api;
 mod arrays;
+mod attributes;
 mod borrows;
 mod builtin_functions;
 mod c_types;

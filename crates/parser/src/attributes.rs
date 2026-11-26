@@ -1,0 +1,436 @@
+//! Attribute-prefix parsing.
+//!
+//! The parser records attribute syntax without deciding which attributes exist.
+//! A declaration prefix may interleave attributes and the existing modifiers, so
+//! `@test public func` and `public @test func` describe the same declaration.
+
+use seal_ast::{
+    Attribute, AttributeArg, AttributeArgs, AttributePath, AttributePathSegment, AttributeValue,
+    AttributeValueKind, Literal, Modifiers,
+};
+use seal_error_codes as codes;
+use seal_lexer::TokenKind;
+use seal_span::Span;
+use seal_symbol::Symbol;
+
+use crate::parser::Parser;
+
+/// The modifiers and attributes collected from one declaration prefix.
+pub(crate) struct Prefix {
+    pub(crate) modifiers: Modifiers,
+    pub(crate) attributes: Vec<Attribute>,
+}
+
+impl Parser<'_> {
+    /// Parses the declaration prefix at the current position.
+    pub(crate) fn parse_declaration_prefix(&mut self) -> Prefix {
+        let mut prefix = Prefix {
+            modifiers: Modifiers::none(),
+            attributes: Vec::new(),
+        };
+        loop {
+            if self.at(TokenKind::At) {
+                prefix.attributes.push(self.parse_attribute());
+                continue;
+            }
+            let before = self.index;
+            let start = self.current_span();
+            let next = self.parse_modifiers();
+            if self.index == before {
+                break;
+            }
+            self.merge_modifiers(&mut prefix.modifiers, next, start);
+        }
+        prefix
+    }
+
+    /// Merges a modifier group parsed after an attribute into the prefix.
+    ///
+    /// `parse_modifiers` reports duplicates inside one group. A second group can
+    /// still duplicate a modifier written before an attribute, so this merge
+    /// repeats those shape checks at the group start.
+    fn merge_modifiers(&mut self, into: &mut Modifiers, next: Modifiers, span: Span) {
+        if next.has_visibility {
+            if into.has_visibility {
+                self.error(
+                    codes::E1001,
+                    span,
+                    "an item has only one visibility modifier",
+                )
+                .help("keep one of `public`, `internal`, or `private`")
+                .emit();
+            } else {
+                into.visibility = next.visibility;
+                into.has_visibility = true;
+            }
+        }
+        if let Some(cfg) = next.cfg {
+            if into.cfg.is_some() {
+                self.error(codes::E1001, span, "an item has only one `cfg` condition")
+                    .help("combine the conditions with `&&` or `||` inside one `cfg(...)`")
+                    .emit();
+            } else {
+                into.cfg = Some(cfg);
+            }
+        }
+        if let Some(abi) = next.export {
+            if into.export_span.is_some() {
+                self.error(codes::E1001, span, "an item has only one `export` ABI")
+                    .help("remove the duplicate `export` modifier")
+                    .emit();
+            } else {
+                into.export = Some(abi);
+                into.export_span = next.export_span;
+            }
+        }
+        if let Some(deprecated) = next.deprecated {
+            if into.deprecated.is_some() {
+                self.error(
+                    codes::E1001,
+                    span,
+                    "an item has only one `deprecated` modifier",
+                )
+                .help("remove the duplicate `deprecated` modifier")
+                .emit();
+            } else {
+                into.deprecated = Some(deprecated);
+            }
+        }
+        if next.is_test {
+            if into.is_test {
+                self.error(codes::E1001, span, "`test` is written only once")
+                    .help("remove the duplicate modifier")
+                    .emit();
+            } else {
+                into.is_test = true;
+                into.test_span = next.test_span;
+            }
+        }
+        if next.is_bench {
+            if into.is_bench {
+                self.error(codes::E1001, span, "`bench` is written only once")
+                    .help("remove the duplicate modifier")
+                    .emit();
+            } else {
+                into.is_bench = true;
+                into.bench_span = next.bench_span;
+            }
+        }
+        if into.is_test && into.is_bench {
+            self.error(
+                codes::E1001,
+                span,
+                "a function cannot be both a test and a benchmark",
+            )
+            .help("keep `test` or `bench`, not both")
+            .emit();
+            into.is_bench = false;
+        }
+    }
+
+    /// Parses one attribute, starting at `@`.
+    fn parse_attribute(&mut self) -> Attribute {
+        let start = self.bump().span;
+        let (name, name_span) = match self.current_kind() {
+            TokenKind::Ident(name) => {
+                let span = self.bump().span;
+                (name, span)
+            }
+            _ => {
+                let span = self.current_span();
+                let found = self.describe(self.current_kind());
+                self.error(
+                    codes::E1017,
+                    span,
+                    format!("expected an attribute name after `@`, found {found}"),
+                )
+                .help("write a name such as `@test` or `@derive(...)`")
+                .emit();
+                (Symbol::EMPTY, span)
+            }
+        };
+        let args = if self.at(TokenKind::LParen) {
+            Some(self.parse_attribute_args())
+        } else {
+            None
+        };
+        let span = start.cover(self.previous_span());
+        Attribute {
+            name,
+            name_span,
+            args,
+            span,
+        }
+    }
+
+    /// Parses a parenthesized attribute argument list.
+    fn parse_attribute_args(&mut self) -> AttributeArgs {
+        let start = self.bump().span;
+        let mut args = Vec::new();
+        while !self.at(TokenKind::RParen) && !self.is_eof() {
+            if self.at(TokenKind::At) || self.at_attribute_boundary() {
+                break;
+            }
+            let before = self.index;
+            let named = matches!(self.current_kind(), TokenKind::Ident(_))
+                && self.peek_kind() == Some(TokenKind::Colon);
+            if named {
+                let (name, name_span) = self.expect_ident("an attribute argument name");
+                self.bump();
+                let value = self.parse_attribute_value();
+                args.push(AttributeArg::Named {
+                    name,
+                    name_span,
+                    value,
+                });
+            } else {
+                args.push(AttributeArg::Positional(self.parse_attribute_value()));
+            }
+
+            if self.eat(TokenKind::Comma) {
+                continue;
+            }
+            if self.at(TokenKind::RParen) || self.is_eof() {
+                break;
+            }
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1017,
+                self.current_span(),
+                format!("expected `,` between attribute arguments, found {found}"),
+            )
+            .help("separate attribute arguments with `,`")
+            .emit();
+            self.recover_attribute_args();
+            if self.index == before {
+                self.bump();
+            }
+        }
+        if !self.eat(TokenKind::RParen) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1017,
+                self.current_span(),
+                format!("expected `)` to close the attribute arguments, found {found}"),
+            )
+            .help("close the argument list with `)`")
+            .emit();
+        }
+        let span = start.cover(self.previous_span());
+        AttributeArgs { args, span }
+    }
+
+    /// Parses one attribute argument value.
+    fn parse_attribute_value(&mut self) -> AttributeValue {
+        let token = self.current();
+        match token.kind {
+            TokenKind::Str(value) => {
+                self.bump();
+                AttributeValue {
+                    kind: AttributeValueKind::Literal(Literal::Str(value)),
+                    span: token.span,
+                }
+            }
+            TokenKind::Int {
+                value,
+                base,
+                suffix,
+            } => {
+                self.bump();
+                AttributeValue {
+                    kind: AttributeValueKind::Literal(Literal::Int {
+                        value,
+                        base: base.radix(),
+                        suffix: self.suffix(suffix),
+                    }),
+                    span: token.span,
+                }
+            }
+            TokenKind::True => {
+                self.bump();
+                AttributeValue {
+                    kind: AttributeValueKind::Literal(Literal::Bool(true)),
+                    span: token.span,
+                }
+            }
+            TokenKind::False => {
+                self.bump();
+                AttributeValue {
+                    kind: AttributeValueKind::Literal(Literal::Bool(false)),
+                    span: token.span,
+                }
+            }
+            TokenKind::Ident(_) => {
+                let (path, span) = self.parse_attribute_path();
+                AttributeValue {
+                    kind: AttributeValueKind::Path(path),
+                    span,
+                }
+            }
+            TokenKind::LParen => {
+                self.error(
+                    codes::E1017,
+                    token.span,
+                    "an attribute argument cannot be a nested argument list",
+                )
+                .help("use a literal, a path, or a `name: value` argument")
+                .emit();
+                let span = self.skip_balanced_attribute_value();
+                AttributeValue {
+                    kind: AttributeValueKind::Path(AttributePath {
+                        segments: Vec::new(),
+                        span,
+                    }),
+                    span,
+                }
+            }
+            TokenKind::Minus
+            | TokenKind::Float { .. }
+            | TokenKind::Char(_)
+            | TokenKind::CStr(_) => {
+                self.error(
+                    codes::E1017,
+                    token.span,
+                    "attribute arguments accept only strings, integers, booleans, and paths",
+                )
+                .help("write a supported literal or a path such as `Copy`")
+                .emit();
+                self.bump();
+                if token.kind == TokenKind::Minus
+                    && matches!(
+                        self.current_kind(),
+                        TokenKind::Int { .. } | TokenKind::Float { .. }
+                    )
+                {
+                    self.bump();
+                }
+                AttributeValue {
+                    kind: AttributeValueKind::Path(AttributePath {
+                        segments: Vec::new(),
+                        span: token.span,
+                    }),
+                    span: token.span,
+                }
+            }
+            _ => {
+                let found = self.describe(token.kind);
+                self.error(
+                    codes::E1017,
+                    token.span,
+                    format!("expected an attribute argument value, found {found}"),
+                )
+                .help("write a string, integer, boolean, or path")
+                .emit();
+                self.bump();
+                AttributeValue {
+                    kind: AttributeValueKind::Path(AttributePath {
+                        segments: Vec::new(),
+                        span: token.span,
+                    }),
+                    span: token.span,
+                }
+            }
+        }
+    }
+
+    /// Parses a simple `::`-separated path used as an argument value.
+    fn parse_attribute_path(&mut self) -> (AttributePath, Span) {
+        let (name, name_span) = self.expect_ident("an attribute path");
+        let mut segments = vec![AttributePathSegment { name, name_span }];
+        let mut span = name_span;
+        while self.eat(TokenKind::ColonColon) {
+            if let TokenKind::Ident(name) = self.current_kind() {
+                let name_span = self.bump().span;
+                segments.push(AttributePathSegment { name, name_span });
+                span = span.cover(name_span);
+            } else {
+                let found = self.describe(self.current_kind());
+                self.error(
+                    codes::E1017,
+                    self.current_span(),
+                    format!("expected a path segment after `::`, found {found}"),
+                )
+                .help("write a path such as `core::cmp::Eq`")
+                .emit();
+                break;
+            }
+        }
+        (AttributePath { segments, span }, span)
+    }
+
+    /// Skips a balanced parenthesized value after a nested-list diagnostic.
+    fn skip_balanced_attribute_value(&mut self) -> Span {
+        let start = self.bump().span;
+        let mut depth = 1usize;
+        while !self.is_eof() && depth > 0 {
+            match self.current_kind() {
+                TokenKind::LParen => {
+                    depth += 1;
+                    self.bump();
+                }
+                TokenKind::RParen => {
+                    depth -= 1;
+                    self.bump();
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+        start.cover(self.previous_span())
+    }
+
+    /// Recovers from a malformed argument list without consuming the declaration.
+    fn recover_attribute_args(&mut self) {
+        let mut depth = 0usize;
+        while !self.is_eof() {
+            match self.current_kind() {
+                TokenKind::RParen if depth == 0 => break,
+                TokenKind::At | TokenKind::Semicolon | TokenKind::RBrace if depth == 0 => break,
+                TokenKind::LParen => {
+                    depth += 1;
+                    self.bump();
+                }
+                TokenKind::RParen => {
+                    depth -= 1;
+                    self.bump();
+                }
+                TokenKind::Comma if depth == 0 => {
+                    self.bump();
+                    break;
+                }
+                _ if depth == 0 && self.at_attribute_boundary() => break,
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+    }
+
+    /// Returns whether the current token starts a declaration or prefix.
+    fn at_attribute_boundary(&self) -> bool {
+        matches!(
+            self.current_kind(),
+            TokenKind::Func
+                | TokenKind::Unsafe
+                | TokenKind::Const
+                | TokenKind::Static
+                | TokenKind::Struct
+                | TokenKind::Enum
+                | TokenKind::Impl
+                | TokenKind::Trait
+        ) || self.at_name("extern")
+            || self.at_name("type")
+            || self.at_name("union")
+            || self.at_name("use")
+            || self.at_name("module")
+            || self.at_name("public")
+            || self.at_name("internal")
+            || self.at_name("private")
+            || self.at_name("cfg")
+            || self.at_name("test")
+            || self.at_name("bench")
+            || self.at_name("deprecated")
+            || self.at_name("export")
+    }
+}

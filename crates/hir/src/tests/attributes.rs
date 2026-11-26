@@ -1,0 +1,286 @@
+//! Typed attributes, their configuration gates, and attribute diagnostics.
+
+use seal_attributes::AttributeKind;
+use seal_def::{DefKind, Visibility};
+
+use crate::CfgEnvironment;
+use crate::tests::support::{Fixture, function, item_in_module, lower_clean, root_module};
+
+fn test_build() -> CfgEnvironment {
+    CfgEnvironment {
+        test: true,
+        ..CfgEnvironment::default()
+    }
+}
+
+fn has_function(fixture: &Fixture, hir: &crate::Hir, name: &str) -> bool {
+    hir.definitions().iter().any(|definition| {
+        definition.kind == DefKind::Function && fixture.symbol(definition.name) == name
+    })
+}
+
+#[test]
+fn a_test_attribute_is_absent_from_a_normal_build() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@test\nfunc check() -> i32 { missing() }\nfunc main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    fixture.assert_clean();
+    assert!(!has_function(&fixture, &hir, "check"));
+    assert!(has_function(&fixture, &hir, "main"));
+}
+
+#[test]
+fn a_test_attribute_is_lowered_in_a_test_build() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@test\nfunc check() -> i32 { 1 }\nfunc main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(test_build());
+    fixture.assert_clean();
+    let (definition, body) = function(&fixture, &hir, "check");
+    assert_eq!(hir.attributes(definition).len(), 1);
+    assert_eq!(hir.attributes(definition)[0].kind, AttributeKind::Test);
+    assert!(hir.has_attribute(definition, AttributeKind::Test));
+    assert!(hir.is_test(definition));
+    assert!(hir.definitions().is_test(definition));
+    assert_eq!(
+        hir.definitions().get(definition).visibility,
+        Visibility::Internal
+    );
+    assert_eq!(body.owner, definition);
+}
+
+#[test]
+fn the_legacy_test_modifier_remains_a_test_entry_point() {
+    let fixture =
+        Fixture::package(&[("main.sl", "test func legacy() {}\nfunc main() -> i32 { 0 }")]);
+    let hir = fixture.lower_package_with_cfg(test_build());
+    fixture.assert_clean();
+    let (definition, _) = function(&fixture, &hir, "legacy");
+    assert!(hir.is_test(definition));
+    assert!(hir.definitions().is_test(definition));
+    assert!(hir.attributes(definition).is_empty());
+}
+
+#[test]
+fn a_function_without_attributes_has_an_empty_attribute_list() {
+    let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
+    let (definition, _) = function(&fixture, &hir, "main");
+    assert!(hir.attributes(definition).is_empty());
+    assert!(!hir.is_test(definition));
+    assert!(!hir.has_attribute(definition, AttributeKind::Test));
+}
+
+#[test]
+fn test_is_rejected_on_impl_and_trait_methods() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "struct S {}\n\
+         impl S { @test func inherent() {} }\n\
+         trait T { @test func required(); }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    assert_eq!(fixture.codes(), ["E2120", "E2120"]);
+    fixture.expect("E2120", "not allowed on an impl function");
+    fixture.expect("E2120", "not allowed on a trait method");
+}
+
+#[test]
+fn test_is_rejected_on_fields_variants_and_every_other_declaration() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@test module nested;\n\
+         @test use root::nested;\n\
+         @test struct S { @test field: i32 }\n\
+         @test union U { @test field: i32 }\n\
+         @test enum E { @test Variant }\n\
+         @test trait T {}\n\
+         @test impl S {}\n\
+         @test const VALUE: i32 = 0;\n\
+         @test static GLOBAL: i32 = 0;\n\
+         @test type Alias = i32;\n\
+         @test extern type Opaque;\n\
+         @test extern \"c\" { @test func external(); @test static EXTERNAL: i32; }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    let codes = fixture
+        .codes()
+        .into_iter()
+        .filter(|code| code.starts_with('E'))
+        .collect::<Vec<_>>();
+    assert_eq!(codes, vec!["E2120"; 17]);
+    for message in [
+        "a module declaration",
+        "an import",
+        "a struct",
+        "a union",
+        "an enum",
+        "an enum variant",
+        "a field",
+        "a trait",
+        "an impl block",
+        "a constant",
+        "a static",
+        "a type alias",
+        "an opaque type",
+        "an extern block",
+        "an extern function",
+        "an extern static",
+    ] {
+        fixture.expect("E2120", message);
+    }
+}
+
+#[test]
+fn an_unknown_attribute_is_e2119_even_in_an_inactive_declaration() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "cfg(feature(\"off\")) @unknown func hidden() -> i32 { missing() }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    assert_eq!(fixture.codes(), ["E2119"]);
+    fixture.expect("E2119", "unknown attribute `@unknown`");
+}
+
+#[test]
+fn a_misplaced_attribute_is_validated_before_cfg_removes_the_item() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "cfg(feature(\"off\")) @test struct Hidden { @test field: i32 }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    assert_eq!(fixture.codes(), ["E2120", "E2120"]);
+}
+
+#[test]
+fn test_arguments_are_e2121() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@test()\nfunc empty() {}\n@test(any)\nfunc positional() {}\nfunc main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    assert_eq!(fixture.codes(), ["E2121", "E2121"]);
+    fixture.expect("E2121", "expected 0 argument(s), found 0");
+    fixture.expect("E2121", "expected 0 argument(s), found 1");
+}
+
+#[test]
+fn duplicate_test_attributes_are_e2122_and_the_first_is_kept() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@test\n@test\nfunc check() {}\nfunc main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(test_build());
+    assert_eq!(fixture.codes(), ["E2122"]);
+    fixture.expect("E2122", "written twice");
+    let (definition, _) = function(&fixture, &hir, "check");
+    assert_eq!(hir.attributes(definition).len(), 1);
+    assert!(hir.is_test(definition));
+}
+
+#[test]
+fn a_duplicate_is_reported_in_a_normal_build() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@test\n@test\nfunc check() {}\nfunc main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    assert_eq!(fixture.codes(), ["E2122"]);
+    assert!(!has_function(&fixture, &hir, "check"));
+}
+
+#[test]
+fn mixing_the_attribute_with_the_legacy_modifier_is_e2122() {
+    for source in [
+        "@test\ntest func check() {}\nfunc main() -> i32 { 0 }",
+        "test\n@test\nfunc check() {}\nfunc main() -> i32 { 0 }",
+    ] {
+        let fixture = Fixture::package(&[("main.sl", source)]);
+        let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+        assert_eq!(fixture.codes(), ["E2122"], "source: {source}");
+        fixture.expect("E2122", "entry point is declared twice");
+    }
+}
+
+#[test]
+fn test_and_bench_conflict_even_when_the_attribute_comes_first() {
+    for source in [
+        "@test\nbench func check() {}\nfunc main() -> i32 { 0 }",
+        "bench\n@test\nfunc check() {}\nfunc main() -> i32 { 0 }",
+    ] {
+        let fixture = Fixture::package(&[("main.sl", source)]);
+        let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+        assert_eq!(fixture.codes(), ["E2123"], "source: {source}");
+        fixture.expect("E2123", "cannot be combined with `bench func`");
+    }
+}
+
+#[test]
+fn an_inactive_test_function_is_not_lowered() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "cfg(feature(\"off\"))\n@test\nfunc check() -> i32 { missing() }\nfunc main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(test_build());
+    fixture.assert_clean();
+    assert!(!has_function(&fixture, &hir, "check"));
+}
+
+#[test]
+fn a_test_attribute_in_a_nested_module_is_gated_and_attached() {
+    let fixture = Fixture::package(&[
+        ("main.sl", "module tests;\nfunc main() -> i32 { 0 }"),
+        ("tests.sl", "module tests;\n@test\nfunc check() {}"),
+    ]);
+    let hir = fixture.lower_package_with_cfg(test_build());
+    fixture.assert_clean();
+    let root = root_module(&hir);
+    let tests = hir
+        .child_module(root, fixture.interner.intern("tests"))
+        .expect("the nested module exists");
+    let definition = item_in_module(&hir, &fixture, tests, DefKind::Function, "check");
+    assert!(hir.is_test(definition));
+    assert_eq!(hir.attributes(definition).len(), 1);
+    assert_eq!(
+        hir.definitions().get(definition).visibility,
+        Visibility::Internal
+    );
+}
+
+#[test]
+fn attributes_are_recorded_on_extern_and_impl_declarations_that_accept_them() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "struct S {}\n\
+         impl S { @impl_attribute func method() {} }\n\
+         extern \"c\" { @extern_function func external(); @extern_static static VALUE: i32; }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    // Only `test` exists in this phase, so every other name is unknown. This
+    // test protects the validation walk over nested declarations: all three
+    // attributes must be reported, even though only `test` has a typed form.
+    assert_eq!(fixture.codes(), ["E2119", "E2119", "E2119"]);
+    fixture.expect("E2119", "`@impl_attribute`");
+    fixture.expect("E2119", "`@extern_function`");
+    fixture.expect("E2119", "`@extern_static`");
+}
+
+#[test]
+fn an_invalid_attribute_does_not_hide_a_valid_sibling() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@unknown\n@test\nfunc check() {}\nfunc main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(test_build());
+    assert_eq!(fixture.codes(), ["E2119"]);
+    let (definition, _) = function(&fixture, &hir, "check");
+    assert!(hir.is_test(definition));
+    assert_eq!(hir.attributes(definition).len(), 1);
+}

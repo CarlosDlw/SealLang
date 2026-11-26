@@ -440,6 +440,28 @@ fn propagation_in_a_test_function_is_e3112_with_the_helper_help() {
 }
 
 #[test]
+fn equality_assertions_are_allowed_in_an_attribute_test() {
+    check_cfg_clean(
+        "@test\nfunc check() { assert_eq(1, 1); assert_ne(1, 2); }",
+        true,
+        false,
+    );
+}
+
+#[test]
+fn propagation_in_an_attribute_test_is_e3112_with_the_helper_help() {
+    let source = with_stubs(
+        "@test\nfunc propagation() { \
+             let output = Option::Some(1)?; \
+             let _ = output; \
+         }",
+    );
+    let (fixture, _, _) = check_cfg_errors(&source, true, false);
+    fixture.expect("E3112", "cannot be used in a `test func`");
+    fixture.expect_help("E3112", "helper that returns the carrier");
+}
+
+#[test]
 fn propagation_in_a_benchmark_function_is_e3112_with_the_helper_help() {
     let source = with_stubs(
         "bench func propagation() { \

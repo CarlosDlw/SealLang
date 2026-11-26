@@ -5,10 +5,11 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use seal_ast::{
-    Ast, Block, BlockId, BoundId, BoundKind, CfgExprId, CfgExprKind, Expr, ExprId, ExprKind,
-    FieldDeclId, FnDecl, GenericArgs, GenericParamId, GenericParams, ItemId, ItemKind, Modifiers,
-    ParamId, PatternId, PatternKind, StmtId, StmtKind, TupleFieldDeclId, TypeId, TypeKind, UsePath,
-    UseSegment, VariantDeclId, VariantFieldList, VariantPatternFields, WhereClause,
+    Ast, Attribute, AttributeArg, AttributeValueKind, Block, BlockId, BoundId, BoundKind,
+    CfgExprId, CfgExprKind, Expr, ExprId, ExprKind, FieldDeclId, FnDecl, GenericArgs,
+    GenericParamId, GenericParams, ItemId, ItemKind, Modifiers, ParamId, PatternId, PatternKind,
+    StmtId, StmtKind, TupleFieldDeclId, TypeId, TypeKind, UsePath, UseSegment, VariantDeclId,
+    VariantFieldList, VariantPatternFields, WhereClause,
 };
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_span::{FileName, SourceFile, SourceMap, Span};
@@ -268,8 +269,10 @@ impl Reachability<'_> {
         let span = item.span;
         let kind = item.kind.clone();
         let modifiers = item.modifiers;
+        let attributes = item.attributes.clone();
         self.assert_span(span);
         self.check_modifiers(modifiers);
+        self.check_attributes(&attributes);
         match kind {
             ItemKind::Module(declaration) => {
                 self.assert_span(declaration.path_span);
@@ -452,17 +455,19 @@ impl Reachability<'_> {
 
     fn check_variant(&mut self, id: VariantDeclId) {
         assert!(self.variants.insert(id), "variant {id:?} visited twice");
-        let (span, name_span, fields, cfg) = {
+        let (span, name_span, fields, cfg, attributes) = {
             let variant = self.ast.variant(id);
             (
                 variant.span,
                 variant.name_span,
                 variant.fields.clone(),
                 variant.cfg,
+                variant.attributes.clone(),
             )
         };
         self.assert_span(span);
         self.assert_span(name_span);
+        self.check_attributes(&attributes);
         if let Some(cfg) = cfg {
             self.check_cfg_expr(cfg);
         }
@@ -587,15 +592,53 @@ impl Reachability<'_> {
 
     fn check_field(&mut self, id: FieldDeclId) {
         assert!(self.fields.insert(id), "field {id:?} visited twice");
-        let (span, name_span, ty, cfg) = {
+        let (span, name_span, ty, cfg, attributes) = {
             let field = self.ast.field(id);
-            (field.span, field.name_span, field.ty, field.cfg)
+            (
+                field.span,
+                field.name_span,
+                field.ty,
+                field.cfg,
+                field.attributes.clone(),
+            )
         };
         self.assert_span(span);
         self.assert_span(name_span);
+        self.check_attributes(&attributes);
         self.check_type(ty);
         if let Some(cfg) = cfg {
             self.check_cfg_expr(cfg);
+        }
+    }
+
+    fn check_attributes(&mut self, attributes: &[Attribute]) {
+        for attribute in attributes {
+            self.assert_span(attribute.name_span);
+            self.assert_span(attribute.span);
+            if let Some(args) = &attribute.args {
+                self.assert_span(args.span);
+                for argument in &args.args {
+                    match argument {
+                        AttributeArg::Positional(value) => self.check_attribute_value(value),
+                        AttributeArg::Named {
+                            name_span, value, ..
+                        } => {
+                            self.assert_span(*name_span);
+                            self.check_attribute_value(value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_attribute_value(&mut self, value: &seal_ast::AttributeValue) {
+        self.assert_span(value.span);
+        if let AttributeValueKind::Path(path) = &value.kind {
+            self.assert_span(path.span);
+            for segment in &path.segments {
+                self.assert_span(segment.name_span);
+            }
         }
     }
 

@@ -74,6 +74,7 @@ pub use res::Res;
 pub use traits::TraitMethodLookup;
 
 use seal_ast::Ast;
+use seal_attributes::{Attribute, AttributeKind};
 use seal_def::{DefData, DefId, DefKind, Definitions, ModuleId, PackageId, Visibility};
 use seal_diagnostics::DiagCtxt;
 use seal_hash::FxHashMap;
@@ -169,6 +170,7 @@ pub struct Hir {
     module_exports: FxHashMap<(ModuleId, seal_symbol::Symbol), module::ExportBinding>,
     preludes: FxHashMap<PackageId, module::PreludeTable>,
     imports: FxHashMap<FileId, module::ImportTable>,
+    attributes: FxHashMap<DefId, Vec<Attribute>>,
     api: module::ApiTable,
     primary_package: PackageId,
 }
@@ -223,6 +225,26 @@ impl Hir {
     /// Returns the definition table.
     pub fn definitions(&self) -> &Definitions {
         &self.definitions
+    }
+
+    /// Returns the validated attributes of `def`, in source order.
+    pub fn attributes(&self, def: DefId) -> &[Attribute] {
+        self.attributes.get(&def).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Returns whether `def` carries the typed attribute `kind`.
+    pub fn has_attribute(&self, def: DefId, kind: AttributeKind) -> bool {
+        self.attributes(def)
+            .iter()
+            .any(|attribute| attribute.kind == kind)
+    }
+
+    /// Returns whether `def` is a test entry point.
+    ///
+    /// During the attribute migration this accepts both the typed attribute and
+    /// the legacy `test` modifier recorded on the definition.
+    pub fn is_test(&self, def: DefId) -> bool {
+        self.has_attribute(def, AttributeKind::Test) || self.definitions.is_test(def)
     }
 
     /// Returns every package in the compilation.
@@ -1116,6 +1138,7 @@ impl Hir {
             module_exports: FxHashMap::default(),
             preludes: FxHashMap::default(),
             imports: FxHashMap::default(),
+            attributes: FxHashMap::default(),
             api: module::ApiTable::default(),
             primary_package: PackageId::from_usize(0),
         };
@@ -1125,6 +1148,12 @@ impl Hir {
 
     pub(crate) fn define(&mut self, data: DefData) -> DefId {
         self.definitions.push(data)
+    }
+
+    pub(crate) fn insert_attributes(&mut self, def: DefId, attributes: Vec<Attribute>) {
+        if !attributes.is_empty() {
+            self.attributes.insert(def, attributes);
+        }
     }
 
     pub(crate) fn definitions_mut(&mut self) -> &mut Definitions {

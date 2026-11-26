@@ -368,6 +368,42 @@ fn all_targets_builds_tests_benches_and_examples() {
 }
 
 #[test]
+fn seal_test_discovers_an_attribute_test() {
+    let fixture = fixture("attribute-test");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[project]\nname = \"attribute-test\"\n\n\
+         [package]\nname = \"attribute-test\"\nversion = \"0.1.0\"\n\n\
+         [targets.checks]\nkind = \"test\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "public func answer() -> i32 { 42 }\n",
+    );
+    write(
+        &fixture.root.join("tests/checks.sl"),
+        "@test\nfunc attribute_entry() { assert_eq(1, 1); }\ntest func legacy_entry() {}\n",
+    );
+
+    let listed = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--list"),
+    );
+    assert_success(&listed);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(stdout.contains("attribute_entry"), "{stdout}");
+    assert!(stdout.contains("legacy_entry"), "{stdout}");
+
+    let run = output(seal().arg("test").arg("--project").arg(&fixture.root));
+    assert_success(&run);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("PASS"), "{stdout}");
+}
+
+#[test]
 fn quiet_suppresses_status_and_color_is_explicit() {
     let fixture = fixture("output-policy");
     assert_success(&output(

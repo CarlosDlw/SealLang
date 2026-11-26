@@ -86,6 +86,7 @@ impl Lowering<'_> {
                 self.hir
                     .definitions_mut()
                     .set_deprecated(field_def, deprecated);
+                self.attach_field_attributes(field_def, *field_id);
                 fields.push(FieldDef {
                     def: field_def,
                     name: Some(name),

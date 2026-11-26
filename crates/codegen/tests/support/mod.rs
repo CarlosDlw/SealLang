@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use seal_codegen::{CodegenError, CodegenInput, CodegenOptions, Emit};
+use seal_codegen::{CodegenError, CodegenInput, CodegenOptions, Emit, HarnessKind};
 use seal_def::{PackageId, PackageInstanceId};
 use seal_hir::{
     CfgEnvironment, ModulePath, PackagePlan, PackagePlanDependency, PackagePlanEntry,
@@ -74,6 +74,8 @@ struct CompileRequest<'a> {
     target: seal_target::TargetTriple,
     runtime_archive: Option<PathBuf>,
     links: LinkOptions,
+    harness: Option<HarnessKind>,
+    cfg: CfgEnvironment,
 }
 
 /// The minimal `core::ptr` module that exports `drop_in_place`.
@@ -113,6 +115,8 @@ pub(crate) fn compile_with_links(
         target: seal_target::host_triple(),
         runtime_archive: None,
         links,
+        harness: None,
+        cfg: CfgEnvironment::default(),
     })
 }
 
@@ -135,6 +139,34 @@ pub(crate) fn compile_with_core(
         target: seal_target::host_triple(),
         runtime_archive: None,
         links: LinkOptions::default(),
+        harness: None,
+        cfg: CfgEnvironment::default(),
+    })
+}
+
+/// Compiles `source` into a test or benchmark harness.
+pub(crate) fn compile_harness(
+    source: &str,
+    output: &Path,
+    opt_level: OptLevel,
+    harness: HarnessKind,
+) -> Result<(), CodegenError> {
+    compile_for_target_with_runtime_and_links(CompileRequest {
+        source,
+        core: None,
+        output,
+        emit: Emit::Executable,
+        opt_level,
+        debug_info: false,
+        target: seal_target::host_triple(),
+        runtime_archive: None,
+        links: LinkOptions::default(),
+        harness: Some(harness),
+        cfg: CfgEnvironment {
+            test: matches!(harness, HarnessKind::Test),
+            bench: matches!(harness, HarnessKind::Bench),
+            ..CfgEnvironment::default()
+        },
     })
 }
 
@@ -188,6 +220,8 @@ pub(crate) fn compile_for_target_with_runtime(
         target,
         runtime_archive,
         links: LinkOptions::default(),
+        harness: None,
+        cfg: CfgEnvironment::default(),
     })
 }
 
@@ -204,6 +238,8 @@ fn compile_for_target_with_runtime_and_links(
         target,
         runtime_archive,
         links,
+        harness,
+        cfg,
     } = request;
     let session = Session::new(Options {
         target,
@@ -221,10 +257,25 @@ fn compile_for_target_with_runtime_and_links(
                 .expect("registered source exists");
             let tokens = seal_lexer::lex(&source_file, session.diag(), session.interner());
             let ast = seal_parser::parse(&tokens, session.diag(), session.interner());
-            (
-                seal_hir::lower(&ast, session.diag(), session.interner()),
-                file,
-            )
+            if harness.is_some() {
+                let mut plan = PackagePlan::single(session.interner().intern("app"), file);
+                plan.packages[0].cfg = cfg.clone();
+                (
+                    seal_hir::lower_package(
+                        &plan,
+                        &[(file, ast)],
+                        session.diag(),
+                        session.interner(),
+                        CAbiProperties::default(),
+                    ),
+                    file,
+                )
+            } else {
+                (
+                    seal_hir::lower(&ast, session.diag(), session.interner()),
+                    file,
+                )
+            }
         }
         Some((core_ptr, core_mem)) => {
             let core_ptr_file = session
@@ -340,7 +391,7 @@ fn compile_for_target_with_runtime_and_links(
             search_paths: links.search_paths,
             link_args: links.link_args,
             entry: None,
-            harness: None,
+            harness,
             cgu_count: 1,
         },
     )

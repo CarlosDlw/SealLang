@@ -80,6 +80,7 @@
 
 #![warn(missing_docs)]
 
+mod attributes;
 mod cfg;
 mod expr;
 mod extern_item;

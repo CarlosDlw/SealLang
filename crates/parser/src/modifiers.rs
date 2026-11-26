@@ -103,6 +103,7 @@ impl Parser<'_> {
                         .emit();
                 } else {
                     modifiers.is_test = true;
+                    modifiers.test_span = Some(span);
                 }
                 continue;
             }
@@ -115,6 +116,7 @@ impl Parser<'_> {
                         .emit();
                 } else {
                     modifiers.is_bench = true;
+                    modifiers.bench_span = Some(span);
                 }
                 continue;
             }

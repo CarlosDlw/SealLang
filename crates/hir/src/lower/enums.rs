@@ -72,6 +72,7 @@ impl Lowering<'_> {
                 self.hir
                     .definitions_mut()
                     .set_deprecated(variant_def, deprecated);
+                self.attach_variant_attributes(variant_def, *variant_id);
 
                 let mut fields = Vec::new();
                 match &field_list {
@@ -117,6 +118,7 @@ impl Lowering<'_> {
                             self.hir
                                 .definitions_mut()
                                 .set_deprecated(field_def, deprecated);
+                            self.attach_field_attributes(field_def, *field_id);
                             fields.push(FieldDef {
                                 def: field_def,
                                 name: Some(field_name),

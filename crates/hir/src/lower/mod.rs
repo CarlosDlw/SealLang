@@ -13,7 +13,11 @@
 
 use std::cell::RefCell;
 
-use seal_ast::{Ast, BlockId as AstBlockId, GenericParams, ItemId, TypeId as AstTypeId};
+use seal_ast::{
+    Ast, BlockId as AstBlockId, FieldDeclId, GenericParams, ItemId, TypeId as AstTypeId,
+    VariantDeclId,
+};
+use seal_attributes::{Attribute, AttributeKind};
 use seal_def::{DefData, DefId, DefKind, ModuleId, PackageId, PackageInstanceId};
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -74,6 +78,7 @@ impl GlobSelection {
 mod aggregates;
 mod aliases;
 mod api;
+mod attributes;
 mod bodies;
 mod closure;
 mod coherence;
@@ -237,6 +242,12 @@ pub(crate) struct Lowering<'a> {
     self_ty: Option<TyId>,
     function: Option<DefId>,
     loop_depth: usize,
+    /// Validated attributes of top-level, impl, trait, and extern items.
+    item_attributes: FxHashMap<(usize, ItemId), Vec<Attribute>>,
+    /// Validated attributes of named fields.
+    field_attributes: FxHashMap<(usize, FieldDeclId), Vec<Attribute>>,
+    /// Validated attributes of enum variants.
+    variant_attributes: FxHashMap<(usize, VariantDeclId), Vec<Attribute>>,
     /// The closures whose bodies are currently being lowered, outermost first.
     ///
     /// One frame is pushed per closure. The top frame receives every capture the
@@ -376,12 +387,16 @@ impl<'a> Lowering<'a> {
             self_ty: None,
             function: None,
             loop_depth: 0,
+            item_attributes: FxHashMap::default(),
+            field_attributes: FxHashMap::default(),
+            variant_attributes: FxHashMap::default(),
             closure_env: Vec::new(),
             capture: None,
         }
     }
 
     fn run(mut self) -> Hir {
+        self.lower_attributes();
         self.collect_items();
         self.collect_extern_items();
         self.lower_pending_defaults();
@@ -435,10 +450,13 @@ impl<'a> Lowering<'a> {
     pub(super) fn item_enabled(&self, item_id: ItemId) -> bool {
         let modifiers = self.ast.item(item_id).modifiers;
         let cfg = &self.hir.package(self.current_package).cfg;
+        let has_test_attribute = self.has_test_attribute(self.current_file, item_id);
         // `test` and `bench` are configuration modifiers: the item exists only
         // in the matching harness build, so normal builds never type-check or
-        // generate test bodies.
-        if (modifiers.is_test && !cfg.test) || (modifiers.is_bench && !cfg.bench) {
+        // generate test bodies. `@test` carries the same gate through HIR.
+        if ((modifiers.is_test || has_test_attribute) && !cfg.test)
+            || (modifiers.is_bench && !cfg.bench)
+        {
             return false;
         }
         let Some(condition) = modifiers.cfg else {
@@ -457,7 +475,10 @@ impl<'a> Lowering<'a> {
             }
             for &id in source.ast.program().items() {
                 let modifiers = source.ast.item(id).modifiers;
-                if (modifiers.is_test && !cfg.test) || (modifiers.is_bench && !cfg.bench) {
+                let has_test_attribute = self.has_test_attribute(file, id);
+                if ((modifiers.is_test || has_test_attribute) && !cfg.test)
+                    || (modifiers.is_bench && !cfg.bench)
+                {
                     continue;
                 }
                 if modifiers
@@ -1338,11 +1359,20 @@ impl<'a> Lowering<'a> {
     pub(super) fn define_item(&mut self, item_id: ItemId, data: DefData) -> DefId {
         let modifiers = self.ast.item(item_id).modifiers;
         let definition = self.define(data);
+        let attributes = self
+            .item_attributes
+            .get(&(self.current_file, item_id))
+            .cloned()
+            .unwrap_or_default();
+        let is_test_attribute = attributes
+            .iter()
+            .any(|attribute| attribute.kind == AttributeKind::Test);
+        self.hir.insert_attributes(definition, attributes);
         // The generated harness lives in the package root, outside the module
         // that declares a test. Making a test entry point internal under its
         // own configuration keeps it reachable without exposing it in normal
         // builds, where the harness does not exist.
-        let harness_visible = (modifiers.is_test
+        let harness_visible = ((modifiers.is_test || is_test_attribute)
             && self.hir.package(self.current_package).cfg.test)
             || (modifiers.is_bench && self.hir.package(self.current_package).cfg.bench);
         let visibility = if harness_visible {
@@ -1355,7 +1385,7 @@ impl<'a> Lowering<'a> {
             .set_visibility(definition, crate::module::visibility_from(visibility));
         self.hir
             .definitions_mut()
-            .set_test(definition, modifiers.is_test);
+            .set_test(definition, modifiers.is_test || is_test_attribute);
         self.hir
             .definitions_mut()
             .set_bench(definition, modifiers.is_bench);

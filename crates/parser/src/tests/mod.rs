@@ -1,6 +1,7 @@
 //! Parser tests, split by concern.
 
 mod arrays;
+mod attributes;
 mod casts;
 mod cfg;
 mod closures;

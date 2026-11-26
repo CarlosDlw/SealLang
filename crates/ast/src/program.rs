@@ -4,6 +4,7 @@ use seal_index::IndexVec;
 use seal_span::Span;
 use seal_symbol::Symbol;
 
+use crate::attribute::Attribute;
 use crate::block::{Block, LetStmt, Stmt, StmtKind};
 use crate::cfg::{CfgExpr, CfgExprKind};
 use crate::expr::{Expr, ExprKind};
@@ -275,6 +276,7 @@ impl AstBuilder {
         self.ast.items.push(Item {
             kind,
             modifiers,
+            attributes: Vec::new(),
             docs: None,
             span,
         })
@@ -283,6 +285,11 @@ impl AstBuilder {
     /// Attaches outer doc comments to an item.
     pub fn set_item_docs(&mut self, id: ItemId, docs: Option<Span>) {
         self.ast.items[id].docs = docs;
+    }
+
+    /// Attaches attributes to an item.
+    pub fn set_item_attributes(&mut self, id: ItemId, attributes: Vec<Attribute>) {
+        self.ast.items[id].attributes = attributes;
     }
 
     /// Adds a module declaration and returns its ID.
@@ -403,6 +410,7 @@ impl AstBuilder {
             name,
             name_span,
             docs: None,
+            attributes: Vec::new(),
             ty,
             visibility,
             cfg: None,
@@ -424,6 +432,7 @@ impl AstBuilder {
             name,
             name_span,
             docs: None,
+            attributes: Vec::new(),
             ty,
             visibility: modifiers.visibility,
             cfg: modifiers.cfg,
@@ -435,6 +444,11 @@ impl AstBuilder {
     /// Attaches outer doc comments to a struct or variant field.
     pub fn set_field_docs(&mut self, id: FieldDeclId, docs: Option<Span>) {
         self.ast.fields[id].docs = docs;
+    }
+
+    /// Attaches attributes to a struct or variant field.
+    pub fn set_field_attributes(&mut self, id: FieldDeclId, attributes: Vec<Attribute>) {
+        self.ast.fields[id].attributes = attributes;
     }
 
     /// Adds an enum variant declaration and returns its ID.
@@ -449,6 +463,7 @@ impl AstBuilder {
             name,
             name_span,
             docs: None,
+            attributes: Vec::new(),
             fields,
             cfg: None,
             deprecated: None,
@@ -470,6 +485,7 @@ impl AstBuilder {
             name,
             name_span,
             docs: None,
+            attributes: Vec::new(),
             fields,
             cfg,
             deprecated,
@@ -480,6 +496,11 @@ impl AstBuilder {
     /// Attaches outer doc comments to an enum variant.
     pub fn set_variant_docs(&mut self, id: VariantDeclId, docs: Option<Span>) {
         self.ast.variants[id].docs = docs;
+    }
+
+    /// Attaches attributes to an enum variant.
+    pub fn set_variant_attributes(&mut self, id: VariantDeclId, attributes: Vec<Attribute>) {
+        self.ast.variants[id].attributes = attributes;
     }
 
     /// Attaches inner doc comments to a module declaration.

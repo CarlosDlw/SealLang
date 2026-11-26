@@ -23,6 +23,7 @@ impl Parser<'_> {
     pub(crate) fn parse_module_decl(&mut self) -> ItemId {
         let docs = self.pending_module_docs.take();
         let modifiers = std::mem::take(&mut self.item_modifiers);
+        let attributes = std::mem::take(&mut self.item_attributes);
         let start = self.current_span();
         self.bump();
 
@@ -106,6 +107,7 @@ impl Parser<'_> {
             modifiers,
         );
         self.builder.set_module_docs(item, docs);
+        self.builder.set_item_attributes(item, attributes);
         item
     }
 
@@ -287,7 +289,7 @@ impl Parser<'_> {
         let path_span = root_span.cover(path_end);
         let span = start.cover(self.previous_span());
         self.saw_any = true;
-        self.builder.push_use_item(
+        let item = self.builder.push_use_item(
             span,
             UseDecl {
                 path: UsePath {
@@ -301,7 +303,10 @@ impl Parser<'_> {
                 visibility,
             },
             modifiers,
-        )
+        );
+        let attributes = std::mem::take(&mut self.item_attributes);
+        self.builder.set_item_attributes(item, attributes);
+        item
     }
 
     fn parse_use_group(&mut self) -> (UseSegment, bool) {

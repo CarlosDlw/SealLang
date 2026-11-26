@@ -20,6 +20,7 @@
 
 #![warn(missing_docs)]
 
+mod attribute;
 mod block;
 mod cfg;
 mod expr;
@@ -33,6 +34,10 @@ mod pattern;
 mod program;
 mod ty;
 
+pub use attribute::{
+    Attribute, AttributeArg, AttributeArgs, AttributePath, AttributePathSegment, AttributeValue,
+    AttributeValueKind,
+};
 pub use block::{Block, ForSource, LetStmt, Stmt, StmtKind};
 pub use cfg::{CfgCmpOp, CfgExpr, CfgExprKind, CfgLiteral};
 pub use expr::{

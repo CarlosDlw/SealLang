@@ -4,6 +4,7 @@ use seal_def::Deprecation;
 use seal_span::Span;
 use seal_symbol::Symbol;
 
+use crate::attribute::Attribute;
 use crate::extern_item::{ExternBlockDecl, ExternFnDecl, ExternStaticDecl};
 use crate::generics::{GenericParams, TraitPath, WhereClause};
 use crate::id::{
@@ -20,6 +21,8 @@ pub struct Item {
     pub kind: ItemKind,
     /// Visibility, `cfg`, and test modifiers written before the item.
     pub modifiers: Modifiers,
+    /// Attributes written in the item prefix, in source order.
+    pub attributes: Vec<Attribute>,
     /// The source range of the outer doc comments attached to the item.
     pub docs: Option<Span>,
     /// The item's full source range.
@@ -167,6 +170,8 @@ pub struct VariantDecl {
     pub name_span: Span,
     /// The source range of the outer doc comments attached to the variant.
     pub docs: Option<Span>,
+    /// Attributes written in the variant prefix, in source order.
+    pub attributes: Vec<Attribute>,
     /// The declared field list.
     pub fields: VariantFieldList,
     /// A `cfg(...)` condition written on the variant, retained so the rejected
@@ -210,6 +215,8 @@ pub struct FieldDecl {
     pub name_span: Span,
     /// The source range of the outer doc comments attached to the field.
     pub docs: Option<Span>,
+    /// Attributes written in the field prefix, in source order.
+    pub attributes: Vec<Attribute>,
     /// The declared field type.
     pub ty: TypeId,
     /// The field's declared visibility.

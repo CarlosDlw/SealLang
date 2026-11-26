@@ -1,0 +1,129 @@
+//! Metadata that describes one compiler-owned attribute.
+
+use crate::LowerContext;
+use crate::kind::AttributeKind;
+
+/// A declaration context that can carry attributes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttributeTarget {
+    /// A file's module declaration.
+    Module,
+    /// A file-scoped import.
+    Import,
+    /// A function declared at file scope.
+    FreeFunction,
+    /// A function declared inside an impl block.
+    ImplFunction,
+    /// A method declared inside a trait.
+    TraitMethod,
+    /// A struct declaration.
+    Struct,
+    /// A union declaration.
+    Union,
+    /// An enum declaration.
+    Enum,
+    /// An enum variant.
+    Variant,
+    /// A named struct, union, or variant field.
+    Field,
+    /// A trait declaration.
+    Trait,
+    /// An impl declaration.
+    Impl,
+    /// A constant declaration.
+    Const,
+    /// A static declaration.
+    Static,
+    /// A transparent type alias.
+    TypeAlias,
+    /// An opaque external type.
+    OpaqueType,
+    /// An external block.
+    ExternBlock,
+    /// An external function.
+    ExternFunction,
+    /// An external static.
+    ExternStatic,
+}
+
+/// The value shape accepted by an attribute argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    /// A string literal.
+    String,
+    /// An integer literal.
+    Integer,
+    /// A boolean literal.
+    Boolean,
+    /// A path such as `Copy` or `core::cmp::Eq`.
+    Path,
+}
+
+/// One named argument in an attribute's contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamedArgument {
+    /// The argument key.
+    pub name: &'static str,
+    /// The accepted value kind.
+    pub kind: ValueKind,
+    /// Whether the argument must be present.
+    pub required: bool,
+}
+
+/// The argument shape accepted by an attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgumentSpec {
+    /// The attribute is word-only; even empty parentheses are invalid.
+    None,
+    /// Positional arguments with exactly these kinds.
+    Positional(&'static [ValueKind]),
+    /// Named arguments with these contracts.
+    Named(&'static [NamedArgument]),
+    /// Any one of several argument shapes.
+    OneOf(&'static [ArgumentSpec]),
+}
+
+/// How repeated occurrences of one attribute are handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DuplicatePolicy {
+    /// A second occurrence is an error.
+    Error,
+    /// Occurrences are kept and combined by the attribute's lowering.
+    Combine,
+}
+
+/// A build configuration selected by an attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigGate {
+    /// The attribute exists only in the test build.
+    Test,
+    /// The attribute exists only in the benchmark build.
+    Bench,
+}
+
+/// When an attribute is processed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttributePhase {
+    /// The attribute is metadata and has no expansion pass.
+    Inert,
+    /// The attribute expands into generated declarations in a later phase.
+    Expand,
+}
+
+/// One registry entry for a compiler-owned attribute.
+pub struct AttributeSpec {
+    /// The source name, without `@`.
+    pub name: &'static str,
+    /// The declaration targets that accept this attribute.
+    pub targets: &'static [AttributeTarget],
+    /// The accepted argument shape.
+    pub arguments: ArgumentSpec,
+    /// The duplicate policy.
+    pub duplicate: DuplicatePolicy,
+    /// The configuration gate, when the attribute selects one.
+    pub gate: Option<ConfigGate>,
+    /// When the attribute is processed.
+    pub phase: AttributePhase,
+    /// Converts validated syntax into the typed attribute value.
+    pub lower: fn(&LowerContext<'_>, &seal_ast::Attribute) -> Option<AttributeKind>,
+}

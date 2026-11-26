@@ -13,6 +13,7 @@ use seal_lexer::TokenKind;
 use seal_span::Span;
 use seal_symbol::Symbol;
 
+use crate::attributes::Prefix;
 use crate::parser::Parser;
 
 impl Parser<'_> {
@@ -173,7 +174,8 @@ impl Parser<'_> {
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let docs = self.take_docs();
-            let field_modifiers = self.parse_modifiers();
+            let prefix = self.parse_declaration_prefix();
+            let field_modifiers = prefix.modifiers;
             if field_modifiers.cfg.is_some() {
                 self.error(
                     codes::E2085,
@@ -206,6 +208,7 @@ impl Parser<'_> {
                 field_modifiers,
             );
             self.builder.set_field_docs(field, docs);
+            self.builder.set_field_attributes(field, prefix.attributes);
             fields.push(field);
             self.skip_trivia_through(self.previous_span());
 
@@ -288,14 +291,18 @@ impl Parser<'_> {
         let mut links = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
-            let modifiers = self.parse_extern_member_modifiers();
-            self.item_modifiers = modifiers;
+            let prefix = self.parse_extern_member_prefix();
+            self.item_modifiers = prefix.modifiers;
             if self.at(TokenKind::Func) {
                 let start = self.current_span();
-                items.push(self.parse_extern_function(abi, abi_span, start));
+                let item = self.parse_extern_function(abi, abi_span, start);
+                self.builder.set_item_attributes(item, prefix.attributes);
+                items.push(item);
             } else if self.at(TokenKind::Static) {
                 let start = self.current_span();
-                items.push(self.parse_extern_static(abi, abi_span, start));
+                let item = self.parse_extern_static(abi, abi_span, start);
+                self.builder.set_item_attributes(item, prefix.attributes);
+                items.push(item);
             } else if self.at_extern_item() {
                 let span = self.current_span();
                 self.error(
@@ -307,6 +314,15 @@ impl Parser<'_> {
                 .emit();
                 self.skip_declaration();
             } else if self.at_name("link") {
+                if !prefix.attributes.is_empty() {
+                    self.error(
+                        codes::E1017,
+                        self.current_span(),
+                        "an attribute cannot be attached to a `link` directive",
+                    )
+                    .help("attach attributes to an external function or static instead")
+                    .emit();
+                }
                 if let Some(directive) = self.parse_link_directive() {
                     links.push(directive);
                 }
@@ -332,8 +348,9 @@ impl Parser<'_> {
     /// A member inherits the block's ABI and visibility. Deprecation is the one
     /// member-level modifier, so every other modifier is reported instead of
     /// leaking into the external declaration's definition.
-    fn parse_extern_member_modifiers(&mut self) -> Modifiers {
-        let mut modifiers = self.parse_modifiers();
+    fn parse_extern_member_prefix(&mut self) -> Prefix {
+        let prefix = self.parse_declaration_prefix();
+        let mut modifiers = prefix.modifiers;
         if modifiers.has_visibility {
             self.error(
                 codes::E2079,
@@ -377,7 +394,10 @@ impl Parser<'_> {
             modifiers.export = None;
             modifiers.export_span = None;
         }
-        modifiers
+        Prefix {
+            modifiers,
+            attributes: prefix.attributes,
+        }
     }
 
     /// Parses `link "name";` inside an external block.

@@ -1,10 +1,10 @@
 //! Parser state, token access, diagnostics, and top-level items.
 
 use seal_ast::{
-    Ast, AstBuilder, ConstDecl, EnumDecl, ExprId, ExprKind, FieldDeclId, FnDecl, GenericParams,
-    ImplDecl, ItemId, ItemKind, Modifiers, ParamId, StaticDecl, TraitDecl, TraitMethodDecl,
-    TupleFieldDeclId, TypeAliasDecl, TypeId, TypeKind, UnionDecl, VariantDeclId, VariantFieldList,
-    Visibility,
+    Ast, AstBuilder, Attribute, ConstDecl, EnumDecl, ExprId, ExprKind, FieldDeclId, FnDecl,
+    GenericParams, ImplDecl, ItemId, ItemKind, Modifiers, ParamId, StaticDecl, TraitDecl,
+    TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl, TypeId, TypeKind, UnionDecl, VariantDeclId,
+    VariantFieldList, Visibility,
 };
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -49,6 +49,8 @@ pub(crate) struct Parser<'a> {
     /// Modifiers collected for the item currently being parsed. Item parsers
     /// consume this field and reset it; nested items parse their own prefix.
     pub(crate) item_modifiers: Modifiers,
+    /// Attributes collected for the item currently being parsed at file scope.
+    pub(crate) item_attributes: Vec<Attribute>,
     /// Whether the file already declared its module path.
     pub(crate) module_decl: Option<Span>,
     /// Whether any item or import has been parsed, used to reject a late
@@ -84,6 +86,7 @@ impl<'a> Parser<'a> {
             depth: 0,
             struct_literal_allowed: true,
             item_modifiers: Modifiers::none(),
+            item_attributes: Vec::new(),
             module_decl: None,
             saw_any: false,
             saw_item: false,
@@ -160,16 +163,13 @@ impl<'a> Parser<'a> {
     /// still parsed so later items keep their positions.
     pub(crate) fn parse_program(mut self) -> Ast {
         self.pending_module_docs = self.take_inner_docs();
-        if self.at_name("module") {
-            let item = self.parse_module_decl();
-            self.items.push(item);
-            self.skip_trivia_through(self.previous_span());
-        }
 
         while !self.is_eof() {
             let before = self.index;
             self.pending_docs = self.take_docs();
-            let modifiers = self.parse_modifiers();
+            let prefix = self.parse_declaration_prefix();
+            self.item_modifiers = prefix.modifiers;
+            self.item_attributes = prefix.attributes;
 
             if self.at_name("use") {
                 if self.saw_item {
@@ -178,11 +178,12 @@ impl<'a> Parser<'a> {
                         .help("move the `use` declaration above the first item")
                         .emit();
                 }
-                let item = self.parse_use(modifiers);
+                let item = self.parse_use(self.item_modifiers);
                 self.builder.set_item_docs(item, self.pending_docs.take());
                 self.items.push(item);
                 self.skip_trivia_through(self.previous_span());
             } else if self.at_name("module") {
+                let modifiers = self.item_modifiers;
                 if modifiers.has_visibility {
                     self.error(
                         codes::E2079,
@@ -219,12 +220,10 @@ impl<'a> Parser<'a> {
                     .help("deprecate the items in the module instead")
                     .emit();
                 }
-                self.item_modifiers = modifiers;
                 let item = self.parse_module_decl();
                 self.items.push(item);
                 self.skip_trivia_through(self.previous_span());
             } else {
-                self.item_modifiers = modifiers;
                 let item = self.parse_item();
                 self.items.push(item);
                 self.skip_trivia_through(self.previous_span());
@@ -242,6 +241,7 @@ impl<'a> Parser<'a> {
     /// Parses one non-import item after its modifiers were collected.
     fn parse_item(&mut self) -> ItemId {
         let docs = self.pending_docs.take();
+        let attributes = std::mem::take(&mut self.item_attributes);
         let start = self.current_span();
         if self.item_modifiers.export_span.is_some() && !self.at_function_start() {
             self.error(codes::E1001, start, "`export` applies only to functions")
@@ -327,6 +327,7 @@ impl<'a> Parser<'a> {
         };
         self.item_modifiers = Modifiers::none();
         self.builder.set_item_docs(item, docs);
+        self.builder.set_item_attributes(item, attributes);
         item
     }
 
@@ -794,7 +795,9 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let docs = self.take_docs();
-            let mut method_modifiers = self.parse_modifiers();
+            let prefix = self.parse_declaration_prefix();
+            let mut method_modifiers = prefix.modifiers;
+            let method_attributes = prefix.attributes;
             if method_modifiers.export_span.is_some() {
                 self.error(
                     codes::E1001,
@@ -821,6 +824,8 @@ impl<'a> Parser<'a> {
                 self.item_modifiers = method_modifiers;
                 let function = self.parse_function(false, false, start);
                 self.builder.set_item_docs(function, docs);
+                self.builder
+                    .set_item_attributes(function, method_attributes);
                 functions.push(function);
                 self.skip_trivia_through(self.previous_span());
             } else if self.at(TokenKind::Const) {
@@ -835,6 +840,8 @@ impl<'a> Parser<'a> {
                 if self.at(TokenKind::Func) {
                     let function = self.parse_function(true, is_unsafe, start);
                     self.builder.set_item_docs(function, docs);
+                    self.builder
+                        .set_item_attributes(function, method_attributes);
                     functions.push(function);
                     self.skip_trivia_through(self.previous_span());
                 } else {
@@ -861,11 +868,15 @@ impl<'a> Parser<'a> {
                     self.bump();
                     let function = self.parse_function(true, true, start);
                     self.builder.set_item_docs(function, docs);
+                    self.builder
+                        .set_item_attributes(function, method_attributes);
                     functions.push(function);
                     self.skip_trivia_through(self.previous_span());
                 } else if self.at(TokenKind::Func) {
                     let function = self.parse_function(false, true, start);
                     self.builder.set_item_docs(function, docs);
+                    self.builder
+                        .set_item_attributes(function, method_attributes);
                     functions.push(function);
                     self.skip_trivia_through(self.previous_span());
                 } else {
@@ -935,7 +946,9 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let docs = self.take_docs();
-            let method_modifiers = self.parse_modifiers();
+            let prefix = self.parse_declaration_prefix();
+            let method_modifiers = prefix.modifiers;
+            let method_attributes = prefix.attributes;
             if !method_modifiers.is_empty() {
                 self.report_trait_method_modifiers(method_modifiers, self.current_span());
             }
@@ -953,6 +966,7 @@ impl<'a> Parser<'a> {
             } else if self.at(TokenKind::Func) {
                 let method = self.parse_trait_method(false, self.current_span());
                 self.builder.set_item_docs(method, docs);
+                self.builder.set_item_attributes(method, method_attributes);
                 methods.push(method);
                 self.skip_trivia_through(self.previous_span());
             } else if self.at(TokenKind::Unsafe) {
@@ -961,6 +975,7 @@ impl<'a> Parser<'a> {
                 if self.at(TokenKind::Func) {
                     let method = self.parse_trait_method(true, start);
                     self.builder.set_item_docs(method, docs);
+                    self.builder.set_item_attributes(method, method_attributes);
                     methods.push(method);
                     self.skip_trivia_through(self.previous_span());
                 } else {
@@ -1180,7 +1195,8 @@ impl<'a> Parser<'a> {
     /// fields.
     fn parse_enum_variant(&mut self) -> VariantDeclId {
         let docs = self.take_docs();
-        let modifiers = self.parse_modifiers();
+        let prefix = self.parse_declaration_prefix();
+        let modifiers = prefix.modifiers;
         if modifiers.has_visibility {
             self.error(
                 codes::E2079,
@@ -1251,6 +1267,8 @@ impl<'a> Parser<'a> {
             modifiers.deprecated,
         );
         self.builder.set_variant_docs(variant, docs);
+        self.builder
+            .set_variant_attributes(variant, prefix.attributes);
         self.skip_trivia_through(self.previous_span());
         variant
     }
@@ -1331,7 +1349,8 @@ impl<'a> Parser<'a> {
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let docs = self.take_docs();
-            let modifiers = self.parse_modifiers();
+            let prefix = self.parse_declaration_prefix();
+            let modifiers = prefix.modifiers;
             if modifiers.has_visibility {
                 self.error(
                     codes::E2079,
@@ -1395,6 +1414,7 @@ impl<'a> Parser<'a> {
                 },
             );
             self.builder.set_field_docs(field, docs);
+            self.builder.set_field_attributes(field, prefix.attributes);
             fields.push(field);
             self.skip_trivia_through(self.previous_span());
             if self.eat(TokenKind::Comma) {
