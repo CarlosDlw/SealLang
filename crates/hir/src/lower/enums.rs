@@ -34,7 +34,7 @@ impl Lowering<'_> {
             let mut variants = Vec::with_capacity(declaration.variants.len());
             let mut names = FxHashSet::default();
             for variant_id in &declaration.variants {
-                let (name, name_span, field_list, variant_span, docs, deprecated) = {
+                let (name, name_span, field_list, variant_span, docs) = {
                     let variant = self.ast.variant(*variant_id);
                     (
                         variant.name,
@@ -42,9 +42,9 @@ impl Lowering<'_> {
                         variant.fields.clone(),
                         variant.span,
                         variant.docs,
-                        variant.deprecated,
                     )
                 };
+                let deprecated = self.variant_deprecation(*variant_id);
                 if !names.insert(name) {
                     self.error(
                         codes::E2029,
@@ -80,7 +80,7 @@ impl Lowering<'_> {
                     VariantFieldList::Named(field_ids) => {
                         let mut field_names = FxHashSet::default();
                         for field_id in field_ids {
-                            let (field_name, field_name_span, ty_id, field_span, docs, deprecated) = {
+                            let (field_name, field_name_span, ty_id, field_span, docs) = {
                                 let field = self.ast.field(*field_id);
                                 (
                                     field.name,
@@ -88,9 +88,9 @@ impl Lowering<'_> {
                                     field.ty,
                                     field.span,
                                     field.docs,
-                                    field.deprecated,
                                 )
                             };
+                            let deprecated = self.field_deprecation(*field_id);
                             let ty = self.lower_type(ty_id);
                             if !field_names.insert(field_name) {
                                 self.error(

@@ -21,9 +21,9 @@ module app::util;
 ```
 
 The declaration must be the first item of the file. It may appear at most once,
-its path must be non-empty, and it cannot take a visibility modifier. A `@test`
-attribute on the declaration is `E2120`. A late, repeated, or empty declaration
-is `E2069`.
+its path must be non-empty, and it cannot take a visibility modifier. `@cfg(...)`
+is accepted on the declaration; `@test`, `@bench`, and `@deprecated` are `E2120`.
+A late, repeated, or empty declaration is `E2069`.
 
 Parent modules are implicit. `module app::util;` creates `app` as a module even
 when no file declares `app` alone, and the path `app::util` reaches `util`
@@ -135,8 +135,8 @@ other in a cycle. What cannot happen is an import that does not resolve:
 | An imported name is never used | `unused_import` warning |
 
 A plain import has no visibility of its own. Adding `private` to a `use` is
-rejected as an invalid modifier (`E2079`), and a `@test` attribute on an import
-is `E2120`.
+rejected as an invalid modifier (`E2079`). `@cfg(...)` is accepted on an import;
+`@test`, `@bench`, and `@deprecated` are `E2120`.
 
 ## Variants as constructors
 

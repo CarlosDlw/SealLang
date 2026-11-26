@@ -21,8 +21,9 @@ type Points = *Point;
 ```
 
 The declaration accepts the ordinary `public`, `internal`, `private`, `cfg`, and
-`deprecated(...)` modifiers. A `@test` attribute is rejected by its target rule
-(`E2120`); `bench`, `export`, and `unsafe` report a syntax error. `type` is
+`deprecated(...)` modifiers, as well as the canonical `@cfg(...)` and
+`@deprecated(...)` attributes. `@test` and `@bench` are rejected by their target
+rules (`E2120`); `bench`, `export`, and `unsafe` report a syntax error. `type` is
 contextual, so it can still be used as an identifier away from item-start
 position.
 

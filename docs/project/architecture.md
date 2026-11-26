@@ -151,8 +151,9 @@ subset. `seal semver-check` classifies the same snapshot, so documentation,
 registry metadata, and compatibility checks describe one public surface.
 
 `seal test` discovers `@test` (including the legacy `test func` alias) and
-`bench func` entries in unit, integration, and benchmark targets, builds each
-harness through the action cache, and runs every test in its own process.
+`@bench` (including `bench func`) entries in unit, integration, and benchmark
+targets, builds each harness through the action cache, and runs every test in
+its own process.
 Filters, sharding, retries, timeouts, stress runs, and JUnit/JSON reports are
 runner concerns; none of them changes target selection or compilation.
 

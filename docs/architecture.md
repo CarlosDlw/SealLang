@@ -135,11 +135,12 @@ use root::geometry::shapes::Circle;
 `module`, `use`, `public`, `internal`, `private`, `cfg`, `bench`, and
 `deprecated` are contextual names. They are recognized only in the declaration
 prefix of an item, field, method, or import, so existing bindings, functions,
-and types spelled with those names keep parsing unchanged. `test` is not a
-modifier: it is the attribute name in `@test`, with a word-only compatibility
-alias at declaration start. A declaration prefix may also contain attributes
-written as `@name` or `@name(args)`; the parser records their syntax and HIR
-validates the compiler-owned registry. Visibility is a property of items,
+and types spelled with those names keep parsing unchanged. `test` and
+`bench` are attribute names as `@test` and `@bench`, with word-only
+compatibility aliases at declaration start; `cfg` and `deprecated` also have
+modifier and attribute spellings. A declaration prefix may also contain
+attributes written as `@name` or `@name(args)`; the parser records their syntax
+and HIR validates the compiler-owned registry. Visibility is a property of items,
 fields, inherent methods, and re-exports; a plain import is file-scoped. Variants
 inherit their enum's visibility, and trait methods inherit their trait's. A
 module is always internal to its package and cannot take a visibility modifier.
@@ -1120,8 +1121,11 @@ The section invariants are:
   `BUILTIN_ATTRIBUTES`; do not add a second name check in a consumer. The target
   set, argument shape, duplicate rule, and conflicts belong to the registry, and
   HIR validates every parsed declaration before `cfg` selection. Consumers read
-  the typed attribute through HIR rather than re-parsing the source. Add
-  registry, HIR diagnostic, normal-build gating, and end-to-end tests.
+  the typed attribute through HIR rather than re-parsing the source. An
+  expanding attribute such as `@derive` additionally needs an `AttributePhase::Expand`
+  entry, an expansion pass after item collection, a per-attribute resolver, and
+  provenance spans for generated items. Add registry, HIR diagnostic,
+  normal-build gating, and end-to-end tests.
 - **New syntax.** Add the node to `seal-ast` and a `push_*` method to
   `AstBuilder`, parse it in `seal-parser`, and give it a recovery path plus a
   span that covers its children. Precedence lives in `expr.rs`'s operator

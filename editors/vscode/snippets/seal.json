@@ -21,11 +21,28 @@
   "Benchmark function": {
     "prefix": "benchfunc",
     "body": [
-      "bench func ${1:name}() {",
+      "@bench",
+      "func ${1:name}() {",
       "  $0",
       "}"
     ],
     "description": "Declare a benchmark entry point."
+  },
+  "Cfg attribute": {
+    "prefix": "cfgattr",
+    "body": [
+      "@cfg(${1:target.os == \"linux\"})",
+      "$0"
+    ],
+    "description": "Conditionally compile the following declaration."
+  },
+  "Deprecated attribute": {
+    "prefix": "deprecatedattr",
+    "body": [
+      "@deprecated(since: \"${1:0.2.0}\"${2:, replacement: \"${3:new_name}\"})",
+      "$0"
+    ],
+    "description": "Mark the following declaration as deprecated."
   },
   "Generic function": {
     "prefix": "genericfunc",

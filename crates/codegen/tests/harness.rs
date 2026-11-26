@@ -46,6 +46,30 @@ fn test_attributes_become_harness_entries() {
 }
 
 #[test]
+fn bench_attributes_become_harness_entries() {
+    let output = TempOutput::new("bench-attribute-harness");
+    compile_harness(
+        "@bench\nfunc measured() {}\nbench func legacy() {}",
+        output.path(),
+        OptLevel::O0,
+        HarnessKind::Bench,
+    )
+    .expect("the benchmark harness compiles");
+
+    let listed = Command::new(output.path())
+        .arg("--list")
+        .output()
+        .expect("the harness runs");
+    assert_eq!(listed.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["measured", "legacy"]
+    );
+}
+
+#[test]
 fn a_test_in_a_module_keeps_its_module_path_in_the_harness_name() {
     let output = TempOutput::new("attribute-harness-module");
     compile_harness(

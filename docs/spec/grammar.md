@@ -48,7 +48,8 @@ item-prefix    = { attribute | legacy-test | visibility | cfg-modifier
 member-prefix  = { attribute | legacy-test | cfg-modifier | deprecation }
 extern-member-prefix = { attribute | legacy-test | deprecation }
 
-attribute      = "@" IDENT [ "(" [ attribute-args ] ")" ]
+attribute      = "@" ( "cfg" "(" cfg-expr ")"
+                   | IDENT [ "(" [ attribute-args ] ")" ] )
 attribute-args = attribute-arg { "," attribute-arg } [ "," ]
 attribute-arg  = IDENT ":" attribute-value | attribute-value
 attribute-value = STR | INT | "true" | "false" | attribute-path
@@ -66,10 +67,13 @@ export-modifier = "export" STR
 ```
 
 **G5.** Each modifier occurs at most once. A duplicate modifier is `E1001`.
-`bench` is the only harness modifier; `@test` and `bench` are mutually exclusive
-(`E2123`). An empty `deprecated()` is rejected; `since` is required and MUST be
-a semantic version; `note` and `replacement` are optional and non-empty. Values
-are at most 256 bytes and contain no control characters (`E1001`).
+`bench` is the legacy benchmark modifier; `@test` and `bench`, as well as
+`@test` and `@bench`, are mutually exclusive (`E2123`), and `@bench` next to
+`bench` is a duplicate (`E2122`). The legacy `test` word is normalized into an `@test`
+attribute, so `@test` next to it is a duplicate (`E2122`). An empty `deprecated()`
+is rejected; `since` is required and MUST be a semantic version; `note` and
+`replacement` are optional and non-empty. Values are at most 256 bytes and
+contain no control characters (`E1001`).
 
 **G6.** `deprecated` is a modifier only when followed by `(`. Without it,
 `deprecated` is an identifier.
@@ -526,9 +530,9 @@ an editor.
 **G46.** A type alias is `type Name<...> = Type;`. `type` is contextual: it
 starts an alias only at item-start position, and remains an identifier
 everywhere else. The target is ordinary type syntax. The alias accepts the
-ordinary visibility, `cfg`, `deprecated(...)`, and attribute prefixes; a `@test`
-attribute is rejected by its target rule (`E2120`), while `bench`, `export`, and
-`unsafe` do not apply (`E1001`/`E3071`). A missing `=` or `;` is `E1002`. A bound
+ordinary visibility, `cfg`, `deprecated(...)`, and attribute prefixes; `@test`
+and `@bench` are rejected by their target rules (`E2120`), while `bench`,
+`export`, and `unsafe` do not apply (`E1001`/`E3071`). A missing `=` or `;` is `E1002`. A bound
 on an alias parameter or a `where` clause on the alias is retained by the parser
 and rejected by lowering (`E2096`). `extern type` remains the separate
 opaque-type production.
@@ -539,8 +543,8 @@ field visibility, and may be empty only syntactically: lowering requires at
 least one field (`E2110`). There is no positional or tuple union form. `union`
 is contextual: it starts an item only at item-start position and is an ordinary
 identifier elsewhere. The ordinary visibility, `cfg`, `deprecated(...)`, and
-`bench` modifiers apply; a `@test` attribute is parsed and rejected by its
-target rule (`E2120`). `extern union` is a malformed external declaration
+`bench` modifiers apply, and the `@cfg`/`@deprecated` attributes are accepted;
+`@test` and `@bench` are rejected by their target rules (`E2120`). `extern union` is a malformed external declaration
 (`E1015`) because a C union's active member is not a Seal contract.
 
 **G48.** A union literal uses the `struct-literal` production and names exactly
@@ -562,16 +566,21 @@ trait parses the marker like any other method, and lowering rejects it with
 
 **G51.** A declaration attribute is `@name` or `@name(args)`. The name is a
 single identifier; attribute names are compiler-owned and are not reserved
-words. Arguments are positional or `name: value`; a value is a string, integer,
-boolean, or `::` path, and a trailing comma is accepted. Nested argument lists,
-arbitrary expressions, and negative, floating, character, or C-string literals
-are `E1017`. Attributes may appear in the prefix of an item, module declaration,
-import, field, variant, trait method, impl method, or extern member; they are
-kept in source order and documentation comments must precede the prefix. The
-canonical test attribute is `@test`, which is word-only. The legacy `test` word
-is a word-only compatibility alias normalized to `@test`; it does not consume an
-argument list. `@` in a pattern remains the binding token. Target, argument,
-duplicate, unknown-name, and conflict rules are S78.
+words. Ordinary arguments are positional or `name: value`; a value is a string,
+integer, boolean, or `::` path, and a trailing comma is accepted. Nested
+argument lists, arbitrary expressions, and negative, floating, character, or
+C-string literals are `E1017`. `@cfg(...)` is the exception: its one argument is
+the typed configuration condition defined by `cfg-expr`, not an ordinary
+attribute value. Attributes may appear in the prefix of an item, module
+declaration, import, field, variant, trait method, impl method, or extern member;
+they are kept in source order and documentation comments must precede the
+prefix. `@test`, `@bench`, `@cfg(...)`, and `@deprecated(...)` are the built-in
+attributes. `@test` and `@bench` are word-only; `@cfg` takes one condition;
+`@deprecated` takes the named string entries `since`, `note`, and `replacement`.
+The legacy `test` word, `bench` word, `cfg(...)`, and `deprecated(...)` are
+compatibility aliases with the same semantics. `@` in a pattern remains the
+binding token. Target, argument, duplicate, unknown-name, and conflict rules are
+S78.
 
 ## Grammar diagnostics
 

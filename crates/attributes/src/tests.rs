@@ -9,7 +9,8 @@ use seal_symbol::{Interner, Symbol};
 
 use super::{
     ArgumentError, ArgumentSpec, AttributeError, AttributeKind, AttributePhase, AttributeTarget,
-    BUILTIN_ATTRIBUTES, ConfigGate, DuplicatePolicy, LowerContext, lookup, validate,
+    BUILTIN_ATTRIBUTES, ConfigGate, DuplicatePolicy, LowerContext, ValueKind, ValueProblem, lookup,
+    validate,
 };
 
 fn attribute(interner: &Interner, name: &str, args: Option<AttributeArgs>) -> AstAttribute {
@@ -41,6 +42,17 @@ fn args(values: Vec<AttributeArg>) -> AttributeArgs {
     }
 }
 
+fn named_str(interner: &Interner, name: &str, value: &str) -> AttributeArg {
+    AttributeArg::Named {
+        name: interner.intern(name),
+        name_span: Span::default(),
+        value: AttributeValue {
+            kind: AttributeValueKind::Literal(Literal::Str(interner.intern(value))),
+            span: Span::default(),
+        },
+    }
+}
+
 #[test]
 fn the_builtin_table_is_unique_and_every_entry_has_a_target() {
     let mut names = std::collections::BTreeSet::new();
@@ -56,8 +68,8 @@ fn the_builtin_table_is_unique_and_every_entry_has_a_target() {
 }
 
 #[test]
-fn the_builtin_table_contains_only_the_test_attribute() {
-    assert_eq!(BUILTIN_ATTRIBUTES.len(), 1);
+fn the_builtin_table_contains_the_declaration_attributes() {
+    assert_eq!(BUILTIN_ATTRIBUTES.len(), 4);
     let spec = lookup("test").expect("test is registered");
     assert_eq!(spec.name, "test");
     assert_eq!(spec.targets, [AttributeTarget::FreeFunction]);
@@ -65,8 +77,24 @@ fn the_builtin_table_contains_only_the_test_attribute() {
     assert_eq!(spec.duplicate, DuplicatePolicy::Error);
     assert_eq!(spec.gate, Some(ConfigGate::Test));
     assert_eq!(spec.phase, AttributePhase::Inert);
+
+    let bench = lookup("bench").expect("bench is registered");
+    assert_eq!(bench.targets, [AttributeTarget::FreeFunction]);
+    assert_eq!(bench.arguments, ArgumentSpec::None);
+    assert_eq!(bench.gate, Some(ConfigGate::Bench));
+
+    let cfg = lookup("cfg").expect("cfg is registered");
+    assert_eq!(cfg.arguments, ArgumentSpec::Positional(&[ValueKind::Cfg]));
+    assert!(cfg.targets.contains(&AttributeTarget::Module));
+    assert!(!cfg.targets.contains(&AttributeTarget::Variant));
+    assert!(!cfg.targets.contains(&AttributeTarget::Field));
+
+    let deprecated = lookup("deprecated").expect("deprecated is registered");
+    assert!(matches!(deprecated.arguments, ArgumentSpec::Named(_)));
+    assert!(deprecated.targets.contains(&AttributeTarget::Field));
+    assert!(!deprecated.targets.contains(&AttributeTarget::Import));
+
     assert!(lookup("derive").is_none());
-    assert!(lookup("bench").is_none());
     assert!(lookup("Test").is_none());
 }
 
@@ -126,6 +154,7 @@ fn test_is_rejected_outside_free_functions() {
         AttributeTarget::ExternBlock,
         AttributeTarget::ExternFunction,
         AttributeTarget::ExternStatic,
+        AttributeTarget::ExternBlockMember,
     ] {
         let result = validate(
             &[attribute(&interner, "test", None)],
@@ -268,4 +297,109 @@ fn an_unknown_attribute_does_not_hide_a_valid_one() {
     assert_eq!(result.attributes.len(), 1);
     assert_eq!(result.attributes[0].kind, AttributeKind::Test);
     assert_eq!(result.errors.len(), 1);
+}
+
+#[test]
+fn bench_is_word_only_and_free_function_only() {
+    let interner = Interner::new();
+    let valid = validate(
+        &[attribute(&interner, "bench", None)],
+        AttributeTarget::FreeFunction,
+        &LowerContext::new(&interner),
+    );
+    assert!(valid.errors.is_empty());
+    assert_eq!(valid.attributes[0].kind, AttributeKind::Bench);
+
+    let with_args = validate(
+        &[attribute(&interner, "bench", Some(args(Vec::new())))],
+        AttributeTarget::FreeFunction,
+        &LowerContext::new(&interner),
+    );
+    assert!(matches!(
+        with_args.errors.as_slice(),
+        [AttributeError::InvalidArguments { .. }]
+    ));
+
+    let on_impl = validate(
+        &[attribute(&interner, "bench", None)],
+        AttributeTarget::ImplFunction,
+        &LowerContext::new(&interner),
+    );
+    assert!(matches!(
+        on_impl.errors.as_slice(),
+        [AttributeError::WrongTarget { .. }]
+    ));
+}
+
+#[test]
+fn deprecated_lowers_named_string_arguments() {
+    let interner = Interner::new();
+    let result = validate(
+        &[attribute(
+            &interner,
+            "deprecated",
+            Some(args(vec![
+                named_str(&interner, "since", "0.2.0"),
+                named_str(&interner, "note", "use new_api"),
+                named_str(&interner, "replacement", "new_api"),
+            ])),
+        )],
+        AttributeTarget::FreeFunction,
+        &LowerContext::new(&interner),
+    );
+    assert!(result.errors.is_empty());
+    let AttributeKind::Deprecated(deprecation) = result.attributes[0].kind else {
+        panic!("expected a typed deprecation");
+    };
+    assert_eq!(interner.resolve(deprecation.since), "0.2.0");
+    assert_eq!(
+        deprecation.note.map(|note| interner.resolve(note)),
+        Some("use new_api")
+    );
+    assert_eq!(
+        deprecation
+            .replacement
+            .map(|replacement| interner.resolve(replacement)),
+        Some("new_api")
+    );
+}
+
+#[test]
+fn deprecated_rejects_missing_and_invalid_versions() {
+    let interner = Interner::new();
+    let missing = validate(
+        &[attribute(
+            &interner,
+            "deprecated",
+            Some(args(vec![named_str(&interner, "note", "old")])),
+        )],
+        AttributeTarget::FreeFunction,
+        &LowerContext::new(&interner),
+    );
+    assert!(matches!(
+        missing.errors.as_slice(),
+        [AttributeError::InvalidArguments {
+            detail: ArgumentError::MissingNamedArgument { name: "since" },
+            ..
+        }]
+    ));
+
+    let invalid = validate(
+        &[attribute(
+            &interner,
+            "deprecated",
+            Some(args(vec![named_str(&interner, "since", "0.2")])),
+        )],
+        AttributeTarget::FreeFunction,
+        &LowerContext::new(&interner),
+    );
+    assert!(matches!(
+        invalid.errors.as_slice(),
+        [AttributeError::InvalidArguments {
+            detail: ArgumentError::InvalidValue {
+                detail: ValueProblem::InvalidVersion { .. }
+            },
+            ..
+        }]
+    ));
 }

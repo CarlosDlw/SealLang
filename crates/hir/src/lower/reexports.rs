@@ -176,9 +176,8 @@ fn collect(
             let Some(visibility) = declaration.visibility else {
                 continue;
             };
-            if item
-                .modifiers
-                .cfg
+            if ast
+                .item_cfg(item_id)
                 .is_some_and(|condition| !cfg.evaluate(ast, condition, interner))
             {
                 continue;

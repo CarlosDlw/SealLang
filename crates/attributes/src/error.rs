@@ -44,6 +44,40 @@ pub enum ArgumentError {
         /// A short description of the value that was written.
         found: &'static str,
     },
+    /// A syntactically valid value violates an attribute-specific rule.
+    InvalidValue {
+        /// The value problem.
+        detail: ValueProblem,
+    },
+}
+
+/// A semantic problem in a string-valued attribute argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueProblem {
+    /// The value is an empty string.
+    Empty {
+        /// The argument name.
+        name: &'static str,
+    },
+    /// The value is longer than the attribute permits.
+    TooLong {
+        /// The argument name.
+        name: &'static str,
+        /// The maximum accepted length in bytes.
+        max: usize,
+    },
+    /// The value contains a control character.
+    ControlCharacter {
+        /// The argument name.
+        name: &'static str,
+    },
+    /// The value is not a semantic version.
+    InvalidVersion {
+        /// The argument name.
+        name: &'static str,
+        /// The written value.
+        value: Symbol,
+    },
 }
 
 /// Why an attribute occurrence was rejected.
@@ -84,14 +118,5 @@ pub enum AttributeError {
         span: Span,
         /// The argument error.
         detail: ArgumentError,
-    },
-    /// The attribute conflicts with another attribute or modifier.
-    Conflict {
-        /// The first conflicting name.
-        first: Symbol,
-        /// The second conflicting name.
-        second: Symbol,
-        /// The conflicting occurrence.
-        span: Span,
     },
 }

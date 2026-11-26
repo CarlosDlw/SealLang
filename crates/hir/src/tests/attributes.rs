@@ -135,8 +135,7 @@ fn test_is_rejected_on_fields_variants_and_every_other_declaration() {
         "a type alias",
         "an opaque type",
         "an extern block",
-        "an extern function",
-        "an extern static",
+        "an extern block member",
     ] {
         fixture.expect("E2120", message);
     }
@@ -254,6 +253,124 @@ fn mixing_the_attribute_with_the_legacy_modifier_is_e2122() {
         assert_eq!(fixture.codes(), ["E2122"], "source: {source}");
         fixture.expect("E2122", "is written twice");
     }
+}
+
+#[test]
+fn a_bench_attribute_is_gated_by_the_benchmark_build() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@bench\nfunc measure() {}\nfunc main() -> i32 { 0 }",
+    )]);
+    let normal = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    fixture.assert_clean();
+    assert!(!has_function(&fixture, &normal, "measure"));
+
+    let bench = fixture.lower_package_with_cfg(CfgEnvironment {
+        bench: true,
+        ..CfgEnvironment::default()
+    });
+    fixture.assert_clean();
+    let (definition, _) = function(&fixture, &bench, "measure");
+    assert!(bench.has_attribute(definition, AttributeKind::Bench));
+    assert!(bench.definitions().is_bench(definition));
+    assert_eq!(
+        bench.definitions().get(definition).visibility,
+        Visibility::Internal
+    );
+}
+
+#[test]
+fn a_cfg_attribute_selects_items_with_the_same_environment_as_the_modifier() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@cfg(target.os == \"linux\")\nfunc linux_only() -> i32 { 1 }\n\
+         cfg(target.os == \"windows\")\nfunc windows_only() -> i32 { 2 }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let linux = fixture.lower_package_with_cfg(CfgEnvironment {
+        target_os: "linux".to_owned(),
+        ..CfgEnvironment::default()
+    });
+    fixture.assert_clean();
+    assert!(has_function(&fixture, &linux, "linux_only"));
+    assert!(!has_function(&fixture, &linux, "windows_only"));
+    let (definition, _) = function(&fixture, &linux, "linux_only");
+    assert!(matches!(
+        linux.attributes(definition)[0].kind,
+        AttributeKind::Cfg(_)
+    ));
+}
+
+#[test]
+fn a_deprecated_attribute_records_the_same_metadata_as_the_modifier() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@deprecated(since: \"0.2.0\", note: \"use new_api\")\n\
+         func old() {}\n\
+         struct S { @deprecated(since: \"0.3.0\") old: i32 }\n\
+         enum E { @deprecated(since: \"0.4.0\") Old }\n\
+         trait T { @deprecated(since: \"0.5.0\") func old_trait(); }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    fixture.assert_clean();
+    let (function, _) = function(&fixture, &hir, "old");
+    let deprecation = hir
+        .definitions()
+        .get(function)
+        .deprecated
+        .expect("the function is deprecated");
+    assert_eq!(fixture.symbol(deprecation.since), "0.2.0");
+    assert_eq!(
+        fixture.symbol(deprecation.note.expect("the note is recorded")),
+        "use new_api"
+    );
+
+    let field = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, definition)| {
+            definition.kind == DefKind::Field && fixture.symbol(definition.name) == "old"
+        })
+        .map(|(definition, _)| definition)
+        .expect("the field is defined");
+    assert_eq!(
+        fixture.symbol(
+            hir.definitions()
+                .get(field)
+                .deprecated
+                .expect("the field is deprecated")
+                .since
+        ),
+        "0.3.0"
+    );
+}
+
+#[test]
+fn attribute_and_legacy_alias_duplicates_are_e2122() {
+    for source in [
+        "@bench\nbench func measure() {}\nfunc main() -> i32 { 0 }",
+        "@cfg(test)\ncfg(test)\nfunc gated() {}\nfunc main() -> i32 { 0 }",
+        "@deprecated(since: \"0.2.0\")\ndeprecated(since: \"0.3.0\")\nfunc old() {}\nfunc main() -> i32 { 0 }",
+        "struct S { @deprecated(since: \"0.2.0\") deprecated(since: \"0.3.0\") old: i32 }\nfunc main() -> i32 { 0 }",
+        "enum E { @deprecated(since: \"0.2.0\") deprecated(since: \"0.3.0\") Old }\nfunc main() -> i32 { 0 }",
+        "trait T { @deprecated(since: \"0.2.0\") deprecated(since: \"0.3.0\") func old(); }\nfunc main() -> i32 { 0 }",
+    ] {
+        let fixture = Fixture::package(&[("main.sl", source)]);
+        let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+        assert_eq!(fixture.codes(), ["E2122"], "source: {source}");
+    }
+}
+
+#[test]
+fn test_and_bench_attributes_conflict_with_e2123() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@bench\n@test\nfunc check() {}\nfunc main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    assert_eq!(fixture.codes(), ["E2123"]);
+    fixture.expect("E2123", "cannot be combined with `@test`");
 }
 
 #[test]

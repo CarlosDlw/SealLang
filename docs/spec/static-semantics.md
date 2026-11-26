@@ -538,7 +538,7 @@ written target. An alias never changes a value's ownership or evaluation order.
 type-namespace uniqueness rules (S9): a same-name struct, enum, opaque type,
 trait, or alias is `E2005` (or `E2083` across module fragments). `public`,
 `internal`, `private`, `cfg`, `deprecated(...)`, and declaration attributes have
-their ordinary meaning (S6, S56, S78). A `@test` attribute is `E2120`, while
+their ordinary meaning (S6, S56, S78). `@test` and `@bench` are `E2120`, while
 `bench`, `export`, and `unsafe` do not apply (`E1001`/`E3071`). The declaration
 requires `=` and `;` (`E1002`).
 
@@ -659,8 +659,9 @@ residual type. An unresolved output, residual, or destination after selection is
 `E3116`.
 
 `?` is rejected in a constant initializer or `const func` (`E3113`) and has no
-supported destination in `main`, an `@test` function (including the legacy
-`test func` spelling), or `bench func` (`E3112`). A
+supported destination in `main`, an `@test` or `@bench` function (including the
+legacy `test func` and `bench func` spellings), or a closure body with an
+inferred destination (`E3112`). A
 closure whose return type is still an inference variable is `E3114`; annotate
 the closure or constrain its signature. A generic call remains symbolic until
 monomorphization, which must substitute the concrete `Try` and `FromResidual`
@@ -776,27 +777,45 @@ unchanged.
 
 ## Declaration attributes
 
-**S78. Declaration attributes and test entry points.** Attribute names are
-compiler-owned; `@test` is the only built-in declaration attribute, and any
-other name is `E2119`. `@test` applies only to a free function: a module,
-import, impl, trait, associated function, impl method, trait method, type
-declaration, field, variant, extern block, or extern member carrying it is
-`E2120`. It takes no arguments (`E2121`) and is written at most once (`E2122`);
-the legacy `test` word is the same attribute, so `@test` plus `test` is also a
-duplicate. `@test` combined with the `bench` modifier is `E2123`. An attribute is
-validated on every parsed declaration before `cfg` selection, so an unknown,
-misplaced, duplicated, or malformed attribute in inactive code is still an
-error; a malformed attribute argument list is `E1017` (G51).
+**S78. Declaration attributes and harness entry points.** Attribute names are
+compiler-owned. The built-in table contains `test`, `bench`, `cfg`, and
+`deprecated`; any other name is `E2119`. Every attribute is validated on every
+parsed declaration before `cfg` selection, so an unknown, misplaced,
+duplicated, or malformed attribute in inactive code is still an error; malformed
+ordinary argument syntax is `E1017` (G51), and a malformed `@cfg` condition is
+`E1002`/`E2084`.
 
-A `@test` function is a free function with no generic parameters, no parameters,
-and a unit return type (`E8107`). It is compiled and run only in a test build,
-is omitted from a normal build, and is not an entry point for `seal run`. Under
-`cfg(test)`, the implementation gives a `@test` function internal visibility so
-the generated harness can call it without exposing it to dependents. An `@test`
-function has no effect on layout, the public API, or the exported symbols of a
-normal build. The test build defines `cfg(test)`, so ordinary `cfg` rules apply
-to the function and to its callers.
+`@test` and `@bench` apply only to a free function. Any other target carrying
+them is `E2120`. Each is word-only (`E2121`) and is written at most once
+(`E2122`). The legacy `test` word is normalized into the same attribute, so
+`@test` next to it is a duplicate (`E2122`). The legacy `bench` modifier remains
+a separate representation: combining it with `@bench` is a duplicate (`E2122`),
+and combining `@test` with either the benchmark attribute or modifier is
+`E2123`.
 
-The legacy `test` word remains a word-only compatibility alias for `@test` in a
-declaration prefix (G51). It cannot carry arguments, is not a general modifier,
-and is an ordinary identifier outside the prefix.
+`@cfg` takes exactly one typed configuration condition and follows the target
+rules of the `cfg(...)` modifier: it applies to modules, imports, items, impl
+methods, and file-scope external declarations, but not to variants, fields,
+trait methods, or `extern` block members (`E2120`). It is written at most once
+(`E2122`) and cannot be combined with `cfg(...)` on the same declaration
+(`E2122`). An inactive declaration is removed before name resolution.
+
+`@deprecated` takes the named string entries `since` (required, semantic
+version), `note`, and `replacement` (optional, non-empty, at most 256 bytes, no
+control characters). Invalid arguments are `E2121`. It follows the existing
+deprecation targets and cannot be combined with `deprecated(...)` (`E2122`).
+
+A `@test` or `@bench` function is a free function with no generic parameters, no
+parameters, and a unit return type (`E8107`). Each is compiled and run only in
+its matching build (`cfg(test)` or `cfg(bench)`), is omitted from a normal build,
+and is not an entry point for `seal run`. Under the matching configuration, the
+implementation gives the entry point internal visibility so the generated
+harness can call it without exposing it to dependents. The test build defines
+`cfg(test)`, and the benchmark build defines `cfg(bench)`, so ordinary `cfg`
+rules apply to the function and to its callers. A function with both harness
+attributes is rejected rather than selecting one by declaration order.
+
+The legacy `test` and `bench` words remain word-only compatibility aliases in a
+declaration prefix (G51); `cfg(...)` and `deprecated(...)` remain ordinary
+modifier aliases. None is a general modifier, and each is an ordinary identifier
+outside its listed prefix position.

@@ -9,6 +9,7 @@ use seal_span::Span;
 use seal_symbol::Symbol;
 
 use crate::expr::Literal;
+use crate::id::CfgExprId;
 
 /// One attribute written in a declaration prefix.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +66,26 @@ pub enum AttributeValueKind {
     Literal(Literal),
     /// A path such as `Copy` or `core::cmp::Eq`.
     Path(AttributePath),
+    /// A configuration condition parsed by the `cfg` grammar.
+    Cfg(CfgExprId),
+}
+
+impl Attribute {
+    /// Returns the configuration condition written as the first argument.
+    ///
+    /// Only `@cfg(...)` uses this form. The parser records the condition as a
+    /// normal positional argument so validation and lowering share the regular
+    /// attribute path.
+    pub fn cfg_expression(&self) -> Option<CfgExprId> {
+        let args = self.args.as_ref()?;
+        let [AttributeArg::Positional(value)] = args.args.as_slice() else {
+            return None;
+        };
+        match value.kind {
+            AttributeValueKind::Cfg(expression) => Some(expression),
+            _ => None,
+        }
+    }
 }
 
 /// A path used as an attribute argument value.

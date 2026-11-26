@@ -68,10 +68,32 @@ fn a_method_call_inside_its_own_deprecated_body_does_not_warn() {
 }
 
 #[test]
+fn a_deprecated_attribute_warns_at_its_use_site() {
+    let fixture = Fixture::new(
+        "struct S { @deprecated(since: \"0.2.0\") old: i32 }
+         impl S {
+           @deprecated(since: \"0.3.0\", replacement: \"current\") func old_method(self: *S) -> i32 { 1 }
+         }
+         func main() {
+           let value = S { old: 1 };
+           let field = value.old;
+           let called = value.old_method();
+           let _ = field + called;
+         }",
+    );
+    let _ = fixture.check(64);
+    let warnings = deprecated_warnings(&fixture);
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(warnings.iter().all(|warning| {
+        warning.message().contains("deprecated") && warning.message().contains("old")
+    }));
+}
+
+#[test]
 fn a_trait_method_warns_when_called_on_an_implementation() {
     let fixture = Fixture::new(
         "struct S {}\n\
-         trait T { deprecated(since: \"0.2.0\") func old(self: *Self) -> i32; }\n\
+         trait T { @deprecated(since: \"0.2.0\") func old(self: *Self) -> i32; }\n\
          impl T for S { func old(self: *S) -> i32 { 1 } }\n\
          func main() {\n\
            let value = S {};\n\

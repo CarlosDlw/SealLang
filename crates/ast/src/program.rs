@@ -128,6 +128,20 @@ impl Ast {
         &self.cfg_exprs[id]
     }
 
+    /// Returns an item's configuration condition from either spelling.
+    ///
+    /// The legacy `cfg(...)` modifier and the `@cfg(...)` attribute are one
+    /// condition. Consumers that run before HIR attribute validation use this
+    /// helper so a gated module, import, or declaration is selected exactly
+    /// once.
+    pub fn item_cfg(&self, id: ItemId) -> Option<CfgExprId> {
+        let item = self.item(id);
+        item.attributes
+            .iter()
+            .find_map(Attribute::cfg_expression)
+            .or(item.modifiers.cfg)
+    }
+
     /// Returns a positional field of an enum variant.
     #[inline]
     pub fn tuple_field(&self, id: TupleFieldDeclId) -> &TupleFieldDecl {

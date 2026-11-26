@@ -591,6 +591,60 @@
 #                       ^ source.seal punctuation.section.block.begin.seal
 #                        ^ source.seal punctuation.brackets.curly.seal
 >
+>@bench
+#^ source.seal meta.attribute.seal punctuation.definition.attribute.seal
+# ^^^^^ source.seal meta.attribute.seal entity.name.function.attribute.seal
+>func attribute_benchmark_entry() {}
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^^^^^^^^^^^^^^^^^^^^^^ source.seal entity.name.function.seal
+#                              ^ source.seal punctuation.brackets.round.seal
+#                               ^ source.seal punctuation.brackets.round.seal
+#                                ^ source.seal
+#                                 ^ source.seal punctuation.section.block.begin.seal
+#                                  ^ source.seal punctuation.brackets.curly.seal
+>
+>@cfg(target.os == "linux")
+#^ source.seal meta.attribute.seal punctuation.definition.attribute.seal
+# ^^^ source.seal meta.attribute.seal entity.name.function.attribute.seal
+#    ^ source.seal meta.attribute.seal punctuation.brackets.round.seal
+#     ^^^^^^ source.seal meta.attribute.seal entity.name.type.attribute.seal
+#           ^ source.seal meta.attribute.seal
+#            ^^ source.seal meta.attribute.seal entity.name.type.attribute.seal
+#              ^^^^ source.seal meta.attribute.seal
+#                  ^ source.seal meta.attribute.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                   ^^^^^ source.seal meta.attribute.seal string.quoted.double.seal
+#                        ^ source.seal meta.attribute.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                         ^ source.seal meta.attribute.seal punctuation.brackets.round.seal
+>@deprecated(since: "0.2.0", replacement: "attribute_entry")
+#^ source.seal meta.attribute.seal punctuation.definition.attribute.seal
+# ^^^^^^^^^^ source.seal meta.attribute.seal entity.name.function.attribute.seal
+#           ^ source.seal meta.attribute.seal punctuation.brackets.round.seal
+#            ^^^^^ source.seal meta.attribute.seal variable.other.member.attribute.seal
+#                 ^ source.seal meta.attribute.seal keyword.operator.key-value.seal
+#                  ^ source.seal meta.attribute.seal
+#                   ^ source.seal meta.attribute.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                    ^^^^^ source.seal meta.attribute.seal string.quoted.double.seal
+#                         ^ source.seal meta.attribute.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                          ^ source.seal meta.attribute.seal punctuation.separator.comma.seal
+#                           ^ source.seal meta.attribute.seal
+#                            ^^^^^^^^^^^ source.seal meta.attribute.seal variable.other.member.attribute.seal
+#                                       ^ source.seal meta.attribute.seal keyword.operator.key-value.seal
+#                                        ^ source.seal meta.attribute.seal
+#                                         ^ source.seal meta.attribute.seal string.quoted.double.seal punctuation.definition.string.begin.seal
+#                                          ^^^^^^^^^^^^^^^ source.seal meta.attribute.seal string.quoted.double.seal
+#                                                         ^ source.seal meta.attribute.seal string.quoted.double.seal punctuation.definition.string.end.seal
+#                                                          ^ source.seal meta.attribute.seal punctuation.brackets.round.seal
+>func attribute_conditioned_entry() {}
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.seal entity.name.function.seal
+#                                ^ source.seal punctuation.brackets.round.seal
+#                                 ^ source.seal punctuation.brackets.round.seal
+#                                  ^ source.seal
+#                                   ^ source.seal punctuation.section.block.begin.seal
+#                                    ^ source.seal punctuation.brackets.curly.seal
+>
 >@derive(Copy, Clone)
 #^ source.seal meta.attribute.seal punctuation.definition.attribute.seal
 # ^^^^^^ source.seal meta.attribute.seal entity.name.function.attribute.seal

@@ -1,5 +1,7 @@
 //! Typed attributes after registry validation.
 
+use seal_ast::CfgExprId;
+use seal_def::Deprecation;
 use seal_span::Span;
 
 /// A compiler-owned attribute with its arguments validated.
@@ -7,6 +9,12 @@ use seal_span::Span;
 pub enum AttributeKind {
     /// The declaration is a test harness entry point.
     Test,
+    /// The declaration is a benchmark harness entry point.
+    Bench,
+    /// The declaration is selected by a configuration condition.
+    Cfg(CfgExprId),
+    /// The declaration carries deprecation metadata.
+    Deprecated(Deprecation),
 }
 
 /// One validated attribute occurrence.

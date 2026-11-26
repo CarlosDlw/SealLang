@@ -470,9 +470,11 @@ An attribute starts with `@`, a name, and an optional parenthesized argument
 list. The argument list accepts comma-separated string, integer, and boolean
 literals or paths; named arguments use `name: value`. Nesting, arbitrary
 expressions, and negative or floating literals are not part of the attribute
-grammar.\n\nWrite a complete attribute such as `@test` or `@derive(Copy, Clone)`, and
-close the argument list before the declaration begins. A malformed attribute is
-reported instead of being silently ignored.",
+grammar.\n\nWrite a complete attribute such as `@test`, `@deprecated(since: \"0.2.0\")`, or
+`@cfg(feature(\"std\"))`, and close the argument list before the declaration
+begins. `@cfg` uses the configuration grammar; the other attributes use the
+ordinary argument list. A malformed attribute is reported instead of being
+silently ignored.",
 };
 
 /// A definition is declared twice in the same scope.
@@ -1713,8 +1715,9 @@ pub const E2119: ErrorCode = ErrorCode {
 Declaration attributes are compiler-owned. A name that the compiler does not
 recognize would otherwise be silently ignored, so `@unknown` is an error even
 when it looks like a known annotation from another language. Only the names in
-the compiler's attribute table are accepted.\n\nRemove the attribute or use a registered spelling such as `@test`. User-defined
-and qualified attribute names are not part of the current language.",
+the compiler's attribute table are accepted.\n\nRemove the attribute or use a registered spelling such as `@test`, `@bench`,
+`@cfg(...)`, or `@deprecated(...)`. User-defined and qualified attribute names
+are not part of the current language.",
 };
 
 /// An attribute is attached to a declaration that cannot accept it.
@@ -1722,11 +1725,11 @@ pub const E2120: ErrorCode = ErrorCode {
     code: "E2120",
     title: "attribute is not allowed on this declaration",
     explanation: "\
-An attribute describes a particular kind of declaration. `@test` marks a free
-function as a harness entry point, so attaching it to an impl method, a trait
-method, a module, an import, a type, a field, or a variant has no meaning. The
-attribute is rejected instead of changing the declaration's kind or being
-dropped.\n\nMove the attribute to a free function, or remove it from this declaration.",
+An attribute describes a particular kind of declaration. `@test` and `@bench`
+mark a free function as a harness entry point; `@cfg` selects a declaration at
+build time; `@deprecated` attaches migration metadata. Attaching one to a target
+that cannot carry it has no meaning, so the attribute is rejected instead of
+changing the declaration's kind or being dropped.\n\nMove the attribute to an allowed target, or remove it from this declaration.",
 };
 
 /// An attribute's argument list does not match its contract.
@@ -1734,11 +1737,12 @@ pub const E2121: ErrorCode = ErrorCode {
     code: "E2121",
     title: "invalid attribute arguments",
     explanation: "\
-Each attribute declares the argument shape it accepts. `@test` is a word
-attribute and takes no arguments, so both `@test()` and `@test(any)` are
-invalid. Named arguments must use a declared key, and every value must match the
-declared kind.\n\nRemove the parentheses for `@test`, and consult the attribute's registered
-arguments before adding a value.",
+Each attribute declares the argument shape it accepts. `@test` and `@bench` are
+word attributes and take no arguments; `@cfg` takes one configuration condition;
+`@deprecated` takes the named entries `since`, `note`, and `replacement`. Named
+arguments must use a declared key, every value must match the declared kind, and
+`since` must be a semantic version.\n\nRemove the parentheses for a word attribute, and consult the attribute's
+registered arguments before adding a value.",
 };
 
 /// An attribute is written more than once on one declaration.
@@ -1749,8 +1753,10 @@ pub const E2122: ErrorCode = ErrorCode {
 An attribute may appear at most once on a declaration unless its registration
 explicitly combines repeated values. Two `@test` attributes, or `@test` next to
 the legacy `test` word, describe the same entry point twice and make the source
-ambiguous.\n\nKeep one spelling. `@test` is canonical; `test func` remains a compatibility
-alias for existing code.",
+ambiguous. The same rule applies to `@bench`, `@cfg(...)`, and
+`@deprecated(...)`.\n\nKeep one spelling. The attribute is canonical; the legacy `test func`,
+`bench func`, `cfg(...)`, and `deprecated(...)` forms remain compatibility
+aliases for existing code.",
 };
 
 /// An attribute conflicts with another attribute or modifier.
@@ -1759,10 +1765,11 @@ pub const E2123: ErrorCode = ErrorCode {
     title: "conflicting attributes or modifiers",
     explanation: "\
 Some attributes select a build configuration. `@test` selects the test harness,
-while a `bench func` selects the benchmark harness; one function cannot be both.
-The compiler rejects the combination instead of choosing one by declaration
-order.\n\nKeep the attribute that matches the intended harness and remove the conflicting
-modifier.",
+while `@bench` or `bench func` selects the benchmark harness; one function
+cannot be both. The compiler rejects the combination instead of choosing one by
+declaration order.\n\nKeep one harness kind and remove the conflicting attribute or modifier. A
+legacy spelling of the same attribute, such as `@bench` next to `bench func`, is
+a duplicate (`E2122`) rather than a conflict.",
 };
 
 // E2113 remains reserved. The variant and glob codes are registered with their
@@ -3539,9 +3546,9 @@ pub const E8107: ErrorCode = ErrorCode {
     code: "E8107",
     title: "invalid test or benchmark function",
     explanation: "\
-A `@test` function or a `bench func` is called directly by the generated
-harness. It must be a free function with no generic parameters, no parameters,
-and a unit return type.\n\nMove the setup into the function body and remove parameters, generics, and the
+A `@test` or `@bench` function, including the legacy `test func` and `bench
+func` spellings, is called directly by the generated harness. It must be a free
+function with no generic parameters, no parameters, and a unit return type.\n\nMove the setup into the function body and remove parameters, generics, and the
 return value.",
 };
 

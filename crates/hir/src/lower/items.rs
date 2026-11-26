@@ -356,9 +356,11 @@ impl Lowering<'_> {
                 false,
             ),
         );
-        self.hir
-            .definitions_mut()
-            .set_deprecated(definition, deprecated);
+        if let Some(deprecated) = deprecated {
+            self.hir
+                .definitions_mut()
+                .set_deprecated(definition, Some(deprecated));
+        }
         self.register_generics(definition, &generics_decl, Some(trait_def), false);
         self.queue_bounds(definition, &generics_decl, &[], &where_clause, None);
         self.trait_method_items

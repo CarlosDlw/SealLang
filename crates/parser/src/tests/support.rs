@@ -634,11 +634,15 @@ impl Reachability<'_> {
 
     fn check_attribute_value(&mut self, value: &seal_ast::AttributeValue) {
         self.assert_span(value.span);
-        if let AttributeValueKind::Path(path) = &value.kind {
-            self.assert_span(path.span);
-            for segment in &path.segments {
-                self.assert_span(segment.name_span);
+        match &value.kind {
+            AttributeValueKind::Path(path) => {
+                self.assert_span(path.span);
+                for segment in &path.segments {
+                    self.assert_span(segment.name_span);
+                }
             }
+            AttributeValueKind::Cfg(condition) => self.check_cfg_expr(*condition),
+            AttributeValueKind::Literal(_) => {}
         }
     }
 

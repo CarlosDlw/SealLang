@@ -22,7 +22,7 @@ fn items_fields_variants_and_trait_methods_record_deprecation() {
          func old_fn() {}\n\
          struct S { deprecated(since: \"0.3.0\") old: i32 }\n\
          enum E { deprecated(since: \"0.4.0\") Old }\n\
-         trait T { deprecated(since: \"0.5.0\") func old_trait(); }\n\
+         trait T { @deprecated(since: \"0.5.0\") func old_trait();\n                   deprecated(since: \"0.5.1\") func old_legacy_trait(); }\n\
          deprecated(since: \"0.6.0\") const OLD_CONST: i32 = 1;\n\
          deprecated(since: \"0.7.0\") static OLD_STATIC: i32 = 2;\n\
          impl S { deprecated(since: \"0.8.0\") func old_method() {} }\n\
@@ -66,17 +66,19 @@ fn items_fields_variants_and_trait_methods_record_deprecation() {
         "0.4.0"
     );
 
-    let method = definition(&fixture, &hir, DefKind::TraitMethod, "old_trait");
-    assert_eq!(
-        fixture.symbol(
-            hir.definitions()
-                .get(method)
-                .deprecated
-                .expect("the trait method is deprecated")
-                .since
-        ),
-        "0.5.0"
-    );
+    for (name, since) in [("old_trait", "0.5.0"), ("old_legacy_trait", "0.5.1")] {
+        let method = definition(&fixture, &hir, DefKind::TraitMethod, name);
+        assert_eq!(
+            fixture.symbol(
+                hir.definitions()
+                    .get(method)
+                    .deprecated
+                    .unwrap_or_else(|| panic!("`{name}` is not deprecated"))
+                    .since
+            ),
+            since
+        );
+    }
 
     for (kind, name, since) in [
         (DefKind::Const, "OLD_CONST", "0.6.0"),

@@ -151,7 +151,11 @@ impl Parser<'_> {
             }
         };
         let args = if self.at(TokenKind::LParen) {
-            Some(self.parse_attribute_args())
+            if self.interner.resolve(name) == "cfg" {
+                Some(self.parse_cfg_attribute_args(name_span))
+            } else {
+                Some(self.parse_attribute_args())
+            }
         } else {
             None
         };
@@ -160,6 +164,24 @@ impl Parser<'_> {
             name,
             name_span,
             args,
+            span,
+        }
+    }
+
+    /// Parses `@cfg(...)` with the same typed grammar as the `cfg` modifier.
+    ///
+    /// The condition is recorded as one positional argument. Keeping it in the
+    /// normal argument list means registry validation, duplicate policy, and
+    /// lowering do not need a second attribute path.
+    fn parse_cfg_attribute_args(&mut self, name_span: Span) -> AttributeArgs {
+        let start = self.current_span();
+        let condition = self.parse_cfg_expr(name_span);
+        let span = start.cover(self.previous_span());
+        AttributeArgs {
+            args: vec![AttributeArg::Positional(AttributeValue {
+                kind: AttributeValueKind::Cfg(condition),
+                span,
+            })],
             span,
         }
     }

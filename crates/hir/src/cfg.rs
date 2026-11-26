@@ -121,9 +121,8 @@ pub(crate) fn module_enabled(ast: &Ast, cfg: &CfgEnvironment, interner: &Interne
     for &item_id in ast.program().items() {
         let item = ast.item(item_id);
         if let seal_ast::ItemKind::Module(_) = &item.kind {
-            return item
-                .modifiers
-                .cfg
+            return ast
+                .item_cfg(item_id)
                 .is_none_or(|condition| cfg.evaluate(ast, condition, interner));
         }
     }

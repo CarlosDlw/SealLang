@@ -960,7 +960,7 @@ impl ModuleGraph {
             let ItemKind::Module(module) = &item.kind else {
                 continue;
             };
-            if item.modifiers.cfg.is_some_and(|condition| {
+            if ast.item_cfg(item_id).is_some_and(|condition| {
                 !self.packages[package]
                     .cfg
                     .evaluate(ast, condition, interner)
@@ -1036,9 +1036,8 @@ impl ModuleGraph {
     ) {
         for &item_id in ast.program().items() {
             let item = ast.item(item_id);
-            if item
-                .modifiers
-                .cfg
+            if ast
+                .item_cfg(item_id)
                 .is_some_and(|condition| !cfg.evaluate(ast, condition, interner))
             {
                 continue;

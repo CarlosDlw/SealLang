@@ -7,8 +7,10 @@ publish.workspace = true
 
 [dependencies]
 seal-ast.workspace = true
+seal-def.workspace = true
 seal-span.workspace = true
 seal-symbol.workspace = true
+semver.workspace = true
 
 [lints]
 workspace = true

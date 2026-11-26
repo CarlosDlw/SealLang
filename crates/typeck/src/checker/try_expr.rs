@@ -460,11 +460,11 @@ impl Checker<'_> {
                 "move the fallible work into a function that returns the carrier, and match the carrier in `main`",
             ),
             TryEntry::Test => (
-                "`?` cannot be used in a `test func`",
+                "`?` cannot be used in a `@test` or `test func`",
                 "move the fallible work into a helper that returns the carrier, then match or assert the result in the test",
             ),
             TryEntry::Bench => (
-                "`?` cannot be used in a `bench func`",
+                "`?` cannot be used in a `@bench` or `bench func`",
                 "move the fallible work into a helper that returns the carrier, then match or assert the result in the benchmark",
             ),
         };

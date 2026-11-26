@@ -1520,8 +1520,10 @@ name = "seal-attributes"
 version = "0.1.0"
 dependencies = [
  "seal-ast",
+ "seal-def",
  "seal-span",
  "seal-symbol",
+ "semver",
 ]
 
 [[package]]

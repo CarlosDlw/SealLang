@@ -52,6 +52,13 @@ func as_shape(shape: dyn Shape) -> i32 { 0 }
 @test
 func attribute_entry() {}
 
+@bench
+func attribute_benchmark_entry() {}
+
+@cfg(target.os == "linux")
+@deprecated(since: "0.2.0", replacement: "attribute_entry")
+func attribute_conditioned_entry() {}
+
 @derive(Copy, Clone)
 func attribute_arguments() {}
 

@@ -35,6 +35,26 @@ fn test_arguments_are_e2121() {
 }
 
 #[test]
+fn a_bench_attribute_is_validated_before_the_build_gate() {
+    reject(
+        "attribute-bench-arguments",
+        "@bench(any)\nfunc measure() {}\n\nfunc main() {}\n",
+        "E2121",
+        "expected 0 argument(s), found 1",
+    );
+}
+
+#[test]
+fn bench_attribute_and_modifier_duplicate_is_e2122() {
+    reject(
+        "attribute-bench-duplicate",
+        "@bench\nbench func measure() {}\n\nfunc main() {}\n",
+        "E2122",
+        "same attribute written twice",
+    );
+}
+
+#[test]
 fn a_duplicate_attribute_is_e2122() {
     reject(
         "attribute-duplicate",

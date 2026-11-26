@@ -15,8 +15,10 @@ mod spec;
 #[cfg(test)]
 mod tests;
 
-pub use builtin::{BUILTIN_ATTRIBUTES, lookup, lower_test};
-pub use error::{ArgumentError, AttributeError};
+pub use builtin::{
+    BUILTIN_ATTRIBUTES, lookup, lower_bench, lower_cfg, lower_deprecated, lower_test,
+};
+pub use error::{ArgumentError, AttributeError, ValueProblem};
 pub use kind::{Attribute, AttributeKind};
 pub use spec::{
     ArgumentSpec, AttributePhase, AttributeSpec, AttributeTarget, ConfigGate, DuplicatePolicy,
@@ -102,11 +104,16 @@ pub fn validate(
         } else {
             seen.push((attribute.name, attribute.span));
         }
-        if let Some(kind) = (spec.lower)(context, attribute) {
-            result.attributes.push(Attribute {
+        match (spec.lower)(context, attribute) {
+            Ok(kind) => result.attributes.push(Attribute {
                 kind,
                 span: attribute.span,
-            });
+            }),
+            Err(detail) => result.errors.push(AttributeError::InvalidArguments {
+                name: attribute.name,
+                span: attribute.span,
+                detail,
+            }),
         }
     }
 
@@ -232,6 +239,7 @@ fn value_kind(value: &ast::AttributeValue) -> Option<ValueKind> {
         ast::AttributeValueKind::Literal(ast::Literal::Int { .. }) => Some(ValueKind::Integer),
         ast::AttributeValueKind::Literal(ast::Literal::Bool(_)) => Some(ValueKind::Boolean),
         ast::AttributeValueKind::Path(_) => Some(ValueKind::Path),
+        ast::AttributeValueKind::Cfg(_) => Some(ValueKind::Cfg),
         ast::AttributeValueKind::Literal(
             ast::Literal::Float { .. } | ast::Literal::CStr(_) | ast::Literal::Char(_),
         ) => None,
@@ -248,5 +256,6 @@ fn value_description(value: &ast::AttributeValue) -> &'static str {
         ast::AttributeValueKind::Literal(ast::Literal::CStr(_)) => "a C string",
         ast::AttributeValueKind::Literal(ast::Literal::Char(_)) => "a character",
         ast::AttributeValueKind::Path(_) => "a path",
+        ast::AttributeValueKind::Cfg(_) => "a configuration expression",
     }
 }

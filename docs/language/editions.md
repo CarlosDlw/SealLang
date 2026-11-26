@@ -36,12 +36,14 @@ language version stays exact and rejects an unimplemented `0.2`.
 
 ## Marking a declaration deprecated
 
-`deprecated(...)` is a contextual modifier, like `bench` and `public`. It is
-consumed only at the start of a declaration, so `deprecated` remains a valid
-identifier everywhere else. `@test` is a declaration attribute, not a modifier.
+`@deprecated(...)` is the canonical declaration attribute; the contextual
+`deprecated(...)` modifier remains a compatibility alias, like `bench` and
+`public`. Both are consumed only at the start of a declaration, so `deprecated`
+remains a valid identifier everywhere else. `@test` is a declaration attribute,
+not a modifier.
 
 ```seal
-deprecated(
+@deprecated(
     since: "0.2.0",
     note: "the current implementation replaces it",
     replacement: "current",
@@ -51,7 +53,7 @@ public func old_api() -> i32 {
 }
 
 struct Config {
-    deprecated(since: "0.2.0", replacement: "new_field")
+    @deprecated(since: "0.2.0", replacement: "new_field")
     old_field: i32,
     new_field: i32,
 }

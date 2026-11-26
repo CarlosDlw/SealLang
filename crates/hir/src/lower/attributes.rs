@@ -7,6 +7,7 @@
 use seal_ast::{Ast, FieldDeclId, ItemId, ItemKind, VariantDeclId, VariantFieldList};
 use seal_attributes::{
     ArgumentError, AttributeError, AttributeKind, AttributeTarget, LowerContext, ValueKind,
+    ValueProblem,
 };
 use seal_error_codes as codes;
 
@@ -28,12 +29,70 @@ impl Lowering<'_> {
 
     /// Returns whether the item carries a typed `@test` attribute.
     pub(super) fn has_test_attribute(&self, file: usize, item_id: ItemId) -> bool {
+        self.has_item_attribute(file, item_id, |kind| matches!(kind, AttributeKind::Test))
+    }
+
+    /// Returns whether the item carries a typed `@bench` attribute.
+    pub(super) fn has_bench_attribute(&self, file: usize, item_id: ItemId) -> bool {
+        self.has_item_attribute(file, item_id, |kind| matches!(kind, AttributeKind::Bench))
+    }
+
+    /// Returns the typed configuration condition on an item.
+    pub(super) fn typed_cfg(&self, file: usize, item_id: ItemId) -> Option<seal_ast::CfgExprId> {
+        self.item_attributes
+            .get(&(file, item_id))?
+            .iter()
+            .find_map(|attribute| match attribute.kind {
+                AttributeKind::Cfg(condition) => Some(condition),
+                _ => None,
+            })
+    }
+
+    /// Returns the declared deprecation for a field, including `@deprecated`.
+    pub(super) fn field_deprecation(&self, field: FieldDeclId) -> Option<seal_def::Deprecation> {
+        self.field_attributes
+            .get(&(self.current_file, field))
+            .and_then(|attributes| {
+                attributes
+                    .iter()
+                    .find_map(|attribute| match attribute.kind {
+                        AttributeKind::Deprecated(deprecation) => Some(deprecation),
+                        _ => None,
+                    })
+            })
+            .or(self.ast.field(field).deprecated)
+    }
+
+    /// Returns the declared deprecation for a variant, including `@deprecated`.
+    pub(super) fn variant_deprecation(
+        &self,
+        variant: VariantDeclId,
+    ) -> Option<seal_def::Deprecation> {
+        self.variant_attributes
+            .get(&(self.current_file, variant))
+            .and_then(|attributes| {
+                attributes
+                    .iter()
+                    .find_map(|attribute| match attribute.kind {
+                        AttributeKind::Deprecated(deprecation) => Some(deprecation),
+                        _ => None,
+                    })
+            })
+            .or(self.ast.variant(variant).deprecated)
+    }
+
+    fn has_item_attribute(
+        &self,
+        file: usize,
+        item_id: ItemId,
+        predicate: impl Fn(&AttributeKind) -> bool,
+    ) -> bool {
         self.item_attributes
             .get(&(file, item_id))
             .is_some_and(|attributes| {
                 attributes
                     .iter()
-                    .any(|attribute| attribute.kind == AttributeKind::Test)
+                    .any(|attribute| predicate(&attribute.kind))
             })
     }
 
@@ -67,7 +126,11 @@ impl Lowering<'_> {
             self.report_attribute_error(&error);
         }
         let typed = validation.attributes;
-        self.check_test_bench_conflict(modifiers, &typed);
+        let legacy_deprecated = match &item.kind {
+            ItemKind::TraitMethod(declaration) => declaration.deprecated,
+            _ => modifiers.deprecated,
+        };
+        self.check_attribute_conflicts(modifiers, legacy_deprecated, &typed);
         if !typed.is_empty() {
             self.item_attributes.insert((file, item_id), typed);
         }
@@ -102,8 +165,9 @@ impl Lowering<'_> {
             ItemKind::ExternBlock(declaration) => {
                 for member in declaration.items {
                     let target = match &ast.item(member).kind {
-                        ItemKind::ExternFunc(_) => AttributeTarget::ExternFunction,
-                        ItemKind::ExternStatic(_) => AttributeTarget::ExternStatic,
+                        ItemKind::ExternFunc(_) | ItemKind::ExternStatic(_) => {
+                            AttributeTarget::ExternBlockMember
+                        }
                         _ => continue,
                     };
                     self.lower_item(ast, file, member, target);
@@ -133,6 +197,7 @@ impl Lowering<'_> {
         for error in validation.errors {
             self.report_attribute_error(&error);
         }
+        self.check_legacy_deprecation_conflict(field.deprecated, &validation.attributes);
         if !validation.attributes.is_empty() {
             self.field_attributes
                 .insert((file, field_id), validation.attributes);
@@ -149,6 +214,7 @@ impl Lowering<'_> {
         for error in validation.errors {
             self.report_attribute_error(&error);
         }
+        self.check_legacy_deprecation_conflict(variant.deprecated, &validation.attributes);
         if !validation.attributes.is_empty() {
             self.variant_attributes
                 .insert((file, variant_id), validation.attributes);
@@ -160,29 +226,104 @@ impl Lowering<'_> {
         }
     }
 
-    /// Rejects a typed `@test` next to the legacy `bench` modifier.
+    /// Rejects attribute/modifier and attribute/attribute conflicts.
     ///
-    /// The legacy `test` word is normalized into the same attribute list by the
-    /// parser, so duplicates are already covered by registry validation. Only
-    /// the remaining `bench` modifier needs a cross-representation check.
-    fn check_test_bench_conflict(
+    /// Attribute validation owns duplicate names. This pass owns the
+    /// cross-representation rules because the legacy `bench`, `cfg`, and
+    /// `deprecated` modifiers are not attributes in the AST.
+    fn check_attribute_conflicts(
         &mut self,
         modifiers: seal_ast::Modifiers,
+        legacy_deprecated: Option<seal_def::Deprecation>,
         attributes: &[seal_attributes::Attribute],
     ) {
-        let Some(attribute) = attributes
+        let test = attributes
             .iter()
-            .find(|attribute| attribute.kind == AttributeKind::Test)
-        else {
-            return;
-        };
+            .find(|attribute| attribute.kind == AttributeKind::Test);
+        let bench = attributes
+            .iter()
+            .find(|attribute| attribute.kind == AttributeKind::Bench);
+        let cfg = attributes
+            .iter()
+            .find(|attribute| matches!(attribute.kind, AttributeKind::Cfg(_)));
+        let deprecated = attributes
+            .iter()
+            .find(|attribute| matches!(attribute.kind, AttributeKind::Deprecated(_)));
+
         if modifiers.is_bench {
+            if let Some(attribute) = test {
+                self.error(
+                    codes::E2123,
+                    attribute.span,
+                    "`@test` cannot be combined with `bench func`",
+                )
+                .help("keep the test attribute or the benchmark modifier, not both")
+                .emit();
+            }
+            if let Some(attribute) = bench {
+                self.error(
+                    codes::E2122,
+                    attribute.span,
+                    "`@bench` and `bench func` are the same attribute written twice",
+                )
+                .help("keep one benchmark spelling")
+                .emit();
+            }
+        }
+        if test.is_some() {
+            if let Some(attribute) = bench {
+                self.error(
+                    codes::E2123,
+                    attribute.span,
+                    "`@bench` cannot be combined with `@test`",
+                )
+                .help("keep the test attribute or the benchmark attribute, not both")
+                .emit();
+            }
+        }
+        if modifiers.cfg.is_some() {
+            if let Some(attribute) = cfg {
+                self.error(
+                    codes::E2122,
+                    attribute.span,
+                    "`@cfg` and `cfg(...)` are the same attribute written twice",
+                )
+                .help("keep one configuration condition")
+                .emit();
+            }
+        }
+        if legacy_deprecated.is_some() {
+            if let Some(attribute) = deprecated {
+                self.error(
+                    codes::E2122,
+                    attribute.span,
+                    "`@deprecated` and `deprecated(...)` are the same attribute written twice",
+                )
+                .help("keep one deprecation declaration")
+                .emit();
+            }
+        }
+    }
+
+    /// Rejects `@deprecated` next to the legacy modifier on a field or variant.
+    fn check_legacy_deprecation_conflict(
+        &mut self,
+        legacy: Option<seal_def::Deprecation>,
+        attributes: &[seal_attributes::Attribute],
+    ) {
+        if legacy.is_none() {
+            return;
+        }
+        if let Some(attribute) = attributes
+            .iter()
+            .find(|attribute| matches!(attribute.kind, AttributeKind::Deprecated(_)))
+        {
             self.error(
-                codes::E2123,
+                codes::E2122,
                 attribute.span,
-                "`@test` cannot be combined with `bench func`",
+                "`@deprecated` and `deprecated(...)` are the same attribute written twice",
             )
-            .help("keep the test attribute or the benchmark modifier, not both")
+            .help("keep one deprecation declaration")
             .emit();
         }
     }
@@ -256,23 +397,6 @@ impl Lowering<'_> {
                 .help("fix the attribute arguments")
                 .emit();
             }
-            AttributeError::Conflict {
-                first,
-                second,
-                span,
-            } => {
-                self.error(
-                    codes::E2123,
-                    *span,
-                    format!(
-                        "`@{}` conflicts with `{}`",
-                        self.interner.resolve(*first),
-                        self.interner.resolve(*second)
-                    ),
-                )
-                .help("keep only one of the conflicting annotations")
-                .emit();
-            }
         }
     }
 }
@@ -320,6 +444,7 @@ fn target_name(target: AttributeTarget) -> &'static str {
         AttributeTarget::ExternBlock => "an extern block",
         AttributeTarget::ExternFunction => "an extern function",
         AttributeTarget::ExternStatic => "an extern static",
+        AttributeTarget::ExternBlockMember => "an extern block member",
     }
 }
 
@@ -355,6 +480,23 @@ fn argument_message(error: &ArgumentError, interner: &seal_symbol::Interner) -> 
         ArgumentError::WrongValueKind { expected, found } => {
             format!("expected {}, found {found}", value_kind_name(*expected))
         }
+        ArgumentError::InvalidValue { detail } => value_problem_message(detail, interner),
+    }
+}
+
+fn value_problem_message(error: &ValueProblem, interner: &seal_symbol::Interner) -> String {
+    match error {
+        ValueProblem::Empty { name } => format!("the `{name}` value cannot be empty"),
+        ValueProblem::TooLong { name, max } => {
+            format!("the `{name}` value must be at most {max} bytes")
+        }
+        ValueProblem::ControlCharacter { name } => {
+            format!("the `{name}` value cannot contain control characters")
+        }
+        ValueProblem::InvalidVersion { name, value } => format!(
+            "the `{name}` value `{}` is not a semantic version",
+            interner.resolve(*value)
+        ),
     }
 }
 
@@ -364,5 +506,6 @@ fn value_kind_name(kind: ValueKind) -> &'static str {
         ValueKind::Integer => "an integer",
         ValueKind::Boolean => "a boolean",
         ValueKind::Path => "a path",
+        ValueKind::Cfg => "a configuration expression",
     }
 }

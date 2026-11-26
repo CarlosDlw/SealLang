@@ -44,6 +44,8 @@ pub enum AttributeTarget {
     ExternFunction,
     /// An external static.
     ExternStatic,
+    /// A function or static declared inside an `extern` block.
+    ExternBlockMember,
 }
 
 /// The value shape accepted by an attribute argument.
@@ -57,6 +59,8 @@ pub enum ValueKind {
     Boolean,
     /// A path such as `Copy` or `core::cmp::Eq`.
     Path,
+    /// A typed configuration expression, used only by `@cfg`.
+    Cfg,
 }
 
 /// One named argument in an attribute's contract.
@@ -125,5 +129,9 @@ pub struct AttributeSpec {
     /// When the attribute is processed.
     pub phase: AttributePhase,
     /// Converts validated syntax into the typed attribute value.
-    pub lower: fn(&LowerContext<'_>, &seal_ast::Attribute) -> Option<AttributeKind>,
+    ///
+    /// Returning an error is reserved for semantic constraints that the
+    /// argument shape alone cannot express, such as a malformed version string.
+    pub lower:
+        fn(&LowerContext<'_>, &seal_ast::Attribute) -> Result<AttributeKind, crate::ArgumentError>,
 }

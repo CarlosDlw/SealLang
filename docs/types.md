@@ -94,10 +94,10 @@ type arguments, every use is the target type, with the same size, alignment,
 `PointAlias::new()`, and struct patterns exactly like `Point`.
 
 Aliases are file-scope items and share the type namespace with structs, enums,
-opaque types, and traits. They accept visibility, `cfg`, and `deprecated(...)`,
-but not a `@test` attribute (`E2120`), `bench`, `export`, or `unsafe`. A bound on
-an alias parameter is rejected (`E2096`), and an expansion cycle is rejected
-(`E2095`).
+opaque types, and traits. They accept visibility, `cfg`, `deprecated(...)`, and
+the `@cfg`/`@deprecated` attribute spellings, but not `@test` or `@bench`
+(`E2120`), `export`, or `unsafe`. A bound on an alias parameter is rejected
+(`E2096`), and an expansion cycle is rejected (`E2095`).
 
 ## Generic types
 

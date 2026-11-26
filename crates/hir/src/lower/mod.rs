@@ -451,13 +451,17 @@ impl<'a> Lowering<'a> {
         let modifiers = self.ast.item(item_id).modifiers;
         let cfg = &self.hir.package(self.current_package).cfg;
         let has_test_attribute = self.has_test_attribute(self.current_file, item_id);
-        // `@test` and `bench` are configuration gates: the item exists only in
+        let has_bench_attribute = self.has_bench_attribute(self.current_file, item_id);
+        // `@test` and `@bench` are configuration gates: the item exists only in
         // the matching harness build, so normal builds never type-check or
         // generate test bodies.
-        if (has_test_attribute && !cfg.test) || (modifiers.is_bench && !cfg.bench) {
+        if (has_test_attribute && !cfg.test)
+            || ((modifiers.is_bench || has_bench_attribute) && !cfg.bench)
+        {
             return false;
         }
-        let Some(condition) = modifiers.cfg else {
+        let condition = self.typed_cfg(self.current_file, item_id).or(modifiers.cfg);
+        let Some(condition) = condition else {
             return true;
         };
         cfg.evaluate(self.ast, condition, self.interner)
@@ -474,11 +478,14 @@ impl<'a> Lowering<'a> {
             for &id in source.ast.program().items() {
                 let modifiers = source.ast.item(id).modifiers;
                 let has_test_attribute = self.has_test_attribute(file, id);
-                if (has_test_attribute && !cfg.test) || (modifiers.is_bench && !cfg.bench) {
+                let has_bench_attribute = self.has_bench_attribute(file, id);
+                if (has_test_attribute && !cfg.test)
+                    || ((modifiers.is_bench || has_bench_attribute) && !cfg.bench)
+                {
                     continue;
                 }
-                if modifiers
-                    .cfg
+                let condition = self.typed_cfg(file, id).or(modifiers.cfg);
+                if condition
                     .is_some_and(|condition| !cfg.evaluate(source.ast, condition, self.interner))
                 {
                     continue;
@@ -1363,14 +1370,30 @@ impl<'a> Lowering<'a> {
         let is_test_attribute = attributes
             .iter()
             .any(|attribute| attribute.kind == AttributeKind::Test);
+        let is_bench_attribute = attributes
+            .iter()
+            .any(|attribute| attribute.kind == AttributeKind::Bench);
+        let typed_deprecation = attributes
+            .iter()
+            .find_map(|attribute| match attribute.kind {
+                AttributeKind::Deprecated(deprecation) => Some(deprecation),
+                _ => None,
+            });
+        let typed_cfg = attributes
+            .iter()
+            .find_map(|attribute| match attribute.kind {
+                AttributeKind::Cfg(condition) => Some(condition),
+                _ => None,
+            });
         self.hir.insert_attributes(definition, attributes);
         // The generated harness lives in the package root, outside the module
-        // that declares a test. Making a test entry point internal under its
-        // own configuration keeps it reachable without exposing it in normal
-        // builds, where the harness does not exist.
+        // that declares a test or benchmark. Making an entry point internal
+        // under its own configuration keeps it reachable without exposing it in
+        // normal builds, where the harness does not exist.
+        let is_bench = modifiers.is_bench || is_bench_attribute;
         let harness_visible = (is_test_attribute
             && self.hir.package(self.current_package).cfg.test)
-            || (modifiers.is_bench && self.hir.package(self.current_package).cfg.bench);
+            || (is_bench && self.hir.package(self.current_package).cfg.bench);
         let visibility = if harness_visible {
             seal_ast::Visibility::Internal
         } else {
@@ -1379,16 +1402,14 @@ impl<'a> Lowering<'a> {
         self.hir
             .definitions_mut()
             .set_visibility(definition, crate::module::visibility_from(visibility));
+        self.hir.definitions_mut().set_bench(definition, is_bench);
         self.hir
             .definitions_mut()
-            .set_bench(definition, modifiers.is_bench);
-        self.hir
-            .definitions_mut()
-            .set_deprecated(definition, modifiers.deprecated);
+            .set_deprecated(definition, modifiers.deprecated.or(typed_deprecation));
         self.hir
             .definitions_mut()
             .set_doc_span(definition, self.ast.item(item_id).docs);
-        if let Some(condition) = self.ast.item(item_id).modifiers.cfg {
+        if let Some(condition) = typed_cfg.or(modifiers.cfg) {
             let text = crate::cfg::format(self.ast, condition, self.interner);
             let symbol = self.interner.intern(&text);
             self.hir.definitions_mut().set_cfg(definition, Some(symbol));

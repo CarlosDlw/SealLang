@@ -93,6 +93,42 @@ fn attributes_survive_visibility_and_configuration_modifiers() {
     assert_invariants(&fixture, &ast);
 }
 
+#[test]
+fn a_cfg_attribute_parses_the_typed_condition() {
+    let (fixture, ast) =
+        parse_clean("@cfg(target.os == \"linux\" && feature(\"std\"))\nfunc run() {}");
+    let item = ast.item(ast.program().items()[0]);
+    assert!(item.modifiers.cfg.is_none());
+    let condition = ast
+        .item_cfg(ast.program().items()[0])
+        .expect("item has a cfg condition");
+    assert_eq!(
+        fixture.text(ast.cfg_expr(condition).span),
+        "target.os == \"linux\" && feature(\"std\")"
+    );
+    let attribute = &item.attributes[0];
+    assert_eq!(fixture.symbol(attribute.name), "cfg");
+    assert_eq!(attribute.cfg_expression(), Some(condition));
+    assert_invariants(&fixture, &ast);
+}
+
+#[test]
+fn a_cfg_attribute_and_a_cfg_modifier_are_both_recorded() {
+    let (fixture, ast) = parse_clean("@cfg(test) cfg(bench) func run() {}");
+    let item = ast.item(ast.program().items()[0]);
+    assert!(item.modifiers.cfg.is_some());
+    assert!(item.attributes[0].cfg_expression().is_some());
+    assert_invariants(&fixture, &ast);
+}
+
+#[test]
+fn a_cfg_attribute_reports_malformed_conditions() {
+    let fixture = Fixture::new("@cfg(unknown) func run() {}");
+    let ast = fixture.parse();
+    assert_invariants(&fixture, &ast);
+    fixture.expect("E2084", "unknown configuration key `unknown`");
+}
+
 fn argument_value(argument: &AttributeArg) -> &seal_ast::AttributeValue {
     match argument {
         AttributeArg::Positional(value) => value,

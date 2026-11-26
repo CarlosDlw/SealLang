@@ -95,11 +95,12 @@ union Slot<T: Copy> {
 ```
 
 The modifier surface matches other items: `cfg(...)`, `deprecated(...)`,
-`bench`, and a visibility prefix are accepted before `union`. A `@test`
-attribute is parsed and rejected by its target rule (`E2120`). `extern union` is
-not: a C union's active member is known only to the C side, so the external ABI
-rejects the spelling (`E1015`). Pass a C union behind `*raw` or use an opaque
-external type instead.
+`bench`, and a visibility prefix are accepted before `union`; `@cfg(...)` and
+`@deprecated(...)` are the canonical attribute spellings. `@test` and `@bench`
+are rejected by their target rules (`E2120`). `extern union` is not: a C union's
+active member is known only to the C side, so the external ABI rejects the
+spelling (`E1015`). Pass a C union behind `*raw` or use an opaque external type
+instead.
 
 ## 3. Layout
 

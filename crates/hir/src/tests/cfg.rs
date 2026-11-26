@@ -80,6 +80,57 @@ fn an_inactive_import_is_ignored() {
 }
 
 #[test]
+fn an_inactive_cfg_attribute_on_a_module_is_not_created() {
+    let fixture = Fixture::package(&[
+        ("main.sl", "func main() -> i32 { 0 }"),
+        (
+            "hidden.sl",
+            "@cfg(feature(\"extra\")) module app::hidden;\npublic func hidden() -> i32 { 1 }",
+        ),
+    ]);
+    let hir = fixture.lower_package_with_cfg(environment(&[]));
+    fixture.assert_clean();
+    assert_eq!(hir.modules().len(), 1);
+}
+
+#[test]
+fn an_inactive_cfg_attribute_on_an_import_is_ignored() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@cfg(feature(\"extra\")) use absent::Thing;\nfunc main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(environment(&[]));
+    fixture.assert_clean();
+    let root = root_module(&hir);
+    item_in_module(&hir, &fixture, root, DefKind::Function, "main");
+}
+
+#[test]
+fn cfg_attributes_on_impl_methods_filter_each_method() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "struct S {}\n\
+         impl S {\n\
+           @cfg(feature(\"extra\")) func present(self: *S) {}\n\
+           @cfg(feature(\"off\")) func hidden(self: *S) {}\n\
+         }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(environment(&["extra"]));
+    fixture.assert_clean();
+    let present = hir
+        .definitions()
+        .iter()
+        .any(|definition| fixture.symbol(definition.name) == "present");
+    let hidden = hir
+        .definitions()
+        .iter()
+        .any(|definition| fixture.symbol(definition.name) == "hidden");
+    assert!(present, "the active method is lowered");
+    assert!(!hidden, "the inactive method is omitted");
+}
+
+#[test]
 fn an_undeclared_environment_value_is_reported() {
     let fixture = Fixture::package(&[(
         "main.sl",

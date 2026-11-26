@@ -3,10 +3,11 @@
 Status: implemented in the current language version.
 
 A test is an ordinary function marked with the `@test` attribute; a benchmark is
-an ordinary function with the `bench` modifier. The compiler generates one
-harness entry point per target, and the project tool runs each selected function
-in its own process. That design keeps the language surface small: there is no
-test runtime visible to normal code and no global registration step.
+an ordinary function marked with `@bench` (or the legacy `bench` modifier). The
+compiler generates one harness entry point per target, and the project tool runs
+each selected function in its own process. That design keeps the language
+surface small: there is no test runtime visible to normal code and no global
+registration step.
 
 This chapter describes the harness rules. Attribute syntax, targets, validation,
 and the current registry are in [`attributes.md`](attributes.md); the
@@ -53,19 +54,20 @@ harness build the function is made `internal` so the generated entry point can
 reach it; in every other build the item does not exist. Test functions never
 enter the public API.
 
-`@test` applies only to free functions. It is rejected on an import, module
-declaration, impl, trait, associated function, field, variant, extern block, or
-extern member. `@test` and `bench` are mutually exclusive, and a test attribute
-may be written at most once (including `@test` together with the legacy
-`test`):
+`@test` and `@bench` apply only to free functions. They are rejected on an
+import, module declaration, impl, trait, associated function, field, variant,
+extern block, or extern member. The harness attributes are mutually exclusive,
+and each attribute may be written at most once (including an attribute plus its
+legacy word):
 
 | Declaration | Code |
 |-------------|------|
-| `@test` combined with `bench func f()` | `E2123` |
-| `@test` written twice, or `@test` plus legacy `test` | `E2122` |
+| `@test` combined with `@bench` or `bench func f()` | `E2123` |
+| `@bench` combined with `bench func f()` | `E2122` |
+| `@test` or `@bench` written twice | `E2122` |
 | Unknown attribute name | `E2119` |
-| `@test` on a module, import, impl, trait, field, variant, or non-free function | `E2120` |
-| Arguments on `@test` | `E2121` |
+| `@test` or `@bench` on a module, import, impl, trait, field, variant, or non-free function | `E2120` |
+| Arguments on `@test` or `@bench` | `E2121` |
 | Malformed attribute syntax or argument list | `E1017` |
 | Repeated `bench` modifier | `E1001` |
 
@@ -79,12 +81,13 @@ dependency compiled as part of an integration test does not receive
 
 ## 2. Configuration gating
 
-`@test` and `bench` are configuration gates, not runtime flags. They behave as
+`@test` and `@bench` are configuration gates, not runtime flags. They behave as
 if the declaration also carried the matching `cfg` condition:
 
 - an `@test` function (or its legacy `test func` spelling) exists only when the
   package is compiled with `cfg(test)`;
-- `bench func` exists only when the package is compiled with `cfg(bench)`.
+- a `@bench` function (or `bench func`) exists only when the package is compiled
+  with `cfg(bench)`.
 
 A normal `seal build`, `seal check`, or `seal run` therefore never type-checks
 or emits a test body. Its attribute syntax is still parsed and validated before
@@ -99,7 +102,7 @@ A test target sets `cfg(test)` for its primary package. A benchmark target sets
 |-------|:-----------:|:------------:|-------------------|
 | normal build/check | off | off | none |
 | test target | on | off | `@test` (and legacy `test func`) |
-| benchmark target | off | on | `bench func` |
+| benchmark target | off | on | `@bench` (and legacy `bench func`) |
 
 Explicit configuration still works outside a harness:
 
@@ -190,7 +193,8 @@ user function named `assert`, `drop`, or `len`.
 
 ## 4. Entry-point contract
 
-An `@test` function or a `bench func` must be callable by the generated harness.
+An `@test` or `@bench` function must be callable by the generated harness. The
+legacy `test func` and `bench func` spellings have the same contract.
 The harness validates the signature after type checking, so a malformed entry
 point is reported even when its body type-checks:
 
@@ -367,11 +371,13 @@ stable tool input; the human format is not.
 
 ## 8. Benchmarks
 
-A benchmark is declared with `bench func` and follows the same signature,
-discovery, selection, and configuration rules as a test:
+A benchmark is declared with `@bench` and follows the same signature,
+discovery, selection, and configuration rules as a test. The legacy `bench func`
+spelling remains accepted:
 
 ```seal
-bench func counting_loop() {
+@bench
+func counting_loop() {
   let mut total = 0;
   let mut index = 0;
   while index < 1000 {
@@ -398,10 +404,10 @@ reported as command failures, not as measurements.
 
 | Situation | Code |
 |-----------|------|
-| `@test` combined with `bench func`, or `@test` written twice | `E2123` / `E2122` |
+| `@test` combined with `@bench` or `bench func`, or the same attribute written twice | `E2123` / `E2122` |
 | Unknown attribute name | `E2119` |
-| `@test` on a module, import, or non-free function | `E2120` |
-| Arguments on `@test` | `E2121` |
+| `@test` or `@bench` on a module, import, or non-free function | `E2120` |
+| Arguments on `@test` or `@bench` | `E2121` |
 | Malformed attribute syntax | `E1017` |
 | `bench` on an import or module declaration | `E2079` |
 | `bench` on a non-function item or variant, or a repeated `bench` | `E1001` |

@@ -59,9 +59,8 @@ pub(crate) fn resolve_imports(
             if declaration.visibility.is_some() {
                 continue;
             }
-            if item
-                .modifiers
-                .cfg
+            if ast
+                .item_cfg(item_id)
                 .is_some_and(|condition| !cfg.evaluate(ast, condition, interner))
             {
                 continue;

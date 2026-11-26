@@ -20,7 +20,7 @@ wins and the guide is corrected.
 |---------|--------|
 | [`overview.md`](overview.md) | Philosophy, goals, design principles, safe-code guarantees, accepted trade-offs, and the rules for extending the language |
 | [`editions.md`](editions.md) | Package-scoped editions, `deprecated(...)` placement, use-site warnings, lint control, API/docs metadata, and removal policy |
-| [`attributes.md`](attributes.md) | Compiler-owned declaration attributes, `@test`, argument syntax, target and duplicate rules, `cfg` gating, the `test func` alias, diagnostics, and the extension point for future attributes |
+| [`attributes.md`](attributes.md) | Compiler-owned declaration attributes: `@test`, `@bench`, `@cfg`, and `@deprecated`, their targets and argument rules, legacy aliases, diagnostics, and the expansion point reserved for `@derive` |
 | [`copy.md`](copy.md) | Opt-in `Copy` for structs, enums, and unions, generic bounds, fields and variants, `Drop`, references, patterns, loops, statics, and diagnostics |
 | [`unions.md`](unions.md) | Untagged unions: declaration and field rules, offset-zero layout, active-field analysis, safe and `unsafe` access, writes, moves, borrows, patterns, `Copy`/`Drop`, constants and statics, FFI, and diagnostics |
 | [`raw-pointers.md`](raw-pointers.md) | `*raw T` and `*raw mut T`, casts, arithmetic, thin and fat pointees, generic `?Sized` pointees, owned views, `NonNull`, `unsafe`, constants, provenance, diagnostics, and patterns |
@@ -32,7 +32,7 @@ wins and the guide is corrected.
 | [`type-aliases.md`](type-aliases.md) | Transparent aliases, generic substitution and default type arguments, nominal paths, cycles, bounds rejection, cross-package imports and re-exports, and public API rules |
 | [`prelude.md`](prelude.md) | Plan-selected preludes, injected item exports, lookup precedence, opt-out, diagnostics, and versioning |
 | [`stdlib/`](stdlib/README.md) | `core`/`std`, `Default`, `Option`/`Result` and their methods, postfix `?` propagation, `ok_or`/`map_err`/`ok`, residual markers, `NonNull`, `drop_in_place`, the `mem` utilities and `mem::forget`, strings, allocation, `Allocator`, `Box`, canonical paths, re-exports, moves, and the core/std preludes |
-| [`testing.md`](testing.md) | `@test` and the `bench` modifier, implicit `cfg` gating, `assert`/`assert_eq`/`assert_ne`, entry-point rules, unit and integration boundaries, discovery, runner reports, and benchmark measurement |
+| [`testing.md`](testing.md) | `@test` and `@bench`, implicit `cfg` gating, `assert`/`assert_eq`/`assert_ne`, entry-point rules, unit and integration boundaries, discovery, runner reports, and benchmark measurement |
 | [`builtins.md`](builtins.md) | `panic`, `exit`, equality assertions, type-name and type-of queries, size, alignment, field-offset, drop, and value-layout queries, compile-time evaluation, and shadowing |
 | [`const.md`](const.md) | `const` values, `static` storage, `const func`, constant methods in inherent impls, trait and destructor restrictions, available operations, diagnostics, and run-time behavior |
 

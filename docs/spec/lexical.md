@@ -101,8 +101,11 @@ listed grammar positions:
 `test` is not a modifier. It is the attribute name in `@test`, and, for
 compatibility, a word-only declaration-prefix alias for that attribute. Both
 spellings produce the same typed attribute; `test(...)` is not an attribute
-form. Attribute names, including `test`, are not reserved, and `@` remains the
-pattern-binding punctuation outside a declaration prefix.
+form. The same distinction applies to `@bench` and the legacy `bench` modifier,
+and to the attribute spellings `@cfg(...)` and `@deprecated(...)` versus their
+modifier forms. Attribute names, including `test`, `bench`, `cfg`, and
+`deprecated`, are not reserved, and `@` remains the pattern-binding punctuation
+outside a declaration prefix.
 | `union` | item position, when followed by an identifier |
 | `raw` | immediately after `*` in a type |
 | `link`, `link_name` | inside an `extern` item, in their grammar positions |

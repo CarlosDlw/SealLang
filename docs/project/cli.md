@@ -300,8 +300,8 @@ $ seal bench --iterations 1000 --samples 5 --save bench-baseline.json
 $ seal bench --baseline bench-baseline.json --threshold 15
 ```
 
-A free function declared with `@test` or `bench func` is a harness entry point.
-The legacy `test func` spelling remains a compatibility alias for `@test`. Both
+A free function declared with `@test` or `@bench` is a harness entry point. The
+legacy `test func` and `bench func` spellings remain compatibility aliases. Both
 forms are configuration-aware: test functions exist in `cfg(test)` builds and
 benchmark functions in `cfg(bench)` builds, so ordinary builds neither
 type-check nor emit them. `assert(condition)`, `assert(condition, "message")`,
