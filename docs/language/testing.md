@@ -8,8 +8,10 @@ harness entry point per target, and the project tool runs each selected function
 in its own process. That design keeps the language surface small: there is no
 test runtime visible to normal code and no global registration step.
 
-This chapter describes the language rules. The command-line options are in
-[`tests and benchmarks`](../project/cli.md#tests-and-benchmarks); the target
+This chapter describes the harness rules. Attribute syntax, targets, validation,
+and the current registry are in [`attributes.md`](attributes.md); the
+command-line options are in
+[`tests and benchmarks`](../project/cli.md#tests-and-benchmarks), and the target
 layout rules build on [modules](modules.md).
 
 ## 1. Declaring a test
