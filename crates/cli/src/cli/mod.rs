@@ -275,7 +275,7 @@ pub(crate) enum Command {
 /// Options shared by build-like commands.
 #[derive(Clone, Debug, Args)]
 pub(crate) struct Selection {
-    /// Targets to select by name.
+    /// Targets to select by name; test and benchmark entries use `--filter`.
     #[arg(value_name = "TARGET")]
     pub(crate) targets: Vec<String>,
 

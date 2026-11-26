@@ -311,7 +311,10 @@ span and the optional message. A package without a `[targets]` table
 automatically gets a `unit` target that reuses the library (`reuse = "lib"`,
 with access to private items), one target per `tests/*.sl` integration file, and
 one per `benches/*.sl` file. Integration targets depend on the library and see
-only its public API.
+only its public API. A binary-only package has no library to reuse, so it gets
+no automatic `unit` target and `@test` functions in `src/main.sl` are not
+discovered: put them in `tests/*.sl` or declare a `kind = "test"` target over
+that source. Without a test target, `seal test` reports `E8100`.
 
 `test` builds every selected test target and runs each test in its own process,
 so a panic, signal, or timeout cannot take down the runner. `--filter` keeps

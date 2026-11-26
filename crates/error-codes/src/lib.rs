@@ -3495,7 +3495,9 @@ pub const E8100: ErrorCode = ErrorCode {
 `seal test` builds the test targets of the selected packages. A package with
 neither a `kind = \"test\"` target nor test functions in its library has nothing
 to run.\n\nDeclare a test target, add `test func` items to the library, or select a
-different package.",
+different package. A binary package has no library to reuse, so `@test`
+functions in `src/main.sl` do not form a target: move them to `tests/*.sl` or
+declare a `kind = \"test\"` target over that source.",
 };
 
 /// The test harness executable could not be run.

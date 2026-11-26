@@ -298,6 +298,26 @@ A unit target is created only for a library package. A binary has no library
 target to merge, so its unit-style tests should live in `tests/*.sl` or in an
 explicitly declared test target.
 
+A test function in a binary's `src/main.sl` belongs to no target, so `seal test`
+fails with `E8100` and runs nothing. The shortest fix is a file under `tests/`.
+To keep the tests next to the code, declare both targets, because a `[targets]`
+table replaces inference:
+
+```toml
+[targets.app]
+kind = "bin"
+entry = "root::main"
+
+[targets.app_tests]
+kind = "test"
+sources = ["src/main.sl"]
+```
+
+The test target compiles `src/main.sl` as its own package with `cfg(test)` on,
+so the harness reaches the `@test` functions without exposing them as API. The
+binary target repeats `entry`, because an explicit `bin` target has no inferred
+entry and a missing one is `E2087`.
+
 A manifest that declares `[targets]` keeps full control of discovery. Declare
 the target explicitly and choose its sources:
 
