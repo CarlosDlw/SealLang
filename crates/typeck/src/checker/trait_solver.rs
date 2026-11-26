@@ -96,6 +96,10 @@ impl<'a> Solver<'a> {
     }
 
     /// Adds `candidate` and its supertraits that structurally match `goal`.
+    ///
+    /// A goal with bindings is proven only by a bound with the same bindings: a
+    /// bare `T: Trait` is not evidence that `T: Trait<A = u8>`. The equality used
+    /// here includes the bindings, so a missing one is never silently accepted.
     fn collect_supertrait_goals(
         &mut self,
         candidate: &TraitRef,
@@ -149,7 +153,23 @@ impl<'a> Solver<'a> {
     }
 
     fn trait_refs_equal(&self, left: TraitRef, right: TraitRef) -> bool {
-        left.self_ty == right.self_ty && left.args == right.args
+        left.self_ty == right.self_ty && left.args == right.args && self.bindings_match(left, right)
+    }
+
+    /// Returns `true` when `candidate` provides every binding `goal` requires.
+    ///
+    /// A binding the candidate omits is not evidence: the goal asked for a
+    /// specific associated type, and only an equal binding proves it. The
+    /// candidate may bind more names than the goal, which is what a bound written
+    /// as `T: Trait<A = u8, B = i32>` providing `T: Trait<A = u8>` means.
+    fn bindings_match(&self, candidate: TraitRef, goal: TraitRef) -> bool {
+        let tcx = self.hir.ty_ctxt();
+        tcx.bindings_entries(goal.bindings)
+            .into_iter()
+            .all(|(assoc, expected)| {
+                tcx.binding_of(candidate.bindings, assoc)
+                    .is_some_and(|found| found == expected)
+            })
     }
 
     /// Searches declared impls, checking their conditional bounds.
@@ -164,6 +184,9 @@ impl<'a> Solver<'a> {
             let Some(mapping) = self.match_impl(&implementation.trait_ref, goal) else {
                 continue;
             };
+            if !self.implementation_provides_bindings(&implementation, goal, &mapping) {
+                continue;
+            }
             match self.check_impl_bounds(implementation.def, &mapping, depth) {
                 Proof::Proven => proven += 1,
                 Proof::Recursive => return Proof::Recursive,
@@ -197,6 +220,48 @@ impl<'a> Solver<'a> {
             }
         }
         Some(mapping)
+    }
+
+    /// Returns `true` when the implementation chooses the goal's bound types.
+    ///
+    /// An impl header never carries bindings; what it provides is the associated
+    /// type map, which names a definition in the impl's own generic scope. The
+    /// definition is instantiated with the mapping the header match discovered and
+    /// compared with the goal's binding, so `T: Trait<A = u8>` is proven only for
+    /// the implementation that actually chooses `u8`.
+    fn implementation_provides_bindings(
+        &self,
+        implementation: &seal_ty::TraitImplDef,
+        goal: TraitRef,
+        mapping: &FxHashMap<ParamTyId, TyId>,
+    ) -> bool {
+        let tcx = self.hir.ty_ctxt();
+        let bindings = tcx.bindings_entries(goal.bindings);
+        if bindings.is_empty() {
+            return true;
+        }
+        for (assoc, expected) in bindings {
+            let Some(definition) = implementation.assoc_ty(assoc) else {
+                return false;
+            };
+            let params = self.hir.flattened_generics(implementation.def);
+            let arguments: Vec<TyId> = params
+                .iter()
+                .map(|parameter| {
+                    mapping
+                        .get(&parameter.param)
+                        .copied()
+                        .unwrap_or_else(|| tcx.param_ty(parameter.param))
+                })
+                .collect();
+            let substituted = tcx.substitute(definition, tcx.substs(&arguments));
+            let normalized = tcx.normalize(substituted, self.env).ty;
+            let expected = tcx.normalize(expected, self.env).ty;
+            if normalized != expected {
+                return false;
+            }
+        }
+        true
     }
 
     fn check_impl_bounds(

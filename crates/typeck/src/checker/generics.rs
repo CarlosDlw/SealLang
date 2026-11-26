@@ -19,6 +19,8 @@ pub(super) struct Instantiated {
     pub(super) generics: Vec<GenericParamDef>,
     /// Parameter types after substitution.
     pub(super) params: Vec<TyId>,
+    /// The return type after substitution and normalization.
+    pub(super) ret: TyId,
 }
 
 /// The result of evaluating one generic bound.
@@ -146,12 +148,16 @@ impl Checker<'_> {
         let args = self.instantiate_arguments(&signature.generics, seed, explicit_own, own_start);
         self.register_argument_bounds(&signature.generics, &args);
         let substs = self.hir.ty_ctxt().substs(&args);
-        let params = signature
+        let params: Vec<TyId> = signature
             .params
             .iter()
-            .map(|parameter| self.hir.ty_ctxt().substitute(*parameter, substs))
+            .map(|parameter| {
+                let substituted = self.hir.ty_ctxt().substitute(*parameter, substs);
+                self.normalize(substituted)
+            })
             .collect();
-        let ret = self.hir.ty_ctxt().substitute(signature.ret, substs);
+        let substituted_ret = self.hir.ty_ctxt().substitute(signature.ret, substs);
+        let ret = self.normalize(substituted_ret);
         if let Some(expected) = expected {
             let _ = self.infer.unify(self.hir.ty_ctxt(), expected, ret);
         }
@@ -159,6 +165,7 @@ impl Checker<'_> {
             args,
             generics: signature.generics,
             params,
+            ret,
         }
     }
 
@@ -183,13 +190,20 @@ impl Checker<'_> {
         let args = self.instantiate_arguments(&generics, &seed, explicit_own, own_start);
         self.register_argument_bounds(&generics, &args);
         let substs = self.hir.ty_ctxt().substs(&args);
-        let params = method
+        // The substituted signature may name `Self::Name`. Instantiating the
+        // method replaced `Self` with the receiver's type, so the projection is
+        // resolvable here, and every caller expects the chosen type.
+        let params: Vec<TyId> = method
             .signature
             .params
             .iter()
-            .map(|parameter| self.hir.ty_ctxt().substitute(*parameter, substs))
+            .map(|parameter| {
+                let substituted = self.hir.ty_ctxt().substitute(*parameter, substs);
+                self.normalize(substituted)
+            })
             .collect();
-        let ret = self.hir.ty_ctxt().substitute(method.signature.ret, substs);
+        let substituted_ret = self.hir.ty_ctxt().substitute(method.signature.ret, substs);
+        let ret = self.normalize(substituted_ret);
         if let Some(expected) = expected {
             let _ = self.infer.unify(self.hir.ty_ctxt(), expected, ret);
         }
@@ -197,6 +211,7 @@ impl Checker<'_> {
             args,
             generics,
             params,
+            ret,
         })
     }
 
@@ -217,12 +232,19 @@ impl Checker<'_> {
             .signature(function)
             .expect("every function has a signature")
             .clone();
-        let params = signature
+        // A call's parameter and result types are what the caller sees. A
+        // projection the signature declared for a parameter is resolved through
+        // the instantiation, so the call is checked against the chosen type.
+        let params: Vec<TyId> = signature
             .params
             .iter()
-            .map(|parameter| self.hir.ty_ctxt().substitute(*parameter, substs))
+            .map(|parameter| {
+                let substituted = self.hir.ty_ctxt().substitute(*parameter, substs);
+                self.normalize(substituted)
+            })
             .collect();
-        let ret = self.hir.ty_ctxt().substitute(signature.ret, substs);
+        let substituted_ret = self.hir.ty_ctxt().substitute(signature.ret, substs);
+        let ret = self.normalize(substituted_ret);
         self.results
             .record_instantiation(expr, Instance::new(function, substs));
         Some((params, ret, substs))
@@ -238,9 +260,12 @@ impl Checker<'_> {
         args: &[TyId],
         span: Span,
     ) -> Option<Vec<TyId>> {
+        // An argument may be an associated type the caller named; its bounds are
+        // checked against the type it resolves to, so normalization happens before
+        // the proof and before the argument is recorded.
         let resolved: Vec<TyId> = args
             .iter()
-            .map(|argument| self.resolve_deep(*argument))
+            .map(|argument| self.normalize_deep(*argument))
             .collect();
         let unresolved: Vec<&GenericParamDef> = generics
             .iter()
@@ -609,11 +634,14 @@ impl Checker<'_> {
             .into_iter()
             .map(|argument| self.hir.ty_ctxt().substitute(argument, substs))
             .collect();
+        // A bound may bind an associated type (`T: Trait<Name = Type>`). The
+        // binding is part of what the bound requires, so it survives substitution.
         TraitRef::new(
             trait_ref.trait_def,
             self_ty,
             self.hir.ty_ctxt().substs(&args),
         )
+        .with_bindings(trait_ref.bindings)
     }
 
     /// Renders a trait reference without a parameter prefix.

@@ -695,6 +695,31 @@ impl TyCtxt {
         self.trait_impls.borrow().clone()
     }
 
+    /// Records the associated-type definitions of one implementation.
+    ///
+    /// Lowering registers the implementation while it collects the headers, but a
+    /// definition's right-hand side names types whose semantic form is only
+    /// available after every declaration is lowered. The map is therefore
+    /// published in a later pass, before any body is checked.
+    ///
+    /// A missing implementation is an internal error: a definition can only be
+    /// published for an impl that was registered first.
+    pub fn set_trait_impl_assoc_types(&self, impl_def: DefId, assoc_types: Vec<(DefId, TyId)>) {
+        debug_assert!(
+            self.trait_impls
+                .borrow()
+                .iter()
+                .any(|implementation| implementation.def == impl_def),
+            "an associated-type map is published only for a registered impl"
+        );
+        for implementation in self.trait_impls.borrow_mut().iter_mut() {
+            if implementation.def == impl_def {
+                implementation.assoc_types = assoc_types;
+                return;
+            }
+        }
+    }
+
     /// Returns the impls of `trait_def` that may apply to `self_ty`.
     ///
     /// The result keeps declaration order and includes blanket impls. A head

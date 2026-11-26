@@ -194,6 +194,52 @@ fn missing_impl_coercion_is_e3046() {
 }
 
 #[test]
+fn a_coercion_succeeds_when_the_implementation_chooses_the_bound_type() {
+    let source = "\
+        trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+        } \
+        func upcast(bytes: *Bytes) -> *dyn Container<Item = u8> { bytes }";
+    let (fixture, _, _) = check_clean(source);
+    fixture.assert_clean();
+}
+
+#[test]
+fn a_coercion_to_an_object_with_another_definition_is_e3131() {
+    let source = "\
+        trait Container { type Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { type Item = u8; } \
+        func upcast(bytes: *Bytes) -> *dyn Container<Item = i32> { bytes }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect(
+        "E3131",
+        "is `u8` for `Bytes`, but the trait object requires `i32`",
+    );
+}
+
+#[test]
+fn a_method_call_through_an_object_binding_returns_the_bound_type() {
+    let source = "\
+        trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+        } \
+        func read(object: *dyn Container<Item = u8>) -> u8 { object.first() }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "read");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "u8"
+    );
+}
+
+#[test]
 fn coercion_with_wrong_impl_arguments_is_e3046() {
     let source = "\
         trait Convert<T> { } \

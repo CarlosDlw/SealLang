@@ -1065,6 +1065,63 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
 }
 
 #[test]
+fn a_bound_binding_is_stored_on_the_parameter_environment() {
+    let (fixture, hir) = lower_clean(
+        "trait Container { type Item; } \
+         func read<T: Container<Item = u8>>(value: *T) { }",
+    );
+    let owner = named_type(&fixture, &hir, "read", DefKind::Function);
+    let parameter = param(&fixture, &hir, owner, "T");
+    let container = named_type(&fixture, &hir, "Container", DefKind::Trait);
+    let item = hir
+        .trait_definition(container)
+        .expect("the trait is lowered")
+        .assoc_types[0]
+        .def;
+    let env = hir.param_env(owner);
+    let bound = env
+        .bounds(parameter)
+        .iter()
+        .find_map(|bound| match bound {
+            Bound::Trait(trait_ref) if trait_ref.trait_def == container => Some(*trait_ref),
+            _ => None,
+        })
+        .expect("the bound is in the environment");
+    let chosen = hir
+        .ty_ctxt()
+        .binding_of(bound.bindings, item)
+        .expect("the binding is kept");
+    assert_eq!(
+        hir.ty_ctxt().kind(chosen),
+        TyKind::Uint(seal_ty::UintTy::U8)
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_binding_on_a_type_path_turbofish_or_alias_is_rejected() {
+    for source in [
+        "struct Pair<T> { value: T } \
+         trait Container { type Item; } \
+         func read(value: Pair<Item = u8>) { }",
+        "trait Container { type Item; } \
+         func make<T>() { } \
+         func read() { make::<Item = u8>(); }",
+        "struct Pair<T> { value: T } \
+         trait Container { type Item; } \
+         type Alias = Pair<Item = u8>;",
+    ] {
+        let fixture = Fixture::new(source);
+        let _ = fixture.lower();
+        assert!(
+            fixture.codes().iter().any(|code| code == "E3127"),
+            "the binding is rejected in `{source}`: {:?}",
+            fixture.codes()
+        );
+    }
+}
+
+#[test]
 fn generic_arguments_on_a_non_generic_trait_are_rejected() {
     let fixture = Fixture::new("trait Show {} func f<U: Show<i32>>(value: U) {}");
     let _ = fixture.lower();

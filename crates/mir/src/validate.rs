@@ -1212,12 +1212,21 @@ fn check_dynamic_call(
     if expected_params.len() != arg_tys.len() {
         return Err(ValidationError::DynamicSignatureMismatch { block });
     }
+    // A method may declare `Self::Name`, and the virtual call records the type
+    // the object's bindings choose. Normalizing the substituted declaration is
+    // what makes the two comparable: with `Self` replaced by the object type, a
+    // projection rooted there resolves through the object's own bindings.
+    let env = seal_ty::ParamEnv::new();
     for (expected, found) in expected_params.iter().zip(arg_tys) {
-        if tcx.substitute(*expected, substs) != *found {
+        let expected = tcx.normalize(tcx.substitute(*expected, substs), &env).ty;
+        if expected != *found {
             return Err(ValidationError::DynamicSignatureMismatch { block });
         }
     }
-    if tcx.substitute(method_def.signature.ret, substs) != ret_ty {
+    let expected_ret = tcx
+        .normalize(tcx.substitute(method_def.signature.ret, substs), &env)
+        .ty;
+    if expected_ret != ret_ty {
         return Err(ValidationError::DynamicSignatureMismatch { block });
     }
     for (expected, argument) in arg_tys.iter().zip(args) {

@@ -180,14 +180,13 @@ impl Checker<'_> {
         else {
             return self.error_ty();
         };
-        let substs = self.hir.ty_ctxt().substs(&args_ty);
-        let arg_tys: Vec<TyId> = method
-            .signature
-            .params
-            .iter()
-            .map(|parameter| self.substitute(*parameter, substs))
-            .collect();
-        let ret_ty = self.substitute(method.signature.ret, substs);
+        let _substs = self.hir.ty_ctxt().substs(&args_ty);
+        // The instantiated signature is already normalized against the object's
+        // bindings, so a method declared as `-> Self::Name` records the type the
+        // object promises. Re-substituting the raw declaration here would record
+        // the projection and make the virtual call disagree with its own vtable.
+        let arg_tys: Vec<TyId> = instantiated.params.clone();
+        let ret_ty = instantiated.ret;
 
         let slot = match VtableLayout::new(self.hir.ty_ctxt(), receiver.object_trait_ref)
             .ok()

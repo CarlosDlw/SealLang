@@ -67,6 +67,8 @@ const DST_EXAMPLES: [&str; 2] = ["069_dst_structs.sl", "070_dst_trait_tail.sl"];
 
 const VARIANT_EXAMPLES: [&str; 2] = ["071_variant_constructors.sl", "072_glob_imports.sl"];
 
+const ASSOCIATED_TYPE_EXAMPLES: [&str; 1] = ["073_associated_types.sl"];
+
 fn check_examples(names: &[&str]) {
     for name in names {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -550,6 +552,33 @@ fn variant_examples_check_and_run_at_both_optimization_levels() {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+}
+
+#[test]
+fn associated_type_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&ASSOCIATED_TYPE_EXAMPLES);
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/073_associated_types.sl");
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 

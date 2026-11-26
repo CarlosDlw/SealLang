@@ -32,6 +32,13 @@ pub enum MonoValidationError {
         /// The instance whose body contains it.
         instance: Instance,
     },
+    /// A type still contains an associated-type projection.
+    ProjectionType {
+        /// The instance whose body contains it.
+        instance: Instance,
+        /// The type that names the projection.
+        ty: TyId,
+    },
     /// A value local has a type with no compile-time size.
     UnsizedValue {
         /// The instance whose body contains it.
@@ -173,6 +180,10 @@ impl fmt::Display for MonoValidationError {
                 f,
                 "instance {instance:?} still contains an inference variable"
             ),
+            Self::ProjectionType { instance, ty } => write!(
+                f,
+                "instance {instance:?} still contains the unresolved associated type {ty:?}"
+            ),
             Self::UnsizedValue { instance, ty, span } => write!(
                 f,
                 "instance {instance:?} stores the unsized type {ty:?} at {span:?}"
@@ -306,6 +317,18 @@ pub(crate) enum ConcreteDefect {
         /// The local's declaration span.
         span: Span,
     },
+    /// A type still contains an associated-type projection.
+    ///
+    /// Every projection is resolved before a body reaches this phase: the
+    /// checker normalizes signatures and records, and specialization normalizes
+    /// after substitution. A surviving projection means no implementation or
+    /// bound chose the type, and code generation would have to invent a layout.
+    Projection {
+        /// The type that names the projection.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
 }
 
 impl ConcreteDefect {
@@ -321,6 +344,7 @@ impl ConcreteDefect {
             }
             Self::Parameter { .. } => MonoValidationError::TypeParameter { instance },
             Self::Inference { .. } => MonoValidationError::InferenceVariable { instance },
+            Self::Projection { ty, .. } => MonoValidationError::ProjectionType { instance, ty },
         }
     }
 }
@@ -365,6 +389,7 @@ fn check_concrete_type(
     match tcx.kind(ty) {
         TyKind::Param(_) => Err(ConcreteDefect::Parameter { ty, span }),
         TyKind::Infer(_) => Err(ConcreteDefect::Inference { ty, span }),
+        TyKind::Projection { .. } => Err(ConcreteDefect::Projection { ty, span }),
         TyKind::Ref { pointee, .. } => {
             check_pointee_metadata(tcx, ty, pointee, span)?;
             if matches!(tcx.kind(pointee), TyKind::Opaque { .. } | TyKind::FnSig(_)) {
@@ -1148,6 +1173,7 @@ fn check_type(
     match tcx.kind(ty) {
         TyKind::Param(_) => Err(MonoValidationError::TypeParameter { instance }),
         TyKind::Infer(_) => Err(MonoValidationError::InferenceVariable { instance }),
+        TyKind::Projection { .. } => Err(MonoValidationError::ProjectionType { instance, ty }),
         TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
             check_type(tcx, instance, pointee)
         }

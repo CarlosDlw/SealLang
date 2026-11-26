@@ -25,7 +25,7 @@ use seal_error_codes::ErrorCode;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::{FileId, Span};
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{CAbiProperties, TyCtxt, TyId};
+use seal_ty::{CAbiProperties, TraitRef, TyCtxt, TyId};
 
 use crate::closure::ClosureEnv;
 use crate::generics::GenericScopes;
@@ -218,11 +218,34 @@ pub(crate) struct Lowering<'a> {
     enum_items: Vec<(ItemRef, DefId)>,
     trait_methods: FxHashMap<(DefId, Symbol), items::TraitMethodSig>,
     trait_method_order: FxHashMap<DefId, Vec<Symbol>>,
+    /// The associated types each trait declares, in declaration order.
+    trait_assoc_types: FxHashMap<DefId, Vec<Symbol>>,
+    /// The definition of each declared associated type, keyed by trait and name.
+    trait_assoc_defs: FxHashMap<(DefId, Symbol), DefId>,
+    /// One AST item per declared associated type, keyed by trait and name.
+    trait_assoc_items: FxHashMap<(DefId, Symbol), ItemRef>,
+    /// The associated-type definitions each impl block supplies, deferred until
+    /// every type declaration is lowered.
+    pending_assoc_defs: Vec<items::PendingImplAssoc>,
+    /// The principal trait of the impl whose members are currently lowered, so a
+    /// `Self::Name` inside its members resolves to that trait.
+    current_impl_trait: Option<TraitRef>,
+    /// Whether an unresolvable projection was already reported by its context.
+    ///
+    /// An implementation header rejects a projection by placement, and it is
+    /// lowered before any bound is in scope. Suppressing the resolution error for
+    /// that argument keeps one mistake to one diagnostic.
+    suppress_projection_errors: bool,
     trait_items: Vec<(ItemRef, DefId)>,
     trait_method_items: Vec<(ItemRef, DefId)>,
     impl_items: Vec<(ItemRef, DefId)>,
     impl_self_tys: FxHashMap<DefId, TyId>,
     impl_self_ty_of_function: FxHashMap<DefId, TyId>,
+    /// The principal trait of each function declared by a trait implementation.
+    ///
+    /// `Self::Name` inside such a function names an associated type of this
+    /// trait, which is the only candidate the impl context has.
+    impl_trait_of_function: FxHashMap<DefId, TraitRef>,
     pending_trait_impls: Vec<items::PendingTraitImpl>,
     pending_bounds: Vec<PendingBounds>,
     /// Owners whose declared defaults still need their semantic type.
@@ -371,11 +394,18 @@ impl<'a> Lowering<'a> {
             enum_items: Vec::new(),
             trait_methods: FxHashMap::default(),
             trait_method_order: FxHashMap::default(),
+            trait_assoc_types: FxHashMap::default(),
+            trait_assoc_defs: FxHashMap::default(),
+            trait_assoc_items: FxHashMap::default(),
+            pending_assoc_defs: Vec::new(),
+            current_impl_trait: None,
+            suppress_projection_errors: false,
             trait_items: Vec::new(),
             trait_method_items: Vec::new(),
             impl_items: Vec::new(),
             impl_self_tys: FxHashMap::default(),
             impl_self_ty_of_function: FxHashMap::default(),
+            impl_trait_of_function: FxHashMap::default(),
             pending_trait_impls: Vec::new(),
             pending_bounds: Vec::new(),
             pending_defaults: Vec::new(),
@@ -411,6 +441,7 @@ impl<'a> Lowering<'a> {
         self.lower_unions();
         self.lower_opaque_types();
         self.lower_enums();
+        self.lower_impl_assoc_types();
         self.lower_extern_declarations();
         self.validate_aggregates();
         self.mark_compiler_wrappers();

@@ -56,8 +56,15 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
+        // Monomorphization normalizes every type in an instance, so a projection
+        // here means a caller was evaluated before its types were concrete. Reading
+        // it as a value would guess a layout, so it is an internal invariant.
         if self.tcx.substs_args(instance.args).iter().any(|ty| {
-            self.tcx.contains_param(*ty) || matches!(self.tcx.kind(*ty), TyKind::Infer(_))
+            self.tcx.contains_param(*ty)
+                || matches!(
+                    self.tcx.kind(*ty),
+                    TyKind::Infer(_) | TyKind::Projection { .. }
+                )
         }) {
             return Err(self.error(EvalErrorKind::NonConcreteArguments, span));
         }

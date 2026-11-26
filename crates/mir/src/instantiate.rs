@@ -5,7 +5,7 @@
 //! concrete arguments of one instance. Keeping it here prevents the two phases
 //! from drifting apart.
 
-use seal_ty::{Instance, SubstsId, TyCtxt, TyId};
+use seal_ty::{Instance, ParamEnv, SubstsId, TyCtxt, TyId};
 
 use crate::body::Body;
 use crate::operand::{Constant, Operand};
@@ -13,13 +13,31 @@ use crate::rvalue::{AggregateKind, CallTarget, IntrinsicReceiver, Rvalue};
 use crate::statement::StatementKind;
 use crate::terminator::TerminatorKind;
 
+/// Substitutes an instance's arguments into a type and resolves projections.
+///
+/// After substitution the type is closed over the instance's parameters, so an
+/// associated type it mentions names an implementation and normalizes to the
+/// type that implementation chooses. The environment is empty on purpose: there
+/// are no generics left to bound, and a projection that survives here is one no
+/// implementation resolves, which monomorphization reports.
+trait Specialize {
+    fn specialize(&self, ty: TyId, substs: SubstsId) -> TyId;
+}
+
+impl Specialize for TyCtxt {
+    fn specialize(&self, ty: TyId, substs: SubstsId) -> TyId {
+        let substituted = self.substitute(ty, substs);
+        self.normalize(substituted, &ParamEnv::new()).ty
+    }
+}
+
 /// Returns `body` with every type replaced by the instance's arguments.
 pub fn instantiate_body(hir: &seal_hir::Hir, body: &Body, instance: Instance) -> Body {
     let tcx = hir.ty_ctxt();
     let substs = instance.args;
     let mut specialized = body.clone();
     for declaration in &mut specialized.locals {
-        declaration.ty = tcx.substitute(declaration.ty, substs);
+        declaration.ty = tcx.specialize(declaration.ty, substs);
     }
     for block in &mut specialized.blocks {
         for statement in &mut block.statements {
@@ -29,7 +47,7 @@ pub fn instantiate_body(hir: &seal_hir::Hir, body: &Body, instance: Instance) ->
                 StatementKind::Drop { .. } | StatementKind::Forget { .. } => {}
                 StatementKind::DropInPlace { pointer, ty } => {
                     substitute_operand(tcx, substs, pointer);
-                    *ty = tcx.substitute(*ty, substs);
+                    *ty = tcx.specialize(*ty, substs);
                 }
                 StatementKind::DropRemaining { from, .. } => substitute_operand(tcx, substs, from),
             }
@@ -58,8 +76,8 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             operand, from, to, ..
         } => {
             substitute_operand(tcx, substs, operand);
-            *from = tcx.substitute(*from, substs);
-            *to = tcx.substitute(*to, substs);
+            *from = tcx.specialize(*from, substs);
+            *to = tcx.specialize(*to, substs);
         }
         Rvalue::MakeTraitObject {
             source,
@@ -72,8 +90,8 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             target_ty,
         } => {
             substitute_operand(tcx, substs, source);
-            *source_ty = tcx.substitute(*source_ty, substs);
-            *target_ty = tcx.substitute(*target_ty, substs);
+            *source_ty = tcx.specialize(*source_ty, substs);
+            *target_ty = tcx.specialize(*target_ty, substs);
         }
         Rvalue::DynamicCall {
             object_trait_ref,
@@ -89,14 +107,14 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
                 substitute_operand(tcx, substs, argument);
             }
             for ty in arg_tys {
-                *ty = tcx.substitute(*ty, substs);
+                *ty = tcx.specialize(*ty, substs);
             }
-            *ret_ty = tcx.substitute(*ret_ty, substs);
+            *ret_ty = tcx.specialize(*ret_ty, substs);
         }
         Rvalue::Ref { .. } | Rvalue::Discriminant(_) => {}
         Rvalue::OwnedView { source, ty, .. } | Rvalue::RawView { source, ty, .. } => {
             substitute_operand(tcx, substs, source);
-            *ty = tcx.substitute(*ty, substs);
+            *ty = tcx.specialize(*ty, substs);
         }
         Rvalue::SliceRef { start, end, ty, .. } | Rvalue::StrView { start, end, ty, .. } => {
             if let Some(start) = start {
@@ -105,14 +123,14 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             if let Some(end) = end {
                 substitute_operand(tcx, substs, end);
             }
-            *ty = tcx.substitute(*ty, substs);
+            *ty = tcx.specialize(*ty, substs);
         }
         Rvalue::Len { slice } => substitute_operand(tcx, substs, slice),
         Rvalue::TypeInfo {
             ty, arg, result_ty, ..
         } => {
-            *ty = tcx.substitute(*ty, substs);
-            *result_ty = tcx.substitute(*result_ty, substs);
+            *ty = tcx.specialize(*ty, substs);
+            *result_ty = tcx.specialize(*result_ty, substs);
             if let Some(arg) = arg {
                 substitute_operand(tcx, substs, arg);
             }
@@ -167,11 +185,11 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             for element in elements {
                 substitute_operand(tcx, substs, element);
             }
-            *ty = tcx.substitute(*ty, substs);
+            *ty = tcx.specialize(*ty, substs);
         }
         Rvalue::Repeat { value, ty, .. } => {
             substitute_operand(tcx, substs, value);
-            *ty = tcx.substitute(*ty, substs);
+            *ty = tcx.specialize(*ty, substs);
         }
     }
 }
@@ -183,7 +201,7 @@ fn substitute_trait_ref(
 ) -> seal_ty::TraitRef {
     seal_ty::TraitRef::new(
         target.trait_def,
-        tcx.substitute(target.self_ty, substs),
+        tcx.specialize(target.self_ty, substs),
         substitute_substs(tcx, substs, target.args),
     )
 }
@@ -228,7 +246,7 @@ fn substitute_target(tcx: &TyCtxt, substs: SubstsId, target: CallTarget) -> Call
         },
         // The pointer type names the signature, so it follows the instance.
         CallTarget::FnPtr { ty, receiver } => CallTarget::FnPtr {
-            ty: tcx.substitute(ty, substs),
+            ty: tcx.specialize(ty, substs),
             receiver,
         },
     }
@@ -238,7 +256,7 @@ fn substitute_substs(tcx: &TyCtxt, substs: SubstsId, target: SubstsId) -> Substs
     let arguments: Vec<TyId> = tcx
         .substs_args(target)
         .iter()
-        .map(|argument| tcx.substitute(*argument, substs))
+        .map(|argument| tcx.specialize(*argument, substs))
         .collect();
     tcx.substs(&arguments)
 }
@@ -254,7 +272,7 @@ fn substitute_operand(tcx: &TyCtxt, substs: SubstsId, operand: &mut Operand) {
         | Constant::CStr { ty, .. }
         | Constant::FunctionAddr { ty, .. }
         | Constant::ClosureFnPtr { ty, .. } => {
-            *ty = tcx.substitute(*ty, substs);
+            *ty = tcx.specialize(*ty, substs);
         }
         Constant::Bool(_) | Constant::Char(_) | Constant::Unit => {}
     }

@@ -207,3 +207,23 @@ fn a_public_struct_keeps_private_fields_out_of_the_api() {
     assert!(!hir.public_items().contains(&hidden));
     assert!(!hir.is_public_api(secret));
 }
+
+#[test]
+fn a_public_trait_exposes_its_associated_types() {
+    let fixture = Fixture::package(&[(
+        "app.sl",
+        "module app;\n\
+         public trait Container { type Item; func first(self: *Self) -> Self::Item; }",
+    )]);
+    let hir = fixture.lower_package_exposing(&["app"]);
+    fixture.assert_clean();
+
+    let app = app_module(&fixture, &hir);
+    let container = item_in_module(&hir, &fixture, app, DefKind::Trait, "Container");
+    let definition = hir
+        .trait_definition(container)
+        .expect("the trait is lowered");
+    let assoc = definition.assoc_types[0].def;
+    assert_eq!(hir.definitions().get(assoc).parent, Some(container));
+    assert!(hir.is_public_api(assoc), "the declaration is public API");
+}

@@ -10,7 +10,7 @@ use seal_def::DefId;
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
-use seal_ty::TyKind;
+use seal_ty::{TyId, TyKind};
 
 use super::Lowering;
 use crate::ReceiverKind;
@@ -24,8 +24,10 @@ enum ViolationKind {
     AssociatedFunction,
     /// A method declares type parameters of its own.
     GenericMethod,
-    /// `Self` appears in a parameter or the return type.
+    /// `Self` appears in a parameter or the return type outside a projection.
     SelfOutsideReceiver,
+    /// An associated-type bound depends on `Self`, so no object can bind it.
+    SelfDependentAssocBound,
     /// A supertrait argument mentions the declaring trait's `Self`.
     SupertraitSelfArgument,
 }
@@ -159,7 +161,6 @@ impl Lowering<'_> {
             .iter()
             .find(|parameter| parameter.is_self)
             .map(|parameter| parameter.param);
-        let tcx = self.hir.ty_ctxt();
 
         for method in &definition.methods {
             let span = self.hir.definitions().get(method.def).name_span;
@@ -212,7 +213,8 @@ impl Lowering<'_> {
                 Some(
                     ViolationKind::GenericMethod
                     | ViolationKind::SelfOutsideReceiver
-                    | ViolationKind::SupertraitSelfArgument,
+                    | ViolationKind::SupertraitSelfArgument
+                    | ViolationKind::SelfDependentAssocBound,
                 )
                 | None => {}
             }
@@ -235,7 +237,7 @@ impl Lowering<'_> {
                     .iter()
                     .copied()
                     .chain(std::iter::once(method.signature.ret))
-                    .any(|ty| tcx.free_params(ty).contains(&self_param))
+                    .any(|ty| self.mentions_bare_self(ty, self_param))
             {
                 push_violation(
                     violations,
@@ -251,6 +253,120 @@ impl Lowering<'_> {
         }
 
         self.supertrait_argument_violations(trait_def, violations, seen);
+        self.assoc_bound_violations(&definition, self_param, violations, seen);
+    }
+
+    /// Reports an associated-type bound that depends on `Self`.
+    ///
+    /// An object binds its associated types with concrete types, so a bound that
+    /// mentions `Self` (directly or through another projection) has no meaning
+    /// once the object erases the concrete type. The declaration makes the trait
+    /// dyn-incompatible, exactly like a `Self` parameter in a method.
+    fn assoc_bound_violations(
+        &self,
+        definition: &seal_ty::TraitDef,
+        self_param: Option<seal_ty::ParamTyId>,
+        violations: &mut Vec<Violation>,
+        seen: &mut FxHashSet<ViolationKey>,
+    ) {
+        let Some(self_param) = self_param else {
+            return;
+        };
+        let tcx = self.hir.ty_ctxt();
+        for assoc in &definition.assoc_types {
+            let dependent = assoc.bounds.iter().any(|bound| match bound {
+                seal_ty::Bound::Trait(trait_ref) => tcx
+                    .substs_args(trait_ref.args)
+                    .into_iter()
+                    .chain(
+                        tcx.bindings_entries(trait_ref.bindings)
+                            .into_iter()
+                            .map(|(_, ty)| ty),
+                    )
+                    .any(|ty| self.mentions_bare_self(ty, self_param)),
+                seal_ty::Bound::Copy | seal_ty::Bound::Sized { .. } => false,
+            });
+            if !dependent {
+                continue;
+            }
+            let span = self
+                .trait_assoc_items
+                .get(&(definition.def, assoc.name))
+                .map(|item| self.ast_of(*item).item(item.id).span)
+                .unwrap_or_else(|| self.hir.definitions().get(assoc.def).name_span);
+            let name = self.interner.resolve(assoc.name).to_owned();
+            push_violation(
+                violations,
+                seen,
+                Violation {
+                    key: ViolationKey {
+                        owner: assoc.def,
+                        kind: ViolationKind::SelfDependentAssocBound,
+                        slot: 0,
+                    },
+                    span,
+                    message: format!(
+                        "the bound of the associated type `{name}` mentions `Self`, so an object cannot bind it"
+                    ),
+                },
+            );
+        }
+    }
+
+    /// Returns `true` when `ty` mentions `param` outside a projection's self type.
+    ///
+    /// A projection rooted at `Self` is dispatchable: the object binds the
+    /// associated type, so the method signature does not depend on the erased
+    /// concrete type. Every other occurrence does depend on it.
+    fn mentions_bare_self(&self, ty: TyId, param: seal_ty::ParamTyId) -> bool {
+        let tcx = self.hir.ty_ctxt();
+        match tcx.kind(ty) {
+            TyKind::Param(candidate) => candidate == param,
+            TyKind::Projection { self_ty, args, .. } => {
+                let _ = self_ty;
+                tcx.substs_args(args)
+                    .into_iter()
+                    .any(|argument| self.mentions_bare_self(argument, param))
+            }
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+                self.mentions_bare_self(pointee, param)
+            }
+            TyKind::Array { element, .. } | TyKind::Slice { element } => {
+                self.mentions_bare_self(element, param)
+            }
+            TyKind::Tuple(tuple) => tcx
+                .tuple_elements(tuple)
+                .into_iter()
+                .any(|element| self.mentions_bare_self(element, param)),
+            TyKind::Adt { args, .. } => tcx
+                .substs_args(args)
+                .into_iter()
+                .any(|argument| self.mentions_bare_self(argument, param)),
+            TyKind::Dyn { args, bindings, .. } => tcx
+                .substs_args(args)
+                .into_iter()
+                .chain(tcx.bindings_entries(bindings).into_iter().map(|(_, ty)| ty))
+                .any(|candidate| self.mentions_bare_self(candidate, param)),
+            TyKind::FnPtr(id) => {
+                let definition = tcx.fn_ptr_def(id);
+                definition
+                    .params
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(definition.ret))
+                    .any(|candidate| self.mentions_bare_self(candidate, param))
+            }
+            TyKind::FnSig(id) => {
+                let signature = tcx.fn_sig(id);
+                signature
+                    .params
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(signature.ret))
+                    .any(|candidate| self.mentions_bare_self(candidate, param))
+            }
+            _ => false,
+        }
     }
 
     /// Reports supertrait arguments written in terms of the trait's `Self`.

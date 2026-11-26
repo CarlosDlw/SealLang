@@ -8,7 +8,7 @@
 use seal_def::{DefId, DefKind, Visibility};
 use seal_error_codes as codes;
 use seal_span::Span;
-use seal_ty::{TraitDef, TyId, TyKind};
+use seal_ty::{Bound, TraitDef, TyId, TyKind};
 
 use super::Lowering;
 
@@ -271,6 +271,31 @@ impl Lowering<'_> {
                 "this public trait",
             );
         }
+        // An associated type is part of the trait's surface: an implementation
+        // outside the package has to name it, so the declaration is published and
+        // its bounds may not mention a type consumers cannot name.
+        for assoc in &declaration.assoc_types {
+            self.hir.api_mut().push_item(assoc.def);
+            for bound in &assoc.bounds {
+                let Bound::Trait(trait_ref) = bound else {
+                    continue;
+                };
+                self.require_api_trait(
+                    trait_ref.trait_def,
+                    span,
+                    codes::E3102,
+                    "this public associated type",
+                );
+                for argument in self.hir.ty_ctxt().substs_args(trait_ref.args) {
+                    self.require_api_type(
+                        argument,
+                        span,
+                        codes::E3102,
+                        "this public associated type",
+                    );
+                }
+            }
+        }
         let TraitDef { methods, .. } = declaration;
         for method in &methods {
             for param in &method.signature.params {
@@ -374,6 +399,25 @@ impl Lowering<'_> {
                     .iter()
                     .find_map(|param| self.non_public_type(*param))
                     .or_else(|| self.non_public_type(pointer.ret))
+            }
+            // A projection names the trait that declares it, so a consumer needs
+            // both that trait and every type argument to be public.
+            TyKind::Projection {
+                assoc,
+                self_ty,
+                args,
+            } => {
+                if let Some(trait_def) = tcx.assoc_type_trait(assoc)
+                    && !self.hir.is_builtin_def(trait_def)
+                    && !self.hir.is_public_api(trait_def)
+                {
+                    return Some(trait_def);
+                }
+                self.non_public_type(self_ty).or_else(|| {
+                    tcx.substs_args(args)
+                        .into_iter()
+                        .find_map(|argument| self.non_public_type(argument))
+                })
             }
             _ => None,
         }

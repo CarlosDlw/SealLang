@@ -296,6 +296,23 @@ pub enum TypeKind {
         /// The remaining segments, in source order.
         segments: Vec<PathSegment>,
     },
+    /// A qualified associated-type projection, written `<T as Trait>::Name`.
+    ///
+    /// The path names the trait and the last name names one of its associated
+    /// types. A projection is a type, so it may appear wherever a type does.
+    QualifiedPath {
+        /// The implementing type before `as`.
+        self_ty: TypeId,
+        /// The trait the self type is projected through.
+        trait_path: TraitPath,
+        /// The associated type name.
+        assoc: seal_symbol::Symbol,
+        /// The span of the associated type name.
+        assoc_span: Span,
+        /// Explicit arguments on the associated type, reserved for generic
+        /// associated types; the parser rejects a non-empty list.
+        args: Option<crate::generics::GenericArgs>,
+    },
     /// A trait object, written `dyn Trait` or `dyn Trait<Args>`.
     ///
     /// Trait objects are unsized and only become usable behind a pointer. The

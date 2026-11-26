@@ -1,16 +1,34 @@
 //! Generic parameter registration, scopes, and bound lowering.
 
-use seal_ast::{BoundKind, GenericArgs, GenericParams, PrimitiveType, TraitPath, WhereClause};
+use seal_ast::{
+    BoundKind, GenericArgs, GenericParams, ItemKind, PrimitiveType, TraitPath, WhereClause,
+};
 use seal_def::{DefData, DefId, DefKind};
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
 use seal_symbol::Symbol;
 use seal_ty::{
-    Bound, GenericParamDef, Generics, ParamEnv, ParamTyId, Sizedness, TraitRef, TyId, TyKind,
+    AssocTypeDef, BindingsId, Bound, GenericParamDef, Generics, ParamEnv, ParamTyId, Sizedness,
+    SubstsId, TraitRef, TyId, TyKind,
 };
 
 use super::Lowering;
+
+/// A trait path lowered to its declaration, arguments, and bindings.
+///
+/// The three parts travel together because a caller that lowers a path almost
+/// always needs all of them, and a binding set is meaningless without the trait
+/// that declares its names.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LoweredTraitPath {
+    /// The trait the path names.
+    pub(super) trait_def: DefId,
+    /// The trait's arguments, excluding the implicit `Self`.
+    pub(super) args: SubstsId,
+    /// The associated types the path binds, in canonical order.
+    pub(super) bindings: BindingsId,
+}
 
 impl Lowering<'_> {
     /// Registers one owner's parameters before any of its types are lowered.
@@ -632,7 +650,8 @@ impl Lowering<'_> {
     }
 
     fn lower_trait_bound(&mut self, target: TyId, path: &TraitPath) -> Option<Bound> {
-        let (trait_def, args) = self.lower_bound_trait_path(path, Some(target))?;
+        let lowered = self.lower_bound_trait_path(path, Some(target))?;
+        let trait_def = lowered.trait_def;
         if self.hir.is_drop_trait(trait_def) {
             let name = self.interner.resolve(path.name);
             self.error(
@@ -646,7 +665,107 @@ impl Lowering<'_> {
             .emit();
             return None;
         }
-        Some(Bound::Trait(TraitRef::new(trait_def, target, args)))
+        Some(Bound::Trait(
+            TraitRef::new(trait_def, target, lowered.args).with_bindings(lowered.bindings),
+        ))
+    }
+
+    /// Lowers the associated-type bindings of a trait path.
+    ///
+    /// Every name must be declared by the trait itself: a supertrait's
+    /// associated type belongs to the supertrait and cannot be bound through
+    /// the sub-trait. A duplicate name in one path is rejected before interning.
+    /// An invalid binding is reported and left out, so the rest of the path stays
+    /// usable.
+    fn lower_trait_bindings(&mut self, trait_def: DefId, args: Option<&GenericArgs>) -> BindingsId {
+        let Some(args) = args else {
+            return self.hir.ty_ctxt().empty_bindings();
+        };
+        if args.bindings.is_empty() {
+            return self.hir.ty_ctxt().empty_bindings();
+        }
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(trait_def))
+            .to_owned();
+        let mut entries: Vec<(DefId, TyId)> = Vec::new();
+        let mut seen: Vec<(DefId, Span)> = Vec::new();
+        for binding in &args.bindings {
+            let Some(assoc) = self.assoc_def_of(trait_def, binding.name) else {
+                self.report_unknown_assoc_binding(trait_def, &trait_name, binding);
+                continue;
+            };
+            if let Some((_, first)) = seen.iter().find(|(existing, _)| *existing == assoc) {
+                self.error(
+                    codes::E3124,
+                    binding.name_span,
+                    format!(
+                        "the associated type `{}` is bound twice in one trait path",
+                        self.interner.resolve(binding.name)
+                    ),
+                )
+                .secondary(*first, "first bound here")
+                .help("keep one binding for each associated type")
+                .emit();
+                continue;
+            }
+            seen.push((assoc, binding.name_span));
+            let lowered = self.lower_type_inner(binding.ty, true, false);
+            entries.push((assoc, lowered));
+        }
+        self.hir.ty_ctxt().bindings(&entries)
+    }
+
+    /// Reports a binding that names an associated type of another trait.
+    fn report_unknown_assoc_binding(
+        &mut self,
+        trait_def: DefId,
+        trait_name: &str,
+        binding: &seal_ast::AssocBinding,
+    ) {
+        let name = self.interner.resolve(binding.name).to_owned();
+        if let Some(owner) = self.supertrait_declaring(trait_def, binding.name) {
+            let owner = self
+                .interner
+                .resolve(self.hir.definitions().name(owner))
+                .to_owned();
+            self.error(
+                codes::E3125,
+                binding.name_span,
+                format!("the trait `{trait_name}` does not declare the associated type `{name}`"),
+            )
+            .help(format!(
+                "`{name}` belongs to the supertrait `{owner}`; bound it there, as in \
+                 `{owner}<{name} = Type>`"
+            ))
+            .emit();
+        } else {
+            self.error(
+                codes::E3125,
+                binding.name_span,
+                format!("the trait `{trait_name}` does not declare the associated type `{name}`"),
+            )
+            .help("check the spelling against the trait declaration")
+            .emit();
+        }
+    }
+
+    /// Returns the supertrait of `trait_def` that declares `name`.
+    ///
+    /// A supertrait's associated type belongs to the supertrait, so a path that
+    /// binds it must name that trait. Finding the owner lets the diagnostic say
+    /// which trait the name came from instead of only rejecting it.
+    pub(super) fn supertrait_declaring(&self, trait_def: DefId, name: Symbol) -> Option<DefId> {
+        let declaration = self.hir.ty_ctxt().trait_def(trait_def)?;
+        for supertrait in &declaration.supertraits {
+            let Some(definition) = self.hir.ty_ctxt().trait_def(supertrait.trait_def) else {
+                continue;
+            };
+            if definition.assoc_type(name).is_some() {
+                return Some(supertrait.trait_def);
+            }
+        }
+        None
     }
 
     /// Lowers a trait path used in a bound, supertrait, impl header, or object.
@@ -659,7 +778,7 @@ impl Lowering<'_> {
         &mut self,
         path: &TraitPath,
         self_ty: Option<TyId>,
-    ) -> Option<(DefId, seal_ty::SubstsId)> {
+    ) -> Option<LoweredTraitPath> {
         let Some(trait_def) = self.trait_def(path.name, path.name_span) else {
             let name = self.interner.resolve(path.name);
             if self.type_exists(path.name) || self.value_exists(path.name) {
@@ -687,10 +806,15 @@ impl Lowering<'_> {
             return None;
         };
         self.warn_deprecated(trait_def, path.name_span);
+        let bindings = self.lower_trait_bindings(trait_def, path.args.as_ref());
         if let Some(kind) = self.hir.fn_trait_kind(trait_def) {
             return self
                 .lower_fn_trait_arguments(kind, path)
-                .map(|args| (trait_def, args));
+                .map(|args| LoweredTraitPath {
+                    trait_def,
+                    args,
+                    bindings,
+                });
         }
         let generics = self.hir.generics(trait_def);
         let self_param = generics.as_ref().and_then(|generics| {
@@ -704,7 +828,11 @@ impl Lowering<'_> {
             let expected = generics.as_ref().map_or(0, |generics| generics.len());
             let args =
                 self.lower_type_arguments(path.args.as_ref(), expected, true, path.name_span)?;
-            return Some((trait_def, args));
+            return Some(LoweredTraitPath {
+                trait_def,
+                args,
+                bindings,
+            });
         };
         let (prefix, placeholder) = match self_ty {
             Some(self_ty) => (vec![self_ty], false),
@@ -743,7 +871,11 @@ impl Lowering<'_> {
                 }
             }
         }
-        Some((trait_def, args))
+        Some(LoweredTraitPath {
+            trait_def,
+            args,
+            bindings,
+        })
     }
 
     /// Lowers and validates the two arguments of a function trait.
@@ -869,15 +1001,12 @@ impl Lowering<'_> {
                 .iter()
                 .find(|parameter| parameter.is_self)
                 .map(|parameter| parameter.param);
-            let method_defs: Vec<seal_def::DefId> = methods
-                .iter()
-                .filter(|method| {
-                    self.trait_methods
-                        .get(&(trait_def, method.name))
-                        .is_some_and(|raw| raw.body.is_some())
-                })
-                .map(|method| method.def)
-                .collect();
+            // Every method declared by the trait has the implicit `Self: Trait`
+            // bound, not only a method with a default body: a signature-only
+            // method may name `Self::Name` just as well, and its environment is
+            // the only place that bound can come from.
+            let method_defs: Vec<seal_def::DefId> =
+                methods.iter().map(|method| method.def).collect();
             let trait_arguments: Vec<seal_ty::TyId> = generics
                 .params
                 .iter()
@@ -894,20 +1023,16 @@ impl Lowering<'_> {
                     }
                 }
             }
-            self.hir
-                .ty_ctxt_mut()
-                .insert_trait_def(seal_ty::TraitDef::new(
-                    trait_def,
-                    name,
-                    generics,
-                    supertraits,
-                    methods,
-                ));
+            let assoc_types = self.build_assoc_types(trait_def, &generics);
+            self.hir.ty_ctxt_mut().insert_trait_def(
+                seal_ty::TraitDef::new(trait_def, name, generics, supertraits, methods)
+                    .with_assoc_types(assoc_types),
+            );
 
-            // A default body may call any method of its own trait through
-            // `self`. The implicit `Self: Trait` bound is visible while
-            // checking that body, but it is not a declared bound: keeping it
-            // out of `Generics` leaves coherence, object safety, and the
+            // A method may call any method of its own trait through `self`, and a
+            // signature may name `Self::Name`. The implicit `Self: Trait` bound is
+            // visible while checking that member, but it is not a declared bound:
+            // keeping it out of `Generics` leaves coherence, object safety, and the
             // trait's own supertrait list unchanged.
             if let Some(self_param) = self_param {
                 let self_ty = self.hir.ty_ctxt().param_ty(self_param);
@@ -928,6 +1053,92 @@ impl Lowering<'_> {
                 }
             }
         }
+    }
+
+    /// Builds the semantic declaration of every associated type of one trait.
+    ///
+    /// Each declaration's bounds constrain the type an implementation chooses, so
+    /// they are lowered against the projection `<Self as Trait<..>>::Name` and
+    /// kept on the declaration. The projection is the only self type that is
+    /// meaningful before an implementation is selected.
+    fn build_assoc_types(&mut self, trait_def: DefId, generics: &Generics) -> Vec<AssocTypeDef> {
+        let Some(order) = self.trait_assoc_types.get(&trait_def).cloned() else {
+            return Vec::new();
+        };
+        let Some(self_param) = generics
+            .params
+            .iter()
+            .find(|parameter| parameter.is_self)
+            .map(|parameter| parameter.param)
+        else {
+            return Vec::new();
+        };
+        let trait_arguments: Vec<TyId> = generics
+            .params
+            .iter()
+            .filter(|parameter| !parameter.is_self)
+            .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+            .collect();
+        let trait_substs = self.hir.ty_ctxt().substs(&trait_arguments);
+        let levels = self.push_generic_scope(trait_def);
+        let saved = self
+            .self_ty
+            .replace(self.hir.ty_ctxt().param_ty(self_param));
+
+        let mut declarations = Vec::with_capacity(order.len());
+        for name in order {
+            let Some(definition) = self.trait_assoc_def(trait_def, name) else {
+                continue;
+            };
+            let item = self.trait_assoc_items.get(&(trait_def, name)).copied();
+            let bounds = item
+                .and_then(|item| match &self.ast_of(item).item(item.id).kind {
+                    ItemKind::AssocTypeDecl(declaration) => Some(declaration.bounds.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let projection = self.hir.ty_ctxt().projection_ty(
+                definition,
+                self.hir.ty_ctxt().param_ty(self_param),
+                trait_substs,
+            );
+            let declared = self
+                .hir
+                .generics(definition)
+                .unwrap_or_else(|| Generics::new(definition, Some(trait_def), Vec::new()));
+            let mut declaration = AssocTypeDef::new(definition, name, declared);
+            for bound in self.lower_bound_ids(projection, &bounds, true) {
+                declaration = declaration.with_bound(bound);
+            }
+            declarations.push(declaration);
+        }
+
+        self.self_ty = saved;
+        self.pop_generic_scope(levels);
+        declarations
+    }
+
+    /// Returns the definition of the associated type `name` declared by `trait_def`.
+    pub(super) fn trait_assoc_def(&self, trait_def: DefId, name: Symbol) -> Option<DefId> {
+        self.trait_assoc_defs.get(&(trait_def, name)).copied()
+    }
+
+    /// Returns the definition a trait path may name as an associated type.
+    ///
+    /// The syntactic registry is authoritative while lowering: a trait's method
+    /// signatures and an implementation's header are lowered before the semantic
+    /// `TraitDef` exists, so `Self::Name` has to resolve from the declaration
+    /// alone. Once the definition is built the two agree, and the fallback keeps
+    /// a declaration reached from another module working.
+    pub(super) fn assoc_def_of(&self, trait_def: DefId, name: Symbol) -> Option<DefId> {
+        if let Some(definition) = self.trait_assoc_def(trait_def, name) {
+            return Some(definition);
+        }
+        self.hir
+            .ty_ctxt()
+            .trait_def(trait_def)?
+            .assoc_type(name)
+            .map(|declaration| declaration.def)
     }
 
     /// Enters the generic scopes of `owner` and every parent.
@@ -1115,6 +1326,28 @@ impl Lowering<'_> {
         self.complete_type_arguments(owner, &[], Some(args), false, span)
     }
 
+    /// Reports `Name = Type` bindings written where only type arguments fit.
+    ///
+    /// A binding constrains an associated type, which only a bound, a trait
+    /// object, or an implementation header can do. A type path, a path segment,
+    /// a turbofish, and a type alias name their arguments positionally, so a
+    /// binding there has no meaning and is reported instead of being dropped.
+    pub(super) fn reject_assoc_bindings(&mut self, args: Option<&GenericArgs>, place: &str) {
+        let Some(args) = args else {
+            return;
+        };
+        for binding in &args.bindings {
+            let name = self.interner.resolve(binding.name).to_owned();
+            self.error(
+                codes::E3127,
+                binding.name_span,
+                format!("the associated type `{name}` cannot be bound {place}"),
+            )
+            .help("bind it in a generic bound, a trait object, or an impl header")
+            .emit();
+        }
+    }
+
     /// Lowers an expression's explicit type-argument list.
     ///
     /// Omitted arguments remain `None` so type checking can infer them.
@@ -1124,6 +1357,7 @@ impl Lowering<'_> {
         expected: usize,
     ) -> Option<seal_ty::SubstsId> {
         let args = args?;
+        self.reject_assoc_bindings(Some(args), "in a turbofish");
         let valid = args.args.len() == expected;
         if !valid {
             self.report_argument_count(args, expected);

@@ -14,10 +14,16 @@ fn named(fixture: &Fixture, hir: &crate::Hir, name: &str, kind: DefKind) -> DefI
         .unwrap_or_else(|| panic!("no {kind:?} named `{name}`"))
 }
 
-fn object_type(hir: &crate::Hir, ty: seal_ty::TyId) -> (DefId, Vec<seal_ty::TyId>) {
+/// Returns the trait-object pointee of a pointer type.
+fn object_pointee(hir: &crate::Hir, ty: seal_ty::TyId) -> seal_ty::TyId {
     let TyKind::Ref { pointee, .. } = hir.ty_ctxt().kind(ty) else {
         panic!("expected a pointer to a trait object");
     };
+    pointee
+}
+
+fn object_type(hir: &crate::Hir, ty: seal_ty::TyId) -> (DefId, Vec<seal_ty::TyId>) {
+    let pointee = object_pointee(hir, ty);
     let TyKind::Dyn {
         trait_def, args, ..
     } = hir.ty_ctxt().kind(pointee)
@@ -50,6 +56,86 @@ fn note_messages(fixture: &Fixture, code: &str) -> Vec<String> {
                 .map(|label| label.message.clone())
         })
         .collect()
+}
+
+#[test]
+fn a_trait_object_stores_its_associated_type_bindings() {
+    let (fixture, hir) = lower_clean(
+        "trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+         func f(value: *dyn Container<Item = i32>) {}",
+    );
+    let container = named(&fixture, &hir, "Container", DefKind::Trait);
+    let (_, body) = function(&fixture, &hir, "f");
+    let (trait_def, _) = object_type(&hir, body.params[0].ty);
+    assert_eq!(trait_def, container);
+    let definition = hir
+        .trait_definition(container)
+        .expect("the trait is lowered");
+    let item = definition.assoc_types[0].def;
+    let refs = hir
+        .ty_ctxt()
+        .dyn_trait_refs(object_pointee(&hir, body.params[0].ty));
+    let bindings = refs[0].bindings;
+    let bound = hir
+        .ty_ctxt()
+        .binding_of(bindings, item)
+        .expect("the object binds `Item`");
+    assert_eq!(hir.ty_ctxt().kind(bound), TyKind::Int(IntTy::I32));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_object_that_leaves_an_associated_type_open_is_rejected() {
+    let fixture = Fixture::new(
+        "trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+         func f(value: *dyn Container) {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3130", "does not determine");
+}
+
+#[test]
+fn an_object_binding_a_name_the_trait_does_not_declare_is_rejected() {
+    let fixture = Fixture::new(
+        "trait Container { type Item; } func f(value: *dyn Container<Missing = i32>) {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3125", "does not declare the associated type `Missing`");
+}
+
+#[test]
+fn an_object_inherits_a_supertrait_binding_from_the_declaration() {
+    let (fixture, hir) = lower_clean(
+        "trait Source { type Item; } \
+         trait Container: Source<Item = i32> { func first(self: *Self) -> i32; } \
+         func f(value: *dyn Container) {}",
+    );
+    let (_, body) = function(&fixture, &hir, "f");
+    let refs = hir
+        .ty_ctxt()
+        .dyn_trait_refs(object_pointee(&hir, body.params[0].ty));
+    let source = named(&fixture, &hir, "Source", DefKind::Trait);
+    let supertrait = refs
+        .iter()
+        .find(|trait_ref| trait_ref.trait_def == source)
+        .expect("the supertrait is part of the object");
+    let definition = hir.trait_definition(source).expect("the trait is lowered");
+    let bound = hir
+        .ty_ctxt()
+        .binding_of(supertrait.bindings, definition.assoc_types[0].def)
+        .expect("the binding reaches the supertrait");
+    assert_eq!(hir.ty_ctxt().kind(bound), TyKind::Int(IntTy::I32));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_method_returning_an_associated_type_keeps_the_object_safe() {
+    let (fixture, hir) = lower_clean(
+        "trait Container { type Item; func first(self: *Self) -> *Self::Item; } \
+         func f(value: *dyn Container<Item = i32>) {}",
+    );
+    assert_eq!(hir.dyn_types().len(), 1);
+    assert_invariants(&fixture, &hir);
 }
 
 #[test]

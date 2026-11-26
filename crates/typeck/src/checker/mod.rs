@@ -23,6 +23,7 @@ mod generics;
 mod iteration;
 mod literal;
 mod method;
+mod normalize;
 mod offset_of;
 mod operators;
 mod pattern;
@@ -186,6 +187,7 @@ impl<'a> Checker<'a> {
     pub(crate) fn prepare(mut self) -> Self {
         self.validate_bound_arguments();
         self.validate_generic_defaults();
+        self.check_impl_assoc_types();
         self.build_signatures();
         self.build_externs();
         self
@@ -252,11 +254,18 @@ impl<'a> Checker<'a> {
             self.mut_ref_reported = false;
             let owner_span = self.hir.definitions().get(body.owner).span;
             let is_value = !matches!(body.kind, BodyKind::Function);
+            // A signature is normalized once, in its own environment, so every
+            // body and every call site observes the type the implementation or
+            // the bound chooses instead of the projection the source wrote. A
+            // parameter-rooted projection without a binding stays rigid, which is
+            // its correct meaning in a generic body.
+            self.env = self.hir.param_env(body.owner);
             let ret = match body.ret {
                 Some(ty) => {
                     let ty = if is_value {
                         self.value_decl_ty(ty, owner_span, body.kind)
                     } else {
+                        let ty = self.normalize(ty);
                         self.storage_ty(ty, owner_span, "return type")
                     };
                     if body.is_const || is_value {
@@ -269,7 +278,8 @@ impl<'a> Checker<'a> {
             let mut params = Vec::with_capacity(body.params.len());
             for param in &body.params {
                 let span = self.hir.definitions().get(param.def).span;
-                let ty = self.storage_ty(param.ty, span, "parameter");
+                let ty = self.normalize(param.ty);
+                let ty = self.storage_ty(ty, span, "parameter");
                 if body.is_const {
                     self.note_declared_mut_ref(ty, span, true);
                 }

@@ -704,6 +704,86 @@ mod tests {
         adt
     }
 
+    /// Builds a trait with one associated type and an implementation that
+    /// chooses `chosen` for it.
+    fn associated(
+        ctxt: &TyCtxt,
+        interner: &Interner,
+        chosen: seal_ty::TyId,
+    ) -> (seal_ty::TyId, seal_ty::TyId) {
+        let trait_def = def(300);
+        let self_param = ctxt.push_param(def(301), trait_def, 0, interner.intern("Self"));
+        let generics = Generics::new(
+            trait_def,
+            None,
+            vec![GenericParamDef::new(def(301), self_param, interner.intern("Self"), 0).as_self()],
+        );
+        let assoc = def(302);
+        let declaration = seal_ty::AssocTypeDef::new(
+            assoc,
+            interner.intern("Item"),
+            Generics::new(assoc, Some(trait_def), Vec::new()),
+        );
+        ctxt.insert_trait_def(
+            seal_ty::TraitDef::new(
+                trait_def,
+                interner.intern("Container"),
+                generics.clone(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .with_assoc_types(vec![declaration]),
+        );
+        let owner = def(303);
+        let adt = ctxt.push_adt(owner, interner.intern("Bytes"), AdtKind::Struct);
+        ctxt.set_generic_count(adt, 0);
+        ctxt.fill_adt(
+            adt,
+            vec![FieldDef {
+                def: def(304),
+                name: Some(interner.intern("value")),
+                ty: ctxt.int_ty(IntTy::I32),
+            }],
+        );
+        let self_ty = ctxt.adt_ty(adt);
+        ctxt.push_trait_impl(
+            seal_ty::TraitImplDef::new(
+                def(305),
+                seal_ty::TraitRef::new(trait_def, self_ty, ctxt.empty_substs()),
+                generics,
+                Vec::new(),
+            )
+            .with_assoc_types(vec![(assoc, chosen)]),
+        );
+        (
+            self_ty,
+            ctxt.projection_ty(assoc, self_ty, ctxt.empty_substs()),
+        )
+    }
+
+    #[test]
+    fn an_unnormalized_projection_has_no_layout() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (_, projection) = associated(&ctxt, &interner, ctxt.int_ty(IntTy::I32));
+        assert_eq!(
+            LayoutCtxt::new(&ctxt, 64).layout_of(projection),
+            Err(LayoutError::Projection(projection))
+        );
+    }
+
+    #[test]
+    fn a_normalized_projection_has_the_chosen_layout() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (_, projection) = associated(&ctxt, &interner, ctxt.int_ty(IntTy::I32));
+        let normalized = ctxt.normalize(projection, &seal_ty::ParamEnv::new());
+        assert_eq!(
+            LayoutCtxt::new(&ctxt, 64).layout_of(normalized.ty),
+            Ok(Layout::new(4, 4))
+        );
+    }
+
     #[test]
     fn struct_fields_follow_declaration_order() {
         let ctxt = TyCtxt::new();

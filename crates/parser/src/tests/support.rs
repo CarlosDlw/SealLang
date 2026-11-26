@@ -325,6 +325,19 @@ impl Reachability<'_> {
                 for method in &declaration.methods {
                     self.check_item(*method);
                 }
+                for assoc in &declaration.assoc_types {
+                    self.check_item(*assoc);
+                }
+            }
+            ItemKind::AssocTypeDecl(declaration) => {
+                self.assert_span(declaration.name_span);
+                self.check_generics(&declaration.generics);
+                for bound in &declaration.bounds {
+                    self.check_bound(*bound);
+                }
+                if let Some(default) = declaration.default {
+                    self.check_type(default);
+                }
             }
             ItemKind::TraitMethod(declaration) => {
                 self.assert_span(declaration.name_span);
@@ -569,6 +582,11 @@ impl Reachability<'_> {
         self.assert_span(args.span);
         for arg in &args.args {
             self.check_type(*arg);
+        }
+        for binding in &args.bindings {
+            self.assert_span(binding.name_span);
+            self.assert_span(binding.span);
+            self.check_type(binding.ty);
         }
     }
 
@@ -1102,6 +1120,23 @@ impl Reachability<'_> {
                 self.assert_span(path.name_span);
                 self.assert_span(path.span);
                 if let Some(args) = &path.args {
+                    self.check_generic_args(args);
+                }
+            }
+            TypeKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                assoc_span,
+                args,
+                ..
+            } => {
+                self.assert_span(assoc_span);
+                self.check_type(self_ty);
+                self.assert_span(trait_path.name_span);
+                if let Some(args) = &trait_path.args {
+                    self.check_generic_args(args);
+                }
+                if let Some(args) = &args {
                     self.check_generic_args(args);
                 }
             }

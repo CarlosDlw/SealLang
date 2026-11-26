@@ -57,8 +57,14 @@ impl Checker<'_> {
         flow: &mut Flow,
         mode: PlaceMode,
     ) -> seal_ty::TyId {
-        let expected = self.resolve_deep(expected);
+        // Both sides meet here, so this is where a projection becomes the type it
+        // names. Normalizing the expected type first lets inference see the
+        // concrete type, and normalizing the found type makes a call whose result
+        // is an associated type comparable with a concrete annotation.
+        let span = self.hir.expr(expr).span;
+        let expected = self.normalize_and_check(expected, span);
         let found = self.infer_expr_mode(expr, Some(expected), flow, mode);
+        let found = self.normalize_and_check(found, span);
         if self.is_compatible(expected, found) {
             return found;
         }
@@ -159,7 +165,9 @@ impl Checker<'_> {
             return Ok(false);
         };
         let TyKind::Dyn {
-            trait_def, args, ..
+            trait_def,
+            args,
+            bindings,
         } = tcx.kind(target_pointee)
         else {
             return Ok(false);
@@ -219,11 +227,35 @@ impl Checker<'_> {
             return Err(());
         }
 
-        let goal = TraitRef::new(trait_def, source_pointee, args);
+        // The object's bindings are part of its type, so the coercion proves the
+        // goal the object states, not only that the trait is implemented. A
+        // different definition for a bound associated type is `E3131`, reported
+        // while the projection is normalized.
+        let goal = TraitRef::new(trait_def, source_pointee, args).with_bindings(bindings);
         match self.prove_trait(goal) {
-            Proof::Proven => Ok(true),
+            Proof::Proven => {
+                let checked = self.normalize_and_check(target_pointee, span);
+                if self.is_error(checked) {
+                    return Err(());
+                }
+                if !self.verify_object_bindings(source_pointee, target_pointee, span) {
+                    return Err(());
+                }
+                Ok(true)
+            }
             Proof::Missing => {
-                self.report_missing_trait_object_impl(span, source_pointee, target_pointee);
+                // Distinguish "does not implement the trait" from "implements it
+                // with another associated type". The bare goal proves the first
+                // case is not what happened, and the binding check then names the
+                // type the implementation chose.
+                let bare = TraitRef::new(trait_def, source_pointee, args);
+                if self.hir.ty_ctxt().bindings_entries(bindings).is_empty()
+                    || self.prove_trait(bare) != Proof::Proven
+                {
+                    self.report_missing_trait_object_impl(span, source_pointee, target_pointee);
+                    return Err(());
+                }
+                self.verify_object_bindings(source_pointee, target_pointee, span);
                 Err(())
             }
             Proof::Ambiguous => {
@@ -245,6 +277,65 @@ impl Checker<'_> {
                 Err(())
             }
         }
+    }
+
+    /// Proves that the source's implementation chooses every bound type.
+    ///
+    /// The object records which type each associated type is. An implementation
+    /// that chooses another type would make the object's methods read the wrong
+    /// type, so the coercion is rejected with `E3131` before any vtable exists.
+    /// Supertrait bindings are checked through the same object references
+    /// `dyn_trait_refs` already substitutes.
+    fn verify_object_bindings(
+        &mut self,
+        source: seal_ty::TyId,
+        target: seal_ty::TyId,
+        span: seal_span::Span,
+    ) -> bool {
+        let tcx = self.hir.ty_ctxt();
+        let checks: Vec<(
+            seal_def::DefId,
+            seal_ty::TyId,
+            seal_ty::SubstsId,
+            seal_def::DefId,
+        )> = tcx
+            .dyn_trait_refs(target)
+            .into_iter()
+            .flat_map(|trait_ref| {
+                tcx.bindings_entries(trait_ref.bindings).into_iter().map(
+                    move |(assoc, expected)| (assoc, expected, trait_ref.args, trait_ref.trait_def),
+                )
+            })
+            .collect();
+        for (assoc, expected, args, trait_def) in checks {
+            let projection = tcx.projection_ty(assoc, source, args);
+            let selected = self.hir.ty_ctxt().normalize(projection, &self.env).ty;
+            let expected = self.hir.ty_ctxt().normalize(expected, &self.env).ty;
+            if selected == expected {
+                continue;
+            }
+            let trait_name = self.def_name(trait_def).to_owned();
+            let assoc_name = self
+                .hir
+                .ty_ctxt()
+                .assoc_type_def(assoc)
+                .map(|declaration| self.def_name(declaration.def).to_owned())
+                .unwrap_or_else(|| "the associated type".to_owned());
+            let selected_text = self.ty_text(selected);
+            let expected_text = self.ty_text(expected);
+            let source_text = self.ty_text(source);
+            self.error(
+                codes::E3131,
+                span,
+                format!(
+                    "`{trait_name}::{assoc_name}` is `{selected_text}` for `{source_text}`, but the trait object requires `{expected_text}`"
+                ),
+            )
+            .help("bind the type the implementation chooses, or change the implementation")
+            .emit();
+            return false;
+        }
+        true
     }
 
     /// Attempts to coerce a closure without captures to a function pointer.

@@ -7,7 +7,9 @@ use crate::operand::Operand;
 use crate::rvalue::{AggregateKind, CallTarget, Rvalue};
 use crate::statement::StatementKind;
 
-use super::support::{assignment, function, lower_clean};
+use seal_ty::{Instance, TyKind, UintTy};
+
+use super::support::{assignment, definition, function, lower_clean};
 
 /// Returns the first call rvalue in `body`.
 fn call(body: &Body) -> &Rvalue {
@@ -253,6 +255,58 @@ fn a_symbolic_associated_function_call_stays_symbolic() {
     assert!(target.is_trait_method());
     assert_eq!(target.parameters(), 0);
     assert!(args.is_empty());
+}
+
+#[test]
+fn a_parameter_projection_validates_before_monomorphization() {
+    let source = "\
+        trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+        } \
+        func read<T: Container>(value: *T) -> T::Item { value.first() }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "read");
+    let ret = body.local(Body::return_local()).ty;
+    assert!(
+        matches!(hir.ty_ctxt().kind(ret), TyKind::Projection { .. }),
+        "the generic body keeps the projection, found {:?}",
+        hir.ty_ctxt().kind(ret)
+    );
+}
+
+#[test]
+fn instantiation_normalizes_every_projection_in_the_body() {
+    let source = "\
+        trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+        } \
+        func read<T: Container>(value: *T) -> T::Item { value.first() }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "read");
+    let bytes = definition(&fixture, &hir, DefKind::Struct, "Bytes");
+    let bytes_ty = hir
+        .ty_ctxt()
+        .adt_ty(hir.adt(bytes).expect("the struct is an aggregate"));
+    let args = hir.ty_ctxt().substs(&[bytes_ty]);
+    let instantiated = crate::instantiate_body(&hir, body, Instance::new(body.owner, args));
+    for declaration in &instantiated.locals {
+        assert!(
+            !matches!(
+                hir.ty_ctxt().kind(declaration.ty),
+                TyKind::Projection { .. }
+            ),
+            "local type `{}` still names a projection",
+            fixture.ty_text(&hir, declaration.ty)
+        );
+    }
+    let ret = instantiated.local(Body::return_local()).ty;
+    assert_eq!(hir.ty_ctxt().kind(ret), TyKind::Uint(UintTy::U8));
 }
 
 #[test]

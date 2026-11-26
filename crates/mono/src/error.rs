@@ -22,6 +22,15 @@ pub enum MonoError {
         /// The concrete self type.
         self_type: String,
     },
+    /// A function-trait call dispatches on an unresolved associated type.
+    ///
+    /// The self type of such a call must be concrete by the time an instance is
+    /// built. A projection names no callable type, so the defect is reported as
+    /// itself instead of as a missing implementation of a type that does not exist.
+    ProjectionSelfType {
+        /// The self type that still names the projection.
+        self_type: String,
+    },
     /// More than one implementation matches the concrete instantiation.
     ///
     /// Coherence rejects overlapping impls before this pass; the variant keeps
@@ -100,6 +109,11 @@ impl fmt::Display for MonoError {
                 f,
                 "no implementation of `{trait_name}` for `{self_type}` was found during \
                  monomorphization"
+            ),
+            Self::ProjectionSelfType { self_type } => write!(
+                f,
+                "the self type `{self_type}` still names an unresolved associated type \
+                 during monomorphization"
             ),
             Self::AmbiguousImpl {
                 trait_name,

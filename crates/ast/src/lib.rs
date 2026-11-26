@@ -45,17 +45,17 @@ pub use expr::{
 };
 pub use extern_item::{ExternBlockDecl, ExternFnDecl, ExternStaticDecl, LinkDirective, LinkName};
 pub use generics::{
-    Bound, BoundKind, GenericArgs, GenericParamDecl, GenericParams, PathSegment, TraitPath,
-    TypePath, WhereClause, WherePredicate,
+    AssocBinding, Bound, BoundKind, GenericArgs, GenericParamDecl, GenericParams, PathSegment,
+    TraitPath, TypePath, WhereClause, WherePredicate,
 };
 pub use id::{
     BlockId, BoundId, CfgExprId, ExprId, FieldDeclId, GenericParamId, ItemId, ParamId, PatternId,
     StmtId, TupleFieldDeclId, TypeId, VariantDeclId,
 };
 pub use item::{
-    ConstDecl, EnumDecl, FieldDecl, FnDecl, ImplDecl, Item, ItemKind, OpaqueTypeDecl, Param,
-    StaticDecl, StructDecl, TraitDecl, TraitMethodDecl, TupleFieldDecl, TypeAliasDecl, UnionDecl,
-    VariantDecl, VariantFieldList,
+    AssocTypeDecl, ConstDecl, EnumDecl, FieldDecl, FnDecl, ImplDecl, Item, ItemKind,
+    OpaqueTypeDecl, Param, StaticDecl, StructDecl, TraitDecl, TraitMethodDecl, TupleFieldDecl,
+    TypeAliasDecl, UnionDecl, VariantDecl, VariantFieldList,
 };
 pub use modifiers::{Modifiers, Visibility};
 pub use module::{ModuleDecl, UseDecl, UseItem, UsePath, UseRoot, UseSegment};

@@ -111,6 +111,10 @@ impl Lowering<'_> {
         self.loop_depth = 0;
         let generic_levels = self.push_generic_scope(owner);
         let saved_self = self.self_ty;
+        let saved_trait = std::mem::replace(
+            &mut self.current_impl_trait,
+            self.impl_trait_of_function.get(&owner).copied(),
+        );
         self.self_ty = self_ty;
         self.scopes.push();
         let ret = ret.map(|ty| self.lower_type(ty));
@@ -121,6 +125,7 @@ impl Lowering<'_> {
         let root = self.lower_block(body);
         self.scopes.pop();
         self.self_ty = saved_self;
+        self.current_impl_trait = saved_trait;
         self.pop_generic_scope(generic_levels);
         self.closure_env = saved_closures;
 

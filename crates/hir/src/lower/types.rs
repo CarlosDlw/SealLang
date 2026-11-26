@@ -1,8 +1,12 @@
 //! Type lowering.
 
-use seal_ast::{TypeId, TypeKind};
+use seal_ast::{PathSegment, TypeId, TypeKind};
+use seal_def::DefId;
 use seal_error_codes as codes;
-use seal_ty::{Abi, FnSigDef, RawPtrKind, TyCtxt, TyId};
+use seal_hash::FxHashSet;
+use seal_span::Span;
+use seal_symbol::Symbol;
+use seal_ty::{Abi, FnSigDef, ParamTyId, RawPtrKind, TraitRef, TyCtxt, TyId, TyKind};
 
 use super::Lowering;
 use crate::primitives::primitive_kind;
@@ -66,13 +70,109 @@ impl Lowering<'_> {
                 self.require_sized(element, span, "an array element");
                 self.hir.ty_ctxt_mut().array_ty(element, length)
             }
+            TypeKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                assoc,
+                assoc_span,
+                args,
+            } => {
+                let span = self.ast.ty(ty).span;
+                let base = self.lower_type_inner(self_ty, unknown_parameter, false);
+                let Some(lowered) = self.lower_bound_trait_path(&trait_path, Some(base)) else {
+                    return self.hir.ty_ctxt_mut().error_ty();
+                };
+                let assoc_name = self.interner.resolve(assoc).to_owned();
+                let Some(assoc_def) = self.resolve_assoc_type_name(
+                    lowered.trait_def,
+                    assoc,
+                    assoc_span,
+                    trait_path.name,
+                ) else {
+                    return self.hir.ty_ctxt_mut().error_ty();
+                };
+                if let Some(arguments) = &args {
+                    if !arguments.args.is_empty() || !arguments.bindings.is_empty() {
+                        self.error(
+                            codes::E3123,
+                            arguments.span,
+                            "a generic associated type is not supported",
+                        )
+                        .help("remove the argument list; the form is reserved for a later language item")
+                        .emit();
+                    }
+                }
+                // A concrete base states its own type, so a missing implementation
+                // is a declaration error here rather than a failed proof later: the
+                // projection would never have a definition.
+                if !self.hir.ty_ctxt().contains_param(base)
+                    && !matches!(self.hir.ty_ctxt().kind(base), TyKind::Error)
+                    && self
+                        .hir
+                        .ty_ctxt()
+                        .trait_impls_for(lowered.trait_def, base)
+                        .is_empty()
+                {
+                    let trait_name = self
+                        .interner
+                        .resolve(self.hir.definitions().name(lowered.trait_def))
+                        .to_owned();
+                    let base_text = self
+                        .hir
+                        .ty_ctxt()
+                        .display_with(base, self.interner)
+                        .to_string();
+                    self.error(
+                        codes::E3129,
+                        span,
+                        format!(
+                            "cannot resolve the associated type `{assoc_name}` of `{base_text}`"
+                        ),
+                    )
+                    .help(format!(
+                        "`{base_text}` does not implement `{trait_name}`; implement it, or name a \
+                         type that does"
+                    ))
+                    .emit();
+                    return self.hir.ty_ctxt_mut().error_ty();
+                }
+                self.hir
+                    .ty_ctxt()
+                    .projection_ty(assoc_def, base, lowered.args)
+            }
             TypeKind::PathMulti {
                 root,
                 root_span,
                 args,
                 segments,
             } => {
+                self.reject_assoc_bindings(args.as_ref(), "in a type path");
+                for segment in &segments {
+                    self.reject_assoc_bindings(segment.args.as_ref(), "in a type path");
+                }
                 let span = self.ast.ty(ty).span;
+                if segments.len() == 1 {
+                    let segment = &segments[0];
+                    let projection = if root == self.self_symbol {
+                        Some(self.lower_self_projection(segment, span))
+                    } else if let Some(param) = self.generic_scope_param(root) {
+                        Some(self.lower_param_projection(param, segment, span))
+                    } else if self.type_exists(root) && self.module_named(root, root_span).is_none()
+                    {
+                        Some(self.lower_type_base_projection(
+                            root,
+                            root_span,
+                            args.as_ref(),
+                            segment,
+                            span,
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(projection) = projection {
+                        return projection;
+                    }
+                }
                 let Some((module, Some(last))) =
                     self.resolve_module_path(root, root_span, &segments)
                 else {
@@ -203,10 +303,15 @@ impl Lowering<'_> {
             }
             TypeKind::Dyn(path) => {
                 let span = self.ast.ty(ty).span;
-                let Some((trait_def, args)) = self.lower_bound_trait_path(&path, None) else {
+                let Some(lowered) = self.lower_bound_trait_path(&path, None) else {
                     return self.hir.ty_ctxt_mut().error_ty();
                 };
-                let object = self.hir.ty_ctxt().dyn_ty(trait_def, args);
+                let object = self.hir.ty_ctxt().dyn_ty_with(
+                    lowered.trait_def,
+                    lowered.args,
+                    lowered.bindings,
+                );
+                self.require_complete_object_bindings(object, span);
                 self.hir
                     .insert_dyn_type(crate::DynTypeUse { ty: object, span });
                 object
@@ -394,6 +499,497 @@ impl Lowering<'_> {
         }
     }
 
+    /// Reports every associated type a trait object leaves undetermined.
+    ///
+    /// A `dyn` type erases the concrete type, so the only source for an
+    /// associated type is the object's own bindings or a supertrait declaration
+    /// that binds it. `dyn_trait_refs` already substitutes a supertrait's
+    /// declaration bindings, so one walk over the flattened references covers the
+    /// principal trait and every supertrait without a special case.
+    fn require_complete_object_bindings(&mut self, object: TyId, span: Span) {
+        let tcx = self.hir.ty_ctxt();
+        let mut missing: Vec<(String, String)> = Vec::new();
+        for trait_ref in tcx.dyn_trait_refs(object) {
+            let Some(declaration) = tcx.trait_def(trait_ref.trait_def) else {
+                continue;
+            };
+            for assoc in &declaration.assoc_types {
+                if tcx.binding_of(trait_ref.bindings, assoc.def).is_none() {
+                    missing.push((
+                        self.interner.resolve(declaration.name).to_owned(),
+                        self.interner.resolve(assoc.name).to_owned(),
+                    ));
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        missing.sort();
+        missing.dedup();
+        let description = missing
+            .iter()
+            .map(|(trait_name, assoc)| format!("`{trait_name}::{assoc}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.error(
+            codes::E3130,
+            span,
+            format!("this trait object does not determine {description}"),
+        )
+        .help("write the binding in the `dyn` type, as in `dyn Trait<Name = Type>`")
+        .emit();
+    }
+
+    /// Resolves the associated-type name of a qualified path.
+    ///
+    /// The name must belong to the named trait itself; an associated type of a
+    /// supertrait is reached by naming the supertrait, so the diagnostic says
+    /// which trait declares it.
+    fn resolve_assoc_type_name(
+        &mut self,
+        trait_def: DefId,
+        name: Symbol,
+        name_span: Span,
+        trait_symbol: Symbol,
+    ) -> Option<DefId> {
+        if let Some(assoc) = self.assoc_def_of(trait_def, name) {
+            return Some(assoc);
+        }
+        let trait_name = self.interner.resolve(trait_symbol).to_owned();
+        let assoc_name = self.interner.resolve(name).to_owned();
+        if let Some(owner) = self.supertrait_declaring(trait_def, name) {
+            let owner = self
+                .interner
+                .resolve(self.hir.definitions().name(owner))
+                .to_owned();
+            self.error(
+                codes::E3125,
+                name_span,
+                format!(
+                    "the trait `{trait_name}` does not declare the associated type `{assoc_name}`"
+                ),
+            )
+            .help(format!(
+                "`{assoc_name}` belongs to the supertrait `{owner}`; write `<Type as {owner}>::{assoc_name}`"
+            ))
+            .emit();
+        } else {
+            self.error(
+                codes::E3125,
+                name_span,
+                format!(
+                    "the trait `{trait_name}` does not declare the associated type `{assoc_name}`"
+                ),
+            )
+            .help("check the spelling against the trait declaration")
+            .emit();
+        }
+        None
+    }
+
+    /// Lowers `Self::Name` into the projection the context selects.
+    ///
+    /// Inside a trait, `Self` is the declaring trait's own parameter. Inside an
+    /// implementation member or definition, `Self` is the concrete type and the
+    /// candidate is the implementation's principal trait.
+    fn lower_self_projection(&mut self, segment: &PathSegment, span: Span) -> TyId {
+        if let Some(trait_ref) = self.current_impl_trait {
+            let candidates = self.trait_refs_with_supertraits(trait_ref);
+            return self.lower_projection_from(candidates, segment, span);
+        }
+        let Some(param) = self.generic_scope_param(self.self_symbol) else {
+            self.error(
+                codes::E2059,
+                span,
+                "`Self` is only allowed in a trait or impl context",
+            )
+            .help("write the concrete type instead")
+            .emit();
+            return self.hir.ty_ctxt_mut().error_ty();
+        };
+        let owner = self.hir.ty_ctxt().param_data(param).owner;
+        let Some(trait_ref) = self.trait_ref_for_owner(owner, param) else {
+            let name = self.interner.resolve(segment.name);
+            self.error(
+                codes::E3129,
+                span,
+                format!("cannot resolve the associated type `{name}`"),
+            )
+            .help("`Self` is not the `Self` of a trait here")
+            .emit();
+            return self.hir.ty_ctxt_mut().error_ty();
+        };
+        let candidates = self.trait_refs_with_supertraits(trait_ref);
+        self.lower_projection_from(candidates, segment, span)
+    }
+
+    /// Builds the trait reference a trait's own `Self` parameter stands for.
+    fn trait_ref_for_owner(&self, owner: DefId, self_param: ParamTyId) -> Option<TraitRef> {
+        if !matches!(self.hir.definitions().kind(owner), seal_def::DefKind::Trait) {
+            return None;
+        }
+        let generics = self.hir.generics(owner)?;
+        let arguments: Vec<TyId> = generics
+            .params
+            .iter()
+            .filter(|parameter| !parameter.is_self)
+            .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+            .collect();
+        Some(TraitRef::new(
+            owner,
+            self.hir.ty_ctxt().param_ty(self_param),
+            self.hir.ty_ctxt().substs(&arguments),
+        ))
+    }
+
+    /// Lowers `T::Name` for a generic parameter `T`.
+    fn lower_param_projection(
+        &mut self,
+        param: ParamTyId,
+        segment: &PathSegment,
+        span: Span,
+    ) -> TyId {
+        let owner = self.hir.ty_ctxt().param_data(param).owner;
+        let env = self.hir.param_env(owner);
+        let mut candidates = Vec::new();
+        for bound in env.bounds(param) {
+            let seal_ty::Bound::Trait(trait_ref) = bound else {
+                continue;
+            };
+            for candidate in self.trait_refs_with_supertraits(*trait_ref) {
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+        }
+        self.lower_projection_from(candidates, segment, span)
+    }
+
+    /// Returns `true` when the written type is a projection, before lowering.
+    ///
+    /// An implementation header is lowered before any bound is in scope, so a
+    /// projection written there cannot be resolved. Detecting it in the syntax is
+    /// what lets the header report the placement error with the argument's own
+    /// span instead of a resolution error caused by the ordering.
+    pub(super) fn syntax_contains_projection(&self, ty: TypeId) -> bool {
+        let ast = self.ast;
+        match &ast.ty(ty).kind {
+            TypeKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                args,
+                ..
+            } => {
+                self.syntax_contains_projection(*self_ty)
+                    || trait_path.args.as_ref().is_some_and(|args| {
+                        args.args
+                            .iter()
+                            .any(|argument| self.syntax_contains_projection(*argument))
+                    })
+                    || args.as_ref().is_some_and(|args| {
+                        args.args
+                            .iter()
+                            .any(|argument| self.syntax_contains_projection(*argument))
+                    })
+            }
+            TypeKind::PathMulti {
+                root,
+                root_span,
+                args,
+                segments,
+            } => {
+                let single_segment = segments.len() == 1 && args.is_none();
+                let base_is_type = *root == self.self_symbol
+                    || self.generic_scope_param(*root).is_some()
+                    || (self.type_exists(*root) && self.module_named(*root, *root_span).is_none());
+                (single_segment && base_is_type)
+                    || segments.iter().any(|segment| {
+                        segment.args.as_ref().is_some_and(|args| {
+                            args.args
+                                .iter()
+                                .any(|argument| self.syntax_contains_projection(*argument))
+                        })
+                    })
+            }
+            TypeKind::Pointer { pointee, .. } | TypeKind::RawPointer { pointee, .. } => {
+                self.syntax_contains_projection(*pointee)
+            }
+            TypeKind::Array { element, .. } | TypeKind::Slice { element } => {
+                self.syntax_contains_projection(*element)
+            }
+            TypeKind::Tuple(elements) => elements
+                .iter()
+                .any(|element| self.syntax_contains_projection(*element)),
+            TypeKind::Path(path) => path.args.as_ref().is_some_and(|args| {
+                args.args
+                    .iter()
+                    .any(|argument| self.syntax_contains_projection(*argument))
+            }),
+            TypeKind::Dyn(path) => path.args.as_ref().is_some_and(|args| {
+                args.args
+                    .iter()
+                    .any(|argument| self.syntax_contains_projection(*argument))
+                    || args
+                        .bindings
+                        .iter()
+                        .any(|binding| self.syntax_contains_projection(binding.ty))
+            }),
+            TypeKind::FnPtr { params, ret, .. } | TypeKind::FnSig { params, ret, .. } => {
+                params
+                    .iter()
+                    .any(|parameter| self.syntax_contains_projection(*parameter))
+                    || ret.is_some_and(|ret| self.syntax_contains_projection(ret))
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when `ty` names an associated-type projection anywhere.
+    ///
+    /// An implementation's identity must not depend on a type that is only known
+    /// after an implementation is selected, so the impl header is the one place
+    /// that rejects a projection outright. The walk follows the type's structure
+    /// and never expands an aggregate's fields, so a recursive declaration cannot
+    /// make it loop.
+    pub(super) fn type_contains_projection(&self, ty: TyId) -> bool {
+        let tcx = self.hir.ty_ctxt();
+        match tcx.kind(ty) {
+            TyKind::Projection { .. } => true,
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+                self.type_contains_projection(pointee)
+            }
+            TyKind::Array { element, .. } | TyKind::Slice { element } => {
+                self.type_contains_projection(element)
+            }
+            TyKind::Tuple(tuple) => tcx
+                .tuple_elements(tuple)
+                .into_iter()
+                .any(|element| self.type_contains_projection(element)),
+            TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => tcx
+                .substs_args(args)
+                .into_iter()
+                .any(|argument| self.type_contains_projection(argument)),
+            TyKind::FnPtr(id) => {
+                let definition = tcx.fn_ptr_def(id);
+                definition
+                    .params
+                    .iter()
+                    .any(|parameter| self.type_contains_projection(*parameter))
+                    || self.type_contains_projection(definition.ret)
+            }
+            TyKind::FnSig(id) => {
+                let signature = tcx.fn_sig(id);
+                signature
+                    .params
+                    .iter()
+                    .any(|parameter| self.type_contains_projection(*parameter))
+                    || self.type_contains_projection(signature.ret)
+            }
+            _ => false,
+        }
+    }
+
+    /// Reports `Type::Name` written over a concrete type.
+    ///
+    /// A concrete base does not name its trait: `Bytes::Item` would have to pick
+    /// an implementation, and the trait's arguments are only known from that
+    /// implementation. Only `Self`, a generic parameter, and the qualified form
+    /// carry enough information, so this reports the fix instead of guessing.
+    fn lower_type_base_projection(
+        &mut self,
+        root: Symbol,
+        root_span: Span,
+        args: Option<&seal_ast::GenericArgs>,
+        segment: &PathSegment,
+        span: Span,
+    ) -> TyId {
+        let name = self.interner.resolve(segment.name);
+        let base = self.interner.resolve(root).to_owned();
+        let _ = root_span;
+        let _ = args;
+        self.error(
+            codes::E3129,
+            span,
+            format!("cannot resolve the associated type `{name}` through `{base}`"),
+        )
+        .help(format!(
+            "write `<{base} as Trait>::{name}` to name the trait explicitly"
+        ))
+        .emit();
+        self.hir.ty_ctxt_mut().error_ty()
+    }
+
+    /// Selects the unique trait reference that declares the segment's name.
+    fn lower_projection_from(
+        &mut self,
+        candidates: Vec<TraitRef>,
+        segment: &PathSegment,
+        span: Span,
+    ) -> TyId {
+        let name = segment.name;
+        if let Some(args) = &segment.args
+            && (!args.args.is_empty() || !args.bindings.is_empty())
+        {
+            self.error(
+                codes::E3123,
+                args.span,
+                "a generic associated type is not supported",
+            )
+            .help("remove the argument list; the form is reserved for a later language item")
+            .emit();
+        }
+        let mut declaring: Vec<(TraitRef, DefId)> = Vec::new();
+        for candidate in candidates {
+            let Some(assoc) = self.assoc_def_of(candidate.trait_def, name) else {
+                continue;
+            };
+            if declaring.iter().any(|(existing, _)| *existing == candidate) {
+                continue;
+            }
+            declaring.push((candidate, assoc));
+        }
+        match declaring.as_slice() {
+            [(trait_ref, assoc)] => {
+                self.hir
+                    .ty_ctxt()
+                    .projection_ty(*assoc, trait_ref.self_ty, trait_ref.args)
+            }
+            [] => {
+                // A placement error already named the projection; reporting that it
+                // does not resolve would be a second diagnostic for one mistake.
+                if self.suppress_projection_errors {
+                    return self.hir.ty_ctxt_mut().error_ty();
+                }
+                let text = self.interner.resolve(name).to_owned();
+                let nearest = self.describe_traits_declaring(name);
+                let mut diagnostic = self.error(
+                    codes::E3129,
+                    span,
+                    format!("cannot resolve the associated type `{text}`"),
+                );
+                if let Some(nearest) = nearest {
+                    diagnostic =
+                        diagnostic.help(format!("no visible trait declares `{text}`; {nearest}"));
+                } else {
+                    diagnostic = diagnostic.help(format!(
+                        "no visible trait declares `{text}`; write `<Type as Trait>::{text}` with the trait that does"
+                    ));
+                }
+                diagnostic.emit();
+                self.hir.ty_ctxt_mut().error_ty()
+            }
+            found => {
+                let text = self.interner.resolve(name).to_owned();
+                let mut names: Vec<String> = found
+                    .iter()
+                    .map(|(trait_ref, _)| {
+                        self.interner
+                            .resolve(self.hir.definitions().name(trait_ref.trait_def))
+                            .to_owned()
+                    })
+                    .collect();
+                names.sort();
+                self.error(
+                    codes::E3129,
+                    span,
+                    format!("the associated type `{text}` is ambiguous"),
+                )
+                .help(format!(
+                    "several visible traits declare `{text}`: {}; write `<Type as Trait>::{text}`",
+                    names.join(", ")
+                ))
+                .emit();
+                self.hir.ty_ctxt_mut().error_ty()
+            }
+        }
+    }
+
+    /// Returns `trait_ref` and every supertrait instantiated through it.
+    fn trait_refs_with_supertraits(&self, trait_ref: TraitRef) -> Vec<TraitRef> {
+        let mut refs = Vec::new();
+        let mut seen = FxHashSet::default();
+        self.collect_supertrait_refs(trait_ref, &mut refs, &mut seen);
+        refs
+    }
+
+    fn collect_supertrait_refs(
+        &self,
+        trait_ref: TraitRef,
+        refs: &mut Vec<TraitRef>,
+        seen: &mut FxHashSet<TraitRef>,
+    ) {
+        if !seen.insert(trait_ref) {
+            return;
+        }
+        refs.push(trait_ref);
+        let Some(declaration) = self.hir.ty_ctxt().trait_def(trait_ref.trait_def) else {
+            return;
+        };
+        for supertrait in &declaration.supertraits {
+            if let Some(instantiated) = self
+                .hir
+                .ty_ctxt()
+                .instantiate_supertrait(*supertrait, trait_ref)
+            {
+                self.collect_supertrait_refs(instantiated, refs, seen);
+            }
+        }
+    }
+
+    /// Returns every trait visible in this module that declares `name`.
+    ///
+    /// The list is ordered by trait name so a diagnostic is deterministic.
+    fn traits_declaring(&self, name: Symbol) -> Vec<DefId> {
+        let mut found: Vec<(String, DefId)> = Vec::new();
+        let mut definitions: Vec<DefId> = self.traits.values().copied().collect();
+        definitions.extend(self.builtin_traits.values().copied());
+        for definition in definitions {
+            if self.assoc_def_of(definition, name).is_none() {
+                continue;
+            }
+            found.push((
+                self.interner
+                    .resolve(self.hir.definitions().name(definition))
+                    .to_owned(),
+                definition,
+            ));
+        }
+        found.sort();
+        found.dedup();
+        found
+            .into_iter()
+            .map(|(_, definition)| definition)
+            .collect()
+    }
+
+    /// Names the traits that declare `name`, when any do.
+    fn describe_traits_declaring(&self, name: Symbol) -> Option<String> {
+        let mut names: Vec<String> = self
+            .traits_declaring(name)
+            .into_iter()
+            .map(|trait_def| {
+                self.interner
+                    .resolve(self.hir.definitions().name(trait_def))
+                    .to_owned()
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "{} declare it",
+                names
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        }
+    }
+
     /// Lowers a type name that resolved to `definition`.
     fn lower_type_definition(
         &mut self,
@@ -404,6 +1000,7 @@ impl Lowering<'_> {
         opaque_allowed: bool,
     ) -> TyId {
         self.warn_deprecated(definition, name_span);
+        self.reject_assoc_bindings(args, "on a type path");
         if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
             return self.lower_type_alias_use(definition, args, name_span, span);
         }

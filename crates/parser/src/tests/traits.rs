@@ -5,6 +5,56 @@ use seal_ast::{ItemKind, TypeKind};
 use super::support::{Fixture, parse_clean};
 
 #[test]
+fn a_trait_records_associated_types_alongside_methods() {
+    let (fixture, ast) = parse_clean(
+        "trait Container { \
+             type Item; \
+             type Index: Copy; \
+             func first(self: *Self) -> Self::Item; \
+         }",
+    );
+    let ItemKind::Trait(declaration) = &ast.item(ast.program().items()[0]).kind else {
+        panic!("expected a trait item");
+    };
+    assert_eq!(declaration.assoc_types.len(), 2);
+    assert_eq!(declaration.methods.len(), 1);
+    let ItemKind::AssocTypeDecl(item) = &ast.item(declaration.assoc_types[0]).kind else {
+        panic!("expected an associated type declaration");
+    };
+    assert_eq!(fixture.symbol(item.name), "Item");
+    assert!(item.bounds.is_empty());
+    assert!(item.default.is_none());
+    let ItemKind::AssocTypeDecl(index) = &ast.item(declaration.assoc_types[1]).kind else {
+        panic!("expected an associated type declaration");
+    };
+    assert_eq!(fixture.symbol(index.name), "Index");
+    assert_eq!(index.bounds.len(), 1);
+}
+
+#[test]
+fn a_generic_associated_type_is_rejected_and_recovered() {
+    let fixture = Fixture::new("trait Container { type Item<T>; func first(self: *Self) -> i32; }");
+    let _ = fixture.parse();
+    fixture.expect("E3123", "generic associated type is not supported");
+}
+
+#[test]
+fn an_associated_type_without_a_semicolon_recovers_at_the_next_item() {
+    let fixture = Fixture::new("trait Container { type Item func first(self: *Self) -> i32; }");
+    let ast = fixture.parse();
+    let ItemKind::Trait(declaration) = &ast.item(ast.program().items()[0]).kind else {
+        panic!("expected a trait item");
+    };
+    assert_eq!(declaration.assoc_types.len(), 1);
+    assert_eq!(declaration.methods.len(), 1);
+    assert!(
+        fixture.codes().contains(&"E1002".to_owned()),
+        "the missing `;` is reported: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
 fn traits_group_signatures_and_reify_self() {
     let (fixture, ast) = parse_clean(
         "struct Circle { radius: i32 } \

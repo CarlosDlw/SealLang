@@ -22,6 +22,18 @@ fn a_const_function_returns_its_value() {
 }
 
 #[test]
+fn an_associated_type_is_its_concrete_type_when_evaluated() {
+    let fixture = clean(
+        "trait Container { type Item; } \
+         struct Bytes { value: i32 } \
+         impl Container for Bytes { type Item = i32; } \
+         const func read() -> <Bytes as Container>::Item { 42 } \
+         const RESULT: i32 = read();",
+    );
+    assert_eq!(int(&fixture, "RESULT"), 42);
+}
+
+#[test]
 fn const_functions_call_each_other() {
     let fixture = clean(
         "const func increment(value: i32) -> i32 { value + 1 } \

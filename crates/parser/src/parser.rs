@@ -1,8 +1,8 @@
 //! Parser state, token access, diagnostics, and top-level items.
 
 use seal_ast::{
-    Ast, AstBuilder, Attribute, ConstDecl, EnumDecl, ExprId, ExprKind, FieldDeclId, FnDecl,
-    GenericParams, ImplDecl, ItemId, ItemKind, Modifiers, ParamId, StaticDecl, TraitDecl,
+    AssocTypeDecl, Ast, AstBuilder, Attribute, ConstDecl, EnumDecl, ExprId, ExprKind, FieldDeclId,
+    FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Modifiers, ParamId, StaticDecl, TraitDecl,
     TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl, TypeId, TypeKind, UnionDecl, VariantDeclId,
     VariantFieldList, Visibility,
 };
@@ -12,6 +12,19 @@ use seal_error_codes::ErrorCode;
 use seal_lexer::{Lexed, Token, TokenKind, Trivia, TriviaKind};
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
+
+/// Which item body an associated type belongs to.
+///
+/// A trait declares an associated type; an implementation defines it. The
+/// parser uses the owner only to choose the diagnostic for the form that does not
+/// belong there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssocOwner {
+    /// A `type` item inside a trait body.
+    Trait,
+    /// A `type` item inside an implementation body.
+    Impl,
+}
 
 /// The name, type, and initializer of one `const` or `static` declaration.
 pub(crate) struct ValueDecl {
@@ -773,6 +786,7 @@ impl<'a> Parser<'a> {
         let _ = self.expect(TokenKind::LBrace, "`{` after the impl type");
 
         let mut functions = Vec::new();
+        let mut assoc_types = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let docs = self.take_docs();
@@ -800,6 +814,13 @@ impl<'a> Parser<'a> {
                 .help("declare external items at file scope")
                 .emit();
                 self.skip_declaration();
+            } else if self.at_name("type") {
+                self.item_modifiers = method_modifiers;
+                let assoc = self.parse_assoc_type(AssocOwner::Impl);
+                self.builder.set_item_docs(assoc, docs);
+                self.builder.set_item_attributes(assoc, method_attributes);
+                assoc_types.push(assoc);
+                self.skip_trivia_through(self.previous_span());
             } else if self.at(TokenKind::Func) {
                 let start = self.current_span();
                 self.item_modifiers = method_modifiers;
@@ -895,6 +916,7 @@ impl<'a> Parser<'a> {
                 trait_ref,
                 where_clause,
                 functions,
+                assoc_types,
             }),
             span,
             modifiers,
@@ -924,6 +946,7 @@ impl<'a> Parser<'a> {
         let _ = self.expect(TokenKind::LBrace, "`{` after the trait name");
 
         let mut methods = Vec::new();
+        let mut assoc_types = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let docs = self.take_docs();
@@ -944,6 +967,12 @@ impl<'a> Parser<'a> {
                 .help("declare external items at file scope")
                 .emit();
                 self.skip_declaration();
+            } else if self.at_name("type") {
+                let assoc = self.parse_assoc_type(AssocOwner::Trait);
+                self.builder.set_item_docs(assoc, docs);
+                self.builder.set_item_attributes(assoc, method_attributes);
+                assoc_types.push(assoc);
+                self.skip_trivia_through(self.previous_span());
             } else if self.at(TokenKind::Func) {
                 let method = self.parse_trait_method(false, self.current_span());
                 self.builder.set_item_docs(method, docs);
@@ -1006,6 +1035,103 @@ impl<'a> Parser<'a> {
                 supertraits,
                 where_clause,
                 methods,
+                assoc_types,
+            }),
+            span,
+            modifiers,
+        )
+    }
+
+    /// Parses one associated-type item.
+    ///
+    /// A trait writes `type Name [: Bounds];` and an implementation writes
+    /// `type Name = Type;`. The invalid form on each side is reported here, but
+    /// the item is still recorded so lowering can publish a declaration and keep
+    /// going. Both forms are stored in the same node, which is what makes the
+    /// duplicate and missing checks able to see every definition.
+    fn parse_assoc_type(&mut self, owner: AssocOwner) -> ItemId {
+        let start = self.current_span();
+        self.bump();
+        let (name, name_span) = self.expect_ident("an associated type name");
+        let generics = self.parse_generic_params();
+        if !generics.params.is_empty() {
+            self.error(
+                codes::E3123,
+                generics.span,
+                "a generic associated type is not supported",
+            )
+            .help("remove the parameter list; the form is reserved for a later language item")
+            .emit();
+        }
+        let bounds = if self.eat(TokenKind::Colon) {
+            self.parse_bounds()
+        } else {
+            Vec::new()
+        };
+        let default = if self.eat(TokenKind::Eq) {
+            Some(self.parse_type())
+        } else {
+            None
+        };
+
+        match owner {
+            AssocOwner::Trait => {
+                if let Some(default) = default {
+                    let ty_span = self.builder.ast().ty(default).span;
+                    self.error(
+                        codes::E3123,
+                        ty_span,
+                        "an associated type declaration cannot have a definition",
+                    )
+                    .help("remove `= Type`; each implementation supplies the definition")
+                    .emit();
+                }
+            }
+            AssocOwner::Impl => {
+                if default.is_none() {
+                    let found = self.describe(self.current_kind());
+                    self.error(
+                        codes::E1002,
+                        self.current_span(),
+                        format!(
+                            "expected `=` and the definition type after the associated type name, found {found}"
+                        ),
+                    )
+                    .help("write `type Name = Type;` in an implementation")
+                    .emit();
+                }
+                if !bounds.is_empty() {
+                    self.error(
+                        codes::E3123,
+                        start.cover(self.previous_span()),
+                        "an associated type definition cannot repeat the declared bounds",
+                    )
+                    .help("remove the bounds; write them on the declaration in the trait")
+                    .emit();
+                }
+            }
+        }
+
+        if !self.eat(TokenKind::Semicolon) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `;` after the associated type, found {found}"),
+            )
+            .help("end the associated type with `;`")
+            .emit();
+        }
+
+        let span = start.cover(self.previous_span());
+        let modifiers = std::mem::take(&mut self.item_modifiers);
+        self.builder.push_item_with_modifiers(
+            ItemKind::AssocTypeDecl(AssocTypeDecl {
+                name,
+                name_span,
+                generics,
+                bounds,
+                default,
             }),
             span,
             modifiers,

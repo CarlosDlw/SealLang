@@ -630,6 +630,12 @@ pub(crate) fn resolve_fn_trait(
                 ty: trait_ref.self_ty,
             })
         }
+        // A projection here means the caller's type was never normalized, so the
+        // self type names no callee at all. It is not a missing implementation of
+        // a known type, and reporting it as one would hide the real defect.
+        TyKind::Projection { .. } => Err(MonoError::ProjectionSelfType {
+            self_type: display_type(tcx, interner, trait_ref.self_ty),
+        }),
         _ => Err(missing()),
     }
 }

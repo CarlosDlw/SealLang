@@ -57,11 +57,44 @@ pub struct GenericParamDecl {
 }
 
 /// The `<...>` type arguments written after a type or trait name.
+///
+/// A trait path may also bind associated types with `Name = Type`. The bindings
+/// are kept beside the positional arguments, because they are not type
+/// arguments and must not change the argument count.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericArgs {
-    /// Arguments in source order.
+    /// Positional type arguments in source order.
     pub args: Vec<TypeId>,
+    /// Associated-type bindings in source order.
+    pub bindings: Vec<AssocBinding>,
     /// The span from `<` through the matching `>`.
+    pub span: Span,
+}
+
+impl GenericArgs {
+    /// Creates an argument list with no associated-type bindings.
+    pub fn new(args: Vec<TypeId>, span: Span) -> Self {
+        Self {
+            args,
+            bindings: Vec::new(),
+            span,
+        }
+    }
+}
+
+/// One `Name = Type` binding written in a trait path's argument list.
+///
+/// The binding is legal only on a trait path: in a bound, a supertrait, an
+/// impl header, or a `dyn` type. Lowering rejects it everywhere else.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssocBinding {
+    /// The associated type name.
+    pub name: Symbol,
+    /// The span of the name, for diagnostics that point at it.
+    pub name_span: Span,
+    /// The bound type, lowered in the declaration's scope.
+    pub ty: TypeId,
+    /// The span from the name through the type.
     pub span: Span,
 }
 

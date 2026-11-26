@@ -2,7 +2,85 @@
 
 use seal_ast::{ExprKind, ItemKind, TypeKind};
 
-use super::support::{body, parse_clean};
+use super::support::{Fixture, body, parse_clean};
+
+#[test]
+fn an_impl_records_body_definitions_and_header_bindings() {
+    let (fixture, ast) = parse_clean(
+        "struct Bytes { value: u8 } \
+         trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+         impl Container<Item = u8> for Bytes { \
+             func first(self: *Bytes) -> u8 { (*self).value } \
+         } \
+         impl Container for Bytes { \
+             type Item = u8; \
+             func first(self: *Bytes) -> u8 { (*self).value } \
+         }",
+    );
+    let ItemKind::Impl(header) = &ast.item(ast.program().items()[2]).kind else {
+        panic!("expected an impl block");
+    };
+    assert!(header.assoc_types.is_empty());
+    let trait_ref = header.trait_ref.as_ref().expect("the impl names a trait");
+    let args = trait_ref.args.as_ref().expect("the header binds a type");
+    assert_eq!(args.bindings.len(), 1);
+    assert_eq!(fixture.symbol(args.bindings[0].name), "Item");
+
+    let ItemKind::Impl(body_form) = &ast.item(ast.program().items()[3]).kind else {
+        panic!("expected an impl block");
+    };
+    assert_eq!(body_form.assoc_types.len(), 1);
+    let ItemKind::AssocTypeDecl(definition) = &ast.item(body_form.assoc_types[0]).kind else {
+        panic!("expected an associated type definition");
+    };
+    assert_eq!(fixture.symbol(definition.name), "Item");
+    assert!(definition.default.is_some());
+}
+
+#[test]
+fn an_impl_definition_with_bounds_is_rejected() {
+    let fixture = Fixture::new(
+        "struct Bytes { value: u8 } \
+         trait Container { type Item; } \
+         impl Container for Bytes { type Item: Copy = u8; }",
+    );
+    let _ = fixture.parse();
+    fixture.expect(
+        "E3123",
+        "an associated type definition cannot repeat the declared bounds",
+    );
+}
+
+#[test]
+fn an_impl_definition_without_a_type_recovers() {
+    let fixture = Fixture::new(
+        "struct Bytes { value: u8 } \
+         trait Container { type Item; } \
+         impl Container for Bytes { type Item; }",
+    );
+    let _ = fixture.parse();
+    assert!(
+        fixture.codes().contains(&"E1002".to_owned()),
+        "the missing `=` is reported: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
+fn an_inherent_impl_parses_its_associated_type_for_lowering() {
+    let (fixture, ast) = parse_clean("struct Bytes { value: u8 } impl Bytes { type Item = u8; }");
+    let ItemKind::Impl(declaration) = &ast.item(ast.program().items()[1]).kind else {
+        panic!("expected an impl block");
+    };
+    assert!(declaration.trait_ref.is_none());
+    assert_eq!(declaration.assoc_types.len(), 1);
+    assert_eq!(
+        fixture
+            .text(ast.item(declaration.assoc_types[0]).span)
+            .trim_start(),
+        "type Item = u8;"
+    );
+}
 
 #[test]
 fn impl_blocks_group_functions_under_a_type() {

@@ -12,7 +12,7 @@ use seal_span::Span;
 use seal_symbol::Symbol;
 use seal_ty::{AdtKind, GenericSignature, RefKind, TraitRef, TyId, TyKind};
 
-use super::Lowering;
+use super::{ItemRef, Lowering};
 use crate::generics::InherentImpl;
 use crate::{Protocol, ReceiverKind};
 
@@ -41,11 +41,44 @@ pub(super) struct TraitMethodSig {
 
 /// One `impl Trait for Type` block waiting for signature validation.
 pub(super) struct PendingTraitImpl {
+    pub(super) impl_def: DefId,
     pub(super) trait_ref: TraitRef,
     pub(super) self_ty: TyId,
     pub(super) span: Span,
     /// The functions in source order, as `(definition, name)`.
     pub(super) functions: Vec<(DefId, Symbol)>,
+}
+
+/// One trait implementation whose associated-type definitions are deferred.
+///
+/// The definitions are collected with the header but lowered after every type
+/// declaration exists, because a right-hand side may name a struct, enum, or
+/// alias whose semantic form is only built in a later pass.
+pub(super) struct PendingImplAssoc {
+    /// The implementation the definitions belong to.
+    pub(super) impl_def: DefId,
+    /// The file that owns the definition syntax.
+    pub(super) file: usize,
+    /// The trait the implementation provides.
+    pub(super) trait_ref: TraitRef,
+    /// The type that plays the role of `Self`.
+    pub(super) self_ty: TyId,
+    /// The definitions in source order.
+    pub(super) entries: Vec<PendingAssocDef>,
+}
+
+/// One associated type an implementation supplies, in either spelling.
+pub(super) struct PendingAssocDef {
+    /// The name as written.
+    pub(super) name: Symbol,
+    /// The span of the name, for diagnostics that point at it.
+    pub(super) name_span: Span,
+    /// The body item, when the definition is written as an item.
+    pub(super) item: Option<ItemRef>,
+    /// The body definition's right-hand side and span.
+    pub(super) definition: Option<(seal_ast::TypeId, Span)>,
+    /// The header binding's right-hand side and span.
+    pub(super) binding: Option<(seal_ast::TypeId, Span)>,
 }
 
 /// One implementation function's signature after `Self` substitution.
@@ -303,12 +336,93 @@ impl Lowering<'_> {
             self.hir.insert_trait_name(name, definition);
         }
 
+        // Associated types are registered first: a method signature may name
+        // `Self::Name`, and resolving that projection reads this registry.
+        self.collect_trait_assoc_types(definition, item_id);
         let mut order = Vec::with_capacity(methods.len());
         let mut seen: FxHashMap<Symbol, Span> = FxHashMap::default();
         for method in methods {
             self.collect_trait_method(definition, method, &mut seen, &mut order);
         }
         self.trait_method_order.insert(definition, order);
+    }
+
+    /// Registers the associated types a trait declares, in declaration order.
+    ///
+    /// A name is shared with the method namespace: `type Item` and `func Item`
+    /// would make `Trait::Item` ambiguous, so one name may be only one of them.
+    fn collect_trait_assoc_types(&mut self, trait_def: DefId, item_id: ItemId) {
+        let assoc_items = match &self.ast.item(item_id).kind {
+            ItemKind::Trait(declaration) => declaration.assoc_types.clone(),
+            _ => return,
+        };
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(trait_def));
+        let mut order = Vec::with_capacity(assoc_items.len());
+        let mut seen: FxHashMap<Symbol, Span> = FxHashMap::default();
+        for assoc_item in assoc_items {
+            let ItemKind::AssocTypeDecl(declaration) = &self.ast.item(assoc_item).kind else {
+                continue;
+            };
+            let (name, name_span) = (declaration.name, declaration.name_span);
+            let span = self.ast.item(assoc_item).span;
+            if let Some(first) = seen.get(&name).copied() {
+                self.error(
+                    codes::E3124,
+                    name_span,
+                    format!(
+                        "the trait `{trait_name}` declares `{}` twice",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .secondary(first, "first declared here")
+                .help("give the associated type a distinct name")
+                .emit();
+                continue;
+            }
+            if let Some(method) = self.trait_methods.get(&(trait_def, name)) {
+                let first_span = self.hir.definitions().get(method.def).name_span;
+                self.error(
+                    codes::E3124,
+                    name_span,
+                    format!(
+                        "the trait `{trait_name}` already has a method named `{}`",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .secondary(first_span, "the method is declared here")
+                .help("give the associated type a distinct name")
+                .emit();
+                continue;
+            }
+            seen.insert(name, name_span);
+            let definition = self.define_item(
+                assoc_item,
+                DefData::new(
+                    DefKind::AssocType,
+                    name,
+                    name_span,
+                    span,
+                    Some(trait_def),
+                    false,
+                ),
+            );
+            self.register_generics(definition, &declaration.generics, Some(trait_def), false);
+            // An associated type has no visibility of its own: it is part of the
+            // trait's surface, so it is exactly as visible as the trait. A public
+            // trait therefore publishes its declarations, and an internal one
+            // keeps them inside the package.
+            let visibility = self.hir.definitions().visibility(trait_def);
+            self.hir
+                .definitions_mut()
+                .set_visibility(definition, visibility);
+            self.trait_assoc_defs.insert((trait_def, name), definition);
+            self.trait_assoc_items
+                .insert((trait_def, name), self.item_ref(assoc_item));
+            order.push(name);
+        }
+        self.trait_assoc_types.insert(trait_def, order);
     }
 
     /// Registers one trait method signature, rejecting duplicate names.
@@ -341,6 +455,25 @@ impl Lowering<'_> {
             )
             .secondary(first_span, "first declared here")
             .help("give each method a distinct name")
+            .emit();
+            return;
+        }
+        if let Some(assoc) = self.trait_assoc_def(trait_def, name) {
+            let first_span = self.hir.definitions().get(assoc).name_span;
+            let trait_name = self
+                .interner
+                .resolve(self.hir.definitions().name(trait_def))
+                .to_owned();
+            self.error(
+                codes::E3124,
+                name_span,
+                format!(
+                    "the trait `{trait_name}` already has an associated type named `{}`",
+                    self.interner.resolve(name)
+                ),
+            )
+            .secondary(first_span, "the associated type is declared here")
+            .help("give the method a distinct name")
             .emit();
             return;
         }
@@ -516,6 +649,24 @@ impl Lowering<'_> {
         let saved = self.self_ty.take();
         let ty = self.lower_type(declaration.self_ty);
         self.self_ty = saved;
+        // Every implementation is keyed by its target type. A projection would
+        // make that key depend on another implementation, so it can never be an
+        // impl target.
+        let ty = if self.type_contains_projection(ty)
+            && !matches!(self.hir.ty_ctxt().kind(ty), TyKind::Error)
+        {
+            let span = self.ast.ty(declaration.self_ty).span;
+            self.error(
+                codes::E3127,
+                span,
+                "an associated type cannot be an impl target",
+            )
+            .help("implement the trait for the concrete type the projection resolves to")
+            .emit();
+            self.hir.ty_ctxt().error_ty()
+        } else {
+            ty
+        };
         self.pop_generic_scope(levels);
         ty
     }
@@ -640,12 +791,16 @@ impl Lowering<'_> {
 
         let levels = self.push_generic_scope(impl_def);
         let saved = self.self_ty.replace(self_ty);
-        let trait_ref = declaration
+        let lowered = declaration
             .trait_ref
             .as_ref()
             .and_then(|path| self.lower_impl_trait_ref(path, self_ty));
         self.self_ty = saved;
         self.pop_generic_scope(levels);
+        let (trait_ref, header_bindings) = match lowered {
+            Some((trait_ref, bindings)) => (Some(trait_ref), bindings),
+            None => (None, Vec::new()),
+        };
 
         if trait_ref.is_some() {
             self.reject_track_caller_trait_methods(declaration);
@@ -777,6 +932,23 @@ impl Lowering<'_> {
             pending.push((definition, name));
         }
 
+        match trait_ref {
+            Some(trait_ref) => {
+                for (function, _) in &pending {
+                    self.impl_trait_of_function.insert(*function, trait_ref);
+                }
+                let entries = self.collect_impl_assoc_types(declaration, header_bindings);
+                self.pending_assoc_defs.push(PendingImplAssoc {
+                    impl_def,
+                    file: self.current_file,
+                    trait_ref,
+                    self_ty,
+                    entries,
+                });
+            }
+            None => self.reject_inherent_assoc_types(declaration),
+        }
+
         let Some(trait_ref) = trait_ref else {
             return;
         };
@@ -792,11 +964,395 @@ impl Lowering<'_> {
                 ));
         }
         self.pending_trait_impls.push(PendingTraitImpl {
+            impl_def,
             trait_ref,
             self_ty,
             span,
             functions: pending,
         });
+    }
+
+    /// Rejects a `type` item written in an inherent impl.
+    ///
+    /// An associated type is part of a trait's contract, so it only exists in a
+    /// trait declaration and in the implementations of that trait. An inherent
+    /// impl has no trait to declare it.
+    fn reject_inherent_assoc_types(&mut self, declaration: &ImplDecl) {
+        for &item_id in &declaration.assoc_types {
+            if !self.item_enabled(item_id) {
+                continue;
+            }
+            let ItemKind::AssocTypeDecl(assoc) = &self.ast.item(item_id).kind else {
+                continue;
+            };
+            let name = self.interner.resolve(assoc.name);
+            self.error(
+                codes::E3123,
+                assoc.name_span,
+                format!("the associated type `{name}` needs a trait"),
+            )
+            .help(
+                "declare it in a trait and define it in `impl Trait for Type`; an inherent impl has no associated types",
+            )
+            .emit();
+        }
+    }
+
+    /// Collects the associated types one trait implementation supplies.
+    ///
+    /// Both spellings are gathered here, without lowering any type: the body item
+    /// and the header binding for the same name become one entry, which is what
+    /// lets the deferred pass report "specified twice" against one place.
+    fn collect_impl_assoc_types(
+        &mut self,
+        declaration: &ImplDecl,
+        header_bindings: Vec<super::paths::HeaderAssocBinding>,
+    ) -> Vec<PendingAssocDef> {
+        let mut entries: Vec<PendingAssocDef> = Vec::new();
+        for &item_id in &declaration.assoc_types {
+            if !self.item_enabled(item_id) {
+                continue;
+            }
+            let ItemKind::AssocTypeDecl(assoc) = &self.ast.item(item_id).kind else {
+                continue;
+            };
+            let name = assoc.name;
+            let entry = match entries.iter_mut().find(|entry| entry.name == name) {
+                Some(entry) => entry,
+                None => {
+                    entries.push(PendingAssocDef {
+                        name,
+                        name_span: assoc.name_span,
+                        item: None,
+                        definition: None,
+                        binding: None,
+                    });
+                    entries.last_mut().expect("the entry was pushed just above")
+                }
+            };
+            if entry.definition.is_some() {
+                let first = entry.name_span;
+                self.error(
+                    codes::E3124,
+                    assoc.name_span,
+                    format!(
+                        "the associated type `{name}` is defined twice",
+                        name = self.interner.resolve(name)
+                    ),
+                )
+                .secondary(first, "first defined here")
+                .help("keep one `type Name = Type;` item for each associated type")
+                .emit();
+                continue;
+            }
+            entry.item = Some(self.item_ref(item_id));
+            if let Some(default) = assoc.default {
+                let span = self.ast.ty(default).span;
+                entry.definition = Some((default, span));
+            }
+        }
+        for binding in header_bindings {
+            // The binding carries its own name: the semantic declaration does not
+            // exist yet while the impl header is lowered.
+            let name = binding.name;
+            match entries.iter_mut().find(|entry| entry.name == name) {
+                Some(entry) => entry.binding = Some((binding.ty, binding.span)),
+                None => entries.push(PendingAssocDef {
+                    name,
+                    name_span: binding.name_span,
+                    item: None,
+                    definition: None,
+                    binding: Some((binding.ty, binding.span)),
+                }),
+            }
+        }
+        entries
+    }
+
+    /// Lowers every associated-type definition of every trait implementation.
+    ///
+    /// Runs after every type declaration is lowered and before the implementation
+    /// contract is validated, so the definition has its final semantic type and
+    /// the validation can still report a missing or unknown name.
+    pub(super) fn lower_impl_assoc_types(&mut self) {
+        let pending = std::mem::take(&mut self.pending_assoc_defs);
+        for implementation in pending {
+            self.lower_one_impl_assoc_types(implementation);
+        }
+    }
+
+    fn lower_one_impl_assoc_types(&mut self, implementation: PendingImplAssoc) {
+        self.enter_file(implementation.file);
+        let impl_def = implementation.impl_def;
+        let trait_ref = implementation.trait_ref;
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(trait_ref.trait_def))
+            .to_owned();
+        let levels = self.push_generic_scope(impl_def);
+        let saved_self = self.self_ty.replace(implementation.self_ty);
+        let saved_trait = self.current_impl_trait.replace(trait_ref);
+
+        let mut definitions: Vec<(DefId, TyId)> = Vec::new();
+        for entry in &implementation.entries {
+            let Some(assoc) = self.assoc_def_of(trait_ref.trait_def, entry.name) else {
+                let name = self.interner.resolve(entry.name);
+                if let Some(owner) = self.supertrait_declaring(trait_ref.trait_def, entry.name) {
+                    let owner = self
+                        .interner
+                        .resolve(self.hir.definitions().name(owner))
+                        .to_owned();
+                    self.error(
+                        codes::E3125,
+                        entry.name_span,
+                        format!(
+                            "the trait `{trait_name}` does not declare the associated type `{name}`"
+                        ),
+                    )
+                    .help(format!(
+                        "`{name}` belongs to the supertrait `{owner}`; implement that trait to \
+                         define it"
+                    ))
+                    .emit();
+                } else {
+                    self.error(
+                        codes::E3125,
+                        entry.name_span,
+                        format!(
+                            "the trait `{trait_name}` does not declare the associated type `{name}`"
+                        ),
+                    )
+                    .help("check the spelling against the trait declaration")
+                    .emit();
+                }
+                continue;
+            };
+            match (entry.definition, entry.binding) {
+                (Some((definition, _)), Some((_, binding_span))) => {
+                    let definition_span = entry
+                        .item
+                        .map(|item| self.ast_of(item).item(item.id).span)
+                        .unwrap_or(entry.name_span);
+                    self.error(
+                        codes::E3124,
+                        definition_span,
+                        format!(
+                            "the associated type `{}` is specified twice",
+                            self.interner.resolve(entry.name)
+                        ),
+                    )
+                    .secondary(binding_span, "the header binding is here")
+                    .help("keep the definition or the header binding, not both")
+                    .emit();
+                    let lowered = self.lower_type(definition);
+                    definitions.push((assoc, lowered));
+                }
+                (Some((definition, _)), None) => {
+                    let lowered = self.lower_type(definition);
+                    definitions.push((assoc, lowered));
+                }
+                (None, Some((binding, _))) => {
+                    let lowered = self.lower_type(binding);
+                    definitions.push((assoc, lowered));
+                }
+                (None, None) => {}
+            }
+        }
+
+        self.report_assoc_cycles(&definitions, trait_ref);
+        self.self_ty = saved_self;
+        self.current_impl_trait = saved_trait;
+        self.pop_generic_scope(levels);
+
+        self.hir
+            .ty_ctxt()
+            .set_trait_impl_assoc_types(impl_def, definitions);
+    }
+
+    /// Reports one `E3129` per cycle among one implementation's definitions.
+    ///
+    /// A definition that reaches itself through another associated type of the
+    /// same implementation never has a type, so normalization would only report
+    /// the cycle later without a span. The dependency is a `Self`-rooted
+    /// projection of the same trait, and the walk is deterministic because the
+    /// definitions keep declaration order.
+    fn report_assoc_cycles(&mut self, definitions: &[(DefId, TyId)], trait_ref: TraitRef) {
+        let mut edges: Vec<Vec<usize>> = vec![Vec::new(); definitions.len()];
+        for (index, (_, ty)) in definitions.iter().enumerate() {
+            let mut dependencies = Vec::new();
+            self.collect_assoc_dependencies(*ty, trait_ref, definitions, &mut dependencies);
+            for dependency in dependencies {
+                if dependency != index && !edges[index].contains(&dependency) {
+                    edges[index].push(dependency);
+                } else if dependency == index {
+                    // A direct self-reference is the smallest cycle.
+                    edges[index].push(dependency);
+                }
+            }
+        }
+
+        let mut reported: Vec<usize> = Vec::new();
+        let mut state = vec![0u8; definitions.len()];
+        for start in 0..definitions.len() {
+            let mut path = Vec::new();
+            self.visit_assoc_cycle(
+                start,
+                &edges,
+                &mut state,
+                &mut path,
+                definitions,
+                &mut reported,
+            );
+        }
+    }
+
+    fn visit_assoc_cycle(
+        &mut self,
+        node: usize,
+        edges: &[Vec<usize>],
+        state: &mut [u8],
+        path: &mut Vec<usize>,
+        definitions: &[(DefId, TyId)],
+        reported: &mut Vec<usize>,
+    ) {
+        if state[node] == 2 {
+            return;
+        }
+        if state[node] == 1 {
+            return;
+        }
+        state[node] = 1;
+        path.push(node);
+        for &next in &edges[node] {
+            if state[next] == 1 {
+                if let Some(position) = path.iter().position(|entry| *entry == next) {
+                    let cycle: Vec<usize> = path[position..].to_vec();
+                    let smallest = cycle.iter().copied().min().unwrap_or(next);
+                    if !reported.contains(&smallest) {
+                        reported.push(smallest);
+                        self.report_assoc_cycle(&cycle, definitions);
+                    }
+                }
+                continue;
+            }
+            self.visit_assoc_cycle(next, edges, state, path, definitions, reported);
+        }
+        path.pop();
+        state[node] = 2;
+    }
+
+    fn report_assoc_cycle(&mut self, cycle: &[usize], definitions: &[(DefId, TyId)]) {
+        let mut names = Vec::with_capacity(cycle.len());
+        for index in cycle {
+            let assoc = definitions[*index].0;
+            names.push(
+                self.interner
+                    .resolve(self.hir.definitions().name(assoc))
+                    .to_owned(),
+            );
+        }
+        let span = self
+            .assoc_declaration_span(definitions[cycle[0]].0)
+            .unwrap_or_else(|| {
+                self.hir
+                    .definitions()
+                    .get(definitions[cycle[0]].0)
+                    .name_span
+            });
+        let mut chain = names.join(" -> ");
+        chain.push_str(" -> ");
+        chain.push_str(&names[0]);
+        self.error(
+            codes::E3129,
+            span,
+            format!("the associated type definition is cyclic: {chain}"),
+        )
+        .help("give at least one of the definitions a type that does not name another associated type")
+        .emit();
+    }
+
+    /// Returns the trait that declares `assoc` while lowering.
+    ///
+    /// The semantic association map is published by `build_trait_definitions`,
+    /// which runs after the implementations are lowered, so the syntactic
+    /// registry is the authority here.
+    fn assoc_declaring_trait(&self, assoc: DefId) -> Option<DefId> {
+        self.trait_assoc_defs
+            .iter()
+            .find(|(_, definition)| **definition == assoc)
+            .map(|((trait_def, _), _)| *trait_def)
+    }
+
+    /// Returns the span of the declaration that introduced `assoc`.
+    fn assoc_declaration_span(&self, assoc: DefId) -> Option<Span> {
+        self.trait_assoc_defs
+            .iter()
+            .find(|(_, definition)| **definition == assoc)
+            .and_then(|(key, _)| self.trait_assoc_items.get(key).copied())
+            .map(|item| self.ast_of(item).item(item.id).span)
+    }
+
+    /// Collects the indices of `definitions` that `ty` depends on.
+    fn collect_assoc_dependencies(
+        &self,
+        ty: TyId,
+        trait_ref: TraitRef,
+        definitions: &[(DefId, TyId)],
+        out: &mut Vec<usize>,
+    ) {
+        let tcx = self.hir.ty_ctxt();
+        match tcx.kind(ty) {
+            TyKind::Projection {
+                assoc,
+                self_ty,
+                args,
+            } => {
+                if self_ty == trait_ref.self_ty
+                    && self.assoc_declaring_trait(assoc) == Some(trait_ref.trait_def)
+                    && let Some(index) = definitions
+                        .iter()
+                        .position(|(candidate, _)| *candidate == assoc)
+                {
+                    out.push(index);
+                }
+                self.collect_assoc_dependencies(self_ty, trait_ref, definitions, out);
+                for argument in tcx.substs_args(args) {
+                    self.collect_assoc_dependencies(argument, trait_ref, definitions, out);
+                }
+            }
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+                self.collect_assoc_dependencies(pointee, trait_ref, definitions, out);
+            }
+            TyKind::Array { element, .. } | TyKind::Slice { element } => {
+                self.collect_assoc_dependencies(element, trait_ref, definitions, out);
+            }
+            TyKind::Tuple(tuple) => {
+                for element in tcx.tuple_elements(tuple) {
+                    self.collect_assoc_dependencies(element, trait_ref, definitions, out);
+                }
+            }
+            TyKind::Adt { args, .. } => {
+                for argument in tcx.substs_args(args) {
+                    self.collect_assoc_dependencies(argument, trait_ref, definitions, out);
+                }
+            }
+            TyKind::Dyn { args, bindings, .. } => {
+                for argument in tcx.substs_args(args) {
+                    self.collect_assoc_dependencies(argument, trait_ref, definitions, out);
+                }
+                for (_, binding) in tcx.bindings_entries(bindings) {
+                    self.collect_assoc_dependencies(binding, trait_ref, definitions, out);
+                }
+            }
+            TyKind::FnPtr(id) => {
+                let definition = tcx.fn_ptr_def(id);
+                for parameter in &definition.params {
+                    self.collect_assoc_dependencies(*parameter, trait_ref, definitions, out);
+                }
+                self.collect_assoc_dependencies(definition.ret, trait_ref, definitions, out);
+            }
+            _ => {}
+        }
     }
 
     /// Defines one function inside an impl block and records its receiver.
@@ -1135,6 +1691,8 @@ impl Lowering<'_> {
                 }
             }
 
+            self.validate_impl_assoc_types(&implementation, &declaration);
+
             for &(function, name) in &implementation.functions {
                 if order.contains(&name) {
                     continue;
@@ -1151,6 +1709,53 @@ impl Lowering<'_> {
                 .help("move it into an inherent `impl` block, or declare it in the trait")
                 .emit();
             }
+        }
+    }
+
+    /// Reports every associated type the implementation leaves undefined.
+    ///
+    /// A definition already validated against the trait's bounds is not re-checked
+    /// here; this pass closes the contract: each declaration needs exactly one
+    /// definition, from either spelling.
+    fn validate_impl_assoc_types(
+        &mut self,
+        implementation: &PendingTraitImpl,
+        declaration: &seal_ty::TraitDef,
+    ) {
+        if declaration.assoc_types.is_empty() {
+            return;
+        }
+        let Some(stored) = self
+            .hir
+            .ty_ctxt()
+            .trait_impls()
+            .into_iter()
+            .find(|candidate| candidate.def == implementation.impl_def)
+        else {
+            return;
+        };
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(declaration.def))
+            .to_owned();
+        let type_name = self.display_ty(implementation.self_ty);
+        for assoc in &declaration.assoc_types {
+            if stored.assoc_ty(assoc.def).is_some() {
+                continue;
+            }
+            let name = self.interner.resolve(assoc.name);
+            self.error(
+                codes::E3126,
+                implementation.span,
+                format!(
+                    "the trait `{trait_name}` requires the associated type `{name}` for `{type_name}`"
+                ),
+            )
+            .help(format!(
+                "add `type {name} = Type;` to this impl block, or bind it in the header as \
+                 `impl {trait_name}<{name} = Type> for {type_name}`"
+            ))
+            .emit();
         }
     }
 
@@ -1349,6 +1954,10 @@ impl Lowering<'_> {
 
         let levels = self.push_generic_scope(function);
         let saved = self.self_ty.replace(self_ty);
+        let saved_trait = std::mem::replace(
+            &mut self.current_impl_trait,
+            self.impl_trait_of_function.get(&function).copied(),
+        );
         let mut implemented = Vec::with_capacity(params.len());
         for &param in &params {
             if self.is_self_parameter(param) {
@@ -1362,6 +1971,7 @@ impl Lowering<'_> {
             None => self.hir.ty_ctxt().unit_ty(),
         };
         self.self_ty = saved;
+        self.current_impl_trait = saved_trait;
         self.pop_generic_scope(levels);
 
         Some(ImplSignature {
@@ -1558,8 +2168,8 @@ impl Lowering<'_> {
                 return Some(format!(
                     "parameter {} has type `{}`, but the trait declares `{}`",
                     index + 1,
-                    self.display_ty(*found),
-                    self.display_ty(*expected)
+                    self.normalized_display(*found),
+                    self.normalized_display(*expected)
                 ));
             }
         }
@@ -1572,16 +2182,38 @@ impl Lowering<'_> {
         } else {
             Some(format!(
                 "the return type is `{}`, but the trait declares `{}`",
-                self.display_ty(found),
-                self.display_ty(expected)
+                self.normalized_display(found),
+                self.normalized_display(expected)
             ))
         }
     }
 
+    /// Compares two signature types after normalization.
+    ///
+    /// A trait signature may name `Self::Name`, and an implementation may write
+    /// the concrete type it chooses. Both describe the same type once the
+    /// projection is resolved, so the comparison normalizes first; the diagnostic
+    /// shows the normalized types, which is what the author needs to see.
     fn trait_types_compatible(&self, expected: TyId, found: TyId) -> bool {
+        let env = seal_ty::ParamEnv::new();
+        let expected = self.hir.ty_ctxt().normalize(expected, &env).ty;
+        let found = self.hir.ty_ctxt().normalize(found, &env).ty;
         expected == found
             || matches!(self.hir.ty_ctxt().kind(expected), TyKind::Error)
             || matches!(self.hir.ty_ctxt().kind(found), TyKind::Error)
+    }
+
+    /// Displays a type after resolving every associated-type projection.
+    ///
+    /// A signature mismatch shows what each side means, not the spelling the
+    /// source used; the projection is only interesting where it stays unresolved.
+    fn normalized_display(&self, ty: TyId) -> String {
+        let normalized = self
+            .hir
+            .ty_ctxt()
+            .normalize(ty, &seal_ty::ParamEnv::new())
+            .ty;
+        self.display_ty(normalized)
     }
 
     pub(super) fn display_ty(&self, ty: TyId) -> String {

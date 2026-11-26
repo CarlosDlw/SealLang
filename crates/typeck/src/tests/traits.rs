@@ -5,7 +5,7 @@ use seal_hir::ExprKind;
 
 use crate::{MethodKind, ReceiverAdjust};
 
-use super::support::{check_clean, check_errors, expr_ty, function, tail, ty_text_with};
+use super::support::{Fixture, check_clean, check_errors, expr_ty, function, tail, ty_text_with};
 
 const SHAPE: &str = "\
 struct Circle { radius: i32 } \
@@ -36,7 +36,128 @@ func call_bound<T: Add>(first: *T, second: T) -> T { first.add(second) }";
 }
 
 #[test]
-fn a_trait_impl_for_a_primitive_provides_a_callable_method() {
+fn a_bound_projection_is_concrete_at_the_call_site_and_rigid_in_the_body() {
+    let source = "\
+        trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { \
+            type Item = u8; \
+            func first(self: *Bytes) -> u8 { (*self).value } \
+        } \
+        func read<T: Container>(value: *T) -> T::Item { value.first() } \
+        func call(value: *Bytes) -> u8 { read(value) }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "read");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "<T as Container>::Item"
+    );
+    let (_, body) = function(&fixture, &hir, "call");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "u8"
+    );
+}
+
+#[test]
+fn a_rigid_projection_is_not_a_concrete_type() {
+    let source = "\
+        trait Container { type Item; } \
+        func read<T: Container>(value: *T) -> u8 { 0 } \
+        func misuse<T: Container>(value: T) -> u8 { value }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.check(64);
+    assert!(!fixture.codes().is_empty(), "the mismatch is reported");
+}
+
+#[test]
+fn a_bound_with_a_binding_is_proven_only_by_the_matching_implementation() {
+    let source = "\
+        trait Container { type Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { type Item = u8; } \
+        func read<T: Container<Item = u8>>(value: *T) { } \
+        func call(value: *Bytes) { read(value) }";
+    let (fixture, hir, _) = check_clean(source);
+    let _ = hir;
+    fixture.assert_clean();
+}
+
+#[test]
+fn a_call_that_violates_a_bound_binding_is_rejected() {
+    let source = "\
+        trait Container { type Item; } \
+        struct Bytes { value: u8 } \
+        impl Container for Bytes { type Item = i32; } \
+        func read<T: Container<Item = u8>>(value: *T) { } \
+        func call(value: *Bytes) { read(value) }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.check(64);
+    assert!(
+        fixture.codes().iter().any(|code| code == "E3039"),
+        "the binding is not satisfied: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
+fn a_projection_over_a_concrete_type_without_an_implementation_is_one_diagnostic() {
+    let source = "\
+        trait Container { type Item; } \
+        struct Bytes { value: u8 } \
+        func read() -> <Bytes as Container>::Item { panic(\"none\") }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.check(64);
+    let codes = fixture.codes();
+    assert_eq!(
+        codes.iter().filter(|code| *code == "E3129").count(),
+        1,
+        "the missing implementation is reported once: {codes:?}"
+    );
+    assert!(
+        !codes.iter().any(|code| code == "E3001"),
+        "the body does not cascade into a mismatch: {codes:?}"
+    );
+}
+
+#[test]
+fn an_implementation_that_violates_a_declared_bound_is_rejected() {
+    let source = "\
+        trait Container { type Item: Copy; } \
+        struct Uncopyable { value: i32 } \
+        impl Container for Uncopyable { type Item = Uncopyable; }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.check(64);
+    fixture.expect("E3128", "does not satisfy `Copy`");
+}
+
+#[test]
+fn an_associated_type_without_a_size_bound_behind_a_pointer_is_accepted() {
+    let source = "\
+        trait Container { type Item: ?Sized; func borrow(self: *Self) -> *Self::Item; } \
+        struct Bytes { value: u32 } \
+        impl Container for Bytes { \
+            type Item = str; \
+            func borrow(self: *Bytes) -> *str { panic(\"sized\") } \
+        } \
+        func read<T: Container>(value: *T) -> *T::Item { value.borrow() }";
+    let (fixture, hir, _) = check_clean(source);
+    let _ = hir;
+    fixture.assert_clean();
+}
+
+#[test]
+fn a_relaxed_associated_type_cannot_be_stored_by_value() {
+    let source = "\
+        trait Container { type Item: ?Sized; } \
+        func read<T: Container>(value: T::Item) -> i32 { 0 }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.check(64);
+    fixture.expect("E3010", "cannot have the unsized type");
+}
+
+#[test]
+fn an_associated_type_for_a_primitive_provides_a_callable_method() {
     let source = "\
         trait Show { func show(self: *Self) -> i32; } \
         impl Show for i32 { func show(self: *i32) -> i32 { *self } } \

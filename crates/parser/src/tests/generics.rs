@@ -887,6 +887,67 @@ fn dyn_function_trait_sugar_reaches_the_tree() {
 }
 
 #[test]
+fn trait_argument_lists_keep_associated_type_bindings() {
+    let (fixture, ast) = parse_clean(
+        "struct Bytes { value: u8 } \
+         trait Container<Meta> { type Item; type Index; } \
+         func read(value: Container<i32, Item = u8, Index = u16,>) {}",
+    );
+    let declaration = function(&ast, 2);
+    let ty = ast.param(declaration.params[0]).ty;
+    let list = args(&ast, ty);
+    assert_eq!(list.args.len(), 1);
+    assert_eq!(list.bindings.len(), 2);
+    assert_eq!(fixture.symbol(list.bindings[0].name), "Item");
+    assert_eq!(fixture.symbol(list.bindings[1].name), "Index");
+    assert_eq!(fixture.text(list.bindings[0].span), "Item = u8");
+}
+
+#[test]
+fn a_binding_may_end_with_a_nested_type_argument_list() {
+    let (fixture, ast) = parse_clean(
+        "struct Bytes { value: u8 } \
+         struct Holder<T> { value: T } \
+         trait Container { type Item; } \
+         func read(value: Container<Item = Holder<Holder<u8>>>) {}",
+    );
+    let declaration = function(&ast, 3);
+    let ty = ast.param(declaration.params[0]).ty;
+    let list = args(&ast, ty);
+    assert_eq!(list.bindings.len(), 1);
+    assert_eq!(
+        fixture.text(list.bindings[0].span),
+        "Item = Holder<Holder<u8>>"
+    );
+}
+
+#[test]
+fn a_bound_in_an_argument_list_is_a_placement_error() {
+    let fixture = Fixture::new(
+        "struct Bytes { value: u8 } \
+         trait Container { type Item; } \
+         func read(value: Container<Item: Copy>) {}",
+    );
+    let _ = fixture.parse();
+    fixture.expect("E3127", "cannot be bounded in an argument list");
+}
+
+#[test]
+fn a_binding_without_a_type_recovers() {
+    let fixture = Fixture::new(
+        "struct Bytes { value: u8 } \
+         trait Container { type Item; } \
+         func read(value: Container<Item =>) {}",
+    );
+    let _ = fixture.parse();
+    assert!(
+        fixture.codes().contains(&"E1002".to_owned()),
+        "the missing type is reported: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
 fn generic_forms_terminate_on_hostile_combinations() {
     for source in [
         "func f<T",

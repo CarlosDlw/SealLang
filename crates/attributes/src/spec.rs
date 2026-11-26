@@ -28,6 +28,8 @@ pub enum AttributeTarget {
     Field,
     /// A trait declaration.
     Trait,
+    /// An associated type declared by a trait or defined by an implementation.
+    AssociatedType,
     /// An impl declaration.
     Impl,
     /// A constant declaration.

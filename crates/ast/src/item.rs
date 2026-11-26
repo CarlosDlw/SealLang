@@ -8,7 +8,7 @@ use crate::attribute::Attribute;
 use crate::extern_item::{ExternBlockDecl, ExternFnDecl, ExternStaticDecl};
 use crate::generics::{GenericParams, TraitPath, WhereClause};
 use crate::id::{
-    BlockId, CfgExprId, ExprId, FieldDeclId, ItemId, ParamId, TupleFieldDeclId, TypeId,
+    BlockId, BoundId, CfgExprId, ExprId, FieldDeclId, ItemId, ParamId, TupleFieldDeclId, TypeId,
     VariantDeclId,
 };
 use crate::modifiers::{Modifiers, Visibility};
@@ -59,6 +59,12 @@ pub enum ItemKind {
     Trait(TraitDecl),
     /// One method signature inside a trait declaration.
     TraitMethod(TraitMethodDecl),
+    /// One associated-type declaration or definition.
+    ///
+    /// The same node covers `type Name;` and `type Name = Type;`: a declaration
+    /// written in a trait body has no definition, and one written in an impl
+    /// body has no bounds. Lowering enforces which form belongs where.
+    AssocTypeDecl(AssocTypeDecl),
     /// A block of declarations sharing one ABI.
     ExternBlock(ExternBlockDecl),
     /// An external function declaration.
@@ -249,6 +255,8 @@ pub struct ImplDecl {
     pub where_clause: WhereClause,
     /// The functions declared in source order.
     pub functions: Vec<ItemId>,
+    /// The associated-type items declared in source order.
+    pub assoc_types: Vec<ItemId>,
 }
 
 /// A trait declaration.
@@ -273,6 +281,8 @@ pub struct TraitDecl {
     pub where_clause: WhereClause,
     /// Method signatures in declaration order.
     pub methods: Vec<ItemId>,
+    /// Associated-type declarations in declaration order.
+    pub assoc_types: Vec<ItemId>,
 }
 
 /// One method signature inside a trait declaration.
@@ -304,6 +314,28 @@ pub struct TraitMethodDecl {
     pub cfg: Option<CfgExprId>,
     /// Deprecation metadata written on the method, when present.
     pub deprecated: Option<Deprecation>,
+}
+
+/// One associated-type declaration or definition.
+///
+/// A trait declares `type Name;` with optional bounds, and an implementation
+/// supplies `type Name = Type;`. Both are recorded here: the declaration's form
+/// is the one without a definition, and the definition's form is the one without
+/// bounds. The parser keeps the invalid combinations represented so lowering can
+/// report them where they were written instead of cascading.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssocTypeDecl {
+    /// The associated type name.
+    pub name: Symbol,
+    /// The span of the name, for diagnostics that point at it.
+    pub name_span: Span,
+    /// Parameters written on the declaration, reserved for generic associated
+    /// types; the parser reports a non-empty list and lowering rejects it.
+    pub generics: GenericParams,
+    /// Bounds written after `:`, in source order.
+    pub bounds: Vec<BoundId>,
+    /// The definition written after `=`, or `None` for a declaration.
+    pub default: Option<TypeId>,
 }
 
 /// A function declaration.

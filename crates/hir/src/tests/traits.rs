@@ -1,7 +1,7 @@
 //! Trait registration, contract validation, and static lookup.
 
 use seal_def::{DefId, DefKind};
-use seal_ty::{Bound, IntTy, RefKind, TyKind};
+use seal_ty::{Bound, IntTy, RefKind, TyKind, UintTy};
 
 use crate::{ExprKind, ReceiverKind, Res, TraitMethodLookup};
 
@@ -812,4 +812,307 @@ impl Value for Point { const func get(self: *Point) -> i32 { (*self).x } }";
         "E1016",
         "a trait implementation cannot declare a `const func`",
     );
+}
+
+#[test]
+fn a_trait_stores_the_bounds_of_its_associated_types() {
+    let (fixture, hir) = lower_clean(
+        "trait Container { type Item: Copy; type Index: Copy; func first(self: *Self) -> i32; }",
+    );
+    let trait_def = trait_named(&fixture, &hir, "Container");
+    let definition = hir
+        .trait_definition(trait_def)
+        .expect("the trait is lowered");
+    for assoc in &definition.assoc_types {
+        assert_eq!(assoc.bounds, [Bound::Copy]);
+        assert!(!fixture.symbol(assoc.name).is_empty());
+    }
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_duplicate_associated_type_name_is_rejected() {
+    let fixture = Fixture::new("trait Container { type Item; type Item; }");
+    let _ = fixture.lower();
+    fixture.expect("E3124", "declares `Item` twice");
+}
+
+#[test]
+fn an_associated_type_cannot_share_a_name_with_a_method() {
+    let fixture = Fixture::new("trait Container { type Item; func Item(self: *Self); }");
+    let _ = fixture.lower();
+    fixture.expect("E3124", "already has an associated type named `Item`");
+}
+
+#[test]
+fn an_implementation_stores_a_body_definition_and_a_header_binding() {
+    let (fixture, hir) = lower_clean(
+        "trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+         struct Body { value: u8 } \
+         struct Header { value: u8 } \
+         impl Container for Body { \
+             type Item = u8; \
+             func first(self: *Body) -> u8 { (*self).value } \
+         } \
+         impl Container<Item = u16> for Header { \
+             func first(self: *Header) -> u16 { 0 } \
+         }",
+    );
+    let trait_def = trait_named(&fixture, &hir, "Container");
+    let item = hir
+        .trait_definition(trait_def)
+        .expect("the trait is lowered")
+        .assoc_types[0]
+        .def;
+    let implementations = hir.trait_impls();
+    assert_eq!(implementations.len(), 2);
+    let body = implementations[0]
+        .assoc_ty(item)
+        .expect("the body form is stored");
+    assert_eq!(hir.ty_ctxt().kind(body), TyKind::Uint(UintTy::U8));
+    let header = implementations[1]
+        .assoc_ty(item)
+        .expect("the header form is stored");
+    assert_eq!(hir.ty_ctxt().kind(header), TyKind::Uint(UintTy::U16));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_unknown_associated_type_definition_is_rejected() {
+    let fixture = Fixture::new(
+        "trait Container { type Item; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { type Missing = u8; }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3125", "does not declare the associated type `Missing`");
+}
+
+#[test]
+fn a_missing_associated_type_definition_is_rejected() {
+    let fixture = Fixture::new(
+        "trait Container { type Item; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3126", "requires the associated type `Item`");
+}
+
+#[test]
+fn defining_an_associated_type_twice_is_rejected() {
+    let fixture = Fixture::new(
+        "trait Container { type Item; } \
+         struct Bytes { value: u8 } \
+         impl Container<Item = u8> for Bytes { type Item = u8; }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3124", "is specified twice");
+}
+
+#[test]
+fn a_projection_in_an_impl_header_argument_is_rejected() {
+    let fixture = Fixture::new(
+        "trait Source { type Item; } \
+         trait Container<Meta> { type Item; } \
+         struct Bytes<T> { value: T } \
+         impl<T: Source> Source for Bytes<T> { type Item = u8; } \
+         impl<T: Source> Container<T::Item> for Bytes<T> { type Item = u8; }",
+    );
+    let _ = fixture.lower();
+    fixture.expect(
+        "E3127",
+        "cannot be used in the arguments of `Container` in an impl header",
+    );
+}
+
+#[test]
+fn a_projection_cannot_be_an_impl_target() {
+    let fixture = Fixture::new(
+        "trait Source { type Item; } \
+         trait Container { type Item; } \
+         struct Bytes { value: u8 } \
+         impl Source for Bytes { type Item = u8; } \
+         impl Container for <Bytes as Source>::Item { type Item = u8; }",
+    );
+    let _ = fixture.lower();
+    assert!(
+        fixture.codes().iter().any(|code| code == "E3127"),
+        "the projection target is rejected: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
+fn self_projection_resolves_in_a_signature_only_method() {
+    let (fixture, hir) =
+        lower_clean("trait Container { type Item; func first(self: *Self) -> Self::Item; }");
+    let trait_def = trait_named(&fixture, &hir, "Container");
+    let definition = hir
+        .trait_definition(trait_def)
+        .expect("the trait is lowered");
+    let item = definition.assoc_types[0].def;
+    let first = definition
+        .method(fixture.interner.intern("first"))
+        .expect("the method is declared");
+    let TyKind::Projection { assoc, self_ty, .. } = hir.ty_ctxt().kind(first.signature.ret) else {
+        panic!(
+            "expected a projection, got {:?}",
+            hir.ty_ctxt().kind(first.signature.ret)
+        );
+    };
+    assert_eq!(assoc, item);
+    assert!(matches!(hir.ty_ctxt().kind(self_ty), TyKind::Param(_)));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_parameter_projection_resolves_through_its_bound() {
+    let (fixture, hir) = lower_clean(
+        "trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+         func read<T: Container>(value: *T) -> T::Item { value.first() }",
+    );
+    let (_, body) = function(&fixture, &hir, "read");
+    let ret = body.ret.expect("the function returns a type");
+    let TyKind::Projection { self_ty, .. } = hir.ty_ctxt().kind(ret) else {
+        panic!("expected a projection, got {:?}", hir.ty_ctxt().kind(ret));
+    };
+    assert!(matches!(hir.ty_ctxt().kind(self_ty), TyKind::Param(_)));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_qualified_projection_keeps_the_trait_arguments() {
+    let (fixture, hir) = lower_clean(
+        "trait Container<Meta> { type Item; func first(self: *Self) -> Self::Item; } \
+         func read<T: Container<i32>>(value: *T) -> <T as Container<i32>>::Item { value.first() }",
+    );
+    let (_, body) = function(&fixture, &hir, "read");
+    let ret = body.ret.expect("the function returns a type");
+    let TyKind::Projection { args, .. } = hir.ty_ctxt().kind(ret) else {
+        panic!("expected a projection, got {:?}", hir.ty_ctxt().kind(ret));
+    };
+    let arguments = hir.ty_ctxt().substs_args(args);
+    assert_eq!(arguments.len(), 1);
+    assert_eq!(hir.ty_ctxt().kind(arguments[0]), TyKind::Int(IntTy::I32));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_implementation_signature_that_disagrees_is_e2024_with_normalized_types() {
+    let fixture = Fixture::new(
+        "trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { \
+             type Item = u8; \
+             func first(self: *Bytes) -> i32 { 0 } \
+         }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2024", "the trait declares `u8`");
+}
+
+#[test]
+fn a_projection_with_two_candidate_traits_is_ambiguous() {
+    let fixture = Fixture::new(
+        "trait Left { type Item; } \
+         trait Right { type Item; } \
+         func read<T: Left + Right>(value: *T) -> T::Item { 0 }",
+    );
+    let _ = fixture.lower();
+    let codes = fixture.codes();
+    assert!(
+        codes.iter().any(|code| code == "E3129"),
+        "the ambiguity is reported: {codes:?}"
+    );
+}
+
+#[test]
+fn definitions_that_reach_each_other_are_cyclic() {
+    let fixture = Fixture::new(
+        "trait Container { type Item; type Other; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { \
+             type Item = Self::Other; \
+             type Other = Self::Item; \
+         }",
+    );
+    let _ = fixture.lower();
+    let messages: Vec<String> = fixture
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code().map(|code| code.as_str()) == Some("E3129"))
+        .map(|diagnostic| diagnostic.message().to_owned())
+        .collect();
+    assert_eq!(
+        messages.len(),
+        1,
+        "one cycle is one diagnostic: {messages:?}"
+    );
+    assert!(
+        messages[0].contains("is cyclic"),
+        "the message names the cycle: {messages:?}"
+    );
+}
+
+#[test]
+fn a_concrete_base_without_an_implementation_is_rejected() {
+    let fixture = Fixture::new(
+        "trait Container { type Item; } \
+         struct Bytes { value: u8 } \
+         func read() -> <Bytes as Container>::Item { 0 }",
+    );
+    let _ = fixture.lower();
+    fixture.expect(
+        "E3129",
+        "cannot resolve the associated type `Item` of `Bytes`",
+    );
+}
+
+#[test]
+fn an_implementation_may_write_the_concrete_type_the_trait_declares() {
+    let (fixture, hir) = lower_clean(
+        "trait Container { type Item; func first(self: *Self) -> Self::Item; } \
+         struct Bytes { value: u8 } \
+         impl Container for Bytes { \
+             type Item = u8; \
+             func first(self: *Bytes) -> u8 { (*self).value } \
+         }",
+    );
+    let bytes = type_named(&fixture, &hir, "Bytes");
+    let first = fixture.interner.intern("first");
+    let TraitMethodLookup::Found {
+        function: implementation,
+        ..
+    } = hir.trait_method(bytes, first)
+    else {
+        panic!("`first` is implemented");
+    };
+    let body = hir.body_of(implementation).expect("the impl has a body");
+    assert_eq!(
+        hir.ty_ctxt()
+            .kind(body.ret.expect("the impl declares a return type")),
+        TyKind::Uint(UintTy::U8)
+    );
+    assert_eq!(hir.definitions().get(implementation).parent, Some(bytes));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_trait_stores_its_associated_types_in_declaration_order() {
+    let (fixture, hir) = lower_clean("trait Container { type Item; type Index; }");
+    let trait_def = trait_named(&fixture, &hir, "Container");
+    let definition = hir
+        .trait_definition(trait_def)
+        .expect("the trait is lowered");
+    let names: Vec<String> = definition
+        .assoc_types
+        .iter()
+        .map(|assoc| fixture.symbol(assoc.name))
+        .collect();
+    assert_eq!(names, ["Item", "Index"]);
+    for assoc in &definition.assoc_types {
+        assert_eq!(hir.definitions().kind(assoc.def), DefKind::AssocType);
+        assert_eq!(hir.definitions().get(assoc.def).parent, Some(trait_def));
+    }
 }

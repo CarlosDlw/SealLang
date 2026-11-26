@@ -191,6 +191,8 @@ impl Parser<'_> {
                     }
                 }
             }
+        } else if self.at(TokenKind::Lt) {
+            self.parse_qualified_type(start)
         } else if self.at(TokenKind::Question) {
             let question = self.bump();
             let mut span = question.span;
@@ -221,6 +223,119 @@ impl Parser<'_> {
 
         self.depth -= 1;
         result
+    }
+
+    /// Parses a qualified associated-type path: `<T as Trait>::Name`.
+    ///
+    /// The caller leaves `<` at the cursor. Every missing piece is diagnosed and
+    /// recovered without consuming the tokens the surrounding grammar needs, so
+    /// one malformed projection does not cascade into the enclosing declaration.
+    fn parse_qualified_type(&mut self, start: seal_span::Span) -> TypeId {
+        let _ = self.eat(TokenKind::Lt);
+        let self_ty = self.parse_type();
+        let has_as = self.eat(TokenKind::As);
+        if !has_as {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `as` in a qualified type path, found {found}"),
+            )
+            .help("write `<Type as Trait>::Name`")
+            .emit();
+        }
+
+        let trait_path = if matches!(self.current_kind(), TokenKind::Ident(_)) {
+            Some(self.parse_trait_path())
+        } else {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected a trait name in the qualified type path, found {found}"),
+            )
+            .help("write `<Type as Trait>::Name`")
+            .emit();
+            None
+        };
+
+        if !self.eat_gt() {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `>` to close the qualified type path, found {found}"),
+            )
+            .help("add the missing `>` before `::`")
+            .emit();
+            self.skip_qualified_type_tail();
+            // The self type is already in the arena and every parsed type must
+            // stay reachable from an item. Returning it keeps the tree whole; the
+            // syntax error above is what makes the compilation fail.
+            return self_ty;
+        }
+
+        let Some(trait_path) = trait_path else {
+            self.skip_qualified_type_tail();
+            return self_ty;
+        };
+
+        if !self.eat(TokenKind::ColonColon) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `::` before the associated type name, found {found}"),
+            )
+            .help("write `<Type as Trait>::Name`")
+            .emit();
+            return self_ty;
+        }
+        let (assoc, assoc_span) = self.expect_ident("an associated type name after `::`");
+        if assoc == Symbol::EMPTY {
+            return self_ty;
+        }
+        let args = self.parse_type_segment_args();
+        let end = args.as_ref().map_or(assoc_span, |args| args.span);
+        self.builder.push_type(
+            TypeKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                assoc,
+                assoc_span,
+                args,
+            },
+            start.cover(end),
+        )
+    }
+
+    /// Consumes a malformed qualified-path tail up to a delimiter that the
+    /// surrounding grammar still needs.
+    fn skip_qualified_type_tail(&mut self) {
+        let mut depth = 0i32;
+        while !self.is_eof() {
+            match self.current_kind() {
+                TokenKind::Lt => depth += 1,
+                TokenKind::Gt if depth > 0 => depth -= 1,
+                TokenKind::Shr if depth > 0 => depth -= 2,
+                TokenKind::Comma
+                | TokenKind::Semicolon
+                | TokenKind::Eq
+                | TokenKind::Arrow
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::LBrace
+                | TokenKind::RBrace
+                | TokenKind::Colon
+                | TokenKind::Plus
+                    if depth <= 0 =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
     }
 
     /// Parses `func(T, ...) -> R` and `unsafe func(T, ...) -> R`.
@@ -496,6 +611,7 @@ pub(crate) fn can_start_type(kind: TokenKind) -> bool {
         TokenKind::Star
             | TokenKind::LBracket
             | TokenKind::LParen
+            | TokenKind::Lt
             | TokenKind::Dyn
             | TokenKind::Func
             | TokenKind::Unsafe

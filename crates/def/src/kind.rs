@@ -29,6 +29,8 @@ pub enum DefKind {
     Trait,
     /// A method signature declared by a trait.
     TraitMethod,
+    /// An associated type declared by a trait.
+    AssocType,
     /// An implementation block.
     Impl,
     /// A generic type parameter declaration.
@@ -69,6 +71,7 @@ impl DefKind {
             Self::Variant => "variant",
             Self::Trait => "trait",
             Self::TraitMethod => "trait method",
+            Self::AssocType => "associated type",
             Self::Impl => "implementation",
             Self::GenericParam => "type parameter",
             Self::Closure => "closure",
@@ -119,6 +122,7 @@ mod tests {
             DefKind::Variant.description(),
             DefKind::Trait.description(),
             DefKind::TraitMethod.description(),
+            DefKind::AssocType.description(),
             DefKind::Impl.description(),
             DefKind::GenericParam.description(),
             DefKind::Closure.description(),

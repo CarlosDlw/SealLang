@@ -2098,6 +2098,143 @@ that `offset_of` can return.\n\nSelect a prefix field instead. To reach the tail
 data and metadata with a layout query such as `size_of_val`.",
 };
 
+/// An associated-type declaration or definition is written in an invalid form.
+pub const E3123: ErrorCode = ErrorCode {
+    code: "E3123",
+    title: "invalid associated type declaration",
+    explanation: "\
+An associated type has exactly two forms. A trait declares it without a
+definition, as `type Name;`, and may bound it, as `type Name: ?Sized;`. An
+implementation supplies it with a definition, as `type Name = Type;`, and cannot
+repeat the trait's bounds.
+
+Write the declaration in the trait and the definition in the implementation.
+Generic associated types are reserved for a later language item, so a parameter
+list on the name is rejected; write the plain `type Name;` form. An associated
+type also belongs to a trait, so a `type` item in an inherent impl is rejected.",
+};
+
+/// An associated type is declared, defined, or bound twice.
+pub const E3124: ErrorCode = ErrorCode {
+    code: "E3124",
+    title: "associated type specified twice",
+    explanation: "\
+Every associated type has exactly one definition per implementation. A trait
+declares the name once, and an implementation supplies it once, either with a
+`type Name = Type;` item or with a `Name = Type` binding in the impl header. A
+second declaration in the trait, a second definition in the impl, and using both
+spellings for one name are all rejected.
+
+Keep one definition: remove the duplicate declaration, or choose the header
+binding or the body definition, not both.",
+};
+
+/// An associated type name is unknown in this position.
+pub const E3125: ErrorCode = ErrorCode {
+    code: "E3125",
+    title: "unknown associated type",
+    explanation: "\
+A definition or a binding must name an associated type declared by the trait it
+implements. The trait's own declarations are the only valid names: a name
+declared by a supertrait belongs to that supertrait, and an implementation
+cannot define it through the sub-trait.
+
+Check the spelling against the trait declaration, define the missing name in the
+trait, or implement the supertrait that declares it.",
+};
+
+/// An implementation omits a required associated type.
+pub const E3126: ErrorCode = ErrorCode {
+    code: "E3126",
+    title: "missing associated type",
+    explanation: "\
+An associated type is part of the trait's contract: the compiler cannot choose
+the type an implementation should use. Every implementation therefore supplies
+exactly one definition for each associated type its trait declares, through a
+`type Name = Type;` item in the impl body or a `Name = Type` binding in the impl
+header.
+
+Add the missing definition to this implementation.",
+};
+
+/// An associated-type binding appears where only a type argument is allowed.
+pub const E3127: ErrorCode = ErrorCode {
+    code: "E3127",
+    title: "associated type binding is not allowed here",
+    explanation: "\
+A `Name = Type` binding constrains an associated type of a trait, so it is legal
+only in a trait path: a generic bound, a `where` predicate, a supertrait, an
+implementation header, and a `dyn` type. A type path names a type and its type
+arguments, an expression turbofish supplies generic arguments, a `use`
+declaration names items, and an impl self type is a plain type, so none of them
+accept a binding.
+
+Remove the binding, or move the constraint to a bound such as `T: Trait<Name =
+Type>`. A bound written with `:` belongs on the associated type declaration in
+the trait.",
+};
+
+/// An associated-type definition violates a declared bound.
+pub const E3128: ErrorCode = ErrorCode {
+    code: "E3128",
+    title: "associated type does not satisfy its bounds",
+    explanation: "\
+The trait's declaration states what every definition must satisfy: `Sized`
+unless relaxed with `?Sized`, `Copy` when declared, and any trait bounds. The
+implementation's definition is checked against those bounds with the
+implementation's own generic environment.
+
+Choose a definition that satisfies every declared bound, or relax the bound in
+the trait declaration.",
+};
+
+/// A projection cannot be resolved.
+pub const E3129: ErrorCode = ErrorCode {
+    code: "E3129",
+    title: "cannot resolve the associated type",
+    explanation: "\
+`T::Name` and `Self::Name` are shorthands: they name the associated type
+`Name` of the one trait visible at that position. The qualified form
+`<T as Trait>::Name` always works and states which trait is meant.
+
+When the base names a concrete type, the trait must be implemented for it
+somewhere in the package. When several visible traits declare a type with that
+name, write the qualified form to choose one. A definition that refers to itself,
+directly or through another associated type, is also reported here because it has
+no type.",
+};
+
+/// A trait object does not determine an associated type.
+pub const E3130: ErrorCode = ErrorCode {
+    code: "E3130",
+    title: "trait object must specify its associated types",
+    explanation: "\
+A trait object erases the concrete type, so the only way to know what an
+associated type is behind `dyn Trait` is to write it on the object. Every
+associated type of the principal trait therefore needs a `Name = Type` binding
+in the `dyn` type.
+
+Write the binding, as in `*dyn Trait<Name = u8>`. An associated type of a
+supertrait must be determined by the principal trait's declaration, such as
+`trait Sub: Trait<Name = u8>`, or by the object's own binding set.",
+};
+
+/// An implementation disagrees with a required associated-type binding.
+pub const E3131: ErrorCode = ErrorCode {
+    code: "E3131",
+    title: "associated type binding does not match the implementation",
+    explanation: "\
+A `Name = Type` binding is a promise about the implementation: the type the
+implementation chooses for `Name` must be exactly `Type`. The compiler proves
+this when a goal with a binding is checked and when a value is coerced to a trait
+object with bindings.
+
+Change the binding to the type the implementation chooses, or change the
+implementation's definition. Two objects that bind the same trait differently are
+different types, so `dyn Trait<Name = u8>` and `dyn Trait<Name = i32>` are not
+interchangeable.",
+};
+
 /// Expression types do not match.
 pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
@@ -5276,20 +5413,21 @@ pub static ALL: &[ErrorCode] = &[
     E3071, E3072, E3073, E3074, E3075, E3076, E3077, E3078, E3080, E3081, E3082, E3083, E3084,
     E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097,
     E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110,
-    E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E4001,
-    E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014,
-    E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027,
-    E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004,
-    E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001,
-    E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001,
-    E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014,
-    E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032,
-    E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045,
-    E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086,
-    E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099,
-    E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112,
-    E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132,
-    E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
+    E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E4001, E4002, E4003, E4004, E4005,
+    E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018,
+    E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032,
+    E4033, E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008,
+    E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003, E6004, E6005,
+    E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001, E8002, E8003, E8004, E8005,
+    E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023,
+    E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036,
+    E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061,
+    E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090,
+    E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103,
+    E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123,
+    E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136,
+    E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -5769,7 +5907,8 @@ mod tests {
                 "E3093", "E3094", "E3095", "E3096", "E3097", "E3098", "E3099", "E3100", "E3101",
                 "E3102", "E3103", "E3104", "E3105", "E3106", "E3107", "E3108", "E3109", "E3110",
                 "E3111", "E3112", "E3113", "E3114", "E3115", "E3116", "E3117", "E3118", "E3119",
-                "E3120", "E3121", "E3122",
+                "E3120", "E3121", "E3122", "E3123", "E3124", "E3125", "E3126", "E3127", "E3128",
+                "E3129", "E3130", "E3131",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

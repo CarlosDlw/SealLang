@@ -131,20 +131,39 @@ impl Parser<'_> {
             )
             .help("remove the `<>`, or supply at least one type argument")
             .emit();
-            return Some(GenericArgs {
-                args: Vec::new(),
-                span,
-            });
+            return Some(GenericArgs::new(Vec::new(), span));
         }
 
         let mut args = Vec::new();
+        let mut bindings = Vec::new();
         let mut reported_separator = false;
+        let mut seen_binding = false;
         loop {
             if self.at_generic_close() || self.is_eof() {
                 break;
             }
             let before = self.index;
-            args.push(self.parse_type());
+            if self.at_assoc_binding() {
+                seen_binding = true;
+                bindings.push(self.parse_assoc_binding());
+            } else if self.at_assoc_bound_misuse() {
+                seen_binding = true;
+                self.parse_assoc_bound_misuse();
+            } else {
+                if seen_binding {
+                    // Bindings follow the positional arguments, so a type after
+                    // one is a grammar error the parser reports instead of
+                    // silently reordering the list.
+                    self.error(
+                        codes::E1002,
+                        self.current_span(),
+                        "an associated-type binding must follow every type argument",
+                    )
+                    .help("move the type argument before the first `Name = Type` binding")
+                    .emit();
+                }
+                args.push(self.parse_type());
+            }
 
             if self.eat(TokenKind::Comma) {
                 if self.at_generic_close() || self.is_eof() {
@@ -190,10 +209,62 @@ impl Parser<'_> {
             self.current_span()
         };
         let span = start.cover(close);
-        Some(GenericArgs { args, span })
+        Some(GenericArgs {
+            args,
+            bindings,
+            span,
+        })
     }
 
-    fn parse_bounds(&mut self) -> Vec<seal_ast::BoundId> {
+    /// Returns `true` when the current token starts a `Name = Type` binding.
+    fn at_assoc_binding(&self) -> bool {
+        matches!(self.current_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind(), Some(TokenKind::Eq))
+    }
+
+    /// Returns `true` when the current token starts a `Name: Bounds` misuse.
+    fn at_assoc_bound_misuse(&self) -> bool {
+        matches!(self.current_kind(), TokenKind::Ident(_))
+            && matches!(self.peek_kind(), Some(TokenKind::Colon))
+    }
+
+    /// Parses one `Name = Type` binding.
+    fn parse_assoc_binding(&mut self) -> seal_ast::AssocBinding {
+        let (name, name_span) = self.expect_ident("an associated type name");
+        let _ = self.eat(TokenKind::Eq);
+        let ty = self.parse_type();
+        let span = name_span.cover(self.builder.ast().ty(ty).span);
+        seal_ast::AssocBinding {
+            name,
+            name_span,
+            ty,
+            span,
+        }
+    }
+
+    /// Reports a `Name: Bounds` entry in an argument list and consumes it.
+    ///
+    /// A bound belongs on the associated type declaration or in a `where`
+    /// clause, so this is a placement error, not a parse cascade. The bounds are
+    /// still parsed so the rest of the list keeps its shape.
+    fn parse_assoc_bound_misuse(&mut self) {
+        let (name, name_span) = self.expect_ident("an associated type name");
+        self.error(
+            codes::E3127,
+            name_span,
+            format!(
+                "the associated type `{}` cannot be bounded in an argument list",
+                self.interner.resolve(name)
+            ),
+        )
+        .help("write `Name = Type`, or put the bound on the associated type declaration")
+        .emit();
+        if self.eat(TokenKind::Colon) {
+            let _ = self.parse_bounds();
+        }
+    }
+
+    pub(crate) fn parse_bounds(&mut self) -> Vec<seal_ast::BoundId> {
         let mut bounds = Vec::new();
         let mut relaxed_span: Option<Span> = None;
         loop {
@@ -395,10 +466,7 @@ impl Parser<'_> {
             self.builder.push_type(TypeKind::Tuple(Vec::new()), close)
         };
         let span = name_span.cover(self.builder.ast().ty(output).span);
-        GenericArgs {
-            args: vec![tuple, output],
-            span,
-        }
+        GenericArgs::new(vec![tuple, output], span)
     }
 
     /// Parses a trailing `where` clause, or returns an empty clause anchored at

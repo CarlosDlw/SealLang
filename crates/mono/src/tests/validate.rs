@@ -73,6 +73,56 @@ fn a_leftover_type_parameter_is_rejected() {
     );
 }
 
+#[test]
+fn a_projection_that_survives_monomorphization_is_rejected() {
+    let (fixture, hir, _mir, program) = collect_clean(
+        "trait Container { type Item; func first(self: *Self) -> Self::Item; }\
+         struct Bytes { value: u8 }\
+         impl Container for Bytes { type Item = u8; func first(self: *Bytes) -> u8 { (*self).value } }\
+         func read<T: Container>(value: *T) -> T::Item { value.first() }\
+         func main() -> u8 {\
+             let bytes = Bytes { value: 1 };\
+             read(&bytes)\
+         }",
+    );
+    let mut mono = instance(&program, "read<Bytes>", &hir, fixture.interner());
+    let definition = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == seal_def::DefKind::Trait && fixture.symbol(data.name) == "Container"
+        })
+        .map(|(id, _)| id)
+        .expect("the trait is declared");
+    let assoc = hir
+        .trait_definition(definition)
+        .expect("the trait is lowered")
+        .assoc_types[0]
+        .def;
+    let bytes = hir.ty_ctxt().adt_ty(
+        hir.adt(
+            hir.definitions()
+                .iter_enumerated()
+                .find(|(_, data)| {
+                    data.kind == seal_def::DefKind::Struct && fixture.symbol(data.name) == "Bytes"
+                })
+                .map(|(id, _)| id)
+                .expect("the struct is declared"),
+        )
+        .expect("the struct is an aggregate"),
+    );
+    let projection = hir
+        .ty_ctxt()
+        .projection_ty(assoc, bytes, hir.ty_ctxt().empty_substs());
+    mono.body.locals[Body::return_local()].ty = projection;
+    let malformed = program_with(mono);
+    let rejected = malformed.validate(&hir);
+    assert!(
+        matches!(rejected, Err(MonoValidationError::ProjectionType { .. })),
+        "a surviving projection is rejected: {rejected:?}"
+    );
+}
+
 /// A program with one specialized instance of a relaxed pointer parameter and
 /// an opaque type that no source position stores.
 const RELAXED_POINTER: &str = "\

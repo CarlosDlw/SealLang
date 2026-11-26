@@ -170,10 +170,16 @@ impl Lowering<'_> {
                 for function in declaration.functions {
                     self.lower_item(ast, file, function, AttributeTarget::ImplFunction);
                 }
+                for assoc in declaration.assoc_types {
+                    self.lower_item(ast, file, assoc, AttributeTarget::AssociatedType);
+                }
             }
             ItemKind::Trait(declaration) => {
                 for method in declaration.methods {
                     self.lower_item(ast, file, method, AttributeTarget::TraitMethod);
+                }
+                for assoc in declaration.assoc_types {
+                    self.lower_item(ast, file, assoc, AttributeTarget::AssociatedType);
                 }
             }
             ItemKind::ExternBlock(declaration) => {
@@ -195,6 +201,7 @@ impl Lowering<'_> {
             | ItemKind::OpaqueType(_)
             | ItemKind::TypeAlias(_)
             | ItemKind::TraitMethod(_)
+            | ItemKind::AssocTypeDecl(_)
             | ItemKind::ExternFunc(_)
             | ItemKind::ExternStatic(_)
             | ItemKind::Error => {}
@@ -454,6 +461,7 @@ fn top_level_target(ast: &Ast, item_id: ItemId) -> Option<AttributeTarget> {
         ItemKind::Impl(_) => AttributeTarget::Impl,
         ItemKind::Trait(_) => AttributeTarget::Trait,
         ItemKind::TraitMethod(_) => AttributeTarget::TraitMethod,
+        ItemKind::AssocTypeDecl(_) => AttributeTarget::AssociatedType,
         ItemKind::ExternBlock(_) => AttributeTarget::ExternBlock,
         ItemKind::ExternFunc(_) => AttributeTarget::ExternFunction,
         ItemKind::ExternStatic(_) => AttributeTarget::ExternStatic,
@@ -474,6 +482,7 @@ fn target_name(target: AttributeTarget) -> &'static str {
         AttributeTarget::Variant => "an enum variant",
         AttributeTarget::Field => "a field",
         AttributeTarget::Trait => "a trait",
+        AttributeTarget::AssociatedType => "an associated type",
         AttributeTarget::Impl => "an impl block",
         AttributeTarget::Const => "a constant",
         AttributeTarget::Static => "a static",

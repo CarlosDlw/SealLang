@@ -1,13 +1,32 @@
 //! Path resolution shared by impl headers, types, and expressions.
 
 use seal_ast::{PathSegment, TraitPath};
-use seal_def::ModuleId;
+use seal_def::{DefId, ModuleId};
 use seal_error_codes as codes;
 use seal_span::Span;
 use seal_symbol::Symbol;
 use seal_ty::{TraitRef, TyId};
 
 use super::Lowering;
+
+/// One associated-type binding written in an implementation header.
+///
+/// The name has already been resolved against the trait declaration; the type is
+/// still syntax, because the header is lowered before every type declaration is
+/// known.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeaderAssocBinding {
+    /// The associated-type declaration the binding defines.
+    pub(super) assoc: DefId,
+    /// The name the binding wrote, before any semantic declaration exists.
+    pub(super) name: Symbol,
+    /// The span of the name.
+    pub(super) name_span: Span,
+    /// The definition type, still syntax.
+    pub(super) ty: seal_ast::TypeId,
+    /// The span from the name through the type.
+    pub(super) span: Span,
+}
 
 /// The last segment of a resolved module path.
 #[derive(Clone, PartialEq)]
@@ -26,7 +45,7 @@ impl Lowering<'_> {
         &mut self,
         path: &TraitPath,
         self_ty: TyId,
-    ) -> Option<TraitRef> {
+    ) -> Option<(TraitRef, Vec<HeaderAssocBinding>)> {
         let Some(trait_def) = self.trait_def(path.name, path.name_span) else {
             let name = self.interner.resolve(path.name);
             if self.type_exists(path.name) {
@@ -55,14 +74,130 @@ impl Lowering<'_> {
         };
 
         self.warn_deprecated(trait_def, path.name_span);
+        // An implementation is matched structurally against every other one, so a
+        // projection among its arguments could never name a concrete argument.
+        // The header is lowered before any bound is in scope, so this is checked in
+        // the syntax: resolution would report the ordering problem instead of the
+        // placement error the author has to fix.
+        let mut reported = false;
+        if let Some(args) = &path.args {
+            for argument in &args.args {
+                if !self.syntax_contains_projection(*argument) {
+                    continue;
+                }
+                if !reported {
+                    reported = true;
+                    let trait_name = self.interner.resolve(path.name).to_owned();
+                    self.error(
+                        codes::E3127,
+                        self.ast.ty(*argument).span,
+                        format!(
+                            "an associated type cannot be used in the arguments of `{trait_name}` in an impl header"
+                        ),
+                    )
+                    .help("write the concrete type the projection resolves to")
+                    .emit();
+                }
+            }
+        }
+        // The rejected argument is lowered as the error type, so the ordering
+        // problem it would hit does not become a second diagnostic.
+        let saved_suppression = std::mem::replace(&mut self.suppress_projection_errors, reported);
         let args = self.complete_type_arguments(
             trait_def,
             &[self_ty],
             path.args.as_ref(),
             false,
             path.name_span,
-        )?;
-        Some(TraitRef::new(trait_def, self_ty, args))
+        );
+        self.suppress_projection_errors = saved_suppression;
+        let args = args?;
+        let bindings = self.lower_impl_header_bindings(trait_def, path)?;
+        Some((TraitRef::new(trait_def, self_ty, args), bindings))
+    }
+
+    /// Resolves the `Name = Type` bindings of an impl header.
+    ///
+    /// The names are validated here, while the trait declaration is available and
+    /// the error still points at the header. The right-hand sides are collected
+    /// for the deferred pass, because they may name a type whose semantic form is
+    /// not lowered yet.
+    fn lower_impl_header_bindings(
+        &mut self,
+        trait_def: DefId,
+        path: &TraitPath,
+    ) -> Option<Vec<HeaderAssocBinding>> {
+        let Some(args) = &path.args else {
+            return Some(Vec::new());
+        };
+        if args.bindings.is_empty() {
+            return Some(Vec::new());
+        }
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(trait_def))
+            .to_owned();
+        let mut bindings = Vec::with_capacity(args.bindings.len());
+        for binding in &args.bindings {
+            let Some(assoc) = self.assoc_def_of(trait_def, binding.name) else {
+                let name = self.interner.resolve(binding.name);
+                if let Some(owner) = self.supertrait_declaring(trait_def, binding.name) {
+                    let owner = self
+                        .interner
+                        .resolve(self.hir.definitions().name(owner))
+                        .to_owned();
+                    self.error(
+                        codes::E3125,
+                        binding.name_span,
+                        format!(
+                            "the trait `{trait_name}` does not declare the associated type `{name}`"
+                        ),
+                    )
+                    .help(format!(
+                        "`{name}` belongs to the supertrait `{owner}`; implement that trait to \
+                         define it"
+                    ))
+                    .emit();
+                } else {
+                    self.error(
+                        codes::E3125,
+                        binding.name_span,
+                        format!(
+                            "the trait `{trait_name}` does not declare the associated type `{name}`"
+                        ),
+                    )
+                    .help("check the spelling against the trait declaration")
+                    .emit();
+                }
+                continue;
+            };
+            if let Some(first) = bindings
+                .iter()
+                .find(|existing: &&HeaderAssocBinding| existing.assoc == assoc)
+            {
+                let first = first.name_span;
+                self.error(
+                    codes::E3124,
+                    binding.name_span,
+                    format!(
+                        "the associated type `{name}` is bound twice in this impl header",
+                        name = self.interner.resolve(binding.name)
+                    ),
+                )
+                .secondary(first, "first bound here")
+                .help("keep one binding for each associated type")
+                .emit();
+                continue;
+            }
+            bindings.push(HeaderAssocBinding {
+                assoc,
+                name: binding.name,
+                name_span: binding.name_span,
+                ty: binding.ty,
+                span: binding.span,
+            });
+        }
+        Some(bindings)
     }
 
     /// Returns the number of own type parameters declared by `owner`.
