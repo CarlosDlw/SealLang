@@ -20,7 +20,7 @@ where it is accepted.
 file          = [ module-decl ] { use-decl } { item } EOF
 module-decl   = "module" IDENT { "::" IDENT } ";"
 use-decl      = item-modifiers "use" use-path ";"
-use-path      = use-root { "::" IDENT } [ "::" use-group ] [ "as" IDENT ]
+use-path      = use-root { "::" IDENT } [ "::" ( use-group | "*" ) ] [ "as" IDENT ]
 use-root      = "root" | IDENT
 use-group     = "{" use-item { "," use-item } [ "," ] "}"
 use-item      = IDENT [ "as" IDENT ]
@@ -33,8 +33,9 @@ second declaration, or one after an import or item, is `E2069`.
 `E1001` but is still parsed.
 
 **G3.** `root` is reserved as the first segment of an import and is not a valid
-module or import segment (`E2075`). Globs (`*`) are not part of the grammar
-(`E2076`).
+module or import segment (`E2075`). A glob `*` is a single final segment of a
+use path. It cannot appear inside a group, before another segment, or with an
+`as` alias (`E1001`). `E2076` is retired and is never emitted.
 
 **G4.** `module` and `use` are contextual words. They are declarations only in
 the positions above; elsewhere they are ordinary identifiers.
@@ -437,6 +438,7 @@ pattern-alt    = "_"
                | "(" pattern ")"
                | "(" pattern "," [ pattern { "," pattern } [ "," ] ] ")"
                | "[" [ pattern { "," pattern } ] [ "," ] [ ".." [ "," [ pattern { "," pattern } [ "," ] ] ] ] "]"
+               | IDENT "(" [ pattern { "," pattern } [ "," ] ] ")"
                | IDENT "::" IDENT [ variant-pattern-fields ]
                | IDENT "{" [ named-pattern-fields ] "}"
                | IDENT "::" IDENT "{" [ named-pattern-fields ] "}"
@@ -457,10 +459,13 @@ Alternatives MUST bind the same names (`E2041`).
 `..=`. String literals are not patterns (`E1011`). A rest pattern is `..`; in an
 array it may appear at most once. In a named field list, `..` MUST be last.
 
-**G39.** An enum variant pattern MUST be qualified with its enum
-(`Enum::Variant`); an unqualified `Variant(...)` is `E1011`. A struct pattern is
-`Struct { ... }`; a named variant pattern is `Enum::Variant { ... }`. Named
-field shorthand `Point { x }` binds `x`.
+**G39.** A bare identifier is a path-pattern candidate. It is resolved in the
+value namespace: a variant binding becomes an enum pattern, and every other
+name, or no name, is a binding. `Ident(...)` is a positional variant pattern
+candidate and MUST resolve to a variant (`E2032`). A struct pattern is
+`Struct { ... }`; a named variant pattern remains `Enum::Variant { ... }`.
+Named field shorthand `Point { x }` binds `x`, and `Ident @ subpattern` is
+always a binding. Static resolution and fallback are specified by S77.
 
 **G40.** An `if let` or `while let` pattern may be refutable. A `for` pattern
 over a built-in range, array, or slice MUST be irrefutable (`E3034`). A `match`
@@ -566,7 +571,7 @@ The stable syntax codes are:
 | `E1016` | `const func` in a trait implementation |
 | `E2069` | invalid module declaration position or duplicate |
 | `E2075` | reserved `root` in a module/import position |
-| `E2076` | glob import |
+| `E2076` | retired; glob imports are supported |
 | `E2079` | modifier in an invalid position |
 | `E2084` | unknown or malformed `cfg` key |
 | `E2085` | `cfg` in an invalid position |

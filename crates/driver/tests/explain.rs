@@ -159,6 +159,40 @@ fn monomorphization_codes_explain_the_action() {
 }
 
 #[test]
+fn variant_import_codes_explain_the_action() {
+    for (code, fragment) in [
+        ("E2076", "retired"),
+        ("E2104", "module or enum"),
+        ("E2105", "only where the name is used"),
+        ("E2106", "first-class function values"),
+        ("E2107", "publishes exactly the names it writes"),
+        ("E2108", "segment before the variant must name an enum"),
+        ("E2109", "type arguments belong to"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("explain")
+            .arg(code)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            output.status.success(),
+            "{code} failed to explain: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.starts_with(&format!("{code}: ")),
+            "{code} did not explain itself: {text}"
+        );
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            text.contains(fragment),
+            "{code} explanation is missing {fragment:?}: {text}"
+        );
+    }
+}
+
+#[test]
 fn union_codes_explain_the_action() {
     for (code, fragment) in [
         ("E1015", "`extern union`"),

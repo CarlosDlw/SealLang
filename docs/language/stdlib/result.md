@@ -14,7 +14,8 @@ public enum Result<T, E> {
 `Result` is a nominal enum. It is **not** `Copy`: assigning one, passing it by
 value, or returning it moves the whole value. Matching a non-`Copy` payload
 moves it out of the variant, and the receiver of a by-value method is consumed.
-Variants are always qualified by the enum:
+The qualified spelling is canonical, and the prelude also publishes `Ok` and
+`Err` as value constructors:
 
 ```seal
 func result_or(value: Result<i32, i32>, fallback: i32) -> i32 {
@@ -23,11 +24,17 @@ func result_or(value: Result<i32, i32>, fallback: i32) -> i32 {
     Result::Err(code) => fallback + code,
   }
 }
+
+func result_or_unqualified(value: Result<i32, i32>, fallback: i32) -> i32 {
+  match value {
+    Ok(inner) => inner,
+    Err(code) => fallback + code,
+  }
+}
 ```
 
-The prelude puts the type name `Result` in scope; it does not add `Ok` or
-`Err`. Import `core::result::Result` or `std::result::Result` when the prelude
-is disabled.
+Import `core::result::Result::{Ok, Err}` or
+`std::result::Result::{Ok, Err}` when the prelude is disabled.
 
 ## Receiver and payload rules
 

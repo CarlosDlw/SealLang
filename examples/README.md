@@ -62,7 +62,12 @@ and `drop_in_place` order for elements and opaque string bytes. It exits `0`.
 [`070_dst_trait_tail.sl`](070_dst_trait_tail.sl) is the `dyn`-tail custom-DST
 tour: one struct type with two concrete vtables, runtime tail offsets,
 vtable-dispatched methods and destructors, and drop order through the tail.
-It exits `0`.
+It exits `0`. [`071_variant_constructors.sl`](071_variant_constructors.sl) is
+the imported-constructor tour: explicit `Some`, `None`, `Ok`, `Err`, and user
+enum imports in expressions and patterns. It exits `0`.
+[`072_glob_imports.sl`](072_glob_imports.sl) is the glob tour: a module glob,
+an enum glob, a local enum, and an explicit import that shadows the glob. It
+exits `0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

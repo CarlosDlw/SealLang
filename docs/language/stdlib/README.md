@@ -88,9 +88,17 @@ The prelude aliases are canonical too:
 core::prelude::Default
 core::prelude::Option<T>
 core::prelude::Result<T, E>
+core::prelude::Some
+core::prelude::None
+core::prelude::Ok
+core::prelude::Err
 std::prelude::Default
 std::prelude::Option<T>
 std::prelude::Result<T, E>
+std::prelude::Some
+std::prelude::None
+std::prelude::Ok
+std::prelude::Err
 ```
 
 A value of `core::option::Option<i32>` can be returned as
@@ -110,15 +118,16 @@ produces the usual unused-import warning.
 
 ## Prelude
 
-`core::prelude` re-exports `Default`, `Option`, and `Result`. `std::prelude`
-re-exports the same three names through `core`. `NonNull` and `Box` are not
-prelude names; import them from `std::ptr` and `std::boxed`.
-A package with `implicit-prelude = true` (the default) can therefore write those
-names without an import in both `std` and `core` modes:
+`core::prelude` re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`,
+and `Err`. `std::prelude` re-exports the same seven names through `core`.
+`NonNull` and `Box` are not prelude names; import them from `std::ptr` and
+`std::boxed`. A package with `implicit-prelude = true` (the default) can
+therefore write those names without an import in both `std` and `core` modes:
 
 ```seal
 func main() -> i32 {
-  let value = Option::Some(1); // no `use` in std or core mode
+  let value = Some(1); // no `use` in std or core mode
+  let missing: Option<i32> = None;
   let number = i32::default();
   0
 }
@@ -152,7 +161,9 @@ module prelude;
 
 public use core::default::Default;
 public use core::option::Option;
+public use core::option::Option::{Some, None};
 public use core::result::Result;
+public use core::result::Result::{Ok, Err};
 ```
 
 The root does not re-export `alloc` or `boxed`; those are hosted modules
@@ -186,6 +197,11 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
   `Box` surface, default and custom allocators, safe views, extraction, drop
   order, allocation failure, raw ownership, leak, zero-sized payloads, and
   nesting.
+- [`examples/071_variant_constructors.sl`](../../../examples/071_variant_constructors.sl)
+  imports `Some`, `None`, `Ok`, and `Err` explicitly and uses them as
+  constructors and patterns.
+- [`examples/072_glob_imports.sl`](../../../examples/072_glob_imports.sl) mixes a
+  module glob, an enum glob, a local enum, and explicit shadowing.
 - [`examples/stdlib`](../../../examples/stdlib/) selects `std`, uses the hosted
   prelude, and exercises the `core::default`, `core::str`, `core::ptr`,
   `core::mem`, `Default`, `Option`, and `Result` surfaces from its main program

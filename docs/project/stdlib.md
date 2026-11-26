@@ -70,8 +70,8 @@ implementations and marker residuals in `try_residual`, the `str` surface in
 `replace`, `take`, the safe `forget` wrapper, `ManuallyDrop`, and `MaybeUninit`
 in `mem`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
-root, re-exports `Default`, `Option`, and `Result` from its prelude, and exposes
-its own `alloc` and `boxed` modules. `std::alloc` contains the validated layout
+root, re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and `Err`
+from its prelude, and exposes its own `alloc` and `boxed` modules. `std::alloc` contains the validated layout
 and error types, the private runtime ABI declarations, the unsafe allocation
 wrappers, the `Allocator` backend contract, `Global`, `TestAllocator`, and
 `RawBuffer`. `std::boxed` contains the owning sized `Box<T, A = Global>` and its

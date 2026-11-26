@@ -326,3 +326,14 @@ the operand place uninitialized. `?` inside a closure exits that closure and
 returns its destination value; it never returns from an enclosing function. No
 allocation, panic, vtable dispatch, or runtime type metadata is introduced by
 the propagation itself, and a constant context does not evaluate `?`.
+
+**D37. Variant imports, globs, and re-exports are erased.** A variant import, a
+module or enum glob, a variant re-export, and a prelude variant binding have no
+run-time representation. `Some(10)` evaluates exactly like `Option::Some(10)`:
+the arguments are evaluated left to right, the active variant and its payload
+are stored by the ordinary enum layout, and no lookup, allocation, or runtime
+type metadata remains. A unit variant such as `None` is the same value as the
+qualified spelling. Imported patterns perform the same tag test and payload
+projection as qualified patterns, so matching order, moves, drops, and
+exhaustiveness are unchanged. Removing or adding an import never changes a
+symbol name, layout, ABI, optimizations, or the result at `-O0` or `-O2`.

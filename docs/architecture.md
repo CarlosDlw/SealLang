@@ -173,10 +173,11 @@ declaration is `E2069`.
 
 Imports resolve before lowering bodies. A `use` path is absolute: it starts at
 the package root (`root`), at a top-level module, or at a dependency alias,
-followed by module segments and one item or module. Groups expand into one
-binding per name, `as` renames the local binding, and globs are rejected
-(`E2076`). The bindings live in a per-file `ImportTable`, so two fragments of
-one module never share the names they imported. The graph resolves each leaf
+followed by module segments and one item, module, or enum variant. Groups
+expand into one binding per name, and `as` renames the local binding. A final
+`*` imports a module's visible names or an enum's variants. The bindings live in
+a per-file `ImportTable`, so two fragments of one module never share the names
+they imported. The graph resolves each leaf
 against its `ModuleGraph`: an unknown module is `E2070`, an unknown item is
 `E2073`, a name that denotes both a module and an item is `E2074`, a local name
 that collides with another import is `E2078`, and one that collides with an item
@@ -185,8 +186,8 @@ or submodule is `E2077`. Importing a name that resolution never uses emits the
 
 `public use` and `internal use` are re-exports, resolved to a fixed point before
 any plain import. A re-export is an alias, not a declaration: the graph stores
-the canonical target module or item, and import, qualified-path, and API
-resolution all share that target. `public use` requires the declaring module to
+the canonical target module, item, or enum variant, and import, qualified-path,
+and API resolution all share that target. A glob re-export is `E2107`. `public use` requires the declaring module to
 be exposed, the target item to be public, and every module on the target path to
 be exposed; `internal use` may target `internal` items inside the package, while
 a target from another package must still be public and exposed. Re-export
@@ -198,16 +199,17 @@ item or submodule is `E2094`.
 Each package entry may also name a prelude source: either a user package index
 or a standard-library package name, plus a module path inside that package.
 After re-exports and deferred exposures settle, the
-graph collects the public item exports of that module into a `PreludeTable`.
-Only items and public re-export aliases enter; a module export is `E2101`, a
-missing module is `E2100`, a same-namespace collision is `E2102`, and a cycle
-between package preludes is `E2103`. Unqualified lookup then resolves local
-scopes first, module items second, explicit file imports third, and the prelude
-last, independently in each namespace. Prelude names are not import bindings,
-so they never produce `unused_import`; an explicit import that shadows one still
-warns when unused. A package without a prelude uses no implicit names, and
-`core`/`std` plans leave the field absent so the prelude cannot prelude itself.
-The source is plan data, not a hardcoded list, and there is no glob expansion.
+graph collects the public item exports and public variant aliases of that module
+into a `PreludeTable`. Only items and public re-export aliases enter; a module
+export is `E2101`, a missing module is `E2100`, a same-namespace collision is
+`E2102`, and a cycle between package preludes is `E2103`. Unqualified lookup
+then resolves local scopes first, module items second, explicit file imports
+third, glob imports fourth, and the prelude last, independently in each
+namespace. Prelude names are not import bindings, so they never produce
+`unused_import`; an explicit import that shadows one still warns when unused. A
+package without a prelude uses no implicit names, and `core`/`std` plans leave
+the field absent so the prelude cannot prelude itself. The source is plan data,
+not a hardcoded list, and glob expansion happens per importing file.
 
 ### Standard library
 

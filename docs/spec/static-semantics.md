@@ -23,20 +23,26 @@ namespace (`E2083`/`E2102`). An empty module is valid.
 
 **S3. Imports.** An import path is absolute. Its first segment is `root`, a
 top-level module of the current package, or a dependency alias from the compile
-plan. Every middle segment MUST name a module; the last may name a module or an
-item. A group expands to one binding per item; `as` renames the binding. Imports
-are file-scoped and are resolved before bodies, so module cycles are legal.
+plan. Every middle segment MUST name a module; the last may name a module, an
+item, or an enum variant. An enum item may be the penultimate segment, and the
+final name is then one of its variants. A group expands to one binding per
+item; `as` renames the binding. A glob is a single final segment that imports
+the visible names of a module or every variant of an enum. Imports are
+file-scoped and are resolved before bodies, so module cycles are legal.
 
 **S4. Import validity.** A missing root is `E2073`, a missing submodule or item
 is `E2070`/`E2002`, a module/item ambiguity is `E2074`, two imports binding the
 same local name are `E2078`, and an import colliding with an item or submodule
-is `E2077`. A glob is `E2076`. An unused import is the `unused_import` warning,
-not an error.
+is `E2077`. A variant path whose prefix is not an enum is `E2108`; an unknown
+variant is `E2032`. A glob over a non-module, non-enum target is `E2104`, and
+several distinct glob candidates for a used name are `E2105`. `E2076` is
+retired. An unused import is the `unused_import` warning, not an error.
 
 **S5. Re-exports.** `public use` and `internal use` alias a target through the
-declaring module instead of binding a local name. An alias never creates a new
-definition: types keep canonical identity. Alias chains are resolved to a fixed
-point; a cycle is `E2089`. A re-export cannot widen visibility.
+declaring module instead of binding a local name. An alias may name a module,
+an item, or one enum variant; a variant alias keeps the canonical enum and
+variant identity. A glob re-export is `E2107`. Alias chains are resolved to a
+fixed point; a cycle is `E2089`. A re-export cannot widen visibility.
 
 **S6. Visibility.** `private` (the default) is visible in the declaring module
 and its descendants; `internal` is visible anywhere in the package; `public` is
@@ -48,23 +54,30 @@ is not public is `E3104`.
 
 **S7. Lookup order.** Unqualified lookup is per namespace and proceeds from the
 innermost local scope outward: locals, the current module's items, the file's
-explicit imports, then the prelude. An explicit import that shadows a prelude
+explicit imports, the file's glob imports, then the prelude. An explicit import
+or module item that shadows a glob wins without a collision. Two distinct glob
+candidates for the same used name are `E2105`; candidates that reach the same
+canonical target are one candidate. An explicit import that shadows a prelude
 name wins without a collision. A name in the wrong namespace is not a candidate:
 a type name does not resolve as a value, a module is not a value (`E2086`), and
 a trait name is neither a type nor a value (`E2027`).
 
 **S8. Prelude.** A plan may select one prelude module. Its public item exports
-are visible in every file without an import. Modules are not injected
-(`E2101`); duplicate prelude names in one namespace are `E2102`; a prelude cycle
-is `E2103`. `implicit-prelude = false` and `--no-prelude` disable injection.
+and public variant aliases are visible in every file without an import. Modules
+are not injected (`E2101`); duplicate prelude names in one namespace are
+`E2102`; a prelude cycle is `E2103`. An enum's variants are not injected merely
+because the enum is. `implicit-prelude = false` and `--no-prelude` disable
+injection.
 
 ## Namespaces, scopes, and definitions
 
 **S9. Namespaces.** There are three namespaces: value (functions, constants,
-statics, extern functions, extern statics, locals, parameters, captures), type
-(structs, enums, opaque types, type parameters, primitive names, aliases), and
-trait (traits). A name may exist in more than one namespace without colliding;
-a duplicate in the same namespace is an error.
+statics, extern functions, extern statics, locals, parameters, captures, and
+imported variant bindings), type (structs, enums, opaque types, type parameters,
+primitive names, aliases), and trait (traits). An enum's variants are not module
+items; an imported variant is a value binding whose canonical definition is the
+enum and variant. A name may exist in more than one namespace without
+colliding; a duplicate in the same namespace is an error.
 
 **S10. Local scopes.** A `let` inserts its name after its initializer, so the
 binding is not visible in its own initializer. `if`/`while`/`for` bodies do not
@@ -698,3 +711,62 @@ pointer, then its sized prefix fields in declaration order, then its tail: slice
 elements in order, no `str` elements, a `dyn` vtable slot, or a nested custom
 DST's unsized glue. A by-value C custom DST and a fat pointer passed to C are
 `E3084`. A custom DST value in constant evaluation is `E4027`.
+
+## Variant imports and globs
+
+**S77. Variant constructors, patterns, and glob imports.** A `use` path may end
+in one enum variant, either as `Enum::Variant` or as a group member. The enum
+item is then the penultimate segment, the final name MUST be one of its
+declared variants (`E2032`), and the prefix MUST be an enum rather than a
+struct, union, trait, function, constant, or type alias (`E2108`; a type alias
+is `E2097`). A variant inherits its enum's visibility: an inaccessible enum is
+`E2072`, and a public enum in a non-exposed module is `E2080`. Importing a
+variant does not import the enum type, its methods, or its associated
+functions. The local name is the variant name or its alias and follows the
+ordinary duplicate, module-item, and submodule collision rules.
+
+A module glob imports every visible top-level item, item or variant alias, and
+reachable child module of its target. An enum glob imports every variant in
+declaration order and does not import the enum type. A glob over any other
+target is `E2104`. A glob is legal only as the final segment, never inside a
+group, before another segment, or with an alias. Globs silently skip names that
+are not visible from the importing file; they never widen visibility or leak a
+private or internal target across a package boundary. An empty module or enum
+is a legal glob with no candidates.
+
+Lookup per namespace uses locals, the current module's items, explicit imports,
+glob imports, then the prelude. A module item or explicit import shadows a glob
+without a diagnostic. Two globs that reach the same canonical target are one
+candidate; two distinct candidates for a used name are `E2105` at the use site,
+with a span for every contributing glob and a deterministic help list. A glob
+that contributes no resolved name is an `unused_import`.
+
+A unit variant imported as a value is an expression; a positional variant is
+constructed with a call. A variant with fields used as a bare value is `E2106`,
+and a variant with explicit type arguments on its bare name is `E2109`. Field
+validation is identical to the qualified form: a unit variant called with
+arguments is `E2039`, a named-field variant called positionally is `E2037`, and
+a positional arity mismatch is `E2038`. A variant constructor is not a
+first-class function item. Constants, statics, and `const func` bodies use the
+same constructors and require no separate evaluation rule.
+
+A single identifier pattern is a path candidate. It resolves through the value
+order above; a variant binding becomes a variant pattern, and any other result
+or no result becomes a binding. `Ident(...)` ignores locals and resolves only to
+a variant, otherwise it is `E2032`. A fielded variant pattern runs the existing
+unit, positional, named-field, and arity checks and feeds the same
+exhaustiveness analysis as the qualified spelling. `Ident { ... }` is always a
+struct pattern, and `Ident @ subpattern` is always a binding.
+
+A public or internal re-export may alias one variant; the alias stores the
+canonical enum and variant names and never creates a second definition. The
+enum must be visible and the target module exposed under the same rules as the
+enum. A chain of variant aliases resolves to the same canonical target, and a
+cycle is `E2089`. A glob re-export is `E2107`. The prelude table stores variant
+aliases in the value namespace; a collision there is `E2102`, and the variant
+does not occupy the type namespace.
+
+No variant import, glob, re-export, or prelude binding has a run-time
+representation. Every form lowers to the same variant node as the qualified
+spelling, so layout, drop, monomorphization, ABI, and evaluation order are
+unchanged.

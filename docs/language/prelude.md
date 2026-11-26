@@ -7,21 +7,19 @@ item exports of that module. The same mechanism therefore serves a synthetic
 test prelude, the standard library, and a project-specific set of names.
 
 ```text
-// core/src/option.sl
-module option;
-public enum Option<T> {
-    Some(T),
-    None,
-}
+// core/src/prelude.sl
+module prelude;
+public use option::Option;
+public use option::Option::{Some, None};
 ```
 
 ```text
 // app.sl
 func main() -> i32 {
-    let value = Option::Some(1); // no `use core::option::Option`
+    let value = Some(1); // no `use core::option::Option`
     match value {
-        Option::Some(inner) => inner,
-        Option::None => 0,
+        Some(inner) => inner,
+        None => 0,
     }
 }
 ```
@@ -54,8 +52,9 @@ The standard library uses the `stdlib` form instead of a plan index:
 
 The driver resolves `"std"` against the injected standard-library packages, so
 the plan never stores an installation path. The shipped `core::prelude` and
-`std::prelude` re-export `Option` and `Result` from `core::option` and
-`core::result`. See [`stdlib/`](stdlib/README.md) for the full library surface.
+`std::prelude` re-export `Default`, `Option`, `Result`, `Some`, `None`, `Ok`,
+and `Err` from their canonical core declarations. See
+[`stdlib/`](stdlib/README.md) for the full library surface.
 
 A package without a `prelude` field compiles exactly as before. The field is
 optional in the versioned plan, so plans written before preludes existed remain
@@ -67,21 +66,24 @@ This keeps the bootstrap from making the prelude depend on itself.
 
 ## What is injected
 
-Only **public item exports** of the source module enter the prelude:
+Only **public item exports** and **public variant aliases** of the source module
+enter the prelude:
 
 - a public struct, enum, opaque type, trait, function, constant, static, or
   external declaration declared in the module;
-- a public `public use` alias declared in the module, under its alias name.
+- a public `public use` alias declared in the module, under its alias name;
+- a public `public use` alias of one enum variant, under its alias name.
 
 Aliases keep canonical identity. A type exported as `Option` in the prelude is
-the same type as the declaration it aliases; the prelude does not create a
-second definition.
+the same type as the declaration it aliases, and a variant alias such as `Some`
+is the same constructor as `Option::Some`; the prelude does not create a second
+definition. A variant enters the value namespace, so it does not hide a type of
+the same name.
 
 Modules are not injected. A `public use` that aliases a module is `E2101`,
 because making a module name implicit would hide the explicit path shape the
-language requires. Enum variants are not injected either: `Option` is in scope,
-but `Some` is still written `Option::Some`. There is no glob import and no
-syntax that expands one.
+language requires. An enum's variants are not injected merely because the enum
+is; a prelude publishes them with explicit variant aliases.
 
 Items that are `internal` or `private` stay out of the prelude. A public alias
 whose target is not public is already rejected by re-export validation.
@@ -93,12 +95,13 @@ Unqualified lookup uses this order:
 1. the innermost local scope (a parameter, `let` binding, or capture);
 2. an item declared in the current module;
 3. an explicit import in the current file;
-4. the package prelude.
+4. a glob import in the current file;
+5. the package prelude.
 
 The ordering is per namespace. A function named `Option` in the value namespace
 does not hide the type `Option` in the type namespace, and a local type named
-`Option` hides only the prelude type. Variants are still reached through the
-type, so `Option::Some` works whenever `Option` resolves in the type namespace.
+`Option` hides only the prelude type. A prelude variant occupies the value
+namespace, so both `Some(1)` and `Option::Some(1)` remain valid.
 
 An explicit import of a name that also exists in the prelude is not a collision:
 the import wins. This is true for item imports and for imports of a module. No

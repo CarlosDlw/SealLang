@@ -218,8 +218,9 @@ proved them, never as a promise that unsafe code must uphold.
 
 Modules are namespaces, not directories. A file joins one with a first-item
 `module a::b;` declaration; files without one contribute to the package root.
-Imports are absolute and file-scoped; there are no relative imports and no
-globs. Visibility is `private` by default, `internal` to the package, and
+Imports are absolute and file-scoped; there are no relative imports, and a glob
+is allowed only as a final segment. Visibility is `private` by default,
+`internal` to the package, and
 `public` only through the package's declared API. Symbols and fingerprints are
 qualified by the package instance and module where needed, so equal names in
 different packages never collide.
@@ -256,7 +257,7 @@ Every design choice has a cost. These are accepted, not accidental:
 | No unwinding | Destructors do not run on panic; cleanup on failure is explicit | Exceptions or unwinding that make drop order dynamic |
 | Safe explicit leak via `mem::forget` | A forgotten value's resources are never released; the leak is visible at the call | An unsafe cleanup escape hatch or a hidden leak in ordinary ownership |
 | No implicit numeric conversions | Explicit `as` at every width or signedness change | Silent truncation or sign changes |
-| File-scoped absolute imports | Repetition across fragments; no glob imports | Relative imports and globs that hide name provenance |
+| File-scoped absolute imports | Repetition across fragments; a glob can bring in more names than a reader sees locally | Relative imports and implicit re-exports that hide name provenance |
 | Deterministic layout without reordering | Larger structs when padding could be reduced | Field reordering that changes offsets and ABI |
 | No managed runtime | Ownership and lifetime are explicit; heap storage is never created implicitly | GC pauses, reference-count traffic, or a tracing runtime |
 

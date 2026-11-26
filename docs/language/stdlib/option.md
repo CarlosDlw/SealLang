@@ -14,7 +14,8 @@ public enum Option<T> {
 `Option` is a nominal enum. It is **not** `Copy`: assigning one, passing it by
 value, or returning it moves the whole value. Matching a non-`Copy` payload
 moves it out of the variant, and the receiver of a by-value method is consumed.
-Variants are always qualified by the enum:
+The qualified spelling is canonical, and the prelude also publishes `Some` and
+`None` as value constructors:
 
 ```seal
 func option_or(value: Option<i32>, fallback: i32) -> i32 {
@@ -23,11 +24,17 @@ func option_or(value: Option<i32>, fallback: i32) -> i32 {
     Option::None => fallback,
   }
 }
+
+func option_or_unqualified(value: Option<i32>, fallback: i32) -> i32 {
+  match value {
+    Some(inner) => inner,
+    None => fallback,
+  }
+}
 ```
 
-The prelude puts the type name `Option` in scope; it does not add `Some` or
-`None`. Import `core::option::Option` or `std::option::Option` when the prelude
-is disabled.
+Import `core::option::Option::{Some, None}` or
+`std::option::Option::{Some, None}` when the prelude is disabled.
 
 ## Receiver and payload rules
 
