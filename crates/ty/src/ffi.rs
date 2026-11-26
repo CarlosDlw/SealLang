@@ -239,7 +239,7 @@ pub fn safety(tcx: &TyCtxt, ty: TyId, position: FfiPosition) -> Result<(), NotFf
         }
         TyKind::FnSig(_) => Err(NotFfiSafe::FunctionSignature),
         TyKind::FnPtr(_) => Err(NotFfiSafe::FunctionPointer),
-        TyKind::Param(_) => Err(NotFfiSafe::Generic),
+        TyKind::Param(_) | TyKind::Projection { .. } => Err(NotFfiSafe::Generic),
         TyKind::Infer(_) | TyKind::Error => Err(NotFfiSafe::Unresolved),
     }
 }

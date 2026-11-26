@@ -109,6 +109,7 @@ fn describe(kind: TyKind) -> String {
         TyKind::Error => "an error type".to_owned(),
         TyKind::Infer(_) => "an inferred type".to_owned(),
         TyKind::Param(_) => "a type parameter".to_owned(),
+        TyKind::Projection { .. } => "an associated type".to_owned(),
     }
 }
 

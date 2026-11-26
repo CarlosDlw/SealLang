@@ -14,10 +14,11 @@ use crate::drop::DropImpls;
 use crate::fn_ptr::FnPtrDef;
 use crate::fn_sig::FnSigDef;
 use crate::generics::{
-    GenericParamDef, Generics, ParamEnv, ParamTy, Sizedness, TraitDef, TraitImplDef, TraitRef,
+    AssocTypeDef, GenericParamDef, Generics, ParamEnv, ParamTy, Sizedness, TraitDef, TraitImplDef,
+    TraitRef,
 };
 use crate::id::{
-    AdtId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx,
+    AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx,
 };
 use crate::kind::{FloatTy, IntTy, RawPtrKind, RefKind, TyKind, UintTy};
 use crate::metadata::PointerMetadata;
@@ -67,6 +68,11 @@ pub enum ImplHead {
     Slice,
     /// A trait object.
     Dyn,
+    /// An associated-type projection.
+    ///
+    /// No implementation can name a projection as its self type, but the head is
+    /// part of the closed set so a goal is never routed to an unrelated bucket.
+    Projection,
     /// A tuple with the given arity.
     Tuple(usize),
     /// A declared type parameter, which makes the impl a blanket one.
@@ -100,6 +106,7 @@ impl TyCtxt {
             TyKind::Array { .. } => ImplHead::Array,
             TyKind::Slice { .. } => ImplHead::Slice,
             TyKind::Dyn { .. } => ImplHead::Dyn,
+            TyKind::Projection { .. } => ImplHead::Projection,
             TyKind::Opaque { .. } => ImplHead::Opaque,
             TyKind::FnSig(_) => ImplHead::FnSig,
             TyKind::FnPtr(_) => ImplHead::FnPtr,
@@ -164,6 +171,19 @@ pub struct TyCtxt {
     param_sizedness: RefCell<FxHashMap<ParamTyId, Sizedness>>,
     substs_arena: RefCell<IndexVec<SubstsId, Vec<TyId>>>,
     substs_interner: RefCell<FxHashMap<Vec<TyId>, SubstsId>>,
+    /// Canonical associated-type binding lists.
+    ///
+    /// Entry zero is reserved for [`BindingsId::EMPTY`]; every other list is
+    /// sorted by the associated type's definition before interning. A lookup is
+    /// a single map probe, so a trait reference stays `Copy`.
+    bindings_arena: RefCell<IndexVec<BindingsId, Vec<(DefId, TyId)>>>,
+    bindings_interner: RefCell<FxHashMap<Vec<(DefId, TyId)>, BindingsId>>,
+    /// The trait and declaration of every associated type, keyed by its item.
+    ///
+    /// A projection names only the declaration, while selection needs the trait
+    /// that declares it; registering both during lowering keeps the answer a
+    /// map probe instead of a scan over every trait.
+    assoc_types: RefCell<FxHashMap<DefId, (DefId, AssocTypeDef)>>,
     generics: RefCell<FxHashMap<DefId, Generics>>,
     param_envs: RefCell<FxHashMap<DefId, ParamEnv>>,
     trait_defs: RefCell<FxHashMap<DefId, TraitDef>>,
@@ -227,6 +247,7 @@ impl TyCtxt {
         self.generics.borrow_mut().clear();
         self.param_envs.borrow_mut().clear();
         self.trait_defs.borrow_mut().clear();
+        self.assoc_types.borrow_mut().clear();
         *self.trait_impls.borrow_mut() = Vec::new();
         self.trait_impl_index.borrow_mut().clear();
         *self.blanket_trait_impls.borrow_mut() = Vec::new();
@@ -324,7 +345,11 @@ impl TyCtxt {
             TyKind::Infer(_) => PointerMetadata::Unknown,
             TyKind::Param(param) => match self.param_sizedness(param) {
                 Sizedness::Sized => PointerMetadata::Thin,
-                Sizedness::MaybeUnsized => PointerMetadata::Dependent(param),
+                Sizedness::MaybeUnsized => PointerMetadata::Dependent(self.param_ty(param)),
+            },
+            TyKind::Projection { assoc, .. } => match self.assoc_type_sizedness(assoc) {
+                Sizedness::Sized => PointerMetadata::Thin,
+                Sizedness::MaybeUnsized => PointerMetadata::Dependent(pointee),
             },
             TyKind::Adt { adt, args } => match self.unsized_tail(adt, args) {
                 Some(tail) => self.pointer_metadata(tail.field_ty),
@@ -387,6 +412,9 @@ impl TyCtxt {
             TyKind::Str | TyKind::Dyn { .. } => true,
             TyKind::Slice { element } => self.is_sized_inner(element, &mut FxHashSet::default()),
             TyKind::Param(param) => self.param_sizedness(param) == Sizedness::MaybeUnsized,
+            TyKind::Projection { assoc, .. } => {
+                self.assoc_type_sizedness(assoc) == Sizedness::MaybeUnsized
+            }
             TyKind::Adt { adt, args } => self.unsized_tail_inner(adt, args, visiting).is_some(),
             _ => false,
         }
@@ -410,7 +438,11 @@ impl TyCtxt {
     /// reference representation.
     pub fn reference_pointee_supported(&self, pointee: TyId) -> bool {
         match self.kind(pointee) {
-            TyKind::Str | TyKind::Slice { .. } | TyKind::Dyn { .. } | TyKind::Param(_) => true,
+            TyKind::Str
+            | TyKind::Slice { .. }
+            | TyKind::Dyn { .. }
+            | TyKind::Param(_)
+            | TyKind::Projection { .. } => true,
             TyKind::Adt { adt, args } if self.unsized_tail(adt, args).is_some() => true,
             TyKind::Opaque { .. }
             | TyKind::FnSig(_)
@@ -461,6 +493,63 @@ impl TyCtxt {
     /// Returns the number of interned substitution lists.
     pub fn substs_len_total(&self) -> usize {
         self.substs_arena.borrow().len()
+    }
+
+    /// Interns a canonical list of associated-type bindings.
+    ///
+    /// The list is sorted by the associated type's definition before interning,
+    /// so the order entries were written in never changes the identity of a
+    /// trait reference. A definition may appear at most once; lowering rejects
+    /// a duplicate before this point.
+    pub fn bindings(&self, entries: &[(DefId, TyId)]) -> BindingsId {
+        if entries.is_empty() {
+            return BindingsId::EMPTY;
+        }
+        let mut canonical = entries.to_vec();
+        canonical.sort_unstable_by_key(|(assoc, _)| *assoc);
+        debug_assert!(
+            canonical.windows(2).all(|pair| pair[0].0 != pair[1].0),
+            "an associated type may be bound only once"
+        );
+        if let Some(&id) = self.bindings_interner.borrow().get(&canonical) {
+            return id;
+        }
+        let mut arena = self.bindings_arena.borrow_mut();
+        if arena.is_empty() {
+            // Reserve the canonical empty list so that `BindingsId::EMPTY` keeps
+            // naming the first slot for the whole compilation.
+            arena.push(Vec::new());
+        }
+        let id = arena.push(canonical.clone());
+        drop(arena);
+        self.bindings_interner.borrow_mut().insert(canonical, id);
+        id
+    }
+
+    /// Returns the canonical empty binding list.
+    pub fn empty_bindings(&self) -> BindingsId {
+        BindingsId::EMPTY
+    }
+
+    /// Returns the entries of `bindings`, sorted by associated-type definition.
+    pub fn bindings_entries(&self, bindings: BindingsId) -> Vec<(DefId, TyId)> {
+        self.bindings_arena
+            .borrow()
+            .get(bindings)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Returns the type `bindings` chooses for `assoc`, if it binds it.
+    pub fn binding_of(&self, bindings: BindingsId, assoc: DefId) -> Option<TyId> {
+        self.bindings_entries(bindings)
+            .into_iter()
+            .find_map(|(candidate, ty)| (candidate == assoc).then_some(ty))
+    }
+
+    /// Returns the number of associated types `bindings` constrains.
+    pub fn bindings_len(&self, bindings: BindingsId) -> usize {
+        self.bindings_entries(bindings).len()
     }
 
     /// Records the generic parameters declared by `generics.owner`.
@@ -534,7 +623,16 @@ impl TyCtxt {
     }
 
     /// Records a semantic trait declaration.
+    ///
+    /// Every associated type the declaration carries is also registered by its
+    /// own definition, so a projection can name its trait without another
+    /// lookup.
     pub fn insert_trait_def(&self, definition: TraitDef) {
+        for assoc_type in &definition.assoc_types {
+            self.assoc_types
+                .borrow_mut()
+                .insert(assoc_type.def, (definition.def, assoc_type.clone()));
+        }
         self.trait_defs
             .borrow_mut()
             .insert(definition.def, definition);
@@ -543,6 +641,32 @@ impl TyCtxt {
     /// Returns a semantic trait declaration.
     pub fn trait_def(&self, def: DefId) -> Option<TraitDef> {
         self.trait_defs.borrow().get(&def).cloned()
+    }
+
+    /// Returns the declaration of an associated type, by its own definition.
+    pub fn assoc_type_def(&self, assoc: DefId) -> Option<AssocTypeDef> {
+        self.assoc_types
+            .borrow()
+            .get(&assoc)
+            .map(|(_, declaration)| declaration.clone())
+    }
+
+    /// Returns the trait that declares the associated type `assoc`.
+    pub fn assoc_type_trait(&self, assoc: DefId) -> Option<DefId> {
+        self.assoc_types
+            .borrow()
+            .get(&assoc)
+            .map(|(trait_def, _)| *trait_def)
+    }
+
+    /// Returns the `Sized` state the declaration of `assoc` requires.
+    ///
+    /// A declaration that is not registered answers `Sized`, the same default a
+    /// parameter uses, so a partially lowered context never reports a type it
+    /// cannot inspect as unsized.
+    pub fn assoc_type_sizedness(&self, assoc: DefId) -> Sizedness {
+        self.assoc_type_def(assoc)
+            .map_or(Sizedness::Sized, |declaration| declaration.sizedness())
     }
 
     /// Records one trait implementation in declaration order.
@@ -776,13 +900,25 @@ impl TyCtxt {
         }
     }
 
-    /// Returns the trait object `dyn trait_def<args>`.
+    /// Returns the trait object `dyn trait_def<args>` with no bindings.
     ///
-    /// The identity is only the trait declaration and its own arguments; the
-    /// concrete implementing type is erased. The trait's implicit `Self` is not
-    /// part of `args`, so a known trait must receive exactly one argument fewer
-    /// than its declared parameter list.
+    /// The identity is the trait declaration, its own arguments, and the
+    /// associated types it selects. The trait's implicit `Self` is not part of
+    /// `args`, so a known trait must receive exactly one argument fewer than its
+    /// declared parameter list. An object of a trait that declares associated
+    /// types must be built with [`TyCtxt::dyn_ty_with`].
     pub fn dyn_ty(&self, trait_def: DefId, args: SubstsId) -> TyId {
+        self.dyn_ty_with(trait_def, args, BindingsId::EMPTY)
+    }
+
+    /// Returns the trait object `dyn trait_def<args>` with `bindings`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `args` does not match the declaration's generic arity. This is
+    /// an internal invariant: lowering rejects an arity mismatch before any
+    /// semantic type is built.
+    pub fn dyn_ty_with(&self, trait_def: DefId, args: SubstsId, bindings: BindingsId) -> TyId {
         if let Some(definition) = self.trait_def(trait_def) {
             let expected = definition.generics.params.len().saturating_sub(1);
             let found = self.substs_len(args);
@@ -791,13 +927,55 @@ impl TyCtxt {
                 "trait {trait_def:?} expects {expected} type arguments, but received {found}"
             );
         }
-        self.intern(TyKind::Dyn { trait_def, args })
+        self.intern(TyKind::Dyn {
+            trait_def,
+            args,
+            bindings,
+        })
     }
 
     /// Returns the principal trait and arguments of `ty` when it is a trait object.
+    ///
+    /// The associated types the object selects are [`TyCtxt::dyn_bindings`];
+    /// they are kept separate because most consumers only need the trait pair.
     pub fn dyn_parts(&self, ty: TyId) -> Option<(DefId, SubstsId)> {
         match self.kind(ty) {
-            TyKind::Dyn { trait_def, args } => Some((trait_def, args)),
+            TyKind::Dyn {
+                trait_def, args, ..
+            } => Some((trait_def, args)),
+            _ => None,
+        }
+    }
+
+    /// Returns the associated types `ty` selects when it is a trait object.
+    pub fn dyn_bindings(&self, ty: TyId) -> Option<BindingsId> {
+        match self.kind(ty) {
+            TyKind::Dyn { bindings, .. } => Some(bindings),
+            _ => None,
+        }
+    }
+
+    /// Returns the projection `<self_ty as trait>::assoc` with `args`.
+    ///
+    /// `args` are the flattened arguments of the declaration, excluding `Self`.
+    /// The projection is not normalized here: whether it has a definition depends
+    /// on the implementations and bounds in scope.
+    pub fn projection_ty(&self, assoc: DefId, self_ty: TyId, args: SubstsId) -> TyId {
+        self.intern(TyKind::Projection {
+            assoc,
+            self_ty,
+            args,
+        })
+    }
+
+    /// Returns the declaration, self type, and arguments of a projection.
+    pub fn projection_parts(&self, ty: TyId) -> Option<(DefId, TyId, SubstsId)> {
+        match self.kind(ty) {
+            TyKind::Projection {
+                assoc,
+                self_ty,
+                args,
+            } => Some((assoc, self_ty, args)),
             _ => None,
         }
     }
@@ -816,12 +994,9 @@ impl TyCtxt {
         let mut refs = Vec::new();
         let mut seen = FxHashSet::default();
         let mut active = FxHashSet::default();
-        self.collect_dyn_trait_refs(
-            TraitRef::new(trait_def, ty, args),
-            &mut refs,
-            &mut seen,
-            &mut active,
-        );
+        let principal = TraitRef::new(trait_def, ty, args)
+            .with_bindings(self.dyn_bindings(ty).unwrap_or(BindingsId::EMPTY));
+        self.collect_dyn_trait_refs(principal, &mut refs, &mut seen, &mut active);
         refs
     }
 
@@ -868,11 +1043,20 @@ impl TyCtxt {
             .into_iter()
             .map(|argument| self.substitute(argument, substs))
             .collect();
-        Some(TraitRef::new(
-            supertrait.trait_def,
-            self_ty,
-            self.substs(&args),
-        ))
+        let bindings = if supertrait.bindings == BindingsId::EMPTY {
+            BindingsId::EMPTY
+        } else {
+            let entries: Vec<(DefId, TyId)> = self
+                .bindings_entries(supertrait.bindings)
+                .into_iter()
+                .map(|(assoc, ty)| (assoc, self.substitute(ty, substs)))
+                .collect();
+            self.bindings(&entries)
+        };
+        Some(
+            TraitRef::new(supertrait.trait_def, self_ty, self.substs(&args))
+                .with_bindings(bindings),
+        )
     }
 
     /// Returns the type naming non-generic `adt`.
@@ -1286,6 +1470,12 @@ impl TyCtxt {
                 .iter()
                 .all(|element| self.is_copy_inner(*element, env, visiting)),
             TyKind::Param(param) => env.has_copy(param),
+            // The declaration decides: `Copy` entails `Sized`, and lowering
+            // rejects a definition that is not `Copy` for a `Copy` associated
+            // type before this query is used.
+            TyKind::Projection { assoc, .. } => self
+                .assoc_type_def(assoc)
+                .is_some_and(|declaration| declaration.has_copy()),
             TyKind::Adt { adt, args } => {
                 // A closure is not a user aggregate: its environment is Copy
                 // exactly when type checking recorded that every capture is.
@@ -1350,6 +1540,11 @@ impl TyCtxt {
             | TyKind::FnSig(_)
             | TyKind::Infer(_) => false,
             TyKind::Param(param) => self.param_sizedness(param) == Sizedness::Sized,
+            // The declaration decides: a projection is sized unless it is
+            // declared `?Sized`, exactly like a generic parameter.
+            TyKind::Projection { assoc, .. } => {
+                self.assoc_type_sizedness(assoc) == Sizedness::Sized
+            }
             // A function pointer is one machine word, whatever its signature
             // contains: the parameters and result describe calls, not storage.
             TyKind::FnPtr(_) => true,
@@ -1469,6 +1664,11 @@ impl TyCtxt {
     ) -> bool {
         match self.kind(ty) {
             TyKind::Param(param) => !env.has_copy(param),
+            // A `Copy` associated type cannot run a destructor; every other one
+            // may, because the definition is only known per implementation.
+            TyKind::Projection { assoc, .. } => !self
+                .assoc_type_def(assoc)
+                .is_some_and(|declaration| declaration.has_copy()),
             TyKind::Array { element, .. } | TyKind::Slice { element } => {
                 self.needs_drop_inner(element, env, visiting)
             }
@@ -1533,7 +1733,9 @@ impl TyCtxt {
         visiting: &mut FxHashSet<(AdtId, SubstsId)>,
     ) -> bool {
         match self.kind(ty) {
-            TyKind::Ref { .. } | TyKind::Param(_) => true,
+            // A projection may be instantiated with any type, so the answer is
+            // conservative until monomorphization selects the definition.
+            TyKind::Ref { .. } | TyKind::Param(_) | TyKind::Projection { .. } => true,
             TyKind::Slice { element } | TyKind::Array { element, .. } => {
                 self.contains_reference_inner(element, visiting)
             }
@@ -1593,7 +1795,7 @@ impl TyCtxt {
     ) -> bool {
         match self.kind(ty) {
             TyKind::Ref { kind, .. } => kind.is_exclusive(),
-            TyKind::Param(_) => true,
+            TyKind::Param(_) | TyKind::Projection { .. } => true,
             TyKind::Slice { element } | TyKind::Array { element, .. } => {
                 self.contains_exclusive_reference_inner(element, visiting)
             }
@@ -1651,9 +1853,9 @@ impl TyCtxt {
     ) -> bool {
         match self.kind(ty) {
             TyKind::RawPtr { .. } => true,
-            // A parameter may be instantiated with a raw pointer, so the walk
-            // cannot rule it out before monomorphization.
-            TyKind::Param(_) => true,
+            // A parameter or an associated type may be instantiated with a raw
+            // pointer, so the walk cannot rule it out before monomorphization.
+            TyKind::Param(_) | TyKind::Projection { .. } => true,
             TyKind::Slice { element } | TyKind::Array { element, .. } => {
                 self.contains_raw_pointer_inner(element, visiting)
             }
@@ -1866,7 +2068,7 @@ mod tests {
         assert!(!ctxt.is_sized(param_ty));
         assert_eq!(
             ctxt.pointer_metadata(param_ty),
-            PointerMetadata::Dependent(param)
+            PointerMetadata::Dependent(param_ty)
         );
     }
 
@@ -1929,6 +2131,7 @@ mod tests {
             TyKind::Dyn {
                 trait_def: def(0),
                 args: ctxt.empty_substs(),
+                bindings: ctxt.empty_bindings(),
             }
         );
 
@@ -2390,7 +2593,7 @@ mod tests {
         assert_eq!(ctxt.pointer_metadata(object), PointerMetadata::Vtable);
         assert_eq!(
             ctxt.pointer_metadata(dependent),
-            PointerMetadata::Dependent(param)
+            PointerMetadata::Dependent(param_ty)
         );
     }
 
@@ -2514,5 +2717,170 @@ mod tests {
         assert_eq!(ctxt.copy_impl(adt), Some(def(9)));
         assert_eq!(ctxt.set_copy_impl(adt, def(10)), Some(def(9)));
         assert_eq!(ctxt.copy_impl(adt), Some(def(10)));
+    }
+
+    /// Declares `trait Name<T> { type A; }` and returns the trait, the
+    /// associated type, and the trait's `Self` parameter type.
+    fn assoc_trait(
+        ctxt: &TyCtxt,
+        interner: &Interner,
+        index: u32,
+        name: &str,
+    ) -> (DefId, DefId, TyId) {
+        let owner = def(index);
+        let self_param = ctxt.push_param(def(index + 1), owner, 0, interner.intern("Self"));
+        let argument = ctxt.push_param(def(index + 2), owner, 1, interner.intern("T"));
+        let assoc = def(index + 3);
+        let assoc_generics = crate::Generics::new(assoc, Some(owner), Vec::new());
+        ctxt.insert_generics(assoc_generics.clone());
+        ctxt.insert_trait_def(
+            crate::TraitDef::new(
+                owner,
+                interner.intern(name),
+                crate::Generics::new(
+                    owner,
+                    None,
+                    vec![
+                        crate::GenericParamDef::new(
+                            def(index + 1),
+                            self_param,
+                            interner.intern("Self"),
+                            0,
+                        )
+                        .as_self(),
+                        crate::GenericParamDef::new(
+                            def(index + 2),
+                            argument,
+                            interner.intern("T"),
+                            1,
+                        ),
+                    ],
+                ),
+                Vec::new(),
+                Vec::new(),
+            )
+            .with_assoc_types(vec![crate::AssocTypeDef::new(
+                assoc,
+                interner.intern("A"),
+                assoc_generics,
+            )]),
+        );
+        (owner, assoc, ctxt.param_ty(self_param))
+    }
+
+    #[test]
+    fn trait_objects_record_the_bindings_they_select() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (base, assoc, _) = assoc_trait(&ctxt, &interner, 300, "Base");
+        let int = ctxt.int_ty(IntTy::I32);
+        let uint = ctxt.uint_ty(UintTy::U8);
+        let bindings = ctxt.bindings(&[(assoc, uint)]);
+        let object = ctxt.dyn_ty_with(base, ctxt.substs(&[int]), bindings);
+
+        assert_eq!(ctxt.dyn_bindings(object), Some(bindings));
+        assert_eq!(ctxt.dyn_parts(object), Some((base, ctxt.substs(&[int]))));
+        let refs = ctxt.dyn_trait_refs(object);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].bindings, bindings);
+        assert_eq!(ctxt.binding_of(refs[0].bindings, assoc), Some(uint));
+        assert_eq!(ctxt.dyn_bindings(int), None);
+    }
+
+    #[test]
+    fn a_supertrait_binding_is_substituted_when_the_object_is_built() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (base, assoc, _) = assoc_trait(&ctxt, &interner, 400, "Base");
+        let leaf = def(410);
+        let leaf_self = ctxt.push_param(def(411), leaf, 0, interner.intern("Self"));
+        let leaf_self_ty = ctxt.param_ty(leaf_self);
+        let supertrait = crate::TraitRef::new(base, leaf_self_ty, ctxt.substs(&[leaf_self_ty]))
+            .with_bindings(ctxt.bindings(&[(assoc, leaf_self_ty)]));
+        ctxt.insert_trait_def(crate::TraitDef::new(
+            leaf,
+            interner.intern("Leaf"),
+            crate::Generics::new(
+                leaf,
+                None,
+                vec![
+                    crate::GenericParamDef::new(def(411), leaf_self, interner.intern("Self"), 0)
+                        .as_self(),
+                ],
+            ),
+            vec![supertrait],
+            Vec::new(),
+        ));
+
+        let object = ctxt.dyn_ty(leaf, ctxt.empty_substs());
+        let refs = ctxt.dyn_trait_refs(object);
+        let base_ref = refs
+            .iter()
+            .find(|reference| reference.trait_def == base)
+            .expect("the supertrait is reachable");
+        assert_eq!(base_ref.self_ty, object);
+        assert_eq!(base_ref.args, ctxt.substs(&[object]));
+        assert_eq!(ctxt.binding_of(base_ref.bindings, assoc), Some(object));
+        assert_eq!(refs[0].bindings, crate::BindingsId::EMPTY);
+    }
+
+    #[test]
+    #[should_panic(expected = "expects 1 type arguments, but received 0")]
+    fn a_trait_object_rejects_the_wrong_arity() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (base, _, _) = assoc_trait(&ctxt, &interner, 500, "Base");
+        let _ = ctxt.dyn_ty(base, ctxt.empty_substs());
+    }
+
+    #[test]
+    fn a_relaxed_projection_is_unsized_dependent_and_a_legal_tail() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (owner, assoc, _) = assoc_trait(&ctxt, &interner, 600, "Base");
+        let mut definition = ctxt.trait_def(owner).expect("the trait exists");
+        definition.assoc_types[0]
+            .bounds
+            .push(Bound::Sized { relaxed: true });
+        ctxt.insert_trait_def(definition);
+
+        let int = ctxt.int_ty(IntTy::I32);
+        let projection = ctxt.projection_ty(assoc, int, ctxt.empty_substs());
+        assert_eq!(ctxt.assoc_type_trait(assoc), Some(owner));
+        assert_eq!(ctxt.assoc_type_sizedness(assoc), Sizedness::MaybeUnsized);
+        assert!(!ctxt.is_sized(projection));
+        assert_eq!(
+            ctxt.pointer_metadata(projection),
+            PointerMetadata::Dependent(projection)
+        );
+        assert!(ctxt.is_legal_tail(projection));
+        assert!(ctxt.reference_pointee_supported(projection));
+        assert!(ctxt.contains_reference(projection));
+        assert!(ctxt.contains_exclusive_reference(projection));
+        assert!(ctxt.contains_raw_pointer(projection));
+        assert!(ctxt.needs_drop(projection));
+        assert!(!ctxt.is_copy(projection));
+        assert_eq!(
+            ctxt.projection_parts(projection),
+            Some((assoc, int, ctxt.empty_substs()))
+        );
+    }
+
+    #[test]
+    fn a_copy_projection_is_thin_sized_and_dropless() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (owner, assoc, _) = assoc_trait(&ctxt, &interner, 700, "Base");
+        let mut definition = ctxt.trait_def(owner).expect("the trait exists");
+        definition.assoc_types[0].bounds.push(Bound::Copy);
+        ctxt.insert_trait_def(definition);
+
+        let int = ctxt.int_ty(IntTy::I32);
+        let projection = ctxt.projection_ty(assoc, int, ctxt.empty_substs());
+        assert!(ctxt.is_sized(projection));
+        assert!(ctxt.is_copy(projection));
+        assert!(!ctxt.needs_drop(projection));
+        assert_eq!(ctxt.pointer_metadata(projection), PointerMetadata::Thin);
+        assert!(!ctxt.is_legal_tail(projection));
     }
 }

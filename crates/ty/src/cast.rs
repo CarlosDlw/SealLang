@@ -6,7 +6,7 @@
 
 use seal_def::DefId;
 
-use crate::id::SubstsId;
+use crate::id::{BindingsId, SubstsId};
 use crate::kind::{IntTy, RefKind, UintTy};
 use crate::{PointerMetadata, TyCtxt, TyId, TyKind};
 
@@ -167,13 +167,20 @@ impl TyCtxt {
         }
     }
 
-    /// Returns the principal trait and its arguments for a vtable pointee.
+    /// Returns the principal trait, its arguments, and its bindings for a
+    /// vtable pointee.
     ///
-    /// A custom DST's vtable belongs to its trailing field, so nested tails
-    /// recurse to the same terminal metadata.
-    fn vtable_metadata(&self, ty: TyId) -> Option<(DefId, SubstsId)> {
+    /// Two objects that differ only in an associated-type binding have different
+    /// vtables, so the binding list is part of the metadata they compare by. A
+    /// custom DST's vtable belongs to its trailing field, so nested tails recurse
+    /// to the same terminal metadata.
+    fn vtable_metadata(&self, ty: TyId) -> Option<(DefId, SubstsId, BindingsId)> {
         match self.kind(ty) {
-            TyKind::Dyn { trait_def, args } => Some((trait_def, args)),
+            TyKind::Dyn {
+                trait_def,
+                args,
+                bindings,
+            } => Some((trait_def, args, bindings)),
             TyKind::Adt { adt, args } => self
                 .unsized_tail(adt, args)
                 .and_then(|tail| self.vtable_metadata(tail.field_ty)),

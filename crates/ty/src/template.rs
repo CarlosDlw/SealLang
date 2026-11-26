@@ -11,7 +11,7 @@
 use seal_hash::FxHashMap;
 
 use crate::ctxt::TyCtxt;
-use crate::id::{ParamTyId, TyId};
+use crate::id::{BindingsId, ParamTyId, TyId};
 use crate::kind::TyKind;
 
 /// The substitutions that make two templates equal.
@@ -142,10 +142,12 @@ pub fn match_template(
             TyKind::Dyn {
                 trait_def: pattern_trait,
                 args: pattern_args,
+                bindings: pattern_bindings,
             },
             TyKind::Dyn {
                 trait_def: actual_trait,
                 args: actual_args,
+                bindings: actual_bindings,
             },
         ) if pattern_trait == actual_trait => {
             let patterns = ctxt.substs_args(pattern_args);
@@ -155,9 +157,53 @@ pub fn match_template(
                     .into_iter()
                     .zip(actuals)
                     .all(|(pattern, actual)| match_template(ctxt, pattern, actual, mapping))
+                && match_bindings(ctxt, pattern_bindings, actual_bindings, mapping)
+        }
+        (
+            TyKind::Projection {
+                assoc: pattern_assoc,
+                self_ty: pattern_self,
+                args: pattern_args,
+            },
+            TyKind::Projection {
+                assoc: actual_assoc,
+                self_ty: actual_self,
+                args: actual_args,
+            },
+        ) if pattern_assoc == actual_assoc => {
+            let patterns = ctxt.substs_args(pattern_args);
+            let actuals = ctxt.substs_args(actual_args);
+            patterns.len() == actuals.len()
+                && match_template(ctxt, pattern_self, actual_self, mapping)
+                && patterns
+                    .into_iter()
+                    .zip(actuals)
+                    .all(|(pattern, actual)| match_template(ctxt, pattern, actual, mapping))
         }
         _ => false,
     }
+}
+
+/// Matches two canonical binding lists, key by key.
+///
+/// Both lists are sorted by definition, so entries line up only when the keys
+/// agree. A binding the pattern constrains is matched like any other type, which
+/// lets an implementation header parameter appear in it.
+fn match_bindings(
+    ctxt: &TyCtxt,
+    pattern: BindingsId,
+    actual: BindingsId,
+    mapping: &mut FxHashMap<ParamTyId, TyId>,
+) -> bool {
+    let patterns = ctxt.bindings_entries(pattern);
+    let actuals = ctxt.bindings_entries(actual);
+    patterns.len() == actuals.len()
+        && patterns.into_iter().zip(actuals).all(
+            |((pattern_assoc, pattern_ty), (actual_assoc, actual_ty))| {
+                pattern_assoc == actual_assoc
+                    && match_template(ctxt, pattern_ty, actual_ty, mapping)
+            },
+        )
 }
 
 /// Unifies two templates, allowing parameters on both sides to be bound.
@@ -200,6 +246,18 @@ impl<'a> TemplateUnifier<'a> {
 }
 
 impl TemplateUnifier<'_> {
+    /// Unifies two canonical binding lists, key by key.
+    fn unify_bindings(&mut self, left: BindingsId, right: BindingsId) -> bool {
+        let lefts = self.ctxt.bindings_entries(left);
+        let rights = self.ctxt.bindings_entries(right);
+        lefts.len() == rights.len()
+            && lefts.into_iter().zip(rights).all(
+                |((left_assoc, left_ty), (right_assoc, right_ty))| {
+                    left_assoc == right_assoc && self.unify(left_ty, right_ty)
+                },
+            )
+    }
+
     fn resolve(&self, ty: TyId, left: bool) -> TyId {
         let map = if left {
             &self.matched.left
@@ -310,10 +368,12 @@ impl TemplateUnifier<'_> {
                 TyKind::Dyn {
                     trait_def: left_trait,
                     args: left_args,
+                    bindings: left_bindings,
                 },
                 TyKind::Dyn {
                     trait_def: right_trait,
                     args: right_args,
+                    bindings: right_bindings,
                 },
             ) if left_trait == right_trait => {
                 let lefts = self.ctxt.substs_args(left_args);
@@ -323,8 +383,191 @@ impl TemplateUnifier<'_> {
                         .into_iter()
                         .zip(rights)
                         .all(|(left, right)| self.unify(left, right))
+                    && self.unify_bindings(left_bindings, right_bindings)
+            }
+            (
+                TyKind::Projection {
+                    assoc: left_assoc,
+                    self_ty: left_self,
+                    args: left_args,
+                },
+                TyKind::Projection {
+                    assoc: right_assoc,
+                    self_ty: right_self,
+                    args: right_args,
+                },
+            ) if left_assoc == right_assoc => {
+                let lefts = self.ctxt.substs_args(left_args);
+                let rights = self.ctxt.substs_args(right_args);
+                lefts.len() == rights.len()
+                    && self.unify(left_self, right_self)
+                    && lefts
+                        .into_iter()
+                        .zip(rights)
+                        .all(|(left, right)| self.unify(left, right))
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use seal_def::DefId;
+    use seal_hash::FxHashMap;
+    use seal_symbol::Interner;
+
+    use super::{match_template, unify_templates};
+    use crate::generics::{AssocTypeDef, GenericParamDef, Generics, TraitDef};
+    use crate::{ParamTyId, TyCtxt};
+
+    fn def(index: u32) -> DefId {
+        DefId::from_u32(index).expect("test definitions are small")
+    }
+
+    /// Declares `trait_name<T> { type Name; }` and returns the associated type
+    /// and the trait's two parameter declarations.
+    fn assoc_trait(
+        ctxt: &TyCtxt,
+        interner: &Interner,
+        index: u32,
+        trait_name: &str,
+        assoc_name: &str,
+    ) -> (DefId, ParamTyId, ParamTyId) {
+        let owner = def(index);
+        let self_param = ctxt.push_param(def(index + 1), owner, 0, interner.intern("Self"));
+        let argument = ctxt.push_param(def(index + 2), owner, 1, interner.intern("T"));
+        let assoc = def(index + 3);
+        let assoc_generics = Generics::new(assoc, Some(owner), Vec::new());
+        ctxt.insert_generics(assoc_generics.clone());
+        ctxt.insert_trait_def(
+            TraitDef::new(
+                owner,
+                interner.intern(trait_name),
+                Generics::new(
+                    owner,
+                    None,
+                    vec![
+                        GenericParamDef::new(
+                            def(index + 1),
+                            self_param,
+                            interner.intern("Self"),
+                            0,
+                        )
+                        .as_self(),
+                        GenericParamDef::new(def(index + 2), argument, interner.intern("T"), 1),
+                    ],
+                ),
+                Vec::new(),
+                Vec::new(),
+            )
+            .with_assoc_types(vec![AssocTypeDef::new(
+                assoc,
+                interner.intern(assoc_name),
+                assoc_generics,
+            )]),
+        );
+        (assoc, self_param, argument)
+    }
+
+    #[test]
+    fn a_projection_pattern_binds_parameters_in_its_parts() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (assoc, self_param, arg_param) = assoc_trait(&ctxt, &interner, 0, "Tr", "A");
+        let int = ctxt.int_ty(crate::IntTy::I32);
+        let bool_ty = ctxt.bool_ty();
+        let pattern = ctxt.projection_ty(
+            assoc,
+            ctxt.param_ty(self_param),
+            ctxt.substs(&[ctxt.param_ty(arg_param)]),
+        );
+        let actual = ctxt.projection_ty(assoc, int, ctxt.substs(&[bool_ty]));
+
+        let mut mapping = FxHashMap::default();
+        assert!(match_template(&ctxt, pattern, actual, &mut mapping));
+        assert_eq!(mapping.get(&self_param).copied(), Some(int));
+        assert_eq!(mapping.get(&arg_param).copied(), Some(bool_ty));
+    }
+
+    #[test]
+    fn repeated_projection_parameters_must_agree() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (assoc, self_param, _) = assoc_trait(&ctxt, &interner, 0, "Tr", "A");
+        let param_ty = ctxt.param_ty(self_param);
+        let int = ctxt.int_ty(crate::IntTy::I32);
+        let bool_ty = ctxt.bool_ty();
+        let pattern = ctxt.projection_ty(assoc, param_ty, ctxt.substs(&[param_ty]));
+        let actual = ctxt.projection_ty(assoc, int, ctxt.substs(&[bool_ty]));
+
+        let mut mapping = FxHashMap::default();
+        assert!(!match_template(&ctxt, pattern, actual, &mut mapping));
+    }
+
+    #[test]
+    fn a_projection_pattern_does_not_match_an_inference_variable() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (assoc, self_param, _) = assoc_trait(&ctxt, &interner, 0, "Tr", "A");
+        let mut infer = crate::InferCtxt::new();
+        let var = infer.fresh_ty_var(&ctxt);
+        let pattern = ctxt.projection_ty(assoc, ctxt.param_ty(self_param), ctxt.empty_substs());
+        let actual = ctxt.projection_ty(assoc, var, ctxt.empty_substs());
+
+        let mut mapping = FxHashMap::default();
+        assert!(!match_template(&ctxt, pattern, actual, &mut mapping));
+    }
+
+    #[test]
+    fn projections_with_different_declarations_do_not_match() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (first, self_param, _) = assoc_trait(&ctxt, &interner, 0, "Tr", "A");
+        let (second, _, _) = assoc_trait(&ctxt, &interner, 10, "Other", "B");
+        let int = ctxt.int_ty(crate::IntTy::I32);
+        let pattern = ctxt.projection_ty(first, ctxt.param_ty(self_param), ctxt.empty_substs());
+        let actual = ctxt.projection_ty(second, int, ctxt.empty_substs());
+
+        let mut mapping = FxHashMap::default();
+        assert!(!match_template(&ctxt, pattern, actual, &mut mapping));
+    }
+
+    #[test]
+    fn two_projections_unify_their_parameters() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (assoc, left_param, _) = assoc_trait(&ctxt, &interner, 0, "Tr", "A");
+        let right_param = ctxt.push_param(def(100), def(101), 0, interner.intern("U"));
+        let right_ty = ctxt.param_ty(right_param);
+        let left = ctxt.projection_ty(assoc, ctxt.param_ty(left_param), ctxt.empty_substs());
+        let right = ctxt.projection_ty(assoc, right_ty, ctxt.empty_substs());
+        let matched = unify_templates(&ctxt, left, right).expect("projections unify");
+        assert_eq!(matched.left().get(&left_param).copied(), Some(right_ty));
+    }
+
+    #[test]
+    fn dyn_bindings_participate_in_matching() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (assoc, _, arg_param) = assoc_trait(&ctxt, &interner, 0, "Tr", "A");
+        let trait_def = ctxt
+            .assoc_type_trait(assoc)
+            .expect("the trait is registered");
+        let int = ctxt.int_ty(crate::IntTy::I32);
+        let bool_ty = ctxt.bool_ty();
+        let pattern = ctxt.dyn_ty_with(
+            trait_def,
+            ctxt.substs(&[int]),
+            ctxt.bindings(&[(assoc, ctxt.param_ty(arg_param))]),
+        );
+        let actual = ctxt.dyn_ty_with(
+            trait_def,
+            ctxt.substs(&[int]),
+            ctxt.bindings(&[(assoc, bool_ty)]),
+        );
+        let mut mapping = FxHashMap::default();
+        assert!(match_template(&ctxt, pattern, actual, &mut mapping));
+        assert_eq!(mapping.get(&arg_param).copied(), Some(bool_ty));
     }
 }

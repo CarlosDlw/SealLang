@@ -217,6 +217,7 @@ fn resolve_dynamic_call(
     let TyKind::Dyn {
         trait_def,
         args: dyn_args,
+        bindings,
     } = tcx.kind(self_ty)
     else {
         return None;
@@ -231,7 +232,9 @@ fn resolve_dynamic_call(
                 ),
             });
         }
-        let object_trait_ref = TraitRef::new(trait_def, self_ty, dyn_args);
+        // The object's associated types select vtable slots and return types, so
+        // the reference the layout is built from carries its bindings.
+        let object_trait_ref = TraitRef::new(trait_def, self_ty, dyn_args).with_bindings(bindings);
         let Some(slot) = VtableLayout::new(tcx, object_trait_ref)
             .ok()
             .and_then(|layout| layout.slot_of(instance.def))

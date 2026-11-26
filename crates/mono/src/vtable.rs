@@ -47,9 +47,12 @@ impl VtableKey {
             _ => return None,
         };
         let (trait_def, args) = tcx.dyn_parts(object)?;
+        // Two objects that select different associated types need different
+        // vtables, so the key keeps the bindings the target declares.
+        let bindings = tcx.dyn_bindings(object)?;
         Some(Self {
             concrete,
-            trait_ref: TraitRef::new(trait_def, concrete, args),
+            trait_ref: TraitRef::new(trait_def, concrete, args).with_bindings(bindings),
         })
     }
 }

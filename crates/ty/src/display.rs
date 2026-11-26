@@ -5,7 +5,7 @@ use std::fmt;
 use seal_symbol::Interner;
 
 use crate::ctxt::TyCtxt;
-use crate::id::TyId;
+use crate::id::{BindingsId, SubstsId, TyId};
 use crate::kind::TyKind;
 
 impl TyCtxt {
@@ -71,20 +71,13 @@ impl fmt::Display for TyDisplay<'_> {
                     Some(interner) => f.write_str(interner.resolve(self.ctxt.adt(adt).name))?,
                     None => write!(f, "<struct#{}>", adt.index())?,
                 }
-                let arguments = self.ctxt.substs_args(args);
-                if !arguments.is_empty() {
-                    f.write_str("<")?;
-                    for (index, argument) in arguments.iter().enumerate() {
-                        if index > 0 {
-                            f.write_str(", ")?;
-                        }
-                        write!(f, "{}", self.display(*argument))?;
-                    }
-                    f.write_str(">")?;
-                }
-                Ok(())
+                self.write_arguments(f, args, BindingsId::EMPTY)
             }
-            TyKind::Dyn { trait_def, args } => {
+            TyKind::Dyn {
+                trait_def,
+                args,
+                bindings,
+            } => {
                 f.write_str("dyn ")?;
                 match (self.ctxt.trait_def(trait_def), self.interner) {
                     (Some(definition), Some(interner)) => {
@@ -92,18 +85,36 @@ impl fmt::Display for TyDisplay<'_> {
                     }
                     _ => write!(f, "<trait#{}>", trait_def.index())?,
                 }
-                let arguments = self.ctxt.substs_args(args);
-                if !arguments.is_empty() {
-                    f.write_str("<")?;
-                    for (index, argument) in arguments.iter().enumerate() {
-                        if index > 0 {
-                            f.write_str(", ")?;
-                        }
-                        write!(f, "{}", self.display(*argument))?;
+                self.write_arguments(f, args, bindings)
+            }
+            TyKind::Projection {
+                assoc,
+                self_ty,
+                args,
+            } => {
+                write!(f, "<{} as ", self.display(self_ty))?;
+                let trait_def = self.ctxt.assoc_type_trait(assoc);
+                match (
+                    trait_def.and_then(|def| self.ctxt.trait_def(def)),
+                    self.interner,
+                ) {
+                    (Some(definition), Some(interner)) => {
+                        f.write_str(interner.resolve(definition.name))?
                     }
-                    f.write_str(">")?;
+                    (_, _) => match trait_def {
+                        Some(def) => write!(f, "<trait#{}>", def.index())?,
+                        None => f.write_str("<trait>")?,
+                    },
                 }
-                Ok(())
+                self.write_arguments(f, args, BindingsId::EMPTY)?;
+                f.write_str(">::")?;
+                match (self.ctxt.assoc_type_def(assoc), self.interner) {
+                    (Some(declaration), Some(interner)) => {
+                        f.write_str(interner.resolve(declaration.name))
+                    }
+                    (Some(_), None) => write!(f, "<assoc#{}>", assoc.index()),
+                    (None, _) => write!(f, "<assoc#{}>", assoc.index()),
+                }
             }
             TyKind::Param(param) => {
                 let data = self.ctxt.param_data(param);
@@ -181,6 +192,47 @@ impl TyDisplay<'_> {
             interner: self.interner,
         }
     }
+
+    /// Writes `<args, Name = Type>` when the list is non-empty.
+    ///
+    /// Type arguments come first, in declaration order, and every binding follows
+    /// in the canonical order of the binding list. A list with neither renders
+    /// nothing, so a non-generic trait keeps its bare name.
+    fn write_arguments(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        args: SubstsId,
+        bindings: BindingsId,
+    ) -> fmt::Result {
+        let arguments = self.ctxt.substs_args(args);
+        let entries = self.ctxt.bindings_entries(bindings);
+        if arguments.is_empty() && entries.is_empty() {
+            return Ok(());
+        }
+        f.write_str("<")?;
+        let mut first = true;
+        for argument in arguments {
+            if !first {
+                f.write_str(", ")?;
+            }
+            first = false;
+            write!(f, "{}", self.display(argument))?;
+        }
+        for (assoc, ty) in entries {
+            if !first {
+                f.write_str(", ")?;
+            }
+            first = false;
+            match (self.ctxt.assoc_type_def(assoc), self.interner) {
+                (Some(declaration), Some(interner)) => {
+                    f.write_str(interner.resolve(declaration.name))?
+                }
+                _ => write!(f, "<assoc#{}>", assoc.index())?,
+            }
+            write!(f, " = {}", self.display(ty))?;
+        }
+        f.write_str(">")
+    }
 }
 
 #[cfg(test)]
@@ -188,9 +240,9 @@ mod tests {
     use seal_def::DefId;
     use seal_symbol::Interner;
 
-    use crate::generics::{GenericParamDef, Generics, TraitDef};
+    use crate::generics::{AssocTypeDef, GenericParamDef, Generics, TraitDef};
     use crate::kind::{FloatTy, IntTy, UintTy};
-    use crate::{InferCtxt, TyCtxt};
+    use crate::{InferCtxt, TyCtxt, TyId};
 
     #[test]
     fn scalars_render_as_written_in_the_source() {
@@ -362,6 +414,111 @@ mod tests {
             ctxt.display(ctxt.array_ty(ctxt.array_ty(int, 2), 3))
                 .to_string(),
             "[[i32; 2]; 3]"
+        );
+    }
+
+    /// Declares `trait Convert<T> { type Item; }` and returns the trait, the
+    /// associated type, and the path's `Self` parameter type.
+    fn assoc_trait(ctxt: &TyCtxt, interner: &Interner) -> (DefId, DefId, TyId) {
+        let owner = DefId::from_u32(700).expect("small definition");
+        let self_param = ctxt.push_param(
+            DefId::from_u32(701).expect("small definition"),
+            owner,
+            0,
+            interner.intern("Self"),
+        );
+        let argument = ctxt.push_param(
+            DefId::from_u32(702).expect("small definition"),
+            owner,
+            1,
+            interner.intern("T"),
+        );
+        let assoc = DefId::from_u32(703).expect("small definition");
+        let assoc_generics = Generics::new(assoc, Some(owner), Vec::new());
+        ctxt.insert_generics(assoc_generics.clone());
+        ctxt.insert_trait_def(
+            TraitDef::new(
+                owner,
+                interner.intern("Convert"),
+                Generics::new(
+                    owner,
+                    None,
+                    vec![
+                        GenericParamDef::new(
+                            DefId::from_u32(701).expect("small definition"),
+                            self_param,
+                            interner.intern("Self"),
+                            0,
+                        )
+                        .as_self(),
+                        GenericParamDef::new(
+                            DefId::from_u32(702).expect("small definition"),
+                            argument,
+                            interner.intern("T"),
+                            1,
+                        ),
+                    ],
+                ),
+                Vec::new(),
+                Vec::new(),
+            )
+            .with_assoc_types(vec![AssocTypeDef::new(
+                assoc,
+                interner.intern("Item"),
+                assoc_generics,
+            )]),
+        );
+        (owner, assoc, ctxt.param_ty(self_param))
+    }
+
+    #[test]
+    fn projections_render_as_qualified_paths() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (_, assoc, self_ty) = assoc_trait(&ctxt, &interner);
+        let int = ctxt.int_ty(IntTy::I32);
+        let uint = ctxt.uint_ty(UintTy::U8);
+
+        let concrete = ctxt.projection_ty(assoc, int, ctxt.substs(&[uint]));
+        assert_eq!(
+            ctxt.display_with(concrete, &interner).to_string(),
+            "<i32 as Convert<u8>>::Item"
+        );
+
+        let self_rooted = ctxt.projection_ty(assoc, self_ty, ctxt.substs(&[uint]));
+        assert_eq!(
+            ctxt.display_with(self_rooted, &interner).to_string(),
+            "<Self as Convert<u8>>::Item"
+        );
+
+        let no_arguments = ctxt.projection_ty(assoc, int, ctxt.empty_substs());
+        assert_eq!(
+            ctxt.display_with(no_arguments, &interner).to_string(),
+            "<i32 as Convert>::Item"
+        );
+    }
+
+    #[test]
+    fn trait_objects_render_their_bindings() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let (trait_def, assoc, _) = assoc_trait(&ctxt, &interner);
+        let uint = ctxt.uint_ty(UintTy::U8);
+        let bool_ty = ctxt.bool_ty();
+        let object = ctxt.dyn_ty_with(
+            trait_def,
+            ctxt.substs(&[uint]),
+            ctxt.bindings(&[(assoc, bool_ty)]),
+        );
+        assert_eq!(
+            ctxt.display_with(object, &interner).to_string(),
+            "dyn Convert<u8, Item = bool>"
+        );
+
+        let bare = ctxt.dyn_ty(trait_def, ctxt.substs(&[uint]));
+        assert_eq!(
+            ctxt.display_with(bare, &interner).to_string(),
+            "dyn Convert<u8>"
         );
     }
 }

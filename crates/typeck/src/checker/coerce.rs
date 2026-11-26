@@ -158,7 +158,10 @@ impl Checker<'_> {
         let Some((target_kind, target_pointee)) = tcx.ref_parts(target) else {
             return Ok(false);
         };
-        let TyKind::Dyn { trait_def, args } = tcx.kind(target_pointee) else {
+        let TyKind::Dyn {
+            trait_def, args, ..
+        } = tcx.kind(target_pointee)
+        else {
             return Ok(false);
         };
 

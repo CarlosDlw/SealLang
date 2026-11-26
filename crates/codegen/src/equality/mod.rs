@@ -67,6 +67,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             TyKind::Opaque { .. } => Err(CodegenError::internal(
                 "an opaque type has no value to compare in code generation",
             )),
+            // A projection is resolved before code generation, so a survivor is
+            // an internal invariant violation rather than a user-facing error.
+            TyKind::Projection { .. } => Err(CodegenError::internal(
+                "an associated type has no value to compare in code generation",
+            )),
             TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) => {
                 let value_type = self.mapper.basic(ty)?;
                 let lhs = self.build(

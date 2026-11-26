@@ -51,6 +51,28 @@ newtype_index! {
 }
 
 newtype_index! {
+    /// Index of an interned list of associated-type bindings.
+    ///
+    /// A binding list is canonical: entries are sorted by the associated type's
+    /// definition and a definition appears at most once. Two requests for the
+    /// same set of bindings therefore share one ID, and an empty list is
+    /// [`BindingsId::EMPTY`].
+    pub struct BindingsId;
+}
+
+impl BindingsId {
+    /// The canonical empty binding list.
+    ///
+    /// The value names the first slot of every [`TyCtxt`](crate::TyCtxt)
+    /// bindings arena, which is reserved for the empty list. Constructing it as
+    /// a constant keeps `TraitRef::new` free of a context parameter.
+    pub const EMPTY: Self = match Self::from_u32(0) {
+        Some(id) => id,
+        None => panic!("zero is a representable index"),
+    };
+}
+
+newtype_index! {
     /// Index of a structural tuple type in a [`TyCtxt`](crate::TyCtxt).
     ///
     /// Tuples have no declaration site, so they are interned by their element

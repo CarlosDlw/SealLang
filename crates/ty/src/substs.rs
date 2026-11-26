@@ -9,7 +9,7 @@ use seal_hash::FxHashSet;
 
 use crate::FnPtrDef;
 use crate::ctxt::TyCtxt;
-use crate::id::{ParamTyId, SubstsId, TyId};
+use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
 use crate::kind::TyKind;
 
 /// Replaces every declared parameter in `ty` using `substs`.
@@ -106,18 +106,58 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
         TyKind::Dyn {
             trait_def,
             args: inner,
+            bindings,
         } => {
             let inner_args = ctxt.substs_args(inner);
             let substituted: Vec<TyId> = inner_args
                 .iter()
                 .map(|argument| substitute_args(ctxt, *argument, args))
                 .collect();
-            if substituted == inner_args {
+            let substituted_bindings = substitute_bindings(ctxt, bindings, args);
+            if substituted == inner_args && substituted_bindings == bindings {
                 return ty;
             }
-            ctxt.dyn_ty(trait_def, ctxt.substs(&substituted))
+            ctxt.dyn_ty_with(trait_def, ctxt.substs(&substituted), substituted_bindings)
+        }
+        TyKind::Projection {
+            assoc,
+            self_ty,
+            args: inner,
+        } => {
+            let substituted_self = substitute_args(ctxt, self_ty, args);
+            let inner_args = ctxt.substs_args(inner);
+            let substituted: Vec<TyId> = inner_args
+                .iter()
+                .map(|argument| substitute_args(ctxt, *argument, args))
+                .collect();
+            if substituted_self == self_ty && substituted == inner_args {
+                return ty;
+            }
+            let inner = if substituted == inner_args {
+                inner
+            } else {
+                ctxt.substs(&substituted)
+            };
+            ctxt.projection_ty(assoc, substituted_self, inner)
         }
         _ => ty,
+    }
+}
+
+/// Substitutes parameters into every type one binding list chooses.
+fn substitute_bindings(ctxt: &TyCtxt, bindings: BindingsId, args: &[TyId]) -> BindingsId {
+    if bindings == BindingsId::EMPTY {
+        return bindings;
+    }
+    let entries = ctxt.bindings_entries(bindings);
+    let substituted: Vec<(seal_def::DefId, TyId)> = entries
+        .iter()
+        .map(|(assoc, ty)| (*assoc, substitute_args(ctxt, *ty, args)))
+        .collect();
+    if substituted == entries {
+        bindings
+    } else {
+        ctxt.bindings(&substituted)
     }
 }
 
@@ -152,7 +192,21 @@ fn collect_free_params(
                 collect_free_params(ctxt, element, seen, params);
             }
         }
-        TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => {
+        TyKind::Adt { args, .. } => {
+            for argument in ctxt.substs_args(args) {
+                collect_free_params(ctxt, argument, seen, params);
+            }
+        }
+        TyKind::Dyn { args, bindings, .. } => {
+            for argument in ctxt.substs_args(args) {
+                collect_free_params(ctxt, argument, seen, params);
+            }
+            for (_, ty) in ctxt.bindings_entries(bindings) {
+                collect_free_params(ctxt, ty, seen, params);
+            }
+        }
+        TyKind::Projection { self_ty, args, .. } => {
+            collect_free_params(ctxt, self_ty, seen, params);
             for argument in ctxt.substs_args(args) {
                 collect_free_params(ctxt, argument, seen, params);
             }
@@ -187,10 +241,26 @@ pub(crate) fn contains_param(ctxt: &TyCtxt, ty: TyId) -> bool {
             .tuple_elements(tuple)
             .into_iter()
             .any(|element| contains_param(ctxt, element)),
-        TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => ctxt
+        TyKind::Adt { args, .. } => ctxt
             .substs_args(args)
             .into_iter()
             .any(|argument| contains_param(ctxt, argument)),
+        TyKind::Dyn { args, bindings, .. } => {
+            ctxt.substs_args(args)
+                .into_iter()
+                .any(|argument| contains_param(ctxt, argument))
+                || ctxt
+                    .bindings_entries(bindings)
+                    .into_iter()
+                    .any(|(_, ty)| contains_param(ctxt, ty))
+        }
+        TyKind::Projection { self_ty, args, .. } => {
+            contains_param(ctxt, self_ty)
+                || ctxt
+                    .substs_args(args)
+                    .into_iter()
+                    .any(|argument| contains_param(ctxt, argument))
+        }
         TyKind::FnSig(id) => {
             let signature = ctxt.fn_sig(id);
             signature

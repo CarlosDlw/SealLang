@@ -18,7 +18,10 @@ fn object_type(hir: &crate::Hir, ty: seal_ty::TyId) -> (DefId, Vec<seal_ty::TyId
     let TyKind::Ref { pointee, .. } = hir.ty_ctxt().kind(ty) else {
         panic!("expected a pointer to a trait object");
     };
-    let TyKind::Dyn { trait_def, args } = hir.ty_ctxt().kind(pointee) else {
+    let TyKind::Dyn {
+        trait_def, args, ..
+    } = hir.ty_ctxt().kind(pointee)
+    else {
         panic!(
             "expected a trait object, got {:?}",
             hir.ty_ctxt().kind(pointee)

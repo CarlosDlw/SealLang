@@ -13,7 +13,7 @@
 use seal_def::DefId;
 use seal_symbol::Symbol;
 
-use crate::id::{ParamTyId, SubstsId, TyId};
+use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
 use crate::kind::RefKind;
 
 /// The identity and display data of one declared type parameter.
@@ -177,6 +177,65 @@ pub enum Bound {
 #[cfg(test)]
 mod tests;
 
+/// One associated type declared by a trait.
+///
+/// The declaration has no source span here: this module stores semantic data,
+/// and the HIR keeps the span of every item for diagnostics. `generics` is
+/// registered with the trait as parent and has no own parameters until generic
+/// associated types exist; `bounds` is what every implementation definition
+/// must satisfy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssocTypeDef {
+    /// The declaration's own definition.
+    pub def: DefId,
+    /// The source-level name, used for display and lookup.
+    pub name: Symbol,
+    /// The declaration's generic parameters, with the trait as parent.
+    pub generics: Generics,
+    /// Bounds that every definition must satisfy.
+    pub bounds: Vec<Bound>,
+}
+
+impl AssocTypeDef {
+    /// Creates an associated-type declaration with no bounds.
+    pub fn new(def: DefId, name: Symbol, generics: Generics) -> Self {
+        Self {
+            def,
+            name,
+            generics,
+            bounds: Vec::new(),
+        }
+    }
+
+    /// Adds a bound to the declaration.
+    pub fn with_bound(mut self, bound: Bound) -> Self {
+        self.bounds.push(bound);
+        self
+    }
+
+    /// Returns whether the declaration requires its definitions to be sized.
+    ///
+    /// The answer is `Sized` unless the declaration writes `?Sized`, exactly
+    /// like a generic parameter.
+    pub fn sizedness(&self) -> Sizedness {
+        for bound in &self.bounds {
+            if let Bound::Sized { relaxed } = bound {
+                return if *relaxed {
+                    Sizedness::MaybeUnsized
+                } else {
+                    Sizedness::Sized
+                };
+            }
+        }
+        Sizedness::Sized
+    }
+
+    /// Returns whether the declaration requires its definitions to be `Copy`.
+    pub fn has_copy(&self) -> bool {
+        self.bounds.iter().any(|bound| matches!(bound, Bound::Copy))
+    }
+}
+
 /// A trait applied to a self type with the trait's own type arguments.
 ///
 /// `Self` is stored separately in [`TraitRef::self_ty`] and is not part of
@@ -190,16 +249,28 @@ pub struct TraitRef {
     pub self_ty: TyId,
     /// The trait's own type arguments, excluding `Self`.
     pub args: SubstsId,
+    /// The associated types this reference constrains to a concrete type.
+    ///
+    /// An empty list means the reference constrains no associated type, which is
+    /// what an unconstrained bound and every implementation header use.
+    pub bindings: BindingsId,
 }
 
 impl TraitRef {
-    /// Creates a trait reference.
+    /// Creates a trait reference that constrains no associated type.
     pub fn new(trait_def: DefId, self_ty: TyId, args: SubstsId) -> Self {
         Self {
             trait_def,
             self_ty,
             args,
+            bindings: BindingsId::EMPTY,
         }
+    }
+
+    /// Records the associated types this reference constrains.
+    pub fn with_bindings(mut self, bindings: BindingsId) -> Self {
+        self.bindings = bindings;
+        self
     }
 }
 
@@ -232,10 +303,12 @@ pub struct TraitDef {
     pub supertraits: Vec<TraitRef>,
     /// Required methods in declaration order.
     pub methods: Vec<TraitMethodDef>,
+    /// Required associated types in declaration order.
+    pub assoc_types: Vec<AssocTypeDef>,
 }
 
 impl TraitDef {
-    /// Creates a trait declaration.
+    /// Creates a trait declaration with no associated types.
     pub fn new(
         def: DefId,
         name: Symbol,
@@ -249,12 +322,26 @@ impl TraitDef {
             generics,
             supertraits,
             methods,
+            assoc_types: Vec::new(),
         }
+    }
+
+    /// Records the associated types the trait declares, in declaration order.
+    pub fn with_assoc_types(mut self, assoc_types: Vec<AssocTypeDef>) -> Self {
+        self.assoc_types = assoc_types;
+        self
     }
 
     /// Returns the method with the given name, if the trait declares it.
     pub fn method(&self, name: Symbol) -> Option<&TraitMethodDef> {
         self.methods.iter().find(|method| method.name == name)
+    }
+
+    /// Returns the associated type with the given name, if the trait declares it.
+    pub fn assoc_type(&self, name: Symbol) -> Option<&AssocTypeDef> {
+        self.assoc_types
+            .iter()
+            .find(|assoc_type| assoc_type.name == name)
     }
 }
 
@@ -328,10 +415,16 @@ pub struct TraitImplDef {
     pub generics: Generics,
     /// Method names bound to their implementation functions.
     pub methods: Vec<(Symbol, DefId)>,
+    /// Associated-type definitions, keyed by the declaration they implement.
+    ///
+    /// A definition written in the impl body and a binding written in the impl
+    /// header both land here. The list is ordered by declaration order of the
+    /// trait, so selection and diagnostics are deterministic.
+    pub assoc_types: Vec<(DefId, TyId)>,
 }
 
 impl TraitImplDef {
-    /// Creates a trait implementation record.
+    /// Creates a trait implementation record with no associated-type definitions.
     pub fn new(
         def: DefId,
         trait_ref: TraitRef,
@@ -343,7 +436,14 @@ impl TraitImplDef {
             trait_ref,
             generics,
             methods,
+            assoc_types: Vec::new(),
         }
+    }
+
+    /// Records the associated types the implementation defines.
+    pub fn with_assoc_types(mut self, assoc_types: Vec<(DefId, TyId)>) -> Self {
+        self.assoc_types = assoc_types;
+        self
     }
 
     /// Returns the implementation function for `name`, if present.
@@ -351,6 +451,13 @@ impl TraitImplDef {
         self.methods
             .iter()
             .find_map(|(candidate, def)| (*candidate == name).then_some(*def))
+    }
+
+    /// Returns the type this implementation chooses for `assoc`, if it defines it.
+    pub fn assoc_ty(&self, assoc: DefId) -> Option<TyId> {
+        self.assoc_types
+            .iter()
+            .find_map(|(candidate, ty)| (*candidate == assoc).then_some(*ty))
     }
 }
 

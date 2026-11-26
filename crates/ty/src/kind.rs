@@ -5,7 +5,9 @@ use std::fmt;
 use seal_def::DefId;
 use seal_symbol::Symbol;
 
-use crate::id::{AdtId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId};
+use crate::id::{
+    AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId,
+};
 
 /// A signed integer type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -321,6 +323,34 @@ pub enum TyKind {
     Dyn {
         /// The principal trait declaration.
         trait_def: DefId,
+        /// The trait's own type arguments, excluding `Self`.
+        args: SubstsId,
+        /// The associated types the object selects, one per declaration.
+        ///
+        /// A trait object must determine every associated type of its principal
+        /// trait, so the list is complete whenever it is non-empty. Two objects
+        /// that differ only in a binding are different types with different
+        /// method signatures and different vtables.
+        bindings: BindingsId,
+    },
+    /// The type one implementation chooses for an associated type, such as
+    /// `<T as Iterator>::Item`.
+    ///
+    /// The kind names the declaration instead of the resulting type because the
+    /// definition is only known after an implementation is selected. `self_ty`
+    /// is the implementing type; `args` is the substitution for the
+    /// declaration's flattened parameters, that is, the trait's own arguments
+    /// followed by the associated type's own arguments (empty until generic
+    /// associated types exist).
+    ///
+    /// A projection stays rigid while it cannot be normalized: a parameter
+    /// without a binding keeps it a distinct type, so it never unifies with a
+    /// concrete type by accident.
+    Projection {
+        /// The associated-type declaration.
+        assoc: DefId,
+        /// The type implementing the trait that declares `assoc`.
+        self_ty: TyId,
         /// The trait's own type arguments, excluding `Self`.
         args: SubstsId,
     },

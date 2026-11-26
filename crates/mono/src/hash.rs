@@ -7,7 +7,7 @@
 use seal_hash::{Fingerprint, StableHasher};
 use seal_hir::Hir;
 use seal_symbol::Interner;
-use seal_ty::{Instance, TyCtxt, TyId, TyKind};
+use seal_ty::{BindingsId, Instance, TyCtxt, TyId, TyKind};
 
 use crate::vtable::VtableKey;
 
@@ -82,18 +82,39 @@ pub fn vtable_hash(hir: &Hir, key: &VtableKey) -> Fingerprint {
     for argument in arguments {
         hash_type(tcx, argument, &mut hasher);
     }
+    hash_bindings(tcx, key.trait_ref.bindings, &mut hasher);
     hasher.finish()
+}
+
+/// Hashes a canonical binding list, key and type together.
+///
+/// Two trait objects that select different associated types must not share a
+/// symbol, so the pair order and the keys are part of the fingerprint.
+fn hash_bindings(tcx: &TyCtxt, bindings: BindingsId, hasher: &mut StableHasher) {
+    let entries = tcx.bindings_entries(bindings);
+    hasher.write_length(entries.len());
+    for (assoc, ty) in entries {
+        hasher.write_usize(assoc.index() as usize);
+        hash_type(tcx, ty, hasher);
+    }
 }
 
 /// Returns a readable, non-user-visible name for a vtable key.
 pub fn vtable_name(hir: &Hir, interner: &Interner, key: &VtableKey) -> String {
     let tcx = hir.ty_ctxt();
     let trait_name = interner.resolve(hir.definitions().name(key.trait_ref.trait_def));
-    let arguments: Vec<String> = tcx
+    let mut arguments: Vec<String> = tcx
         .substs_args(key.trait_ref.args)
         .iter()
         .map(|argument| tcx.display_with(*argument, interner).to_string())
         .collect();
+    for (assoc, ty) in tcx.bindings_entries(key.trait_ref.bindings) {
+        let name = match tcx.assoc_type_def(assoc) {
+            Some(declaration) => interner.resolve(declaration.name).to_owned(),
+            None => format!("<assoc#{}>", assoc.index()),
+        };
+        arguments.push(format!("{name} = {}", tcx.display_with(ty, interner)));
+    }
     let suffix = if arguments.is_empty() {
         String::new()
     } else {
@@ -161,9 +182,28 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
                 hash_type(tcx, argument, hasher);
             }
         }
-        TyKind::Dyn { trait_def, args } => {
+        TyKind::Dyn {
+            trait_def,
+            args,
+            bindings,
+        } => {
             hasher.write_u8(16);
             hasher.write_usize(trait_def.index() as usize);
+            let arguments = tcx.substs_args(args);
+            hasher.write_length(arguments.len());
+            for argument in arguments {
+                hash_type(tcx, argument, hasher);
+            }
+            hash_bindings(tcx, bindings, hasher);
+        }
+        TyKind::Projection {
+            assoc,
+            self_ty,
+            args,
+        } => {
+            hasher.write_u8(21);
+            hasher.write_usize(assoc.index() as usize);
+            hash_type(tcx, self_ty, hasher);
             let arguments = tcx.substs_args(args);
             hasher.write_length(arguments.len());
             for argument in arguments {

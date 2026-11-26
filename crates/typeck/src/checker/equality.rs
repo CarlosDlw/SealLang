@@ -21,6 +21,9 @@ pub(super) enum NotComparable {
     TraitObject,
     /// A type parameter has no known representation.
     Parameter,
+    /// An associated type has no known representation before its implementation
+    /// is selected.
+    Projection,
     /// A function pointer compares addresses, which Seal does not expose.
     FunctionPointer,
     /// A union has no tag, so no field set defines its equality.
@@ -99,6 +102,9 @@ impl Checker<'_> {
             }
             TyKind::FnPtr(_) => Err(NotComparable::FunctionPointer),
             TyKind::Param(_) => Err(NotComparable::Parameter),
+            // The declaration does not say which type the comparison would read,
+            // so equality is only available after normalization.
+            TyKind::Projection { .. } => Err(NotComparable::Projection),
             // An unsized value cannot be an operand, so these only appear while
             // recovering from another error.
             TyKind::Str
@@ -125,6 +131,9 @@ impl Checker<'_> {
             }
             NotComparable::Parameter => {
                 "a type parameter has no equality; compare a value of a concrete type"
+            }
+            NotComparable::Projection => {
+                "an associated type has no equality before its implementation is known; compare a value of a concrete type"
             }
             NotComparable::FunctionPointer => {
                 "a function pointer has no `==`; compare the result of calling it, or store an explicit tag"

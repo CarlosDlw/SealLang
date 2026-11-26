@@ -10,7 +10,7 @@ use std::fmt;
 use seal_index::IndexVec;
 
 use crate::ctxt::TyCtxt;
-use crate::id::{InferTyId, TyId};
+use crate::id::{BindingsId, InferTyId, TyId};
 use crate::kind::TyKind;
 
 /// Holds the inference variables created for one body.
@@ -164,10 +164,12 @@ impl InferCtxt {
                 TyKind::Dyn {
                     trait_def: expected_trait,
                     args: expected_args,
+                    bindings: expected_bindings,
                 },
                 TyKind::Dyn {
                     trait_def: found_trait,
                     args: found_args,
+                    bindings: found_bindings,
                 },
             ) if expected_trait == found_trait => {
                 let expected_arguments = ctxt.substs_args(expected_args);
@@ -175,6 +177,32 @@ impl InferCtxt {
                 if expected_arguments.len() != found_arguments.len() {
                     return Err(UnifyError::Mismatch { expected, found });
                 }
+                for (expected_argument, found_argument) in
+                    expected_arguments.into_iter().zip(found_arguments)
+                {
+                    self.unify(ctxt, expected_argument, found_argument)?;
+                }
+                self.unify_bindings(ctxt, expected_bindings, found_bindings)?;
+                Ok(())
+            }
+            (
+                TyKind::Projection {
+                    assoc: expected_assoc,
+                    self_ty: expected_self,
+                    args: expected_args,
+                },
+                TyKind::Projection {
+                    assoc: found_assoc,
+                    self_ty: found_self,
+                    args: found_args,
+                },
+            ) if expected_assoc == found_assoc => {
+                let expected_arguments = ctxt.substs_args(expected_args);
+                let found_arguments = ctxt.substs_args(found_args);
+                if expected_arguments.len() != found_arguments.len() {
+                    return Err(UnifyError::Mismatch { expected, found });
+                }
+                self.unify(ctxt, expected_self, found_self)?;
                 for (expected_argument, found_argument) in
                     expected_arguments.into_iter().zip(found_arguments)
                 {
@@ -253,7 +281,11 @@ impl InferCtxt {
                     return ctxt.adt_ty_with(adt, ctxt.substs(&resolved));
                 }
             }
-            TyKind::Dyn { trait_def, args } => {
+            TyKind::Dyn {
+                trait_def,
+                args,
+                bindings,
+            } => {
                 let arguments = ctxt.substs_args(args);
                 let mut changed = false;
                 let resolved: Vec<TyId> = arguments
@@ -264,13 +296,96 @@ impl InferCtxt {
                         resolved
                     })
                     .collect();
+                let bindings = self.resolve_bindings_deep(ctxt, bindings, &mut changed);
                 if changed {
-                    return ctxt.dyn_ty(trait_def, ctxt.substs(&resolved));
+                    return ctxt.dyn_ty_with(trait_def, ctxt.substs(&resolved), bindings);
+                }
+            }
+            TyKind::Projection {
+                assoc,
+                self_ty,
+                args,
+            } => {
+                let resolved_self = self.resolve_deep(ctxt, self_ty);
+                let arguments = ctxt.substs_args(args);
+                let mut changed = resolved_self != self_ty;
+                let resolved: Vec<TyId> = arguments
+                    .iter()
+                    .map(|argument| {
+                        let resolved = self.resolve_deep(ctxt, *argument);
+                        changed |= resolved != *argument;
+                        resolved
+                    })
+                    .collect();
+                if changed {
+                    let args = if resolved == arguments {
+                        args
+                    } else {
+                        ctxt.substs(&resolved)
+                    };
+                    return ctxt.projection_ty(assoc, resolved_self, args);
                 }
             }
             _ => {}
         }
         shallow
+    }
+
+    /// Resolves the types of one binding list, reporting whether any changed.
+    fn resolve_bindings_deep(
+        &mut self,
+        ctxt: &TyCtxt,
+        bindings: BindingsId,
+        changed: &mut bool,
+    ) -> BindingsId {
+        if bindings == BindingsId::EMPTY {
+            return bindings;
+        }
+        let entries = ctxt.bindings_entries(bindings);
+        let mut list_changed = false;
+        let resolved: Vec<(seal_def::DefId, TyId)> = entries
+            .iter()
+            .map(|(assoc, ty)| {
+                let resolved = self.resolve_deep(ctxt, *ty);
+                list_changed |= resolved != *ty;
+                (*assoc, resolved)
+            })
+            .collect();
+        *changed |= list_changed;
+        if list_changed {
+            ctxt.bindings(&resolved)
+        } else {
+            bindings
+        }
+    }
+
+    /// Unifies two canonical binding lists, key by key.
+    fn unify_bindings(
+        &mut self,
+        ctxt: &TyCtxt,
+        expected: BindingsId,
+        found: BindingsId,
+    ) -> Result<(), UnifyError> {
+        let expected_entries = ctxt.bindings_entries(expected);
+        let found_entries = ctxt.bindings_entries(found);
+        if expected_entries.len() != found_entries.len() {
+            return Err(UnifyError::Mismatch {
+                expected: ctxt.error_ty(),
+                found: ctxt.error_ty(),
+            });
+        }
+        for ((expected_assoc, expected_ty), (found_assoc, found_ty)) in
+            expected_entries.into_iter().zip(found_entries)
+        {
+            if expected_assoc != found_assoc {
+                return Err(UnifyError::Mismatch {
+                    expected: expected_ty,
+                    found: found_ty,
+                });
+            }
+            self.unify(ctxt, expected_ty, found_ty)?;
+        }
+        Ok(())
     }
 
     /// Returns the final type reachable from `ty` by following bindings.
@@ -312,10 +427,26 @@ impl InferCtxt {
                 .tuple_elements(tuple)
                 .into_iter()
                 .any(|element| self.occurs(ctxt, var, element)),
-            TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => ctxt
+            TyKind::Adt { args, .. } => ctxt
                 .substs_args(args)
                 .into_iter()
                 .any(|argument| self.occurs(ctxt, var, argument)),
+            TyKind::Dyn { args, bindings, .. } => {
+                ctxt.substs_args(args)
+                    .into_iter()
+                    .any(|argument| self.occurs(ctxt, var, argument))
+                    || ctxt
+                        .bindings_entries(bindings)
+                        .into_iter()
+                        .any(|(_, ty)| self.occurs(ctxt, var, ty))
+            }
+            TyKind::Projection { self_ty, args, .. } => {
+                self.occurs(ctxt, var, self_ty)
+                    || ctxt
+                        .substs_args(args)
+                        .into_iter()
+                        .any(|argument| self.occurs(ctxt, var, argument))
+            }
             _ => false,
         }
     }
@@ -358,6 +489,8 @@ impl std::error::Error for UnifyError {}
 
 #[cfg(test)]
 mod tests {
+    use seal_def::DefId;
+
     use super::{InferCtxt, UnifyError};
     use crate::TyCtxt;
     use crate::kind::{IntTy, TyKind, UintTy};
@@ -702,5 +835,132 @@ mod tests {
         let int = ctxt.int_ty(IntTy::I32);
         infer.unify(&ctxt, var, int).expect("variable binds");
         assert_eq!(infer.resolve_deep(&ctxt, array), ctxt.array_ty(int, 2));
+    }
+
+    #[test]
+    fn projections_unify_structurally() {
+        let ctxt = TyCtxt::new();
+        let mut infer = InferCtxt::new();
+        let assoc = DefId::from_u32(20).expect("small definition");
+        let var = infer.fresh_ty_var(&ctxt);
+        let int = ctxt.int_ty(IntTy::I32);
+        let expected = ctxt.projection_ty(assoc, var, ctxt.empty_substs());
+        let found = ctxt.projection_ty(assoc, int, ctxt.empty_substs());
+
+        infer
+            .unify(&ctxt, expected, found)
+            .expect("the self types unify");
+        assert_eq!(infer.resolve_shallow(&ctxt, var), int);
+    }
+
+    #[test]
+    fn projections_with_different_parts_do_not_unify() {
+        let ctxt = TyCtxt::new();
+        let mut infer = InferCtxt::new();
+        let first = DefId::from_u32(20).expect("small definition");
+        let second = DefId::from_u32(21).expect("small definition");
+        let int = ctxt.int_ty(IntTy::I32);
+        let bool_ty = ctxt.bool_ty();
+
+        let different_assoc = infer.unify(
+            &ctxt,
+            ctxt.projection_ty(first, int, ctxt.empty_substs()),
+            ctxt.projection_ty(second, int, ctxt.empty_substs()),
+        );
+        assert!(matches!(different_assoc, Err(UnifyError::Mismatch { .. })));
+
+        let different_self = infer.unify(
+            &ctxt,
+            ctxt.projection_ty(first, int, ctxt.empty_substs()),
+            ctxt.projection_ty(first, bool_ty, ctxt.empty_substs()),
+        );
+        assert!(matches!(different_self, Err(UnifyError::Mismatch { .. })));
+
+        let different_args = infer.unify(
+            &ctxt,
+            ctxt.projection_ty(first, int, ctxt.substs(&[int])),
+            ctxt.projection_ty(first, int, ctxt.substs(&[bool_ty])),
+        );
+        assert!(matches!(different_args, Err(UnifyError::Mismatch { .. })));
+
+        let different_arity = infer.unify(
+            &ctxt,
+            ctxt.projection_ty(first, int, ctxt.empty_substs()),
+            ctxt.projection_ty(first, int, ctxt.substs(&[int])),
+        );
+        assert!(matches!(different_arity, Err(UnifyError::Mismatch { .. })));
+    }
+
+    #[test]
+    fn a_variable_binds_to_a_projection() {
+        let ctxt = TyCtxt::new();
+        let mut infer = InferCtxt::new();
+        let assoc = DefId::from_u32(20).expect("small definition");
+        let var = infer.fresh_ty_var(&ctxt);
+        let int = ctxt.int_ty(IntTy::I32);
+        let projection = ctxt.projection_ty(assoc, int, ctxt.empty_substs());
+
+        infer
+            .unify(&ctxt, var, projection)
+            .expect("a variable may stand for a projection");
+        assert_eq!(infer.resolve_shallow(&ctxt, var), projection);
+        assert_eq!(infer.resolve_deep(&ctxt, projection), projection);
+    }
+
+    #[test]
+    fn deep_resolution_rebuilds_projection_types() {
+        let ctxt = TyCtxt::new();
+        let mut infer = InferCtxt::new();
+        let assoc = DefId::from_u32(20).expect("small definition");
+        let var = infer.fresh_ty_var(&ctxt);
+        let int = ctxt.int_ty(IntTy::I32);
+        let projection = ctxt.projection_ty(assoc, var, ctxt.substs(&[var]));
+        infer.unify(&ctxt, var, int).expect("variable binds");
+
+        let expected = ctxt.projection_ty(assoc, int, ctxt.substs(&[int]));
+        assert_eq!(infer.resolve_deep(&ctxt, projection), expected);
+    }
+
+    #[test]
+    fn the_occurs_check_looks_through_projections() {
+        let ctxt = TyCtxt::new();
+        let mut infer = InferCtxt::new();
+        let assoc = DefId::from_u32(20).expect("small definition");
+        let var = infer.fresh_ty_var(&ctxt);
+        let projection = ctxt.projection_ty(assoc, var, ctxt.empty_substs());
+        assert!(matches!(
+            infer.unify(&ctxt, var, projection),
+            Err(UnifyError::Occurs { .. })
+        ));
+    }
+
+    #[test]
+    fn trait_object_bindings_unify_key_by_key() {
+        let ctxt = TyCtxt::new();
+        let mut infer = InferCtxt::new();
+        let trait_def = DefId::from_u32(20).expect("small definition");
+        let assoc = DefId::from_u32(21).expect("small definition");
+        let var = infer.fresh_ty_var(&ctxt);
+        let int = ctxt.int_ty(IntTy::I32);
+        let expected = ctxt.dyn_ty_with(
+            trait_def,
+            ctxt.empty_substs(),
+            ctxt.bindings(&[(assoc, var)]),
+        );
+        let found = ctxt.dyn_ty_with(
+            trait_def,
+            ctxt.empty_substs(),
+            ctxt.bindings(&[(assoc, int)]),
+        );
+        infer
+            .unify(&ctxt, expected, found)
+            .expect("the binding types unify");
+        assert_eq!(infer.resolve_shallow(&ctxt, var), int);
+
+        let missing = ctxt.dyn_ty_with(trait_def, ctxt.empty_substs(), ctxt.empty_bindings());
+        assert!(matches!(
+            infer.unify(&ctxt, expected, missing),
+            Err(UnifyError::Mismatch { .. })
+        ));
     }
 }

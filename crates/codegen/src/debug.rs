@@ -512,6 +512,11 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                     "an uninstantiated type parameter reached debug information",
                 ));
             }
+            TyKind::Projection { .. } => {
+                return Err(CodegenError::internal(
+                    "an unnormalized associated type reached debug information",
+                ));
+            }
         };
         self.types.borrow_mut().insert(ty, created);
         Ok(created)

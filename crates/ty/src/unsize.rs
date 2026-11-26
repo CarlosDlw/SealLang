@@ -80,12 +80,15 @@ impl TyCtxt {
                 TyKind::Dyn {
                     trait_def,
                     args: trait_args,
+                    bindings,
                 },
             ) => Some(UnsizePlan {
                 path: path.clone(),
                 terminal: UnsizeTerminal::ConcreteToDyn {
                     concrete: source,
-                    trait_ref: TraitRef::new(trait_def, source, trait_args),
+                    // The object selects its associated types, so the proof the
+                    // coercion still has to discharge carries the bindings.
+                    trait_ref: TraitRef::new(trait_def, source, trait_args).with_bindings(bindings),
                 },
             }),
             (

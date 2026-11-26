@@ -32,6 +32,7 @@ mod infer;
 mod init;
 mod kind;
 mod metadata;
+mod normalize;
 mod substs;
 mod template;
 mod unsize;
@@ -45,14 +46,17 @@ pub use ffi::{FfiPosition, NotFfiSafe, safety};
 pub use fn_ptr::{ClosureKind, FnPtrDef};
 pub use fn_sig::FnSigDef;
 pub use generics::{
-    Bound, GenericParamDef, GenericSignature, Generics, Instance, ParamEnv, ParamTy, Sizedness,
-    TraitDef, TraitImplDef, TraitMethodDef, TraitMethodReceiver, TraitRef,
+    AssocTypeDef, Bound, GenericParamDef, GenericSignature, Generics, Instance, ParamEnv, ParamTy,
+    Sizedness, TraitDef, TraitImplDef, TraitMethodDef, TraitMethodReceiver, TraitRef,
 };
-pub use id::{AdtId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx};
+pub use id::{
+    AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx,
+};
 pub use infer::{InferCtxt, UnifyError};
 pub use init::{InitPaths, InitState, PathElem, place_type};
 pub use kind::{FloatTy, IntTy, RawPtrKind, RefKind, TyKind, UintTy};
 pub use metadata::PointerMetadata;
+pub use normalize::{MAX_NORMALIZE_DEPTH, NormalizeStatus, Normalized};
 pub use seal_target::CAbiProperties;
 pub use template::{TemplateMatch, TemplateUnifier, match_template, unify_templates};
 pub use unsize::{UnsizePlan, UnsizeTerminal};

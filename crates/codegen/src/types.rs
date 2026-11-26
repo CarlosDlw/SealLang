@@ -190,6 +190,15 @@ impl<'ctx> TypeMapper<'ctx> {
     /// Returns the LLVM type of `ty`.
     pub(crate) fn basic(&self, ty: TyId) -> Result<BasicTypeEnum<'ctx>, CodegenError> {
         let basic = match self.tcx.kind(ty) {
+            // Monomorphization replaces every projection with the type the
+            // implementation chooses, so a survivor is an internal invariant
+            // violation, never a user error.
+            TyKind::Projection { .. } => {
+                return Err(CodegenError::internal(format!(
+                    "associated type `{}` reached code generation unnormalized",
+                    self.tcx.display(ty)
+                )));
+            }
             TyKind::Bool => BasicTypeEnum::IntType(self.context.bool_type()),
             TyKind::Char => BasicTypeEnum::IntType(self.context.i32_type()),
             TyKind::Int(int) => BasicTypeEnum::IntType(self.integer(int.bits())?),

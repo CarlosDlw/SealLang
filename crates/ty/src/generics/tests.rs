@@ -3,7 +3,9 @@
 use seal_def::DefId;
 use seal_symbol::Interner;
 
-use crate::generics::{Bound, GenericParamDef, Generics, ParamEnv, TraitDef, TraitRef};
+use crate::generics::{
+    AssocTypeDef, Bound, GenericParamDef, Generics, ParamEnv, TraitDef, TraitRef,
+};
 use crate::{AdtKind, FieldDef, InferCtxt, ParamTyId, TyCtxt, TyId, TyKind, UnifyError};
 
 fn def(index: u32) -> DefId {
@@ -672,4 +674,125 @@ fn dyn_trait_refs_keep_distinct_supertrait_arguments() {
     assert!(refs.iter().any(|reference| {
         reference.trait_def == convert.def && reference.args == ctxt.substs(&[bool_ty])
     }));
+}
+
+/// Builds a trait with an implicit `Self`, one own parameter, and one associated
+/// type named `A`.
+fn insert_assoc_trait(
+    ctxt: &TyCtxt,
+    interner: &Interner,
+    index: u32,
+    name: &str,
+) -> (DefId, DefId, ParamTyId, ParamTyId) {
+    let owner = def(index);
+    let self_param = ctxt.push_param(def(index + 1), owner, 0, interner.intern("Self"));
+    let argument = ctxt.push_param(def(index + 2), owner, 1, interner.intern("U"));
+    let assoc_def = def(index + 3);
+    let assoc_generics = Generics::new(assoc_def, Some(owner), Vec::new());
+    ctxt.insert_generics(assoc_generics.clone());
+    ctxt.insert_trait_def(
+        TraitDef::new(
+            owner,
+            interner.intern(name),
+            Generics::new(
+                owner,
+                None,
+                vec![
+                    GenericParamDef::new(def(index + 1), self_param, interner.intern("Self"), 0)
+                        .as_self(),
+                    GenericParamDef::new(def(index + 2), argument, interner.intern("U"), 1),
+                ],
+            ),
+            Vec::new(),
+            Vec::new(),
+        )
+        .with_assoc_types(vec![AssocTypeDef::new(
+            assoc_def,
+            interner.intern("A"),
+            assoc_generics,
+        )]),
+    );
+    (owner, assoc_def, self_param, argument)
+}
+
+#[test]
+fn bindings_are_canonical_and_part_of_a_trait_reference() {
+    let ctxt = TyCtxt::new();
+    let interner = Interner::new();
+    let (owner, assoc_def, _, _) = insert_assoc_trait(&ctxt, &interner, 400, "Tr");
+    let int = ctxt.int_ty(crate::IntTy::I32);
+    let other = def(500);
+    let first = ctxt.bindings(&[(assoc_def, int), (other, int)]);
+    let second = ctxt.bindings(&[(other, int), (assoc_def, int)]);
+    assert_eq!(first, second, "the list is sorted before interning");
+    assert_eq!(ctxt.bindings_len(first), 2);
+    assert_eq!(ctxt.binding_of(first, assoc_def), Some(int));
+    assert_eq!(ctxt.binding_of(first, def(501)), None);
+    assert_eq!(ctxt.bindings(&[]), crate::BindingsId::EMPTY);
+    assert_eq!(ctxt.bindings_len(crate::BindingsId::EMPTY), 0);
+
+    let reference = TraitRef::new(owner, int, ctxt.empty_substs());
+    let bound = reference.with_bindings(first);
+    assert_ne!(reference, bound);
+    assert_ne!(
+        bound,
+        reference.with_bindings(ctxt.bindings(&[(assoc_def, int), (other, ctxt.bool_ty())]))
+    );
+    assert_eq!(bound.bindings, first);
+}
+
+#[test]
+fn assoc_type_declarations_answer_sizedness_and_copy() {
+    let interner = Interner::new();
+    let owner = def(600);
+    let declaration = AssocTypeDef::new(
+        def(601),
+        interner.intern("A"),
+        Generics::new(def(601), Some(owner), Vec::new()),
+    );
+    assert_eq!(declaration.sizedness(), crate::Sizedness::Sized);
+    assert!(!declaration.has_copy());
+    assert_eq!(
+        declaration
+            .clone()
+            .with_bound(Bound::Sized { relaxed: true })
+            .sizedness(),
+        crate::Sizedness::MaybeUnsized
+    );
+    assert_eq!(
+        declaration
+            .clone()
+            .with_bound(Bound::Sized { relaxed: false })
+            .sizedness(),
+        crate::Sizedness::Sized
+    );
+    let copy = declaration.with_bound(Bound::Copy);
+    assert!(copy.has_copy());
+    assert_eq!(copy.sizedness(), crate::Sizedness::Sized);
+}
+
+#[test]
+fn substitution_rewrites_a_projection_and_sees_its_parameters() {
+    let ctxt = TyCtxt::new();
+    let interner = Interner::new();
+    let (_, assoc_def, self_param, argument) = insert_assoc_trait(&ctxt, &interner, 700, "Tr");
+    let self_ty = ctxt.param_ty(self_param);
+    let argument_ty = ctxt.param_ty(argument);
+    let projection = ctxt.projection_ty(assoc_def, self_ty, ctxt.substs(&[argument_ty]));
+
+    assert!(ctxt.contains_param(projection));
+    assert_eq!(ctxt.free_params(projection), vec![self_param, argument]);
+
+    let int = ctxt.int_ty(crate::IntTy::I32);
+    let bool_ty = ctxt.bool_ty();
+    let substituted = ctxt.substitute(projection, ctxt.substs(&[int, bool_ty]));
+    assert_eq!(
+        substituted,
+        ctxt.projection_ty(assoc_def, int, ctxt.substs(&[bool_ty]))
+    );
+    assert!(!ctxt.contains_param(substituted));
+    assert_eq!(
+        ctxt.substitute(substituted, ctxt.empty_substs()),
+        substituted
+    );
 }

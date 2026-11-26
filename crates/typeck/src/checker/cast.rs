@@ -475,7 +475,10 @@ impl Checker<'_> {
         let Some((_, target_pointee)) = tcx.raw_parts(target) else {
             return false;
         };
-        let TyKind::Dyn { trait_def, args } = tcx.kind(target_pointee) else {
+        let TyKind::Dyn {
+            trait_def, args, ..
+        } = tcx.kind(target_pointee)
+        else {
             return false;
         };
         if !self.is_sized(source_pointee) {

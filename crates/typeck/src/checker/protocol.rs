@@ -290,6 +290,7 @@ impl Checker<'_> {
         let TyKind::Dyn {
             trait_def: object_trait,
             args,
+            ..
         } = self.hir.ty_ctxt().kind(pointee)
         else {
             return None;

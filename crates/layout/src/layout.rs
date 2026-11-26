@@ -104,6 +104,11 @@ pub enum LayoutError {
     Unknown(TyId),
     /// The type is a declared parameter and has no layout before instantiation.
     Parameter(ParamTyId),
+    /// The type is an associated-type projection that was not normalized.
+    ///
+    /// Every backend requires a concrete type, so a survivor is an internal
+    /// invariant violation; monomorphization normalizes every type it substitutes.
+    Projection(TyId),
     /// A pointer's metadata depends on a relaxed parameter's concrete argument.
     Dependent(TyId),
     /// The field index does not belong to the aggregate.
@@ -140,6 +145,12 @@ impl fmt::Display for LayoutError {
                 write!(
                     f,
                     "type parameter {param:?} has no layout before instantiation"
+                )
+            }
+            Self::Projection(ty) => {
+                write!(
+                    f,
+                    "associated type {ty:?} has no layout before it is resolved"
                 )
             }
             Self::Dependent(ty) => {
@@ -449,6 +460,10 @@ impl<'a> LayoutCtxt<'a> {
             }
             TyKind::Infer(_) => return Err(LayoutError::Unknown(ty)),
             TyKind::Param(param) => return Err(LayoutError::Parameter(param)),
+            // The declaration says whether a projection is sized, but its
+            // representation belongs to the definition, which monomorphization
+            // substitutes. Computing a size here would be a guess.
+            TyKind::Projection { .. } => return Err(LayoutError::Projection(ty)),
             TyKind::Adt { adt, args } => {
                 let definition = self.tcx.adt(adt);
                 match definition.kind {
