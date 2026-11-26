@@ -190,6 +190,66 @@ fn the_core_prelude_exposes_option_and_result() {
 }
 
 #[test]
+fn the_prelude_exports_bare_variant_constructors() {
+    let fixture = temporary("prelude-variants");
+    let source = fixture.root.join("main.sl");
+    std::fs::write(
+        &source,
+        "func main() -> i32 {\n\
+           let option: Option<i32> = Some(41);\n\
+           let missing: Option<i32> = None;\n\
+           let ok: Result<i32, i32> = Ok(1);\n\
+           let err: Result<i32, i32> = Err(2);\n\
+           let present = match option { Some(value) => value, None => 0 };\n\
+           let absent = match missing { Some(_) => 1, None => 0 };\n\
+           let good = match ok { Ok(value) => value, Err(_) => 0 };\n\
+           let bad = match err { Ok(_) => 1, Err(_) => 0 };\n\
+           present + absent + good + bad - 42\n\
+         }\n",
+    )
+    .expect("source");
+    let source_path = source.display().to_string();
+    for mode in [None, Some("--core-only")] {
+        let mut arguments = vec!["check", source_path.as_str()];
+        if let Some(mode) = mode {
+            arguments.insert(1, mode);
+        }
+        let output = run(&arguments, None);
+        assert!(
+            output.status.success(),
+            "mode {mode:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn both_preludes_export_the_same_canonical_variants() {
+    let fixture = temporary("prelude-canonical-variants");
+    let source = fixture.root.join("main.sl");
+    std::fs::write(
+        &source,
+        "func main() -> i32 {\n\
+           let from_core: core::option::Option<i32> = core::prelude::Some(1);\n\
+           let from_std: std::option::Option<i32> = std::prelude::Some(2);\n\
+           let ok: core::result::Result<i32, i32> = core::prelude::Ok(3);\n\
+           let err: std::result::Result<i32, i32> = std::prelude::Err(4);\n\
+           match (from_core, from_std, ok, err) {\n\
+             (Some(a), Some(b), Ok(c), Err(d)) => a + b + c + d,\n\
+             _ => 0,\n\
+           }\n\
+         }\n",
+    )
+    .expect("source");
+    let output = run(&["check", &source.display().to_string()], None);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn alloc_is_exposed_only_by_the_hosted_standard_library() {
     let fixture = temporary("alloc-surface");
     let source = fixture.root.join("main.sl");

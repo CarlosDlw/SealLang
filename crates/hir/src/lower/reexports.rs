@@ -14,7 +14,9 @@ use seal_span::{FileId, Span};
 use seal_symbol::{Interner, Symbol};
 
 use super::imports::{Leaf, expand};
-use crate::module::{ExportBinding, ExportTarget, ModuleGraph, visibility_from};
+use crate::module::{
+    ExportBinding, ExportTarget, ItemClass, ItemLookup, ModuleGraph, visibility_from,
+};
 
 /// One leaf of one re-export declaration.
 #[derive(Clone)]
@@ -29,12 +31,35 @@ struct Pending {
 
 /// What can stop a re-export target from resolving.
 enum Failure {
-    MissingModule { span: Span, name: Symbol },
-    MissingItem { span: Span, name: Symbol },
-    Ambiguous { span: Span, name: Symbol },
-    Cycle { span: Span, name: Symbol },
-    Inaccessible { span: Span, name: Symbol },
-    InvalidTarget { span: Span, name: Symbol },
+    MissingModule {
+        span: Span,
+        name: Symbol,
+    },
+    MissingItem {
+        span: Span,
+        name: Symbol,
+    },
+    Ambiguous {
+        span: Span,
+        name: Symbol,
+    },
+    Cycle {
+        span: Span,
+        name: Symbol,
+    },
+    Inaccessible {
+        span: Span,
+        name: Symbol,
+    },
+    InvalidTarget {
+        span: Span,
+        name: Symbol,
+    },
+    UnknownVariant {
+        span: Span,
+        name: Symbol,
+        enum_name: Symbol,
+    },
 }
 
 /// Resolves every re-export before imports are resolved.
@@ -97,12 +122,27 @@ pub(crate) fn resolve_reexports(
             }
             Err(Failure::InvalidTarget { span, name }) => {
                 dcx.error(format!(
-                    "`{}` is not a module in this re-export path",
+                    "`{}` is not a module or enum in this re-export path",
                     interner.resolve(name)
                 ))
                 .code(codes::E2091.diag_code())
-                .primary(span, "this segment names an item, not a module")
-                .help("re-export the enum or module itself, then name the variant through it")
+                .primary(span, "this segment names a non-enum item")
+                .help("re-export a module or enum, or name a variant of an enum")
+                .emit();
+            }
+            Err(Failure::UnknownVariant {
+                span,
+                name,
+                enum_name,
+            }) => {
+                dcx.error(format!(
+                    "the enum `{}` has no variant `{}`",
+                    interner.resolve(enum_name),
+                    interner.resolve(name)
+                ))
+                .code(codes::E2032.diag_code())
+                .primary(span, "this variant is not declared")
+                .help("check the spelling against the enum declaration")
                 .emit();
             }
             Err(failure) => report_failure(dcx, interner, failure),
@@ -180,8 +220,37 @@ fn resolve_target(
         None => (None, &[][..]),
     };
 
-    for (name, span) in prefix {
-        current = child_module(graph, entry.package, current, *name, *span, declared)?;
+    for (index, (name, span)) in prefix.iter().enumerate() {
+        if let Some(lookup) = graph.module_lookup(current, *name) {
+            accessible_export(graph, entry.package, lookup.export, *span, *name)?;
+            current = lookup.module;
+            continue;
+        }
+        let item = graph.item_lookup(current, *name);
+        if index + 1 == prefix.len()
+            && let Some(item) = item
+            && item.info.class == ItemClass::Enum
+        {
+            accessible_export(graph, entry.package, item.export, *span, *name)?;
+            let (variant_name, variant_span) = last.expect("an enum prefix has a variant leaf");
+            return resolve_variant(graph, item, variant_name, variant_span);
+        }
+        if item.is_some() {
+            return Err(Failure::InvalidTarget {
+                span: *span,
+                name: *name,
+            });
+        }
+        if declared.contains(&(current, *name)) {
+            return Err(Failure::Cycle {
+                span: *span,
+                name: *name,
+            });
+        }
+        return Err(Failure::MissingModule {
+            span: *span,
+            name: *name,
+        });
     }
 
     let Some((name, name_span)) = last else {
@@ -190,18 +259,23 @@ fn resolve_target(
 
     let child = graph.module_lookup(current, name);
     let item = graph.item_lookup(current, name);
-    match (child, item) {
-        (Some(_), Some(_)) => Err(Failure::Ambiguous {
+    let variant = graph.variant_lookup(current, name);
+    if usize::from(child.is_some()) + usize::from(item.is_some()) + usize::from(variant.is_some())
+        > 1
+    {
+        return Err(Failure::Ambiguous {
             span: name_span,
             name,
-        }),
-        (Some(child), None) => {
+        });
+    }
+    match (child, item, variant) {
+        (Some(child), None, None) => {
             accessible_export(graph, entry.package, child.export, name_span, name)?;
             Ok(ExportTarget::Module {
                 module: child.module,
             })
         }
-        (None, Some(item)) => {
+        (None, Some(item), None) => {
             accessible_export(graph, entry.package, item.export, name_span, name)?;
             Ok(ExportTarget::Item {
                 module: item.module,
@@ -209,36 +283,54 @@ fn resolve_target(
                 namespace: item.info.namespace,
             })
         }
-        (None, None) if declared.contains(&(current, name)) => Err(Failure::Cycle {
+        (None, None, Some(variant)) => {
+            accessible_export(graph, entry.package, variant.export, name_span, name)?;
+            Ok(ExportTarget::Variant {
+                module: variant.module,
+                enum_name: variant.enum_name,
+                variant_name: variant.name,
+            })
+        }
+        (None, None, None) if declared.contains(&(current, name)) => Err(Failure::Cycle {
             span: name_span,
             name,
         }),
-        (None, None) => Err(Failure::MissingItem {
+        (None, None, None) => Err(Failure::MissingItem {
+            span: name_span,
+            name,
+        }),
+        _ => Err(Failure::Ambiguous {
             span: name_span,
             name,
         }),
     }
 }
 
-fn child_module(
+/// Resolves one variant of an enum reached as a re-export prefix.
+fn resolve_variant(
     graph: &ModuleGraph,
-    package: PackageId,
-    parent: ModuleId,
-    name: Symbol,
+    enum_item: ItemLookup,
+    variant_name: Symbol,
     span: Span,
-    declared: &FxHashSet<(ModuleId, Symbol)>,
-) -> Result<ModuleId, Failure> {
-    match graph.module_lookup(parent, name) {
-        Some(lookup) => {
-            accessible_export(graph, package, lookup.export, span, name)?;
-            Ok(lookup.module)
-        }
-        None if graph.items.contains_key(&(parent, name)) => {
-            Err(Failure::InvalidTarget { span, name })
-        }
-        None if declared.contains(&(parent, name)) => Err(Failure::Cycle { span, name }),
-        None => Err(Failure::MissingModule { span, name }),
+) -> Result<ExportTarget, Failure> {
+    let variants = graph
+        .variant_names(enum_item.module, enum_item.name)
+        .ok_or(Failure::InvalidTarget {
+            span,
+            name: enum_item.name,
+        })?;
+    if !variants.contains(&variant_name) {
+        return Err(Failure::UnknownVariant {
+            span,
+            name: variant_name,
+            enum_name: enum_item.name,
+        });
     }
+    Ok(ExportTarget::Variant {
+        module: enum_item.module,
+        enum_name: enum_item.name,
+        variant_name,
+    })
 }
 
 fn accessible_export(
@@ -336,12 +428,16 @@ fn insert(
 
     let target_module = match target {
         ExportTarget::Module { module } => module,
-        ExportTarget::Item { module, .. } => module,
+        ExportTarget::Item { module, .. } | ExportTarget::Variant { module, .. } => module,
     };
     let target_module_data = &graph.modules[target_module];
     let target_package = target_module_data.package;
     let target_item = match target {
         ExportTarget::Item { module, name, .. } => graph.items.get(&(module, name)).copied(),
+        // A variant inherits the enum's visibility and module reachability.
+        ExportTarget::Variant {
+            module, enum_name, ..
+        } => graph.items.get(&(module, enum_name)).copied(),
         ExportTarget::Module { .. } => None,
     };
 
@@ -489,12 +585,28 @@ fn report_failure(dcx: &DiagCtxt, interner: &Interner, failure: Failure) {
         }
         Failure::InvalidTarget { span, name } => {
             dcx.error(format!(
-                "`{}` is not a module in this re-export path",
+                "`{}` is not a module or enum in this re-export path",
                 interner.resolve(name)
             ))
             .code(codes::E2091.diag_code())
-            .primary(span, "this segment names an item, not a module")
-            .help("re-export the enum or module itself, then name the variant through it")
+            .primary(span, "this segment names a non-enum item")
+            .help("re-export a module or enum, or name a variant of an enum")
+            .emit();
+            return;
+        }
+        Failure::UnknownVariant {
+            span,
+            name,
+            enum_name,
+        } => {
+            dcx.error(format!(
+                "the enum `{}` has no variant `{}`",
+                interner.resolve(enum_name),
+                interner.resolve(name)
+            ))
+            .code(codes::E2032.diag_code())
+            .primary(span, "this variant is not declared")
+            .help("check the spelling against the enum declaration")
             .emit();
             return;
         }

@@ -158,6 +158,18 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
                 .type_alias_target(def)
                 .map(|ty| format!("= {}", display(session, hir, ty)));
         }
+        DefKind::Variant => {
+            let parent = data
+                .parent
+                .expect("every variant is owned by its enum definition");
+            let enum_data = hir.definitions().get(parent);
+            item.visibility = format!("{:?}", enum_data.visibility).to_lowercase();
+            item.signature = Some(format!(
+                "{}::{}",
+                session.interner().resolve(enum_data.name),
+                session.interner().resolve(data.name)
+            ));
+        }
         DefKind::Struct | DefKind::Union | DefKind::Enum => {
             let adt = hir.adt(def)?;
             let definition = hir.ty_ctxt().adt(adt);
@@ -377,6 +389,7 @@ fn kind_name(kind: DefKind) -> Option<&'static str> {
         DefKind::ExternStatic => Some("extern-static"),
         DefKind::OpaqueType => Some("opaque-type"),
         DefKind::TypeAlias => Some("type-alias"),
+        DefKind::Variant => Some("variant"),
         _ => None,
     }
 }

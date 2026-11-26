@@ -2129,6 +2129,7 @@ dependencies = [
  "seal-error-codes",
  "seal-hash",
  "seal-hir",
+ "seal-index",
  "seal-layout",
  "seal-lexer",
  "seal-methods",

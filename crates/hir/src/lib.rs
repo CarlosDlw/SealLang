@@ -307,6 +307,25 @@ impl Hir {
         self.module_exports.get(&(parent, name))
     }
 
+    /// Returns the canonical `(enum module, enum name, variant name)` for a
+    /// variant re-export under `parent::name`.
+    pub fn variant_export(
+        &self,
+        parent: ModuleId,
+        name: seal_symbol::Symbol,
+    ) -> Option<(ModuleId, seal_symbol::Symbol, seal_symbol::Symbol)> {
+        let export = self.module_exports.get(&(parent, name))?;
+        let module::ExportTarget::Variant {
+            module,
+            enum_name,
+            variant_name,
+        } = export.target
+        else {
+            return None;
+        };
+        Some((module, enum_name, variant_name))
+    }
+
     /// Returns every module re-export with its declaring module and name.
     pub fn module_exports(
         &self,

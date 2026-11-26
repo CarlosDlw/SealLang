@@ -99,6 +99,31 @@ impl Lowering<'_> {
                         });
                     }
                 }
+                crate::module::ExportTarget::Variant {
+                    module,
+                    enum_name,
+                    variant_name,
+                } => {
+                    let Some(enum_def) = self.types.get(&(module, enum_name)).copied() else {
+                        continue;
+                    };
+                    let Some((variant, _)) = self.variant_definition(enum_def, variant_name) else {
+                        continue;
+                    };
+                    let Some(adt) = self.hir.adt(enum_def) else {
+                        continue;
+                    };
+                    let Some(def) = self.hir.ty_ctxt().adt(adt).variant(variant).map(|v| v.def)
+                    else {
+                        continue;
+                    };
+                    self.hir.api_mut().push_alias(crate::module::ApiAlias {
+                        package: owner_package,
+                        path: owner_path,
+                        name,
+                        def,
+                    });
+                }
             }
         }
     }

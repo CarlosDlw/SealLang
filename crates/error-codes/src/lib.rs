@@ -1257,12 +1257,14 @@ a legal module name or a legal later segment, because allowing it would make
 /// An import uses a glob.
 pub const E2076: ErrorCode = ErrorCode {
     code: "E2076",
-    title: "glob imports are not supported",
+    title: "glob imports are supported (retired diagnostic)",
     explanation: "\
-Imports name what they bring into scope. A glob makes the set of visible names
-depend on every declaration in another module, which hides typos, makes API
-changes silently alter callers, and prevents deterministic incremental
-analysis.\n\nImport each name explicitly: `use a::b::{C, D};`.",
+A glob import brings every visible name of a module or enum into scope:
+`use a::b::*;` or `use a::Enum::*;`. This code described an earlier restriction
+and is retired; the current parser and resolver never emit it.
+
+If a glob is ambiguous at a use site, name the intended target explicitly or
+import it with an alias.",
 };
 
 /// A path names a module that does not exist.
@@ -1406,7 +1408,7 @@ pub const E2091: ErrorCode = ErrorCode {
     code: "E2091",
     title: "invalid re-export target",
     explanation: "\
-A re-export names a module or one item of a module. Enum variants, globs, and\n`self` are not importable names in Seal.\n\nRe-export the enum or module and use the variant through that type or module.",
+A re-export names a module, an item of a module, or one variant of an enum. A\npath segment before the final name must be a module or an enum; a struct,\ntrait, constant, or function cannot prefix another segment. Globs and `self`\nare also not re-exportable names.\n\nRe-export the enum itself and name its variant through that type, or place the\nvariant in the final segment after its enum.",
 };
 
 /// A re-export exposes a target with less visibility than the alias.
@@ -1414,7 +1416,7 @@ pub const E2092: ErrorCode = ErrorCode {
     code: "E2092",
     title: "re-export exposes a non-public target",
     explanation: "\
-A public re-export cannot make a private or internal item public. An internal\nre-export cannot expose a private item inside the package. Visibility can only\nstay equal or become narrower, not wider.\n\nMake the target public, or reduce the re-export visibility.",
+A public re-export cannot make a private or internal item or enum public. An\ninternal re-export cannot expose a private target inside the package. A\nvariant inherits the visibility of its enum, so re-exporting a variant of a\nnon-public enum has the same restriction. Visibility can only stay equal or\nbecome narrower, not wider.\n\nMake the target public, or reduce the re-export visibility.",
 };
 
 /// A re-export reaches a module that its package does not expose.
@@ -1422,7 +1424,7 @@ pub const E2093: ErrorCode = ErrorCode {
     code: "E2093",
     title: "re-export reaches a private module",
     explanation: "\
-A re-export is another path to its target. The target module must be exposed\nwhen the alias is public, and a module from another package must already be\npart of that package's API.\n\nExpose the target module, or re-export an item from an exposed module.",
+A re-export is another path to its target. The target module must be exposed\nwhen the alias is public, and a module from another package must already be\npart of that package's API. A variant target uses the module that declares\nits enum for this check.\n\nExpose the target module, or re-export an item from an exposed module.",
 };
 
 /// A re-export name collides with another declaration in the module.

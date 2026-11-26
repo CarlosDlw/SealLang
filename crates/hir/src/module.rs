@@ -250,10 +250,12 @@ pub struct PreludeSource {
 /// so prelude names keep the identity and visibility of their target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreludeBinding {
-    /// The module that declares the target item.
+    /// The module that declares the target item, or the enum for a variant.
     pub module: ModuleId,
-    /// The target item's declared name.
+    /// The target item's declared name, or the enum name for a variant.
     pub name: Symbol,
+    /// The canonical variant name when this binding is an enum variant.
+    pub variant: Option<Symbol>,
 }
 
 /// The resolved names of one package prelude.
@@ -604,6 +606,15 @@ pub enum ExportTarget {
         /// The item's namespace.
         namespace: Namespace,
     },
+    /// One enum variant, named as a value.
+    Variant {
+        /// The module that declares the enum.
+        module: ModuleId,
+        /// The enum's declared name.
+        enum_name: Symbol,
+        /// The variant's declared name.
+        variant_name: Symbol,
+    },
 }
 
 /// One resolved `public use` or `internal use` binding.
@@ -639,6 +650,21 @@ pub(crate) struct ItemLookup {
     pub(crate) export: Option<ExportBinding>,
     pub(crate) module: ModuleId,
     pub(crate) name: Symbol,
+}
+
+/// The target of a variant lookup through a canonical variant re-export.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VariantLookup {
+    /// The module that declares the enum.
+    pub(crate) module: ModuleId,
+    /// The enum's declared name.
+    pub(crate) enum_name: Symbol,
+    /// The enum's pre-lowering information.
+    pub(crate) info: ItemInfo,
+    /// The variant's declared name.
+    pub(crate) name: Symbol,
+    /// The re-export that produced the name, when any.
+    pub(crate) export: Option<ExportBinding>,
 }
 
 /// A top-level declaration known to the module graph before lowering.
@@ -822,6 +848,32 @@ impl ModuleGraph {
     /// declares no variants.
     pub(crate) fn variant_names(&self, module: ModuleId, name: Symbol) -> Option<&[Symbol]> {
         self.variants.get(&(module, name)).map(Vec::as_slice)
+    }
+
+    /// Looks up a variant through a resolved variant re-export.
+    ///
+    /// A variant re-export always stores its canonical enum and variant names,
+    /// so a chain of aliases resolves to the same target without creating
+    /// another definition.
+    pub(crate) fn variant_lookup(&self, parent: ModuleId, name: Symbol) -> Option<VariantLookup> {
+        let export = self.exports.get(&(parent, name)).copied()?;
+        let ExportTarget::Variant {
+            module,
+            enum_name,
+            variant_name,
+        } = export.target
+        else {
+            return None;
+        };
+        let info = self.items.get(&(module, enum_name)).copied()?;
+        debug_assert_eq!(info.class, ItemClass::Enum);
+        Some(VariantLookup {
+            module,
+            enum_name,
+            info,
+            name: variant_name,
+            export: Some(export),
+        })
     }
 
     /// Looks up an item, falling back to a resolved item re-export.

@@ -336,6 +336,27 @@ fn expand_module_glob(
                     namespace,
                 }
             }
+            ExportTarget::Variant {
+                module,
+                enum_name,
+                variant_name,
+            } => {
+                if !visibility_ok(
+                    graph,
+                    package,
+                    from,
+                    module,
+                    binding.visibility,
+                    Some(*binding),
+                ) {
+                    continue;
+                }
+                ImportTarget::Variant {
+                    module,
+                    enum_name,
+                    variant_name,
+                }
+            }
         };
         candidates.push((
             name,
@@ -444,13 +465,48 @@ fn resolve_leaf(
 
     if let Some(enum_item) = enum_prefix {
         bind_variant(
-            graph, table, package, module, enum_item, name, name_span, leaf, dcx, interner,
+            graph, table, package, module, enum_item, name, name_span, name, name_span, leaf, dcx,
+            interner,
         );
         return;
     }
 
     let child = graph.module_lookup(current, name);
     let item = graph.item_lookup(current, name);
+    if let Some(variant) = graph.variant_lookup(current, name) {
+        if child.is_some() || item.is_some() {
+            dcx.error(format!(
+                "the name `{}` denotes more than one kind of name",
+                interner.resolve(name)
+            ))
+            .code(codes::E2074.diag_code())
+            .primary(name_span, "this name is ambiguous")
+            .help("import the names with different aliases")
+            .emit();
+            return;
+        }
+        let enum_item = crate::module::ItemLookup {
+            info: variant.info,
+            export: variant.export,
+            module: variant.module,
+            name: variant.enum_name,
+        };
+        bind_variant(
+            graph,
+            table,
+            package,
+            module,
+            enum_item,
+            variant.name,
+            name_span,
+            name,
+            name_span,
+            leaf,
+            dcx,
+            interner,
+        );
+        return;
+    }
     match (child, item) {
         (Some(_), Some(_)) => {
             dcx.error(format!(
@@ -562,6 +618,8 @@ fn bind_variant(
     enum_item: crate::module::ItemLookup,
     variant_name: Symbol,
     variant_span: Span,
+    local_name: Symbol,
+    local_span: Span,
     leaf: &Leaf,
     dcx: &DiagCtxt,
     interner: &Interner,
@@ -604,8 +662,8 @@ fn bind_variant(
         .emit();
         return;
     }
-    let local = leaf.alias.map_or(variant_name, |(alias, _)| alias);
-    let local_span = leaf.alias.map_or(variant_span, |(_, span)| span);
+    let local = leaf.alias.map_or(local_name, |(alias, _)| alias);
+    let local_span = leaf.alias.map_or(local_span, |(_, span)| span);
     insert(
         graph,
         table,

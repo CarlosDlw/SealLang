@@ -458,6 +458,52 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_alias_renders_its_signature_docs_and_deprecation() {
+        let mut snapshot = snapshot();
+        snapshot.items[1].name = "Present".to_owned();
+        snapshot.items[1].kind = "variant".to_owned();
+        snapshot.items[1].signature = Some("Option::Some".to_owned());
+        snapshot.items[1].docs = Some("The present value.".to_owned());
+        snapshot.items[1].deprecated = Some(ApiDeprecation {
+            since: "0.2.0".to_owned(),
+            note: Some("use the qualified spelling".to_owned()),
+            replacement: Some("Option::Some".to_owned()),
+        });
+        let documentation = Documentation::from_snapshot(&snapshot);
+        let item = documentation
+            .modules
+            .iter()
+            .flat_map(|module| &module.items)
+            .find(|item| item.name == "Present")
+            .expect("the variant alias is documented");
+        assert_eq!(item.kind, "variant");
+        assert_eq!(item.signature.as_deref(), Some("Option::Some"));
+        assert_eq!(item.docs.as_deref(), Some("The present value."));
+        assert!(item.fields.is_empty());
+        assert!(item.variants.is_empty());
+
+        let json = render_json(&documentation).expect("JSON");
+        assert!(json.contains("\"kind\": \"variant\""));
+        assert!(json.contains("\"signature\": \"Option::Some\""));
+        assert!(json.contains("\"since\": \"0.2.0\""));
+        let index = render_html(&documentation);
+        assert!(index.contains("<span class=\"kind\">variant</span>"));
+        let directory =
+            std::env::temp_dir().join(format!("seal-doc-variant-{}", std::process::id()));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let app = paths
+            .iter()
+            .find(|path| path.ends_with("app.html"))
+            .expect("the app page is written");
+        let html = std::fs::read_to_string(app).expect("the app page is readable");
+        assert!(html.contains("<pre class=\"signature\"><code>Option::Some</code></pre>"));
+        assert!(html.contains("The present value."));
+        assert!(html.contains("Deprecated since <code>0.2.0</code>"));
+        assert!(html.contains("use the qualified spelling"));
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
+    }
+
+    #[test]
     fn a_type_alias_keeps_its_kind_and_target_in_json_and_html() {
         let mut snapshot = snapshot();
         snapshot.items[1].name = "Id".to_owned();

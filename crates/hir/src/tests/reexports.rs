@@ -1,6 +1,6 @@
 //! Re-exports: visibility, alias identity, cycles, and API exposure.
 
-use seal_def::DefKind;
+use seal_def::{DefId, DefKind};
 
 use crate::tests::support::{Fixture, child_module, function, item_in_module, root_module, tail};
 use crate::{ExprKind, Hir, HirExprId, Res};
@@ -358,8 +358,20 @@ fn an_alias_of_a_root_reexport_is_listed_in_the_api() {
     }));
 }
 
+fn variant_def(hir: &Hir, fixture: &Fixture, enum_def: DefId, name: &str) -> DefId {
+    hir.definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == DefKind::Variant
+                && data.parent == Some(enum_def)
+                && fixture.symbol(data.name) == name
+        })
+        .map(|(id, _)| id)
+        .expect("the enum declares the variant")
+}
+
 #[test]
-fn a_variant_cannot_be_re_exported_as_a_standalone_name() {
+fn a_public_variant_reexport_stores_its_canonical_target() {
     let fixture = Fixture::package(&[
         ("main.sl", "func main() {}"),
         (
@@ -368,11 +380,237 @@ fn a_variant_cannot_be_re_exported_as_a_standalone_name() {
         ),
         (
             "implementation.sl",
-            "module implementation;\npublic enum Choice { One } ",
+            "module implementation;\npublic enum Choice { One(i32), Two }",
         ),
     ]);
-    let _ = fixture.lower_package_exposing(&["api", "implementation"]);
-    fixture.expect("E2091", "is not a module");
+    let hir = fixture.lower_package_exposing(&["api", "implementation"]);
+    fixture.assert_clean();
+
+    let root = root_module(&hir);
+    let api = child_module(&hir, &fixture, root, "api");
+    let implementation = child_module(&hir, &fixture, root, "implementation");
+    let choice = item_in_module(&hir, &fixture, implementation, DefKind::Enum, "Choice");
+    let binding = hir
+        .module_export(api, fixture.interner.intern("One"))
+        .expect("the variant is re-exported");
+    let crate::module::ExportTarget::Variant {
+        module,
+        enum_name,
+        variant_name,
+    } = binding.target
+    else {
+        panic!("the re-export is not a variant");
+    };
+    assert_eq!(module, implementation);
+    assert_eq!(fixture.symbol(enum_name), "Choice");
+    assert_eq!(fixture.symbol(variant_name), "One");
+
+    let variant = variant_def(&hir, &fixture, choice, "One");
+    let alias = hir
+        .api()
+        .aliases()
+        .iter()
+        .find(|alias| fixture.symbol(alias.name) == "One")
+        .expect("the variant alias is part of the API");
+    assert_eq!(alias.def, variant);
+}
+
+#[test]
+fn an_internal_variant_reexport_works_inside_the_package() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use facade::Present;\nfunc main() -> kinds::Option { Present(1) }",
+        ),
+        (
+            "facade.sl",
+            "module facade;\ninternal use root::kinds::Option::Some as Present;",
+        ),
+        (
+            "kinds.sl",
+            "module kinds;\npublic enum Option { Some(i32), None }",
+        ),
+    ]);
+    let hir = fixture.lower_package_exposing(&["kinds"]);
+    fixture.assert_clean();
+    let (_, body) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, body)).kind,
+        ExprKind::Variant { .. }
+    ));
+}
+
+#[test]
+fn a_variant_reexport_is_importable_through_a_facade() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use root::facade::Some;\nfunc main() -> kinds::Option { Some(1) }",
+        ),
+        (
+            "facade.sl",
+            "module facade;\npublic use root::kinds::Option::Some;",
+        ),
+        (
+            "kinds.sl",
+            "module kinds;\npublic enum Option { Some(i32), None }",
+        ),
+    ]);
+    let hir = fixture.lower_package_exposing(&["facade", "kinds"]);
+    fixture.assert_clean();
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Variant { adt, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+        panic!("the constructor did not lower to a variant");
+    };
+    let root = root_module(&hir);
+    let kinds = child_module(&hir, &fixture, root, "kinds");
+    let option = item_in_module(&hir, &fixture, kinds, DefKind::Enum, "Option");
+    assert_eq!(adt, option);
+}
+
+#[test]
+fn a_qualified_path_can_construct_a_variant_reexport() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "func main() -> kinds::Option { root::facade::Some(1) }",
+        ),
+        (
+            "facade.sl",
+            "module facade;\npublic use root::kinds::Option::Some;",
+        ),
+        (
+            "kinds.sl",
+            "module kinds;\npublic enum Option { Some(i32), None }",
+        ),
+    ]);
+    let hir = fixture.lower_package_exposing(&["facade", "kinds"]);
+    fixture.assert_clean();
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Variant { adt, fields, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+        panic!("the qualified constructor did not lower to a variant");
+    };
+    let root = root_module(&hir);
+    let kinds = child_module(&hir, &fixture, root, "kinds");
+    let option = item_in_module(&hir, &fixture, kinds, DefKind::Enum, "Option");
+    assert_eq!(adt, option);
+    assert_eq!(fields.len(), 1);
+}
+
+#[test]
+fn a_chain_of_variant_aliases_keeps_the_canonical_target() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use api::Some;\nfunc main() -> option::Option { Some(2) }",
+        ),
+        ("api.sl", "module api;\npublic use root::facade::Some;"),
+        (
+            "facade.sl",
+            "module facade;\npublic use root::option::Option::Some;",
+        ),
+        (
+            "option.sl",
+            "module option;\npublic enum Option { Some(i32), None }",
+        ),
+    ]);
+    let hir = fixture.lower_package_exposing(&["api", "facade", "option"]);
+    fixture.assert_clean();
+    let root = root_module(&hir);
+    let api = child_module(&hir, &fixture, root, "api");
+    let option_module = child_module(&hir, &fixture, root, "option");
+    let binding = hir
+        .module_export(api, fixture.interner.intern("Some"))
+        .expect("the alias chain settles");
+    let crate::module::ExportTarget::Variant { module, .. } = binding.target else {
+        panic!("the chain is not a variant");
+    };
+    assert_eq!(module, option_module);
+}
+
+#[test]
+fn a_public_variant_alias_over_a_non_public_enum_is_rejected() {
+    let fixture = Fixture::package(&[
+        ("main.sl", "func main() {}"),
+        (
+            "api.sl",
+            "module api;\npublic use root::option::Option::Some;",
+        ),
+        (
+            "option.sl",
+            "module option;\ninternal enum Option { Some(i32), None }",
+        ),
+    ]);
+    let _ = fixture.lower_package_exposing(&["api", "option"]);
+    fixture.expect("E2092", "not public");
+}
+
+#[test]
+fn a_variant_alias_in_a_non_exposed_module_is_rejected() {
+    let fixture = Fixture::package(&[
+        ("main.sl", "func main() {}"),
+        (
+            "api.sl",
+            "module api;\npublic use root::option::Option::Some;",
+        ),
+        (
+            "option.sl",
+            "module option;\npublic enum Option { Some(i32), None }",
+        ),
+    ]);
+    let _ = fixture.lower_package_exposing(&["option"]);
+    fixture.expect("E2088", "module is not exposed");
+}
+
+#[test]
+fn a_variant_alias_reaching_a_non_exposed_module_is_rejected() {
+    let fixture = Fixture::package(&[
+        ("main.sl", "func main() {}"),
+        (
+            "api.sl",
+            "module api;\npublic use root::option::Option::Some;",
+        ),
+        (
+            "option.sl",
+            "module option;\npublic enum Option { Some(i32), None }",
+        ),
+    ]);
+    let _ = fixture.lower_package_exposing(&["api"]);
+    fixture.expect("E2093", "not exposed");
+}
+
+#[test]
+fn a_struct_prefix_is_not_an_enum_in_a_reexport_path() {
+    let fixture = Fixture::package(&[
+        ("main.sl", "func main() {}"),
+        (
+            "api.sl",
+            "module api;\npublic use root::geometry::Point::Origin;",
+        ),
+        (
+            "geometry.sl",
+            "module geometry;\npublic struct Point { public x: i32 }",
+        ),
+    ]);
+    let _ = fixture.lower_package_exposing(&["api", "geometry"]);
+    fixture.expect("E2091", "not a module or enum");
+}
+
+#[test]
+fn an_unknown_variant_in_a_reexport_is_rejected() {
+    let fixture = Fixture::package(&[
+        ("main.sl", "func main() {}"),
+        (
+            "api.sl",
+            "module api;\npublic use root::option::Option::Missing;",
+        ),
+        (
+            "option.sl",
+            "module option;\npublic enum Option { Some(i32), None }",
+        ),
+    ]);
+    let _ = fixture.lower_package_exposing(&["api", "option"]);
+    fixture.expect("E2032", "has no variant `Missing`");
 }
 
 #[test]

@@ -149,6 +149,31 @@ fn a_variant_is_importable_through_a_public_enum_re_export() {
 }
 
 #[test]
+fn a_module_glob_imports_a_public_variant_alias() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use facade::*;\nfunc main() -> kinds::Option { Some(1) }",
+        ),
+        (
+            "facade.sl",
+            "module facade;\npublic use root::kinds::Option::Some;",
+        ),
+        (
+            "kinds.sl",
+            "module kinds;\npublic enum Option { Some(i32), None }",
+        ),
+    ]);
+    let hir = fixture.lower_package_exposing(&["facade", "kinds"]);
+    fixture.assert_clean();
+    let (_, body) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, body)).kind,
+        ExprKind::Variant { .. }
+    ));
+}
+
+#[test]
 fn a_variant_is_importable_through_a_public_module_re_export() {
     let fixture = Fixture::package(&[
         (

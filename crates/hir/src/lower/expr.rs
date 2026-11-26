@@ -1088,6 +1088,60 @@ impl Lowering<'_> {
                     type_args,
                 ))
             }
+            AstExprKind::PathMulti {
+                root,
+                root_span,
+                segments,
+                ..
+            } => {
+                // A multi-segment call may start at a type (`Layout::new`).
+                // Only a module root can name a variant re-export; anything
+                // else keeps the ordinary qualified-path resolution.
+                if self.interner.resolve(root) != "root"
+                    && self.module_named(root, root_span).is_none()
+                {
+                    return None;
+                }
+                let Some((module, Some(last))) =
+                    self.resolve_module_path(root, root_span, &segments)
+                else {
+                    return Some(ExprKind::Error);
+                };
+                self.hir.variant_export(module, last.name)?;
+                let Some((adt, variant, variant_def)) =
+                    self.module_variant(module, last.name, last.name_span)
+                else {
+                    return Some(ExprKind::Error);
+                };
+                if let Some(type_args) = last.args.as_ref() {
+                    let variant_name = self.interner.resolve(last.name);
+                    self.error(
+                        codes::E2109,
+                        type_args.span,
+                        format!("the variant `{variant_name}` cannot take type arguments here"),
+                    )
+                    .help(
+                        "annotate the binding instead, or use the qualified `Option::<T>::Variant(...)` form",
+                    )
+                    .emit();
+                    for arg in args {
+                        self.lower_expr(*arg);
+                    }
+                    return Some(ExprKind::Error);
+                }
+                let enum_name = self.interner.resolve(self.hir.definitions().get(adt).name);
+                let variant_name = self.interner.resolve(last.name);
+                let path = format!("{enum_name}::{variant_name}");
+                Some(self.lower_variant_arguments(
+                    adt,
+                    variant,
+                    &variant_def,
+                    &path,
+                    args,
+                    last.name_span,
+                    None,
+                ))
+            }
             _ => None,
         }
     }
@@ -2092,6 +2146,31 @@ impl Lowering<'_> {
         self.lower_module_item_value(module, last.name, last.name_span, last.args.as_ref(), args)
     }
 
+    /// Resolves a variant reached through a canonical variant re-export.
+    ///
+    /// The alias contributes only its reachability and visibility: construction
+    /// always uses the canonical enum and variant, like the qualified spelling.
+    fn module_variant(
+        &mut self,
+        module: ModuleId,
+        name: Symbol,
+        name_span: Span,
+    ) -> Option<(DefId, seal_ty::VariantIdx, seal_ty::VariantDef)> {
+        let (enum_module, enum_name, variant_name) = self.hir.variant_export(module, name)?;
+        let export = self.hir.module_export(module, name).copied();
+        if !self.export_reachable(export, name_span) {
+            return None;
+        }
+        let enum_def = self.types.get(&(enum_module, enum_name)).copied()?;
+        if !self.require_visible(enum_def, name_span) {
+            return None;
+        }
+        self.warn_deprecated(enum_def, name_span);
+        let (variant, variant_def) = self.variant_definition(enum_def, variant_name)?;
+        self.warn_deprecated(variant_def.def, name_span);
+        Some((enum_def, variant, variant_def))
+    }
+
     /// Lowers an item reached through a module-qualified path.
     fn lower_module_item_value(
         &mut self,
@@ -2101,6 +2180,35 @@ impl Lowering<'_> {
         function_args: Option<&seal_ast::GenericArgs>,
         root_args: Option<&seal_ast::GenericArgs>,
     ) -> ExprKind {
+        if self.hir.variant_export(module, name).is_some() {
+            let Some((adt, variant, variant_def)) = self.module_variant(module, name, name_span)
+            else {
+                return ExprKind::Error;
+            };
+            if !variant_def.is_unit() {
+                let variant_name = self.interner.resolve(name);
+                let help = if variant_def.is_tuple() {
+                    format!("call it with `{variant_name}(...)`")
+                } else {
+                    format!("construct it with `{variant_name} {{ ... }}`")
+                };
+                self.error(
+                    codes::E2106,
+                    name_span,
+                    format!("the variant `{variant_name}` has fields"),
+                )
+                .help(help)
+                .emit();
+                return ExprKind::Error;
+            }
+            return ExprKind::Variant {
+                adt,
+                variant,
+                args: None,
+                fields: Vec::new(),
+            };
+        }
+
         if let Some((definition, export)) =
             self.module_item(module, name, crate::module::Namespace::Value)
         {

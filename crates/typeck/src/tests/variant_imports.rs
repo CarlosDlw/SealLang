@@ -1,9 +1,84 @@
 //! Type checking for unqualified variant constructors.
 
 use super::support::{
-    Fixture, check_clean, check_package_clean, expr_ty, function, let_binding, statements, tail,
-    ty_text_with,
+    Fixture, check_clean, check_package_clean, check_with_prelude_clean, expr_ty, function,
+    let_binding, statements, tail, ty_text_with,
 };
+
+#[test]
+fn the_shipped_prelude_constructs_some_without_an_import() {
+    let (fixture, hir, results) = check_with_prelude_clean(&[
+        (
+            "main.sl",
+            "public enum Option { Some(i32), None }\n\
+             func main() -> Option { Some(1) }",
+        ),
+        (
+            "prelude.sl",
+            "module prelude;\n\
+             public use root::Option::{Some, None};",
+        ),
+    ]);
+    let (_, body) = function(&fixture, &hir, "main");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        "Option"
+    );
+}
+
+#[test]
+fn the_shipped_prelude_matches_some_and_none_without_an_import() {
+    check_with_prelude_clean(&[
+        (
+            "main.sl",
+            "public enum Option { Some(i32), None }\n\
+             func main(option: Option) -> i32 {\n\
+               match option { Some(value) => value, None => 0 }\n\
+             }",
+        ),
+        (
+            "prelude.sl",
+            "module prelude;\n\
+             public use root::Option::{Some, None};",
+        ),
+    ]);
+}
+
+#[test]
+fn a_local_named_none_shadows_the_prelude_in_a_pattern() {
+    check_with_prelude_clean(&[
+        (
+            "main.sl",
+            "public enum Option { Some(i32), None }\n\
+             func main(None: i32) -> i32 {\n\
+               let value = None;\n\
+               match value { None => None }\n\
+             }",
+        ),
+        (
+            "prelude.sl",
+            "module prelude;\n\
+             public use root::Option::{Some, None};",
+        ),
+    ]);
+}
+
+#[test]
+fn a_module_item_named_some_shadows_the_prelude_without_a_collision() {
+    check_with_prelude_clean(&[
+        (
+            "main.sl",
+            "public enum Option { Some(i32), None }\n\
+             public func Some() -> i32 { 7 }\n\
+             func main() -> i32 { Some() }",
+        ),
+        (
+            "prelude.sl",
+            "module prelude;\n\
+             public use root::Option::{Some, None};",
+        ),
+    ]);
+}
 
 #[test]
 fn a_module_glob_imports_functions_and_types_into_their_namespaces() {

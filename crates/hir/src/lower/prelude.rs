@@ -90,6 +90,7 @@ pub(crate) fn resolve_preludes(
                 PreludeBinding {
                     module: item_module,
                     name,
+                    variant: None,
                 },
                 info.span,
                 dcx,
@@ -123,6 +124,26 @@ pub(crate) fn resolve_preludes(
                         PreludeBinding {
                             module,
                             name: target,
+                            variant: None,
+                        },
+                        binding.span,
+                        dcx,
+                        interner,
+                    );
+                }
+                ExportTarget::Variant {
+                    module,
+                    enum_name,
+                    variant_name,
+                } => {
+                    add(
+                        &mut table,
+                        name,
+                        Namespace::Value,
+                        PreludeBinding {
+                            module,
+                            name: enum_name,
+                            variant: Some(variant_name),
                         },
                         binding.span,
                         dcx,
@@ -228,6 +249,7 @@ mod tests {
         let binding = PreludeBinding {
             module: ModuleId::from_usize(0),
             name,
+            variant: None,
         };
         add(
             &mut table,

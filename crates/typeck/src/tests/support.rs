@@ -5,12 +5,13 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use seal_ast::Ast;
-use seal_def::{DefId, DefKind};
+use seal_def::{DefId, DefKind, PackageId};
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_hir::{
     Body, ExprKind, Hir, HirExprId, HirPatternId, HirStmtId, MatchArm, PackagePlanFile,
     PatternKind, Res, StmtKind,
 };
+use seal_index::Idx;
 use seal_span::{FileId, FileName, SourceFile, SourceMap};
 use seal_symbol::{Interner, Symbol};
 use seal_ty::TyId;
@@ -161,6 +162,43 @@ impl Fixture {
         (hir, results)
     }
 
+    /// Checks every file in the fixture as one package whose prelude is the
+    /// module named `prelude` in that package.
+    pub(crate) fn check_with_prelude(
+        &self,
+        prelude: &str,
+        pointer_width: u8,
+    ) -> (Hir, TypeckResults) {
+        let asts = self.parse_all();
+        let mut plan = seal_hir::PackagePlan::single(self.interner.intern("test"), self.file_id);
+        let module = self.interner.intern(prelude);
+        plan.packages[0].files = self
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, (file, _))| PackagePlanFile {
+                file: *file,
+                primary: index == 0,
+            })
+            .collect();
+        plan.packages[0].prelude = Some(seal_hir::PreludeSource {
+            package: PackageId::from_usize(0),
+            module: seal_hir::ModulePath::root().child(module),
+        });
+        plan.packages[0]
+            .exposed
+            .push(seal_hir::ModulePath::root().child(module));
+        let hir = seal_hir::lower_package(
+            &plan,
+            &asts,
+            &self.dcx,
+            &self.interner,
+            seal_ty::CAbiProperties::default(),
+        );
+        let results = crate::check(&hir, &self.dcx, &self.interner, pointer_width);
+        (hir, results)
+    }
+
     pub(crate) fn diagnostics(&self) -> Vec<Diagnostic> {
         self.recording.diagnostics()
     }
@@ -242,6 +280,15 @@ pub(crate) fn check_clean(source: &str) -> (Fixture, Hir, TypeckResults) {
 pub(crate) fn check_package_clean(files: &[(&str, &str)]) -> (Fixture, Hir, TypeckResults) {
     let fixture = Fixture::package(files);
     let (hir, results) = fixture.check(64);
+    fixture.assert_clean();
+    assert_invariants(&fixture, &hir, &results);
+    (fixture, hir, results)
+}
+
+/// Checks one package with a prelude module named `prelude`.
+pub(crate) fn check_with_prelude_clean(files: &[(&str, &str)]) -> (Fixture, Hir, TypeckResults) {
+    let fixture = Fixture::package(files);
+    let (hir, results) = fixture.check_with_prelude("prelude", 64);
     fixture.assert_clean();
     assert_invariants(&fixture, &hir, &results);
     (fixture, hir, results)

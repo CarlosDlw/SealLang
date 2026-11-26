@@ -161,6 +161,16 @@ names resolve and should be treated as a source-breaking change.
 Within a package, adding a prelude name is a compatible addition unless it
 shadows a name that callers already resolved some other way. Removing a
 prelude name is source-breaking for every file that used it unqualified. The
-language has no globs, so a prelude cannot silently grow to include a new
-module or wildcard: every injected name is an explicit item or `public use`
-export of the selected module.
+prelude itself lists its exports explicitly instead of using a glob, so it
+cannot silently grow to include a new module or wildcard: every injected name
+is an explicit item or `public use` export of the selected module.
+
+## Migration note: bare variant patterns
+
+The shipped preludes now also re-export `Some`, `None`, `Ok`, and `Err`. A bare
+unit identifier pattern with one of those names resolves to the enum variant
+when no local binding or module item shadows it. Code that used `None`, for
+example, as a binding name must rename that binding or qualify the pattern.
+A parameter, `let` binding, or module item with the same name still wins in its
+scope, and a fielded pattern continues to require an imported or qualified
+variant.

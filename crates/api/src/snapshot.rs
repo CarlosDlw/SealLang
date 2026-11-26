@@ -286,6 +286,13 @@ impl ApiSnapshot {
                     "an API item has an empty name, kind, or module",
                 ));
             }
+            if !known_kind(&item.kind) {
+                return Err(ApiError::snapshot(format!(
+                    "the API item `{}` has the unknown kind `{}`",
+                    item.key(),
+                    item.kind
+                )));
+            }
             if !keys.insert(item.key()) {
                 return Err(ApiError::snapshot(format!(
                     "the API snapshot declares `{}` twice",
@@ -422,6 +429,25 @@ impl ApiItem {
     pub fn key(&self) -> String {
         format!("{}::{}#{}", self.module, self.name, self.kind)
     }
+}
+
+/// Returns whether `kind` is one of the item kinds the snapshot schema defines.
+fn known_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function"
+            | "struct"
+            | "union"
+            | "enum"
+            | "variant"
+            | "trait"
+            | "const"
+            | "static"
+            | "extern-function"
+            | "extern-static"
+            | "opaque-type"
+            | "type-alias"
+    )
 }
 
 fn canonical_json(value: &serde_json::Value) -> Vec<u8> {
@@ -668,6 +694,14 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.items.push(snapshot.items[0].clone());
         assert!(snapshot.validate().is_err());
+    }
+
+    #[test]
+    fn an_unknown_item_kind_is_rejected() {
+        let mut snapshot = snapshot();
+        snapshot.items[0].kind = "macro".to_owned();
+        let error = snapshot.validate().unwrap_err();
+        assert!(error.message().contains("unknown kind `macro`"));
     }
 
     #[test]

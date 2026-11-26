@@ -4,7 +4,7 @@ use seal_def::PackageId;
 use seal_index::Idx;
 
 use crate::tests::support::{Fixture, PackageSpec, function, tail};
-use crate::{ExprKind, Hir, HirExprId, ModulePath, PreludeSource, Res};
+use crate::{ExprKind, Hir, HirExprId, ModulePath, Namespace, PreludeSource, Res};
 
 fn callee(hir: &Hir, expression: HirExprId) -> seal_def::DefId {
     match hir.expr(expression).kind.clone() {
@@ -57,6 +57,64 @@ fn a_synthetic_prelude_makes_option_and_result_available() {
         .expect("the primary package has a prelude");
     assert_eq!(table.len(), 2);
     assert_eq!(table.source().package, PackageId::from_usize(0));
+}
+
+#[test]
+fn a_prelude_reexports_variants_in_the_value_namespace() {
+    let fixture = Fixture::from_packages(&[
+        PackageSpec {
+            name: "core",
+            files: &[
+                (
+                    "core.sl",
+                    "public enum Option { Some(i32), None }\n\
+                     public enum Result { Ok(i32), Err(i32) }",
+                ),
+                (
+                    "prelude.sl",
+                    "module prelude;\n\
+                     public use root::Option::{Some, None};\n\
+                     public use root::Result::{Ok, Err};",
+                ),
+            ],
+            exposed: &["root", "prelude"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files: &[(
+                "main.sl",
+                "func main(value: i32) -> i32 {\n\
+                 let made = Some(value);\n\
+                 match made {\n\
+                   Some(inner) => inner,\n\
+                   None => 0,\n\
+                 }\n\
+                 }",
+            )],
+            exposed: &[],
+            dependencies: &[("core", 0)],
+        },
+    ]);
+    let hir = fixture.lower_packages_with_prelude(1, 0, "prelude");
+    fixture.assert_clean();
+    let table = hir
+        .prelude(hir.primary_package())
+        .expect("the primary package has a prelude");
+    for name in ["Some", "None", "Ok", "Err"] {
+        let binding = table
+            .binding(fixture.interner.intern(name), Namespace::Value)
+            .unwrap_or_else(|| panic!("the prelude binds `{name}`"));
+        assert_eq!(
+            binding.variant.map(|variant| fixture.symbol(variant)),
+            Some(name.to_owned())
+        );
+    }
+    let (_, body) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, body)).kind,
+        ExprKind::Match { .. }
+    ));
 }
 
 #[test]

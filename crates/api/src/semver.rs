@@ -607,6 +607,42 @@ mod tests {
         }
     }
 
+    fn variant_alias(target: &str) -> ApiItem {
+        ApiItem {
+            name: "Present".to_owned(),
+            kind: "variant".to_owned(),
+            module: "root".to_owned(),
+            canonical: Some(target.to_owned()),
+            visibility: "public".to_owned(),
+            cfg: None,
+            signature: Some("Mode::On".to_owned()),
+            generics: Vec::new(),
+            fields: Vec::new(),
+            variants: Vec::new(),
+            docs: None,
+            deprecated: None,
+            layout: None,
+            implementations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn adding_a_variant_alias_is_minor_and_changing_its_target_is_breaking() {
+        let previous = snapshot("1.0.0");
+        let mut added = previous.clone();
+        added.items.push(variant_alias("root::On"));
+        let diff = check(&previous, &added).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Minor);
+        assert_eq!(diff.minor[0].kind, "item-added");
+        assert_eq!(diff.minor[0].target, "root::Present#variant");
+
+        let mut changed_snapshot = added.clone();
+        changed_snapshot.items[1].canonical = Some("root::Off".to_owned());
+        let changed = check(&added, &changed_snapshot).unwrap();
+        assert_eq!(changed.required_bump(), Bump::Major);
+        assert_eq!(changed.breaking[0].kind, "target-changed");
+    }
+
     fn generic_snapshot(params: &[(&str, Option<&str>)]) -> ApiSnapshot {
         let mut snapshot = snapshot("1.0.0");
         snapshot.items[0].generics = params

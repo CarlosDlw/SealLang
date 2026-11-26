@@ -970,7 +970,20 @@ impl<'a> Lowering<'a> {
             .prelude(self.current_package)?
             .binding(name, namespace)?;
         match namespace {
-            Namespace::Value => self.globals.get(&(binding.module, binding.name)).copied(),
+            Namespace::Value => {
+                if let Some(variant_name) = binding.variant {
+                    let enum_def = self.types.get(&(binding.module, binding.name)).copied()?;
+                    let (variant, _) = self.variant_definition(enum_def, variant_name)?;
+                    let adt = self.hir.adt(enum_def)?;
+                    return self
+                        .hir
+                        .ty_ctxt()
+                        .adt(adt)
+                        .variant(variant)
+                        .map(|variant| variant.def);
+                }
+                self.globals.get(&(binding.module, binding.name)).copied()
+            }
             Namespace::Type => self.types.get(&(binding.module, binding.name)).copied(),
             Namespace::Trait => self.traits.get(&(binding.module, binding.name)).copied(),
         }
