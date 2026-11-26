@@ -49,6 +49,8 @@ const DEPRECATED_TARGETS: &[AttributeTarget] = &[
     AttributeTarget::ExternStatic,
     AttributeTarget::ExternBlockMember,
 ];
+const TRACK_CALLER_TARGETS: &[AttributeTarget] =
+    &[AttributeTarget::FreeFunction, AttributeTarget::ImplFunction];
 const DEPRECATED_ARGUMENTS: &[NamedArgument] = &[
     NamedArgument {
         name: "since",
@@ -97,6 +99,15 @@ pub static BUILTIN_ATTRIBUTES: &[AttributeSpec] = &[
         lower: lower_cfg,
     },
     AttributeSpec {
+        name: "track_caller",
+        targets: TRACK_CALLER_TARGETS,
+        arguments: ArgumentSpec::None,
+        duplicate: DuplicatePolicy::Error,
+        gate: None,
+        phase: AttributePhase::Inert,
+        lower: lower_track_caller,
+    },
+    AttributeSpec {
         name: "deprecated",
         targets: DEPRECATED_TARGETS,
         arguments: ArgumentSpec::Named(DEPRECATED_ARGUMENTS),
@@ -128,6 +139,14 @@ pub fn lower_bench(
     _attribute: &AstAttribute,
 ) -> Result<AttributeKind, ArgumentError> {
     Ok(AttributeKind::Bench)
+}
+
+/// Lowers a validated `@track_caller` attribute.
+pub fn lower_track_caller(
+    _context: &crate::LowerContext<'_>,
+    _attribute: &AstAttribute,
+) -> Result<AttributeKind, ArgumentError> {
+    Ok(AttributeKind::TrackCaller)
 }
 
 /// Lowers a validated `@cfg(...)` attribute.

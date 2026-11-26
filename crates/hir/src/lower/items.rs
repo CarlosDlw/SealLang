@@ -4,6 +4,7 @@ use seal_ast::{
     BlockId as AstBlockId, GenericParams, ImplDecl, ItemId, ItemKind, ParamId, PrimitiveType,
     TypeId as AstTypeId, TypeKind, WhereClause,
 };
+use seal_attributes::AttributeKind;
 use seal_def::{DefData, DefId, DefKind};
 use seal_error_codes as codes;
 use seal_hash::FxHashMap;
@@ -646,6 +647,10 @@ impl Lowering<'_> {
         self.self_ty = saved;
         self.pop_generic_scope(levels);
 
+        if trait_ref.is_some() {
+            self.reject_track_caller_trait_methods(declaration);
+        }
+
         if let Some(trait_ref) = trait_ref
             && !self.hir.is_drop_trait(trait_ref.trait_def)
         {
@@ -748,7 +753,7 @@ impl Lowering<'_> {
         let mut pending = Vec::with_capacity(declaration.functions.len());
         for &function_item in &declaration.functions {
             let Some((name, definition)) =
-                self.define_impl_function(function_item, impl_def, nominal, self_ty)
+                self.define_impl_function(function_item, impl_def, nominal, self_ty, true)
             else {
                 continue;
             };
@@ -805,6 +810,7 @@ impl Lowering<'_> {
         impl_def: DefId,
         type_def: Option<DefId>,
         self_ty: TyId,
+        trait_impl: bool,
     ) -> Option<(Symbol, DefId)> {
         if !self.item_enabled(item_id) {
             return None;
@@ -829,6 +835,9 @@ impl Lowering<'_> {
                 false,
             ),
         );
+        if !trait_impl {
+            self.reject_unsupported_track_caller(item_id, definition, declaration.is_const, span);
+        }
         let item = self.item_ref(item_id);
         self.function_item_of.insert(definition, item);
         self.function_items.push((item, definition));
@@ -919,7 +928,8 @@ impl Lowering<'_> {
         type_def: Option<DefId>,
         self_ty: TyId,
     ) -> Option<(Symbol, DefId)> {
-        let (name, definition) = self.define_impl_function(item_id, impl_def, type_def, self_ty)?;
+        let (name, definition) =
+            self.define_impl_function(item_id, impl_def, type_def, self_ty, false)?;
         if self.is_str_ty(self_ty) {
             if !self.current_package_named("core")
                 || self.hir.receiver(definition) != Some(ReceiverKind::Shared)
@@ -990,6 +1000,31 @@ impl Lowering<'_> {
                 "a trait implementation cannot declare a `const func`",
             )
             .help("remove `const`; a trait method has no `const` contract")
+            .emit();
+        }
+    }
+
+    /// Rejects `@track_caller` on a function declared by a trait implementation.
+    ///
+    /// A trait method is dispatched through the trait, and its vtable slot uses
+    /// the trait signature. That signature cannot carry the hidden caller
+    /// location argument, so accepting the attribute would corrupt the ABI of
+    /// every dynamic call.
+    fn reject_track_caller_trait_methods(&mut self, declaration: &ImplDecl) {
+        for &item_id in &declaration.functions {
+            let Some(span) = self.item_attribute_span(self.current_file, item_id, |kind| {
+                matches!(kind, AttributeKind::TrackCaller)
+            }) else {
+                continue;
+            };
+            self.error(
+                codes::E2120,
+                span,
+                "`@track_caller` is not allowed on a trait method",
+            )
+            .help(
+                "a trait method is dispatched through the trait, so it cannot carry the hidden caller location; declare the function in an inherent impl instead",
+            )
             .emit();
         }
     }
@@ -1608,6 +1643,50 @@ impl Lowering<'_> {
         .emit();
     }
 
+    /// Rejects `@track_caller` where no caller location can reach the function.
+    ///
+    /// The attribute extends the function's ABI with the hidden caller
+    /// location, so a `const func` evaluated during compilation and a function
+    /// exported through the C ABI cannot carry it.
+    fn reject_unsupported_track_caller(
+        &mut self,
+        item_id: ItemId,
+        definition: DefId,
+        is_const: bool,
+        span: Span,
+    ) {
+        if !self.hir.is_track_caller(definition) {
+            return;
+        }
+        let attribute_span = self
+            .item_attribute_span(self.current_file, item_id, |kind| {
+                matches!(kind, AttributeKind::TrackCaller)
+            })
+            .unwrap_or(span);
+        if is_const {
+            self.error(
+                codes::E2120,
+                attribute_span,
+                "`@track_caller` is not allowed on a `const func`",
+            )
+            .help(
+                "a compile-time function has no runtime caller; remove the attribute or make the function callable at run time",
+            )
+            .emit();
+        }
+        if self.ast.item(item_id).modifiers.export.is_some() {
+            self.error(
+                codes::E2120,
+                attribute_span,
+                "`@track_caller` is not allowed on an exported function",
+            )
+            .help(
+                "an exported function uses the C ABI, which cannot carry the hidden caller location; export a wrapper that calls the annotated function",
+            )
+            .emit();
+        }
+    }
+
     fn collect_function(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
         let definition = self.define_item(
             item_id,
@@ -1615,13 +1694,15 @@ impl Lowering<'_> {
         );
         let item = self.item_ref(item_id);
         self.function_items.push((item, definition));
-        let (generics, where_clause) = match &self.ast.item(item_id).kind {
+        let (generics, where_clause, is_const) = match &self.ast.item(item_id).kind {
             ItemKind::Func(declaration) => (
                 declaration.generics.clone(),
                 declaration.where_clause.clone(),
+                declaration.is_const,
             ),
-            _ => (GenericParams::empty(span), WhereClause::empty(span)),
+            _ => (GenericParams::empty(span), WhereClause::empty(span), false),
         };
+        self.reject_unsupported_track_caller(item_id, definition, is_const, span);
         self.register_generics(definition, &generics, None, false);
         self.queue_bounds(definition, &generics, &[], &where_clause, None);
 

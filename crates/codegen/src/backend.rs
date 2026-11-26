@@ -11,6 +11,7 @@ use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetTriple};
+use inkwell::types::{BasicMetadataTypeEnum, BasicType};
 use inkwell::values::FunctionValue;
 use seal_const_eval::ConstProgram;
 use seal_def::DefId;
@@ -315,10 +316,25 @@ pub fn emit(input: CodegenInput<'_>, options: &CodegenOptions) -> Result<Artifac
             kind,
         )?;
     } else if let Some(entry_point) = entry_point {
+        let track_caller = input.hir.is_track_caller(entry_point.def);
         if options.runtime == RuntimePolicy::None {
-            entry::emit_freestanding_wrapper(&context, &module, &builder, functions[&entry_point])?;
+            entry::emit_freestanding_wrapper(
+                &context,
+                &module,
+                &builder,
+                functions[&entry_point],
+                &mapper,
+                track_caller,
+            )?;
         } else {
-            entry::emit_wrapper(&context, &module, &builder, functions[&entry_point])?;
+            entry::emit_wrapper(
+                &context,
+                &module,
+                &builder,
+                functions[&entry_point],
+                &mapper,
+                track_caller,
+            )?;
         }
     }
 
@@ -626,7 +642,15 @@ pub(crate) fn declare_functions<'ctx>(
         let name = symbol(hir, interner, mono.instance);
         let parameters: Vec<TyId> = body.args().map(|parameter| parameter.ty).collect();
         let returns = body.local(Body::return_local()).ty;
-        let function_type = mapper.function_type(&parameters, returns)?;
+        let mut llvm_parameters =
+            Vec::with_capacity(parameters.len() + crate::caller::PARAMETER_COUNT);
+        for parameter in &parameters {
+            llvm_parameters.push(BasicMetadataTypeEnum::from(mapper.basic(*parameter)?));
+        }
+        if hir.is_track_caller(body.owner) {
+            llvm_parameters.extend(crate::caller::parameter_types(context, mapper)?);
+        }
+        let function_type = mapper.basic(returns)?.fn_type(&llvm_parameters, false);
         // A mono module uses internal functions so `llvm-split` can partition
         // them and externalize each definition with hidden visibility. The
         // all-in-one path keeps the historical external linkage.

@@ -247,6 +247,15 @@ impl Hir {
         self.has_attribute(def, AttributeKind::Test)
     }
 
+    /// Returns whether `def` reports panics at its caller's source location.
+    ///
+    /// The attribute is only accepted on a statically dispatched function, so
+    /// a `true` answer implies the function's ABI carries the hidden caller
+    /// location argument.
+    pub fn is_track_caller(&self, def: DefId) -> bool {
+        self.has_attribute(def, AttributeKind::TrackCaller)
+    }
+
     /// Returns every package in the compilation.
     pub fn packages(&self) -> &IndexVec<PackageId, module::PackageData> {
         &self.packages

@@ -62,6 +62,7 @@ mod artifact;
 mod backend;
 mod c_abi;
 mod callback;
+mod caller;
 mod cast;
 mod closure;
 mod const_image;

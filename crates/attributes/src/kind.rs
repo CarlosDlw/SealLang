@@ -15,6 +15,8 @@ pub enum AttributeKind {
     Cfg(CfgExprId),
     /// The declaration carries deprecation metadata.
     Deprecated(Deprecation),
+    /// The declaration reports panics at its caller's source location.
+    TrackCaller,
 }
 
 /// One validated attribute occurrence.

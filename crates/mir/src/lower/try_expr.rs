@@ -51,6 +51,7 @@ impl BodyLowering<'_> {
             control_flow.clone(),
             Rvalue::Call {
                 target: branch_target,
+                span,
                 args: vec![carrier],
                 arg_spans: vec![operand_span],
             },
@@ -110,6 +111,7 @@ impl BodyLowering<'_> {
             self.return_place(),
             Rvalue::Call {
                 target,
+                span,
                 args: vec![residual],
                 arg_spans: vec![span],
             },

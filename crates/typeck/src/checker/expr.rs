@@ -568,6 +568,21 @@ impl Checker<'_> {
         expected: Option<TyId>,
     ) -> TyId {
         let name = self.def_name(function).to_owned();
+        if self.hir.is_track_caller(function) {
+            self.error(
+                codes::E3099,
+                span,
+                format!(
+                    "the `@track_caller` function `{name}` cannot be used as a function pointer"
+                ),
+            )
+            .note(
+                "the caller location is passed as a hidden argument, which a function pointer cannot carry",
+            )
+            .help("call the function directly, or wrap the call in a closure")
+            .emit();
+            return self.error_ty();
+        }
         if self.hir.extern_function(function).is_some() {
             self.error(
                 codes::E3099,

@@ -1688,6 +1688,7 @@ fn check_rvalue(
             target,
             args,
             arg_spans,
+            ..
         } => {
             if args.len() != arg_spans.len() {
                 return Err(ValidationError::CallSpansMismatch {

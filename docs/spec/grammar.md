@@ -574,9 +574,10 @@ the typed configuration condition defined by `cfg-expr`, not an ordinary
 attribute value. Attributes may appear in the prefix of an item, module
 declaration, import, field, variant, trait method, impl method, or extern member;
 they are kept in source order and documentation comments must precede the
-prefix. `@test`, `@bench`, `@cfg(...)`, and `@deprecated(...)` are the built-in
-attributes. `@test` and `@bench` are word-only; `@cfg` takes one condition;
-`@deprecated` takes the named string entries `since`, `note`, and `replacement`.
+prefix. `@test`, `@bench`, `@cfg(...)`, `@deprecated(...)`, and `@track_caller`
+are the built-in attributes. `@test`, `@bench`, and `@track_caller` are
+word-only; `@cfg` takes one condition; `@deprecated` takes the named string
+entries `since`, `note`, and `replacement`.
 The legacy `test` word, `bench` word, `cfg(...)`, and `deprecated(...)` are
 compatibility aliases with the same semantics. `@` in a pattern remains the
 binding token. Target, argument, duplicate, unknown-name, and conflict rules are

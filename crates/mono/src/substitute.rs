@@ -95,6 +95,7 @@ pub(crate) fn resolve_body(
                     target,
                     args,
                     arg_spans,
+                    ..
                 } => match *target {
                     CallTarget::Direct { instance, .. } => {
                         events.push(BodyEvent::Call(ChildCall { instance, span }));

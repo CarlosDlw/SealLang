@@ -5,7 +5,7 @@ use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
-use inkwell::values::{BasicValueEnum, FunctionValue, ValueKind};
+use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue, ValueKind};
 use seal_def::{DefId, DefKind};
 use seal_hir::Hir;
 use seal_mir::Body;
@@ -15,6 +15,7 @@ use seal_ty::{Instance, IntTy, TyKind};
 
 use crate::error::{CodegenError, EntryPointError};
 use crate::names;
+use crate::types::TypeMapper;
 
 /// Validates the program's entry point and returns its instance.
 ///
@@ -124,14 +125,17 @@ pub(crate) fn emit_wrapper<'ctx>(
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     user_main: FunctionValue<'ctx>,
+    mapper: &TypeMapper<'ctx>,
+    track_caller: bool,
 ) -> Result<(), CodegenError> {
     let i32_type = context.i32_type();
     let wrapper_type = i32_type.fn_type(&[], false);
     let wrapper = module.add_function(names::ENTRY_POINT, wrapper_type, Some(Linkage::External));
     let entry = context.append_basic_block(wrapper, "entry");
     builder.position_at_end(entry);
+    let arguments = entry_arguments(context, module, mapper, track_caller)?;
     let call = builder
-        .build_call(user_main, &[], "seal_main_result")
+        .build_call(user_main, &arguments, "seal_main_result")
         .map_err(|error| {
             CodegenError::internal(format!("cannot build the entry point call: {error:?}"))
         })?;
@@ -145,6 +149,22 @@ pub(crate) fn emit_wrapper<'ctx>(
     Ok(())
 }
 
+/// Returns the hidden caller-location arguments of an entry point call.
+///
+/// A process entry point has no Seal caller, so a tracked entry forwards the
+/// synthetic `<entry>` position. Every other entry receives no extra argument.
+fn entry_arguments<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    mapper: &TypeMapper<'ctx>,
+    track_caller: bool,
+) -> Result<Vec<BasicMetadataValueEnum<'ctx>>, CodegenError> {
+    if !track_caller {
+        return Ok(Vec::new());
+    }
+    Ok(crate::caller::Location::entry_arguments(context, module, mapper)?.to_vec())
+}
+
 /// Emits the freestanding `_start` wrapper.
 ///
 /// The wrapper calls the selected Seal entry and terminates through `exit`.
@@ -155,6 +175,8 @@ pub(crate) fn emit_freestanding_wrapper<'ctx>(
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     user_entry: FunctionValue<'ctx>,
+    mapper: &TypeMapper<'ctx>,
+    track_caller: bool,
 ) -> Result<(), CodegenError> {
     let i32_type = context.i32_type();
     let exit_type = context.void_type().fn_type(&[i32_type.into()], false);
@@ -176,8 +198,9 @@ pub(crate) fn emit_freestanding_wrapper<'ctx>(
     let wrapper = module.add_function(FREESTANDING_ENTRY, wrapper_type, Some(Linkage::External));
     let entry = context.append_basic_block(wrapper, "entry");
     builder.position_at_end(entry);
+    let arguments = entry_arguments(context, module, mapper, track_caller)?;
     let call = builder
-        .build_call(user_entry, &[], "seal_entry_result")
+        .build_call(user_entry, &arguments, "seal_entry_result")
         .map_err(|error| {
             CodegenError::internal(format!(
                 "cannot build the freestanding entry call: {error:?}"

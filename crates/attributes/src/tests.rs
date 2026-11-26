@@ -69,7 +69,7 @@ fn the_builtin_table_is_unique_and_every_entry_has_a_target() {
 
 #[test]
 fn the_builtin_table_contains_the_declaration_attributes() {
-    assert_eq!(BUILTIN_ATTRIBUTES.len(), 4);
+    assert_eq!(BUILTIN_ATTRIBUTES.len(), 5);
     let spec = lookup("test").expect("test is registered");
     assert_eq!(spec.name, "test");
     assert_eq!(spec.targets, [AttributeTarget::FreeFunction]);
@@ -93,6 +93,16 @@ fn the_builtin_table_contains_the_declaration_attributes() {
     assert!(matches!(deprecated.arguments, ArgumentSpec::Named(_)));
     assert!(deprecated.targets.contains(&AttributeTarget::Field));
     assert!(!deprecated.targets.contains(&AttributeTarget::Import));
+
+    let track_caller = lookup("track_caller").expect("track_caller is registered");
+    assert_eq!(
+        track_caller.targets,
+        [AttributeTarget::FreeFunction, AttributeTarget::ImplFunction]
+    );
+    assert_eq!(track_caller.arguments, ArgumentSpec::None);
+    assert_eq!(track_caller.duplicate, DuplicatePolicy::Error);
+    assert_eq!(track_caller.gate, None);
+    assert_eq!(track_caller.phase, AttributePhase::Inert);
 
     assert!(lookup("derive").is_none());
     assert!(lookup("Test").is_none());
@@ -167,6 +177,60 @@ fn test_is_rejected_outside_free_functions() {
             [AttributeError::WrongTarget { target: reported, .. }] if *reported == target
         ));
     }
+}
+
+#[test]
+fn track_caller_is_accepted_on_free_and_impl_functions() {
+    let interner = Interner::new();
+    for target in [AttributeTarget::FreeFunction, AttributeTarget::ImplFunction] {
+        let result = validate(
+            &[attribute(&interner, "track_caller", None)],
+            target,
+            &LowerContext::new(&interner),
+        );
+        assert!(result.errors.is_empty(), "target {target:?}");
+        assert_eq!(result.attributes[0].kind, AttributeKind::TrackCaller);
+    }
+}
+
+#[test]
+fn track_caller_is_rejected_on_a_trait_method_and_on_types() {
+    let interner = Interner::new();
+    for target in [
+        AttributeTarget::TraitMethod,
+        AttributeTarget::Struct,
+        AttributeTarget::Const,
+        AttributeTarget::ExternFunction,
+    ] {
+        let result = validate(
+            &[attribute(&interner, "track_caller", None)],
+            target,
+            &LowerContext::new(&interner),
+        );
+        assert!(result.attributes.is_empty(), "target {target:?}");
+        assert!(matches!(
+            result.errors.as_slice(),
+            [AttributeError::WrongTarget { target: reported, .. }] if *reported == target
+        ));
+    }
+}
+
+#[test]
+fn track_caller_accepts_no_arguments() {
+    let interner = Interner::new();
+    let result = validate(
+        &[attribute(&interner, "track_caller", Some(args(Vec::new())))],
+        AttributeTarget::FreeFunction,
+        &LowerContext::new(&interner),
+    );
+    assert!(result.attributes.is_empty());
+    assert!(matches!(
+        result.errors.as_slice(),
+        [AttributeError::InvalidArguments {
+            detail: ArgumentError::UnexpectedArguments { .. },
+            ..
+        }]
+    ));
 }
 
 #[test]

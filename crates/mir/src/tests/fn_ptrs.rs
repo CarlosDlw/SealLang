@@ -60,6 +60,7 @@ fn a_call_through_a_function_pointer_names_its_pointer_type() {
         target: CallTarget::FnPtr { ty, receiver },
         args,
         arg_spans,
+        ..
     }) = call
     else {
         panic!("the call through the parameter is a function pointer call");

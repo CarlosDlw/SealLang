@@ -164,6 +164,7 @@ fn call_named<'a>(
                 target,
                 args,
                 arg_spans,
+                ..
             } = rvalue
             else {
                 return None;

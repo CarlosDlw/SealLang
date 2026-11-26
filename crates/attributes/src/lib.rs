@@ -17,6 +17,7 @@ mod tests;
 
 pub use builtin::{
     BUILTIN_ATTRIBUTES, lookup, lower_bench, lower_cfg, lower_deprecated, lower_test,
+    lower_track_caller,
 };
 pub use error::{ArgumentError, AttributeError, ValueProblem};
 pub use kind::{Attribute, AttributeKind};

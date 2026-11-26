@@ -283,6 +283,17 @@ in a value position has the pointer type of its signature, so lowering, MIR,
 and monomorphization use the existing call path instead of a second callable
 representation.
 
+A function item that carries `@track_caller` is the one exception: its address
+cannot become a function pointer (`E3099`), because the definition takes a
+hidden caller location that a pointer type has no place for. The four extra
+LLVM parameters are appended after the declared ones, so parameter indices,
+`noalias` facts, debug bindings, and the C ABI of every other function are
+unchanged. Code generation supplies the call expression's position at every
+direct call, forwards it when a tracked function calls another tracked
+function, and uses it for every panic that leaves the callee instead of the
+panic expression's own span. The position is an ABI detail only: no MIR local,
+language type, or expression can name it.
+
 A closure has two linked HIR products: a `BodyKind::Closure` body whose first
 parameter is the environment, and an `AdtKind::Closure` environment with one
 field per capture in first-mention order. Each capture records whether it comes

@@ -81,6 +81,20 @@ impl Lowering<'_> {
             .or(self.ast.variant(variant).deprecated)
     }
 
+    /// Returns the span of the first typed attribute matching `predicate`.
+    pub(super) fn item_attribute_span(
+        &self,
+        file: usize,
+        item_id: ItemId,
+        predicate: impl Fn(&AttributeKind) -> bool,
+    ) -> Option<seal_span::Span> {
+        self.item_attributes
+            .get(&(file, item_id))?
+            .iter()
+            .find(|attribute| predicate(&attribute.kind))
+            .map(|attribute| attribute.span)
+    }
+
     fn has_item_attribute(
         &self,
         file: usize,
@@ -249,6 +263,30 @@ impl Lowering<'_> {
         let deprecated = attributes
             .iter()
             .find(|attribute| matches!(attribute.kind, AttributeKind::Deprecated(_)));
+        let track_caller = attributes
+            .iter()
+            .find(|attribute| attribute.kind == AttributeKind::TrackCaller);
+
+        if let Some(attribute) = track_caller {
+            if test.is_some() {
+                self.error(
+                    codes::E2123,
+                    attribute.span,
+                    "`@track_caller` cannot be combined with `@test`",
+                )
+                .help("a test entry point has no caller location; keep one of the two attributes")
+                .emit();
+            }
+            if bench.is_some() || modifiers.is_bench {
+                self.error(
+                    codes::E2123,
+                    attribute.span,
+                    "`@track_caller` cannot be combined with a benchmark entry point",
+                )
+                .help("a benchmark entry point has no caller location; keep one of the two")
+                .emit();
+            }
+        }
 
         if modifiers.is_bench {
             if let Some(attribute) = test {

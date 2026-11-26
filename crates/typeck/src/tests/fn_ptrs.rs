@@ -186,6 +186,33 @@ fn a_trait_function_is_not_a_function_pointer() {
 }
 
 #[test]
+fn a_track_caller_function_is_not_a_function_pointer() {
+    for source in [
+        "\
+        @track_caller func report() {} \
+        func main() { let f = report; }",
+        "\
+        @track_caller func report() {} \
+        func main() { let f = report as func(); }",
+        "\
+        @track_caller func report() {} \
+        func main() { let f: func() = report; }",
+    ] {
+        let (fixture, _, _) = check_errors(source);
+        fixture.expect("E3099", "cannot be used as a function pointer");
+    }
+}
+
+#[test]
+fn a_track_caller_method_is_still_callable_directly() {
+    let source = "\
+        struct Token { value: i32 } \
+        impl Token { @track_caller func bump(self: *Token) -> i32 { 1 } } \
+        func main() -> i32 { Token { value: 1 }.bump() }";
+    check_clean(source);
+}
+
+#[test]
 fn an_explicit_cast_builds_a_function_pointer() {
     let source = "\
         func identity(value: i32) -> i32 { value } \

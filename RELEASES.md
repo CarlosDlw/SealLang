@@ -21,12 +21,18 @@
 ### Language evolution
 
 - Declaration attributes use `@name` or `@name(args)` in a declaration prefix.
-  `@test`, `@bench`, `@cfg(...)`, and `@deprecated(...)` are built in. The
-  legacy `test func`, `bench func`, `cfg(...)`, and `deprecated(...)` spellings
-  remain compatibility aliases. The attributes are validated before `cfg`
-  selection; `@test` and `@bench` entries are omitted from non-matching builds,
-  `@deprecated` keeps the existing use-site warning, and `@derive` stays
-  reserved for the expansion phase.
+  `@test`, `@bench`, `@cfg(...)`, `@deprecated(...)`, and `@track_caller` are
+  built in. The legacy `test func`, `bench func`, `cfg(...)`, and
+  `deprecated(...)` spellings remain compatibility aliases. The attributes are
+  validated before `cfg` selection; `@test` and `@bench` entries are omitted
+  from non-matching builds, `@deprecated` keeps the existing use-site warning,
+  and `@derive` stays reserved for the expansion phase.
+- `@track_caller` makes a free function or an inherent method report panics at
+  the call site that entered it. The caller position travels as a hidden
+  argument, tracked calls forward the position they received, and a tracked
+  function cannot become a function pointer. The attribute is rejected on a
+  trait implementation method, an exported function, a `const func`, and a
+  `@test`/`@bench` entry point, where that position cannot reach the function.
 - The normative language specification lives in
   [`docs/spec/`](docs/spec/README.md). It covers the lexical grammar, complete
   concrete grammar, static and dynamic semantics, and the conformance matrix for

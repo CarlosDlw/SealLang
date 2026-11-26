@@ -92,7 +92,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 span,
             } => self.emit_intrinsic(*method, receiver, args, *span),
             Rvalue::IndirectCall { callee, args, .. } => self.call_function_pointer(callee, args),
-            Rvalue::Call { target, args, .. } => {
+            Rvalue::Call {
+                target, args, span, ..
+            } => {
                 if let CallTarget::Extern { def, .. } = target {
                     return self.call_extern(*def, args);
                 }
@@ -108,7 +110,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 if let CallTarget::Closure { instance } = target {
                     return self.call_closure(*instance, args);
                 }
-                self.call(target.instance(), args)
+                self.call(target.instance(), args, *span)
             }
             Rvalue::Aggregate { kind, fields } => self.aggregate(*kind, fields),
             Rvalue::Tuple { elements, ty } => self.tuple_aggregate(elements, *ty),
@@ -1274,13 +1276,28 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         &self,
         instance: Instance,
         arguments: &[seal_mir::Operand],
+        span: Span,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
         let function = self.functions.get(&instance).copied().ok_or_else(|| {
             CodegenError::internal(format!("call target {instance:?} was not declared"))
         })?;
-        let mut values = Vec::with_capacity(arguments.len());
+        let mut values = Vec::with_capacity(arguments.len() + crate::caller::PARAMETER_COUNT);
         for argument in arguments {
             values.push(BasicMetadataValueEnum::from(self.load_operand(argument)?));
+        }
+        // A tracked callee receives its caller position. A tracked caller
+        // forwards the position it received, so the outermost call site is the
+        // one the panic reports.
+        if self.hir.is_track_caller(instance.def) {
+            match &self.caller_location {
+                Some(location) => values.extend(location.arguments()),
+                None => values.extend(crate::caller::Location::arguments_at(
+                    self.context,
+                    self.constants,
+                    self.source_map,
+                    span,
+                )?),
+            }
         }
         let call = self.build(
             self.builder.build_call(function, &values, "call"),

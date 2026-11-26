@@ -389,6 +389,104 @@ fn test_and_bench_conflict_even_when_the_attribute_comes_first() {
 }
 
 #[test]
+fn track_caller_is_accepted_on_a_free_function_and_an_inherent_method() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@track_caller\n\
+         func report() {}\n\
+         struct S {}\n\
+         impl S { @track_caller func report(self: *S) {} }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    fixture.assert_clean();
+    let (free, _) = function(&fixture, &hir, "report");
+    assert!(hir.is_track_caller(free));
+    assert!(hir.has_attribute(free, AttributeKind::TrackCaller));
+    let method = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, definition)| {
+            definition.kind == DefKind::Function
+                && definition.parent.is_some()
+                && fixture.symbol(definition.name) == "report"
+        })
+        .map(|(id, _)| id)
+        .expect("the inherent method is defined");
+    assert!(hir.is_track_caller(method));
+}
+
+#[test]
+fn track_caller_is_rejected_on_a_trait_implementation() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "struct S {}\n\
+         trait T { func report(); }\n\
+         impl T for S { @track_caller func report() {} }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    assert_eq!(fixture.codes(), ["E2120"]);
+    fixture.expect("E2120", "not allowed on a trait method");
+}
+
+#[test]
+fn track_caller_is_rejected_on_const_and_exported_functions() {
+    for (source, message) in [
+        (
+            "@track_caller\nconst func value() -> i32 { 1 }\nfunc main() -> i32 { 0 }",
+            "not allowed on a `const func`",
+        ),
+        (
+            "@track_caller\nexport \"c\" func report() {}\nfunc main() -> i32 { 0 }",
+            "not allowed on an exported function",
+        ),
+        (
+            "struct S {}\nimpl S { @track_caller const func value() -> i32 { 1 } }\nfunc main() -> i32 { 0 }",
+            "not allowed on a `const func`",
+        ),
+    ] {
+        let fixture = Fixture::package(&[("main.sl", source)]);
+        let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+        assert_eq!(fixture.codes(), ["E2120"], "source: {source}");
+        fixture.expect("E2120", message);
+    }
+}
+
+#[test]
+fn track_caller_conflicts_with_test_and_bench_entry_points() {
+    for (source, message) in [
+        (
+            "@test\n@track_caller\nfunc check() {}\nfunc main() -> i32 { 0 }",
+            "cannot be combined with `@test`",
+        ),
+        (
+            "@bench\n@track_caller\nfunc check() {}\nfunc main() -> i32 { 0 }",
+            "cannot be combined with a benchmark entry point",
+        ),
+        (
+            "@track_caller\nbench func check() {}\nfunc main() -> i32 { 0 }",
+            "cannot be combined with a benchmark entry point",
+        ),
+    ] {
+        let fixture = Fixture::package(&[("main.sl", source)]);
+        let _ = fixture.lower_package_with_cfg(test_build());
+        assert_eq!(fixture.codes(), ["E2123"], "source: {source}");
+        fixture.expect("E2123", message);
+    }
+}
+
+#[test]
+fn a_duplicate_track_caller_attribute_is_e2122() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "@track_caller\n@track_caller\nfunc report() {}\nfunc main() -> i32 { 0 }",
+    )]);
+    let _ = fixture.lower_package_with_cfg(CfgEnvironment::default());
+    assert_eq!(fixture.codes(), ["E2122"]);
+}
+
+#[test]
 fn an_inactive_test_function_is_not_lowered() {
     let fixture = Fixture::package(&[(
         "main.sl",

@@ -100,6 +100,8 @@ pub(crate) struct FunctionLowerer<'a, 'ctx> {
     pub(crate) scope: Option<DISubprogram<'ctx>>,
     pub(crate) trap_panics: bool,
     pub(crate) runtime_available: bool,
+    /// The caller position a `@track_caller` function reports.
+    pub(crate) caller_location: Option<crate::caller::Location<'ctx>>,
     pub(crate) allocas: Vec<PointerValue<'ctx>>,
     pub(crate) blocks: Vec<BasicBlock<'ctx>>,
     entry: BasicBlock<'ctx>,
@@ -142,6 +144,7 @@ impl<'a, 'ctx> FunctionRequest<'a, 'ctx> {
             scope: self.scope,
             trap_panics: self.trap_panics,
             runtime_available: self.runtime_available,
+            caller_location: None,
             allocas: Vec::with_capacity(self.body.locals.len()),
             blocks,
             entry,
@@ -344,6 +347,12 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 "parameter store",
             )?;
             let _ = local;
+        }
+        if self.hir.is_track_caller(self.body.owner) {
+            self.caller_location = Some(crate::caller::Location::bind(
+                self.function,
+                self.body.arg_count as u32,
+            )?);
         }
         if let (Some(debug), Some(scope)) = (self.debug, self.scope) {
             for (id, local) in self.body.locals.iter_enumerated() {

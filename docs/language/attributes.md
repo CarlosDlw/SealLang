@@ -1,7 +1,8 @@
 # Declaration attributes
 
 Status: implemented in the current language version. The built-in registry
-contains `@test`, `@bench`, `@cfg(...)`, and `@deprecated(...)`.
+contains `@test`, `@bench`, `@cfg(...)`, `@deprecated(...)`, and
+`@track_caller`.
 
 An attribute is compiler-owned metadata written in a declaration prefix. It
 does not allocate storage, change layout, or add run-time metadata. The parser
@@ -78,22 +79,23 @@ and `@bench()` are `E2121`.
 
 The registry accepts these declaration targets:
 
-| Declaration | `@test` | `@bench` | `@cfg` | `@deprecated` |
-|-------------|---------|----------|--------|---------------|
-| Module declaration | `E2120` | `E2120` | accepted | `E2120` |
-| Import | `E2120` | `E2120` | accepted | `E2120` |
-| Free function | accepted | accepted | accepted | accepted |
-| Impl method or associated function | `E2120` | `E2120` | accepted | accepted |
-| Trait method | `E2120` | `E2120` | `E2120` | accepted |
-| Struct, union, enum, or type alias | `E2120` | `E2120` | accepted | accepted |
-| Opaque external type | `E2120` | `E2120` | accepted | accepted |
-| Named field | `E2120` | `E2120` | `E2120` | accepted |
-| Enum variant | `E2120` | `E2120` | `E2120` | accepted |
-| Trait or impl block | `E2120` | `E2120` | accepted | `E2120` |
-| Constant or static | `E2120` | `E2120` | accepted | accepted |
-| Extern block | `E2120` | `E2120` | accepted | `E2120` |
-| Extern function or extern static at file scope | `E2120` | `E2120` | accepted | accepted |
-| Function or static inside an extern block | `E2120` | `E2120` | `E2120` | accepted |
+| Declaration | `@test` | `@bench` | `@cfg` | `@deprecated` | `@track_caller` |
+|-------------|---------|----------|--------|---------------|----------------|
+| Module declaration | `E2120` | `E2120` | accepted | `E2120` | `E2120` |
+| Import | `E2120` | `E2120` | accepted | `E2120` | `E2120` |
+| Free function | accepted | accepted | accepted | accepted | accepted |
+| Inherent impl method or associated function | `E2120` | `E2120` | accepted | accepted | accepted |
+| Trait impl method | `E2120` | `E2120` | accepted | accepted | `E2120` |
+| Trait method | `E2120` | `E2120` | `E2120` | accepted | `E2120` |
+| Struct, union, enum, or type alias | `E2120` | `E2120` | accepted | accepted | `E2120` |
+| Opaque external type | `E2120` | `E2120` | accepted | accepted | `E2120` |
+| Named field | `E2120` | `E2120` | `E2120` | accepted | `E2120` |
+| Enum variant | `E2120` | `E2120` | `E2120` | accepted | `E2120` |
+| Trait or impl block | `E2120` | `E2120` | accepted | `E2120` | `E2120` |
+| Constant or static | `E2120` | `E2120` | accepted | accepted | `E2120` |
+| Extern block | `E2120` | `E2120` | accepted | `E2120` | `E2120` |
+| Extern function or extern static at file scope | `E2120` | `E2120` | accepted | accepted | `E2120` |
+| Function or static inside an extern block | `E2120` | `E2120` | `E2120` | accepted | `E2120` |
 
 Positional tuple and tuple-variant fields have no attribute slot; attributes
 belong on named declarations. `@test` and `@bench` always mean a free function;
@@ -227,7 +229,58 @@ the members or the named declaration instead.
 `@deprecated(...)` and `deprecated(...)` are alternative spellings and cannot be
 combined on one declaration; the combination is `E2122`.
 
-## 7. Validation and conflicts
+## 7. `@track_caller`
+
+`@track_caller` makes a function report panics at its caller's source position
+instead of the position of the `panic` expression inside its own body. The
+function is compiled with a hidden caller-location argument, and every direct
+call supplies the position of the call expression:
+
+```seal
+@track_caller
+func require_positive(value: i32) {
+  if value <= 0 {
+    panic("expected a positive value");
+  }
+}
+
+func main() -> i32 {
+  require_positive(0);
+  0
+}
+```
+
+The report names `main`'s call, not the `panic` line inside
+`require_positive`. The attribute covers every panic that leaves the function,
+including a runtime check such as a division by zero or a bounds check.
+
+Its properties are:
+
+- it is accepted on a free function and on a method or associated function of
+  an inherent `impl` block;
+- it is word-only (`E2121`) and is written at most once (`E2122`);
+- it is statically dispatched only: a tracked function cannot become a function
+  pointer (`E3099`), because a pointer type has no place for the hidden
+  argument;
+- a tracked function that calls another tracked function forwards the position
+  it received, so a chain reports the outermost Seal call site;
+- a closure declared inside a tracked function is an ordinary function, and a
+  panic in its body reports the closure's own expression;
+- a program entry point is invoked by the process launcher, so a tracked entry
+  reports the synthetic `<entry>` position rather than a source location.
+
+The attribute is rejected where the hidden argument cannot reach the function:
+a method of a trait implementation (`E2120`), because the vtable slot uses the
+trait signature; an exported function (`E2120`), because the C ABI is fixed; and
+a `const func` (`E2120`), because compile-time evaluation has no runtime caller.
+It also cannot be combined with `@test` or `@bench` (`E2123`), because a harness
+entry point has no caller.
+
+The hidden argument is an internal ABI detail: `@track_caller` never changes
+layout, drop order, borrow checking, or the value a function returns. Only
+calls that the compiler emits for that function carry the extra position.
+
+## 8. Validation and conflicts
 
 Attribute validation runs over every parsed declaration before `cfg` selection.
 An unknown, misplaced, duplicated, or malformed attribute is therefore reported
@@ -249,6 +302,7 @@ source order, and duplicate resolution never depends on hash iteration order.
 | Same attribute written twice | `E2122` | HIR |
 | Attribute conflicts with a different attribute or legacy modifier | `E2123` | HIR |
 | `@test` or `@bench` entry point has parameters, generics, or a non-unit return | `E8107` | harness |
+| `@track_caller` function used as a function pointer | `E3099` | type checking |
 | `assert` outside a test or benchmark build | `E8105` | type checking |
 
 The duplicate rule is also the compatibility boundary: `@test` followed by the
@@ -261,7 +315,7 @@ Malformed syntax recovers at the declaration boundary. An attribute that is
 missing its name or closing parenthesis must not consume the following `func`,
 `struct`, or other declaration.
 
-## 8. Compatibility and current limits
+## 9. Compatibility and current limits
 
 The following legacy spellings remain accepted:
 
@@ -293,7 +347,7 @@ The current limits are:
 An unknown name is a hard error rather than a warning or a no-op, so a
 misspelled annotation cannot silently disappear.
 
-## 9. Adding a compiler-owned attribute
+## 10. Adding a compiler-owned attribute
 
 The registry is the source of truth for the name, targets, argument shape,
 duplicate policy, configuration gate, processing phase, and typed lowering. A

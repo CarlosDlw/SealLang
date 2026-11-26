@@ -63,6 +63,7 @@ legacy word):
 | Declaration | Code |
 |-------------|------|
 | `@test` combined with `@bench` or `bench func f()` | `E2123` |
+| `@test` or `@bench` combined with `@track_caller` | `E2123` |
 | `@bench` combined with `bench func f()` | `E2122` |
 | `@test` or `@bench` written twice | `E2122` |
 | Unknown attribute name | `E2119` |

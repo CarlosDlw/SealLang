@@ -1912,6 +1912,7 @@ impl<'a> BodyLowering<'a> {
                             ty: callee_ty,
                             receiver: None,
                         },
+                        span,
                         args: arguments,
                         arg_spans,
                     },
@@ -2009,6 +2010,7 @@ impl<'a> BodyLowering<'a> {
             dest,
             Rvalue::Call {
                 target,
+                span,
                 args,
                 arg_spans,
             },
@@ -2060,6 +2062,7 @@ impl<'a> BodyLowering<'a> {
             dest,
             Rvalue::Call {
                 target,
+                span,
                 args: arguments,
                 arg_spans,
             },
@@ -2244,6 +2247,7 @@ impl<'a> BodyLowering<'a> {
             dest,
             Rvalue::Call {
                 target,
+                span,
                 args,
                 arg_spans,
             },

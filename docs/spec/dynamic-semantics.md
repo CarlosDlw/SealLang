@@ -198,7 +198,9 @@ missing or differently shaped entry point is `E6001`. A normal return from
 `exit(code)` terminates immediately with `code`. `panic(message)` and a failed
 bounds/division check terminate with status `101` on a hosted target and trap on
 a freestanding target. No destructors run during termination, because Seal has
-no unwinding.
+no unwinding. The termination report names the source position of the panic
+site; inside a function that carries `@track_caller`, it names the position
+supplied by the call that entered the function instead (S78).
 
 ## Constants and statics at run time
 

@@ -391,6 +391,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             target,
             args,
             arg_spans,
+            ..
         } => {
             for arg in args {
                 check_operand(statement, arg, context);

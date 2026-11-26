@@ -28,6 +28,7 @@ fn a_call_in_value_position_writes_to_its_destination() {
         target,
         args,
         arg_spans,
+        ..
     } = rvalue
     else {
         panic!("expected a call, got {rvalue:?}");

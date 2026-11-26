@@ -209,6 +209,7 @@ fn a_function_trait_call_with_the_wrong_arity_is_rejected() {
                 target,
                 args,
                 arg_spans,
+                ..
             } = rvalue
                 && target.is_fn_trait()
             {

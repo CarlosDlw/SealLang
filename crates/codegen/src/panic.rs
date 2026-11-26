@@ -12,6 +12,7 @@ use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue};
 use seal_mir::Operand;
 use seal_span::Span;
 
+use crate::caller;
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
 
@@ -74,24 +75,46 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     }
 
     /// Calls the runtime panic reporter and leaves the block terminated.
+    ///
+    /// A function that carries `@track_caller` reports the position it received
+    /// from its own caller; every other function reports the span of the panic
+    /// expression itself.
     fn panic_with(
         &self,
         span: Span,
         message_data: inkwell::values::PointerValue<'ctx>,
         message_length: inkwell::values::IntValue<'ctx>,
     ) -> Result<(), CodegenError> {
-        let (file, line, column) = self.source_location(span);
-        let (file_data, file_length) = self.constants.string_global(&file)?;
         let function = self.panic_function()?;
-        let line = self.context.i32_type().const_int(u64::from(line), false);
-        let column = self.context.i32_type().const_int(u64::from(column), false);
+        let (file_data, file_length, line, column) = match &self.caller_location {
+            Some(location) => {
+                let [file, length, line, column] = location.arguments();
+                (file, length, line, column)
+            }
+            None => {
+                let (file, line, column) = caller::source_position(self.source_map, span);
+                let (file_data, file_length) = self.constants.string_global(&file)?;
+                (
+                    file_data.into(),
+                    file_length.into(),
+                    self.context
+                        .i32_type()
+                        .const_int(u64::from(line), false)
+                        .into(),
+                    self.context
+                        .i32_type()
+                        .const_int(u64::from(column), false)
+                        .into(),
+                )
+            }
+        };
         let arguments = [
             BasicMetadataValueEnum::PointerValue(message_data),
             BasicMetadataValueEnum::IntValue(message_length),
-            BasicMetadataValueEnum::PointerValue(file_data),
-            BasicMetadataValueEnum::IntValue(file_length),
-            BasicMetadataValueEnum::IntValue(line),
-            BasicMetadataValueEnum::IntValue(column),
+            file_data,
+            file_length,
+            line,
+            column,
         ];
         self.build(
             self.builder.build_call(function, &arguments, "panic"),
@@ -125,22 +148,5 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             function.add_attribute(AttributeLoc::Function, attribute);
         }
         Ok(function)
-    }
-
-    fn source_location(&self, span: Span) -> (String, u32, u32) {
-        let Some(file_id) = self.source_map.file_of(span) else {
-            return ("<unknown>".to_owned(), 0, 0);
-        };
-        let file = self
-            .source_map
-            .display_name(file_id)
-            .unwrap_or_else(|| "<unknown>".to_owned());
-        let position = self
-            .source_map
-            .file(file_id)
-            .and_then(|source| source.line_col(span.lo()).ok())
-            .map(|position| (position.line, position.column))
-            .unwrap_or((0, 0));
-        (file, position.0, position.1)
     }
 }

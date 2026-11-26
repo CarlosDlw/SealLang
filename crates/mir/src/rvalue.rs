@@ -578,6 +578,12 @@ pub enum Rvalue {
     Call {
         /// The callee, with its complete type arguments.
         target: CallTarget,
+        /// The source range of the call expression itself.
+        ///
+        /// A `@track_caller` callee reports panics at this range, so it covers
+        /// the callee name and the argument list rather than the whole
+        /// statement the call belongs to.
+        span: Span,
         /// Arguments in evaluation order.
         args: Vec<Operand>,
         /// The source range of each argument, matching `args` by position.

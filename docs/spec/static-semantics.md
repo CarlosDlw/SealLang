@@ -257,7 +257,8 @@ nothing.
 **S28. Coercions.** Checked types are equal, except that `!` and `Error` coerce
 to any type, a thin pointer to a sized concrete value coerces to a trait-object
 pointer of the same kind, a function item coerces to a Seal `func` pointer with
-the same signature, and an array reference coerces to a slice reference. A
+the same signature unless it carries `@track_caller` (`E3099`), and an array
+reference coerces to a slice reference. A
 `*mut T` reborrows as `*T` where a shared receiver is expected. There is no
 implicit numeric conversion and no implicit deep copy.
 
@@ -804,6 +805,22 @@ trait methods, or `extern` block members (`E2120`). It is written at most once
 version), `note`, and `replacement` (optional, non-empty, at most 256 bytes, no
 control characters). Invalid arguments are `E2121`. It follows the existing
 deprecation targets and cannot be combined with `deprecated(...)` (`E2122`).
+
+`@track_caller` applies to a free function or to a function of an inherent
+`impl` block. Any other target is `E2120`, including a method of a trait
+implementation, an exported function, and a `const func`; the vtable slot of a
+trait method uses the trait signature, the C ABI of an exported function is
+fixed, and compile-time evaluation has no runtime caller. The attribute is
+word-only (`E2121`), is written at most once (`E2122`), and cannot be combined
+with `@test` or `@bench` (`E2123`).
+
+The attribute extends the function's internal ABI with a hidden caller location:
+every direct call supplies the position of the call expression, and a panic that
+leaves the function reports that position rather than the span of the panic
+expression. A tracked function that calls another tracked function forwards the
+position it received, so a chain reports the outermost call site. The attribute
+changes no layout, drop order, borrow rule, or result value, and a function item
+carrying it does not coerce to a `func` pointer (S28, `E3099`).
 
 A `@test` or `@bench` function is a free function with no generic parameters, no
 parameters, and a unit return type (`E8107`). Each is compiled and run only in
