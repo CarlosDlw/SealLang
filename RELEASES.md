@@ -33,6 +33,10 @@
   function cannot become a function pointer. The attribute is rejected on a
   trait implementation method, an exported function, a `const func`, and a
   `@test`/`@bench` entry point, where that position cannot reach the function.
+- The `Option` and `Result` extractors carry `@track_caller`, so `unwrap`,
+  `expect`, `unwrap_err`, and `expect_err` report the call site in user code
+  instead of a line inside the standard library. The `Option` insertion methods
+  carry it for their invariant panic.
 - The normative language specification lives in
   [`docs/spec/`](docs/spec/README.md). It covers the lexical grammar, complete
   concrete grammar, static and dynamic semantics, and the conformance matrix for

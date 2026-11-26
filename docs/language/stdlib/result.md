@@ -247,11 +247,13 @@ called `Result::unwrap()` on an `Err` value
 called `Result::unwrap_err()` on an `Ok` value
 ```
 
-`expect` and `expect_err` pass their `message` to `panic` unchanged. The panic
-payload is not formatted: there is currently no `Display` or `Debug` bound, so
-the extractors cannot append the discarded value to the message. Panic is
-aborting: the process terminates with status `101`, unwinding does not run, and
-destructors are not executed.
+`expect` and `expect_err` pass their `message` to `panic` unchanged. The four
+extractors carry [`@track_caller`](../attributes.md#7-track_caller), so the
+report names the call site in your code rather than the line inside the
+standard library. The panic payload is not formatted: there is currently no
+`Display` or `Debug` bound, so the extractors cannot append the discarded value
+to the message. Panic is aborting: the process terminates with status `101`,
+unwinding does not run, and destructors are not executed.
 
 `unwrap_or` evaluates `default` eagerly; use `unwrap_or_else` for a computed
 fallback. The closure receives the error payload for `Err` and does not run for

@@ -186,6 +186,9 @@ impl<T> Option<T> {
   }
 
   // Returns the payload, or panics when the value is `Option::None`.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func unwrap(self: Option<T>) -> T {
     match self {
       Option::Some(value) => value,
@@ -194,6 +197,9 @@ impl<T> Option<T> {
   }
 
   // Returns the payload, or panics with `message` when absent.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func expect(self: Option<T>, message: *str) -> T {
     match self {
       Option::Some(value) => value,
@@ -218,6 +224,9 @@ impl<T> Option<T> {
   }
 
   // Returns a reference to the payload, inserting `value` when absent.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func get_or_insert(self: *mut Option<T>, value: T) -> *mut T {
     match self {
       Option::Some(existing) => existing,
@@ -232,6 +241,9 @@ impl<T> Option<T> {
   }
 
   // Returns a reference to the payload, computing and inserting it when absent.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func get_or_insert_with<F: FnOnce() -> T>(
     self: *mut Option<T>,
     f: F,
@@ -249,6 +261,9 @@ impl<T> Option<T> {
   }
 
   // Inserts `value` and returns a reference to the stored payload.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func insert(self: *mut Option<T>, value: T) -> *mut T {
     *self = Option::Some(value);
     match self {

@@ -161,6 +161,9 @@ impl<T, E> Result<T, E> {
   }
 
   // Returns the success payload, or panics on an error.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func unwrap(self: Result<T, E>) -> T {
     match self {
       Result::Ok(value) => value,
@@ -169,6 +172,9 @@ impl<T, E> Result<T, E> {
   }
 
   // Returns the success payload, or panics with `message`.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func expect(self: Result<T, E>, message: *str) -> T {
     match self {
       Result::Ok(value) => value,
@@ -177,6 +183,9 @@ impl<T, E> Result<T, E> {
   }
 
   // Returns the error payload, or panics on success.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func unwrap_err(self: Result<T, E>) -> E {
     match self {
       Result::Ok(_) => panic("called `Result::unwrap_err()` on an `Ok` value"),
@@ -185,6 +194,9 @@ impl<T, E> Result<T, E> {
   }
 
   // Returns the error payload, or panics with `message`.
+  //
+  // The panic reports the caller's source location.
+  @track_caller
   public func expect_err(self: Result<T, E>, message: *str) -> E {
     match self {
       Result::Ok(_) => panic(message),

@@ -280,6 +280,11 @@ The hidden argument is an internal ABI detail: `@track_caller` never changes
 layout, drop order, borrow checking, or the value a function returns. Only
 calls that the compiler emits for that function carry the extra position.
 
+The `Option` and `Result` extractors (`unwrap`, `expect`, `unwrap_err`, and
+`expect_err`) use the attribute, so a failed extraction names the call site in
+your code. The insertion methods of `Option` use it for their invariant panic as
+well.
+
 ## 8. Validation and conflicts
 
 Attribute validation runs over every parsed declaration before `cfg` selection.

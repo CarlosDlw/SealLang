@@ -212,9 +212,11 @@ if Option::<i32>::None.unwrap_or_else(|| -> i32 { 42 }) != 42 {
 called `Option::unwrap()` on a `None` value
 ```
 
-`expect` passes its `message` to `panic` unchanged. Panic is aborting: the
-process terminates with status `101`, unwinding does not run, and destructors
-are not executed. `unwrap_or` evaluates `default` eagerly; use
+`expect` passes its `message` to `panic` unchanged. `unwrap` and `expect` carry
+[`@track_caller`](../attributes.md#7-track_caller), so the report names the call
+site in your code rather than the line inside the standard library. Panic is
+aborting: the process terminates with status `101`, unwinding does not run, and
+destructors are not executed. `unwrap_or` evaluates `default` eagerly; use
 `unwrap_or_else` for a computed fallback.
 
 ## Insertion
@@ -245,6 +247,10 @@ if match option {
 only a previously empty option is initialized. `insert` always writes the new
 value and drops the previous payload through the assignment. The returned
 pointer is valid for as long as the exclusive loan of the option is live.
+
+These three methods also carry `@track_caller`; their only panic branch reports
+the caller's source location and can run only if the assignment above them fails
+to store `Option::Some`.
 
 ## Conversion
 

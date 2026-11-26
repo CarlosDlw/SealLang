@@ -630,5 +630,11 @@ fn option_and_result_extractors_panic_with_their_documented_messages() {
             stderr.contains(message),
             "expected `{message}` from `{expression}`:\n{stderr}"
         );
+        // The extractor carries `@track_caller`, so the report names the call
+        // site in `main` instead of the expression inside the standard library.
+        assert!(
+            stderr.contains(":2:11"),
+            "expected the caller location from `{expression}`:\n{stderr}"
+        );
     }
 }
