@@ -1279,9 +1279,13 @@ like any other reference.
 
 ## Operator and propagation protocols
 
-Seal installs six compiler-owned traits. They cannot be redeclared (`E2066`),
-and a sequence implementation cannot target an array, slice, or reference to
-one (`E2067`): built-in sequences keep their bounds-checked behavior.
+Seal installs nine compiler-owned traits: six for operators and propagation,
+`Deref` and `DerefMut` for dereference ([`language/deref.md`](language/deref.md)),
+and `EntryReturn` for the entry point's return conversion
+([`language/entry-return.md`](language/entry-return.md)). They cannot be
+redeclared (`E2066`), and a sequence implementation cannot target an array,
+slice, or reference to one (`E2067`): built-in sequences keep their
+bounds-checked behavior.
 
 ```text
 Try<Output, Residual> { func branch(self: Self) -> ControlFlow<Residual, Output>; }
@@ -1302,6 +1306,16 @@ Index<Key> {
 }
 IndexMut<Key>: Index<Key> {
   func index_mut(self: *mut Self, key: Key) -> *mut <Self as Index<Key>>::Output;
+}
+Deref {
+  type Target: ?Sized;
+  func deref(self: *Self) -> *Self::Target;
+}
+DerefMut: Deref {
+  func deref_mut(self: *mut Self) -> *mut <Self as Deref>::Target;
+}
+EntryReturn {
+  func into_exit_code(self: Self) -> i32;
 }
 ```
 
@@ -1389,6 +1403,16 @@ IndexMut<Key, Output = Value>` uses the existing vtable dispatch. `Iterator` is
 object-safe when its `Item` is bound, while `IntoIterator` is not dyn-compatible
 because `iter` takes `self` by value, so forming `dyn IntoIterator` is `E2065`
 before monomorphization.
+
+`EntryReturn` is not an operator protocol: it is the process entry point's
+return contract. An entry point may return `()`, `i32`, or a sized concrete type
+with exactly one implementation; the compiler calls `into_exit_code` once with
+the returned value and uses its `i32` as the exit status. `i32` and `()` are
+direct forms and are not implementors, so a scalar entry needs no library.
+`into_exit_code` takes `Self` by value, so `EntryReturn` is not
+object-safe (`E2065`), and its name is reserved (`E2066`). `core` implements it
+for `Result<T, E>`, where `Ok` exits `0` and `Err` exits `1`; see
+[`language/entry-return.md`](language/entry-return.md).
 
 ## The `Drop` trait
 

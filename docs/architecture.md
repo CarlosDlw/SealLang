@@ -610,8 +610,10 @@ vtable, heap object, or runtime lookup.
     arguments, so two instantiations never share a symbol and repeated builds
     agree. Generic aggregates are one LLVM struct per `(definition,
     arguments)` pair. The C `main` wrapper is the only `main`, and only a
-    non-generic free function can be the language entry point. A user `main`
-    takes no parameters and returns `i32` or `()`. `*str`, `*[T]`, and
+    non-generic free function can be the language entry point. An entry point
+    takes no parameters and returns `()`, `i32`, or a type with exactly one
+    `EntryReturn` implementation; the wrapper calls the selected
+    `into_exit_code` once and returns its `i32`. `*str`, `*[T]`, and
     `*mut [T]` are `{ data, length }`; `*dyn Trait` and `*mut dyn Trait` are
     `{ data, vtable }`; `()`/`!` are zero-sized structs; the object is position
     independent.
@@ -790,10 +792,11 @@ vtable, heap object, or runtime lookup.
     a receiver follow the same fallback, including `Self::name()` inside a
     default body. Vtable slots use the same resolver, so an omitted method points
     at the default instance; layout and MIR shapes do not change.
-70. **Operator and propagation protocols use ordinary calls, not new MIR
-    forms.** HIR installs `Try`, `FromResidual`, `IntoIterator`, `Iterator`,
-    `Index`, and `IndexMut` before user item collection, reserves their names
-    (`E2066`), and rejects impls for compiler-owned sequences (`E2067`).
+70. **Operator, propagation, and entry protocols use ordinary calls, not new
+    MIR forms.** HIR installs `Try`, `FromResidual`, `IntoIterator`, `Iterator`,
+    `Index`, `IndexMut`, `Deref`, `DerefMut`, and `EntryReturn` before user item
+    collection, reserves their names (`E2066`), and rejects impls for
+    compiler-owned sequences (`E2067`).
     `Iterator` declares the associated `Item`, `IntoIterator` declares `Item`
     and `IntoIter: Iterator<Item = Self::Item>`, and `iter` returns that
     `IntoIter`; an implementation that violates the bound is `E3128`. It also
@@ -829,6 +832,13 @@ vtable, heap object, or runtime lookup.
     the ordinary call-return loan rules, including the conflict checks for a
     live base borrow. Built-in arrays, slices, and ranges keep their dedicated
     bounds-checked paths and never require a protocol implementation.
+    The entry contract follows the same rule. For a return type that is neither
+    `()` nor `i32`, type checking resolves one concrete `EntryReturn`
+    implementation and records its instance; the driver adds that instance as a
+    monomorphization root and passes a descriptor to code generation, which
+    emits the existing direct call to `into_exit_code` and returns its `i32`.
+    Code generation never solves a trait for the entry, and the conversion adds
+    no MIR form, allocation, or hidden argument.
 
 71. **Global data is constant-initialized.** Every `static` and every `const`
     initializer is evaluated before the program starts; there are no global

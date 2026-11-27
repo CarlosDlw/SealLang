@@ -204,7 +204,11 @@ point is reported even when its body type-checks:
 - it must take no parameters;
 - it must return `()`.
 
-Any violation is `E8107`. Move setup into the body or into a helper:
+Any violation is `E8107`. A harness target is not a process executable, so the
+`EntryReturn` contract of [`entry-return.md`](entry-return.md) does not apply to
+it: returning `Result` or a custom type from an `@test` function is still
+`E8107`, even when the same type is accepted from `main`. Move setup into the
+body or into a helper:
 
 ```seal
 @test

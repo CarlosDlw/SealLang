@@ -65,7 +65,9 @@ stdlib/
 Every package directory contains its own `seal.toml` and source tree. `core`
 defines the `Default` trait and its core implementations in `default`, `Option`
 and `Result` in `option` and `result`, their canonical `Try` and `FromResidual`
-implementations and marker residuals in `try_residual`, the `str` surface in
+implementations and marker residuals in `try_residual`, the
+`EntryReturn` implementation that turns a returned `Result` into `0` for `Ok`
+and `1` for `Err` in `result`, the `str` surface in
 `str` and its submodules, `NonNull` and `drop_in_place` in `ptr`, `swap`,
 `replace`, `take`, the safe `forget` wrapper, `ManuallyDrop`, and `MaybeUninit`
 in `mem`, and an internal `char` helper, then
@@ -193,7 +195,11 @@ with no prelude, preserving the behaviour they were written for.
 Injection preserves user package indexes: `seal tree` and every API surface see
 the same user packages in the same order. Standard-library packages are placed
 first in the HIR plan, user dependencies are remapped, and the primary package
-index is adjusted. A plan that selects a mode without an identity, or names both
+index is adjusted. An API snapshot covers the compiled package only, so the
+library's own implementations, such as `EntryReturn for Result<T, E>` in
+`core::result`, never appear in a project's snapshot; a project's public
+implementation of the same compiler-provided trait does appear, with its
+methods, and semver classifies an added implementation as a minor change. A plan that selects a mode without an identity, or names both
 prelude sources, is `E8141`; a plan whose identity differs from the installed
 library is also `E8141`.
 

@@ -29,7 +29,7 @@ the compiler.
 |---------|----------|
 | [`default.md`](default.md) | `Default`, its scalar, container, pointer, and tuple implementations, and the prelude paths |
 | [`option.md`](option.md) | `Option<T>`, its queries, transformations, composition, insertion, and extraction |
-| [`result.md`](result.md) | `Result<T, E>`, its queries, transformations, composition, and extraction |
+| [`result.md`](result.md) | `Result<T, E>`, its queries, transformations, composition, extraction, and its `EntryReturn` termination mapping |
 | [`propagation.md`](propagation.md) | Postfix `?`, `Try`/`FromResidual`, residual markers, and the `ok_or`/`map_err`/`ok` bridges |
 | [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |

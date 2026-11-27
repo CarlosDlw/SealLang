@@ -1,8 +1,8 @@
-//! Documentation consistency for the variant import and glob surface.
+//! Documentation consistency for the documented language surfaces.
 //!
-//! The language record and the specification must not describe the retired
-//! qualified-only behavior, and the normative rules must remain cross-linked
-//! to their conformance evidence.
+//! The language record and the specification must not describe retired
+//! behavior, and the normative rules must remain cross-linked to their
+//! conformance evidence.
 
 const MODULES: &str = include_str!("../../../docs/language/modules.md");
 const PRELUDE: &str = include_str!("../../../docs/language/prelude.md");
@@ -11,6 +11,9 @@ const DEREF: &str = include_str!("../../../docs/language/deref.md");
 const UNSIZING: &str = include_str!("../../../docs/language/unsizing.md");
 const DST: &str = include_str!("../../../docs/language/dynamically-sized-types.md");
 const RAW_POINTERS: &str = include_str!("../../../docs/language/raw-pointers.md");
+const ENTRY_RETURN: &str = include_str!("../../../docs/language/entry-return.md");
+const TESTING: &str = include_str!("../../../docs/language/testing.md");
+const CODEGEN: &str = include_str!("../../../docs/codegen.md");
 const LANGUAGE_README: &str = include_str!("../../../docs/language/README.md");
 const TYPES: &str = include_str!("../../../docs/types.md");
 const MEMORY_MODEL: &str = include_str!("../../../docs/memory-model.md");
@@ -182,6 +185,60 @@ fn no_page_claims_that_deref_is_absent() {
         for phrase in retired {
             assert!(
                 !lower.contains(phrase),
+                "{name} still contains the retired phrase {phrase:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_specification_cross_references_the_entry_return_contract() {
+    assert!(STATIC_SEMANTICS.contains("**S94."));
+    assert!(STATIC_SEMANTICS.contains("## Entry return"));
+    assert!(DYNAMIC_SEMANTICS.contains("**D41."));
+    assert!(DYNAMIC_SEMANTICS.contains("## Entry return"));
+    assert!(CONFORMANCE.contains("S94"));
+    assert!(CONFORMANCE.contains("D41"));
+    assert!(ENTRY_RETURN.contains("../spec/static-semantics.md#entry-return"));
+    assert!(ENTRY_RETURN.contains("../spec/dynamic-semantics.md#entry-return"));
+    assert!(ENTRY_RETURN.contains("../project/acceptance.md"));
+    assert!(ENTRY_RETURN.contains("examples/077_entry_return.sl"));
+    assert!(ENTRY_RETURN.contains("## Selected entries"));
+    assert!(LANGUAGE_README.contains("[`entry-return.md`](entry-return.md)"));
+    assert!(TYPES.contains("language/entry-return.md"));
+    assert!(TYPES.contains("nine compiler-owned traits"));
+    assert!(MEMORY_MODEL.contains("The entry conversion adds no storage"));
+    assert!(ARCHITECTURE.contains("`EntryReturn`"));
+    assert!(CODEGEN.contains("`EntryReturn`"));
+    assert!(TESTING.contains("`EntryReturn` contract"));
+    assert!(ACCEPTANCE.contains("A67"));
+    assert!(EXAMPLES_README.contains("077_entry_return.sl"));
+}
+
+#[test]
+fn no_page_claims_that_the_entry_point_is_scalar_only() {
+    let retired = [
+        "returns `i32` or `()`",
+        "return type other than `i32`/`()`",
+        "must return `i32` or `()`",
+        "only `i32` or `()`",
+        "six compiler-owned traits",
+    ];
+    for (name, page) in [
+        ("entry-return.md", ENTRY_RETURN),
+        ("testing.md", TESTING),
+        ("codegen.md", CODEGEN),
+        ("architecture.md", ARCHITECTURE),
+        ("types.md", TYPES),
+        ("memory-model.md", MEMORY_MODEL),
+        ("static-semantics.md", STATIC_SEMANTICS),
+        ("dynamic-semantics.md", DYNAMIC_SEMANTICS),
+        ("conformance.md", CONFORMANCE),
+        ("acceptance.md", ACCEPTANCE),
+    ] {
+        for phrase in retired {
+            assert!(
+                !page.contains(phrase),
                 "{name} still contains the retired phrase {phrase:?}"
             );
         }

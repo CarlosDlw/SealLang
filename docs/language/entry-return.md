@@ -125,12 +125,32 @@ func main() -> Result<(), i32> {
 `exit` terminates the process immediately and never returns to the wrapper, so
 the entry point never reaches its own return.
 
+## Selected entries
+
+A project target may name a different function with `entry`:
+
+```toml
+[targets.main]
+kind = "bin"
+entry = "app::start"
+```
+
+That function is the process entry point for that target, so it follows exactly
+the same contract: no parameters, no generic parameters, and a return type from
+the table above. `main` is not consulted, not called, and not validated for that
+target. The diagnostics name the selected function instead of `main`, and a
+selected entry that cannot be resolved keeps its own error: an unknown name is
+`E2087`, a parameterized entry is `E6001`, a generic entry is `E7003`, and a
+return type with no implementation is `E6001` at its definition.
+
 ## Rules and limits
 
 - The entry point takes no parameters; a parameterized entry is `E6001`.
 - The entry point is not generic; a generic entry is `E7003`.
-- A return type with no implementation, an ambiguous implementation, or a
-  recursive implementation is `E6001` at the entry definition.
+- A return type with no implementation is `E6001` at the entry definition. Two
+  applicable implementations are rejected by coherence (`E2021`), and an
+  implementation that depends on itself follows the ordinary trait rules; entry
+  resolution never picks one of two implementations.
 - `!` is not an entry return type. A diverging entry calls `panic` or `exit`
   and declares a return type the program can name.
 - `dyn EntryReturn` is not a trait object: a by-value receiver is not
@@ -156,3 +176,12 @@ the entry point never reaches its own return.
 | `Result::Err` | `1` |
 | custom `EntryReturn` | whatever the implementation returns |
 | `panic` | `101` on a hosted target, a trap on a freestanding one |
+
+## Runnable example
+
+[`examples/077_entry_return.sl`](../../examples/077_entry_return.sl) returns a
+`Result` from `main`, propagates one error with `?`, and exits `0` on the
+success path. The normative rules are
+[S94](../spec/static-semantics.md#entry-return) for the static contract and
+[D41](../spec/dynamic-semantics.md#entry-return) for the conversion call; the
+acceptance evidence is [A67](../project/acceptance.md).

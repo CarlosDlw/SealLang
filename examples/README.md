@@ -82,6 +82,10 @@ and a `Copy` wrapper that stays usable after conversion. It exits `42`.
 `Box<[T]>`, a custom allocator with element-drop accounting, copied slice
 layouts, `Box<str>` string views, a `Box<dyn Trait>` dynamic call, and raw round
 trips that preserve slice and string metadata. It exits `42`.
+[`077_entry_return.sl`](077_entry_return.sl) is the entry-return tour: `main`
+returns `Result`, `?` propagates an error into that carrier, and the core
+`EntryReturn` implementation turns `Ok` into status `0` and `Err` into status
+`1`. It exits `0`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

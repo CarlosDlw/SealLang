@@ -191,16 +191,26 @@ and always behind `*raw`. No `noalias`, `readonly`, or `nounwind` promise is
 inferred for an external declaration.
 
 **D22. Entry point and exit.** A hosted executable starts at the platform entry
-and runs the language `main`. A freestanding target runs `_start` and has no
-runtime. A language `main` takes no parameters and returns `i32` or `()`; a
-missing or differently shaped entry point is `E6001`. A normal return from
-`main` uses its integer value as the process exit status, or `0` for `()`.
-`exit(code)` terminates immediately with `code`. `panic(message)` and a failed
-bounds/division check terminate with status `101` on a hosted target and trap on
-a freestanding target. No destructors run during termination, because Seal has
-no unwinding. The termination report names the source position of the panic
-site; inside a function that carries `@track_caller`, it names the position
-supplied by the call that entered the function instead (S78).
+and runs the language entry point: `main` by default, or the function a target
+selects with `entry`. A freestanding target runs `_start` and has no runtime. A
+language entry point takes no parameters; a missing or differently shaped entry
+point is `E6001`. A normal return from the entry point produces the process
+exit status (S94):
+
+- `()` exits with `0`;
+- `i32` exits with the returned integer, unchanged;
+- a type implementing `EntryReturn` is passed to its selected
+  `into_exit_code` implementation, and the returned `i32` is the status. `core`
+  implements the protocol for `Result<T, E>`: `Ok` exits with `0` and `Err`
+  exits with `1`, and neither payload is printed.
+
+`exit(code)` terminates immediately with `code`, including from inside the
+conversion. `panic(message)` and a failed bounds/division check terminate with
+status `101` on a hosted target and trap on a freestanding target. No
+destructors run during termination, because Seal has no unwinding. The
+termination report names the source position of the panic site; inside a
+function that carries `@track_caller`, it names the position supplied by the
+call that entered the function instead (S78).
 
 ## Constants and statics at run time
 
@@ -404,3 +414,24 @@ never executes an owning conversion: an initializer or a `const func` that
 reaches one reports `E3137` (S93). Removing or adding the wrapper changes only
 the copied fields and the pointer metadata word; layout, ABI, drop order, and
 observable results are otherwise unchanged, and `-O0` and `-O2` agree.
+
+## Entry return
+
+**D41. The entry conversion call.** The process wrapper evaluates the entry
+point exactly once. For the unit form it exits with `0` without reading the
+returned value. For the integer form it uses the returned `i32` unchanged. For
+the converted form it moves the returned value into one direct call of the
+concrete `into_exit_code` instance that type checking recorded (S94), and uses
+the returned `i32` unchanged. The call is a direct call with no receiver
+adjustment, no vtable, no allocation, no clone, and no second move of the value;
+the wrapper never inserts a drop of the converted value.
+
+A destructor runs only where the implementation's own control flow runs it.
+`Result`'s implementation matches its receiver, so exactly one payload is
+dropped and the inactive payload is never materialized. `exit` or `panic` inside
+the conversion terminates the process exactly as any other call does (D22), and
+the conversion then never returns to the wrapper. The conversion is not
+`@track_caller` and receives no hidden caller argument, so a `@track_caller`
+entry point still reports the synthetic `<entry>` position (S78). A wrapper
+whose entry result or conversion result has an unexpected shape is a compiler
+invariant failure, never a substituted status.

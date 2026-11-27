@@ -85,8 +85,12 @@ model but is skipped for a build whose triple does not match.
 
 An explicit target names a `kind` and, for `bin`, `example`, and `generator`,
 an `entry` function path. A missing entry is `E2087`; an entry that does not
-resolve to one top-level function is also `E2087`. A `lib` target cannot name
-an entry. `sources` and `include` add globs; `include` is restricted to tests,
+resolve to one top-level function is also `E2087`. The selected function is the
+process entry point for that target and follows the same contract as `main`: no
+parameters, no generic parameters, and a return type of `()`, `i32`, or a type
+implementing `EntryReturn` (`E6001`, `E7003`; see
+[`../language/entry-return.md`](../language/entry-return.md)). A `lib` target
+cannot name an entry. `sources` and `include` add globs; `include` is restricted to tests,
 benches, and examples. `reuse`, `profile`, `runtime`, `panic`, `linker`,
 `sysroot`, `linker-script`, `link-args`, and `output` are accepted by the
 manifest parser and carried into the target model. `runtime = "none"` is a

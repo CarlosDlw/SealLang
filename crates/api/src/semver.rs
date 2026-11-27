@@ -922,6 +922,16 @@ mod tests {
     }
 
     #[test]
+    fn adding_an_implementation_is_minor() {
+        let mut previous = snapshot("1.0.0");
+        previous.items[0].implementations.clear();
+        let diff = check(&previous, &implementation_snapshot(&[])).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Minor);
+        assert_eq!(diff.minor[0].kind, "implementation-added");
+        assert_eq!(diff.minor[0].target, "root::Mode#enum::Container");
+    }
+
+    #[test]
     fn adding_an_implementation_binding_is_minor() {
         let diff = check(
             &implementation_snapshot(&[]),

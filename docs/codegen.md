@@ -141,9 +141,16 @@ The ABI is defined by the language, not by a C header:
   never contain type syntax, spaces, or angle brackets. The C `main` wrapper is
   the only symbol named `main`, and only a non-generic free function can be the
   language entry point.
-- A user `main` must take no parameters and return `i32` or `()`. The wrapper
-  always returns `i32`, using the returned value or zero for unit. A missing or
-  invalid entry point is `E6001`.
+- An entry point — `main`, or the function a target selects with `entry` — must
+  take no parameters and return `()`, `i32`, or a type with exactly one
+  `EntryReturn` implementation. The wrapper always returns `i32`: `()` gives
+  `0`, `i32` gives the returned integer, and a converted type gives the `i32`
+  that the selected `into_exit_code` instance returns. Code generation never
+  solves a trait for the entry: type checking records the concrete instance, the
+  driver passes it as both a monomorphization root and a code-generation
+  descriptor, and the wrapper emits one direct call to it. A missing or invalid
+  entry point is `E6001`, and a descriptor or call shape that disagrees with the
+  monomorphized body is an internal error, never a substituted status.
 - Locals, parameters, and the return place live in `alloca` slots. Reading and
   writing a place is a load or store; moving is a bitwise transfer, and a type
   with a destructor is released by its explicit drop sites.
@@ -644,7 +651,8 @@ locale, or `atexit` handlers:
 
 A target with `runtime = "none"` removes the runtime archive and the C `main`
 wrapper. The selected Seal entry is called by an exported `_start` wrapper; its
-`i32` result (or zero for unit) is passed to a generated `exit` stub compiled
+`i32` result (the converted status for a carrier entry, or zero for unit) is
+passed to a generated `exit` stub compiled
 with `SEAL_CC`, the declared linker, `CC`, or `cc` using `-ffreestanding`. The
 stub performs the target's direct process-exit system call, so no libc, CRT, or
 Seal runtime enters the link. The linker receives `-nostdlib`,
@@ -739,7 +747,7 @@ never leaves a truncated one.
 
 | Code | Meaning |
 |------|---------|
-| `E6001` | The executable has no usable `main`, or `main` has parameters or a return type other than `i32`/`()`. |
+| `E6001` | The executable has no usable entry point, or the entry point has parameters or a return type that is not `()`, `i32`, or a type implementing `EntryReturn`. A generic entry point is `E7003`. |
 | `E6002` | LLVM has no backend for the requested triple or cannot create a target machine. |
 | `E6003` | The artifact could not be written, the linker or archive tool could not run, linking or archiving failed, an external runtime archive could not be read, or a linked artifact was requested for a target that does not match the embedded runtime and no replacement was supplied. A failure names the command and libraries. |
 | `E6005` | A library name is empty or contains whitespace, control characters, or a path separator, or a `-L` search path is missing or not a directory. |

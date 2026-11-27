@@ -481,6 +481,16 @@ vtable is created. Built-in arrays, slices, and ranges never use these
 protocols, which is why their bounds checks and representation remain
 unchanged.
 
+The entry conversion adds no storage either. The returned value already lives in
+the entry point's return place, and `into_exit_code` takes it by value: the
+wrapper moves it into the call, so there is no copy, clone, heap temporary, or
+second move. The converted value belongs to the implementation from that point
+on, and the wrapper never drops it. A destructor runs only where the
+implementation's own control flow runs it; for `Result`, the `match` drops
+whichever payload is active and the inactive one is never materialized. A
+conversion that calls `exit` or `panic` ends the process through the ordinary
+termination path and never returns to the wrapper.
+
 ### D18 — Global storage has two classes
 
 A `const` is a value with no storage. A place rooted at a const is a

@@ -1129,3 +1129,50 @@ constant initializer and in a `const func`. A missing top-level implementation
 is the ordinary type mismatch `E3001`; an ambiguous or recursive trait proof is
 `E3046`; an invalid structural plan is `E3047`; and the cycle or depth failure
 is `E3136`.
+
+## Entry return
+
+**S94. The entry-return contract.** A native executable has one process entry
+point: the free function named `main`, or the function a target selects with
+`entry` (D22). The entry point MUST be a non-generic free function with
+no parameters; a parameterized entry is `E6001` and a generic definition is
+`E7003`. Its declared return type is normalized and classified as one of:
+
+- the unit form, when the type is `()`;
+- the integer form, when the type is `i32`;
+- the converted form, when the type satisfies exactly one concrete
+  implementation of the compiler-provided `EntryReturn` protocol.
+
+`i32` and `()` are direct forms: they are accepted without any implementation
+and are not implementors of `EntryReturn`, so they work in a program with no
+standard library and a bound `T: EntryReturn` never accepts them. An unresolved
+returned type — a type parameter, an inference variable, a projection that did
+not normalize, or `Error` — suppresses entry-return resolution, and the earlier
+diagnostic is not repeated.
+
+The protocol has the fixed declaration
+`trait EntryReturn { func into_exit_code(self: Self) -> i32; }`. It declares no
+supertrait, generic parameter, associated type, or default body, and its name is
+reserved: a source declaration of that name is `E2066`. The receiver is `Self`
+by value, so the protocol is not object-safe and forming `dyn EntryReturn` or
+`*dyn EntryReturn` is `E2065`. An implementation is an ordinary trait
+implementation: it is checked by the ordinary implementation, coherence, and
+receiver rules, and it may not be `@track_caller` (`E2120`).
+
+Resolution runs in type checking after the entry body has checked, from the
+checked signature and the ordinary trait solver; it never re-infers a type and
+never inspects a body. Overlapping implementations are rejected by coherence
+(`E2021`) before resolution, and a self-dependent proof is rejected by the
+ordinary trait-proof rules. The selected concrete `into_exit_code` instance is
+recorded, and code generation performs no trait lookup of its own (D41). A
+return type with no applicable implementation is `E6001` at the entry
+definition. The help names the accepted forms, and it suggests implementing
+`EntryReturn` only when the return type is a local nominal type. A selected
+entry follows the same contract as `main`; only the diagnostic names the
+selected definition.
+
+`?` in the entry body follows S75: the destination is the entry's own return
+type, so a carrier entry accepts `?` and a scalar entry reports `E3112`. A
+`@test` or `@bench` harness is not a process entry: it keeps its unit-return
+rule (`E8107`) and never applies this contract. `!` is not a type in this
+version, so `func main() -> !` is `E1004` before any entry rule applies.

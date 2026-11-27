@@ -351,6 +351,65 @@ fn plan_mode_lists_reexports_in_the_api_snapshot() {
 }
 
 #[test]
+fn plan_mode_lists_a_builtin_protocol_implementation_in_the_api_snapshot() {
+    // `EntryReturn` is compiler-provided, so the trait itself is never a package
+    // item; a public implementation of it is part of the type's surface and is
+    // listed with its method, which is what semver compares.
+    let (fixture, source) = fixture(
+        "\
+public struct Outcome { value: i32 }
+
+impl EntryReturn for Outcome {
+  func into_exit_code(self: Outcome) -> i32 {
+    self.value
+  }
+}
+
+func main() -> Outcome {
+  Outcome { value: 0 }
+}
+",
+    );
+    let plan = plan(&source, Some("root::main"), BuildMode::Check, None);
+    let path = write_plan(&fixture.root, &plan);
+    let output_path = fixture.root.join("api.json");
+    let output = run(&[
+        "build",
+        "--emit=api",
+        "--plan-file",
+        &path.display().to_string(),
+        "-o",
+        &output_path.display().to_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output_path).expect("api file")).expect("api json");
+    let items = snapshot["items"].as_array().expect("items");
+    assert!(
+        items.iter().all(|item| item["name"] != "EntryReturn"),
+        "the compiler-provided trait must not become a package item"
+    );
+    let outcome = items
+        .iter()
+        .find(|item| item["name"] == "Outcome")
+        .expect("the public type is listed");
+    let implementation = outcome["implementations"]
+        .as_array()
+        .expect("implementations")
+        .iter()
+        .find(|implementation| implementation["trait"] == "EntryReturn")
+        .expect("the protocol implementation is listed");
+    assert_eq!(
+        implementation["methods"],
+        serde_json::json!(["into_exit_code"])
+    );
+}
+
+#[test]
 fn plan_mode_emits_type_aliases_in_the_api_snapshot() {
     let (fixture, source) = fixture(
         "public use root::Id as Alias;\n/// Identifier.\npublic deprecated(since: \"0.2.0\", note: \"use Id\", replacement: \"Id\") type Id = i32;\npublic type Pair<T> = (T, T);\nfunc main() -> i32 { 0 }\n",

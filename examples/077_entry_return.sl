@@ -27,7 +27,9 @@ func check(flag: bool) -> Result<(), i32> {
 }
 
 func main() -> Result<(), i32> {
-  // Passing `false` propagates `Err(2)`, so the process exits with 1.
+  // `check(true)` succeeds, so the entry returns `Ok(())` and the process
+  // exits with 0. Passing `false` would propagate `Err(2)`, and the core
+  // `EntryReturn` implementation maps `Err` to status 1, not 2.
   check(true)?;
   Result::Ok(())
 }
