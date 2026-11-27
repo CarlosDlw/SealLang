@@ -5,7 +5,8 @@ use super::support::{check_clean, check_errors};
 const CHAIN: &str = "\
 struct Source { value: i32 } \
 struct Cursor { value: i32 } \
-impl Iterator<i32> for Cursor { \
+impl Iterator for Cursor { \
+    type Item = i32; \
     func has_next(self: *Cursor) -> bool { (*self).value < 3 } \
     func next(self: *mut Cursor) -> i32 { \
         let value = (*self).value; \
@@ -13,25 +14,31 @@ impl Iterator<i32> for Cursor { \
         value \
     } \
 } \
-impl IntoIterator<Cursor, i32> for Source { \
+impl IntoIterator for Source { \
+    type Item = i32; \
+    type IntoIter = Cursor; \
     func iter(self: Source) -> Cursor { Cursor { value: self.value } } \
 }";
 
 const BORROWED: &str = "\
 struct Source { value: i32 } \
 struct Cursor { value: i32 } \
-impl Iterator<i32> for Cursor { \
+impl Iterator for Cursor { \
+    type Item = i32; \
     func has_next(self: *Cursor) -> bool { (*self).value < 3 } \
     func next(self: *mut Cursor) -> i32 { (*self).value } \
 } \
-impl IntoIterator<Cursor, i32> for *Source { \
+impl IntoIterator for *Source { \
+    type Item = i32; \
+    type IntoIter = Cursor; \
     func iter(self: *Source) -> Cursor { Cursor { value: (*self).value } } \
 }";
 
 const EXCLUSIVE: &str = "\
 struct Source { value: i32 } \
 struct Cursor { source: *mut Source } \
-impl Iterator<i32> for Cursor { \
+impl Iterator for Cursor { \
+    type Item = i32; \
     func has_next(self: *Cursor) -> bool { (*(*self).source).value < 3 } \
     func next(self: *mut Cursor) -> i32 { \
         let value = (*(*self).source).value; \
@@ -39,7 +46,9 @@ impl Iterator<i32> for Cursor { \
         value \
     } \
 } \
-impl IntoIterator<Cursor, i32> for *mut Source { \
+impl IntoIterator for *mut Source { \
+    type Item = i32; \
+    type IntoIter = Cursor; \
     func iter(self: *mut Source) -> Cursor { Cursor { source: self } } \
 }";
 
@@ -112,11 +121,14 @@ fn a_shared_source_loan_allows_reads_in_the_body() {
     let source = "\
         struct Source { value: i32 } \
         struct Cursor { source: *Source } \
-        impl Iterator<i32> for Cursor { \
+        impl Iterator for Cursor { \
+            type Item = i32; \
             func has_next(self: *Cursor) -> bool { (*(*self).source).value < 3 } \
             func next(self: *mut Cursor) -> i32 { (*(*self).source).value } \
         } \
-        impl IntoIterator<Cursor, i32> for *Source { \
+        impl IntoIterator for *Source { \
+            type Item = i32; \
+            type IntoIter = Cursor; \
             func iter(self: *Source) -> Cursor { Cursor { source: self } } \
         } \
         func main() { \

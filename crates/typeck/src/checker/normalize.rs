@@ -347,14 +347,29 @@ impl Checker<'_> {
                     }
                 }
                 seal_ty::Bound::Trait(bound_ref) => {
-                    let self_ty = tcx.substitute(bound_ref.self_ty, substs);
+                    let self_ty = tcx
+                        .normalize(tcx.substitute(bound_ref.self_ty, substs), &self.env)
+                        .ty;
                     let args: Vec<TyId> = tcx
                         .substs_args(bound_ref.args)
                         .into_iter()
-                        .map(|argument| tcx.substitute(argument, substs))
+                        .map(|argument| {
+                            tcx.normalize(tcx.substitute(argument, substs), &self.env)
+                                .ty
+                        })
+                        .collect();
+                    let bindings: Vec<(seal_def::DefId, TyId)> = tcx
+                        .bindings_entries(bound_ref.bindings)
+                        .into_iter()
+                        .map(|(assoc, ty)| {
+                            (
+                                assoc,
+                                tcx.normalize(tcx.substitute(ty, substs), &self.env).ty,
+                            )
+                        })
                         .collect();
                     let goal = TraitRef::new(bound_ref.trait_def, self_ty, tcx.substs(&args))
-                        .with_bindings(bound_ref.bindings);
+                        .with_bindings(tcx.bindings(&bindings));
                     if self.prove_trait(goal) != Proof::Proven {
                         let bound_name = self.def_name(bound_ref.trait_def).to_owned();
                         self.report_assoc_bound(

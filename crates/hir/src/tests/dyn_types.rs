@@ -214,8 +214,19 @@ fn by_value_receiver_is_not_object_safe() {
 }
 
 #[test]
+fn built_in_iterator_is_object_safe_when_item_is_bound() {
+    let fixture = Fixture::new("func f(value: *dyn Iterator<Item = i32>) {}");
+    let _ = fixture.lower();
+    assert!(
+        fixture.codes().is_empty(),
+        "unexpected errors: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
 fn built_in_into_iterator_is_not_object_safe() {
-    let fixture = Fixture::new("func f(value: *dyn IntoIterator<i32, i32>) {}");
+    let fixture = Fixture::new("func f(value: *dyn IntoIterator<Item = i32, IntoIter = i32>) {}");
     let _ = fixture.lower();
     fixture.expect("E2065", "cannot be used as a trait object");
     let notes = note_messages(&fixture, "E2065");

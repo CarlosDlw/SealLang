@@ -263,13 +263,19 @@ impl Checker<'_> {
             .collect();
         let function = implementation.method(method_name)?;
         let receiver = self.hir.receiver(function)?;
+        let bindings: Vec<(DefId, TyId)> = implementation
+            .assoc_types
+            .iter()
+            .map(|(assoc, definition)| (*assoc, self.hir.ty_ctxt().substitute(*definition, substs)))
+            .collect();
 
         Some(ProtocolCandidate {
             trait_ref: TraitRef::new(
                 trait_def,
                 layer_ty,
                 self.hir.ty_ctxt().substs(&trait_arguments),
-            ),
+            )
+            .with_bindings(self.hir.ty_ctxt().bindings(&bindings)),
             self_ty: layer_ty,
             target: CandidateTarget::Impl {
                 function,

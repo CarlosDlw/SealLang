@@ -24,7 +24,9 @@ impl str {
   }
 }
 
-impl Iterator<char> for Chars {
+impl Iterator for Chars {
+  type Item = char;
+
   func has_next(self: *Chars) -> bool {
     (*self).offset < (*self).source.len()
   }
@@ -39,7 +41,9 @@ impl Iterator<char> for Chars {
   }
 }
 
-impl Iterator<(usize, char)> for CharIndices {
+impl Iterator for CharIndices {
+  type Item = (usize, char);
+
   func has_next(self: *CharIndices) -> bool {
     (*self).offset < (*self).source.len()
   }
@@ -53,7 +57,10 @@ impl Iterator<(usize, char)> for CharIndices {
   }
 }
 
-impl IntoIterator<Chars, char> for *str {
+impl IntoIterator for *str {
+  type Item = char;
+  type IntoIter = Chars;
+
   func iter(self: *str) -> Chars {
     self.chars()
   }

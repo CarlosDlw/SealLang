@@ -462,8 +462,9 @@ needed by an ordinary call and match.
 
 A custom `for` loop evaluates the source once and stores it for the loop's
 lifetime. `IntoIterator::iter` may move the source or receive a shared or
-exclusive reference selected by its implementation; the returned cursor is a
-local with the same storage and drop rules as any other value. `has_next`
+exclusive reference selected by its implementation; its `IntoIter` associated
+type fixes the cursor, which is a local with the same storage and drop rules as
+any other value. `Iterator::Item` fixes the element type. `has_next`
 borrows the cursor shared, `next` borrows it exclusively, and the returned item
 is moved into the loop binding. A non-`Copy` item is therefore consumed once,
 while the cursor and its source remain distinct values. Nothing is allocated by

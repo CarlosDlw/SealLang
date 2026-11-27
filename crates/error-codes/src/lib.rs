@@ -4113,13 +4113,14 @@ pub const E3035: ErrorCode = ErrorCode {
     title: "value is not iterable",
     explanation: "\
 A for loop iterates an integer range, an array by value, or a reference to an
-array or slice. A custom source may instead implement `IntoIterator` with an
-`Iterator` for the resulting cursor; a source that implements `Iterator`
-directly uses the fallback. `IntoIterator` takes precedence when both are
-available. Other values have no elements to visit, so the loop cannot run.\n\nIterate an integer range such as `0..len(values)`, an array, `&array`, or a
+array or slice. A custom source may instead implement `IntoIterator`, whose
+`IntoIter` associated type must implement `Iterator<Item = Self::Item>`; a
+source that implements `Iterator` directly uses the fallback. `IntoIterator`
+takes precedence when both are available. Other values have no elements to
+visit, so the loop cannot run.\n\nIterate an integer range such as `0..len(values)`, an array, `&array`, or a
 slice reference. For a custom type, implement `IntoIterator` and `Iterator`, or
-implement `Iterator` on the source itself. The cursor's item type must match the
-`IntoIterator` item, and ambiguous implementations are reported separately.",
+implement `Iterator` on the source itself. `Item` and `IntoIter` choose the
+element and cursor types, and duplicate implementations are reported separately.",
 };
 
 /// A tuple element index is outside the tuple.
@@ -4298,10 +4299,11 @@ pub const E3050: ErrorCode = ErrorCode {
     title: "ambiguous IntoIterator protocol",
     explanation: "\
 A `for` source resolves through the `IntoIterator` protocol before falling back
-to a direct `Iterator` implementation. If the exact source type matches more
-than one reachable `IntoIterator` implementation, the loop cannot choose the
-iterator type or item type, and the compiler does not guess from declaration
-order.\n\nUse a source type with exactly one implementation, add a more specific type, or
+to a direct `Iterator` implementation. If more than one reachable
+`IntoIterator` candidate remains after reference-layer selection, the loop
+cannot choose `Item` or `IntoIter`, and the compiler does not guess from
+declaration order. Exact duplicate implementations for one self type are
+already rejected by coherence as `E2021`.\n\nUse a source type with exactly one implementation, add a more specific type, or
 wrap the source in a newtype with one iteration behavior.",
 };
 
@@ -4310,11 +4312,12 @@ pub const E3051: ErrorCode = ErrorCode {
     code: "E3051",
     title: "iterator protocol is not implemented",
     explanation: "\
-`IntoIterator::iter` returns the iterator type `I`, and the loop then requires
-`I: Iterator<T>` for the item type declared by the `IntoIterator`
-implementation. Without that second protocol, the compiler cannot call
-`has_next` or `next`.\n\nImplement `Iterator<T>` for the iterator type, or change the
-`IntoIterator` implementation to return a type that already implements it.",
+`IntoIterator::iter` returns the associated `IntoIter` type, and the loop then
+requires `IntoIter: Iterator<Item = Self::Item>`. The declaration carries that
+bound, so an implementation that chooses a non-iterator type normally reports
+`E3128` at its definition. If the loop still cannot prove the bound, the
+compiler cannot call `has_next` or `next` and reports this error at the loop.\n\nImplement `Iterator` for the `IntoIter` type with the declared item type, or
+change the `IntoIter` definition to a type that already implements it.",
 };
 
 /// An iterator type matches more than one `Iterator` implementation.
@@ -4323,9 +4326,10 @@ pub const E3052: ErrorCode = ErrorCode {
     title: "ambiguous Iterator protocol",
     explanation: "\
 A custom loop or a direct-`Iterator` source needs exactly one reachable
-`Iterator` implementation for the iterator type. Several implementations with
-different item types would make the loop binding and every `next` call
-ambiguous, so the compiler does not choose one by declaration order.\n\nUse a type with one `Iterator` implementation, a newtype, or an explicit
+`Iterator` candidate for the iterator type. Several candidates would make the
+loop binding and every `next` call ambiguous, so the compiler does not choose one
+by declaration order. Exact duplicate implementations for one self type
+are already rejected by coherence as `E2021`.\n\nUse a type with one `Iterator` implementation, a newtype, or an explicit
 conversion that selects the intended item type.",
 };
 

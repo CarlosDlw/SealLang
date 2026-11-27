@@ -15,7 +15,8 @@ use super::support::{assignment, assignments, function, lower_clean};
 const CHAIN: &str = "\
 struct Source { value: i32 } \
 struct Cursor { value: i32 } \
-impl Iterator<i32> for Cursor { \
+impl Iterator for Cursor { \
+    type Item = i32; \
     func has_next(self: *Cursor) -> bool { (*self).value < 3 } \
     func next(self: *mut Cursor) -> i32 { \
         let value = (*self).value; \
@@ -23,7 +24,9 @@ impl Iterator<i32> for Cursor { \
         value \
     } \
 } \
-impl IntoIterator<Cursor, i32> for Source { \
+impl IntoIterator for Source { \
+    type Item = i32; \
+    type IntoIter = Cursor; \
     func iter(self: Source) -> Cursor { Cursor { value: self.value } } \
 }";
 
@@ -203,18 +206,21 @@ fn continue_targets_the_condition_and_break_targets_the_exit() {
 #[test]
 fn a_non_copy_item_moves_into_the_pattern_binding() {
     let source = "\
-        struct Item { value: i32 } \
+        struct Payload { value: i32 } \
         struct Items { value: i32 } \
-        struct ItemCursor { value: i32 } \
-        impl Iterator<Item> for ItemCursor { \
-            func has_next(self: *ItemCursor) -> bool { (*self).value < 1 } \
-            func next(self: *mut ItemCursor) -> Item { \
+        struct PayloadCursor { value: i32 } \
+        impl Iterator for PayloadCursor { \
+            type Item = Payload; \
+            func has_next(self: *PayloadCursor) -> bool { (*self).value < 1 } \
+            func next(self: *mut PayloadCursor) -> Payload { \
                 (*self).value += 1; \
-                Item { value: (*self).value } \
+                Payload { value: (*self).value } \
             } \
         } \
-        impl IntoIterator<ItemCursor, Item> for Items { \
-            func iter(self: Items) -> ItemCursor { ItemCursor { value: 0 } } \
+        impl IntoIterator for Items { \
+            type Item = Payload; \
+            type IntoIter = PayloadCursor; \
+            func iter(self: Items) -> PayloadCursor { PayloadCursor { value: 0 } } \
         } \
         func main() -> i32 { \
             let items = Items { value: 0 }; \
@@ -230,7 +236,7 @@ fn a_non_copy_item_moves_into_the_pattern_binding() {
         .expect("the loop calls next");
     assert_eq!(
         fixture.ty_text(&hir, body.local(next_place.expect_local()).ty),
-        "Item"
+        "Payload"
     );
     assert!(
         values(body).into_iter().any(|(_, rvalue)| {
@@ -287,12 +293,12 @@ fn a_direct_iterator_source_skips_iter() {
 fn generic_bounds_lower_to_symbolic_calls() {
     let source = format!(
         "{CHAIN} \
-         func chained<S: IntoIterator<Cursor, i32>>(source: S) -> i32 {{ \
+         func chained<S: IntoIterator<Item = i32, IntoIter = Cursor>>(source: S) -> i32 {{ \
            let mut total = 0; \
            for value in source {{ total += value; }} \
            total \
          }} \
-         func direct<I: Iterator<i32>>(iter: I) -> i32 {{ \
+         func direct<I: Iterator<Item = i32>>(iter: I) -> i32 {{ \
            let mut total = 0; \
            for value in iter {{ total += value; }} \
            total \

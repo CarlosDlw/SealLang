@@ -189,9 +189,11 @@ impl<'a> Solver<'a> {
             let Some(mapping) = self.match_impl(&implementation.trait_ref, goal) else {
                 continue;
             };
-            if !self.implementation_provides_bindings(&implementation, goal, &mapping) {
+            let Some(mapping) =
+                self.implementation_provides_bindings(&implementation, goal, &mapping)
+            else {
                 continue;
-            }
+            };
             match self.check_impl_bounds(implementation.def, &mapping, depth) {
                 Proof::Proven => proven += 1,
                 Proof::Recursive => return Proof::Recursive,
@@ -227,28 +229,28 @@ impl<'a> Solver<'a> {
         Some(mapping)
     }
 
-    /// Returns `true` when the implementation chooses the goal's bound types.
+    /// Returns the implementation's mapping when it chooses the goal's bindings.
     ///
     /// An impl header never carries bindings; what it provides is the associated
     /// type map, which names a definition in the impl's own generic scope. The
     /// definition is instantiated with the mapping the header match discovered and
-    /// compared with the goal's binding, so `T: Trait<A = u8>` is proven only for
+    /// matched with the goal's binding, so `T: Trait<A = u8>` is proven only for
     /// the implementation that actually chooses `u8`.
+    ///
+    /// Matching a definition may constrain a parameter the header did not mention,
+    /// as in `impl<T> Iterator for Cursor { type Item = T; }`. The returned mapping
+    /// includes those constraints so the implementation's own bounds are checked
+    /// with the same instantiation.
     fn implementation_provides_bindings(
         &self,
         implementation: &seal_ty::TraitImplDef,
         goal: TraitRef,
         mapping: &FxHashMap<ParamTyId, TyId>,
-    ) -> bool {
+    ) -> Option<FxHashMap<ParamTyId, TyId>> {
         let tcx = self.hir.ty_ctxt();
-        let bindings = tcx.bindings_entries(goal.bindings);
-        if bindings.is_empty() {
-            return true;
-        }
-        for (assoc, expected) in bindings {
-            let Some(definition) = implementation.assoc_ty(assoc) else {
-                return false;
-            };
+        let mut mapping = mapping.clone();
+        for (assoc, expected) in tcx.bindings_entries(goal.bindings) {
+            let definition = implementation.assoc_ty(assoc)?;
             let params = self.hir.flattened_generics(implementation.def);
             let arguments: Vec<TyId> = params
                 .iter()
@@ -262,11 +264,15 @@ impl<'a> Solver<'a> {
             let substituted = tcx.substitute(definition, tcx.substs(&arguments));
             let normalized = tcx.normalize(substituted, self.env).ty;
             let expected = tcx.normalize(expected, self.env).ty;
-            if normalized != expected {
-                return false;
+            // The definition and the goal may name independent generic
+            // parameters. A generic implementation provides every item type its
+            // parameter can take, so the definition is a template for the goal;
+            // only a concrete mismatch rejects it.
+            if !match_type(self.hir, normalized, expected, &mut mapping) {
+                return None;
             }
         }
-        true
+        Some(mapping)
     }
 
     fn check_impl_bounds(

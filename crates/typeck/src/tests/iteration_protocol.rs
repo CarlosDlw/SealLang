@@ -9,7 +9,8 @@ use super::support::{check_clean, check_errors, function, statements, ty_text_wi
 const CHAIN: &str = "\
 struct Source { value: i32 } \
 struct Cursor { value: i32 } \
-impl Iterator<i32> for Cursor { \
+impl Iterator for Cursor { \
+    type Item = i32; \
     func has_next(self: *Cursor) -> bool { (*self).value < 3 } \
     func next(self: *mut Cursor) -> i32 { \
         let value = (*self).value; \
@@ -17,7 +18,9 @@ impl Iterator<i32> for Cursor { \
         value \
     } \
 } \
-impl IntoIterator<Cursor, i32> for Source { \
+impl IntoIterator for Source { \
+    type Item = i32; \
+    type IntoIter = Cursor; \
     func iter(self: Source) -> Cursor { Cursor { value: self.value } } \
 }";
 
@@ -94,7 +97,9 @@ fn a_custom_source_records_the_into_iterator_and_iterator_calls() {
 fn a_borrowed_source_keeps_the_collection_available() {
     let source = format!(
         "{CHAIN} \
-         impl IntoIterator<Cursor, i32> for *Source {{ \
+         impl IntoIterator for *Source {{ \
+             type Item = i32; \
+             type IntoIter = Cursor; \
              func iter(self: *Source) -> Cursor {{ Cursor {{ value: (*self).value }} }} \
          }} \
          func main() -> i32 {{ \
@@ -118,7 +123,9 @@ fn a_borrowed_source_keeps_the_collection_available() {
 fn an_exclusive_borrowed_source_is_supported() {
     let source = format!(
         "{CHAIN} \
-         impl IntoIterator<Cursor, i32> for *mut Source {{ \
+         impl IntoIterator for *mut Source {{ \
+             type Item = i32; \
+             type IntoIter = Cursor; \
              func iter(self: *mut Source) -> Cursor {{ Cursor {{ value: (*self).value }} }} \
          }} \
          func main() -> i32 {{ \
@@ -157,12 +164,12 @@ fn a_direct_iterator_source_uses_the_fallback_without_iter() {
 fn generic_bounds_resolve_into_iterator_and_direct_iterator() {
     let source = format!(
         "{CHAIN} \
-         func chained<S: IntoIterator<Cursor, i32>>(source: S) -> i32 {{ \
+         func chained<S: IntoIterator<Item = i32, IntoIter = Cursor>>(source: S) -> i32 {{ \
            let mut total = 0; \
            for value in source {{ total += value; }} \
            total \
          }} \
-         func direct<I: Iterator<i32>>(iter: I) -> i32 {{ \
+         func direct<I: Iterator<Item = i32>>(iter: I) -> i32 {{ \
            let mut total = 0; \
            for value in iter {{ total += value; }} \
            total \
@@ -213,18 +220,21 @@ fn empty_and_refutable_bodies_are_checked_normally() {
 fn break_continue_and_non_copy_items_are_accepted() {
     let source = format!(
         "{CHAIN} \
-         struct Item {{ value: i32 }} \
+         struct Payload {{ value: i32 }} \
          struct Items {{ value: i32 }} \
-         struct ItemCursor {{ value: i32 }} \
-         impl Iterator<Item> for ItemCursor {{ \
-             func has_next(self: *ItemCursor) -> bool {{ (*self).value < 2 }} \
-             func next(self: *mut ItemCursor) -> Item {{ \
+         struct PayloadCursor {{ value: i32 }} \
+         impl Iterator for PayloadCursor {{ \
+             type Item = Payload; \
+             func has_next(self: *PayloadCursor) -> bool {{ (*self).value < 2 }} \
+             func next(self: *mut PayloadCursor) -> Payload {{ \
                  (*self).value += 1; \
-                 Item {{ value: (*self).value }} \
+                 Payload {{ value: (*self).value }} \
              }} \
          }} \
-         impl IntoIterator<ItemCursor, Item> for Items {{ \
-             func iter(self: Items) -> ItemCursor {{ ItemCursor {{ value: 0 }} }} \
+         impl IntoIterator for Items {{ \
+             type Item = Payload; \
+             type IntoIter = PayloadCursor; \
+             func iter(self: Items) -> PayloadCursor {{ PayloadCursor {{ value: 0 }} }} \
          }} \
          func main() -> i32 {{ \
            let items = Items {{ value: 2 }}; \
@@ -274,16 +284,18 @@ fn a_source_without_any_iteration_protocol_is_e3035() {
 }
 
 #[test]
-fn an_iterator_type_without_iterator_is_e3051() {
+fn an_iterator_type_without_iterator_is_e3128() {
     let source = "\
         struct Source { value: i32 } \
         struct Cursor { value: i32 } \
-        impl IntoIterator<Cursor, i32> for Source { \
+        impl IntoIterator for Source { \
+            type Item = i32; \
+            type IntoIter = Cursor; \
             func iter(self: Source) -> Cursor { Cursor { value: 0 } } \
         } \
         func main() { let source = Source { value: 1 }; for value in source { let _ = value; } }";
     let (fixture, _, _) = check_errors(source);
-    fixture.expect("E3051", "does not implement `Iterator<i32>`");
+    fixture.expect("E3128", "does not satisfy `Iterator`");
 }
 
 #[test]
@@ -292,18 +304,24 @@ fn two_into_iterator_candidates_are_e3050() {
         struct Source { value: i32 } \
         struct First { value: i32 } \
         struct Second { value: i32 } \
-        impl Iterator<i32> for First { \
+        impl Iterator for First { \
+            type Item = i32; \
             func has_next(self: *First) -> bool { true } \
             func next(self: *mut First) -> i32 { 0 } \
         } \
-        impl Iterator<i32> for Second { \
+        impl Iterator for Second { \
+            type Item = i32; \
             func has_next(self: *Second) -> bool { true } \
             func next(self: *mut Second) -> i32 { 0 } \
         } \
-        impl IntoIterator<First, i32> for Source { \
+        impl IntoIterator for Source { \
+            type Item = i32; \
+            type IntoIter = First; \
             func iter(self: Source) -> First { First { value: 0 } } \
         } \
-        impl IntoIterator<Second, i32> for Source { \
+        impl IntoIterator for Source { \
+            type Item = i32; \
+            type IntoIter = Second; \
             func iter(self: Source) -> Second { Second { value: 0 } } \
         } \
         func main() { let source = Source { value: 1 }; for value in source { let _ = value; } }";
@@ -315,11 +333,13 @@ fn two_into_iterator_candidates_are_e3050() {
 fn two_iterator_candidates_are_e3052() {
     let source = "\
         struct Source { value: i32 } \
-        impl Iterator<i32> for Source { \
+        impl Iterator for Source { \
+            type Item = i32; \
             func has_next(self: *Source) -> bool { true } \
             func next(self: *mut Source) -> i32 { 0 } \
         } \
-        impl Iterator<bool> for Source { \
+        impl Iterator for Source { \
+            type Item = bool; \
             func has_next(self: *Source) -> bool { true } \
             func next(self: *mut Source) -> bool { false } \
         } \
@@ -333,11 +353,14 @@ fn the_body_can_infer_the_item_type() {
     let source = "\
         struct Source { value: i32 } \
         struct Cursor { value: i32 } \
-        impl<T> Iterator<T> for Cursor { \
+        impl<T> Iterator for Cursor { \
+            type Item = T; \
             func has_next(self: *Cursor) -> bool { false } \
             func next(self: *mut Cursor) -> T { produce() } \
         } \
-        impl<T> IntoIterator<Cursor, T> for Source { \
+        impl<T> IntoIterator for Source { \
+            type Item = T; \
+            type IntoIter = Cursor; \
             func iter(self: Source) -> Cursor { Cursor { value: 0 } } \
         } \
         func produce<T>() -> T { produce() } \
@@ -359,11 +382,14 @@ fn an_unconstrained_item_type_is_e3055() {
     let source = "\
         struct Source { value: i32 } \
         struct Cursor { value: i32 } \
-        impl<T> Iterator<T> for Cursor { \
+        impl<T> Iterator for Cursor { \
+            type Item = T; \
             func has_next(self: *Cursor) -> bool { false } \
             func next(self: *mut Cursor) -> T { produce() } \
         } \
-        impl<T> IntoIterator<Cursor, T> for Source { \
+        impl<T> IntoIterator for Source { \
+            type Item = T; \
+            type IntoIter = Cursor; \
             func iter(self: Source) -> Cursor { Cursor { value: 0 } } \
         } \
         func produce<T>() -> T { produce() } \
@@ -379,7 +405,9 @@ fn an_unconstrained_item_type_is_e3055() {
 fn an_unconstrained_iterator_type_is_e3055() {
     let source = "\
         struct Source { value: i32 } \
-        impl<I, T> IntoIterator<I, T> for Source { \
+        impl<I, T> IntoIterator for Source { \
+            type Item = T; \
+            type IntoIter = I; \
             func iter(self: Source) -> I { self.iter() } \
         } \
         func main() { let source = Source { value: 1 }; for value in source { let _ = value; } }";
@@ -391,9 +419,15 @@ fn an_unconstrained_iterator_type_is_e3055() {
 fn a_dynamic_into_iterator_is_rejected() {
     let source = "\
         struct Source { value: i32 } \
+        struct Cursor { value: i32 } \
+        impl Iterator for Cursor { \
+            type Item = i32; \
+            func has_next(self: *Cursor) -> bool { true } \
+            func next(self: *mut Cursor) -> i32 { 0 } \
+        } \
         func main() { \
             let source = Source { value: 1 }; \
-            let dynamic: *dyn IntoIterator<Source, i32> = &source; \
+            let dynamic: *dyn IntoIterator<Item = i32, IntoIter = Cursor> = &source; \
             for value in dynamic { let _ = value; } \
         }";
     let (fixture, _, _) = check_errors(source);
@@ -437,11 +471,19 @@ fn a_reference_layer_supplies_the_iterator_implementation() {
     let source = "\
         struct Source { cursor: Cursor } \
         struct Cursor { value: i32 } \
-        impl Iterator<i32> for Cursor { \
+        impl Iterator for Cursor { \
+            type Item = i32; \
             func has_next(self: *Cursor) -> bool { (*self).value < 1 } \
             func next(self: *mut Cursor) -> i32 { (*self).value } \
         } \
-        impl IntoIterator<*mut Cursor, i32> for *mut Source { \
+        impl Iterator for *mut Cursor { \
+            type Item = i32; \
+            func has_next(self: **mut Cursor) -> bool { (**self).value < 1 } \
+            func next(self: *mut *mut Cursor) -> i32 { (**self).value } \
+        } \
+        impl IntoIterator for *mut Source { \
+            type Item = i32; \
+            type IntoIter = *mut Cursor; \
             func iter(self: *mut Source) -> *mut Cursor { &mut (*self).cursor } \
         } \
         func main() -> i32 { \
@@ -460,9 +502,12 @@ fn a_reference_layer_supplies_the_iterator_implementation() {
     );
     assert!(matches!(
         protocol.has_next.method.receiver_adjust,
-        ReceiverAdjust::SharedReborrow
+        ReceiverAdjust::SharedBorrow
     ));
-    assert_eq!(protocol.next.method.receiver_adjust, ReceiverAdjust::None);
+    assert_eq!(
+        protocol.next.method.receiver_adjust,
+        ReceiverAdjust::ExclusiveBorrow
+    );
     assert!(matches!(
         protocol.next.method.kind,
         MethodKind::Trait {

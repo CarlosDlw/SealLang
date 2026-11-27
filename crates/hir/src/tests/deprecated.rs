@@ -137,7 +137,16 @@ fn a_deprecated_associated_type_warns_at_its_projection_and_its_definition() {
         2,
         "the projection and the definition each name the declaration: {messages:?}"
     );
-    let declaration = definition(&fixture, &hir, DefKind::AssocType, "Item");
+    let container = definition(&fixture, &hir, DefKind::Trait, "Container");
+    let item = fixture.interner.intern("Item");
+    let declaration = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == DefKind::AssocType && data.name == item && data.parent == Some(container)
+        })
+        .map(|(id, _)| id)
+        .expect("Container declares Item");
     assert_eq!(
         fixture.symbol(
             hir.definitions()

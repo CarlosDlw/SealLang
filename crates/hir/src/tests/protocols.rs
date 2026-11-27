@@ -76,8 +76,7 @@ fn installs_every_protocol_with_its_methods() {
             match protocol {
                 Protocol::Try => 3,
                 Protocol::FromResidual => 2,
-                Protocol::Iterator => 2,
-                Protocol::IntoIterator => 3,
+                Protocol::Iterator | Protocol::IntoIterator => 1,
                 Protocol::Index | Protocol::IndexMut => 2,
                 Protocol::Deref | Protocol::DerefMut => 1,
             }
@@ -118,9 +117,17 @@ fn protocol_method(protocol: Protocol, name: &str) -> ProtocolMethod {
 }
 
 #[test]
-fn iterator_signatures_use_references_and_the_item_parameter() {
+fn iterator_signatures_use_references_and_the_item_projection() {
     let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
     let definition = trait_def(&hir, Protocol::Iterator);
+    assert_eq!(definition.assoc_types.len(), 1);
+    let item = &definition.assoc_types[0];
+    assert_eq!(item.name, fixture.interner.intern("Item"));
+    assert_eq!(item.sizedness(), Sizedness::Sized);
+    assert_eq!(item.def, hir.protocol_defs().iterator_item());
+    assert_eq!(hir.definitions().kind(item.def), DefKind::AssocType);
+    assert!(hir.is_builtin_def(item.def));
+
     let has_next = method(&fixture, &definition, "has_next");
     let next = method(&fixture, &definition, "next");
 
@@ -143,21 +150,65 @@ fn iterator_signatures_use_references_and_the_item_parameter() {
         })
     );
     assert!(next.signature.params.is_empty());
-    assert_param(&hir, &definition, next.signature.ret, 1);
+    let TyKind::Projection {
+        assoc,
+        self_ty,
+        args,
+    } = hir.ty_ctxt().kind(next.signature.ret)
+    else {
+        panic!("Iterator::next must return the Item projection");
+    };
+    assert_eq!(assoc, item.def);
+    assert_param(&hir, &definition, self_ty, 0);
+    assert!(hir.ty_ctxt().substs_args(args).is_empty());
 }
 
 #[test]
-fn into_iterator_signatures_take_self_by_value() {
+fn into_iterator_signatures_take_self_by_value_and_name_their_associated_types() {
     let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
     let definition = trait_def(&hir, Protocol::IntoIterator);
-    let iter = method(&fixture, &definition, "iter");
+    assert_eq!(definition.assoc_types.len(), 2);
+    let item = &definition.assoc_types[0];
+    let into_iter = &definition.assoc_types[1];
+    assert_eq!(item.name, fixture.interner.intern("Item"));
+    assert_eq!(into_iter.name, fixture.interner.intern("IntoIter"));
+    assert_eq!(item.def, hir.protocol_defs().into_iterator_item());
+    assert_eq!(into_iter.def, hir.protocol_defs().into_iterator_into_iter());
+    assert_eq!(item.sizedness(), Sizedness::Sized);
+    assert_eq!(into_iter.sizedness(), Sizedness::Sized);
+    assert_eq!(into_iter.bounds.len(), 1);
+    let seal_ty::Bound::Trait(bound) = &into_iter.bounds[0] else {
+        panic!("IntoIter must be bounded by Iterator");
+    };
+    assert_eq!(bound.trait_def, hir.protocol_trait(Protocol::Iterator));
+    let item_projection = hir.ty_ctxt().projection_ty(
+        item.def,
+        hir.ty_ctxt().param_ty(definition.generics.params[0].param),
+        hir.ty_ctxt().empty_substs(),
+    );
+    assert_eq!(
+        bound.bindings,
+        hir.ty_ctxt()
+            .bindings(&[(hir.protocol_defs().iterator_item(), item_projection)])
+    );
 
+    let iter = method(&fixture, &definition, "iter");
     assert_eq!(
         iter.receiver,
         Some(seal_ty::TraitMethodReceiver { reference: None })
     );
     assert!(iter.signature.params.is_empty());
-    assert_param(&hir, &definition, iter.signature.ret, 1);
+    let TyKind::Projection {
+        assoc,
+        self_ty,
+        args,
+    } = hir.ty_ctxt().kind(iter.signature.ret)
+    else {
+        panic!("IntoIterator::iter must return the IntoIter projection");
+    };
+    assert_eq!(assoc, into_iter.def);
+    assert_param(&hir, &definition, self_ty, 0);
+    assert!(hir.ty_ctxt().substs_args(args).is_empty());
 }
 
 #[test]
@@ -332,11 +383,12 @@ fn deref_impl_requires_its_target_binding() {
 fn protocol_traits_are_available_to_impls_and_bounds() {
     let (fixture, hir) = lower_clean(
         "struct Cursor { value: i32 } \
-         impl Iterator<i32> for Cursor { \
+         impl Iterator for Cursor { \
+             type Item = i32; \
              func has_next(self: *Cursor) -> bool { true } \
              func next(self: *mut Cursor) -> i32 { (*self).value } \
          } \
-         func consume<X>(cursor: X) -> i32 where X: Iterator<i32> { 0 }",
+         func consume<X>(cursor: X) -> i32 where X: Iterator<Item = i32> { 0 }",
     );
     let iterator = hir.protocol_trait(Protocol::Iterator);
     assert_eq!(hir.definitions().kind(iterator), DefKind::Trait);
@@ -368,11 +420,14 @@ fn protocol_traits_are_available_to_impls_and_bounds() {
 fn every_protocol_accepts_a_conforming_custom_implementation() {
     let (_fixture, hir) = lower_clean(
         "struct Holder { value: i32 } \
-         impl Iterator<i32> for Holder { \
+         impl Iterator for Holder { \
+             type Item = i32; \
              func has_next(self: *Holder) -> bool { true } \
              func next(self: *mut Holder) -> i32 { (*self).value } \
          } \
-         impl IntoIterator<Holder, i32> for Holder { \
+         impl IntoIterator for Holder { \
+             type Item = i32; \
+             type IntoIter = Holder; \
              func iter(self: Holder) -> Holder { self } \
          } \
          impl Index<usize> for Holder { \
@@ -430,7 +485,8 @@ fn protocol_impls_for_custom_references_and_generic_targets_are_valid() {
 fn a_protocol_impl_must_supply_every_method() {
     let fixture = Fixture::new(
         "struct Holder { value: i32 } \
-         impl Iterator<i32> for Holder { \
+         impl Iterator for Holder { \
+             type Item = i32; \
              func has_next(self: *Holder) -> bool { false } \
          }",
     );
@@ -442,7 +498,8 @@ fn a_protocol_impl_must_supply_every_method() {
 fn a_protocol_impl_may_not_add_methods() {
     let fixture = Fixture::new(
         "struct Holder { value: i32 } \
-         impl Iterator<i32> for Holder { \
+         impl Iterator for Holder { \
+             type Item = i32; \
              func has_next(self: *Holder) -> bool { false } \
              func next(self: *mut Holder) -> i32 { 0 } \
              func extra(self: *Holder) -> i32 { 0 } \
@@ -456,7 +513,8 @@ fn a_protocol_impl_may_not_add_methods() {
 fn protocol_receivers_must_match_the_built_in_declaration() {
     let fixture = Fixture::new(
         "struct Holder { value: i32 } \
-         impl Iterator<i32> for Holder { \
+         impl Iterator for Holder { \
+             type Item = i32; \
              func has_next(self: *mut Holder) -> bool { false } \
              func next(self: *Holder) -> i32 { 0 } \
          }",
@@ -479,7 +537,8 @@ fn protocol_parameters_and_returns_are_checked_against_the_built_in() {
 
     let fixture = Fixture::new(
         "struct Holder { value: i32 } \
-         impl Iterator<i32> for Holder { \
+         impl Iterator for Holder { \
+             type Item = i32; \
              func has_next(self: *Holder) -> i32 { 0 } \
              func next(self: *mut Holder) -> i32 { 0 } \
          }",
@@ -497,8 +556,7 @@ fn protocol_impls_for_compiler_owned_sequences_are_rejected() {
         let arguments = match protocol {
             Protocol::Try => "<i32, i32>",
             Protocol::FromResidual => "<i32>",
-            Protocol::Iterator => "<i32>",
-            Protocol::IntoIterator => "<i32, i32>",
+            Protocol::Iterator | Protocol::IntoIterator => "",
             Protocol::Index | Protocol::IndexMut => "<usize>",
             Protocol::Deref | Protocol::DerefMut => {
                 unreachable!("dereference protocols are not sequence protocols")

@@ -1,7 +1,7 @@
-// A custom source implements `IntoIterator<Iter, Item>` and returns a cursor
-// that implements `Iterator<Item>`. A type that already implements `Iterator`
-// can also be used directly; `IntoIterator` always takes precedence when both
-// are available. The documented result is 42.
+// A custom source implements `IntoIterator` with `Item` and `IntoIter`, and
+// returns a cursor that implements `Iterator` with the same item. A type that
+// already implements `Iterator` can also be used directly; `IntoIterator`
+// always takes precedence when both are available. The documented result is 42.
 
 struct Series {
   start: i32,
@@ -13,7 +13,9 @@ struct Cursor {
   end: i32,
 }
 
-impl Iterator<i32> for Cursor {
+impl Iterator for Cursor {
+  type Item = i32;
+
   func has_next(self: *Cursor) -> bool {
     (*self).next < (*self).end
   }
@@ -25,7 +27,10 @@ impl Iterator<i32> for Cursor {
   }
 }
 
-impl IntoIterator<Cursor, i32> for Series {
+impl IntoIterator for Series {
+  type Item = i32;
+  type IntoIter = Cursor;
+
   func iter(self: Series) -> Cursor {
     Cursor { next: self.start, end: self.end }
   }
@@ -37,7 +42,9 @@ struct Single {
   remaining: i32,
 }
 
-impl Iterator<i32> for Single {
+impl Iterator for Single {
+  type Item = i32;
+
   func has_next(self: *Single) -> bool {
     (*self).remaining > 0
   }

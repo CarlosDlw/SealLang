@@ -13,7 +13,9 @@ impl str {
   }
 }
 
-impl Iterator<u8> for Bytes {
+impl Iterator for Bytes {
+  type Item = u8;
+
   func has_next(self: *Bytes) -> bool {
     (*self).index < (*self).bytes.len()
   }

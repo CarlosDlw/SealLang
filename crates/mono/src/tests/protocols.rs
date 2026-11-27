@@ -195,15 +195,17 @@ fn a_generic_iterator_loop_is_instantiated_twice() {
     let source = "\
         struct First { value: i32 } \
         struct Second { value: i32 } \
-        impl Iterator<i32> for First { \
+        impl Iterator for First { \
+            type Item = i32; \
             func has_next(self: *First) -> bool { (*self).value < 1 } \
             func next(self: *mut First) -> i32 { (*self).value } \
         } \
-        impl Iterator<i32> for Second { \
+        impl Iterator for Second { \
+            type Item = i32; \
             func has_next(self: *Second) -> bool { (*self).value < 1 } \
             func next(self: *mut Second) -> i32 { (*self).value } \
         } \
-        func consume<I: Iterator<i32>>(iter: I) -> i32 { \
+        func consume<I: Iterator<Item = i32>>(iter: I) -> i32 { \
             let mut total = 0; \
             for value in iter { total += value; } \
             total \
@@ -319,10 +321,10 @@ fn dyn_index_and_index_mut_collect_vtables_and_dynamic_calls() {
 fn dyn_into_iterator_is_rejected_before_monomorphization() {
     let source = "\
         struct Source { value: i32 } \
-        func take(value: *dyn IntoIterator<Source, i32>) {} \
+        func take(value: *dyn IntoIterator<Item = i32, IntoIter = i32>) {} \
         func main() { \
             let source = Source { value: 0 }; \
-            let dynamic: *dyn IntoIterator<Source, i32> = &source; \
+            let dynamic: *dyn IntoIterator<Item = i32, IntoIter = i32> = &source; \
             take(dynamic); \
         }";
     let fixture = Fixture::new(source);

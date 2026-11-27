@@ -163,8 +163,9 @@ floats need a catch-all, and an arm that no value can reach is `E3033`.
 
 `for` loops iterate an integer range (`0..n` or `0..=n`), an array by value, a
 borrowed array or slice, or a custom source. A custom source resolves through
-`IntoIterator<Iter, Item>` first, whose cursor must implement `Iterator<Item>`;
-a source that implements `Iterator<Item>` itself uses the direct fallback. The
+`IntoIterator` first, whose `IntoIter` associated type must implement
+`Iterator<Item = Self::Item>`; a source that implements `Iterator` itself uses
+the direct fallback. The
 loop pattern must be irrefutable, and `continue` advances to the next element,
 so a skipped iteration still makes progress.
 

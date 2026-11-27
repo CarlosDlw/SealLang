@@ -10,7 +10,7 @@ use seal_error_codes as codes;
 use seal_hash::FxHashMap;
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{AdtKind, GenericSignature, RefKind, TraitRef, TyId, TyKind};
+use seal_ty::{AdtKind, GenericSignature, NormalizeStatus, RefKind, TraitRef, TyId, TyKind};
 
 use super::{ItemRef, Lowering};
 use crate::generics::InherentImpl;
@@ -2218,11 +2218,21 @@ impl Lowering<'_> {
     /// shows the normalized types, which is what the author needs to see.
     fn trait_types_compatible(&self, expected: TyId, found: TyId) -> bool {
         let env = seal_ty::ParamEnv::new();
-        let expected = self.hir.ty_ctxt().normalize(expected, &env).ty;
-        let found = self.hir.ty_ctxt().normalize(found, &env).ty;
-        expected == found
-            || matches!(self.hir.ty_ctxt().kind(expected), TyKind::Error)
-            || matches!(self.hir.ty_ctxt().kind(found), TyKind::Error)
+        let expected = self.hir.ty_ctxt().normalize(expected, &env);
+        let found = self.hir.ty_ctxt().normalize(found, &env);
+        // A projection with several candidate impls has no single chosen type
+        // to compare here. The impl-level associated-type check reports the real
+        // problem once, so this comparison must not cascade into a second
+        // diagnostic for every duplicate implementation. A missing projection
+        // still reports the mismatch, as it did before associated types.
+        if expected.status == NormalizeStatus::Ambiguous
+            || found.status == NormalizeStatus::Ambiguous
+        {
+            return true;
+        }
+        expected.ty == found.ty
+            || matches!(self.hir.ty_ctxt().kind(expected.ty), TyKind::Error)
+            || matches!(self.hir.ty_ctxt().kind(found.ty), TyKind::Error)
     }
 
     /// Displays a type after resolving every associated-type projection.

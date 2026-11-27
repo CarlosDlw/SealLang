@@ -74,7 +74,9 @@ impl str {
   }
 }
 
-impl Iterator<*str> for Split {
+impl Iterator for Split {
+  type Item = *str;
+
   func has_next(self: *Split) -> bool {
     !(*self).finished
   }
@@ -127,7 +129,9 @@ func split_remainder(state: *mut Split, source: *str) -> *str {
   view_between(source, start, source.len())
 }
 
-impl Iterator<*str> for Lines {
+impl Iterator for Lines {
+  type Item = *str;
+
   func has_next(self: *Lines) -> bool {
     (*self).offset < (*self).source.len()
   }
@@ -160,7 +164,9 @@ func line_without_newline(state: *mut Lines, source: *str, start: usize) -> *str
   view_between(source, start, source.len())
 }
 
-impl Iterator<*str> for SplitWhitespace {
+impl Iterator for SplitWhitespace {
+  type Item = *str;
+
   func has_next(self: *SplitWhitespace) -> bool {
     skip_whitespace((*self).source, (*self).offset) < (*self).source.len()
   }

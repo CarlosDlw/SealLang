@@ -793,7 +793,10 @@ vtable, heap object, or runtime lookup.
 70. **Operator and propagation protocols use ordinary calls, not new MIR
     forms.** HIR installs `Try`, `FromResidual`, `IntoIterator`, `Iterator`,
     `Index`, and `IndexMut` before user item collection, reserves their names
-    (`E2066`), and rejects impls for compiler-owned sequences (`E2067`). It also
+    (`E2066`), and rejects impls for compiler-owned sequences (`E2067`).
+    `Iterator` declares the associated `Item`, `IntoIterator` declares `Item`
+    and `IntoIter: Iterator<Item = Self::Item>`, and `iter` returns that
+    `IntoIter`; an implementation that violates the bound is `E3128`. It also
     installs `ControlFlow` as a compiler-owned enum (`E2118`) and gives `Try` a
     one-implementation-per-self-type coherence rule (`E2117`), so `?` has one
     output and residual for each carrier. Type checking records the selected

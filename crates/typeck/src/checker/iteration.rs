@@ -8,7 +8,7 @@
 use seal_error_codes as codes;
 use seal_hir::{HirExprId, HirPatternId, PatternKind, Protocol, ProtocolMethod};
 use seal_span::Span;
-use seal_ty::TyId;
+use seal_ty::{TyId, TyKind};
 
 use super::Checker;
 use super::protocol::ProtocolCandidate;
@@ -103,32 +103,36 @@ impl Checker<'_> {
         if self.is_error(item_ty) {
             return None;
         }
-        if self.contains_infer(item_ty) {
+        if self.is_unresolved_protocol_ty(item_ty) {
             self.report_unresolved_iteration(source_ty, false, span);
             return None;
         }
         let iterator_ty = self.resolve_deep(pending.iterator_ty);
-        if self.contains_infer(iterator_ty) {
+        if self.is_unresolved_protocol_ty(iterator_ty) {
             self.report_unresolved_iteration(source_ty, true, span);
             return None;
         }
 
-        let iter = match &pending.into_candidate {
+        let mut iter = match &pending.into_candidate {
             Some(candidate) => Some(self.build_protocol_call(candidate, source_ty, span)?),
             None => None,
         };
-        let has_next = self.build_iterator_call(
+        let mut has_next = self.build_iterator_call(
             &pending.iterator_candidate,
             iterator_ty,
             ProtocolMethod::HasNext,
             span,
         )?;
-        let next = self.build_iterator_call(
+        let mut next = self.build_iterator_call(
             &pending.iterator_candidate,
             iterator_ty,
             ProtocolMethod::Next,
             span,
         )?;
+        for call in iter.iter_mut().chain(std::iter::once(&mut has_next)) {
+            call.method.ret_ty = self.normalize_deep(call.method.ret_ty);
+        }
+        next.method.ret_ty = item_ty;
         let iterator_ty = iter.as_ref().map_or(iterator_ty, |call| call.method.ret_ty);
 
         self.refresh_direct_bindings(pattern, item_ty);
@@ -176,7 +180,7 @@ impl Checker<'_> {
             }
             IteratorSelection::Ambiguous => return None,
         };
-        let item_ty = self.candidate_item_ty(&iterator_candidate)?;
+        let item_ty = self.candidate_item_ty(&iterator_candidate, Protocol::Iterator)?;
 
         Some(PendingIteration {
             item_ty,
@@ -194,12 +198,11 @@ impl Checker<'_> {
         into_candidate: ProtocolCandidate,
         span: Span,
     ) -> Option<PendingIteration> {
-        let args = self.candidate_trait_args(&into_candidate)?;
-        if args.len() != 2 {
-            return None;
-        }
-        let iterator_ty = self.resolve_deep(args[0]);
-        let item_ty = args[1];
+        let defs = self.hir.protocol_defs();
+        let item_ty = self.candidate_assoc_ty(&into_candidate, defs.into_iterator_item())?;
+        let iterator_ty =
+            self.candidate_assoc_ty(&into_candidate, defs.into_iterator_into_iter())?;
+        let iterator_ty = self.resolve_deep(iterator_ty);
 
         let iterator_candidate = match self.select_iterator(iterator_ty, Some(item_ty), span) {
             IteratorSelection::Found(candidate) => candidate,
@@ -213,7 +216,7 @@ impl Checker<'_> {
             }
             IteratorSelection::Ambiguous => return None,
         };
-        let item_ty = self.candidate_item_ty(&iterator_candidate)?;
+        let item_ty = self.candidate_item_ty(&iterator_candidate, Protocol::Iterator)?;
 
         Some(PendingIteration {
             item_ty,
@@ -252,7 +255,9 @@ impl Checker<'_> {
                         .next()
                         .expect("the candidate count was one");
                     if let Some(expected_item) = expected_item {
-                        let Some(candidate_item) = self.candidate_item_ty(&candidate) else {
+                        let Some(candidate_item) =
+                            self.candidate_item_ty(&candidate, Protocol::Iterator)
+                        else {
                             continue;
                         };
                         let mut trial = self.infer.clone();
@@ -296,10 +301,43 @@ impl Checker<'_> {
         self.build_protocol_call(&candidate, receiver_ty, span)
     }
 
+    /// Returns one associated type declared by a selected protocol candidate.
+    fn candidate_assoc_ty(
+        &mut self,
+        candidate: &ProtocolCandidate,
+        assoc: seal_def::DefId,
+    ) -> Option<TyId> {
+        if let Some(binding) = self
+            .hir
+            .ty_ctxt()
+            .binding_of(candidate.trait_ref.bindings, assoc)
+        {
+            return Some(self.normalize_deep(binding));
+        }
+        let projection =
+            self.hir
+                .ty_ctxt()
+                .projection_ty(assoc, candidate.self_ty, candidate.trait_ref.args);
+        Some(self.normalize_deep(projection))
+    }
+
     /// Returns the item type declared by a selected iterator candidate.
-    fn candidate_item_ty(&self, candidate: &ProtocolCandidate) -> Option<TyId> {
-        let args = self.candidate_trait_args(candidate)?;
-        args.first().copied()
+    fn candidate_item_ty(
+        &mut self,
+        candidate: &ProtocolCandidate,
+        protocol: Protocol,
+    ) -> Option<TyId> {
+        let assoc = match protocol {
+            Protocol::Iterator => self.hir.protocol_defs().iterator_item(),
+            Protocol::IntoIterator => self.hir.protocol_defs().into_iterator_item(),
+            _ => return None,
+        };
+        self.candidate_assoc_ty(candidate, assoc)
+    }
+
+    /// Returns whether a protocol type still needs an annotation.
+    fn is_unresolved_protocol_ty(&self, ty: TyId) -> bool {
+        matches!(self.hir.ty_ctxt().kind(ty), TyKind::Projection { .. }) || self.contains_infer(ty)
     }
 
     fn report_not_iterable(&self, source_ty: TyId, span: Span) {
@@ -353,7 +391,7 @@ impl Checker<'_> {
             codes::E3051,
             span,
             format!(
-                "the iterator type `{}` does not implement `Iterator<{}>`",
+                "the iterator type `{}` does not implement `Iterator<Item = {}>`",
                 self.ty_text(iterator_ty),
                 self.ty_text(item_ty)
             ),
@@ -364,9 +402,9 @@ impl Checker<'_> {
 
     fn report_unresolved_iteration(&self, source_ty: TyId, iterator_type: bool, span: Span) {
         let parameter = if iterator_type {
-            "iterator type `I`"
+            "iterator type `IntoIter`"
         } else {
-            "source type"
+            "item type `Item`"
         };
         self.error(
             codes::E3055,
@@ -376,7 +414,7 @@ impl Checker<'_> {
                 self.ty_text(source_ty)
             ),
         )
-        .help("annotate the source or the item binding to fix the protocol type arguments")
+        .help("annotate the source or the item binding to fix the protocol associated types")
         .emit();
     }
 }

@@ -513,24 +513,30 @@ fn implementing_a_protocol_for_an_array_reports_e2067() {
 }
 
 #[test]
-fn two_into_iterator_impls_report_e3050() {
+fn duplicate_into_iterator_impls_report_e2021() {
     reject(
         "ambiguous-into-iterator",
         r#"struct Source { value: i32 }
 struct First { value: i32 }
 struct Second { value: i32 }
-impl Iterator<i32> for First {
+impl Iterator for First {
+  type Item = i32;
   func has_next(self: *First) -> bool { true }
   func next(self: *mut First) -> i32 { 0 }
 }
-impl Iterator<i32> for Second {
+impl Iterator for Second {
+  type Item = i32;
   func has_next(self: *Second) -> bool { true }
   func next(self: *mut Second) -> i32 { 0 }
 }
-impl IntoIterator<First, i32> for Source {
+impl IntoIterator for Source {
+  type Item = i32;
+  type IntoIter = First;
   func iter(self: Source) -> First { First { value: 0 } }
 }
-impl IntoIterator<Second, i32> for Source {
+impl IntoIterator for Source {
+  type Item = i32;
+  type IntoIter = Second;
   func iter(self: Source) -> Second { Second { value: 0 } }
 }
 func main() {
@@ -538,18 +544,20 @@ func main() {
   for value in source { let _ = value; }
 }
 "#,
-        "E3050",
-        "cannot choose an `IntoIterator` implementation",
+        "E2021",
+        "already implemented for `Source`",
     );
 }
 
 #[test]
-fn an_iterator_without_the_iterator_protocol_reports_e3051() {
+fn an_into_iter_without_the_iterator_protocol_reports_e3128() {
     reject(
         "missing-iterator",
         r#"struct Source { value: i32 }
 struct Cursor { value: i32 }
-impl IntoIterator<Cursor, i32> for Source {
+impl IntoIterator for Source {
+  type Item = i32;
+  type IntoIter = Cursor;
   func iter(self: Source) -> Cursor { Cursor { value: 0 } }
 }
 func main() {
@@ -557,21 +565,49 @@ func main() {
   for value in source { let _ = value; }
 }
 "#,
-        "E3051",
-        "does not implement `Iterator<i32>`",
+        "E3128",
+        "does not satisfy `Iterator`",
     );
 }
 
 #[test]
-fn two_iterator_impls_report_e3052() {
+fn an_into_iter_with_the_wrong_item_reports_e3128() {
+    reject(
+        "wrong-item-iterator",
+        r#"struct Source { value: i32 }
+struct Cursor { value: bool }
+impl Iterator for Cursor {
+  type Item = bool;
+  func has_next(self: *Cursor) -> bool { true }
+  func next(self: *mut Cursor) -> bool { false }
+}
+impl IntoIterator for Source {
+  type Item = i32;
+  type IntoIter = Cursor;
+  func iter(self: Source) -> Cursor { Cursor { value: false } }
+}
+func main() {
+  let source = Source { value: 1 };
+  for value in source { let _ = value; }
+}
+"#,
+        "E3128",
+        "does not satisfy `Iterator`",
+    );
+}
+
+#[test]
+fn duplicate_iterator_impls_report_e2021() {
     reject(
         "ambiguous-iterator",
         r#"struct Source { value: i32 }
-impl Iterator<i32> for Source {
+impl Iterator for Source {
+  type Item = i32;
   func has_next(self: *Source) -> bool { true }
   func next(self: *mut Source) -> i32 { 0 }
 }
-impl Iterator<bool> for Source {
+impl Iterator for Source {
+  type Item = bool;
   func has_next(self: *Source) -> bool { true }
   func next(self: *mut Source) -> bool { false }
 }
@@ -580,8 +616,8 @@ func main() {
   for value in source { let _ = value; }
 }
 "#,
-        "E3052",
-        "cannot choose an `Iterator` implementation",
+        "E2021",
+        "already implemented for `Source`",
     );
 }
 

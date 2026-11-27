@@ -26,9 +26,9 @@ pub enum Protocol {
     Try,
     /// `FromResidual<Residual>`: a destination that accepts a residual.
     FromResidual,
-    /// `Iterator<T>`: a cursor with `has_next` and `next`.
+    /// `Iterator`: a cursor with `Item`, `has_next`, and `next`.
     Iterator,
-    /// `IntoIterator<I, T>`: a source that produces an iterator.
+    /// `IntoIterator`: a source with `Item` and `IntoIter`.
     IntoIterator,
     /// `Index<I>`: read-only indexed access with an associated output.
     Index,
@@ -136,7 +136,10 @@ pub struct ProtocolDefs {
     branch: DefId,
     from_residual: DefId,
     iterator: DefId,
+    iterator_item: DefId,
     into_iterator: DefId,
+    into_iterator_item: DefId,
+    into_iterator_into_iter: DefId,
     index: DefId,
     index_mut: DefId,
     index_output: DefId,
@@ -170,6 +173,21 @@ impl ProtocolDefs {
     /// Returns the `Deref::Target` declaration.
     pub fn target(self) -> DefId {
         self.target
+    }
+
+    /// Returns the `Iterator::Item` declaration.
+    pub fn iterator_item(self) -> DefId {
+        self.iterator_item
+    }
+
+    /// Returns the `IntoIterator::Item` declaration.
+    pub fn into_iterator_item(self) -> DefId {
+        self.into_iterator_item
+    }
+
+    /// Returns the `IntoIterator::IntoIter` declaration.
+    pub fn into_iterator_into_iter(self) -> DefId {
+        self.into_iterator_into_iter
     }
 
     /// Returns the `Index::Output` declaration.
@@ -240,7 +258,7 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
     let control_flow = control_flow::install(hir, interner);
     let try_protocol = try_protocol::install(hir, interner);
     let iterator = install_iterator(hir, interner);
-    let into_iterator = install_into_iterator(hir, interner);
+    let into_iterator = install_into_iterator(hir, interner, iterator.trait_def, iterator.item);
     let index = install_index(hir, interner);
     let index_mut = install_index_mut(hir, interner, index.trait_def, index.output);
     let deref = install_deref(hir, interner);
@@ -253,7 +271,10 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
             branch: try_protocol.branch,
             from_residual: try_protocol.from_residual,
             iterator: iterator.trait_def,
+            iterator_item: iterator.item,
             into_iterator: into_iterator.trait_def,
+            into_iterator_item: into_iterator.item,
+            into_iterator_into_iter: into_iterator.into_iter,
             index: index.trait_def,
             index_mut: index_mut.trait_def,
             index_output: index.output,
@@ -274,12 +295,15 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
 
 struct IteratorDefs {
     trait_def: DefId,
+    item: DefId,
     has_next: DefId,
     next: DefId,
 }
 
 struct IntoIteratorDefs {
     trait_def: DefId,
+    item: DefId,
+    into_iter: DefId,
     iter: DefId,
 }
 
@@ -306,7 +330,12 @@ struct DerefMutDefs {
 }
 
 fn install_iterator(hir: &mut Hir, interner: &Interner) -> IteratorDefs {
-    let (trait_def, generics) = create_trait(hir, interner, Protocol::Iterator.name(), &["T"]);
+    let (trait_def, generics) = create_trait(hir, interner, Protocol::Iterator.name(), &[]);
+    let self_ty = param_ty(hir, trait_def, 0);
+    let item = create_assoc_type(hir, interner, trait_def, "Item", Vec::new());
+    let item_ty = hir
+        .ty_ctxt()
+        .projection_ty(item.def, self_ty, hir.ty_ctxt().empty_substs());
     let bool_ty = hir.ty_ctxt().bool_ty();
     let (has_next, has_next_def) = build_method(
         hir,
@@ -328,7 +357,7 @@ fn install_iterator(hir: &mut Hir, interner: &Interner) -> IteratorDefs {
             reference: Some(RefKind::Exclusive),
         }),
         Vec::new(),
-        param_ty(hir, trait_def, 1),
+        item_ty,
     );
     install_trait_definition(
         hir,
@@ -339,17 +368,37 @@ fn install_iterator(hir: &mut Hir, interner: &Interner) -> IteratorDefs {
         Vec::new(),
         vec![has_next_def, next_def],
     );
+    install_assoc_type(hir, trait_def, item.clone());
 
     IteratorDefs {
         trait_def,
+        item: item.def,
         has_next,
         next,
     }
 }
 
-fn install_into_iterator(hir: &mut Hir, interner: &Interner) -> IntoIteratorDefs {
-    let (trait_def, generics) =
-        create_trait(hir, interner, Protocol::IntoIterator.name(), &["I", "T"]);
+fn install_into_iterator(
+    hir: &mut Hir,
+    interner: &Interner,
+    iterator_trait: DefId,
+    iterator_item: DefId,
+) -> IntoIteratorDefs {
+    let (trait_def, generics) = create_trait(hir, interner, Protocol::IntoIterator.name(), &[]);
+    let self_ty = param_ty(hir, trait_def, 0);
+    let item = create_assoc_type(hir, interner, trait_def, "Item", Vec::new());
+    let item_ty = hir
+        .ty_ctxt()
+        .projection_ty(item.def, self_ty, hir.ty_ctxt().empty_substs());
+    let into_iter = create_assoc_type(hir, interner, trait_def, "IntoIter", Vec::new());
+    let into_iter_ty =
+        hir.ty_ctxt()
+            .projection_ty(into_iter.def, self_ty, hir.ty_ctxt().empty_substs());
+    let item_binding = hir.ty_ctxt().bindings(&[(iterator_item, item_ty)]);
+    let into_iter = into_iter.with_bound(Bound::Trait(
+        TraitRef::new(iterator_trait, into_iter_ty, hir.ty_ctxt().empty_substs())
+            .with_bindings(item_binding),
+    ));
     let (iter, iter_def) = build_method(
         hir,
         interner,
@@ -357,7 +406,7 @@ fn install_into_iterator(hir: &mut Hir, interner: &Interner) -> IntoIteratorDefs
         "iter",
         Some(TraitMethodReceiver { reference: None }),
         Vec::new(),
-        param_ty(hir, trait_def, 1),
+        into_iter_ty,
     );
     install_trait_definition(
         hir,
@@ -368,8 +417,15 @@ fn install_into_iterator(hir: &mut Hir, interner: &Interner) -> IntoIteratorDefs
         Vec::new(),
         vec![iter_def],
     );
+    install_assoc_type(hir, trait_def, item.clone());
+    install_assoc_type(hir, trait_def, into_iter.clone());
 
-    IntoIteratorDefs { trait_def, iter }
+    IntoIteratorDefs {
+        trait_def,
+        item: item.def,
+        into_iter: into_iter.def,
+        iter,
+    }
 }
 
 fn install_index(hir: &mut Hir, interner: &Interner) -> IndexDefs {

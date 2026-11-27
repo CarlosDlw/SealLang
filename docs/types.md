@@ -1286,8 +1286,16 @@ one (`E2067`): built-in sequences keep their bounds-checked behavior.
 ```text
 Try<Output, Residual> { func branch(self: Self) -> ControlFlow<Residual, Output>; }
 FromResidual<Residual> { func from_residual(residual: Residual) -> Self; }
-IntoIterator<Iter, Item> { func iter(self: Self) -> Iter; }
-Iterator<Item> { func has_next(self: *Self) -> bool; func next(self: *mut Self) -> Item; }
+IntoIterator {
+  type Item;
+  type IntoIter: Iterator<Item = Self::Item>;
+  func iter(self: Self) -> Self::IntoIter;
+}
+Iterator {
+  type Item;
+  func has_next(self: *Self) -> bool;
+  func next(self: *mut Self) -> Self::Item;
+}
 Index<Key> {
   type Output: ?Sized;
   func index(self: *Self, key: Key) -> *Self::Output;
@@ -1346,12 +1354,14 @@ into `branch`. `ControlFlow::Continue` yields its payload;
 innermost function or closure.
 
 A `for` loop tries the built-in ranges, arrays, and slices first. For another
-source `S`, it peels reference layers and looks for `S: IntoIterator<Iter,
-Item>`; if there is none, it accepts `S: Iterator<Item>` directly. When both are
-available, `IntoIterator` wins. The cursor returned by `iter` must implement
-`Iterator<Item>` with the same item type; otherwise the loop is `E3051`. More
-than one `IntoIterator` or `Iterator` implementation is ambiguous (`E3050`,
-`E3052`), and a type that leaves a protocol argument unresolved is `E3055`.
+source `S`, it peels reference layers and looks for `S: IntoIterator`; if there
+is none, it accepts `S: Iterator` directly. When both are available,
+`IntoIterator` wins. The associated `IntoIter` type must implement
+`Iterator<Item = Self::Item>`, which is checked at the implementation (`E3128`);
+the loop reads the selected `Item` without guessing. Duplicate implementations
+for one self type are coherence errors (`E2021`); if more than one protocol
+candidate still remains, the loop reports `E3050` or `E3052`, and a type that
+leaves `Item` or `IntoIter` unresolved is `E3055`.
 
 The source is evaluated once. Its impl may take it by value, by shared
 reference, or by exclusive reference, so `for value in &collection` and
@@ -1375,7 +1385,8 @@ keeps the base loan alive through the ordinary call and borrow rules.
 
 Protocol methods are ordinary trait methods. Static calls are direct after
 monomorphization, and `*dyn Index<Key, Output = Value>` or `*mut dyn
-IndexMut<Key, Output = Value>` uses the existing vtable dispatch. `IntoIterator` is not dyn-compatible
+IndexMut<Key, Output = Value>` uses the existing vtable dispatch. `Iterator` is
+object-safe when its `Item` is bound, while `IntoIterator` is not dyn-compatible
 because `iter` takes `self` by value, so forming `dyn IntoIterator` is `E2065`
 before monomorphization.
 
@@ -2033,8 +2044,8 @@ A `for` source is one of:
 | `[T; N]` | `T`; the array is moved unless it is `Copy`, in which case each item is copied and the source remains usable |
 | `&[T; N]`, `&mut [T; N]` | `*T`, `*mut T` |
 | `*[T]`, `*mut [T]` | `*T`, `*mut T` |
-| `S: IntoIterator<I, T>` | `T`, after `S::iter` returns `I: Iterator<T>` |
-| `S: Iterator<T>` | `T`, through the direct fallback |
+| `S: IntoIterator` | `S::Item`, after `S::iter` returns `S::IntoIter: Iterator<Item = S::Item>` |
+| `S: Iterator` | `S::Item`, through the direct fallback |
 
 The two bounds of a range must have the same integer type; an unsuffixed integer
 literal on one side adopts the type of the other, so `0..len(values)` uses the
@@ -2051,9 +2062,10 @@ is reborrowed element by element with the same shared or exclusive kind, so
 writing through `*mut T` elements is allowed while the source is exclusively
 borrowed. A custom source uses `IntoIterator` first and the direct `Iterator`
 fallback second; the cursor's `has_next` tests whether another item exists, and
-`next` moves it into the pattern. An unsupported source is `E3035`, ambiguous
-protocols are `E3050`/`E3052`, and a cursor without the matching `Iterator` is
-`E3051`. A `continue` in the body goes to the increment step or the next
+`next` moves it into the pattern. An unsupported source is `E3035`; duplicate
+implementations are `E2021`, remaining ambiguous candidates are
+`E3050`/`E3052`, and an `IntoIter` that violates its declared `Iterator` bound is
+`E3128`. A `continue` in the body goes to the increment step or the next
 protocol test, never directly past a pending `next`, so it always makes
 progress.
 
