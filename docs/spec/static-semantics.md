@@ -240,7 +240,9 @@ receiver, parameters, and return type after substitution and normalization
 `E2021`; overlapping headers are `E2058`; bounds do not make impls disjoint.
 The orphan rule is per package: an impl is valid only when the trait or the self
 type is local to the package (with the package's declared foreign exceptions).
-Supertrait cycles are `E2064`.
+References are transparent for ownership: `*T` and `*mut T` are local exactly
+when `T` is local, including through nested references. Other composite types
+do not make a foreign type local. Supertrait cycles are `E2064`.
 
 **S25. Dispatch.** Lookup order is inherent method, type-parameter bound, trait
 impl for a concrete type, then the intrinsic catalog. Two equally applicable

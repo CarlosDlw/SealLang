@@ -697,6 +697,23 @@ impl Lowering<'_> {
         }
     }
 
+    /// Returns the nominal type that decides package ownership for an impl.
+    ///
+    /// References are fundamental wrappers: `*T` and `*mut T` belong to the
+    /// package that declares `T`, including through nested references. Other
+    /// composite types do not nominate an owner, so an impl for a reference to
+    /// a foreign type stays an orphan.
+    fn orphan_impl_target(&self, self_ty: TyId) -> Option<DefId> {
+        let mut current = self_ty;
+        loop {
+            match self.hir.ty_ctxt().kind(current) {
+                TyKind::Adt { adt, .. } => return Some(self.hir.ty_ctxt().adt(adt).def),
+                TyKind::Ref { pointee, .. } => current = pointee,
+                _ => return None,
+            }
+        }
+    }
+
     /// Registers every function in one inherent impl block under its type.
     fn collect_inherent_impl(&mut self, item_id: ItemId, declaration: &ImplDecl, span: Span) {
         let impl_def = self.begin_impl(declaration, span);
@@ -884,8 +901,9 @@ impl Lowering<'_> {
         }
 
         let nominal = self.nominal_impl_target(self_ty);
+        let orphan_target = self.orphan_impl_target(self_ty);
         let _orphan = self.check_orphan_impl(
-            nominal,
+            orphan_target,
             trait_ref.map(|trait_ref| trait_ref.trait_def),
             span,
         );
