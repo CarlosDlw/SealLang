@@ -142,6 +142,9 @@ the entry point never reaches its own return.
   The wrapper adds no hidden drop of the converted value.
 - A `@test` or `@bench` harness keeps its own unit-return rule; the process
   entry contract does not apply to it.
+- `?` works in the entry like in any other function: the return type is the
+  propagation destination, so `main() -> Result<(), E>` accepts it and a scalar
+  entry reports `E3112`.
 
 ## Statuses
 

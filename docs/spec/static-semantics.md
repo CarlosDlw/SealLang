@@ -671,9 +671,11 @@ residual type. An unresolved output, residual, or destination after selection is
 `E3116`.
 
 `?` is rejected in a constant initializer or `const func` (`E3113`) and has no
-supported destination in `main`, an `@test` or `@bench` function (including the
-legacy `test func` and `bench func` spellings), or a closure body with an
-inferred destination (`E3112`). A
+supported destination in an `@test` or `@bench` function (including the legacy
+`test func` and `bench func` spellings), or a closure body with an inferred
+destination (`E3112`). The process entry point is an ordinary destination: `?`
+propagates in `main` exactly when its return type converts the residual, and a
+scalar entry reports the ordinary conversion error (`E3112`). A
 closure whose return type is still an inference variable is `E3114`; annotate
 the closure or constrain its signature. A generic call remains symbolic until
 monomorphization, which must substitute the concrete `Try` and `FromResidual`

@@ -73,6 +73,17 @@ pub use primitives::primitive_kind;
 pub use res::Res;
 pub use traits::TraitMethodLookup;
 
+/// The result of looking for the default process entry point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainDefinition {
+    /// No free function is named `main`.
+    Missing,
+    /// More than one free function is named `main`.
+    Multiple(usize),
+    /// Exactly one free function is named `main`.
+    Found(DefId),
+}
+
 use seal_ast::Ast;
 use seal_attributes::{Attribute, AttributeKind};
 use seal_def::{DefData, DefId, DefKind, Definitions, ModuleId, PackageId, Visibility};
@@ -80,7 +91,7 @@ use seal_diagnostics::DiagCtxt;
 use seal_hash::FxHashMap;
 use seal_index::{Idx, IndexVec};
 use seal_span::{FileId, Span};
-use seal_symbol::{Interner, Symbol};
+use seal_symbol::{Interner, PredefinedSymbol, Symbol};
 use seal_ty::{
     AdtId, CAbiProperties, GenericParamDef, Generics, ParamEnv, ParamTyId, SubstsId, TraitDef,
     TraitImplDef, TyCtxt, TyId, TyKind, VariantIdx,
@@ -836,6 +847,30 @@ impl Hir {
     /// Returns the trait definition for `protocol`.
     pub fn protocol_trait(&self, protocol: Protocol) -> DefId {
         self.protocol_defs().trait_def(protocol)
+    }
+
+    /// Returns the default process entry point and how many definitions
+    /// matched `main`.
+    ///
+    /// The default entry is the unique free function named `main`. A project
+    /// may select a different function for a target, so this only answers the
+    /// default question; every layer that needs the default entry reads it
+    /// here instead of repeating the search.
+    pub fn main_definition(&self) -> MainDefinition {
+        let main = PredefinedSymbol::Main.symbol();
+        let mut found = None;
+        let mut count = 0;
+        for (definition, data) in self.definitions.iter_enumerated() {
+            if data.kind == DefKind::Function && data.parent.is_none() && data.name == main {
+                count += 1;
+                found = Some(definition);
+            }
+        }
+        match count {
+            0 => MainDefinition::Missing,
+            1 => MainDefinition::Found(found.expect("one matching definition was counted")),
+            count => MainDefinition::Multiple(count),
+        }
     }
 
     /// Returns the protocol owned by the trait definition `def`.

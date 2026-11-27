@@ -5,12 +5,14 @@ use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
-use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue, ValueKind};
+use inkwell::values::{
+    BasicMetadataValueEnum, BasicValueEnum, CallSiteValue, FunctionValue, IntValue, ValueKind,
+};
 use seal_def::{DefId, DefKind};
-use seal_hir::Hir;
-use seal_mir::Body;
+use seal_hash::FxHashMap;
+use seal_hir::{Hir, MainDefinition};
+use seal_mir::{Body, LocalId};
 use seal_mono::MonoProgram;
-use seal_symbol::PredefinedSymbol;
 use seal_ty::{Instance, IntTy, TyKind};
 
 use crate::debug::DebugContext;
@@ -18,30 +20,93 @@ use crate::error::{CodegenError, EntryPointError};
 use crate::names;
 use crate::types::TypeMapper;
 
-/// Validates the program's entry point and returns its instance.
+/// How the entry point's return value becomes the process exit status.
+///
+/// This is a code-generation descriptor, not a trait reference: the driver
+/// resolves the contract during type checking and hands code generation a
+/// decision it never has to re-derive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryExit {
+    /// The entry returns `()`; the process exits with `0`.
+    Unit,
+    /// The entry returns `i32`; the process exits with that value.
+    I32,
+    /// The entry returns a value converted by this `into_exit_code` instance.
+    Convert(Instance),
+}
+
+/// The validated entry point and its exit-status contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EntryPoint {
+    /// The monomorphized entry instance the wrapper calls.
+    pub(crate) instance: Instance,
+    /// How the returned value becomes the exit status.
+    pub(crate) exit: EntryExit,
+}
+
+/// The declared functions a process wrapper calls.
+///
+/// Resolving them once keeps the wrapper free of lookups and of the instance
+/// table it no longer needs: the wrapper calls two values, whatever their
+/// symbols are.
+pub(crate) struct WrapperTarget<'ctx> {
+    /// The monomorphized entry body.
+    entry: FunctionValue<'ctx>,
+    /// The resolved `into_exit_code` function, when the contract converts.
+    conversion: Option<FunctionValue<'ctx>>,
+    /// How the returned value becomes the exit status.
+    exit: EntryExit,
+}
+
+impl<'ctx> WrapperTarget<'ctx> {
+    /// Resolves the entry body and its conversion from the declared functions.
+    pub(crate) fn resolve(
+        entry: &EntryPoint,
+        functions: &FxHashMap<Instance, FunctionValue<'ctx>>,
+    ) -> Result<Self, CodegenError> {
+        let body = functions
+            .get(&entry.instance)
+            .copied()
+            .ok_or_else(|| CodegenError::internal("the entry point function was not declared"))?;
+        let conversion = match entry.exit {
+            EntryExit::Convert(instance) => {
+                Some(functions.get(&instance).copied().ok_or_else(|| {
+                    CodegenError::internal("the entry conversion function was not declared")
+                })?)
+            }
+            EntryExit::Unit | EntryExit::I32 => None,
+        };
+        Ok(Self {
+            entry: body,
+            conversion,
+            exit: entry.exit,
+        })
+    }
+}
+
+/// Validates the program's entry point and resolves its exit contract.
 ///
 /// Only executables need an entry point; object and assembly output can be
 /// produced for a file with no `main`. The generic check runs before looking at
 /// the monomorphized body, so a generic `main` is rejected with the entry-point
 /// diagnostic instead of the monomorphizer's instance diagnostic.
-pub(crate) fn validate(hir: &Hir, mono: &MonoProgram) -> Result<Instance, CodegenError> {
-    let main = PredefinedSymbol::Main.symbol();
-    let candidates: Vec<DefId> = hir
-        .definitions()
-        .iter_enumerated()
-        .filter(|(_, definition)| {
-            definition.kind == DefKind::Function
-                && definition.parent.is_none()
-                && definition.name == main
-        })
-        .map(|(id, _)| id)
-        .collect();
-    let definition = match candidates.len() {
-        0 => return Err(CodegenError::EntryPoint(EntryPointError::Missing)),
-        1 => candidates[0],
-        count => return Err(CodegenError::EntryPoint(EntryPointError::Multiple(count))),
+///
+/// `entry_exit` is the contract the driver resolved. `None` keeps the legacy
+/// rule, which accepts `i32` and `()` and rejects every other return type; it
+/// never treats an aggregate as zero.
+pub(crate) fn validate(
+    hir: &Hir,
+    mono: &MonoProgram,
+    entry_exit: Option<EntryExit>,
+) -> Result<EntryPoint, CodegenError> {
+    let definition = match hir.main_definition() {
+        MainDefinition::Found(definition) => definition,
+        MainDefinition::Missing => return Err(CodegenError::EntryPoint(EntryPointError::Missing)),
+        MainDefinition::Multiple(count) => {
+            return Err(CodegenError::EntryPoint(EntryPointError::Multiple(count)));
+        }
     };
-    validate_selected(hir, mono, definition)
+    validate_selected(hir, mono, definition, entry_exit)
 }
 
 /// Validates a function explicitly selected by a project entry path.
@@ -52,7 +117,8 @@ pub(crate) fn validate_selected(
     hir: &Hir,
     mono: &MonoProgram,
     definition: DefId,
-) -> Result<Instance, CodegenError> {
+    entry_exit: Option<EntryExit>,
+) -> Result<EntryPoint, CodegenError> {
     if hir.definitions().get(definition).kind != DefKind::Function {
         return Err(CodegenError::internal(
             "the selected entry point is not a function",
@@ -79,12 +145,90 @@ pub(crate) fn validate_selected(
         )));
     }
     let returns = body.local(Body::return_local()).ty;
-    match hir.ty_ctxt().kind(returns) {
-        TyKind::Unit | TyKind::Int(IntTy::I32) => Ok(instance),
-        other => Err(CodegenError::EntryPoint(EntryPointError::ReturnType(
-            describe(other),
-        ))),
+    let exit = match entry_exit {
+        None => match hir.ty_ctxt().kind(returns) {
+            TyKind::Unit => EntryExit::Unit,
+            TyKind::Int(IntTy::I32) => EntryExit::I32,
+            other => {
+                return Err(CodegenError::EntryPoint(EntryPointError::ReturnType(
+                    describe(other),
+                )));
+            }
+        },
+        // A descriptor that disagrees with the body means type checking and
+        // code generation resolved different contracts. That is a compiler
+        // bug, never a status the user could have written.
+        Some(EntryExit::Unit) => {
+            if !matches!(hir.ty_ctxt().kind(returns), TyKind::Unit) {
+                return Err(CodegenError::internal(
+                    "the entry exit descriptor says `()`, but the entry point returns another type",
+                ));
+            }
+            EntryExit::Unit
+        }
+        Some(EntryExit::I32) => {
+            if !matches!(hir.ty_ctxt().kind(returns), TyKind::Int(IntTy::I32)) {
+                return Err(CodegenError::internal(
+                    "the entry exit descriptor says `i32`, but the entry point returns another type",
+                ));
+            }
+            EntryExit::I32
+        }
+        Some(EntryExit::Convert(conversion)) => {
+            validate_conversion(hir, mono, returns, conversion)?
+        }
+    };
+    Ok(EntryPoint { instance, exit })
+}
+
+/// Validates a resolved `into_exit_code` conversion against the entry body.
+///
+/// The conversion must be present in the monomorphized program, take exactly
+/// the entry point's return value, and produce `i32`. The trait declaration
+/// guarantees the last two for a valid impl; checking them here turns any
+/// divergence into an internal error instead of a malformed call.
+fn validate_conversion(
+    hir: &Hir,
+    mono: &MonoProgram,
+    returns: seal_ty::TyId,
+    conversion: Instance,
+) -> Result<EntryExit, CodegenError> {
+    if matches!(
+        hir.ty_ctxt().kind(returns),
+        TyKind::Unit | TyKind::Int(IntTy::I32)
+    ) {
+        return Err(CodegenError::internal(
+            "the entry conversion descriptor names a scalar entry return",
+        ));
     }
+    let id = mono.id_of(conversion).ok_or_else(|| {
+        CodegenError::internal(
+            "the entry conversion instance is missing from the monomorphized program",
+        )
+    })?;
+    let body = &mono.instance(id).body;
+    if body.arg_count != 1 {
+        return Err(CodegenError::internal(
+            "the entry conversion must take exactly one value",
+        ));
+    }
+    let parameter = body
+        .local(LocalId::from_u32(1).expect("the first parameter is index one"))
+        .ty;
+    if parameter != returns {
+        return Err(CodegenError::internal(
+            "the entry conversion does not take the entry point's return type",
+        ));
+    }
+    if !matches!(
+        hir.ty_ctxt().kind(body.local(Body::return_local()).ty),
+        TyKind::Int(IntTy::I32)
+    ) {
+        return Err(CodegenError::internal(
+            "the entry conversion does not return `i32`",
+        ));
+    }
+    Ok(EntryExit::Convert(conversion))
 }
 
 fn describe(kind: TyKind) -> String {
@@ -119,14 +263,14 @@ pub(crate) const FREESTANDING_ENTRY: &str = "_start";
 
 /// Emits the C `main` wrapper that calls the Seal entry point.
 ///
-/// A Seal `main` returns `i32` or `()`. The wrapper always returns `i32`, so the
-/// process exit status is the language-level result and a unit `main` exits with
-/// zero.
+/// The wrapper always returns `i32`. The status comes from the entry point's
+/// own `i32` result, from zero for a unit entry, or from the resolved
+/// `into_exit_code` conversion.
 pub(crate) fn emit_wrapper<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
-    user_main: FunctionValue<'ctx>,
+    target: &WrapperTarget<'ctx>,
     mapper: &TypeMapper<'ctx>,
     track_caller: bool,
     debug: Option<&DebugContext<'_, 'ctx>>,
@@ -134,25 +278,69 @@ pub(crate) fn emit_wrapper<'ctx>(
     let i32_type = context.i32_type();
     let wrapper_type = i32_type.fn_type(&[], false);
     let wrapper = module.add_function(names::ENTRY_POINT, wrapper_type, Some(Linkage::External));
-    let entry = context.append_basic_block(wrapper, "entry");
-    builder.position_at_end(entry);
+    let entry_block = context.append_basic_block(wrapper, "entry");
+    builder.position_at_end(entry_block);
     if let Some(debug) = debug {
         debug.declare_entry_wrapper(builder, wrapper)?;
     }
     let arguments = entry_arguments(context, module, mapper, track_caller)?;
     let call = builder
-        .build_call(user_main, &arguments, "seal_main_result")
+        .build_call(target.entry, &arguments, "seal_main_result")
         .map_err(|error| {
             CodegenError::internal(format!("cannot build the entry point call: {error:?}"))
         })?;
-    let status = match call.try_as_basic_value() {
-        ValueKind::Basic(BasicValueEnum::IntValue(value)) => value,
-        ValueKind::Basic(_) | ValueKind::Instruction(_) => i32_type.const_zero(),
-    };
+    let status = exit_status(context, builder, call, target)?;
     builder.build_return(Some(&status)).map_err(|error| {
         CodegenError::internal(format!("cannot build the entry point return: {error:?}"))
     })?;
     Ok(())
+}
+
+/// Builds the process exit status from a finished entry point call.
+///
+/// A unit entry exits with zero, an `i32` entry uses its result unchanged, and
+/// a converted entry calls its resolved conversion exactly once with the
+/// returned value. No branch substitutes zero for a value it could not read:
+/// an unexpected shape is an internal error.
+fn exit_status<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    call: CallSiteValue<'ctx>,
+    target: &WrapperTarget<'ctx>,
+) -> Result<IntValue<'ctx>, CodegenError> {
+    let i32_type = context.i32_type();
+    match target.exit {
+        EntryExit::Unit => Ok(i32_type.const_zero()),
+        EntryExit::I32 => match call.try_as_basic_value() {
+            ValueKind::Basic(BasicValueEnum::IntValue(value)) => Ok(value),
+            _ => Err(CodegenError::internal(
+                "the `i32` entry point did not return an integer",
+            )),
+        },
+        EntryExit::Convert(_) => {
+            let ValueKind::Basic(value) = call.try_as_basic_value() else {
+                return Err(CodegenError::internal(
+                    "the entry point returned no value to convert",
+                ));
+            };
+            let function = target.conversion.ok_or_else(|| {
+                CodegenError::internal("the entry conversion function was not declared")
+            })?;
+            let converted = builder
+                .build_call(function, &[value.into()], "seal_exit_status")
+                .map_err(|error| {
+                    CodegenError::internal(format!(
+                        "cannot build the entry conversion call: {error:?}"
+                    ))
+                })?;
+            match converted.try_as_basic_value() {
+                ValueKind::Basic(BasicValueEnum::IntValue(value)) => Ok(value),
+                _ => Err(CodegenError::internal(
+                    "the entry conversion did not return an integer",
+                )),
+            }
+        }
+    }
 }
 
 /// Returns the hidden caller-location arguments of an entry point call.
@@ -180,7 +368,7 @@ pub(crate) fn emit_freestanding_wrapper<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
-    user_entry: FunctionValue<'ctx>,
+    target: &WrapperTarget<'ctx>,
     mapper: &TypeMapper<'ctx>,
     track_caller: bool,
 ) -> Result<(), CodegenError> {
@@ -202,20 +390,17 @@ pub(crate) fn emit_freestanding_wrapper<'ctx>(
     };
     let wrapper_type = context.void_type().fn_type(&[], false);
     let wrapper = module.add_function(FREESTANDING_ENTRY, wrapper_type, Some(Linkage::External));
-    let entry = context.append_basic_block(wrapper, "entry");
-    builder.position_at_end(entry);
+    let entry_block = context.append_basic_block(wrapper, "entry");
+    builder.position_at_end(entry_block);
     let arguments = entry_arguments(context, module, mapper, track_caller)?;
     let call = builder
-        .build_call(user_entry, &arguments, "seal_entry_result")
+        .build_call(target.entry, &arguments, "seal_entry_result")
         .map_err(|error| {
             CodegenError::internal(format!(
                 "cannot build the freestanding entry call: {error:?}"
             ))
         })?;
-    let status = match call.try_as_basic_value() {
-        ValueKind::Basic(BasicValueEnum::IntValue(value)) => value,
-        ValueKind::Basic(_) | ValueKind::Instruction(_) => i32_type.const_zero(),
-    };
+    let status = exit_status(context, builder, call, target)?;
     builder
         .build_call(exit, &[status.into()], "seal_exit")
         .map_err(|error| {

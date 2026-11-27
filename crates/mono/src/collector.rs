@@ -86,11 +86,35 @@ struct Pending {
     chain: Vec<(Instance, Span)>,
 }
 
-/// Collects every instance reachable from the non-generic roots.
+/// Everything one collection reads besides the specializer.
 ///
 /// `pointer_width` is the target's pointer width in bits. A dependent layout
-/// only becomes concrete here, so this is the first phase that can compare an
-/// instance's real size with the target address space.
+/// only becomes concrete during collection, so this is the first phase that can
+/// compare an instance's real size with the target address space.
+pub struct MonoInputs<'a> {
+    /// The lowered program.
+    pub hir: &'a Hir,
+    /// The generic bodies of every function.
+    pub mir: &'a Mir,
+    /// Every evaluated constant, static, and allocation.
+    pub constants: &'a ConstProgram,
+    /// The diagnostic sink.
+    pub dcx: &'a DiagCtxt,
+    /// The symbol interner.
+    pub interner: &'a Interner,
+    /// The target's pointer width in bits.
+    pub pointer_width: u8,
+    /// Instances no body mentions that must still be collected.
+    ///
+    /// An extra root is what a later phase needs but no call reaches, such as
+    /// the generic entry conversion a program selects for its exit status. Each
+    /// root is enqueued with its definition's span, deduplicated against every
+    /// reachable instance, and collects its body, its callees, and its drop
+    /// glue exactly like a root reached from code.
+    pub roots: &'a [Instance],
+}
+
+/// Collects every instance reachable from the non-generic roots.
 pub fn collect(
     hir: &Hir,
     mir: &Mir,
@@ -99,15 +123,24 @@ pub fn collect(
     interner: &Interner,
     pointer_width: u8,
 ) -> MonoProgram {
-    collect_with(
-        hir,
-        mir,
-        constants,
-        dcx,
-        interner,
+    collect_with_and_roots(
+        MonoInputs {
+            hir,
+            mir,
+            constants,
+            dcx,
+            interner,
+            pointer_width,
+            roots: &[],
+        },
         Limits::DEFAULT,
-        pointer_width,
     )
+}
+
+/// Collects every instance reachable from the non-generic roots and the extra
+/// roots `inputs` names.
+pub fn collect_with_roots(inputs: MonoInputs<'_>) -> MonoProgram {
+    collect_with_and_roots(inputs, Limits::DEFAULT)
 }
 
 /// Collects every reachable instance using a caller-provided specializer.
@@ -126,73 +159,66 @@ pub fn collect_with_specializer<F>(
     dcx: &DiagCtxt,
     interner: &Interner,
     pointer_width: u8,
+    specialize: F,
+) -> MonoProgram
+where
+    F: FnMut(Instance, seal_def::DefId, &Body) -> SpecializedBody,
+{
+    collect_with_specializer_and_roots(
+        MonoInputs {
+            hir,
+            mir,
+            constants,
+            dcx,
+            interner,
+            pointer_width,
+            roots: &[],
+        },
+        specialize,
+    )
+}
+
+/// Collects every reachable instance and `roots` using a caller-provided
+/// specializer.
+///
+/// The callback receives the instance, its owning definition, and its generic
+/// MIR body, and must return the concrete body plus its discovery events. Extra
+/// roots are specialized through the same callback, so an incremental caller
+/// keeps one body query per instance.
+pub fn collect_with_specializer_and_roots<F>(
+    inputs: MonoInputs<'_>,
     mut specialize: F,
 ) -> MonoProgram
 where
     F: FnMut(Instance, seal_def::DefId, &Body) -> SpecializedBody,
 {
-    run_collection(
-        Request {
-            hir,
-            mir,
-            constants,
-            dcx,
-            interner,
-            limits: Limits::DEFAULT,
-            pointer_width,
-        },
-        &mut specialize,
-    )
+    run_collection(inputs, Limits::DEFAULT, &mut specialize)
 }
 
-/// Collects with explicit limits, for tests.
-pub(crate) fn collect_with(
-    hir: &Hir,
-    mir: &Mir,
-    constants: &ConstProgram,
-    dcx: &DiagCtxt,
-    interner: &Interner,
-    limits: Limits,
-    pointer_width: u8,
-) -> MonoProgram {
-    run_collection(
-        Request {
-            hir,
-            mir,
-            constants,
-            dcx,
-            interner,
-            limits,
-            pointer_width,
-        },
-        &mut |instance, _owner, body| substitute::specialize(hir, dcx, interner, body, instance),
-    )
-}
-
-/// Everything one collection needs besides the specializer.
-struct Request<'a> {
-    hir: &'a Hir,
-    mir: &'a Mir,
-    constants: &'a ConstProgram,
-    dcx: &'a DiagCtxt,
-    interner: &'a Interner,
-    limits: Limits,
-    pointer_width: u8,
+/// Collects with explicit limits and extra roots, for tests.
+pub(crate) fn collect_with_and_roots(inputs: MonoInputs<'_>, limits: Limits) -> MonoProgram {
+    let MonoInputs {
+        hir, dcx, interner, ..
+    } = inputs;
+    run_collection(inputs, limits, &mut |instance, _owner, body| {
+        substitute::specialize(hir, dcx, interner, body, instance)
+    })
 }
 
 fn run_collection(
-    request: Request<'_>,
+    inputs: MonoInputs<'_>,
+    limits: Limits,
     specialize: &mut dyn FnMut(Instance, seal_def::DefId, &Body) -> SpecializedBody,
 ) -> MonoProgram {
-    let Request {
+    let MonoInputs {
         hir,
         mir,
         constants,
         dcx,
         interner,
-        limits,
         pointer_width,
-    } = request;
+        roots,
+    } = inputs;
     let mut collector = Collector {
         specialize,
         hir,
@@ -202,6 +228,7 @@ fn run_collection(
         interner,
         limits,
         pointer_width,
+        roots,
         ids: FxHashMap::default(),
         queue: VecDeque::new(),
         bodies: Vec::new(),
@@ -220,6 +247,7 @@ fn run_collection(
         glue_ids: FxHashMap::default(),
     };
     collector.seed_roots();
+    collector.seed_extra_roots();
     while let Some(pending) = collector.queue.pop_front() {
         collector.process(pending);
     }
@@ -235,6 +263,8 @@ struct Collector<'a> {
     limits: Limits,
     /// The target's pointer width in bits, used for concrete layout checks.
     pointer_width: u8,
+    /// Instances the caller names explicitly, collected after the free roots.
+    roots: &'a [Instance],
     specialize: &'a mut dyn FnMut(Instance, seal_def::DefId, &Body) -> SpecializedBody,
     ids: FxHashMap<Instance, InstanceId>,
     queue: VecDeque<Pending>,
@@ -282,6 +312,19 @@ impl Collector<'_> {
             let instance = Instance::new(owner, self.hir.ty_ctxt().empty_substs());
             let span = self.hir.definitions().get(owner).span;
             self.enqueue(instance, 0, vec![(instance, span)], span);
+        }
+    }
+
+    /// Enqueues the instances the caller named explicitly.
+    ///
+    /// Each root carries its definition's span, so a diagnostic about a root
+    /// points at the declaration the caller selected rather than at a call
+    /// site. [`Collector::enqueue`] deduplicates, so a root that a body already
+    /// reached adds nothing.
+    fn seed_extra_roots(&mut self) {
+        for instance in self.roots {
+            let span = self.hir.definitions().get(instance.def).span;
+            self.enqueue(*instance, 0, vec![(*instance, span)], span);
         }
     }
 

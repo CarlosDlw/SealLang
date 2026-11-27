@@ -15,11 +15,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use seal_codegen::{CodegenError, CodegenInput, CodegenOptions, Emit, HarnessKind};
+use seal_codegen::{CodegenError, CodegenInput, CodegenOptions, Emit, EntryExit, HarnessKind};
 use seal_def::{PackageId, PackageInstanceId};
 use seal_hir::{
-    CfgEnvironment, ModulePath, PackagePlan, PackagePlanDependency, PackagePlanEntry,
-    PackagePlanFile,
+    CfgEnvironment, MainDefinition, ModulePath, PackagePlan, PackagePlanDependency,
+    PackagePlanEntry, PackagePlanFile,
 };
 use seal_index::Idx;
 use seal_session::{OptLevel, Options, Session};
@@ -76,6 +76,11 @@ struct CompileRequest<'a> {
     links: LinkOptions,
     harness: Option<HarnessKind>,
     cfg: CfgEnvironment,
+    /// Whether to resolve the entry exit contract before monomorphization.
+    ///
+    /// The legacy helpers leave this off, so they keep exercising the
+    /// historical `i32`/`()` acceptance path.
+    resolve_entry_return: bool,
 }
 
 /// The minimal `core::ptr` module that exports `drop_in_place`.
@@ -117,6 +122,35 @@ pub(crate) fn compile_with_links(
         links,
         harness: None,
         cfg: CfgEnvironment::default(),
+        resolve_entry_return: false,
+    })
+}
+
+/// Compiles `source` after resolving the entry point's exit contract.
+///
+/// This is the path a real build takes: type checking resolves the contract,
+/// the conversion becomes a monomorphization root, and code generation receives
+/// the resolved descriptor instead of deciding from the return type alone.
+pub(crate) fn compile_with_entry_return(
+    source: &str,
+    output: &Path,
+    emit: Emit,
+    opt_level: OptLevel,
+    debug_info: bool,
+) -> Result<(), CodegenError> {
+    compile_for_target_with_runtime_and_links(CompileRequest {
+        source,
+        core: None,
+        output,
+        emit,
+        opt_level,
+        debug_info,
+        target: seal_target::host_triple(),
+        runtime_archive: None,
+        links: LinkOptions::default(),
+        harness: None,
+        cfg: CfgEnvironment::default(),
+        resolve_entry_return: true,
     })
 }
 
@@ -141,6 +175,7 @@ pub(crate) fn compile_with_core(
         links: LinkOptions::default(),
         harness: None,
         cfg: CfgEnvironment::default(),
+        resolve_entry_return: false,
     })
 }
 
@@ -167,6 +202,7 @@ pub(crate) fn compile_harness(
             bench: matches!(harness, HarnessKind::Bench),
             ..CfgEnvironment::default()
         },
+        resolve_entry_return: false,
     })
 }
 
@@ -222,6 +258,7 @@ pub(crate) fn compile_for_target_with_runtime(
         links: LinkOptions::default(),
         harness: None,
         cfg: CfgEnvironment::default(),
+        resolve_entry_return: false,
     })
 }
 
@@ -240,6 +277,7 @@ fn compile_for_target_with_runtime_and_links(
         links,
         harness,
         cfg,
+        resolve_entry_return,
     } = request;
     let session = Session::new(Options {
         target,
@@ -320,6 +358,45 @@ fn compile_for_target_with_runtime_and_links(
     );
     assert!(!session.diag().has_errors(), "type checking failed");
 
+    let entry_exit = if resolve_entry_return {
+        let definition = match hir.main_definition() {
+            MainDefinition::Found(definition)
+                if hir.flattened_generics(definition).is_empty()
+                    && hir
+                        .body_of(definition)
+                        .is_some_and(|body| body.params.is_empty()) =>
+            {
+                Some(definition)
+            }
+            _ => None,
+        };
+        let resolved = definition.and_then(|definition| {
+            seal_typeck::check_entry_return(
+                &hir,
+                session.diag(),
+                session.interner(),
+                session.target().pointer_width(),
+                &typeck,
+                definition,
+            )
+        });
+        assert!(
+            !session.diag().has_errors(),
+            "entry return resolution failed"
+        );
+        resolved.map(|entry_return| match entry_return {
+            seal_typeck::EntryReturn::Unit => EntryExit::Unit,
+            seal_typeck::EntryReturn::I32 => EntryExit::I32,
+            seal_typeck::EntryReturn::Convert(instance) => EntryExit::Convert(instance),
+        })
+    } else {
+        None
+    };
+    let extra_roots: Vec<seal_ty::Instance> = match entry_exit {
+        Some(EntryExit::Convert(instance)) => vec![instance],
+        _ => Vec::new(),
+    };
+
     let mut mir = seal_mir::lower(&hir, &typeck);
     mir.validate()
         .expect("MIR lowering preserves its invariants");
@@ -346,14 +423,15 @@ fn compile_for_target_with_runtime_and_links(
     // reported by collection and then surfaces through entry-point validation,
     // which is exactly what the entry-point test exercises. Every successful
     // test still asserts the code generation result below.
-    let mono = seal_mono::collect(
-        &hir,
-        &mir,
-        &constants,
-        session.diag(),
-        session.interner(),
-        session.target().pointer_width(),
-    );
+    let mono = seal_mono::collect_with_roots(seal_mono::MonoInputs {
+        hir: &hir,
+        mir: &mir,
+        constants: &constants,
+        dcx: session.diag(),
+        interner: session.interner(),
+        pointer_width: session.target().pointer_width(),
+        roots: &extra_roots,
+    });
     if !session.diag().has_errors() {
         mono.validate(&hir)
             .expect("monomorphization preserves its invariants");
@@ -371,6 +449,7 @@ fn compile_for_target_with_runtime_and_links(
             target: session.target(),
             file,
             noalias_functions: aliasing.noalias_functions(),
+            entry_exit,
         },
         &CodegenOptions {
             emit,

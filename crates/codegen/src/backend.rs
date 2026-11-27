@@ -33,7 +33,7 @@ use crate::artifact;
 use crate::const_value::ConstValues;
 use crate::constant::Constants;
 use crate::debug::DebugContext;
-use crate::entry;
+use crate::entry::{self, EntryExit};
 use crate::error::CodegenError;
 use crate::function::FunctionRequest;
 use crate::global::Globals;
@@ -75,6 +75,13 @@ pub struct CodegenInput<'a> {
     ///
     /// [`AliasingFacts`]: seal_borrowck::AliasingFacts
     pub noalias_functions: &'a FxHashSet<DefId>,
+    /// The exit-status contract the driver resolved for the entry point.
+    ///
+    /// `None` is for callers without an entry point (libraries, `seal check`,
+    /// direct code generation tests). It keeps the legacy rule: `i32` and `()`
+    /// are accepted and every other return type is `E6001`. It never treats an
+    /// aggregate as zero.
+    pub entry_exit: Option<EntryExit>,
 }
 
 /// The artifact produced by a successful code generation request.
@@ -164,8 +171,13 @@ pub fn emit(input: CodegenInput<'_>, options: &CodegenOptions) -> Result<Artifac
         || options.emit == Emit::Mono
     {
         match options.entry {
-            Some(definition) => Some(entry::validate_selected(input.hir, input.mono, definition)?),
-            None => match entry::validate(input.hir, input.mono) {
+            Some(definition) => Some(entry::validate_selected(
+                input.hir,
+                input.mono,
+                definition,
+                input.entry_exit,
+            )?),
+            None => match entry::validate(input.hir, input.mono, input.entry_exit) {
                 Ok(entry) => Some(entry),
                 // A library mono artifact has no entry; an executable mono
                 // artifact must still fail when `main` is missing.
@@ -316,13 +328,14 @@ pub fn emit(input: CodegenInput<'_>, options: &CodegenOptions) -> Result<Artifac
             kind,
         )?;
     } else if let Some(entry_point) = entry_point {
-        let track_caller = input.hir.is_track_caller(entry_point.def);
+        let track_caller = input.hir.is_track_caller(entry_point.instance.def);
+        let target = entry::WrapperTarget::resolve(&entry_point, &functions)?;
         if options.runtime == RuntimePolicy::None {
             entry::emit_freestanding_wrapper(
                 &context,
                 &module,
                 &builder,
-                functions[&entry_point],
+                &target,
                 &mapper,
                 track_caller,
             )?;
@@ -331,7 +344,7 @@ pub fn emit(input: CodegenInput<'_>, options: &CodegenOptions) -> Result<Artifac
                 &context,
                 &module,
                 &builder,
-                functions[&entry_point],
+                &target,
                 &mapper,
                 track_caller,
                 debug.as_ref(),

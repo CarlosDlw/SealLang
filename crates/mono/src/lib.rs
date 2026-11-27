@@ -2,10 +2,11 @@
 //!
 //! A *monomorphic instance* is one function together with one complete list of
 //! type arguments. The collector starts at every non-generic function, walks
-//! each body's calls, and records every reachable instance exactly once. A call
-//! through a trait bound is resolved here: the concrete self type and trait
-//! arguments select the unique implementation, and the call becomes a direct
-//! call to that impl method's instance.
+//! each body's calls, and records every reachable instance exactly once, then
+//! adds any extra roots the caller names. A call through a trait bound is
+//! resolved here: the concrete self type and trait arguments select the unique
+//! implementation, and the call becomes a direct call to that impl method's
+//! instance.
 //!
 //! Vtables are collected from the same specialized bodies. One [`MonoVTable`]
 //! exists per distinct concrete pointee and principal trait; its entries are
@@ -55,8 +56,8 @@ pub use seal_ty::Instance;
 use seal_ty::{TyCtxt, TyId};
 
 pub use collector::{
-    MAX_DEPTH, MAX_GLUE_DEPTH, MAX_GLUES, MAX_INSTANCES, MAX_VTABLES, MonoItem, collect,
-    collect_with_specializer,
+    MAX_DEPTH, MAX_GLUE_DEPTH, MAX_GLUES, MAX_INSTANCES, MAX_VTABLES, MonoInputs, MonoItem,
+    collect, collect_with_roots, collect_with_specializer, collect_with_specializer_and_roots,
 };
 pub use drop::{DropGlue, DropGlueEntry, GlueChildren};
 pub use error::MonoError;

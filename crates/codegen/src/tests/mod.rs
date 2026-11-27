@@ -5,6 +5,7 @@ mod closures;
 mod defaults;
 mod drop_glue;
 mod dyn_types;
+mod entry;
 mod externs;
 mod fat_pointers;
 mod generics;

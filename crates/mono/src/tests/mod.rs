@@ -10,6 +10,7 @@ mod modules;
 mod owned_views;
 mod protocols;
 mod raw_views;
+mod roots;
 mod sized;
 mod support;
 mod unions;

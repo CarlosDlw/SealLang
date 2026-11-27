@@ -55,9 +55,12 @@ for `Result::Ok`. `ok` discards the error and drops it when the result is
 with the `ControlFlow::Continue` payload or calls `from_residual` with the
 `ControlFlow::Break` marker and returns early. The early return runs the same
 scope drops as a written `return`, and `?` inside a closure exits that closure,
-not the enclosing function. `?` is not supported as a `main`, test, or benchmark
-return path; put the fallible work in a helper that returns the carrier. A
-constant context cannot use `?` (`E3113`). Selection and diagnostic codes are
+not the enclosing function. `?` propagates in `main` when the entry returns a
+carrier, so a `main` returning `Result<(), E>` can use it directly; a `main`
+returning `i32` or `()` cannot convert a residual (`E3112`). A test or benchmark
+function must return `()`, so `?` has no destination there: put the fallible
+work in a helper that returns the carrier. A constant context cannot use `?`
+(`E3113`). Selection and diagnostic codes are
 specified in
 [`../../spec/static-semantics.md`](../../spec/static-semantics.md#s75-postfix-propagation).
 

@@ -37,10 +37,13 @@ struct TryCandidate {
     span: Option<Span>,
 }
 
-/// The entry-point context that cannot host a propagation.
+/// The harness entry context that cannot host a propagation.
+///
+/// A test or benchmark entry must return `()`, so it has no destination that
+/// could accept a residual. The process entry is different: `main` may return a
+/// carrier, and propagation there is checked like any other function.
 #[derive(Clone, Copy)]
 enum TryEntry {
-    Main,
     Test,
     Bench,
 }
@@ -408,15 +411,14 @@ impl Checker<'_> {
         ))
     }
 
-    /// Returns the entry point that owns the current body, when it cannot
+    /// Returns the harness entry that owns the current body, when it cannot
     /// propagate. A closure inside an entry point is its own destination.
     fn try_entry(&self) -> Option<TryEntry> {
         if self.current_closure.is_some() {
             return None;
         }
         let owner = self.owner?;
-        let data = self.hir.definitions().get(owner);
-        if data.kind != DefKind::Function {
+        if self.hir.definitions().get(owner).kind != DefKind::Function {
             return None;
         }
         if self.hir.is_test(owner) {
@@ -425,10 +427,26 @@ impl Checker<'_> {
         if self.hir.definitions().is_bench(owner) {
             return Some(TryEntry::Bench);
         }
-        if data.parent.is_none() && self.interner.resolve(data.name) == "main" {
-            return Some(TryEntry::Main);
-        }
         None
+    }
+
+    /// Returns whether the current body is the process entry point.
+    ///
+    /// The entry propagates like any other function, so its return type must
+    /// convert the residual. When it does not, the help names the entry's own
+    /// option instead of a trait implementation the user cannot add to a
+    /// scalar.
+    fn in_process_entry(&self) -> bool {
+        if self.current_closure.is_some() {
+            return false;
+        }
+        let Some(owner) = self.owner else {
+            return false;
+        };
+        let data = self.hir.definitions().get(owner);
+        data.kind == DefKind::Function
+            && data.parent.is_none()
+            && self.interner.resolve(data.name) == "main"
     }
 
     fn report_const_try(&self, span: Span) {
@@ -455,10 +473,6 @@ impl Checker<'_> {
 
     fn report_entry_try(&self, entry: TryEntry, span: Span) {
         let (message, help) = match entry {
-            TryEntry::Main => (
-                "`?` cannot be used in `main`",
-                "move the fallible work into a function that returns the carrier, and match the carrier in `main`",
-            ),
             TryEntry::Test => (
                 "`?` cannot be used in a `@test` or `test func`",
                 "move the fallible work into a helper that returns the carrier, then match or assert the result in the test",
@@ -500,14 +514,21 @@ impl Checker<'_> {
     fn report_missing_from_residual(&self, destination: TyId, residual: TyId, span: Span) {
         let destination = self.ty_text(destination);
         let residual = self.ty_text(residual);
+        let help = if self.in_process_entry() {
+            format!(
+                "make `main` return a carrier that converts `{residual}`, such as `Result<T, E>`, or convert explicitly with `map_err`/`ok_or`/`ok`"
+            )
+        } else {
+            format!(
+                "implement `FromResidual<{residual}>` for `{destination}`, or convert explicitly with `map_err`/`ok_or`/`ok`"
+            )
+        };
         self.error(
             codes::E3112,
             span,
             format!("`?` cannot convert `{residual}` into `{destination}`"),
         )
-        .help(format!(
-            "implement `FromResidual<{residual}>` for `{destination}`, or convert explicitly with `map_err`/`ok_or`/`ok`"
-        ))
+        .help(help)
         .emit();
     }
 

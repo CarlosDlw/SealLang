@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 use std::sync::Arc;
 
-use seal_codegen::{CodegenInput, CodegenOptions, Emit};
-use seal_def::{DefId, PackageId, PackageInstanceId};
+use seal_codegen::{CodegenInput, CodegenOptions, Emit, EntryExit};
+use seal_def::{DefId, DefKind, PackageId, PackageInstanceId};
 use seal_index::Idx;
 use seal_metadata::read_archive_file;
-use seal_plan::CompilePlan;
+use seal_plan::{BuildMode, CompilePlan};
 use seal_session::Session;
 use seal_target::host_triple;
 
@@ -1109,6 +1109,41 @@ fn compile_hir(
         body_dependencies.push(Some(dependency));
     }
 
+    // The entry's exit contract is resolved once, here: monomorphization needs
+    // the conversion as an explicit root no body mentions, and code generation
+    // must never solve a trait. A definition that is not a plain function is
+    // left to the code generator's entry validation, so its diagnostic is not
+    // masked by a return-type error.
+    let plan_kind = plan.map(|plan| plan.metadata.kind.as_str());
+    let harness = matches!(plan_kind, Some("test" | "bench"));
+    // A project check runs the same front end as a build but writes no wrapper,
+    // so it keeps its historical behavior and never rejects an entry return the
+    // build would reject.
+    let checking = matches!(&request, Request::Check)
+        || plan.is_some_and(|plan| plan.mode == BuildMode::Check);
+    // Only output with a process entry point resolves the contract: only then
+    // is a wrapper emitted and the conversion needed as a root.
+    let needs_entry = !harness
+        && !checking
+        && (entry.is_some()
+            || matches!(
+                &request,
+                Request::Build { emit, .. } if matches!(emit, Emit::Executable | Emit::Mono)
+            ));
+    let entry_exit = if needs_entry {
+        let resolved = resolve_entry_exit(session, hir, &typeck, entry);
+        if session.diag().error_count() != errors {
+            return;
+        }
+        resolved
+    } else {
+        None
+    };
+    let extra_roots: Vec<seal_ty::Instance> = match entry_exit {
+        Some(EntryExit::Convert(instance)) => vec![instance],
+        _ => Vec::new(),
+    };
+
     let mut mir_dependencies = Vec::with_capacity(hir.bodies().len());
     let mut mir = session.profiler().time("mir", || {
         let mut mir = seal_mir::Mir::new();
@@ -1195,13 +1230,16 @@ fn compile_hir(
         declarations_dependency: declarations.dependency.clone(),
     };
     let mono = session.profiler().time("mono", || {
-        seal_mono::collect_with_specializer(
-            hir,
-            &mir,
-            &program,
-            session.diag(),
-            session.interner(),
-            session.target().pointer_width(),
+        seal_mono::collect_with_specializer_and_roots(
+            seal_mono::MonoInputs {
+                hir,
+                mir: &mir,
+                constants: &program,
+                dcx: session.diag(),
+                interner: session.interner(),
+                pointer_width: session.target().pointer_width(),
+                roots: &extra_roots,
+            },
             |instance, owner, body| {
                 let mir_dependency = hir
                     .body_id_of(owner)
@@ -1306,7 +1344,7 @@ fn compile_hir(
         search_paths: link.search_paths.clone(),
         link_args,
         entry,
-        harness: match plan.map(|plan| plan.metadata.kind.as_str()) {
+        harness: match plan_kind {
             Some("test") => Some(seal_codegen::HarnessKind::Test),
             Some("bench") => Some(seal_codegen::HarnessKind::Bench),
             _ => None,
@@ -1325,6 +1363,7 @@ fn compile_hir(
         target: session.target(),
         file: file_id,
         noalias_functions: aliasing.noalias_functions(),
+        entry_exit,
     };
     let result = session
         .profiler()
@@ -1338,6 +1377,57 @@ fn compile_hir(
     {
         session.diag().bug(error);
     }
+}
+
+/// Resolves the entry point's exit contract.
+///
+/// `E6001` is reported at the entry definition when its return type has no
+/// usable conversion; the caller decides whether that ends the pipeline.
+fn resolve_entry_exit(
+    session: &Session,
+    hir: &seal_hir::Hir,
+    typeck: &seal_typeck::TypeckResults,
+    entry: Option<DefId>,
+) -> Option<EntryExit> {
+    let definition = match entry {
+        Some(definition) => Some(definition),
+        None => match hir.main_definition() {
+            seal_hir::MainDefinition::Found(definition) => Some(definition),
+            seal_hir::MainDefinition::Missing | seal_hir::MainDefinition::Multiple(_) => None,
+        },
+    };
+    let entry_return = session.profiler().time("entry-return", || {
+        definition
+            .filter(|definition| entry_is_resolvable(hir, *definition))
+            .and_then(|definition| {
+                seal_typeck::check_entry_return(
+                    hir,
+                    session.diag(),
+                    session.interner(),
+                    session.target().pointer_width(),
+                    typeck,
+                    definition,
+                )
+            })
+    });
+    entry_return.map(|entry_return| match entry_return {
+        seal_typeck::EntryReturn::Unit => EntryExit::Unit,
+        seal_typeck::EntryReturn::I32 => EntryExit::I32,
+        seal_typeck::EntryReturn::Convert(instance) => EntryExit::Convert(instance),
+    })
+}
+
+/// Returns whether an entry definition's return contract can be resolved.
+///
+/// A definition that is not a function, declares generic parameters, or takes
+/// parameters is reported by the code generator's entry validation. Resolving
+/// its return type first would mask that diagnostic with a cascading one.
+fn entry_is_resolvable(hir: &seal_hir::Hir, definition: DefId) -> bool {
+    hir.definitions().get(definition).kind == DefKind::Function
+        && hir.flattened_generics(definition).is_empty()
+        && hir
+            .body_of(definition)
+            .is_some_and(|body| body.params.is_empty())
 }
 
 /// Writes the libraries named by `link` directives for a later link action.

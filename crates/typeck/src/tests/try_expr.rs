@@ -414,7 +414,7 @@ fn an_unconstrained_protocol_output_is_e3116() {
 }
 
 #[test]
-fn propagation_in_main_is_e3112_with_the_dedicated_help() {
+fn propagation_in_main_requires_a_carrier_destination() {
     let source = with_stubs(
         "func main() -> i32 { \
              let output = Option::Some(1)?; \
@@ -422,8 +422,19 @@ fn propagation_in_main_is_e3112_with_the_dedicated_help() {
          }",
     );
     let (fixture, _, _) = check_errors(&source);
-    fixture.expect("E3112", "cannot be used in `main`");
-    fixture.expect_help("E3112", "move the fallible work into a function");
+    fixture.expect("E3112", "cannot convert `NoneError` into `i32`");
+    fixture.expect_help("E3112", "make `main` return a carrier");
+}
+
+#[test]
+fn propagation_in_main_into_a_carrier_is_accepted() {
+    let source = with_stubs(
+        "func main() -> Result<i32, NoneError> { \
+             let output = Option::Some(1)?; \
+             Result::Ok(output) \
+         }",
+    );
+    check_clean(&source);
 }
 
 #[test]

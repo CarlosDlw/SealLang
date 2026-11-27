@@ -180,6 +180,19 @@ pub(crate) fn build_module<'ctx>(
     context: &'ctx Context,
     debug_info: bool,
 ) -> Module<'ctx> {
+    build_module_with_entry(compiled, context, debug_info, None)
+}
+
+/// Builds the module and, when `entry` is given, the process entry wrapper.
+///
+/// The wrapper is the only place that reads the exit contract, so a test that
+/// inspects it must build exactly the module a real build produces.
+pub(crate) fn build_module_with_entry<'ctx>(
+    compiled: &'ctx Compiled,
+    context: &'ctx Context,
+    debug_info: bool,
+    entry: Option<crate::EntryExit>,
+) -> Module<'ctx> {
     let module = context.create_module("test");
     let mapper = crate::types::TypeMapper::new(
         context,
@@ -329,6 +342,22 @@ pub(crate) fn build_module<'ctx>(
         .lower()
         .expect("a body lowers");
     }
+    if let Some(exit) = entry {
+        let entry_point = crate::entry::validate(&compiled.hir, &compiled.mono, Some(exit))
+            .expect("the resolved entry validates");
+        let target = crate::entry::WrapperTarget::resolve(&entry_point, &functions)
+            .expect("the entry functions are declared");
+        crate::entry::emit_wrapper(
+            context,
+            &module,
+            &builder,
+            &target,
+            &mapper,
+            compiled.hir.is_track_caller(entry_point.instance.def),
+            debug.as_ref(),
+        )
+        .expect("the entry wrapper emits");
+    }
     if let Some(debug) = &debug {
         debug.finalize();
     }
@@ -339,6 +368,14 @@ pub(crate) fn build_module<'ctx>(
 pub(crate) fn lowered_module_ir(compiled: &Compiled) -> String {
     let context = Context::create();
     let module = build_module(compiled, &context, false);
+    module.print_to_string().to_string()
+}
+
+/// Returns the module IR with the process entry wrapper for a resolved exit
+/// contract.
+pub(crate) fn lowered_entry_module_ir(compiled: &Compiled, entry: crate::EntryExit) -> String {
+    let context = Context::create();
+    let module = build_module_with_entry(compiled, &context, false, Some(entry));
     module.print_to_string().to_string()
 }
 

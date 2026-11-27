@@ -11,9 +11,10 @@ use seal_mir::Mir;
 use seal_span::{FileName, SourceFile, SourceMap};
 use seal_symbol::{Interner, Symbol};
 use seal_ty::AdtId;
+use seal_ty::Instance;
 
 use crate::MonoProgram;
-use crate::collector::{Limits, collect_with};
+use crate::collector::{Limits, MonoInputs, collect_with_and_roots};
 
 #[derive(Clone, Default)]
 struct Recording(Arc<Mutex<Vec<Diagnostic>>>);
@@ -159,7 +160,7 @@ impl Fixture {
 
     /// Runs the front end and collection with explicit limits.
     pub(crate) fn lower_with(&self, limits: Limits) -> (Hir, Mir, MonoProgram) {
-        let (hir, mir, _constants, program) = self.collect(limits, &[]);
+        let (hir, mir, _constants, program) = self.collect(limits, &[], &[]);
         (hir, mir, program)
     }
 
@@ -168,7 +169,7 @@ impl Fixture {
         &self,
         limits: Limits,
     ) -> (Hir, Mir, seal_const_eval::ConstProgram, MonoProgram) {
-        self.collect(limits, &[])
+        self.collect(limits, &[], &[])
     }
 
     /// Collects after registering a destructor for each named aggregate.
@@ -181,7 +182,7 @@ impl Fixture {
         &self,
         destructors: &[(&str, &str)],
     ) -> (Hir, Mir, MonoProgram) {
-        let (hir, mir, _constants, program) = self.collect(Limits::DEFAULT, destructors);
+        let (hir, mir, _constants, program) = self.collect(Limits::DEFAULT, destructors, &[]);
         (hir, mir, program)
     }
 
@@ -191,16 +192,13 @@ impl Fixture {
         limits: Limits,
         destructors: &[(&str, &str)],
     ) -> (Hir, Mir, MonoProgram) {
-        let (hir, mir, _constants, program) = self.collect(limits, destructors);
+        let (hir, mir, _constants, program) = self.collect(limits, destructors, &[]);
         (hir, mir, program)
     }
 
-    /// Runs the front end, elaboration, constant evaluation, and collection.
-    fn collect(
-        &self,
-        limits: Limits,
-        destructors: &[(&str, &str)],
-    ) -> (Hir, Mir, seal_const_eval::ConstProgram, MonoProgram) {
+    /// Runs the front end, elaboration, and constant evaluation without
+    /// collection.
+    fn analyze(&self, destructors: &[(&str, &str)]) -> (Hir, Mir, seal_const_eval::ConstProgram) {
         let hir = self.lower_hir();
         for (aggregate, destructor) in destructors {
             let adt = self.aggregate(&hir, aggregate);
@@ -221,16 +219,55 @@ impl Fixture {
         mir.validate_with(&hir)
             .expect("drop elaboration maintains the MIR invariants");
         let constants = seal_const_eval::evaluate(&hir, &mir, &self.dcx, &self.interner, 64);
-        let program = collect_with(
-            &hir,
-            &mir,
-            &constants,
-            &self.dcx,
-            &self.interner,
-            limits,
-            self.pointer_width,
-        );
+        (hir, mir, constants)
+    }
+
+    /// Runs the front end, elaboration, constant evaluation, and collection.
+    fn collect(
+        &self,
+        limits: Limits,
+        destructors: &[(&str, &str)],
+        roots: &[Instance],
+    ) -> (Hir, Mir, seal_const_eval::ConstProgram, MonoProgram) {
+        let (hir, mir, constants) = self.analyze(destructors);
+        let program = collect_with_and_roots(self.inputs(&hir, &mir, &constants, roots), limits);
         (hir, mir, constants, program)
+    }
+
+    /// Builds the collection inputs for one front end and one set of roots.
+    fn inputs<'a>(
+        &'a self,
+        hir: &'a Hir,
+        mir: &'a Mir,
+        constants: &'a seal_const_eval::ConstProgram,
+        roots: &'a [Instance],
+    ) -> MonoInputs<'a> {
+        MonoInputs {
+            hir,
+            mir,
+            constants,
+            dcx: &self.dcx,
+            interner: &self.interner,
+            pointer_width: self.pointer_width,
+            roots,
+        }
+    }
+
+    /// Collects twice from one front end: without extra roots and with them.
+    ///
+    /// The root instances are derived from the same HIR, so the two programs
+    /// differ only in the roots the caller named.
+    pub(crate) fn collect_with_and_without_roots(
+        &self,
+        roots: impl FnOnce(&Hir) -> Vec<Instance>,
+    ) -> (Hir, MonoProgram, MonoProgram) {
+        let (hir, mir, constants) = self.analyze(&[]);
+        let roots = roots(&hir);
+        let without =
+            collect_with_and_roots(self.inputs(&hir, &mir, &constants, &[]), Limits::DEFAULT);
+        let with =
+            collect_with_and_roots(self.inputs(&hir, &mir, &constants, &roots), Limits::DEFAULT);
+        (hir, without, with)
     }
 
     /// Returns the aggregate declared with `name`.
