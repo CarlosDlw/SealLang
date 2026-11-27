@@ -40,6 +40,77 @@ impl DerefMut for Wrapper { \
     func deref_mut(self: *mut Wrapper) -> *mut i32 { &mut (*self).value } \
 }";
 
+const CONTENT: &str = "\
+struct Content { value: i32 } \
+impl Content { \
+    func read(self: *Content) -> i32 { (*self).value } \
+    func bump(self: *mut Content) { (*self).value += 1; } \
+}";
+
+const WRAPPER_CONTENT_MUT: &str = "\
+struct Wrapper { content: Content } \
+impl Deref for Wrapper { \
+    type Target = Content; \
+    func deref(self: *Wrapper) -> *Content { &(*self).content } \
+} \
+impl DerefMut for Wrapper { \
+    func deref_mut(self: *mut Wrapper) -> *mut Content { &mut (*self).content } \
+}";
+
+#[test]
+fn autoderef_calls_a_target_method_at_o0_and_o2() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 42 }} }}; \
+             wrapper.read() \
+         }}"
+    );
+    assert_result(&source, 42, "autoderef-read");
+}
+
+#[test]
+fn autoderef_calls_deref_mut_for_a_target_mutation_at_o0_and_o2() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() -> i32 {{ \
+             let mut wrapper = Wrapper {{ content: Content {{ value: 41 }} }}; \
+             wrapper.bump(); \
+             wrapper.read() \
+         }}"
+    );
+    assert_result(&source, 42, "autoderef-write");
+}
+
+#[test]
+fn a_value_layer_method_wins_over_a_same_named_target_method_at_o0_and_o2() {
+    let source = "\
+        struct Content { value: i32 } \
+        impl Content { func read(self: *Content) -> i32 { 99 } } \
+        struct Box { content: Content } \
+        impl Box { func read(self: *Box) -> i32 { (*self).content.value } } \
+        impl Deref for Box { \
+            type Target = Content; \
+            func deref(self: *Box) -> *Content { &(*self).content } \
+        } \
+        func main() -> i32 { \
+            let boxed = Box { content: Content { value: 42 } }; \
+            boxed.read() \
+        }";
+    assert_result(source, 42, "autoderef-shadow");
+}
+
+#[test]
+fn autoderef_works_for_a_generic_deref_bound_at_o0_and_o2() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} \
+         func call<T: Deref<Target = Content>>(value: *T) -> i32 {{ value.read() }} \
+         func main() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 42 }} }}; \
+             call(&wrapper) \
+         }}"
+    );
+    assert_result(&source, 42, "autoderef-generic");
+}
+
 #[test]
 fn the_deref_operator_reads_and_writes_at_o0_and_o2() {
     let source = format!(

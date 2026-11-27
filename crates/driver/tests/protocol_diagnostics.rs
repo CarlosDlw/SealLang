@@ -152,6 +152,143 @@ func main() -> Payload {
 }
 
 #[test]
+fn box_autoderef_resolves_a_target_method() {
+    let file = SourceFile::new(
+        "box-autoderef",
+        r#"use std::boxed::Box;
+
+struct Content { value: i32 }
+impl Content {
+  func read(self: *Content) -> i32 { (*self).value }
+}
+
+func main() -> i32 {
+  let boxed = match Box::new(Content { value: 42 }) {
+    Result::Ok(value) => value,
+    Result::Err(_) => { return 1; }
+  };
+  boxed.read()
+}
+"#,
+    );
+    let output = file.check();
+    assert!(
+        output.status.success(),
+        "Box autoderef must resolve the target method: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_box_inherent_method_wins_over_a_same_named_target_method() {
+    let file = SourceFile::new(
+        "box-autoderef-shadow",
+        r#"use std::boxed::Box;
+
+struct Content { value: i32 }
+impl Content {
+  func as_ref(self: *Content) -> bool { true }
+}
+
+func main() -> i32 {
+  let boxed = match Box::new(Content { value: 42 }) {
+    Result::Ok(value) => value,
+    Result::Err(_) => { return 1; }
+  };
+  let view = boxed.as_ref();
+  (*view).value
+}
+"#,
+    );
+    let output = file.check();
+    assert!(
+        output.status.success(),
+        "Box::as_ref must win over the target method: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_missing_method_without_a_deref_chain_reports_e3027_once() {
+    reject(
+        "autoderef-missing-method",
+        r#"struct Plain { value: i32 }
+func main() {
+  let value = Plain { value: 1 };
+  value.missing();
+}
+"#,
+        "E3027",
+        "no method named `missing`",
+    );
+}
+
+#[test]
+fn an_exclusive_autoderef_method_without_deref_mut_reports_e3133() {
+    reject(
+        "autoderef-not-mutable",
+        r#"struct Content { value: i32 }
+impl Content {
+  func bump(self: *mut Content) { (*self).value += 1; }
+}
+struct Wrapper { content: Content }
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+func main() {
+  let mut wrapper = Wrapper { content: Content { value: 1 } };
+  wrapper.bump();
+}
+"#,
+        "E3133",
+        "does not implement `DerefMut`",
+    );
+}
+
+#[test]
+fn moving_a_non_copy_target_through_autoderef_reports_e3134() {
+    reject(
+        "autoderef-move-out",
+        r#"struct Content { value: i32 }
+impl Content {
+  func consume(self: Content) -> i32 { self.value }
+}
+struct Wrapper { content: Content }
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+func main() -> i32 {
+  let wrapper = Wrapper { content: Content { value: 1 } };
+  wrapper.consume()
+}
+"#,
+        "E3134",
+        "cannot move a value of type `Content` out of a dereference",
+    );
+}
+
+#[test]
+fn a_cyclic_autoderef_chain_reports_e3132() {
+    reject(
+        "autoderef-cycle",
+        r#"struct Loop { value: i32 }
+impl Deref for Loop {
+  type Target = Loop;
+  func deref(self: *Loop) -> *Loop { self }
+}
+func main() {
+  let value = Loop { value: 1 };
+  value.missing();
+}
+"#,
+        "E3132",
+        "does not terminate",
+    );
+}
+
+#[test]
 fn a_custom_deref_in_a_constant_reports_e4017() {
     reject(
         "deref-const",

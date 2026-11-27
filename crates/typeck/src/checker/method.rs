@@ -22,7 +22,9 @@ use super::dynamic::DynamicCall;
 use super::flow::Flow;
 use super::raw_contract;
 use super::trait_solver::match_type;
-use crate::results::{MethodKind, ReceiverAdjust, ReceiverForm, ResolvedMethod, ResolvedPlace};
+use crate::results::{
+    DerefStep, MethodKind, ReceiverAdjust, ReceiverForm, ResolvedMethod, ResolvedPlace,
+};
 
 const MAX_RECEIVER_DEREFS: usize = 16;
 
@@ -98,8 +100,8 @@ impl Checker<'_> {
             return ty;
         }
 
-        let target = match self.user_method_target(receiver_ty, name, name_span) {
-            UserLookup::NotAStruct => None,
+        let target = match self.user_method_target(receiver_ty, name, name_span, false) {
+            UserLookup::NotAStruct | UserLookup::Missing => None,
             UserLookup::Rejected => {
                 for arg in args {
                     self.infer_expr(*arg, None, flow);
@@ -122,6 +124,7 @@ impl Checker<'_> {
                     receiver,
                     receiver_ty,
                     receiver_place,
+                    receiver_chain: Vec::new(),
                     target,
                     name,
                     name_span,
@@ -134,39 +137,468 @@ impl Checker<'_> {
             );
         }
 
-        let resolution = self.resolve_method(
+        if self.intrinsic_exists(receiver_ty, name) {
+            let Some(resolution) = self.resolve_method(
+                receiver,
+                receiver_ty,
+                receiver_place.as_ref(),
+                name,
+                name_span,
+                receiver_ty,
+            ) else {
+                for arg in args {
+                    self.infer_expr(*arg, None, flow);
+                }
+                return self.error_ty();
+            };
+            return self.finish_intrinsic_method(
+                expr,
+                receiver,
+                receiver_place,
+                resolution,
+                Vec::new(),
+                args,
+                span,
+                flow,
+            );
+        }
+
+        if let Some(selection) = self.select_with_autoderef(
             receiver,
             receiver_ty,
             receiver_place.as_ref(),
             name,
             name_span,
-            receiver_ty,
-        );
-        let Some(resolution) = resolution else {
-            for arg in args {
-                self.infer_expr(*arg, None, flow);
-            }
-            return self.error_ty();
-        };
+            span,
+        ) {
+            return match selection {
+                MethodSelection::User {
+                    target,
+                    chain,
+                    receiver_ty,
+                } => self.check_user_method(
+                    UserCall {
+                        expr,
+                        receiver,
+                        receiver_ty,
+                        receiver_place,
+                        receiver_chain: chain,
+                        target,
+                        name,
+                        name_span,
+                        generic_args,
+                        args,
+                        span,
+                        expected,
+                    },
+                    flow,
+                ),
+                MethodSelection::Intrinsic { resolution, chain } => self.finish_intrinsic_method(
+                    expr,
+                    receiver,
+                    receiver_place,
+                    resolution,
+                    chain,
+                    args,
+                    span,
+                    flow,
+                ),
+                MethodSelection::Dynamic { object, chain } => {
+                    let call = DynamicCall {
+                        expr,
+                        receiver,
+                        receiver_ty,
+                        name,
+                        name_span,
+                        generic_args,
+                        args,
+                        span,
+                        expected,
+                    };
+                    match self.check_chained_dynamic_method_call(call, object, chain, flow) {
+                        Some(ty) => ty,
+                        None => {
+                            for arg in args {
+                                self.infer_expr(*arg, None, flow);
+                            }
+                            self.error_ty()
+                        }
+                    }
+                }
+            };
+        }
 
+        for arg in args {
+            self.infer_expr(*arg, None, flow);
+        }
+        self.error_ty()
+    }
+
+    /// Looks through `Deref` targets when ordinary lookup and the intrinsic
+    /// catalog both fail at the receiver's own type.
+    ///
+    /// The shared chain is built first. If the selected method needs an
+    /// exclusive receiver, [`Self::rebuild_exclusive_chain`] repeats the same
+    /// steps through `DerefMut`; no mixed chain is recorded.
+    fn select_with_autoderef(
+        &mut self,
+        receiver: HirExprId,
+        receiver_ty: TyId,
+        receiver_place: Option<&ResolvedPlace>,
+        name: Symbol,
+        name_span: Span,
+        span: Span,
+    ) -> Option<MethodSelection> {
+        let mut current = receiver_ty;
+        let mut chain = Vec::new();
+        let mut seen = vec![self.resolve_deep(receiver_ty)];
+        loop {
+            match self.user_method_target(current, name, name_span, false) {
+                UserLookup::Method(target) => {
+                    if user_method_receiver(&target) == Some(ReceiverKind::Exclusive)
+                        && !chain.is_empty()
+                    {
+                        chain = self.rebuild_exclusive_chain(
+                            receiver_ty,
+                            receiver,
+                            &chain,
+                            name,
+                            name_span,
+                            span,
+                        )?;
+                    }
+                    return Some(MethodSelection::User {
+                        target,
+                        chain,
+                        receiver_ty: current,
+                    });
+                }
+                UserLookup::Rejected => return None,
+                UserLookup::NotAStruct | UserLookup::Missing => {}
+            }
+
+            if self.intrinsic_exists(current, name) {
+                let resolution = self.resolve_method(
+                    receiver,
+                    current,
+                    receiver_place,
+                    name,
+                    name_span,
+                    receiver_ty,
+                )?;
+                if resolution.def.receiver == ReceiverMode::Exclusive && !chain.is_empty() {
+                    chain = self.rebuild_exclusive_chain(
+                        receiver_ty,
+                        receiver,
+                        &chain,
+                        name,
+                        name_span,
+                        span,
+                    )?;
+                }
+                return Some(MethodSelection::Intrinsic { resolution, chain });
+            }
+
+            if matches!(self.hir.ty_ctxt().kind(current), TyKind::Dyn { .. }) {
+                let exclusive = self.dynamic_method_requires_exclusive(current, name, name_span)?;
+                if exclusive && !chain.is_empty() {
+                    chain = self.rebuild_exclusive_chain(
+                        receiver_ty,
+                        receiver,
+                        &chain,
+                        name,
+                        name_span,
+                        span,
+                    )?;
+                }
+                return Some(MethodSelection::Dynamic {
+                    object: current,
+                    chain,
+                });
+            }
+
+            if chain.len() >= MAX_RECEIVER_DEREFS {
+                self.report_autoderef_limit(receiver_ty, &chain, name, span);
+                return None;
+            }
+
+            if let TyKind::Ref { kind, pointee } = self.hir.ty_ctxt().kind(current) {
+                if seen.contains(&pointee) {
+                    self.report_autoderef_cycle(receiver_ty, &chain, name, span);
+                    return None;
+                }
+                seen.push(pointee);
+                chain.push(DerefStep::Ref { kind });
+                current = pointee;
+                continue;
+            }
+
+            match self.resolve_deref(current, false, span) {
+                super::deref::DerefResolution::Found(resolved) => {
+                    if seen.contains(&resolved.target) {
+                        self.report_autoderef_cycle(receiver_ty, &chain, name, span);
+                        return None;
+                    }
+                    seen.push(resolved.target);
+                    chain.push(DerefStep::Protocol(resolved.call));
+                    current = resolved.target;
+                }
+                super::deref::DerefResolution::Missing | super::deref::DerefResolution::Failed => {
+                    self.report_missing_method(receiver_ty, name, name_span);
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// Repeats the shared receiver chain through `DerefMut` for an exclusive
+    /// method. A missing step is `E3133`; a shared reference layer cannot be
+    /// made writable and is reported as an ordinary mutable-borrow error.
+    fn rebuild_exclusive_chain(
+        &mut self,
+        receiver_ty: TyId,
+        receiver: HirExprId,
+        shared: &[DerefStep],
+        name: Symbol,
+        name_span: Span,
+        span: Span,
+    ) -> Option<Vec<DerefStep>> {
+        let mut current = receiver_ty;
+        let mut chain = Vec::with_capacity(shared.len());
+        let mut seen = vec![self.resolve_deep(current)];
+        for step in shared {
+            match step {
+                DerefStep::Ref { kind } => {
+                    if !kind.is_exclusive() {
+                        self.report_mutable_borrow(receiver);
+                        return None;
+                    }
+                    let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(current) else {
+                        return None;
+                    };
+                    if seen.contains(&pointee) {
+                        self.report_autoderef_cycle(receiver_ty, &chain, name, span);
+                        return None;
+                    }
+                    seen.push(pointee);
+                    chain.push(DerefStep::Ref {
+                        kind: RefKind::Exclusive,
+                    });
+                    current = pointee;
+                }
+                DerefStep::Protocol(_) => match self.resolve_deref(current, true, span) {
+                    super::deref::DerefResolution::Found(resolved) => {
+                        if seen.contains(&resolved.target) {
+                            self.report_autoderef_cycle(receiver_ty, &chain, name, span);
+                            return None;
+                        }
+                        seen.push(resolved.target);
+                        chain.push(DerefStep::Protocol(resolved.call));
+                        current = resolved.target;
+                    }
+                    super::deref::DerefResolution::Missing => {
+                        self.report_exclusive_autoderef(name, current, name_span);
+                        return None;
+                    }
+                    super::deref::DerefResolution::Failed => return None,
+                },
+            }
+        }
+        Some(chain)
+    }
+
+    /// Reports a by-value method receiver reached through autoderef.
+    fn report_move_out_of_autoderef(&self, ty: TyId, span: Span) {
+        self.error(
+            codes::E3134,
+            span,
+            format!(
+                "cannot move a value of type `{}` out of a dereference",
+                self.ty_text(ty)
+            ),
+        )
+        .help("borrow the receiver through `Deref`, or call a method that takes a reference")
+        .emit();
+    }
+
+    /// Reports a missing `DerefMut` step in an exclusive receiver chain.
+    fn report_exclusive_autoderef(&self, name: Symbol, ty: TyId, span: Span) {
+        self.error(
+            codes::E3133,
+            span,
+            format!(
+                "method `{}` needs exclusive access through `{}`, which does not implement `DerefMut`",
+                self.interner.resolve(name),
+                self.ty_text(ty)
+            ),
+        )
+        .help("implement `DerefMut` for the receiver type, or call a shared method")
+        .emit();
+    }
+
+    fn report_autoderef_cycle(
+        &self,
+        receiver_ty: TyId,
+        chain: &[DerefStep],
+        name: Symbol,
+        span: Span,
+    ) {
+        self.error(
+            codes::E3132,
+            span,
+            format!(
+                "the dereference chain `{}` does not terminate while looking for `{}`",
+                self.deref_chain_text(receiver_ty, chain),
+                self.interner.resolve(name)
+            ),
+        )
+        .help(
+            "make `Target` reach a different type, or dereference explicitly at the intended step",
+        )
+        .emit();
+    }
+
+    fn report_autoderef_limit(
+        &self,
+        receiver_ty: TyId,
+        chain: &[DerefStep],
+        name: Symbol,
+        span: Span,
+    ) {
+        self.error(
+            codes::E3132,
+            span,
+            format!(
+                "the dereference chain `{}` exceeds {} steps while looking for `{}`",
+                self.deref_chain_text(receiver_ty, chain),
+                MAX_RECEIVER_DEREFS,
+                self.interner.resolve(name)
+            ),
+        )
+        .help("make `Target` reach the final type in fewer steps, or dereference explicitly")
+        .emit();
+    }
+
+    /// Renders the receiver types along a recorded chain for `E3132`.
+    fn deref_chain_text(&self, receiver_ty: TyId, chain: &[DerefStep]) -> String {
+        let tcx = self.hir.ty_ctxt();
+        let mut current = receiver_ty;
+        let mut text = self.ty_text(current);
+        for step in chain {
+            let target = match step {
+                DerefStep::Ref { .. } => tcx.ref_parts(current).map(|(_, pointee)| pointee),
+                DerefStep::Protocol(call) => {
+                    tcx.ref_parts(call.method.ret_ty).map(|(_, target)| target)
+                }
+            };
+            let Some(target) = target else {
+                break;
+            };
+            text.push_str(" -> ");
+            text.push_str(&self.ty_text(target));
+            current = target;
+        }
+        text
+    }
+
+    /// Returns whether the intrinsic catalog has a method with this name on
+    /// the receiver type or one of its reference pointees.
+    fn intrinsic_exists(&self, receiver_ty: TyId, name: Symbol) -> bool {
+        let mut ty = receiver_ty;
+        loop {
+            match self.hir.ty_ctxt().kind(ty) {
+                TyKind::Ref { pointee, .. } => {
+                    if matches!(self.hir.ty_ctxt().kind(pointee), TyKind::Slice { .. }) {
+                        return seal_methods::find(MethodOwner::Slice, self.interner.resolve(name))
+                            .is_some();
+                    }
+                    ty = pointee;
+                }
+                TyKind::Int(_) => {
+                    return seal_methods::find(MethodOwner::Int, self.interner.resolve(name))
+                        .is_some();
+                }
+                TyKind::Uint(_) => {
+                    return seal_methods::find(MethodOwner::Uint, self.interner.resolve(name))
+                        .is_some();
+                }
+                TyKind::Float(_) => {
+                    return seal_methods::find(MethodOwner::Float, self.interner.resolve(name))
+                        .is_some();
+                }
+                TyKind::Bool => {
+                    return seal_methods::find(MethodOwner::Bool, self.interner.resolve(name))
+                        .is_some();
+                }
+                TyKind::Char => {
+                    return seal_methods::find(MethodOwner::Char, self.interner.resolve(name))
+                        .is_some();
+                }
+                TyKind::Array { .. } => {
+                    let name = self.interner.resolve(name);
+                    return seal_methods::find(MethodOwner::Array, name).is_some()
+                        || seal_methods::find(MethodOwner::Slice, name).is_some();
+                }
+                TyKind::Str => {
+                    return seal_methods::find(MethodOwner::Str, self.interner.resolve(name))
+                        .is_some();
+                }
+                TyKind::RawPtr { .. } => {
+                    return seal_methods::find(MethodOwner::RawPtr, self.interner.resolve(name))
+                        .is_some();
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Finishes an intrinsic call after lookup, with an optional autoderef
+    /// chain before the intrinsic receiver adjustment.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_intrinsic_method(
+        &mut self,
+        expr: HirExprId,
+        receiver: HirExprId,
+        receiver_place: Option<ResolvedPlace>,
+        resolution: Resolution,
+        receiver_chain: Vec<DerefStep>,
+        args: &[HirExprId],
+        span: Span,
+        flow: &mut Flow,
+    ) -> TyId {
         if resolution.def.receiver == ReceiverMode::Exclusive
             && receiver_place.as_ref().is_some_and(needs_exclusive_reindex)
+            && receiver_chain.is_empty()
         {
             let _ = self.infer_expr_mode(receiver, None, flow, PlaceMode::BorrowExclusive);
-            receiver_place = self.results.place(receiver).cloned();
         }
 
-        if resolution.def.receiver == ReceiverMode::Value
-            && receiver_place
+        if resolution.def.receiver == ReceiverMode::Value && !self.is_copy(resolution.receiver_ty) {
+            if receiver_chain
+                .iter()
+                .any(|step| matches!(step, DerefStep::Protocol(_)))
+            {
+                self.report_move_out_of_autoderef(
+                    resolution.receiver_ty,
+                    self.hir.expr(receiver).span,
+                );
+            } else if receiver_place
                 .as_ref()
                 .is_some_and(|place| place.contains_deref())
-            && !self.is_copy(resolution.receiver_ty)
-        {
-            self.report_move_out_of_reference(resolution.receiver_ty, self.hir.expr(receiver).span);
+            {
+                self.report_move_out_of_reference(
+                    resolution.receiver_ty,
+                    self.hir.expr(receiver).span,
+                );
+            }
         }
 
         if resolution.def.receiver == ReceiverMode::Exclusive
-            && !self.receiver_is_writable(receiver, receiver_place.as_ref(), &resolution)
+            && !self.receiver_is_writable_with_chain(
+                receiver_place.as_ref(),
+                &resolution,
+                &receiver_chain,
+            )
         {
             self.error(
                 codes::E3029,
@@ -231,7 +663,12 @@ impl Checker<'_> {
                     receiver_adjust: ReceiverAdjust::None,
                     receiver_ty: resolution.receiver_ty,
                     receiver_form: resolution.form,
-                    receiver_derefs: resolution.derefs,
+                    receiver_chain: receiver_chain.clone(),
+                    receiver_derefs: if receiver_chain.is_empty() {
+                        resolution.derefs
+                    } else {
+                        0
+                    },
                     array_to_slice: resolution.array_to_slice,
                     arg_tys,
                     ret_ty,
@@ -239,6 +676,38 @@ impl Checker<'_> {
             );
         }
         ret_ty
+    }
+
+    /// Returns whether an exclusive intrinsic receiver is writable after the
+    /// reference and deref steps already selected.
+    fn receiver_is_writable_with_chain(
+        &self,
+        place: Option<&ResolvedPlace>,
+        resolution: &Resolution,
+        chain: &[DerefStep],
+    ) -> bool {
+        if resolution.form == ReceiverForm::Value {
+            return true;
+        }
+        if chain.is_empty() && resolution.derefs > 0 {
+            return true;
+        }
+        if chain.iter().any(|step| {
+            matches!(
+                step,
+                DerefStep::Ref {
+                    kind: RefKind::Exclusive
+                }
+            )
+        }) {
+            return true;
+        }
+        match place {
+            Some(place) => {
+                self.root_is_writable(place.root) || place.deref == Some(RefKind::Exclusive)
+            }
+            None => true,
+        }
     }
 
     /// Looks up a user method on a nominal receiver before intrinsic lookup.
@@ -252,16 +721,24 @@ impl Checker<'_> {
         receiver_ty: TyId,
         name: Symbol,
         name_span: Span,
+        diagnose_missing: bool,
     ) -> UserLookup {
         let mut base = receiver_ty;
         while let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(base) {
             base = pointee;
         }
         match self.hir.ty_ctxt().kind(base) {
-            TyKind::Adt { .. } => self.adimpl_method_target(base, receiver_ty, name, name_span),
-            TyKind::Param(param) => {
-                self.bound_method_target(base, receiver_ty, param, name, name_span)
+            TyKind::Adt { .. } => {
+                self.adimpl_method_target(base, receiver_ty, name, name_span, diagnose_missing)
             }
+            TyKind::Param(param) => self.bound_method_target(
+                base,
+                receiver_ty,
+                param,
+                name,
+                name_span,
+                diagnose_missing,
+            ),
             TyKind::Str => self.str_method_target(base, receiver_ty, name, name_span),
             TyKind::Error => UserLookup::Rejected,
             _ => self.primitive_method_target(base, receiver_ty, name, name_span),
@@ -453,6 +930,7 @@ impl Checker<'_> {
         receiver_ty: TyId,
         name: Symbol,
         name_span: Span,
+        diagnose_missing: bool,
     ) -> UserLookup {
         let mut inherent = Vec::new();
         for implementation in self.hir.inherent_impls() {
@@ -500,10 +978,11 @@ impl Checker<'_> {
 
         let candidates = self.trait_impl_candidates(receiver_ty, base, name);
         match candidates.len() {
-            0 => {
+            0 if diagnose_missing => {
                 self.report_missing_method(receiver_ty, name, name_span);
                 UserLookup::Rejected
             }
+            0 => UserLookup::Missing,
             1 => {
                 let candidate = candidates.into_iter().next().unwrap();
                 UserLookup::Method(candidate.into_user_method())
@@ -526,6 +1005,7 @@ impl Checker<'_> {
         param: seal_ty::ParamTyId,
         name: Symbol,
         name_span: Span,
+        diagnose_missing: bool,
     ) -> UserLookup {
         let mut candidates = Vec::new();
         for trait_ref in self.visible_traits(param) {
@@ -545,10 +1025,11 @@ impl Checker<'_> {
             });
         }
         match candidates.len() {
-            0 => {
+            0 if diagnose_missing => {
                 self.report_missing_method(receiver_ty, name, name_span);
                 UserLookup::Rejected
             }
+            0 => UserLookup::Missing,
             1 => UserLookup::Method(candidates.pop().unwrap()),
             _ => {
                 self.error(
@@ -659,6 +1140,7 @@ impl Checker<'_> {
             receiver,
             receiver_ty,
             receiver_place,
+            receiver_chain,
             target,
             name,
             name_span,
@@ -740,6 +1222,7 @@ impl Checker<'_> {
                     receiver,
                     receiver_ty,
                     receiver_place,
+                    receiver_chain: receiver_chain.clone(),
                     function,
                     receiver_kind,
                     source,
@@ -763,6 +1246,7 @@ impl Checker<'_> {
                     receiver,
                     receiver_ty,
                     receiver_place,
+                    receiver_chain,
                     trait_ref,
                     method,
                     self_ty,
@@ -783,6 +1267,7 @@ impl Checker<'_> {
             receiver,
             receiver_ty,
             receiver_place,
+            receiver_chain,
             function,
             receiver_kind,
             source,
@@ -814,14 +1299,15 @@ impl Checker<'_> {
             receiver_kind,
             name,
         );
-        self.check_receiver(
+        self.check_receiver(ReceiverCheck {
             receiver,
-            self_ty,
-            receiver_place.as_ref(),
+            base_ty: self_ty,
+            place: receiver_place.as_ref(),
+            chain: &receiver_chain,
             adjust,
-            receiver_kind,
+            kind: receiver_kind,
             name,
-        );
+        });
         let expected_args = instantiated.params.len().saturating_sub(1);
         if expected_args != args.len() {
             self.error(
@@ -869,6 +1355,7 @@ impl Checker<'_> {
                     receiver_adjust: adjust,
                     receiver_ty: self_ty,
                     receiver_form: ReceiverForm::Place,
+                    receiver_chain,
                     receiver_derefs: 0,
                     array_to_slice: false,
                     arg_tys: params.into_iter().skip(1).collect(),
@@ -885,6 +1372,7 @@ impl Checker<'_> {
             receiver,
             receiver_ty,
             receiver_place,
+            receiver_chain,
             trait_ref,
             method,
             self_ty,
@@ -916,14 +1404,15 @@ impl Checker<'_> {
             receiver_kind,
             name,
         );
-        self.check_receiver(
+        self.check_receiver(ReceiverCheck {
             receiver,
-            self_ty,
-            receiver_place.as_ref(),
+            base_ty: self_ty,
+            place: receiver_place.as_ref(),
+            chain: &receiver_chain,
             adjust,
-            receiver_kind,
+            kind: receiver_kind,
             name,
-        );
+        });
         let Some((params, ret_ty, _)) =
             self.finish_trait_method_call(expr, instantiated, &method, args, flow, span)
         else {
@@ -941,6 +1430,7 @@ impl Checker<'_> {
                     receiver_adjust: adjust,
                     receiver_ty: self_ty,
                     receiver_form: ReceiverForm::Place,
+                    receiver_chain,
                     receiver_derefs: 0,
                     array_to_slice: false,
                     arg_tys: params,
@@ -1024,24 +1514,28 @@ impl Checker<'_> {
         ReceiverAdjust::None
     }
 
-    fn check_receiver(
-        &mut self,
-        receiver: HirExprId,
-        base_ty: TyId,
-        receiver_place: Option<&ResolvedPlace>,
-        adjust: ReceiverAdjust,
-        receiver_kind: ReceiverKind,
-        name: Symbol,
-    ) {
+    fn check_receiver(&mut self, check: ReceiverCheck<'_>) {
+        let ReceiverCheck {
+            receiver,
+            base_ty,
+            place: receiver_place,
+            chain: receiver_chain,
+            adjust,
+            kind: receiver_kind,
+            name,
+        } = check;
         if receiver_kind == ReceiverKind::Value
             && adjust == ReceiverAdjust::None
-            && receiver_place.is_some_and(|place| place.contains_deref())
             && !self.is_copy(base_ty)
         {
-            self.report_move_out_of_reference(base_ty, self.hir.expr(receiver).span);
+            if !receiver_chain.is_empty() {
+                self.report_move_out_of_autoderef(base_ty, self.hir.expr(receiver).span);
+            } else if receiver_place.is_some_and(|place| place.contains_deref()) {
+                self.report_move_out_of_reference(base_ty, self.hir.expr(receiver).span);
+            }
         }
         if adjust == ReceiverAdjust::ExclusiveBorrow
-            && !self.receiver_place_is_writable(receiver_place)
+            && !self.receiver_place_is_writable_with_chain(receiver_place, receiver_chain)
         {
             self.error(
                 codes::E3029,
@@ -1056,7 +1550,21 @@ impl Checker<'_> {
         }
     }
 
-    fn receiver_place_is_writable(&self, place: Option<&ResolvedPlace>) -> bool {
+    fn receiver_place_is_writable_with_chain(
+        &self,
+        place: Option<&ResolvedPlace>,
+        chain: &[DerefStep],
+    ) -> bool {
+        if chain.iter().any(|step| {
+            matches!(
+                step,
+                DerefStep::Ref {
+                    kind: RefKind::Exclusive
+                }
+            )
+        }) {
+            return true;
+        }
         match place {
             Some(place) => {
                 self.root_is_writable(place.root) || place.deref == Some(RefKind::Exclusive)
@@ -1233,31 +1741,6 @@ impl Checker<'_> {
             array_to_slice,
             element_ty,
         })
-    }
-
-    fn receiver_is_writable(
-        &self,
-        receiver: HirExprId,
-        place: Option<&crate::results::ResolvedPlace>,
-        resolution: &Resolution,
-    ) -> bool {
-        if resolution.form == ReceiverForm::Value {
-            return true;
-        }
-        if resolution.derefs > 0 {
-            return true;
-        }
-        match place {
-            Some(place) => {
-                self.root_is_writable(place.root) || place.deref == Some(RefKind::Exclusive)
-            }
-            None => {
-                // A temporary has its own storage, which exists only for this
-                // call. It can be modified even though no effect is observable.
-                let _ = receiver;
-                true
-            }
-        }
     }
 
     /// Reports a direct call to `Drop::drop`.
@@ -1474,10 +1957,41 @@ enum MethodSource {
 enum UserLookup {
     /// The receiver is not a struct, so intrinsic lookup applies.
     NotAStruct,
+    /// The receiver has no user method with this name.
+    Missing,
     /// The call resolved to a user method.
     Method(UserMethod),
-    /// The receiver is a struct and the error was already reported.
+    /// A diagnostic was already reported and lookup must stop.
     Rejected,
+}
+
+/// The checked pieces of a user method call.
+/// The result of a lookup that may have inserted autoderef steps.
+enum MethodSelection {
+    User {
+        target: UserMethod,
+        chain: Vec<DerefStep>,
+        receiver_ty: TyId,
+    },
+    Intrinsic {
+        resolution: Resolution,
+        chain: Vec<DerefStep>,
+    },
+    Dynamic {
+        object: TyId,
+        chain: Vec<DerefStep>,
+    },
+}
+
+/// The receiver facts needed by the shared receiver validation pass.
+struct ReceiverCheck<'a> {
+    receiver: HirExprId,
+    base_ty: TyId,
+    place: Option<&'a ResolvedPlace>,
+    chain: &'a [DerefStep],
+    adjust: ReceiverAdjust,
+    kind: ReceiverKind,
+    name: Symbol,
 }
 
 /// The checked pieces of a user method call.
@@ -1486,6 +2000,7 @@ struct UserCall<'a> {
     receiver: HirExprId,
     receiver_ty: TyId,
     receiver_place: Option<ResolvedPlace>,
+    receiver_chain: Vec<DerefStep>,
     target: UserMethod,
     name: Symbol,
     name_span: Span,
@@ -1501,6 +2016,7 @@ struct ConcreteCall<'a> {
     receiver: HirExprId,
     receiver_ty: TyId,
     receiver_place: Option<ResolvedPlace>,
+    receiver_chain: Vec<DerefStep>,
     function: DefId,
     receiver_kind: ReceiverKind,
     source: MethodSource,
@@ -1519,6 +2035,7 @@ struct BoundCall<'a> {
     receiver: HirExprId,
     receiver_ty: TyId,
     receiver_place: Option<ResolvedPlace>,
+    receiver_chain: Vec<DerefStep>,
     trait_ref: seal_ty::TraitRef,
     method: seal_ty::TraitMethodDef,
     self_ty: TyId,

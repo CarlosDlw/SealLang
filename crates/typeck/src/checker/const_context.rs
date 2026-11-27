@@ -232,6 +232,14 @@ impl Checker<'_> {
         let Some(method) = self.results.method(expr) else {
             return;
         };
+        if method
+            .receiver_chain
+            .iter()
+            .any(|step| matches!(step, crate::results::DerefStep::Protocol(_)))
+        {
+            self.report_const_protocol(span);
+            return;
+        }
         match &method.kind {
             crate::results::MethodKind::Intrinsic(id) => {
                 let receiver_is_local = self

@@ -99,6 +99,69 @@ Borrow the target instead (`&*wrapper`), read its fields one by one when they ar
 `Copy`, or use the owner operation that consumes the container, such as
 `Box::into_inner`.
 
+## Method calls and autoderef
+
+A method call searches the receiver's own type before following `Deref`. The
+precedence for every layer is:
+
+1. an inherent method;
+2. a trait method or a visible bound method;
+3. an intrinsic method of the built-in family;
+4. only then one `Deref` step to the next target.
+
+This means a method on the wrapper always wins over a same-named method on its
+target, and a `Box` method such as `as_ref` wins over a same-named method on the
+boxed value. The search repeats at each target until it finds a method or
+reaches a type without `Deref`.
+
+```seal
+struct Content { value: i32 }
+impl Content {
+  func read(self: *Content) -> i32 { (*self).value }
+}
+struct Wrapper { content: Content }
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+
+func main() -> i32 {
+  let wrapper = Wrapper { content: Content { value: 42 } };
+  wrapper.read()          // calls Content::read through one Deref step
+}
+```
+
+A method taking `*Self` uses a shared step. A method taking `*mut Self` needs
+`DerefMut` at every step and a writable base binding:
+
+```seal
+impl Content {
+  func bump(self: *mut Content) { (*self).value += 1; }
+}
+impl DerefMut for Wrapper {
+  func deref_mut(self: *mut Wrapper) -> *mut Content {
+    &mut (*self).content
+  }
+}
+
+func main() {
+  let mut wrapper = Wrapper { content: Content { value: 1 } };
+  wrapper.bump();         // DerefMut, then Content::bump
+}
+```
+
+If the selected method needs an exclusive receiver and a step has no
+`DerefMut`, the call is rejected with `E3133`. If the base binding is not
+writable, the ordinary mutation diagnostic `E3029` names the receiver. A
+by-value method on a non-`Copy` target would move the target out of the owner,
+so it is rejected with `E3134`.
+
+The chain is finite: a cycle or more than 16 steps is `E3132`. Trait methods,
+bound methods, and trait-object methods use the same chain; a trait object is
+reached at its target layer and dispatch selects the vtable slot there. The
+whole chain is recorded once by type checking and lowered once, so no step runs
+twice.
+
 ## Standard implementations
 
 `Box<T, A>` implements both protocols:
@@ -125,8 +188,9 @@ and the view cannot escape the pointee's storage.
 
 A custom dereference is a protocol call, and constant evaluation does not run
 user protocol bodies. Inside a constant initializer it is rejected with `E4017`;
-inside a `const func` it is rejected with `E4021`. Built-in reference and raw
-pointer dereferences keep their ordinary constant rules.
+inside a `const func` it is rejected with `E4021`. A method call that needs an
+autoderef step is rejected by the same rules. Built-in reference and raw pointer
+dereferences keep their ordinary constant rules.
 
 ## Diagnostics
 
@@ -134,6 +198,7 @@ pointer dereferences keep their ordinary constant rules.
 |------|---------|
 | `E2066` | A source trait reuses the reserved `Deref` or `DerefMut` name |
 | `E3012` | The operand has neither a pointer type nor a `Deref` implementation |
+| `E3132` | An autoderef chain cycles or exceeds 16 steps |
 | `E3133` | Exclusive access needs `DerefMut`, but the type only implements `Deref` |
 | `E3134` | Reading would move a non-`Copy` target out of a dereference |
 | `E4017` | A constant context uses a custom dereference |

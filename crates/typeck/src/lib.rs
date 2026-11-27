@@ -45,7 +45,7 @@ mod results;
 mod tests;
 
 pub use results::{
-    BindingMode, CaptureInfo, CaptureStorage, ClosureInfo, Coercion, IndexProtocol,
+    BindingMode, CaptureInfo, CaptureStorage, ClosureInfo, Coercion, DerefStep, IndexProtocol,
     IterationProtocol, MethodKind, PlaceProjection, PlaceRoot, ProtocolCall, ReceiverAdjust,
     ReceiverForm, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature, TryCall, TryExpression,
     TypeckResults,

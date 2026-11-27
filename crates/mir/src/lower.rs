@@ -18,7 +18,7 @@ use seal_methods::{IntrinsicOp, MethodId, MethodOwner};
 use seal_span::Span;
 use seal_ty::{ClosureKind, Instance, ParamEnv, RefKind, SubstsId, TyId, TyKind};
 use seal_typeck::{
-    CaptureStorage, Coercion, IndexProtocol, MethodKind, PlaceProjection, ProtocolCall,
+    CaptureStorage, Coercion, DerefStep, IndexProtocol, MethodKind, PlaceProjection, ProtocolCall,
     ReceiverAdjust, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature, TypeckResults,
 };
 
@@ -2198,7 +2198,14 @@ impl<'a> BodyLowering<'a> {
             }
         };
         let receiver_argument = match resolved.receiver_adjust {
-            ReceiverAdjust::None => self.lower_operand(receiver),
+            ReceiverAdjust::None if resolved.receiver_chain.is_empty() => {
+                self.lower_operand(receiver)
+            }
+            ReceiverAdjust::None => {
+                let span = self.hir.expr(receiver).span;
+                let place = self.lower_receiver_chain(receiver, &resolved.receiver_chain, span);
+                self.place_operand(place, resolved.receiver_ty)
+            }
             ReceiverAdjust::SharedBorrow | ReceiverAdjust::ExclusiveBorrow => {
                 self.lower_borrowed_receiver(receiver, &resolved)
             }
@@ -2393,6 +2400,16 @@ impl<'a> BodyLowering<'a> {
         resolved: &ResolvedMethod,
     ) -> Operand {
         let span = self.hir.expr(receiver).span;
+        if !resolved.receiver_chain.is_empty() {
+            let place = self.lower_receiver_chain(receiver, &resolved.receiver_chain, span);
+            let kind = if resolved.receiver_adjust == ReceiverAdjust::ExclusiveBorrow {
+                RefKind::Exclusive
+            } else {
+                RefKind::Shared
+            };
+            let target = self.hir.ty_ctxt().ref_ty_with(kind, resolved.receiver_ty);
+            return self.materialize_ref(place, kind, target, span);
+        }
         match resolved.receiver_adjust {
             ReceiverAdjust::None => self.lower_operand(receiver),
             ReceiverAdjust::SharedReborrow => {
@@ -2452,11 +2469,18 @@ impl<'a> BodyLowering<'a> {
             return;
         }
         let receiver = match resolved.receiver_form {
-            seal_typeck::ReceiverForm::Value => {
+            seal_typeck::ReceiverForm::Value if resolved.receiver_chain.is_empty() => {
                 IntrinsicReceiver::Value(self.lower_operand(receiver))
             }
+            seal_typeck::ReceiverForm::Value => {
+                let place =
+                    self.lower_receiver_chain(receiver, &resolved.receiver_chain, name_span);
+                IntrinsicReceiver::Value(self.place_operand(place, resolved.receiver_ty))
+            }
             seal_typeck::ReceiverForm::Place => {
-                let mut place = if let Some(place) = self.typeck.place(receiver) {
+                let mut place = if !resolved.receiver_chain.is_empty() {
+                    self.lower_receiver_chain(receiver, &resolved.receiver_chain, name_span)
+                } else if let Some(place) = self.typeck.place(receiver) {
                     let place = place.clone();
                     self.resolved_place(&place)
                 } else {
@@ -2627,13 +2651,65 @@ impl<'a> BodyLowering<'a> {
         }
     }
 
+    /// Rebuilds the place reached by the recorded receiver chain.
+    ///
+    /// Each protocol step calls `Deref`/`DerefMut` once and continues through the
+    /// returned reference temporary, exactly like an explicit dereference.
+    fn lower_receiver_chain(
+        &mut self,
+        receiver: HirExprId,
+        chain: &[DerefStep],
+        span: Span,
+    ) -> Place {
+        let mut place = self.place_of_expr(receiver);
+        let mut current_ty = self.expr_ty(receiver);
+        for step in chain {
+            match step {
+                DerefStep::Ref { .. } => {
+                    let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(current_ty) else {
+                        panic!(
+                            "a reference receiver step requires a reference type; this is a compiler bug"
+                        )
+                    };
+                    current_ty = pointee;
+                    place = place.deref();
+                }
+                DerefStep::Protocol(call) => {
+                    let receiver =
+                        self.lower_place_receiver(place.clone(), current_ty, &call.method, span);
+                    let destination = self.new_temp(call.method.ret_ty, span);
+                    self.lower_protocol_call(
+                        call,
+                        receiver,
+                        Vec::new(),
+                        vec![span],
+                        Some(destination.clone()),
+                        span,
+                    );
+                    let Some((_, target)) = self.hir.ty_ctxt().ref_parts(call.method.ret_ty) else {
+                        panic!("a protocol dereference returns a reference; this is a compiler bug")
+                    };
+                    current_ty = target;
+                    place = destination.deref();
+                }
+            }
+        }
+        place
+    }
+
     /// Materializes the automatic borrow of a user method receiver.
     fn lower_borrowed_receiver(
         &mut self,
         receiver: HirExprId,
         resolved: &seal_typeck::ResolvedMethod,
     ) -> Operand {
-        let place = if let Some(place) = self.typeck.place(receiver) {
+        let place = if !resolved.receiver_chain.is_empty() {
+            self.lower_receiver_chain(
+                receiver,
+                &resolved.receiver_chain,
+                self.hir.expr(receiver).span,
+            )
+        } else if let Some(place) = self.typeck.place(receiver) {
             let place = place.clone();
             self.resolved_place(&place)
         } else {

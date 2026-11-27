@@ -12,6 +12,63 @@ impl DerefMut for Wrapper { \
     func deref_mut(self: *mut Wrapper) -> *mut i32 { &mut (*self).value } \
 }";
 
+const CONTENT: &str = "\
+struct Content { value: i32 } \
+impl Content { \
+    func read(self: *Content) -> i32 { (*self).value } \
+    func bump(self: *mut Content) { (*self).value += 1; } \
+    func view(self: *Content) -> *Content { self } \
+}";
+
+const WRAPPER_CONTENT_MUT: &str = "\
+struct Wrapper { content: Content } \
+impl Deref for Wrapper { \
+    type Target = Content; \
+    func deref(self: *Wrapper) -> *Content { &(*self).content } \
+} \
+impl DerefMut for Wrapper { \
+    func deref_mut(self: *mut Wrapper) -> *mut Content { &mut (*self).content } \
+}";
+
+#[test]
+fn autoderef_method_calls_borrow_the_wrapper_only_for_the_call() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func f() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             let read = wrapper.read(); \
+             let moved = wrapper; \
+             read + moved.content.value \
+         }}"
+    );
+    check_clean(&source);
+}
+
+#[test]
+fn autoderef_exclusive_method_calls_can_reuse_the_wrapper() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func f() -> i32 {{ \
+             let mut wrapper = Wrapper {{ content: Content {{ value: 41 }} }}; \
+             wrapper.bump(); \
+             wrapper.read() \
+         }}"
+    );
+    check_clean(&source);
+}
+
+#[test]
+fn a_view_returned_by_an_autoderef_method_keeps_the_wrapper_borrowed() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func f() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             let view: *Content = wrapper.view(); \
+             let moved = wrapper; \
+             (*view).value + moved.content.value \
+         }}"
+    );
+    let fixture = check_errors(&source);
+    fixture.expect("E5002", "because it is borrowed");
+}
+
 #[test]
 fn a_shared_deref_view_keeps_the_owner_borrowed() {
     let source = format!(

@@ -424,6 +424,22 @@ pub enum ReceiverAdjust {
     SharedReborrow,
 }
 
+/// One step used to reach a method receiver.
+///
+/// Checked-reference layers are ordinary language dereferences; a protocol
+/// step is a recorded `Deref`/`DerefMut` call. Keeping the order of both in one
+/// list lets MIR rebuild the exact receiver place without re-running lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DerefStep {
+    /// Peels one checked-reference layer.
+    Ref {
+        /// The reference kind peeled by this step.
+        kind: RefKind,
+    },
+    /// Calls `Deref` or `DerefMut` and dereferences its returned reference.
+    Protocol(ProtocolCall),
+}
+
 /// A method call resolved by type checking.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedMethod {
@@ -436,6 +452,11 @@ pub struct ResolvedMethod {
     pub receiver_ty: TyId,
     /// How the receiver reaches MIR.
     pub receiver_form: ReceiverForm,
+    /// Ordered reference and protocol steps inserted to reach the receiver.
+    ///
+    /// Empty for a direct call. When non-empty, `receiver_derefs` is zero and
+    /// MIR applies these steps before the ordinary receiver adjustment.
+    pub receiver_chain: Vec<DerefStep>,
     /// Number of dereferences between the source receiver and `receiver_ty`.
     pub receiver_derefs: usize,
     /// Whether an array receiver is viewed as a slice for this call.

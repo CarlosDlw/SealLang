@@ -15,7 +15,7 @@ use seal_ty::{RefKind, TraitMethodDef, TraitRef, TyId, TyKind};
 use super::Checker;
 use super::flow::Flow;
 use super::method::trait_receiver_kind;
-use crate::results::{MethodKind, ReceiverAdjust, ReceiverForm, ResolvedMethod};
+use crate::results::{DerefStep, MethodKind, ReceiverAdjust, ReceiverForm, ResolvedMethod};
 
 /// One method call whose receiver may be a trait object.
 pub(super) struct DynamicCall<'a> {
@@ -55,7 +55,61 @@ impl Checker<'_> {
         flow: &mut Flow,
     ) -> Option<TyId> {
         let receiver = self.dynamic_receiver(call.receiver, call.receiver_ty)?;
-        Some(self.check_dynamic_call(call, receiver, flow))
+        Some(self.check_dynamic_call(call, receiver, &[], flow))
+    }
+
+    /// Finishes a dynamic call whose trait object was reached through an
+    /// autoderef chain. The final `Deref`/`DerefMut` step supplies the vtable
+    /// pointer's access kind.
+    pub(super) fn check_chained_dynamic_method_call(
+        &mut self,
+        call: DynamicCall<'_>,
+        object: TyId,
+        chain: Vec<DerefStep>,
+        flow: &mut Flow,
+    ) -> Option<TyId> {
+        let receiver = self.dynamic_receiver_for_object(object, &chain)?;
+        Some(self.check_dynamic_call(call, receiver, &chain, flow))
+    }
+
+    /// Returns whether the dynamic method needs an exclusive receiver, so the
+    /// caller can rebuild a shared autoderef chain through `DerefMut`.
+    pub(super) fn dynamic_method_requires_exclusive(
+        &mut self,
+        object: TyId,
+        name: Symbol,
+        name_span: Span,
+    ) -> Option<bool> {
+        let receiver = self.dynamic_receiver_for_object(object, &[])?;
+        let (_, method) = self.dynamic_method_target(receiver, name, name_span)?;
+        let declared = method.receiver.map(trait_receiver_kind)?;
+        Some(declared == ReceiverKind::Exclusive)
+    }
+
+    /// Builds the dynamic receiver view for an already-known trait object.
+    fn dynamic_receiver_for_object(
+        &self,
+        object: TyId,
+        chain: &[DerefStep],
+    ) -> Option<DynamicReceiver> {
+        let tcx = self.hir.ty_ctxt();
+        let (trait_def, args) = tcx.dyn_parts(object)?;
+        let source_kind = chain
+            .iter()
+            .rev()
+            .find_map(|step| match step {
+                DerefStep::Ref { kind } => Some(*kind),
+                DerefStep::Protocol(call) => {
+                    tcx.ref_parts(call.method.ret_ty).map(|(kind, _)| kind)
+                }
+            })
+            .unwrap_or(RefKind::Shared);
+        Some(DynamicReceiver {
+            object,
+            object_trait_ref: TraitRef::new(trait_def, object, args),
+            source_kind,
+            from_place: true,
+        })
     }
 
     /// Recognizes `*dyn Trait`, `*mut dyn Trait`, and an explicit `*pointer`
@@ -98,6 +152,7 @@ impl Checker<'_> {
         &mut self,
         call: DynamicCall<'_>,
         receiver: DynamicReceiver,
+        chain: &[DerefStep],
         flow: &mut Flow,
     ) -> TyId {
         let DynamicCall {
@@ -221,6 +276,7 @@ impl Checker<'_> {
                     receiver_adjust: adjust,
                     receiver_ty: receiver.object,
                     receiver_form: ReceiverForm::Place,
+                    receiver_chain: chain.to_vec(),
                     receiver_derefs: 0,
                     array_to_slice: false,
                     arg_tys,
