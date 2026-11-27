@@ -51,8 +51,8 @@ fn write(path: &Path, contents: &str) {
     std::fs::write(path, contents).expect("write");
 }
 
-fn built_executable(root: &Path) -> PathBuf {
-    std::fs::read_dir(root.join("seal/target/dev"))
+fn built_executable(root: &Path, profile: &str) -> PathBuf {
+    std::fs::read_dir(root.join("seal/target").join(profile))
         .expect("target directory")
         .filter_map(Result::ok)
         .filter(|entry| entry.path().is_file())
@@ -65,6 +65,24 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window == needle)
+}
+
+fn assert_debug_sections(path: &Path) {
+    let bytes = std::fs::read(path).expect("read the debug artifact");
+    for section in [
+        b".debug_info".as_slice(),
+        b".debug_abbrev".as_slice(),
+        b".debug_line".as_slice(),
+        b".debug_str".as_slice(),
+        b".debug_names".as_slice(),
+        b".debug_str_offsets".as_slice(),
+    ] {
+        assert!(
+            contains(&bytes, section),
+            "the artifact is missing {}",
+            String::from_utf8_lossy(section)
+        );
+    }
 }
 
 #[test]
@@ -113,7 +131,7 @@ fn the_debug_flag_embeds_dwarf_in_the_project_binary() {
 
     let plain = output(seal().arg("build").arg("--project").arg(&fixture.root));
     assert_success(&plain);
-    let artifact = built_executable(&fixture.root);
+    let artifact = built_executable(&fixture.root, "dev");
     let plain = std::fs::read(&artifact).expect("read the plain artifact");
 
     let debug = output(
@@ -124,25 +142,14 @@ fn the_debug_flag_embeds_dwarf_in_the_project_binary() {
             .arg("-g"),
     );
     assert_success(&debug);
-    let bytes = std::fs::read(&artifact).expect("read the debug artifact");
     assert!(
-        bytes.len() > plain.len(),
+        std::fs::metadata(&artifact)
+            .expect("debug artifact metadata")
+            .len()
+            > plain.len() as u64,
         "-g must add debug information to the artifact"
     );
-    for section in [
-        b".debug_info".as_slice(),
-        b".debug_abbrev".as_slice(),
-        b".debug_line".as_slice(),
-        b".debug_str".as_slice(),
-        b".debug_names".as_slice(),
-        b".debug_str_offsets".as_slice(),
-    ] {
-        assert!(
-            contains(&bytes, section),
-            "-g is missing {}",
-            String::from_utf8_lossy(section)
-        );
-    }
+    assert_debug_sections(&artifact);
 
     let run = output(
         seal()
@@ -152,8 +159,17 @@ fn the_debug_flag_embeds_dwarf_in_the_project_binary() {
             .arg("--debug"),
     );
     assert_eq!(run.status.code(), Some(0));
-    let bytes = std::fs::read(&artifact).expect("read the rebuilt debug artifact");
-    assert!(contains(&bytes, b".debug_names"));
+
+    let release = output(
+        seal()
+            .arg("build")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--release")
+            .arg("--debug"),
+    );
+    assert_success(&release);
+    assert_debug_sections(&built_executable(&fixture.root, "release"));
 }
 
 #[test]

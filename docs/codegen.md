@@ -64,7 +64,9 @@ Seal symbol becomes part of a library's C surface.
 `sealc codegen --mono app.sealmono --cgu 2 -o app.2.o` validates the archive,
 parses only that unit, and runs the unit's optimization pipeline before the
 target machine emits the object. It never lowers HIR, MIR, types, or generic
-instances. Optimization lives in the per-CGU action so the expensive passes run
+instances. Debug metadata stays in the unit, and the synthetic C `main` wrapper
+carries its own subprogram so optimized executables keep inlined source
+locations. Optimization lives in the per-CGU action so the expensive passes run
 in parallel instead of serializing in the frontend. A multi-unit build therefore
 optimizes each unit on its own; cross-unit inlining is not available, which is
 the expected trade-off of code generation units. The build graph keys each unit
@@ -446,6 +448,8 @@ sections and for the absence of constructors and thread-local storage.
 `-g` requests `DWARFEmissionKind::Full` with `DWARFSourceLanguage::Rust`:
 
 - one compile unit per input file, with the displayed (possibly remapped) path;
+- a subprogram for the synthetic C `main` wrapper, so optimized executables
+  retain the locations inlined into it;
 - one `DW_TAG_subprogram` per monomorphized instance, named with readable type
   arguments (`identity<i32>`) and linked to the instance's LLVM function; a
   closure body is named `<closure>` under its parent and its environment

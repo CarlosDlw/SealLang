@@ -22,7 +22,7 @@ use inkwell::debug_info::{
     DWARFEmissionKind, DWARFSourceLanguage, DebugInfoBuilder,
 };
 use inkwell::module::Module;
-use inkwell::values::{GlobalValue, PointerValue};
+use inkwell::values::{FunctionValue, GlobalValue, PointerValue};
 use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_hir::Hir;
@@ -173,7 +173,7 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
             DIFlags::ZERO,
         );
         Ok(self.builder.create_function(
-            self.unit.as_debug_info_scope(),
+            self.unit_file.as_debug_info_scope(),
             name,
             Some(linkage_name),
             file,
@@ -185,6 +185,56 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
             DIFlags::ZERO,
             self.optimized,
         ))
+    }
+
+    /// Describes the synthetic C `main` wrapper.
+    ///
+    /// The wrapper has no source text, but it must carry a subprogram. An
+    /// optimized build inlines the language entry into the wrapper; without a
+    /// subprogram on the wrapper, LLVM removes the inlined debug metadata with
+    /// it and the executable loses all user debug information.
+    pub(crate) fn declare_entry_wrapper(
+        &self,
+        builder: &inkwell::builder::Builder<'ctx>,
+        wrapper: FunctionValue<'ctx>,
+    ) -> Result<(), CodegenError> {
+        let return_type = self
+            .builder
+            .create_basic_type("i32", 32, encoding::SIGNED, DIFlags::ZERO)
+            .map_err(|error| {
+                CodegenError::internal(format!(
+                    "cannot describe the entry wrapper return type: {error:?}"
+                ))
+            })?
+            .as_type();
+        let subroutine = self.builder.create_subroutine_type(
+            self.unit_file,
+            Some(return_type),
+            &[],
+            DIFlags::ZERO,
+        );
+        let subprogram = self.builder.create_function(
+            self.unit_file.as_debug_info_scope(),
+            "main",
+            Some("main"),
+            self.unit_file,
+            0,
+            subroutine,
+            false,
+            true,
+            0,
+            DIFlags::ZERO,
+            self.optimized,
+        );
+        wrapper.set_subprogram(subprogram);
+        builder.set_current_debug_location(self.builder.create_debug_location(
+            self.context,
+            1,
+            1,
+            subprogram.as_debug_info_scope(),
+            None,
+        ));
+        Ok(())
     }
 
     /// Creates the debug subprogram of an external function declaration.
@@ -218,7 +268,7 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
             .resolve(self.hir.definitions().name(def))
             .to_owned();
         let scope = self.builder.create_function(
-            self.unit.as_debug_info_scope(),
+            self.unit_file.as_debug_info_scope(),
             &name,
             None,
             file,

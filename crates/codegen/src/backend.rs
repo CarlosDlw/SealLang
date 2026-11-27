@@ -334,6 +334,7 @@ pub fn emit(input: CodegenInput<'_>, options: &CodegenOptions) -> Result<Artifac
                 functions[&entry_point],
                 &mapper,
                 track_caller,
+                debug.as_ref(),
             )?;
         }
     }

@@ -13,6 +13,7 @@ use seal_mono::MonoProgram;
 use seal_symbol::PredefinedSymbol;
 use seal_ty::{Instance, IntTy, TyKind};
 
+use crate::debug::DebugContext;
 use crate::error::{CodegenError, EntryPointError};
 use crate::names;
 use crate::types::TypeMapper;
@@ -128,12 +129,16 @@ pub(crate) fn emit_wrapper<'ctx>(
     user_main: FunctionValue<'ctx>,
     mapper: &TypeMapper<'ctx>,
     track_caller: bool,
+    debug: Option<&DebugContext<'_, 'ctx>>,
 ) -> Result<(), CodegenError> {
     let i32_type = context.i32_type();
     let wrapper_type = i32_type.fn_type(&[], false);
     let wrapper = module.add_function(names::ENTRY_POINT, wrapper_type, Some(Linkage::External));
     let entry = context.append_basic_block(wrapper, "entry");
     builder.position_at_end(entry);
+    if let Some(debug) = debug {
+        debug.declare_entry_wrapper(builder, wrapper)?;
+    }
     let arguments = entry_arguments(context, module, mapper, track_caller)?;
     let call = builder
         .build_call(user_main, &arguments, "seal_main_result")
