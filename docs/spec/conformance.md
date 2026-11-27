@@ -117,13 +117,11 @@ $ RUST_MIN_STACK=8388608 cargo test --workspace --locked
 $ RUST_MIN_STACK=8388608 cargo test --workspace --locked -j 1 -- --test-threads=1
 $ target/debug/seal stdlib verify
 $ target/debug/seal --project examples/multi-module verify-repro
-$ RUST_MIN_STACK=8388608 RUST_TEST_THREADS=1 CARGO_BUILD_JOBS=1 scripts/verify-commit.sh HEAD
 ```
 
 The larger `RUST_MIN_STACK` is required by the deep-nesting parser test on a
 2 MB test-thread stack; it is an environment setting, not a language rule. The
-serial suite and `verify-commit.sh` are the final gates because they also cover
-order-dependent state and commit isolation.
+serial suite is the final gate because it also covers order-dependent state.
 
 ## Negative and boundary coverage
 

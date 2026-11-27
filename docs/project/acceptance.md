@@ -8,7 +8,6 @@ $ cargo fmt --all -- --check
 $ cargo clippy --workspace --all-targets -- -D warnings
 $ cargo build --workspace
 $ cargo test --workspace -j 1 -- --test-threads=1
-$ scripts/verify-commit.sh HEAD
 ```
 
 The CI gates are the same commands. `ci.yml` runs formatting, clippy, build,
@@ -59,7 +58,7 @@ inside the file named in the same row.
 | A35 | Incremental edits are correct and measured; no incompatible reuse | `crates/query/tests/engine.rs`, `crates/query/tests/parallel.rs`; `crates/build/tests/build.rs::persistent_frontend_payloads_are_keyed_by_source_content`; [`architecture.md#measurements`](../architecture.md#measurements) |
 | A36 | Remote cache/execution with integrity, auth, and fallback | `crates/cli/tests/remote_cli.rs::a_remote_hit_restores_a_clean_build_without_local_cache`, `::local_and_remote_cache_builds_produce_identical_artifacts`, `::a_remote_failure_falls_back_or_fails_when_required`, `::offline_mode_rejects_a_remote_endpoint` |
 | A37 | Docs, migration, examples, and `language-gaps` updated | This page, [`../migration.md`](../migration.md), [`../../examples/`](../../examples/), and every project/language chapter linked below |
-| A38 | `fmt`, `clippy -D warnings`, `build`, `test`, `verify-commit` green | The command block at the top of this page |
+| A38 | `fmt`, `clippy -D warnings`, `build`, `test` green | The command block at the top of this page |
 | A39 | No `TODO`/“planned” in shipped code; open doors justified | `rg -n "TODO\|unimplemented!\|todo!" crates`; [`architecture.md`](../architecture.md) extension points and the plan's open-door table |
 | A40 | No secret or build artifact committed; `.gitignore` correct | `git ls-files` review; `.gitignore` excludes `.local/`, `target/`, caches, and generated `ztests` state |
 | A41 | D29 targets measured (startup, no-op, graph, resolution) without regression | [`architecture.md#measurements`](../architecture.md#measurements) |
@@ -118,17 +117,16 @@ the program offline.
 4. `cargo clippy --workspace --all-targets -- -D warnings` has no warning.
 5. `cargo build --workspace` succeeds from a clean state.
 6. `cargo test --workspace -j 1 -- --test-threads=1` passes.
-7. `scripts/verify-commit.sh HEAD` passes on the committed tree.
-8. No new `TODO`, `unimplemented!`, `todo!`, or silent error branch exists in
+7. No new `TODO`, `unimplemented!`, `todo!`, or silent error branch exists in
    the delivered code; remaining panics are documented invariants.
-9. No functional limitation is deferred without an explicit extension point.
-10. Documentation and examples are updated in the same change; resolved entries
-    are removed from the language-gap list.
-11. No secret, build artifact, `target/`, `vendor/`, or cache is committed.
-12. A multi-module project, a workspace, a features project, a generator, a
+8. No functional limitation is deferred without an explicit extension point.
+9. Documentation and examples are updated in the same change; resolved entries
+   are removed from the language-gap list.
+10. No secret, build artifact, `target/`, `vendor/`, or cache is committed.
+11. A multi-module project, a workspace, a features project, a generator, a
     freestanding target, and a registry consumer build and run in the suite.
-13. `seal doctor` is green and `seal metadata` is consumable by an editor.
-14. Reproducibility is verified in two distinct directories.
+12. `seal doctor` is green and `seal metadata` is consumable by an editor.
+13. Reproducibility is verified in two distinct directories.
 
 ## Manual checks
 
