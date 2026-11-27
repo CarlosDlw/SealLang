@@ -15,10 +15,11 @@ use super::support::{assignment, function, lower_clean};
 
 const GRID_MUT: &str = "\
 struct Grid { value: i32 } \
-impl Index<usize, i32> for Grid { \
+impl Index<usize> for Grid { \
+    type Output = i32; \
     func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
 } \
-impl IndexMut<usize, i32> for Grid { \
+impl IndexMut<usize> for Grid { \
     func index_mut(self: *mut Grid, index: usize) -> *mut i32 { &mut (*self).value } \
 }";
 
@@ -235,10 +236,12 @@ fn nested_custom_indices_lower_each_protocol_call_once() {
     let source = "\
         struct Inner { value: i32 } \
         struct Outer { inner: Inner } \
-        impl Index<usize, Inner> for Outer { \
+        impl Index<usize> for Outer { \
+            type Output = Inner; \
             func index(self: *Outer, index: usize) -> *Inner { &(*self).inner } \
         } \
-        impl Index<usize, i32> for Inner { \
+        impl Index<usize> for Inner { \
+            type Output = i32; \
             func index(self: *Inner, index: usize) -> *i32 { &(*self).value } \
         } \
         func main() -> i32 { \
@@ -272,7 +275,8 @@ fn a_field_after_a_custom_index_keeps_the_deref_and_field_projection() {
     let source = "\
         struct Item { value: i32 } \
         struct Grid { item: Item } \
-        impl Index<usize, Item> for Grid { \
+        impl Index<usize> for Grid { \
+            type Output = Item; \
             func index(self: *Grid, index: usize) -> *Item { &(*self).item } \
         } \
         func main() -> i32 { let grid = Grid { item: Item { value: 7 } }; grid[0].value }";
@@ -304,7 +308,8 @@ fn a_method_after_a_custom_index_borrows_the_dereferenced_element() {
         struct Item { value: i32 } \
         impl Item { func read(self: *Item) -> i32 { (*self).value } } \
         struct Grid { item: Item } \
-        impl Index<usize, Item> for Grid { \
+        impl Index<usize> for Grid { \
+            type Output = Item; \
             func index(self: *Grid, index: usize) -> *Item { &(*self).item } \
         } \
         func main() -> i32 { let grid = Grid { item: Item { value: 7 } }; grid[0].read() }";
@@ -359,7 +364,7 @@ fn an_exclusive_borrow_of_an_indexed_element_uses_index_mut() {
 
 #[test]
 fn a_dyn_index_mut_receiver_lowers_to_a_dynamic_call() {
-    let source = "func write(grid: *mut dyn IndexMut<usize, i32>) { grid[0] = 1; }";
+    let source = "func write(grid: *mut dyn IndexMut<usize, Output = i32>) { grid[0] = 1; }";
     let (fixture, hir, mir) = lower_clean(source);
     let body = function(&fixture, &hir, &mir, "write");
     let values = assignments(body);
@@ -392,7 +397,11 @@ fn a_dyn_index_mut_receiver_lowers_to_a_dynamic_call() {
 fn an_outer_pointer_index_mut_borrows_the_pointer_binding() {
     let source = "\
         struct Grid { value: i32 } \
-        impl IndexMut<usize, i32> for *mut Grid { \
+        impl Index<usize> for *mut Grid { \
+            type Output = i32; \
+            func index(self: **mut Grid, index: usize) -> *i32 { &(**self).value } \
+        } \
+        impl IndexMut<usize> for *mut Grid { \
             func index_mut(self: *mut *mut Grid, index: usize) -> *mut i32 { &mut (**self).value } \
         } \
         func main() { \

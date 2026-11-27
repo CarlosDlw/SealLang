@@ -1193,11 +1193,13 @@ adopts `usize`, a constant out-of-range array index is `E3022` at compile time,
 and a runtime index is evaluated once and bounds-checked before the access. An
 out-of-range value panics with status 101.
 
-A custom base instead implements `Index<Key, Value>` for reads and
-`IndexMut<Key, Value>` for writes, compound assignments, and exclusive borrows.
-The index expression selects the `Key` type and must select exactly one
-implementation (`E3053`); `Value` comes from that implementation or from the
-expected type (`E3055`). Both methods return a reference into the base, so the
+A custom base instead implements `Index<Key>` for reads and `IndexMut<Key>` for
+writes, compound assignments, and exclusive borrows. `Index` declares the
+element as the associated type `Output`; `IndexMut` extends `Index<Key>`, so an
+implementation supplies both and reuses the same output. The index expression
+selects the `Key` type and must select exactly one implementation (`E3053`),
+while the implementation's `Output` definition fixes the element type (`E3129`
+when it stays unresolved). Both methods return a reference into the base, so the
 result is still a place and can be nested. A write without `IndexMut` is
 `E3054`. A type with neither built-in indexing nor a matching protocol is
 `E3021`, and indexing a value that is not a place is `E2013`.
@@ -1286,8 +1288,13 @@ Try<Output, Residual> { func branch(self: Self) -> ControlFlow<Residual, Output>
 FromResidual<Residual> { func from_residual(residual: Residual) -> Self; }
 IntoIterator<Iter, Item> { func iter(self: Self) -> Iter; }
 Iterator<Item> { func has_next(self: *Self) -> bool; func next(self: *mut Self) -> Item; }
-Index<Key, Value> { func index(self: *Self, key: Key) -> *Value; }
-IndexMut<Key, Value> { func index_mut(self: *mut Self, key: Key) -> *mut Value; }
+Index<Key> {
+  type Output: ?Sized;
+  func index(self: *Self, key: Key) -> *Self::Output;
+}
+IndexMut<Key>: Index<Key> {
+  func index_mut(self: *mut Self, key: Key) -> *mut <Self as Index<Key>>::Output;
+}
 ```
 
 `ControlFlow` is a compiler-owned enum and cannot be redeclared (`E2118`):
@@ -1358,16 +1365,17 @@ normal `for` pattern rules. `break` leaves the loop, while `continue` returns to
 Custom indexing is selected by the shape of the place. Reads use `Index`;
 writes, compound assignments, increment/decrement, and exclusive borrows use
 `IndexMut`. The key expression is evaluated once and its type selects the
-implementation, while the expected value type or the implementation fixes
-`Value`. `Index` and `IndexMut` are independent: implementing one does not
-provide the other. Unlike built-in arrays and slices, the compiler does not add
-a bounds check to a custom implementation; the implementation owns the
-validity and lifetime of the reference it returns. A returned reference keeps
-the base loan alive through the ordinary call and borrow rules.
+implementation, while that implementation's `Output` fixes the element type.
+`IndexMut` extends `Index<Key>`: an implementation must also supply `Index`,
+and the inherited declaration serves reads. Implementing only `Index` still
+rejects writes with `E3054`. Unlike built-in arrays and slices, the compiler
+does not add a bounds check to a custom implementation; the implementation owns
+the validity and lifetime of the reference it returns. A returned reference
+keeps the base loan alive through the ordinary call and borrow rules.
 
 Protocol methods are ordinary trait methods. Static calls are direct after
-monomorphization, and `*dyn Index<Key, Value>` or `*mut dyn IndexMut<Key,
-Value>` uses the existing vtable dispatch. `IntoIterator` is not dyn-compatible
+monomorphization, and `*dyn Index<Key, Output = Value>` or `*mut dyn
+IndexMut<Key, Output = Value>` uses the existing vtable dispatch. `IntoIterator` is not dyn-compatible
 because `iter` takes `self` by value, so forming `dyn IntoIterator` is `E2065`
 before monomorphization.
 

@@ -9,10 +9,11 @@ use crate::{MonoMir, MonoProgram, MonoVTable, VtableId, instance_name};
 
 const GRID: &str = "\
 struct Grid { value: i32 } \
-impl Index<usize, i32> for Grid { \
+impl Index<usize> for Grid { \
+    type Output = i32; \
     func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
 } \
-impl IndexMut<usize, i32> for Grid { \
+impl IndexMut<usize> for Grid { \
     func index_mut(self: *mut Grid, index: usize) -> *mut i32 { &mut (*self).value } \
 }";
 
@@ -93,13 +94,15 @@ fn a_generic_index_function_is_instantiated_twice() {
     let source = "\
         struct First { value: i32 } \
         struct Second { value: i32 } \
-        impl Index<usize, i32> for First { \
+        impl Index<usize> for First { \
+            type Output = i32; \
             func index(self: *First, index: usize) -> *i32 { &(*self).value } \
         } \
-        impl Index<usize, i32> for Second { \
+        impl Index<usize> for Second { \
+            type Output = i32; \
             func index(self: *Second, index: usize) -> *i32 { &(*self).value } \
         } \
-        func read<G: Index<usize, i32>>(grid: *G) -> i32 { grid[0] } \
+        func read<G: Index<usize, Output = i32>>(grid: *G) -> i32 { grid[0] } \
         func main() -> i32 { \
             let first = First { value: 1 }; \
             let second = Second { value: 2 }; \
@@ -227,10 +230,12 @@ fn nested_custom_indexing_collects_both_implementations() {
     let source = "\
         struct Inner { value: i32 } \
         struct Outer { inner: Inner } \
-        impl Index<usize, Inner> for Outer { \
+        impl Index<usize> for Outer { \
+            type Output = Inner; \
             func index(self: *Outer, index: usize) -> *Inner { &(*self).inner } \
         } \
-        impl Index<usize, i32> for Inner { \
+        impl Index<usize> for Inner { \
+            type Output = i32; \
             func index(self: *Inner, index: usize) -> *i32 { &(*self).value } \
         } \
         func main() -> i32 { \
@@ -258,13 +263,13 @@ fn nested_custom_indexing_collects_both_implementations() {
 fn dyn_index_and_index_mut_collect_vtables_and_dynamic_calls() {
     let source = format!(
         "{GRID} \
-         func read(grid: *dyn Index<usize, i32>) -> i32 {{ grid[0] }} \
-         func write(grid: *mut dyn IndexMut<usize, i32>) {{ grid[0] = 1; }} \
+         func read(grid: *dyn Index<usize, Output = i32>) -> i32 {{ grid[0] }} \
+         func write(grid: *mut dyn IndexMut<usize, Output = i32>) {{ grid[0] = 1; }} \
          func main() {{ \
            let mut grid = Grid {{ value: 0 }}; \
-           let shared: *dyn Index<usize, i32> = &grid; \
+           let shared: *dyn Index<usize, Output = i32> = &grid; \
            let read_value = read(shared); \
-           let exclusive: *mut dyn IndexMut<usize, i32> = &mut grid; \
+           let exclusive: *mut dyn IndexMut<usize, Output = i32> = &mut grid; \
            write(exclusive); \
            let _ = read_value; \
          }}"
@@ -281,14 +286,15 @@ fn dyn_index_and_index_mut_collect_vtables_and_dynamic_calls() {
             .map(|entry| instance_name(&hir, fixture.interner(), *entry))
             .collect::<Vec<_>>()
     };
-    let tables = [table_names(index), table_names(index_mut)];
-    assert!(
-        tables.contains(&vec!["index".to_owned()]),
-        "the shared vtable has the index slot: {tables:?}"
+    assert_eq!(
+        table_names(index),
+        ["index"],
+        "the shared vtable has only the index slot"
     );
-    assert!(
-        tables.contains(&vec!["index_mut".to_owned()]),
-        "the exclusive vtable has the index_mut slot: {tables:?}"
+    assert_eq!(
+        table_names(index_mut),
+        ["index_mut", "index"],
+        "the exclusive vtable has its method and the inherited supertrait slot"
     );
 
     let dynamic_calls = program

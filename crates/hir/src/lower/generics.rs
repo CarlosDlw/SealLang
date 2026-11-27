@@ -716,6 +716,118 @@ impl Lowering<'_> {
         self.hir.ty_ctxt().bindings(&entries)
     }
 
+    /// Lowers the associated-type bindings of a trait object.
+    ///
+    /// A trait object may bind an associated type declared by any trait in the
+    /// object's supertrait graph, not only by the principal trait. The binding is
+    /// stored on the object and reaches the declaring supertrait through
+    /// [`seal_ty::TyCtxt::instantiate_supertrait`].
+    fn lower_object_bindings(
+        &mut self,
+        trait_def: DefId,
+        args: Option<&GenericArgs>,
+    ) -> BindingsId {
+        let Some(args) = args else {
+            return self.hir.ty_ctxt().empty_bindings();
+        };
+        if args.bindings.is_empty() {
+            return self.hir.ty_ctxt().empty_bindings();
+        }
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(trait_def))
+            .to_owned();
+        let mut entries: Vec<(DefId, TyId)> = Vec::new();
+        let mut seen: Vec<(DefId, Span)> = Vec::new();
+        for binding in &args.bindings {
+            let declaring = self.object_assoc_candidates(trait_def, binding.name);
+            let assoc = match declaring.as_slice() {
+                [assoc] => *assoc,
+                [] => {
+                    self.report_unknown_assoc_binding(trait_def, &trait_name, binding);
+                    continue;
+                }
+                found => {
+                    let name = self.interner.resolve(binding.name).to_owned();
+                    let owners = found
+                        .iter()
+                        .filter_map(|assoc| self.hir.ty_ctxt().assoc_type_trait(*assoc))
+                        .map(|trait_def| {
+                            format!(
+                                "`{}`",
+                                self.interner
+                                    .resolve(self.hir.definitions().name(trait_def))
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.error(
+                        codes::E3125,
+                        binding.name_span,
+                        format!(
+                            "the trait object's path binds `{name}` through more than one supertrait"
+                        ),
+                    )
+                    .help(format!(
+                        "the associated type is declared by {owners}; bind it through a trait object that names one of them"
+                    ))
+                    .emit();
+                    continue;
+                }
+            };
+            if let Some((_, first)) = seen.iter().find(|(existing, _)| *existing == assoc) {
+                self.error(
+                    codes::E3124,
+                    binding.name_span,
+                    format!(
+                        "the associated type `{}` is bound twice in one trait path",
+                        self.interner.resolve(binding.name)
+                    ),
+                )
+                .secondary(*first, "first bound here")
+                .help("keep one binding for each associated type")
+                .emit();
+                continue;
+            }
+            seen.push((assoc, binding.name_span));
+            let lowered = self.lower_type_inner(binding.ty, true, false);
+            entries.push((assoc, lowered));
+        }
+        self.hir.ty_ctxt().bindings(&entries)
+    }
+
+    /// Returns the associated types named `name` in a trait object's graph.
+    ///
+    /// The search follows every reachable supertrait and stops on cycles. More
+    /// than one definition means the written name is ambiguous.
+    fn object_assoc_candidates(&self, trait_def: DefId, name: Symbol) -> Vec<DefId> {
+        let mut found = Vec::new();
+        let mut seen = FxHashSet::default();
+        self.collect_object_assoc_candidates(trait_def, name, &mut found, &mut seen);
+        found
+    }
+
+    fn collect_object_assoc_candidates(
+        &self,
+        trait_def: DefId,
+        name: Symbol,
+        found: &mut Vec<DefId>,
+        seen: &mut FxHashSet<DefId>,
+    ) {
+        if !seen.insert(trait_def) {
+            return;
+        }
+        if let Some(assoc) = self.assoc_def_of(trait_def, name) {
+            found.push(assoc);
+        }
+        let Some(declaration) = self.hir.ty_ctxt().trait_def(trait_def) else {
+            return;
+        };
+        for supertrait in &declaration.supertraits {
+            self.collect_object_assoc_candidates(supertrait.trait_def, name, found, seen);
+        }
+    }
+
     /// Reports a binding that names an associated type of another trait.
     fn report_unknown_assoc_binding(
         &mut self,
@@ -806,7 +918,11 @@ impl Lowering<'_> {
             return None;
         };
         self.warn_deprecated(trait_def, path.name_span);
-        let bindings = self.lower_trait_bindings(trait_def, path.args.as_ref());
+        let bindings = if self_ty.is_none() {
+            self.lower_object_bindings(trait_def, path.args.as_ref())
+        } else {
+            self.lower_trait_bindings(trait_def, path.args.as_ref())
+        };
         if let Some(kind) = self.hir.fn_trait_kind(trait_def) {
             return self
                 .lower_fn_trait_arguments(kind, path)

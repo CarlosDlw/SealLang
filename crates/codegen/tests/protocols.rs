@@ -35,21 +35,22 @@ const INDEXING: &str = include_str!("../../../examples/038_index_protocols.sl");
 
 const DYNAMIC_INDEXING: &str = "\
 struct Grid { value: i32 } \
-impl Index<usize, i32> for Grid { \
+impl Index<usize> for Grid { \
+    type Output = i32; \
     func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
 } \
-impl IndexMut<usize, i32> for Grid { \
+impl IndexMut<usize> for Grid { \
     func index_mut(self: *mut Grid, index: usize) -> *mut i32 { &mut (*self).value } \
 } \
-func read(grid: *dyn Index<usize, i32>) -> i32 { grid[0] } \
-func write(grid: *mut dyn IndexMut<usize, i32>, value: i32) { grid[0] = value; } \
+func read(grid: *dyn Index<usize, Output = i32>) -> i32 { grid[0] } \
+func write(grid: *mut dyn IndexMut<usize, Output = i32>, value: i32) { grid[0] = value; } \
 func main() -> i32 { \
     let mut grid = Grid { value: 40 }; \
-    let shared: *dyn Index<usize, i32> = &grid; \
+    let shared: *dyn Index<usize, Output = i32> = &grid; \
     let before = read(shared); \
-    let exclusive: *mut dyn IndexMut<usize, i32> = &mut grid; \
+    let exclusive: *mut dyn IndexMut<usize, Output = i32> = &mut grid; \
     write(exclusive, before + 2); \
-    let shared_again: *dyn Index<usize, i32> = &grid; \
+    let shared_again: *dyn Index<usize, Output = i32> = &grid; \
     read(shared_again) \
 }";
 

@@ -2610,12 +2610,13 @@ pub const E3021: ErrorCode = ErrorCode {
     title: "cannot index this type",
     explanation: "\
 The `base[index]` syntax selects an element of a fixed-size array or a slice, or
-calls a custom `Index<Key, Value>`/`IndexMut<Key, Value>` implementation. A
-scalar, a struct without the protocol, and a string have no element to select.
+calls a custom `Index<Key>`/`IndexMut<Key>` implementation and selects its
+`Output`. A scalar, a struct without the protocol, and a string have no element
+to select.
 
 Use an array, slice, or a type with a matching protocol implementation. Built-in
 arrays and slices use a `usize` index with a bounds check; a custom
-implementation chooses its key and value types. If the base is a reference,
+implementation chooses its key type and defines `Output`. If the base is a reference,
 indexing follows it before selecting the built-in or protocol path.",
 };
 
@@ -4348,10 +4349,11 @@ pub const E3054: ErrorCode = ErrorCode {
     title: "indexing is not mutable",
     explanation: "\
 Writes and exclusive borrows of an indexed value resolve through the `IndexMut`
-protocol, which returns an exclusive reference to the selected element. `Index`
-only returns a shared reference, and implementing it does not grant write
-access; the two protocols are independent.\n\nImplement `IndexMut` for the base type, or use the indexed value only in read
-positions. When both protocols are needed, implement both.",
+protocol, which returns an exclusive reference to the selected element. `IndexMut`
+extends `Index`, so an implementation must supply both: `Index` fixes `Output`
+and returns a shared reference, while `IndexMut` returns an exclusive reference
+to the same `Output`. `Index` alone does not grant write access.\n\nImplement `IndexMut` together with its `Index` supertrait, or use the indexed
+value only in read positions.",
 };
 
 /// A protocol type argument cannot be inferred.
@@ -4359,12 +4361,14 @@ pub const E3055: ErrorCode = ErrorCode {
     code: "E3055",
     title: "cannot infer a protocol type argument",
     explanation: "\
-An indexing or iteration protocol names type parameters that the surrounding
-expression must determine. The index expression supplies the protocol's index
-type, and the expected value type or the implementation supplies the element or
-item type. If one of those parameters remains unresolved, the compiler cannot
-choose a concrete implementation or generate a well-typed call.\n\nAnnotate the resulting value, use an implementation that fixes the parameter,
-or pass a concrete type where the protocol is used.",
+An indexing or iteration protocol names a type that the surrounding expression
+must determine. The index expression supplies the key type; for `Index` the
+implementation's `Output` then fixes the element type, while for iteration the
+implementation or expected type supplies the item. When an index key or
+iteration type remains unresolved, the compiler cannot choose a concrete
+implementation or generate a well-typed call. An unresolved `Index::Output` is
+reported as `E3129` instead.\n\nAnnotate the index expression or the resulting value, use an implementation that
+fixes the type, or pass a concrete type where the protocol is used.",
 };
 
 /// A static's type is not `Sized`.
@@ -5760,7 +5764,7 @@ mod tests {
             ("E3051", "cannot call"),
             ("E3052", "does not choose one"),
             ("E3053", "does not guess"),
-            ("E3054", "protocols are independent"),
+            ("E3054", "does not grant write access"),
             ("E3055", "remains unresolved"),
         ] {
             let entry = lookup(code).expect("protocol code is registered");

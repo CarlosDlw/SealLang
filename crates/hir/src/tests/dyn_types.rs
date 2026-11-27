@@ -129,6 +129,31 @@ fn an_object_inherits_a_supertrait_binding_from_the_declaration() {
 }
 
 #[test]
+fn an_object_binds_a_supertrait_associated_type_through_its_own_path() {
+    let (fixture, hir) = lower_clean(
+        "trait Source { type Item; } \
+         trait Container: Source { func first(self: *Self) -> i32; } \
+         func f(value: *dyn Container<Item = i32>) {}",
+    );
+    let (_, body) = function(&fixture, &hir, "f");
+    let refs = hir
+        .ty_ctxt()
+        .dyn_trait_refs(object_pointee(&hir, body.params[0].ty));
+    let source = named(&fixture, &hir, "Source", DefKind::Trait);
+    let supertrait = refs
+        .iter()
+        .find(|trait_ref| trait_ref.trait_def == source)
+        .expect("the supertrait is part of the object");
+    let definition = hir.trait_definition(source).expect("the trait is lowered");
+    let bound = hir
+        .ty_ctxt()
+        .binding_of(supertrait.bindings, definition.assoc_types[0].def)
+        .expect("the object's own binding reaches the supertrait");
+    assert_eq!(hir.ty_ctxt().kind(bound), TyKind::Int(IntTy::I32));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
 fn a_method_returning_an_associated_type_keeps_the_object_safe() {
     let (fixture, hir) = lower_clean(
         "trait Container { type Item; func first(self: *Self) -> *Self::Item; } \

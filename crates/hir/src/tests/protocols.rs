@@ -60,6 +60,13 @@ fn installs_every_protocol_with_its_methods() {
                 definition.supertraits[0].trait_def,
                 hir.protocol_trait(Protocol::Deref)
             );
+        } else if protocol == Protocol::IndexMut {
+            assert_eq!(definition.supertraits.len(), 1);
+            assert_eq!(
+                definition.supertraits[0].trait_def,
+                hir.protocol_trait(Protocol::Index)
+            );
+            assert!(definition.assoc_types.is_empty());
         } else {
             assert!(definition.supertraits.is_empty());
         }
@@ -70,7 +77,8 @@ fn installs_every_protocol_with_its_methods() {
                 Protocol::Try => 3,
                 Protocol::FromResidual => 2,
                 Protocol::Iterator => 2,
-                Protocol::IntoIterator | Protocol::Index | Protocol::IndexMut => 3,
+                Protocol::IntoIterator => 3,
+                Protocol::Index | Protocol::IndexMut => 2,
                 Protocol::Deref | Protocol::DerefMut => 1,
             }
         );
@@ -153,32 +161,52 @@ fn into_iterator_signatures_take_self_by_value() {
 }
 
 #[test]
-fn index_signatures_return_references_to_the_element_parameter() {
+fn index_signatures_return_references_to_the_output_projection() {
     let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
+    let index = trait_def(&hir, Protocol::Index);
+    assert_eq!(index.assoc_types.len(), 1);
+    let output = &index.assoc_types[0];
+    assert_eq!(output.name, fixture.interner.intern("Output"));
+    assert_eq!(output.sizedness(), Sizedness::MaybeUnsized);
+    assert_eq!(output.def, hir.protocol_defs().index_output());
+    assert_eq!(hir.definitions().kind(output.def), DefKind::AssocType);
+    assert!(hir.is_builtin_def(output.def));
+
     for (protocol, method_name, kind) in [
         (Protocol::Index, "index", RefKind::Shared),
         (Protocol::IndexMut, "index_mut", RefKind::Exclusive),
     ] {
         let definition = trait_def(&hir, protocol);
-        let index = method(&fixture, &definition, method_name);
+        let method = method(&fixture, &definition, method_name);
         assert_eq!(
-            index.receiver,
+            method.receiver,
             Some(seal_ty::TraitMethodReceiver {
                 reference: Some(kind)
             })
         );
-        assert_eq!(index.signature.params.len(), 1);
-        assert_param(&hir, &definition, index.signature.params[0], 1);
-        match hir.ty_ctxt().kind(index.signature.ret) {
-            TyKind::Ref {
-                kind: return_kind,
-                pointee,
-            } => {
-                assert_eq!(return_kind, kind);
-                assert_param(&hir, &definition, pointee, 2);
-            }
-            other => panic!("expected a pointer return, got {other:?}"),
-        }
+        assert_eq!(method.signature.params.len(), 1);
+        assert_param(&hir, &definition, method.signature.params[0], 1);
+        let TyKind::Ref {
+            kind: return_kind,
+            pointee,
+        } = hir.ty_ctxt().kind(method.signature.ret)
+        else {
+            panic!("expected a pointer return");
+        };
+        assert_eq!(return_kind, kind);
+        let TyKind::Projection {
+            assoc,
+            self_ty,
+            args,
+        } = hir.ty_ctxt().kind(pointee)
+        else {
+            panic!("expected the Output projection");
+        };
+        assert_eq!(assoc, output.def);
+        assert_param(&hir, &definition, self_ty, 0);
+        let arguments = hir.ty_ctxt().substs_args(args);
+        assert_eq!(arguments.len(), 1);
+        assert_param(&hir, &definition, arguments[0], 1);
     }
 }
 
@@ -347,10 +375,11 @@ fn every_protocol_accepts_a_conforming_custom_implementation() {
          impl IntoIterator<Holder, i32> for Holder { \
              func iter(self: Holder) -> Holder { self } \
          } \
-         impl Index<usize, i32> for Holder { \
+         impl Index<usize> for Holder { \
+             type Output = i32; \
              func index(self: *Holder, index: usize) -> *i32 { &(*self).value } \
          } \
-         impl IndexMut<usize, i32> for Holder { \
+         impl IndexMut<usize> for Holder { \
              func index_mut(self: *mut Holder, index: usize) -> *mut i32 { &mut (*self).value } \
          } \
          impl Deref for Holder { \
@@ -368,10 +397,12 @@ fn every_protocol_accepts_a_conforming_custom_implementation() {
 fn protocol_impls_with_different_trait_arguments_are_distinct() {
     let (_fixture, hir) = lower_clean(
         "struct Holder { value: i32 } \
-         impl Index<usize, i32> for Holder { \
+         impl Index<usize> for Holder { \
+             type Output = i32; \
              func index(self: *Holder, index: usize) -> *i32 { &(*self).value } \
          } \
-         impl Index<bool, i32> for Holder { \
+         impl Index<bool> for Holder { \
+             type Output = i32; \
              func index(self: *Holder, index: bool) -> *i32 { &(*self).value } \
          }",
     );
@@ -382,11 +413,13 @@ fn protocol_impls_with_different_trait_arguments_are_distinct() {
 fn protocol_impls_for_custom_references_and_generic_targets_are_valid() {
     let (_fixture, hir) = lower_clean(
         "struct Holder<T> { value: T } \
-         impl<T> Index<usize, T> for Holder<T> { \
+         impl<T> Index<usize> for Holder<T> { \
+             type Output = T; \
              func index(self: *Holder<T>, index: usize) -> *T { 0 } \
          } \
          struct Cell { value: i32 } \
-         impl Index<usize, i32> for *Cell { \
+         impl Index<usize> for *Cell { \
+             type Output = i32; \
              func index(self: **Cell, index: usize) -> *i32 { 0 } \
          }",
     );
@@ -436,7 +469,8 @@ fn protocol_receivers_must_match_the_built_in_declaration() {
 fn protocol_parameters_and_returns_are_checked_against_the_built_in() {
     let fixture = Fixture::new(
         "struct Holder { value: i32 } \
-         impl Index<usize, i32> for Holder { \
+         impl Index<usize> for Holder { \
+             type Output = i32; \
              func index(self: *Holder, index: i64) -> *i32 { 0 } \
          }",
     );
@@ -465,13 +499,18 @@ fn protocol_impls_for_compiler_owned_sequences_are_rejected() {
             Protocol::FromResidual => "<i32>",
             Protocol::Iterator => "<i32>",
             Protocol::IntoIterator => "<i32, i32>",
-            Protocol::Index | Protocol::IndexMut => "<usize, i32>",
+            Protocol::Index | Protocol::IndexMut => "<usize>",
             Protocol::Deref | Protocol::DerefMut => {
                 unreachable!("dereference protocols are not sequence protocols")
             }
         };
         for target in ["[i32; 2]", "[i32]", "*[i32]", "*mut [i32]", "*mut [i32; 2]"] {
-            let source = format!("impl {}{arguments} for {target} {{}}", protocol.name());
+            let body = if protocol == Protocol::Index {
+                "{ type Output = i32; }"
+            } else {
+                "{}"
+            };
+            let source = format!("impl {}{arguments} for {target} {body}", protocol.name());
             let fixture = Fixture::new(&source);
             let _ = fixture.lower();
             fixture.expect("E2067", "compiler-owned type");

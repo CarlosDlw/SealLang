@@ -492,30 +492,91 @@ impl Checker<'_> {
         let Some(args) = self.candidate_trait_args(&candidate) else {
             return self.error_ty();
         };
+        let method_name = if protocol == Protocol::IndexMut {
+            ProtocolMethod::IndexMut.name()
+        } else {
+            ProtocolMethod::Index.name()
+        };
         let index_ty = args[0];
-        let element_ty = args[1];
         if !index_checked {
             self.check_expr(index, index_ty, flow);
         }
+
+        let resolved_index = self.resolve_deep(index_ty);
+        if !self.is_error(resolved_index) && self.contains_infer(resolved_index) {
+            self.report_unresolved_index(protocol, base_ty, span, resolved_index);
+            return self.error_ty();
+        }
+        if self.is_error(resolved_index) {
+            return self.error_ty();
+        }
+
+        let Some(mut call) = self.build_protocol_call(&candidate, base_ty, span) else {
+            return self.error_ty();
+        };
+        let expected_kind = if protocol == Protocol::IndexMut {
+            RefKind::Exclusive
+        } else {
+            RefKind::Shared
+        };
+        let return_ty = self.normalize_deep(call.method.ret_ty);
+        let Some((kind, element_ty)) = self.hir.ty_ctxt().ref_parts(return_ty) else {
+            self.error(
+                codes::E3039,
+                span,
+                format!(
+                    "`{}::{}` did not return a reference to `Output`",
+                    protocol.name(),
+                    method_name
+                ),
+            )
+            .help("the protocol declaration requires a pointer to `Output`")
+            .emit();
+            return self.error_ty();
+        };
+        if kind != expected_kind {
+            self.error(
+                codes::E3039,
+                span,
+                format!(
+                    "`{}::{}` returned `{}`, but `{}` requires a `{}` reference to `Output`",
+                    protocol.name(),
+                    method_name,
+                    self.ty_text(return_ty),
+                    protocol.name(),
+                    if expected_kind.is_exclusive() {
+                        "mutable"
+                    } else {
+                        "shared"
+                    }
+                ),
+            )
+            .help("implement the protocol method with the receiver and return type it declares")
+            .emit();
+            return self.error_ty();
+        }
+
         if let Some(expected) = expected {
             let _ = self.infer.unify(self.hir.ty_ctxt(), expected, element_ty);
         }
-
-        let resolved_index = self.resolve_deep(index_ty);
-        let resolved_element = self.resolve_deep(element_ty);
-        if (!self.is_error(resolved_index) && self.contains_infer(resolved_index))
-            || (!self.is_error(resolved_element) && self.contains_infer(resolved_element))
+        let resolved_element = self.normalize_deep(element_ty);
+        if !self.is_error(resolved_element)
+            && (self.contains_infer(resolved_element)
+                || matches!(
+                    self.hir.ty_ctxt().kind(resolved_element),
+                    TyKind::Projection { .. }
+                ))
         {
-            self.report_unresolved_index(protocol, base_ty, span, resolved_index, resolved_element);
+            self.report_unresolved_index_output(protocol, base_ty, span);
             return self.error_ty();
         }
-        if self.is_error(resolved_index) || self.is_error(resolved_element) {
+        if self.is_error(resolved_element) {
             return self.error_ty();
         }
-
-        let Some(call) = self.build_protocol_call(&candidate, base_ty, span) else {
-            return self.error_ty();
-        };
+        call.method.ret_ty = self
+            .hir
+            .ty_ctxt()
+            .ref_ty_with(expected_kind, resolved_element);
 
         self.require_initialized(base, flow, span);
         if protocol == Protocol::IndexMut
@@ -808,26 +869,32 @@ impl Checker<'_> {
         base_ty: TyId,
         span: Span,
         index_ty: TyId,
-        element_ty: TyId,
     ) {
-        let mut names = Vec::new();
-        if self.contains_infer(index_ty) {
-            names.push("`I`");
-        }
-        if self.contains_infer(element_ty) {
-            names.push("`T`");
-        }
-        let names = names.join(" and ");
+        let names = self.ty_text(index_ty);
         self.error(
             codes::E3055,
             span,
             format!(
-                "cannot infer the type argument {names} of `{}` for `{}`",
+                "cannot infer the index type `{names}` of `{}` for `{}`",
                 protocol.name(),
                 self.ty_text(base_ty)
             ),
         )
-        .help("annotate the indexed value, or use an impl that fixes every protocol type argument")
+        .help("annotate the index expression, or use an impl that fixes its key type")
+        .emit();
+    }
+
+    fn report_unresolved_index_output(&self, protocol: Protocol, base_ty: TyId, span: Span) {
+        self.error(
+            codes::E3129,
+            span,
+            format!(
+                "cannot resolve the associated type `Output` of `{}` for `{}`",
+                protocol.name(),
+                self.ty_text(base_ty)
+            ),
+        )
+        .help("bind `Output` in the trait bound, or use a concrete implementation")
         .emit();
     }
 }

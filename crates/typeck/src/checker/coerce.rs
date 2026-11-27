@@ -376,18 +376,20 @@ impl Checker<'_> {
         }
         let target_dyn = match self.hir.ty_ctxt().kind(target_pointee) {
             TyKind::Dyn {
-                trait_def, args, ..
-            } => Some((trait_def, args)),
+                trait_def,
+                args,
+                bindings,
+            } => Some((trait_def, args, bindings)),
             _ => None,
         };
-        if let Some((trait_def, args)) = target_dyn {
+        if let Some((trait_def, args, bindings)) = target_dyn {
             if matches!(self.hir.ty_ctxt().kind(source_pointee), TyKind::Dyn { .. })
                 || !self.is_sized(source_pointee)
             {
                 return true;
             }
-            return self.prove_trait(TraitRef::new(trait_def, source_pointee, args))
-                == Proof::Proven;
+            let goal = self.principal_object_goal(trait_def, source_pointee, args, bindings);
+            return self.prove_trait(goal) == Proof::Proven;
         }
         self.hir.ty_ctxt().is_custom_dst(target_pointee)
             && self.is_sized(source_pointee)
@@ -574,9 +576,10 @@ impl Checker<'_> {
 
         // The object's bindings are part of its type, so the coercion proves the
         // goal the object states, not only that the trait is implemented. A
-        // different definition for a bound associated type is `E3131`, reported
-        // while the projection is normalized.
-        let goal = TraitRef::new(trait_def, source_pointee, args).with_bindings(bindings);
+        // supertrait's associated type is bound on the object but belongs to the
+        // supertrait, so the principal goal carries only the bindings its own
+        // declaration owns; the supertrait bindings are checked separately below.
+        let goal = self.principal_object_goal(trait_def, source_pointee, args, bindings);
         match self.prove_trait(goal) {
             Proof::Proven => {
                 let checked = self.normalize_and_check(target_pointee, span);
@@ -622,6 +625,36 @@ impl Checker<'_> {
                 Err(())
             }
         }
+    }
+
+    /// Builds the principal goal of a trait-object coercion.
+    ///
+    /// An object stores every associated-type binding on its principal trait
+    /// reference. A binding declared by a supertrait is not part of the
+    /// principal trait's goal: the implementation supplies it through the
+    /// supertrait. Keeping such a binding in the goal would demand that the
+    /// implementation itself define the supertrait's associated type, which the
+    /// language does not allow. The remaining bindings are verified against the
+    /// object after the principal goal proves.
+    fn principal_object_goal(
+        &self,
+        trait_def: seal_def::DefId,
+        self_ty: seal_ty::TyId,
+        args: seal_ty::SubstsId,
+        bindings: seal_ty::BindingsId,
+    ) -> TraitRef {
+        let tcx = self.hir.ty_ctxt();
+        let entries: Vec<(seal_def::DefId, seal_ty::TyId)> = tcx
+            .bindings_entries(bindings)
+            .into_iter()
+            .filter(|(assoc, _)| tcx.assoc_type_trait(*assoc) == Some(trait_def))
+            .collect();
+        let bindings = if entries.is_empty() {
+            seal_ty::BindingsId::EMPTY
+        } else {
+            tcx.bindings(&entries)
+        };
+        TraitRef::new(trait_def, self_ty, args).with_bindings(bindings)
     }
 
     /// Proves that the source's implementation chooses every bound type.
@@ -926,7 +959,13 @@ impl Checker<'_> {
         if self.is_error(checked) {
             return false;
         }
-        match self.prove_trait(trait_ref) {
+        let goal = self.principal_object_goal(
+            trait_ref.trait_def,
+            trait_ref.self_ty,
+            trait_ref.args,
+            trait_ref.bindings,
+        );
+        match self.prove_trait(goal) {
             Proof::Proven => self.verify_object_bindings(trait_ref.self_ty, target_object, span),
             Proof::Missing => {
                 // A binding mismatch proves the bare goal but not the goal with

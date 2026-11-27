@@ -506,7 +506,7 @@ const func read(value: Wrapper) -> i32 { *value }
 fn implementing_a_protocol_for_an_array_reports_e2067() {
     reject(
         "protocol-array",
-        "impl Index<usize, i32> for [i32; 2] { }\nfunc main() { }\n",
+        "impl Index<usize> for [i32; 2] { type Output = i32; }\nfunc main() { }\n",
         "E2067",
         "compiler-owned type",
     );
@@ -590,10 +590,12 @@ fn two_index_impls_report_e3053() {
     reject(
         "ambiguous-index",
         r#"struct Grid { value: i32 }
-impl Index<usize, i32> for Grid {
+impl Index<usize> for Grid {
+  type Output = i32;
   func index(self: *Grid, index: usize) -> *i32 { &(*self).value }
 }
-impl Index<bool, i32> for Grid {
+impl Index<bool> for Grid {
+  type Output = i32;
   func index(self: *Grid, index: bool) -> *i32 { &(*self).value }
 }
 func main() -> i32 {
@@ -611,7 +613,8 @@ fn writing_through_an_index_only_reports_e3054() {
     reject(
         "index-not-mutable",
         r#"struct Grid { value: i32 }
-impl Index<usize, i32> for Grid {
+impl Index<usize> for Grid {
+  type Output = i32;
   func index(self: *Grid, index: usize) -> *i32 { &(*self).value }
 }
 func main() {
@@ -625,20 +628,15 @@ func main() {
 }
 
 #[test]
-fn an_unconstrained_index_element_reports_e3055() {
+fn an_unbound_index_output_reports_e3129() {
     reject(
-        "unconstrained-index",
-        r#"struct Grid { value: i32 }
-impl<I, T> Index<I, T> for Grid {
-  func index(self: *Grid, index: I) -> *T { self.index(index) }
-}
-func main() {
-  let grid = Grid { value: 1 };
+        "unbound-index-output",
+        r#"func read<G: Index<usize>>(grid: *G) {
   let _ = grid[0];
 }
 "#,
-        "E3055",
-        "cannot infer",
+        "E3129",
+        "cannot resolve the associated type `Output`",
     );
 }
 

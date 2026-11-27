@@ -328,7 +328,10 @@ element type. `[value; N]` requires `value: Copy`, checked even when `N == 0`;
 checks constant bounds at compile time (`E3022`), and runtime bounds before the
 access. A runtime out-of-bounds index panics with status 101. A custom
 `Index`/`IndexMut` implementation is selected when the base is not an array or
-slice; a write requires `IndexMut` (`E3054`).
+slice. `Index<Key>` fixes the element through its associated type `Output`;
+`IndexMut<Key>` extends `Index<Key>` and must be implemented together with it. A
+write requires `IndexMut` (`E3054`), while reads use the inherited `Index`
+declaration.
 
 **S37. Closures.** A closure's environment holds one field per captured
 variable in first-mention order. A default capture is a shared reference for a

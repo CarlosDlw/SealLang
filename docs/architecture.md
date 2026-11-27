@@ -801,10 +801,12 @@ vtable, heap object, or runtime lookup.
     existing `Rvalue::Call` or `Rvalue::DynamicCall`, a reference, and a deref,
     so monomorphization, borrow checking, and code generation need no protocol
     variant. A concrete call becomes `CallTarget::Direct`, a bound call remains
-    symbolic until its instance is substituted, and a `dyn Index`/`dyn IndexMut`
-    receiver uses the existing vtable slot. Monomorphization rejects any
-    surviving `Param` or `Infer` as an internal invariant failure; type checking
-    reports `E3055` first. For `?`, type checking records the carrier's `Try`
+    symbolic until its instance is substituted, and a `dyn Index<Key, Output =
+    Value>` / `dyn IndexMut<Key, Output = Value>` receiver uses the existing
+    vtable slot. The `Index::Output` associated type reaches the supertrait
+    reference used by an `IndexMut` object, so the two bindings select the same
+    element. Monomorphization rejects any surviving `Param` or `Infer` as an
+    internal invariant failure; type checking reports `E3055` or `E3129` first. For `?`, type checking records the carrier's `Try`
     call, the exact residual type, and the destination's `FromResidual` call.
     Lowering evaluates the operand once, moves it into `branch`, switches on the
     `ControlFlow` discriminant, and either forwards the `Continue` payload or

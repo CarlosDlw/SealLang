@@ -229,7 +229,8 @@ The ABI is defined by the language, not by a C header:
   performs no check. Slicing a slice reloads its fat pointer and applies the
   same arithmetic, so reborrows do not allocate.
 - Custom indexing is an ordinary protocol call followed by a dereference.
-  `grid[key]` reads through `Index::index` (or a vtable slot on `*dyn Index`),
+  `grid[key]` reads through `Index::index` (or a vtable slot on `*dyn Index<Key,
+  Output = Value>`),
   and a write or compound assignment reads and writes through
   `IndexMut::index_mut`; the returned reference is the place being accessed, so
   code generation emits the same call, load, and store shapes as any other
@@ -813,6 +814,6 @@ implementations behind one pointer, supertrait dispatch, generic coercion, the
 `noalias` exclusion, and the no-allocation/no-copy construction rule. Protocol
 tests run `examples/037_iteration_protocols.sl` and
 `examples/038_index_protocols.sl` at `O0` and `O2`, plus dynamic indexing
-through `*dyn Index`. The driver tests export the
+through `*dyn Index<Key, Output = Value>`. The driver tests export the
 embedded archive with
 `sealc emit-runtime` and reuse it with `--runtime-archive` to link that example.

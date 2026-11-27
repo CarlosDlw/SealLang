@@ -168,13 +168,14 @@ a source that implements `Iterator<Item>` itself uses the direct fallback. The
 loop pattern must be irrefutable, and `continue` advances to the next element,
 so a skipped iteration still makes progress.
 
-Custom indexing implements `Index<Key, Value>` for reads and
-`IndexMut<Key, Value>` for writes, compound assignments, and exclusive borrows.
-Both protocols return references into the base, so indexing remains a place and
-nests without allocating. Built-in arrays and slices keep their precedence and
-bounds checks; a custom implementation receives the key type written by the
-expression and selects the value type from its implementation or the expected
-type.
+Custom indexing implements `Index<Key>` for reads and `IndexMut<Key>` for
+writes, compound assignments, and exclusive borrows. `Index` declares the
+element as the associated type `Output`, and `IndexMut` extends `Index<Key>` and
+returns an exclusive reference to that same output. Both protocols return
+references into the base, so indexing remains a place and nests without
+allocating. Built-in arrays and slices keep their precedence and bounds checks;
+a custom implementation receives the key type written by the expression and its
+`Output` definition fixes the element type.
 
 `if let pattern = value { ... } else { ... }` evaluates the value once and runs
 the body only when the pattern matches. Its pattern may be refutable, and the

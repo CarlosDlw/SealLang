@@ -4,10 +4,11 @@ use super::support::{check_clean, check_errors};
 
 const GRID_MUT: &str = "\
 struct Grid { value: i32 } \
-impl Index<usize, i32> for Grid { \
+impl Index<usize> for Grid { \
+    type Output = i32; \
     func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
 } \
-impl IndexMut<usize, i32> for Grid { \
+impl IndexMut<usize> for Grid { \
     func index_mut(self: *mut Grid, index: usize) -> *mut i32 { &mut (*self).value } \
 }";
 

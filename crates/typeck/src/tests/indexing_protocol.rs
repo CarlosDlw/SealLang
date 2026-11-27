@@ -7,16 +7,19 @@ use super::support::{check_clean, check_errors, expr_ty, function, tail, ty_text
 
 const GRID: &str = "\
 struct Grid { value: i32 } \
-impl Index<usize, i32> for Grid { \
+impl Index<usize> for Grid { \
+    type Output = i32; \
     func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
 }";
 
 const TWO_INDEX_TYPES: &str = "\
 struct Grid { value: i32 } \
-impl Index<usize, i32> for Grid { \
+impl Index<usize> for Grid { \
+    type Output = i32; \
     func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
 } \
-impl Index<bool, i32> for Grid { \
+impl Index<bool> for Grid { \
+    type Output = i32; \
     func index(self: *Grid, index: bool) -> *i32 { &(*self).value } \
 }";
 
@@ -78,7 +81,8 @@ fn a_custom_index_read_records_the_trait_call() {
 
 #[test]
 fn a_generic_bound_supplies_a_symbolic_index_call() {
-    let source = format!("{GRID} func read<G: Index<usize, i32>>(grid: *G) -> i32 {{ grid[0] }}");
+    let source =
+        format!("{GRID} func read<G: Index<usize, Output = i32>>(grid: *G) -> i32 {{ grid[0] }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
     let index = tail(&hir, body);
@@ -92,7 +96,8 @@ fn a_generic_bound_supplies_a_symbolic_index_call() {
 #[test]
 fn the_index_expression_selects_a_non_usize_key_type() {
     let source = "struct Grid { value: i32 } \
-         impl Index<bool, i32> for Grid { \
+         impl Index<bool> for Grid { \
+             type Output = i32; \
              func index(self: *Grid, index: bool) -> *i32 { &(*self).value } \
          } \
          func main() -> i32 { let grid = Grid { value: 7 }; grid[true] }";
@@ -148,47 +153,55 @@ fn a_wrong_index_key_reports_a_mismatch() {
 }
 
 #[test]
-fn the_expected_value_type_can_fix_the_element_parameter() {
+fn the_implementation_fixes_the_output_type() {
     let source = "\
-        struct Grid { value: i32 } \
-        impl<I, T> Index<I, T> for Grid { \
-            func index(self: *Grid, index: I) -> *T { self.index(index) } \
+        struct Item { value: i32 } \
+        struct Grid { item: Item } \
+        impl Index<usize> for Grid { \
+            type Output = Item; \
+            func index(self: *Grid, index: usize) -> *Item { &(*self).item } \
         } \
-        func main() -> i32 { let grid = Grid { value: 1 }; grid[0] }";
+        func main() { let grid = Grid { item: Item { value: 1 } }; let _ = &grid[0]; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let index = tail(&hir, body);
-    assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, index)),
-        "i32"
-    );
+    let index = index_exprs(&hir, body)[0];
     let Some(IndexProtocol::Custom {
         element_ty, call, ..
     }) = results.index_protocol(index)
     else {
         panic!("the read uses the custom protocol");
     };
-    assert_eq!(ty_text_with(&fixture, &hir, *element_ty), "i32");
-    assert_eq!(ty_text_with(&fixture, &hir, call.method.arg_tys[0]), "i32");
+    assert_eq!(ty_text_with(&fixture, &hir, *element_ty), "Item");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, call.method.arg_tys[0]),
+        "usize"
+    );
+    assert_eq!(ty_text_with(&fixture, &hir, call.method.ret_ty), "*Item");
 }
 
 #[test]
-fn an_unconstrained_element_type_is_e3055() {
+fn the_expected_type_checks_the_output_without_choosing_it() {
+    let source = format!(
+        "{GRID} func main() {{ let grid = Grid {{ value: 1 }}; let value: bool = grid[0]; }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
+fn a_generic_bound_without_an_output_binding_is_e3129() {
     let source = "\
-        struct Grid { value: i32 } \
-        impl<I, T> Index<I, T> for Grid { \
-            func index(self: *Grid, index: I) -> *T { self.index(index) } \
-        } \
-        func main() { let grid = Grid { value: 1 }; let _ = grid[0]; }";
+        func read<G: Index<usize>>(grid: *G) { let _ = grid[0]; }";
     let (fixture, _, _) = check_errors(source);
-    fixture.expect("E3055", "cannot infer");
+    fixture.expect("E3129", "cannot resolve the associated type `Output`");
 }
 
 #[test]
 fn an_outer_reference_impl_wins_over_the_value_impl() {
     let source = format!(
         "{GRID} \
-         impl Index<usize, i32> for *Grid {{ \
+         impl Index<usize> for *Grid {{ \
+             type Output = i32; \
              func index(self: **Grid, index: usize) -> *i32 {{ &(**self).value }} \
          }} \
          func main() -> i32 {{ \
@@ -209,7 +222,8 @@ fn an_outer_reference_impl_wins_over_the_value_impl() {
 
 #[test]
 fn a_dyn_index_receiver_uses_vtable_dispatch() {
-    let source = format!("{GRID} func read(grid: *dyn Index<usize, i32>) -> i32 {{ grid[0] }}");
+    let source =
+        format!("{GRID} func read(grid: *dyn Index<usize, Output = i32>) -> i32 {{ grid[0] }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
     let index = tail(&hir, body);
@@ -224,11 +238,34 @@ fn a_dyn_index_receiver_uses_vtable_dispatch() {
 }
 
 #[test]
+fn an_unsized_output_remains_a_place() {
+    let source = "\
+        struct Grid { values: [i32; 2] } \
+        impl Index<usize> for Grid { \
+            type Output = [i32]; \
+            func index(self: *Grid, index: usize) -> *[i32] { &(*self).values } \
+        } \
+        func main() -> i32 { let grid = Grid { values: [1, 2] }; grid[0][1] }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let reads = index_exprs(&hir, body);
+    assert_eq!(reads.len(), 2);
+    assert!(
+        reads.iter().any(|expr| matches!(
+            results.index_protocol(*expr),
+            Some(IndexProtocol::Custom { mutable: false, .. })
+        )),
+        "the outer array read starts from the custom unsized place"
+    );
+}
+
+#[test]
 fn reading_a_non_copy_element_through_the_protocol_is_rejected() {
     let source = "\
         struct Item { value: i32 } \
         struct Grid { item: Item } \
-        impl Index<usize, Item> for Grid { \
+        impl Index<usize> for Grid { \
+            type Output = Item; \
             func index(self: *Grid, index: usize) -> *Item { &(*self).item } \
         } \
         func main() { let grid = Grid { item: Item { value: 1 } }; grid[0]; }";
@@ -241,7 +278,8 @@ fn borrowing_a_non_copy_element_through_the_protocol_is_allowed() {
     let source = "\
         struct Item { value: i32 } \
         struct Grid { item: Item } \
-        impl Index<usize, Item> for Grid { \
+        impl Index<usize> for Grid { \
+            type Output = Item; \
             func index(self: *Grid, index: usize) -> *Item { &(*self).item } \
         } \
         func main() { let grid = Grid { item: Item { value: 1 } }; &grid[0]; }";
@@ -251,7 +289,8 @@ fn borrowing_a_non_copy_element_through_the_protocol_is_allowed() {
 #[test]
 fn a_custom_index_base_must_be_a_place() {
     let source = "struct Grid { value: i32 } \
-                  impl Index<usize, i32> for Grid { \
+                  impl Index<usize> for Grid { \
+                      type Output = i32; \
                       func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
                   } \
                   func main() -> i32 { Grid { value: 1 }[0] }";
@@ -298,10 +337,11 @@ fn custom_mut(results: &crate::TypeckResults, expr: seal_hir::HirExprId) -> &cra
 
 const GRID_MUT: &str = "\
 struct Grid { value: i32 } \
-impl Index<usize, i32> for Grid { \
+impl Index<usize> for Grid { \
+    type Output = i32; \
     func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
 } \
-impl IndexMut<usize, i32> for Grid { \
+impl IndexMut<usize> for Grid { \
     func index_mut(self: *mut Grid, index: usize) -> *mut i32 { &mut (*self).value } \
 }";
 
@@ -361,15 +401,33 @@ fn index_only_supports_reads_and_writes_are_e3054() {
 }
 
 #[test]
-fn index_mut_does_not_imply_index_for_reads() {
+fn index_mut_without_index_is_rejected() {
     let source = "\
         struct Grid { value: i32 } \
-        impl IndexMut<usize, i32> for Grid { \
+        impl IndexMut<usize> for Grid { \
+            func index_mut(self: *mut Grid, index: usize) -> *mut i32 { &mut (*self).value } \
+        } \
+        func main() { let mut grid = Grid { value: 1 }; grid[0] = 2; }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E2024", "the return type is `*mut i32`");
+}
+
+#[test]
+fn index_mut_provides_reads_through_its_index_supertrait() {
+    let source = "\
+        struct Grid { value: i32 } \
+        impl Index<usize> for Grid { \
+            type Output = i32; \
+            func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
+        } \
+        impl IndexMut<usize> for Grid { \
             func index_mut(self: *mut Grid, index: usize) -> *mut i32 { &mut (*self).value } \
         } \
         func main() -> i32 { let mut grid = Grid { value: 1 }; grid[0] }";
-    let (fixture, _, _) = check_errors(source);
-    fixture.expect("E3021", "cannot index a value");
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let call = custom(&results, tail(&hir, body));
+    assert_eq!(call.method.receiver_adjust, ReceiverAdjust::SharedBorrow);
 }
 
 #[test]
@@ -385,10 +443,12 @@ fn nested_custom_reads_use_index_at_every_level() {
     let source = "\
         struct Inner { value: i32 } \
         struct Outer { inner: Inner } \
-        impl Index<usize, Inner> for Outer { \
+        impl Index<usize> for Outer { \
+            type Output = Inner; \
             func index(self: *Outer, index: usize) -> *Inner { &(*self).inner } \
         } \
-        impl Index<usize, i32> for Inner { \
+        impl Index<usize> for Inner { \
+            type Output = i32; \
             func index(self: *Inner, index: usize) -> *i32 { &(*self).value } \
         } \
         func main() -> i32 { \
@@ -412,7 +472,8 @@ fn a_field_after_a_custom_index_keeps_the_custom_projection() {
     let source = "\
         struct Item { value: i32 } \
         struct Grid { item: Item } \
-        impl Index<usize, Item> for Grid { \
+        impl Index<usize> for Grid { \
+            type Output = Item; \
             func index(self: *Grid, index: usize) -> *Item { &(*self).item } \
         } \
         func main() -> i32 { let grid = Grid { item: Item { value: 7 } }; grid[0].value }";
@@ -433,10 +494,11 @@ fn an_exclusive_method_after_a_custom_index_selects_index_mut() {
         struct Item { value: i32 } \
         impl Item { func bump(self: *mut Item) { (*self).value += 1; } } \
         struct Grid { item: Item } \
-        impl Index<usize, Item> for Grid { \
+        impl Index<usize> for Grid { \
+            type Output = Item; \
             func index(self: *Grid, index: usize) -> *Item { &(*self).item } \
         } \
-        impl IndexMut<usize, Item> for Grid { \
+        impl IndexMut<usize> for Grid { \
             func index_mut(self: *mut Grid, index: usize) -> *mut Item { &mut (*self).item } \
         } \
         func main() { let mut grid = Grid { item: Item { value: 1 } }; grid[0].bump(); }";
@@ -458,7 +520,11 @@ fn an_exclusive_method_after_a_custom_index_selects_index_mut() {
 fn an_outer_pointer_index_mut_is_selected_over_the_value_impl() {
     let source = "\
         struct Grid { value: i32 } \
-        impl IndexMut<usize, i32> for *mut Grid { \
+        impl Index<usize> for *mut Grid { \
+            type Output = i32; \
+            func index(self: **mut Grid, index: usize) -> *i32 { &(**self).value } \
+        } \
+        impl IndexMut<usize> for *mut Grid { \
             func index_mut(self: *mut *mut Grid, index: usize) -> *mut i32 { &mut (**self).value } \
         } \
         func main() { let mut grid = Grid { value: 1 }; let mut pointer: *mut Grid = &mut grid; pointer[0] = 2; }";
@@ -474,9 +540,36 @@ fn an_outer_pointer_index_mut_is_selected_over_the_value_impl() {
 }
 
 #[test]
+fn an_exclusive_borrow_coerces_to_an_index_mut_trait_object() {
+    let source = "\
+        struct Grid { value: i32 } \
+        impl Index<usize> for Grid { \
+            type Output = i32; \
+            func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
+        } \
+        impl IndexMut<usize> for Grid { \
+            func index_mut(self: *mut Grid, index: usize) -> *mut i32 { &mut (*self).value } \
+        } \
+        func main() { \
+            let mut grid = Grid { value: 1 }; \
+            let object: *mut dyn IndexMut<usize, Output = i32> = &mut grid; \
+            let _ = object; \
+        }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    assert!(
+        body_exprs(&hir, body).into_iter().any(|expr| matches!(
+            results.coercion(expr),
+            Some(crate::Coercion::TraitObject { .. })
+        )),
+        "the exclusive borrow coerces to the trait object"
+    );
+}
+
+#[test]
 fn a_dyn_index_mut_receiver_uses_vtable_dispatch() {
     let source = "\
-        func write(grid: *mut dyn IndexMut<usize, i32>) { grid[0] = 1; }";
+        func write(grid: *mut dyn IndexMut<usize, Output = i32>) { grid[0] = 1; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "write");
     let index = index_exprs(&hir, body)[0];

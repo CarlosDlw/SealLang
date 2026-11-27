@@ -264,7 +264,8 @@ fn a_const_fn_cannot_access_a_mutable_static() {
 #[test]
 fn a_constant_initializer_cannot_use_a_custom_index_protocol() {
     let source = "struct Grid { value: i32 } \
-                  impl Index<usize, i32> for Grid { \
+                  impl Index<usize> for Grid { \
+                      type Output = i32; \
                       func index(self: *Grid, index: usize) -> *i32 { &(*self).value } \
                   } \
                   static GRID: Grid = Grid { value: 3 }; \

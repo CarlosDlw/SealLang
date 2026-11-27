@@ -1075,14 +1075,28 @@ impl TyCtxt {
             .into_iter()
             .map(|argument| self.substitute(argument, substs))
             .collect();
-        let bindings = if supertrait.bindings == BindingsId::EMPTY {
+        let mut entries: Vec<(DefId, TyId)> = self
+            .bindings_entries(supertrait.bindings)
+            .into_iter()
+            .map(|(assoc, ty)| (assoc, self.substitute(ty, substs)))
+            .collect();
+        // A trait object may bind an associated type declared by a supertrait
+        // through the object's own path. The object stores that binding on its
+        // principal trait reference, so carry it to the supertrait that declares
+        // the name; the supertrait's own declaration binding still applies when
+        // the object does not state one.
+        for (assoc, ty) in self.bindings_entries(base.bindings) {
+            if self.assoc_type_trait(assoc) != Some(supertrait.trait_def) {
+                continue;
+            }
+            if entries.iter().any(|(existing, _)| *existing == assoc) {
+                continue;
+            }
+            entries.push((assoc, self.substitute(ty, substs)));
+        }
+        let bindings = if entries.is_empty() {
             BindingsId::EMPTY
         } else {
-            let entries: Vec<(DefId, TyId)> = self
-                .bindings_entries(supertrait.bindings)
-                .into_iter()
-                .map(|(assoc, ty)| (assoc, self.substitute(ty, substs)))
-                .collect();
             self.bindings(&entries)
         };
         Some(

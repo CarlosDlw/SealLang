@@ -30,9 +30,9 @@ pub enum Protocol {
     Iterator,
     /// `IntoIterator<I, T>`: a source that produces an iterator.
     IntoIterator,
-    /// `Index<I, T>`: read-only indexed access.
+    /// `Index<I>`: read-only indexed access with an associated output.
     Index,
-    /// `IndexMut<I, T>`: writable indexed access.
+    /// `IndexMut<I>`: writable indexed access over the `Index` output.
     IndexMut,
     /// `Deref`: a canonical shared dereference target.
     Deref,
@@ -139,6 +139,7 @@ pub struct ProtocolDefs {
     into_iterator: DefId,
     index: DefId,
     index_mut: DefId,
+    index_output: DefId,
     has_next: DefId,
     next: DefId,
     iter: DefId,
@@ -169,6 +170,11 @@ impl ProtocolDefs {
     /// Returns the `Deref::Target` declaration.
     pub fn target(self) -> DefId {
         self.target
+    }
+
+    /// Returns the `Index::Output` declaration.
+    pub fn index_output(self) -> DefId {
+        self.index_output
     }
 
     /// Returns the method definition for `method` in `protocol`.
@@ -236,7 +242,7 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
     let iterator = install_iterator(hir, interner);
     let into_iterator = install_into_iterator(hir, interner);
     let index = install_index(hir, interner);
-    let index_mut = install_index_mut(hir, interner);
+    let index_mut = install_index_mut(hir, interner, index.trait_def, index.output);
     let deref = install_deref(hir, interner);
     let deref_mut = install_deref_mut(hir, interner, deref.trait_def, deref.target);
 
@@ -250,6 +256,7 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
             into_iterator: into_iterator.trait_def,
             index: index.trait_def,
             index_mut: index_mut.trait_def,
+            index_output: index.output,
             has_next: iterator.has_next,
             next: iterator.next,
             iter: into_iterator.iter,
@@ -278,6 +285,7 @@ struct IntoIteratorDefs {
 
 struct IndexDefs {
     trait_def: DefId,
+    output: DefId,
     index: DefId,
 }
 
@@ -365,10 +373,20 @@ fn install_into_iterator(hir: &mut Hir, interner: &Interner) -> IntoIteratorDefs
 }
 
 fn install_index(hir: &mut Hir, interner: &Interner) -> IndexDefs {
-    let (trait_def, generics) = create_trait(hir, interner, Protocol::Index.name(), &["I", "T"]);
-    let return_ty = hir
-        .ty_ctxt()
-        .ref_ty_with(RefKind::Shared, param_ty(hir, trait_def, 2));
+    let (trait_def, generics) = create_trait(hir, interner, Protocol::Index.name(), &["I"]);
+    let self_ty = param_ty(hir, trait_def, 0);
+    let output = create_assoc_type(
+        hir,
+        interner,
+        trait_def,
+        "Output",
+        vec![Bound::Sized { relaxed: true }],
+    );
+    let index_ty = param_ty(hir, trait_def, 1);
+    let output_ty =
+        hir.ty_ctxt()
+            .projection_ty(output.def, self_ty, hir.ty_ctxt().substs(&[index_ty]));
+    let return_ty = hir.ty_ctxt().ref_ty_with(RefKind::Shared, output_ty);
     let (index, index_def) = build_method(
         hir,
         interner,
@@ -377,7 +395,7 @@ fn install_index(hir: &mut Hir, interner: &Interner) -> IndexDefs {
         Some(TraitMethodReceiver {
             reference: Some(RefKind::Shared),
         }),
-        vec![param_ty(hir, trait_def, 1)],
+        vec![index_ty],
         return_ty,
     );
     install_trait_definition(
@@ -389,15 +407,28 @@ fn install_index(hir: &mut Hir, interner: &Interner) -> IndexDefs {
         Vec::new(),
         vec![index_def],
     );
+    install_assoc_type(hir, trait_def, output.clone());
 
-    IndexDefs { trait_def, index }
+    IndexDefs {
+        trait_def,
+        output: output.def,
+        index,
+    }
 }
 
-fn install_index_mut(hir: &mut Hir, interner: &Interner) -> IndexMutDefs {
-    let (trait_def, generics) = create_trait(hir, interner, Protocol::IndexMut.name(), &["I", "T"]);
-    let return_ty = hir
+fn install_index_mut(
+    hir: &mut Hir,
+    interner: &Interner,
+    index_trait: DefId,
+    output: DefId,
+) -> IndexMutDefs {
+    let (trait_def, generics) = create_trait(hir, interner, Protocol::IndexMut.name(), &["I"]);
+    let self_ty = param_ty(hir, trait_def, 0);
+    let index_ty = param_ty(hir, trait_def, 1);
+    let output_ty = hir
         .ty_ctxt()
-        .ref_ty_with(RefKind::Exclusive, param_ty(hir, trait_def, 2));
+        .projection_ty(output, self_ty, hir.ty_ctxt().substs(&[index_ty]));
+    let return_ty = hir.ty_ctxt().ref_ty_with(RefKind::Exclusive, output_ty);
     let (index_mut, index_mut_def) = build_method(
         hir,
         interner,
@@ -406,16 +437,17 @@ fn install_index_mut(hir: &mut Hir, interner: &Interner) -> IndexMutDefs {
         Some(TraitMethodReceiver {
             reference: Some(RefKind::Exclusive),
         }),
-        vec![param_ty(hir, trait_def, 1)],
+        vec![index_ty],
         return_ty,
     );
+    let supertrait = TraitRef::new(index_trait, self_ty, hir.ty_ctxt().substs(&[index_ty]));
     install_trait_definition(
         hir,
         interner,
         Protocol::IndexMut.name(),
         trait_def,
         generics,
-        Vec::new(),
+        vec![supertrait],
         vec![index_mut_def],
     );
 

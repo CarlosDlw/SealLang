@@ -470,9 +470,11 @@ while the cursor and its source remain distinct values. Nothing is allocated by
 the protocol itself, and no hidden heap cursor exists.
 
 `Index` and `IndexMut` are object-safe because their methods use reference
-receivers and do not mention `Self` in the result; `*dyn Index` stores the
-ordinary `{ data, vtable }` pair and dispatches through the existing vtable
-slot. `IntoIterator::iter` takes `self` by value, so `dyn IntoIterator` is not
+receivers and their result names the object's bound `Output` associated type,
+not `Self` directly; `*dyn Index<Key, Output = Value>` stores the ordinary
+`{ data, vtable }` pair and dispatches through the existing vtable slot. An
+`IndexMut` object carries the same `Output` binding through its `Index`
+supertrait, so both protocols select the same element type. `IntoIterator::iter` takes `self` by value, so `dyn IntoIterator` is not
 dyn-compatible and is rejected at object-safety checking before any storage or
 vtable is created. Built-in arrays, slices, and ranges never use these
 protocols, which is why their bounds checks and representation remain
