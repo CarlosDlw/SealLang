@@ -81,6 +81,29 @@ fn an_unsized_wrapper_is_rejected() {
 }
 
 #[test]
+fn an_unsized_target_wrapper_is_rejected() {
+    let source = "\
+        struct Tail<T: ?Sized> {\n  value: T,\n}\n\
+        impl CoerceUnsized<Tail<[i32]>> for Tail<[i32; 3]> {}";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+    fixture.expect(
+        "E3135",
+        "target of a `CoerceUnsized` implementation must be sized",
+    );
+}
+
+#[test]
+fn a_pointer_kind_mismatch_is_rejected_with_its_cause() {
+    let source = "\
+        struct Slot<T> {\n  value: T,\n}\n\
+        impl CoerceUnsized<Slot<*raw [i32]>> for Slot<*raw mut [i32; 3]> {}";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+    fixture.expect("E3135", "changes the pointer kind");
+}
+
+#[test]
 fn a_non_pointer_changed_field_is_rejected() {
     let source = "\
         struct Pair<T> {\n  first: T,\n  second: i32,\n}\n\

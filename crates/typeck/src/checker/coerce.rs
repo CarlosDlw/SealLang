@@ -1122,17 +1122,32 @@ impl Checker<'_> {
                 .emit();
                 return Err(());
             }
-            Err(seal_ty::CoerceUnsizeError::Cycle | seal_ty::CoerceUnsizeError::Depth) => {
+            Err(seal_ty::CoerceUnsizeError::Cycle) => {
                 self.error(
                     codes::E3136,
                     span,
                     format!(
-                        "the owning unsizing path from `{}` to `{}` does not terminate",
+                        "the owning unsizing path from `{}` to `{}` forms a cycle",
                         self.ty_text(source),
                         self.ty_text(target)
                     ),
                 )
-                .help("break the cycle in the changed field, or use a shallower wrapper")
+                .help("break the cycle in the changed field")
+                .emit();
+                return Err(());
+            }
+            Err(seal_ty::CoerceUnsizeError::Depth) => {
+                self.error(
+                    codes::E3136,
+                    span,
+                    format!(
+                        "the owning unsizing path from `{}` to `{}` exceeds {} levels",
+                        self.ty_text(source),
+                        self.ty_text(target),
+                        seal_ty::MAX_COERCE_UNSIZE_DEPTH
+                    ),
+                )
+                .help("use a shallower wrapper around the owning pointer")
                 .emit();
                 return Err(());
             }

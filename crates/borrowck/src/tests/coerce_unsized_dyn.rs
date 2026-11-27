@@ -1,6 +1,6 @@
 //! Loan behavior around an owning unsizing move.
 
-use super::support::check_errors;
+use super::support::{check_clean, check_errors};
 
 const WRAPPERS: &str = "\
 trait Shape {
@@ -28,6 +28,19 @@ impl<T: ?Sized, U: ?Sized> CoerceUnsized<Ptr<U>> for Ptr<T> {}
 
 impl<T: ?Sized, U: ?Sized> CoerceUnsized<Owner<U>> for Owner<T> {}
 ";
+
+#[test]
+fn a_target_field_borrow_keeps_the_converted_wrapper_alive() {
+    let source = format!(
+        "{WRAPPERS}\
+         func convert(value: Owner<Circle>) -> i32 {{\
+           let converted: Owner<dyn Shape> = value;\
+           let state = &converted.state;\
+           *state\
+         }}"
+    );
+    check_clean(&source);
+}
 
 #[test]
 fn moving_the_wrapper_while_a_field_view_is_live_is_rejected() {

@@ -73,6 +73,20 @@ impl Fixture {
         (adt, param_ty)
     }
 
+    /// Builds `SliceBox<T: ?Sized> { head: i32, tail: T }` for custom-DST
+    /// terminal tests.
+    fn slice_box(&self, base: u32) -> (AdtId, TyId) {
+        let (adt, param_ty) = self.generic_struct(base, "SliceBox", Sizedness::MaybeUnsized);
+        self.fill(
+            adt,
+            vec![
+                self.field(base + 2, "head", self.ctxt.int_ty(IntTy::I32)),
+                self.field(base + 3, "tail", param_ty),
+            ],
+        );
+        (adt, param_ty)
+    }
+
     /// Builds `Wrap<T: Sized> { value: T }` for deep-path tests.
     fn sized_wrapper(&self, base: u32) -> (AdtId, TyId) {
         let (adt, param_ty) = self.generic_struct(base, "Wrap", Sizedness::Sized);
@@ -175,6 +189,23 @@ fn a_two_level_wrapper_reports_the_full_field_path() {
         .coerce_unsized_plan(source, target)
         .expect("a nested wrapper unsizes");
     assert_eq!(plan.path, vec![0, 0]);
+    assert_eq!(plan.terminal, UnsizeTerminal::ArrayToSlice { length: 3 });
+}
+
+#[test]
+fn a_nested_custom_dst_terminal_reports_the_tail_path() {
+    let fixture = Fixture::new();
+    let (slice_box, _) = fixture.slice_box(0);
+    let (ptr, _) = fixture.pointer_wrapper(10);
+    let (owner, _) = fixture.owner_wrapper(20, ptr);
+    let source = fixture.applied(owner, fixture.applied(slice_box, fixture.array()));
+    let target = fixture.applied(owner, fixture.applied(slice_box, fixture.slice()));
+
+    let plan = fixture
+        .ctxt
+        .coerce_unsized_plan(source, target)
+        .expect("the nested custom DST unsizes through its tail");
+    assert_eq!(plan.path, vec![0, 0, 1]);
     assert_eq!(plan.terminal, UnsizeTerminal::ArrayToSlice { length: 3 });
 }
 

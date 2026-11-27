@@ -10,7 +10,7 @@ use seal_def::DefId;
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
-use seal_ty::{AdtId, RawPtrKind, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind};
+use seal_ty::{AdtId, RawPtrKind, RefKind, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind};
 
 use super::Lowering;
 
@@ -90,10 +90,19 @@ impl Lowering<'_> {
             );
             return;
         }
-        if !tcx.is_sized(source) || !tcx.is_sized(target) {
+        if !tcx.is_sized(source) {
             self.reject(
                 span,
-                "both the source and target of `CoerceUnsized` must be sized".to_owned(),
+                "the source of a `CoerceUnsized` implementation must be sized".to_owned(),
+                "an owning wrapper stores its pointer in a sized struct; a trailing unsized field is a different feature"
+                    .to_owned(),
+            );
+            return;
+        }
+        if !tcx.is_sized(target) {
+            self.reject(
+                span,
+                "the target of a `CoerceUnsized` implementation must be sized".to_owned(),
                 "an owning wrapper stores its pointer in a sized struct; a trailing unsized field is a different feature"
                     .to_owned(),
             );
@@ -129,8 +138,27 @@ impl Lowering<'_> {
             return;
         };
 
-        if pointer_pair(tcx, source_field, target_field) {
-            return;
+        match pointer_pair(tcx, source_field, target_field) {
+            PointerPair::SameKind => return,
+            PointerPair::KindMismatch => {
+                let field = &definition.fields[index];
+                let field_name = field
+                    .name
+                    .map(|name| self.interner.resolve(name).to_owned())
+                    .unwrap_or_else(|| format!("field {index}"));
+                self.reject(
+                    span,
+                    format!(
+                        "`{field_name}` changes the pointer kind from `{}` to `{}`",
+                        self.display_ty(source_field),
+                        self.display_ty(target_field)
+                    ),
+                    "keep the same shared, exclusive, or raw pointer family and the same raw mutability"
+                        .to_owned(),
+                );
+                return;
+            }
+            PointerPair::NotPointer => {}
         }
         if nested_wrapper_pair(tcx, trait_def, source_field, target_field) {
             return;
@@ -172,26 +200,45 @@ fn field_ty(tcx: &TyCtxt, declared: TyId, args: seal_ty::SubstsId) -> TyId {
     tcx.concrete_definition(substituted).unwrap_or(substituted)
 }
 
-/// Returns whether the changed field is a pointer pair of one reference kind.
-fn pointer_pair(tcx: &TyCtxt, source: TyId, target: TyId) -> bool {
-    match (tcx.kind(source), tcx.kind(target)) {
-        (
-            TyKind::Ref {
-                kind: source_kind, ..
-            },
-            TyKind::Ref {
-                kind: target_kind, ..
-            },
-        ) => source_kind == target_kind,
-        (
-            TyKind::RawPtr {
-                kind: source_kind, ..
-            },
-            TyKind::RawPtr {
-                kind: target_kind, ..
-            },
-        ) => raw_kinds_match(source_kind, target_kind),
-        _ => false,
+/// How a changed field relates to the pointer shapes the trait accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointerPair {
+    /// Both fields are pointers of the same family and mutability.
+    SameKind,
+    /// Both fields are pointers, but their families or raw mutability differ.
+    KindMismatch,
+    /// At least one field is not a pointer.
+    NotPointer,
+}
+
+/// Classifies the changed field as a valid pointer pair, a kind mismatch, or
+/// a non-pointer pair that must be a nested wrapper.
+fn pointer_pair(tcx: &TyCtxt, source: TyId, target: TyId) -> PointerPair {
+    let Some(source_shape) = pointer_shape(tcx, source) else {
+        return PointerPair::NotPointer;
+    };
+    let Some(target_shape) = pointer_shape(tcx, target) else {
+        return PointerPair::NotPointer;
+    };
+    if source_shape == target_shape {
+        PointerPair::SameKind
+    } else {
+        PointerPair::KindMismatch
+    }
+}
+
+/// The pointer family and mutability shared by a valid field pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointerShape {
+    Ref(RefKind),
+    Raw(RawPtrKind),
+}
+
+fn pointer_shape(tcx: &TyCtxt, ty: TyId) -> Option<PointerShape> {
+    match tcx.kind(ty) {
+        TyKind::Ref { kind, .. } => Some(PointerShape::Ref(kind)),
+        TyKind::RawPtr { kind, .. } => Some(PointerShape::Raw(kind)),
+        _ => None,
     }
 }
 
@@ -221,10 +268,4 @@ fn header_matches(tcx: &TyCtxt, header: &TraitRef, source: TyId, target: TyId) -
         return false;
     };
     seal_ty::match_template(tcx, *target_pattern, target, &mut mapping)
-}
-
-/// Compares raw pointer mutability. Raw pointers use a kind distinct from
-/// checked references, so the two families are never unified here.
-fn raw_kinds_match(source: RawPtrKind, target: RawPtrKind) -> bool {
-    source == target
 }

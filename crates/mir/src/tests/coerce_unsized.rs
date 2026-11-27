@@ -184,6 +184,28 @@ fn validation_rejects_a_pair_outside_the_owning_plan() {
     );
 }
 
+#[test]
+fn a_copy_source_is_copied_not_moved() {
+    let source = "\
+struct Ptr<T: ?Sized> {\n  raw: *raw mut T,\n}\n\
+struct Owner<T: ?Sized> {\n  pointer: Ptr<T>,\n  state: i32,\n}\n\
+impl<T: ?Sized> Copy for Ptr<T> {}\n\
+impl<T: ?Sized> Copy for Owner<T> {}\n\
+impl<T: ?Sized, U: ?Sized> CoerceUnsized<Ptr<U>> for Ptr<T> {}\n\
+impl<T: ?Sized, U: ?Sized> CoerceUnsized<Owner<U>> for Owner<T> {}\n\
+func convert(value: Owner<[i32; 3]>) -> Owner<[i32]> { value }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "convert");
+    let (_, rvalue) = coerce_statement(&fixture, &hir, body);
+    let Rvalue::CoerceUnsized { source, .. } = rvalue else {
+        unreachable!();
+    };
+    assert!(
+        matches!(source, Operand::Copy(_)),
+        "a `Copy` wrapper is copied into the target, got {source:?}"
+    );
+}
+
 /// Returns `Owner<Ptr<*raw [i32]>>`, which satisfies the wrapper shape but has
 /// no unsizing terminal for `Owner<[i32; 3]>`.
 fn malformed_target(hir: &seal_hir::Hir, target: seal_ty::TyId) -> seal_ty::TyId {
