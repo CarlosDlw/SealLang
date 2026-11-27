@@ -270,8 +270,9 @@ Profiles control `opt-level`, `debug`, `debug-assertions`, `lto`,
 `codegen-units`, `strip`, and `incremental`; `inherits` starts from another
 profile and may inherit a built-in. Only the project root owns profile
 definitions. `dev`, `release`, `test`, and `bench` are built in. A target may
-name a profile; an explicit `--profile` or `--release` overrides it. An unknown
-profile is `E8009`.
+name a profile; an explicit `--profile` or `--release` overrides it, and
+`-g/--debug` overrides the profile's `debug` value. An unknown profile is
+`E8009`.
 
 Source items and imports may carry `cfg(feature("..."))`,
 `cfg(target.os == "...")`, `cfg(debug_assertions)`, `cfg(test)`, and

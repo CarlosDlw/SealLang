@@ -207,9 +207,9 @@ const func scaled(value: i32) -> i32 {
 ```text
 seal new [PATH] [--template bin|lib|workspace|kernel|compiler] [--vcs git|none] [--yes]
 seal init [--template bin|lib|workspace|kernel|compiler]
-seal build [TARGET...] [-p PACKAGE] [--workspace] [--all-targets] [--release]
+seal build [TARGET...] [-p PACKAGE] [--workspace] [--all-targets] [--release] [-g|--debug]
 seal check [TARGET...] [-p PACKAGE] [--workspace]
-seal run [TARGET...] [-p PACKAGE] [--bin NAME] [-- <ARGS>...]
+seal run [TARGET...] [-p PACKAGE] [--bin NAME] [-g|--debug] [-- <ARGS>...]
 seal test [--filter TEXT] [--partition INDEX/TOTAL] [--format junit]
 seal bench [--iterations N] [--baseline FILE]
 seal doc [-p PACKAGE] [--format html|json] [--serve]

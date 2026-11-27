@@ -303,6 +303,10 @@ pub(crate) struct Selection {
     #[arg(long, conflicts_with = "profile")]
     pub(crate) release: bool,
 
+    /// Emit DWARF debug information, overriding the profile's `debug` value.
+    #[arg(short = 'g', long = "debug", alias = "debug-info")]
+    pub(crate) debug: bool,
+
     /// Compile for a target triple.
     #[arg(long, alias = "target", value_name = "TRIPLE")]
     pub(crate) target_triple: Option<String>,
@@ -347,6 +351,7 @@ impl Selection {
             all_targets: false,
             profile: None,
             release: false,
+            debug: false,
             target_triple: None,
             features: Vec::new(),
             all_features: false,

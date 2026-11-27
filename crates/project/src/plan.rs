@@ -20,6 +20,8 @@ pub struct PlanOptions {
     pub profile: String,
     /// Whether `profile` came from the command line and overrides the target.
     pub profile_explicit: bool,
+    /// Overrides the resolved profile's `debug` value when set.
+    pub debug_info: Option<bool>,
     /// Whether to check or write an artifact.
     pub mode: BuildMode,
     /// An explicit artifact path.
@@ -50,6 +52,7 @@ impl Default for PlanOptions {
             target: seal_target::host_triple().as_str().to_owned(),
             profile: "dev".to_owned(),
             profile_explicit: false,
+            debug_info: None,
             mode: BuildMode::Check,
             output: None,
             features: Vec::new(),
@@ -86,7 +89,10 @@ pub(crate) fn compile_plan(
             .clone()
             .unwrap_or_else(|| options.profile.clone())
     };
-    let profile = profiles::resolve(project, &profile_name)?;
+    let mut profile = profiles::resolve(project, &profile_name)?;
+    if let Some(debug_info) = options.debug_info {
+        profile.debug = debug_info;
+    }
     let triple = TargetTriple::parse(&options.target)
         .map_err(|error| ProjectError::plan(error.to_string()))?;
     let cfg = CfgEnvironment::for_triple(&triple);

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use clap::Parser;
 use seal_plan::BuildMode;
 
 use crate::cli::build::{Mode, plan_options, select_jobs};
@@ -81,6 +82,40 @@ fn a_command_line_profile_overrides_the_target_profile() {
         plan_options(&selection, BuildMode::Build, share).profile,
         "release"
     );
+}
+
+#[test]
+fn the_debug_flag_overrides_the_target_profile() {
+    let fixture = sample_project("build-debug");
+    let project = load(&fixture);
+    let target = project.package(0).target("main").expect("main target");
+    let mut selection = selection();
+    selection.debug = true;
+
+    let options = plan_options(&selection, BuildMode::Build, target);
+    assert_eq!(options.debug_info, Some(true));
+    let plan = project
+        .compile_plan(0, "main", &options)
+        .expect("the plan resolves");
+    assert!(
+        plan.profile.debug,
+        "-g overrides the release target profile"
+    );
+}
+
+#[test]
+fn debug_is_accepted_as_a_short_or_long_flag() {
+    for arguments in [
+        ["seal", "build", "-g"],
+        ["seal", "build", "--debug"],
+        ["seal", "build", "--debug-info"],
+    ] {
+        let cli = crate::cli::Cli::parse_from(arguments);
+        match cli.command {
+            crate::cli::Command::Build(build) => assert!(build.selection.debug),
+            other => panic!("expected a build command, got {other:?}"),
+        }
+    }
 }
 
 #[test]

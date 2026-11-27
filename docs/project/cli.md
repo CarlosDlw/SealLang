@@ -51,7 +51,9 @@ selected package are still compiled inside its plan, so `-p app` builds the
 library chain `app` consumes. `--all-targets` adds tests, benches, and examples.
 A positional target name selects one target.
 `--profile` chooses a declared profile and `--release` is shorthand for the
-built-in release profile. `--cfg test`, `--cfg bench`, and
+built-in release profile. `-g/--debug` (alias `--debug-info`) overrides the
+selected profile's `debug` value, so `seal build --release -g` keeps release
+optimization while embedding DWARF. `--cfg test`, `--cfg bench`, and
 `--cfg debug_assertions` force the corresponding boolean condition for
 coverage builds; other names are rejected because the configuration is typed.
 

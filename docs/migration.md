@@ -28,6 +28,7 @@ the same CLI and the same artifact behavior.
 | `sealc run file.sl` | `seal run --bin <name>` |
 | `--expose app` / `--expose root` | `[package.api] expose = ["app"]` or `["root"]` |
 | `-O0`/`-O2` flags | `[profile.dev]` / `[profile.release]`, `--profile`, `--release` |
+| `-g` | `seal build -g` (overrides the profile's `debug` value) |
 | `-l m`, `-L dir` | `[native.math] libs = ["m"]` and target `native = ["math"]` |
 | repeated `--plan` inputs | `package.sources` globs plus `package.exclude` |
 

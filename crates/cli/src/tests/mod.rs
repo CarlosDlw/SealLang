@@ -152,6 +152,7 @@ pub(super) fn selection() -> Selection {
         all_targets: false,
         profile: None,
         release: false,
+        debug: false,
         target_triple: None,
         features: Vec::new(),
         all_features: false,
