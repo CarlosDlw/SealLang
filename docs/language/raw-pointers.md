@@ -286,6 +286,12 @@ func main() -> i32 {
 }
 ```
 
+A raw pointer never participates in method or field autoderef or in a deref
+coercion. `pointer.x` is `E3015`; write `(*pointer).x` inside `unsafe`. The
+implicit lookup in [`deref.md`](deref.md) applies only to checked references and
+types that implement `Deref`; `raw_view` returns a checked reference and regains
+those rules.
+
 A slice pointer can be indexed through a raw dereference; `data()` is only
 required before pointer arithmetic:
 

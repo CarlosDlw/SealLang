@@ -410,7 +410,6 @@ drop glue with a fat pointer, or treats a custom DST as a sized value.
 | `offset_of` accepts a sized prefix and rejects the tail with `E3122` | `offset_of!` has the same prefix/tail distinction |
 | A safe array-to-`str` unsize does not exist | The standard library uses unsafe conversions for UTF-8 |
 | A custom DST `data()` returns `*raw ()`/`*raw mut ()` | Pointer metadata and reconstruction use `ptr::metadata` and `from_raw_parts` |
-| No `Deref`/`DerefMut` for custom DSTs | `Deref` may target an unsized type |
 
 `Box<T>` remains the sized owning pointer. Its DST forms are tracked separately
 in the project order and are not part of this surface.

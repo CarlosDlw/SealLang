@@ -7,12 +7,19 @@
 const MODULES: &str = include_str!("../../../docs/language/modules.md");
 const PRELUDE: &str = include_str!("../../../docs/language/prelude.md");
 const ASSOCIATED_TYPES: &str = include_str!("../../../docs/language/associated-types.md");
+const DEREF: &str = include_str!("../../../docs/language/deref.md");
+const DST: &str = include_str!("../../../docs/language/dynamically-sized-types.md");
+const RAW_POINTERS: &str = include_str!("../../../docs/language/raw-pointers.md");
 const LANGUAGE_README: &str = include_str!("../../../docs/language/README.md");
 const TYPES: &str = include_str!("../../../docs/types.md");
+const MEMORY_MODEL: &str = include_str!("../../../docs/memory-model.md");
+const ARCHITECTURE: &str = include_str!("../../../docs/architecture.md");
 const GRAMMAR: &str = include_str!("../../../docs/spec/grammar.md");
 const STATIC_SEMANTICS: &str = include_str!("../../../docs/spec/static-semantics.md");
 const DYNAMIC_SEMANTICS: &str = include_str!("../../../docs/spec/dynamic-semantics.md");
 const CONFORMANCE: &str = include_str!("../../../docs/spec/conformance.md");
+const ACCEPTANCE: &str = include_str!("../../../docs/project/acceptance.md");
+const EXAMPLES_README: &str = include_str!("../../../examples/README.md");
 
 #[test]
 fn the_language_guide_does_not_describe_the_retired_surface() {
@@ -74,6 +81,57 @@ fn the_specification_cross_references_associated_types() {
     assert!(ASSOCIATED_TYPES.contains("examples/073_associated_types.sl"));
     assert!(LANGUAGE_README.contains("[`associated-types.md`](associated-types.md)"));
     assert!(TYPES.contains("language/associated-types.md"));
+}
+
+#[test]
+fn the_specification_cross_references_deref() {
+    for rule in ["**S87.", "**S88.", "**S89.", "**S90."] {
+        assert!(
+            STATIC_SEMANTICS.contains(rule),
+            "static-semantics.md is missing {rule}"
+        );
+    }
+    assert!(STATIC_SEMANTICS.contains("## Deref protocols"));
+    assert!(DYNAMIC_SEMANTICS.contains("**D39."));
+    assert!(DYNAMIC_SEMANTICS.contains("Deref calls have no representation of their own"));
+    assert!(CONFORMANCE.contains("S87–S90"));
+    assert!(CONFORMANCE.contains("D39"));
+    assert!(DEREF.contains("../spec/static-semantics.md#deref-protocols"));
+    assert!(DEREF.contains("../spec/dynamic-semantics.md#deref-calls"));
+    assert!(DEREF.contains("examples/074_deref.sl"));
+    assert!(LANGUAGE_README.contains("[`deref.md`](deref.md)"));
+    assert!(TYPES.contains("language/deref.md"));
+    assert!(ACCEPTANCE.contains("A64"));
+    assert!(EXAMPLES_README.contains("074_deref.sl"));
+}
+
+#[test]
+fn no_page_claims_that_deref_is_absent() {
+    let retired = [
+        "there is no autodereference",
+        "no automatic dereference",
+        "does not autodereference",
+        "never autodereferences",
+        "str exposes no `deref` coercion",
+        "no `deref`/`derefmut` for custom dsts",
+    ];
+    for (name, page) in [
+        ("types.md", TYPES),
+        ("memory-model.md", MEMORY_MODEL),
+        ("architecture.md", ARCHITECTURE),
+        ("dynamically-sized-types.md", DST),
+        ("raw-pointers.md", RAW_POINTERS),
+        ("deref.md", DEREF),
+        ("README.md", LANGUAGE_README),
+    ] {
+        let lower = page.to_lowercase();
+        for phrase in retired {
+            assert!(
+                !lower.contains(phrase),
+                "{name} still contains the retired phrase {phrase:?}"
+            );
+        }
+    }
 }
 
 #[test]

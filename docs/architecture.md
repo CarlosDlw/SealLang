@@ -539,13 +539,14 @@ vtable, heap object, or runtime lookup.
     mixed (`E2036`–`E2039`). Duplicate aggregate, variant, and field names are
     rejected at declaration, and enum-specific mistakes use `E2029`–`E2039`.
 46. **Fields are places, not accessors.** `p.x` and `pair.0` denote storage:
-    each needs a place base (`E2012`), never autodereferences a `*T` (`E3015`
-    tells the user to write `(*p).x` or `(*pair).0`), and records the selected
-    field's `DefId` or tuple position once for MIR. Reading one field or element
-    reads only that move path; it does not require sibling fields to be
-    initialized. An enum value
-    has no field place until `match` proves its variant: the `VariantField`
-    projection is valid only after the discriminant test selected it.
+    each needs a place base (`E2012`), follows checked-reference layers and
+    `Deref` targets implicitly, never peels a raw pointer (`E3015` tells the user
+    to write `(*p).x` or `(*pair).0`), and records the selected field's `DefId`
+    or tuple position once for MIR. Reading one field or element reads only that
+    move path; it does not require sibling fields to be initialized. An enum
+    value has no field place until `match` proves its variant: the
+    `VariantField` projection is valid only after the discriminant test selected
+    it.
 47. **Aggregates own their fields.** A struct, enum, or union value moves as a
     whole unless it has an explicit `impl Copy` covering the declaration and
     every field (of every variant); a tuple is `Copy` exactly when every element

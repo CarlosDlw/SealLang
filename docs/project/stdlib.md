@@ -75,7 +75,9 @@ from its prelude, and exposes its own `alloc` and `boxed` modules. `std::alloc` 
 and error types, the private runtime ABI declarations, the unsafe allocation
 wrappers, the `Allocator` backend contract, `Global`, `TestAllocator`, and
 `RawBuffer`. `std::boxed` contains the owning sized `Box<T, A = Global>` and its
-safe views, extraction, raw-owner, and leak operations. The module files are
+safe views, extraction, raw-owner, and leak operations; it also implements the
+compiler-provided `Deref`/`DerefMut` protocols for `Box`, while `core::ptr`
+supplies their canonical checked-reference implementations. The module files are
 listed in `std/seal.toml` under
 `[package.api] expose = ["root", "prelude", "alloc", "boxed"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects

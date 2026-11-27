@@ -352,3 +352,31 @@ its compile-time type and vtable key, never as an extra word. A projection that
 survives monomorphization is an internal invariant violation, not a program that
 runs with a guessed layout. `size_of_val` and `align_of_val` read the concrete
 metadata of the instance exactly as they do for a written type.
+
+## Deref calls
+
+**D39. Deref calls have no representation of their own.** Every custom
+dereference is an ordinary call to the implementation's `deref` or `deref_mut`
+function. The operand is evaluated once and borrowed, and each step of a chain
+runs exactly once, in source order, from the base to the target. The returned
+reference is an ordinary temporary holding the receiver's loan; a read or write
+projects through it, a method call passes it as the receiver, and a coercion
+passes the final reference to its destination. Built-in checked-reference and
+raw-pointer stages emit no call. A chain that ends at a trait object dispatches
+the selected method through the vtable at its target layer, exactly as a
+direct call on that object would; the chain itself adds no dispatch, allocation,
+or runtime type metadata.
+
+Because the reference is temporary and loan-carrying, the owner stays borrowed
+until the last use of the view, and moving, dropping, or exclusively borrowing
+the owner while the view is live is rejected by the ordinary borrow rules. The
+view never outlives the storage it was derived from and cannot be used to
+fabricate an owner. Removing or adding a wrapper changes only the calls and
+projections along the path: layout, ABI, drop order, and results are unchanged,
+and `-O0` and `-O2` run the same calls with the same observable effects.
+
+Deref coercions have no runtime representation beyond the calls of their chain
+and the final reference value. Constant evaluation never runs a user protocol
+body: a custom step in a constant initializer is `E4017`, and in a `const func`
+is `E4021` (S89, S90). Explicit `.deref()` and `.deref_mut()` calls are ordinary
+trait method calls and follow the same evaluation and loan rules.

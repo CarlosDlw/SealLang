@@ -71,6 +71,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Default type parameters: use sites and instances | S21, S63 | `crates/hir/src/tests/generics.rs::{type_position_uses_fill_defaults_and_keep_the_arity_errors,expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred,defaults_expand_in_bounds_supertraits_impl_headers_and_objects}`; `crates/hir/src/tests/type_aliases.rs::alias_defaults_expand_and_compose_with_a_nominal_alias`; `crates/typeck/src/tests/generics.rs::{type_position_defaults_and_a_trait_self_default_type_check,a_partial_turbofish_matches_the_fully_written_type_and_instance,defaulted_constructor_forms_type_check_and_infer_their_fields}`; `crates/typeck/src/tests/traits.rs::a_self_default_resolves_through_a_bound_and_an_impl_header`; `crates/mono/src/tests/defaults.rs::partial_full_and_inferred_turbofish_reuse_one_instance`; `crates/layout/src/layout.rs::a_defaulted_declaration_keeps_the_complete_instance_layout`; `crates/codegen/tests/defaults.rs::default_type_arguments_run_identically_at_both_optimization_levels` |
 | Associated types, projections, bindings, and objects | G52–G56, S21–S23, S79–S86 | `crates/parser/src/tests/{traits,impls,generics,types}.rs`; `crates/hir/src/tests/{traits,dyn_types,generics,cfg,api,builtin_assoc_types}.rs`; `crates/typeck/src/tests/{traits,dyn_types,custom_dst,copy_optin}.rs`; `crates/borrowck/src/tests/generics.rs`; `crates/layout/src/layout.rs`; `crates/mono/src/tests/{vtables,validate}.rs`; `crates/codegen/tests/associated_types.rs`; `crates/driver/tests/{plan_file,examples,spec_docs}.rs`; `crates/api/src/{snapshot,semver}.rs`; `crates/doc/src/lib.rs`; `crates/cli/tests/acceptance.rs`; `examples/stdlib/tests/associated_types.sl`; `examples/073_associated_types.sl` |
 | Default type parameters: API and docs | S21, S63 | `crates/driver/tests/plan_file.rs::plan_mode_emits_default_type_parameters_in_the_api_snapshot`; `crates/api/src/snapshot.rs::{generic_parameters_round_trip_in_declaration_order,version_one_is_rejected_with_regeneration_guidance}`; `crates/api/src/semver.rs::{adding_a_default_is_minor_and_changing_or_removing_it_is_breaking,adding_removing_or_renaming_a_parameter_is_breaking}`; `crates/cli/src/tests/semver.rs::a_changed_default_is_breaking_and_an_added_default_is_minor`; `crates/cli/tests/workspace_cli.rs::semver_check_rejects_a_changed_default_and_accepts_an_added_one`; `crates/doc/src/lib.rs::generic_parameters_reach_json_and_html_for_struct_trait_and_alias`; `crates/driver/tests/examples.rs::default_type_parameters_example_runs_at_both_optimization_levels`; [`examples/067_default_type_parameters.sl`](../../examples/067_default_type_parameters.sl) |
+| Deref protocols, autoderef, and coercions | S87–S90 | `crates/hir/src/tests/{protocols,builtin_assoc_types}.rs`; `crates/typeck/src/tests/deref.rs`; `crates/mir/src/tests/deref.rs`; `crates/borrowck/src/tests/deref.rs`; `crates/codegen/tests/deref.rs`; `crates/driver/tests/{examples,spec_docs,protocol_diagnostics}.rs`; `crates/cli/tests/acceptance.rs`; `examples/stdlib/tests/deref.sl`; [`examples/074_deref.sl`](../../examples/074_deref.sl) |
 
 ## Dynamic evidence
 
@@ -91,6 +92,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Unions | D32–D35 | `crates/layout/tests/unions.rs`; `crates/codegen/tests/unions.rs` (offset zero, overwrite, move-out, destructor once, whole-union assignment, static image, layout, zero-sized); `crates/const-eval/tests/unions.rs`; `crates/driver/tests/examples.rs::union_example_runs_at_both_optimization_levels`; [`examples/058_union.sl`](../../examples/058_union.sl) |
 | Associated-type erasure | D38 | `crates/mir/src/tests`; `crates/mono/src/tests/{vtables,validate}.rs`; `crates/layout/src/layout.rs`; `crates/codegen/tests/associated_types.rs`; `crates/driver/tests/examples.rs::associated_type_example_checks_and_runs_at_both_optimization_levels`; [`examples/073_associated_types.sl`](../../examples/073_associated_types.sl) |
 | Type alias erasure | D30 | `crates/driver/tests/type_aliases.rs::aliases_check_through_typeck_borrowck_and_monomorphization`; `examples/type-aliases` |
+| Deref calls, loans, and erasure | D39 | `crates/mir/src/tests/deref.rs`; `crates/borrowck/src/tests/deref.rs`; `crates/codegen/tests/deref.rs`; `crates/driver/tests/examples.rs::deref_example_checks_and_runs_at_both_optimization_levels`; `crates/driver/tests/spec_docs.rs`; [`examples/074_deref.sl`](../../examples/074_deref.sl) |
 
 ## Commands
 
@@ -136,10 +138,15 @@ The conformance claim is not only the happy path. The following must stay green:
   overlapping impls, non-exhaustive matches, moved values, uninitialized reads,
   aliasing conflicts, unsupported casts, non-`Sized` storage, metadata-dependent
   pointer operations, invalid FFI, alias cycles/arity/namespace/bounds failures,
-  associated-type declaration/definition/binding/object/projection failures, and
-  union field/active-field/pattern/FFI failures (`crates/typeck/src/tests`,
-  `crates/borrowck/src/tests`, `crates/driver/tests/*_diagnostics.rs`,
-  `crates/hir/src/tests/type_aliases.rs`, `crates/driver/tests/union_diagnostics.rs`);
+  associated-type declaration/definition/binding/object/projection failures,
+  union field/active-field/pattern/FFI failures, and deref failures: reserved
+  names, target shape and bindings, missing `DerefMut`, non-`Copy` moves,
+  cycles and the step limit, raw-pointer/pattern/index non-autoderef, constant
+  protocol steps, and coercion kind or target mismatches
+  (`crates/typeck/src/tests`, `crates/borrowck/src/tests`,
+  `crates/driver/tests/*_diagnostics.rs`, `crates/hir/src/tests/type_aliases.rs`,
+  `crates/hir/src/tests/protocols.rs`, `crates/typeck/src/tests/deref.rs`,
+  `crates/driver/tests/union_diagnostics.rs`);
 - dynamic boundaries: panic status 101, freestanding trap, bounds checks,
   division by zero, drop order, `mem::forget`, and `-O0`/`-O2` agreement
   (`crates/driver/tests/examples.rs`, `examples/`).

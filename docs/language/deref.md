@@ -221,6 +221,20 @@ The chain obeys the same 16-step limit and cycle rule as method autoderef
 (`E3132`). A member that no layer declares reports `E2007` naming the innermost
 type, or `E3015` when the base cannot have fields at all.
 
+## What does not autoderef
+
+The chain is deliberately not applied everywhere:
+
+- a raw pointer is never a layer; its field access stays `(*pointer).field`
+  under `unsafe` (`E3015`);
+- `match` patterns do not follow `Deref`; a reference pattern still peels a
+  checked reference structurally, but a wrapper must be matched as its own type;
+- `Index` and `IndexMut` do not follow the chain; indexing a wrapper without an
+  `Index` implementation is `E3021`, and slice indexing on a checked reference
+  keeps its existing behavior;
+- an owned value is not implicitly converted; deref coercions apply only between
+  checked references at an expected-type boundary.
+
 ## Deref coercions
 
 A checked reference to a `Deref` implementor coerces to a reference to its
@@ -324,3 +338,14 @@ raw pointer dereferences keep their ordinary constant rules.
 The target of an implementation must be well formed and satisfy its bounds.
 Missing, duplicate, or disagreeing `Target` bindings use the ordinary
 associated-type diagnostics (`E3124`–`E3131`).
+
+## Complete example
+
+[`examples/074_deref.sl`](../../examples/074_deref.sl) is the runnable tour: a
+custom `Deref`/`DerefMut` wrapper, a read and a write through `*`, a method and a
+field reached through autoderef, and a coercion at a call argument. It exits
+`42` at both optimization levels.
+
+The normative contract is in
+[static semantics S87–S90](../spec/static-semantics.md#deref-protocols) and
+[dynamic semantics D39](../spec/dynamic-semantics.md#deref-calls).

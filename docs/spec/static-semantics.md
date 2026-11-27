@@ -959,3 +959,103 @@ unsizing, and code generation resolve it through the implementation's
 definition. Type, instance, and vtable hashes include the projection structure
 and the `dyn` bindings, so two objects that differ only in a binding never share
 a symbol.
+
+## Deref protocols
+
+**S87. Reserved dereference traits.** `Deref` and `DerefMut` are
+compiler-provided traits, available in every file without an import. Their
+declarations are fixed:
+
+```seal
+trait Deref {
+  type Target: ?Sized;
+  func deref(self: *Self) -> *Self::Target;
+}
+
+trait DerefMut: Deref {
+  func deref_mut(self: *mut Self) -> *mut <Self as Deref>::Target;
+}
+```
+
+A source trait named `Deref` or `DerefMut` is `E2066`; the built-in declaration
+cannot gain another parameter, associated type, or method, and an implementation
+method whose name, receiver, parameters, or return type does not match the
+declaration is `E2024`. `Target` is declared once by `Deref` and inherited by
+`DerefMut`, so a type has at most one target and cannot choose a second mutable
+target. Declaring `Target` in a `DerefMut` implementation is `E3125`; a
+`DerefMut` implementation whose inherited target has no corresponding `Deref`
+implementation is `E3129`.
+
+An implementation is an ordinary trait implementation. It supplies `deref` and
+exactly one `Target` definition, written as `type Target = Type;` in the body or
+as `Target = Type` in the header; a missing definition is `E3126`, an unknown
+name is `E3125`, both spellings for one name is `E3124`, and a definition that
+does not satisfy the declared bounds is `E3128`. `Target` is lowered in the
+implementation's generic scope with `Self` as the implementation's self type
+and may name another associated type. `Target` may be unsized, including `str`,
+a slice, a trait object, or a custom DST. The traits are usable in bounds,
+`where` predicates, supertraits, `dyn` types, and generic arguments; a `dyn`
+object must bind `Target` or report `E3130`. Coherence and the orphan rule are
+the ordinary trait rules, and implementations are recorded in the same tables
+as every other trait implementation. The canonical checked-reference and `Box`
+implementations are ordinary source implementations in the standard library,
+not compiler magic.
+
+**S88. Autoderef order.** A method call or a field or tuple projection resolves
+on the receiver or base place first. Checked-reference layers are followed
+without a protocol call, then lookup at each type layer tries, in order, an
+inherent method, a trait or visible bound method, and a built-in intrinsic
+method; the first applicable member wins. Only when a layer has no applicable
+member does the search take one `Deref` step to `Target`, and the same order
+repeats at the target. A member on the base type therefore always wins over a
+same-named member on a target, including when both are traits, and a `Box`
+method such as `as_ref` wins over a same-named method on the boxed value.
+
+A shared receiver or read path uses `Deref` at each step. An exclusive receiver,
+a write, or an exclusive borrow path uses `DerefMut` at every step: a missing
+`DerefMut` is `E3133`, and a base binding that is not writable is `E3029` for a
+method receiver and `E3017` for a field or tuple write. A by-value method or
+read that would move a non-`Copy` target out of its owner is `E3134`. A cycle
+or a chain longer than 16 steps is `E3132`. A missing field names the innermost
+target (`E2007`), and a base that cannot have fields at all, such as a raw
+pointer, is `E3015`. Every selected step remains part of the place, so
+assignment, initialization, union active-field analysis, and borrowing observe
+the real path. Patterns and the `Index`/`IndexMut` protocols do not follow a
+`Deref` chain; a raw pointer is never peeled, so its field access stays an
+explicit `(*pointer).field` under `unsafe`. A constant context rejects a step
+that needs a custom implementation with `E4017`, or `E4021` inside a `const
+func`.
+
+**S89. The dereference operator.** `*operand` evaluates its operand once. A
+checked reference yields a place of its pointee with the operand's shared or
+exclusive kind. A raw pointer yields its pointee under the ordinary `unsafe`
+rules. Any other type resolves `Deref` for a read, a shared borrow, or an
+exclusive borrow that only reads, and `DerefMut` for a write or an exclusive
+borrow; the protocol call borrows the operand, its returned reference is a
+temporary, and the place is projected through that temporary. A shared-only
+implementation rejects a write or exclusive borrow with `E3133`, a missing
+implementation is `E3012`, and reading a non-`Copy` target by value is `E3134`.
+Writing through a custom implementation also requires a writable base binding
+(`E3017`). The autoderef limit and cycle rule of S88 apply (`E3132`). Built-in
+reference and raw-pointer dereferences keep their existing rules and record no
+protocol call. A custom dereference in a constant initializer is `E4017` and in
+a `const func` is `E4021`.
+
+**S90. Deref coercions.** At an expected-type boundary, a checked reference to
+a `Deref` implementor coerces to a checked reference to its target. `*T` becomes
+`*U` when repeated `Deref` steps from `T` reach `U`, and `*mut T` becomes
+`*mut U` through `DerefMut`. Both sides must have the same reference kind: a
+shared source never becomes `*mut`, and an owned value never coerces without a
+borrow. Checked-reference layers are peeled without a call; every custom step
+runs once, in order, and its result becomes the next reference. The chain is
+bounded at 16 steps and a cycle is `E3132`; a chain that ends on another type is
+the ordinary `E3001` mismatch. Generic and associated-type targets normalize
+before the conversion is chosen.
+
+The chain composes with the existing unsizing conversions: a reference to a
+`Deref` target may become a trait object or a custom DST pointer, and a direct
+unsizing of the source wins over following `Deref`. Coercions apply wherever an
+expected type is checked, including call arguments, return values, `let`
+annotations, struct and variant fields, and the tail of a block. A coercion
+that needs a custom step in a constant initializer is `E4017`, and in a `const
+func` is `E4021`.

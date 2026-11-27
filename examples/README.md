@@ -71,6 +71,9 @@ exits `0`. [`073_associated_types.sl`](073_associated_types.sl) is the
 associated-type tour: a trait declaration, a body definition, `Self::` and
 qualified projections, a generic body, a trait-object binding, and a default
 method that names `Self::Item`. It exits `42`.
+[`074_deref.sl`](074_deref.sl) is the dereference tour: a custom `Deref` and
+`DerefMut` pair, reads and writes through `*`, method and field autoderef, and a
+`*Wrapper`-to-`*Counter` coercion at a call argument. It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

@@ -555,7 +555,9 @@ caller's UTF-8 promise. Safe code should use `from_utf8`.
 No method on `str` allocates, formats, or copies the text. An owning `String`
 can be added later without changing `str`'s layout or safety contract: it will
 need an owning buffer, an allocator API, and a loan-preserving `String::as_str`.
-`str` exposes no `Deref` coercion, so `String` will use an explicit `.as_str()`.
+`str` itself has no `Deref` target; a future owning `String` can implement
+`Deref<Target = str>` so a `*String` coerces to a `*str`, and still expose
+`as_str()` as the explicit accessor.
 
 ## References
 
@@ -577,9 +579,11 @@ trait object.
 
 Borrowing writes the place, not the type: `&place` creates `*T` and
 `&mut place` creates `*mut T`. `&mut place` requires a writable place — a `mut`
-binding or a `*mut T` dereference (`E3017`). Dereferencing is explicit (`*r`),
-and field access through a reference is written `(*r).field`; there is no
-automatic dereference.
+binding or a `*mut T` dereference (`E3017`). Dereferencing a checked reference
+or a raw pointer is explicit (`*r`). Field and tuple access through checked
+references and `Deref` implementors follows the implicit lookup described in
+[`language/deref.md`](language/deref.md); a raw pointer is never peeled, so a
+field behind one is written `(*p).field`.
 
 Regions are inferred from liveness, so no lifetime syntax exists. A shared loan
 conflicts with writes and moves (`E5001`, `E5002`); an exclusive loan conflicts
@@ -1128,10 +1132,11 @@ pattern writes exactly one pattern per element.
 
 Elements are accessed by position with `.0`, `.1`, and so on. A tuple field is a
 place, so it can be read, written, borrowed, moved, or projected further
-(`nested.0.1`). Access requires a place base and does not autodereference a
-reference; write `(*reference).0`. An index outside the arity is `E3036`, and
-positional access on a non-tuple is `E3015`. Elements are evaluated in source
-order, and construction initializes every element exactly once.
+(`nested.0.1`). Access requires a place base and follows checked-reference
+layers and `Deref` targets like a named field; a raw pointer still requires
+`(*pointer).0`. An index outside the arity is `E3036`, and positional access on
+a non-tuple is `E3015`. Elements are evaluated in source order, and construction
+initializes every element exactly once.
 
 A tuple pattern is written `(p, q)` and follows the same rules as other
 structural patterns: every element gets one subpattern, and it may follow
@@ -1401,10 +1406,10 @@ returning it from a `const func`, is allowed.
 A method call has the postfix form `.name(arguments)` and resolves from the
 receiver's type. On a struct or `str`, an inherent method declared in an `impl`
 block is tried first; on scalars, sequences, strings, and references to them,
-lookup uses the closed compiler-owned intrinsic catalog. Every reference layer
-is followed before lookup, so `(*reference).abs()` and `reference.abs()` resolve
-to the same scalar method, and a `*Point` can call a `Point` method written for
-`*Point`.
+lookup uses the closed compiler-owned intrinsic catalog. Checked-reference
+layers and `Deref` targets are followed before lookup when the receiver has no
+such member itself, so `(*reference).abs()` and `reference.abs()` resolve to the
+same scalar method, and a `*Point` can call a `Point` method written for `*Point`.
 There is no method value. A call on a nominal type, a type parameter, or an
 intrinsic receiver is static: a trait method on a concrete type is a direct call
 to the implementing function or to the trait's default body when the impl omits

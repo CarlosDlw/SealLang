@@ -272,10 +272,11 @@ enums with the same variants are also distinct. A variant carries no fields
 (`Circle { radius: i32 }`). A struct or variant literal initializes every field
 exactly once: named fields by name, positional fields in declaration order. A
 type name is never a value (`E2010`).
-Field access applies to a place; there is no autodereference, so a reference
-field is read as `(*p).x` and a field of a temporary is rejected. Fields have no
-separate visibility in v0.1, and adding visibility later does not change the
-layout.
+Field access applies to a place. Checked-reference layers and `Deref` targets
+are followed implicitly, so `p.x` may read through `*p` or a wrapper's `Deref`,
+while a raw pointer still requires `(*p).x`; a field of a temporary is rejected.
+Fields have no separate visibility in v0.1, and adding visibility later does not
+change the layout.
 
 `union Word { integer: u32, float: f32 }` declares a nominal **untagged sum**:
 every field starts at offset zero, the size is the largest field rounded up to

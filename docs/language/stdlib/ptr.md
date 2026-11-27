@@ -37,6 +37,36 @@ alignment, initialization, lifetime, and aliasing remain the caller's contract.
 involved. The raw-pointer guide covers the safety contract in
 [`../raw-pointers.md#non-null-pointers`](../raw-pointers.md#non-null-pointers).
 
+## `Deref` implementations
+
+`core::ptr` supplies the canonical checked-reference implementations of the
+compiler-provided protocols:
+
+```seal
+impl<T: ?Sized> Deref for *T {
+  type Target = T;
+  func deref(self: **T) -> *T { *self }
+}
+
+impl<T: ?Sized> Deref for *mut T {
+  type Target = T;
+  func deref(self: **mut T) -> *T { &**self }
+}
+
+impl<T: ?Sized> DerefMut for *mut T {
+  func deref_mut(self: *mut *mut T) -> *mut T { unsafe { owned_view(*self, *self as *raw mut T) } }
+}
+```
+
+`Target` is the pointee for both pointer kinds, so a thin, slice, string, trait
+object, or custom-DST reference keeps its shape. The mutable implementation
+returns an `owned_view` tied to the checked reference: the view keeps the
+pointee borrowed and cannot outlive it. Ordinary reference projection peels the
+checked-reference layer without a call; these implementations matter for
+`Deref` bounds, explicit `.deref()`/`.deref_mut()` calls, and generic code that
+names the protocol. The full ownership, autoderef, and coercion contract is in
+[`../deref.md`](../deref.md).
+
 ## Raw length and data
 
 The raw pointer methods `len` and `data` read the metadata word without
