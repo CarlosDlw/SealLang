@@ -108,6 +108,30 @@ pub(crate) fn key_of_unsize(tcx: &TyCtxt, source_ty: TyId, target_ty: TyId) -> O
     }
 }
 
+/// Derives a vtable key from a sized owning-wrapper unsizing plan.
+///
+/// Only a `ConcreteToDyn` terminal needs a table. An array-to-slice plan has
+/// no vtable, so this returns `None` for it. The terminal already carries the
+/// concrete pointee and the target's bindings, so the key is identical to the
+/// one pointer unsizing would produce for the same terminal.
+pub(crate) fn key_of_coerce_unsized(
+    tcx: &TyCtxt,
+    source_ty: TyId,
+    target_ty: TyId,
+) -> Option<VtableKey> {
+    let plan = tcx.coerce_unsized_plan(source_ty, target_ty).ok()?;
+    match plan.terminal {
+        seal_ty::UnsizeTerminal::ConcreteToDyn {
+            concrete,
+            trait_ref,
+        } => Some(VtableKey {
+            concrete,
+            trait_ref,
+        }),
+        seal_ty::UnsizeTerminal::ArrayToSlice { .. } => None,
+    }
+}
+
 /// Resolves every method entry for `key`.
 ///
 /// The layout is computed from the instantiated principal trait. Each method

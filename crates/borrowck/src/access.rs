@@ -71,9 +71,9 @@ pub(crate) fn rvalue_uses(rvalue: &Rvalue, uses: &mut LocalSet) {
             place_uses(place, uses);
             operand_uses(source, uses);
         }
-        Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
-            operand_uses(source, uses)
-        }
+        Rvalue::MakeTraitObject { source, .. }
+        | Rvalue::MakeUnsized { source, .. }
+        | Rvalue::CoerceUnsized { source, .. } => operand_uses(source, uses),
         Rvalue::DynamicCall { receiver, args, .. } => {
             operand_uses(receiver, uses);
             for arg in args {

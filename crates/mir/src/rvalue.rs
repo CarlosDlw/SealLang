@@ -384,6 +384,21 @@ pub enum Rvalue {
         /// The resulting custom DST pointer type.
         target_ty: TyId,
     },
+    /// Rebuilds a sized owning wrapper with an unsized pointer field.
+    ///
+    /// `source` is the whole source wrapper value. Code generation loads it,
+    /// converts the one planned field, copies every sibling, and inserts the
+    /// target field values into an aggregate of `target_ty`. The source is a
+    /// move for a non-`Copy` wrapper, so it is dropped exactly once through the
+    /// target.
+    CoerceUnsized {
+        /// The complete source wrapper value.
+        source: Operand,
+        /// The source wrapper type.
+        source_ty: TyId,
+        /// The target wrapper type.
+        target_ty: TyId,
+    },
     /// Borrows a place, written `&place` or `&mut place`.
     ///
     /// A shared reference (`*T`) keeps the borrowed place alive and permits

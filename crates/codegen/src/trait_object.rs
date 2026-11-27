@@ -33,49 +33,36 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 )));
             }
         };
-        let table = self
-            .vtables
-            .global_for_coercion(self.tcx, source_ty, target_ty)?;
-        self.build_dyn_pointer(data, table.as_pointer_value(), target_ty)
+        self.coerce_pointer_value(data.into(), source_ty, target_ty)
     }
 
-    /// Builds a custom DST pointer from a thin pointer and metadata.
-    pub(crate) fn make_unsized(
+    /// Converts one already-loaded pointer value to its unsized pointer type.
+    ///
+    /// Owning-wrapper reconstruction extracts the changed field from the source
+    /// aggregate and calls this helper, so a direct pointer coercion and a field
+    /// inside a rebuilt wrapper share exactly one implementation.
+    pub(crate) fn coerce_pointer_value(
         &self,
-        source: &Operand,
+        value: BasicValueEnum<'ctx>,
         source_ty: TyId,
         target_ty: TyId,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
-        let data = match self.load_operand(source)? {
+        let data = match value {
             BasicValueEnum::PointerValue(pointer) => pointer,
             other => {
                 return Err(CodegenError::internal(format!(
-                    "a custom DST coercion source is not a thin pointer: {other:?}"
+                    "an unsizing source is not a thin pointer: {other:?}"
                 )));
             }
         };
-        let source_pointee = match self.tcx.kind(source_ty) {
-            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
-            other => {
-                return Err(CodegenError::internal(format!(
-                    "a custom DST coercion source is not a pointer: {other:?}"
-                )));
-            }
-        };
-        let target_pointee = match self.tcx.kind(target_ty) {
-            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
-            other => {
-                return Err(CodegenError::internal(format!(
-                    "a custom DST coercion target is not a pointer: {other:?}"
-                )));
-            }
-        };
+        let source_pointee = pointee(self.tcx, source_ty)?;
+        let target_pointee = pointee(self.tcx, target_ty)?;
         let plan = self
             .tcx
             .unsize_plan(source_pointee, target_pointee)
             .ok_or_else(|| {
                 CodegenError::internal(format!(
-                    "the custom DST coercion from `{source_ty:?}` to `{target_ty:?}` has no plan"
+                    "the unsizing coercion from `{source_ty:?}` to `{target_ty:?}` has no plan"
                 ))
             })?;
         match plan.terminal {
@@ -100,6 +87,24 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 self.build_dyn_pointer(data, table.as_pointer_value(), target_ty)
             }
         }
+    }
+
+    /// Builds a custom DST pointer from a thin pointer and metadata.
+    pub(crate) fn make_unsized(
+        &self,
+        source: &Operand,
+        source_ty: TyId,
+        target_ty: TyId,
+    ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+        let data = match self.load_operand(source)? {
+            BasicValueEnum::PointerValue(pointer) => pointer,
+            other => {
+                return Err(CodegenError::internal(format!(
+                    "a custom DST coercion source is not a thin pointer: {other:?}"
+                )));
+            }
+        };
+        self.coerce_pointer_value(data.into(), source_ty, target_ty)
     }
 
     /// Emits a dynamic call through the receiver's embedded vtable.
@@ -194,5 +199,15 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         ty: TyId,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
         self.build_fat_pointer(ty, data, table.into(), "dyn data", "dyn vtable")
+    }
+}
+
+/// Returns the pointee of a reference or raw pointer type.
+fn pointee(tcx: &seal_ty::TyCtxt, ty: TyId) -> Result<TyId, CodegenError> {
+    match tcx.kind(ty) {
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => Ok(pointee),
+        other => Err(CodegenError::internal(format!(
+            "an unsizing coercion source is not a pointer: {other:?}"
+        ))),
     }
 }

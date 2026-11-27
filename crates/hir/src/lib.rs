@@ -754,6 +754,16 @@ impl Hir {
         self.copy_trait() == def
     }
 
+    /// Returns the `CoerceUnsized` trait declaration installed into every HIR.
+    pub fn coerce_unsized_trait(&self) -> DefId {
+        self.builtin_traits().coerce_unsized.trait_def
+    }
+
+    /// Returns `true` when `def` is the `CoerceUnsized` trait declaration.
+    pub fn is_coerce_unsized_trait(&self, def: DefId) -> bool {
+        self.coerce_unsized_trait() == def
+    }
+
     /// Returns the built-in trait declaration for `kind`.
     pub fn fn_trait(&self, kind: seal_ty::ClosureKind) -> DefId {
         self.builtin_traits().fn_traits.trait_def(kind)
@@ -845,6 +855,7 @@ impl Hir {
             || self.is_control_flow_enum(def)
             || self.is_drop_trait(def)
             || self.is_copy_trait(def)
+            || self.is_coerce_unsized_trait(def)
             || self.is_fn_trait(def)
             || self.is_c_void(def)
         {

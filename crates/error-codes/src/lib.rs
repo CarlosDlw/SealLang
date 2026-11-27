@@ -1207,17 +1207,18 @@ supertrait dyn-compatible, and remove associated functions from the
 dispatchable surface.",
 };
 
-/// A user trait redeclares a compiler-provided protocol trait.
+/// A user trait redeclares a compiler-provided trait.
 pub const E2066: ErrorCode = ErrorCode {
     code: "E2066",
-    title: "reserved protocol trait name",
+    title: "reserved compiler-provided trait name",
     explanation: "\
-`Iterator`, `IntoIterator`, `Index`, `IndexMut`, `Deref`, `DerefMut`, `Try`, and
-`FromResidual` are provided by the compiler so that `for` loops, `[]`, `*`,
-autoderef, and `?` have the same meaning in every file. Declaring a trait with
-one of those names would replace or conflict with the operator contract.\n\nImplement the existing protocol trait for your type instead of declaring a new
-trait with the same name. If the behavior is unrelated to operators, choose a
-different trait name.",
+`Iterator`, `IntoIterator`, `Index`, `IndexMut`, `Deref`, `DerefMut`, `Try`,
+`FromResidual`, `Drop`, `Copy`, and `CoerceUnsized` are provided by the compiler
+so that operators, destruction, implicit copies, and owning pointer conversions
+have the same meaning in every file. Declaring a trait with one of those names
+would replace or conflict with that contract.\n\nImplement the existing compiler-provided trait for your type instead of declaring
+a new trait with the same name. If the behavior is unrelated, choose a different
+trait name.",
 };
 
 /// A protocol implementation targets a compiler-owned sequence type.
@@ -2269,6 +2270,46 @@ by `Deref::deref` or `DerefMut::deref_mut`. That place belongs to the value
 that owns the target, so reading a non-`Copy` value out of it would leave the
 owner's storage uninitialized.\n\nCopy a `Copy` value, borrow the target instead, or use an owner operation such
 as `Box::into_inner` to move the owned value out.",
+};
+
+/// A `CoerceUnsized` implementation has an invalid shape.
+pub const E3135: ErrorCode = ErrorCode {
+    code: "E3135",
+    title: "invalid `CoerceUnsized` implementation",
+    explanation: "\
+`CoerceUnsized<Target>` opts a sized struct into an owning pointer conversion.
+The implementation is valid only when `Self` and `Target` instantiate the same
+struct, both are sized, exactly one field differs, every sibling field has the
+same type, and the changed field is either a pointer pair of one kind or another
+wrapper with its own valid `CoerceUnsized` implementation.\n\nThe single changed field is what makes the representation conversion
+deterministic: the compiler can convert that field and copy every other field
+exactly once. Change an allocator, state, or second pointer field and ownership
+becomes ambiguous, so the implementation is rejected.",
+};
+
+/// An owning unsizing plan repeats a wrapper or exceeds its bound.
+pub const E3136: ErrorCode = ErrorCode {
+    code: "E3136",
+    title: "owning unsizing path does not terminate",
+    explanation: "\
+An owning unsizing plan follows the one changed field from the source wrapper to
+the pointer that supplies the metadata. A pair of wrapper instantiations that
+repeats on that path would recurse forever, and a path longer than sixteen
+levels is rejected before the search can grow without bound.\n\nBreak the cycle in the changed field, or use a shallower wrapper. A valid plan
+ends at an array viewed as a slice or a concrete value viewed as a trait object.",
+};
+
+/// Owning unsizing is requested in a constant context.
+pub const E3137: ErrorCode = ErrorCode {
+    code: "E3137",
+    title: "owning unsizing is not allowed in a constant context",
+    explanation: "\
+An owning unsizing conversion changes a struct by rebuilding its pointer field,
+possibly from a thin pointer into a fat pointer. Constant evaluation has no
+runtime metadata construction for this operation, so a `const` initializer and a
+`const func` reject it at the coercion site.\n\nConstruct the wrapper at run time, or keep the pointer as the unchanged thin
+form in the constant. The restriction is part of the language contract, not an
+unimplemented corner: a constant never observes a partially converted owner.",
 };
 
 /// Expression types do not match.
@@ -5452,20 +5493,20 @@ pub static ALL: &[ErrorCode] = &[
     E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097,
     E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110,
     E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
-    E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E4001, E4002,
-    E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015,
-    E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028,
-    E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004, E5005,
-    E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002,
-    E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001, E8002,
-    E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020,
-    E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033,
-    E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046,
-    E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087,
-    E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100,
-    E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120,
-    E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133,
-    E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136,
+    E3137, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012,
+    E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025,
+    E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002,
+    E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015,
+    E5016, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007,
+    E7008, E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012,
+    E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030,
+    E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043,
+    E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084,
+    E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097,
+    E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110,
+    E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130,
+    E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -5946,7 +5987,7 @@ mod tests {
                 "E3102", "E3103", "E3104", "E3105", "E3106", "E3107", "E3108", "E3109", "E3110",
                 "E3111", "E3112", "E3113", "E3114", "E3115", "E3116", "E3117", "E3118", "E3119",
                 "E3120", "E3121", "E3122", "E3123", "E3124", "E3125", "E3126", "E3127", "E3128",
-                "E3129", "E3130", "E3131", "E3132", "E3133", "E3134",
+                "E3129", "E3130", "E3131", "E3132", "E3133", "E3134", "E3135", "E3136", "E3137",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

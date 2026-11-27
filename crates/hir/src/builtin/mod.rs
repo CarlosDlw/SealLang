@@ -7,6 +7,7 @@
 //! object safety treat them like any other declaration, without a prelude or a
 //! second type system.
 
+pub(crate) mod coerce_unsized;
 pub(crate) mod control_flow;
 pub(crate) mod copy;
 pub(crate) mod drop;
@@ -37,6 +38,8 @@ pub(crate) struct BuiltinTraits {
     pub(crate) drop: drop::DropDefs,
     /// The `Copy` marker trait.
     pub(crate) copy: copy::CopyDefs,
+    /// The `CoerceUnsized` owning-pointer marker trait.
+    pub(crate) coerce_unsized: coerce_unsized::CoerceUnsizedDefs,
     /// The function traits.
     pub(crate) fn_traits: fn_traits::FnTraits,
     /// The built-in opaque `c_void` type.
@@ -48,6 +51,7 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> BuiltinTraits {
     let (protocols, control_flow) = protocols::install(hir, interner);
     let drop = drop::install(hir, interner);
     let copy = copy::install(hir, interner);
+    let coerce_unsized = coerce_unsized::install(hir, interner);
     let fn_traits = fn_traits::install(hir, interner);
     let c_void = install_c_void(hir, interner);
     BuiltinTraits {
@@ -55,6 +59,7 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> BuiltinTraits {
         control_flow,
         drop,
         copy,
+        coerce_unsized,
         fn_traits,
         c_void,
     }

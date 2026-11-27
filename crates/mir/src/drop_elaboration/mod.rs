@@ -580,9 +580,9 @@ fn moved_places(rvalue: &Rvalue) -> Vec<&Place> {
                 add_move(arg, &mut places);
             }
         }
-        Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
-            add_move(source, &mut places)
-        }
+        Rvalue::MakeTraitObject { source, .. }
+        | Rvalue::MakeUnsized { source, .. }
+        | Rvalue::CoerceUnsized { source, .. } => add_move(source, &mut places),
         Rvalue::OwnedView { source, .. } | Rvalue::RawView { source, .. } => {
             add_move(source, &mut places)
         }

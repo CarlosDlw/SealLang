@@ -65,6 +65,7 @@ mod callback;
 mod caller;
 mod cast;
 mod closure;
+mod coerce_unsized;
 mod const_image;
 mod const_value;
 mod constant;

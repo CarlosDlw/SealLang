@@ -437,7 +437,9 @@ fn transfer(
             let origins = keys_of(state, &effective, const_locals);
             state.assign(place, origins);
         }
-        Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
+        Rvalue::MakeTraitObject { source, .. }
+        | Rvalue::MakeUnsized { source, .. }
+        | Rvalue::CoerceUnsized { source, .. } => {
             let origins = operand_origins(hir, body, program, state, source);
             if destination_holds_references {
                 state.assign(place, origins);

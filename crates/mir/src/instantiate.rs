@@ -88,6 +88,11 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             source,
             source_ty,
             target_ty,
+        }
+        | Rvalue::CoerceUnsized {
+            source,
+            source_ty,
+            target_ty,
         } => {
             substitute_operand(tcx, substs, source);
             *source_ty = tcx.specialize(*source_ty, substs);

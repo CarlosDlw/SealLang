@@ -18,7 +18,9 @@ use seal_hir::Hir;
 use seal_index::Idx;
 use seal_mir::{Constant, Operand, Rvalue, StatementKind};
 use seal_mono::{MonoProgram, MonoVTable, VtableId, VtableKey};
-use seal_ty::{Instance, TyCtxt, TyId};
+use seal_ty::Instance;
+#[cfg(test)]
+use seal_ty::{TyCtxt, TyId};
 
 use crate::drop_glue::DropGlues;
 use crate::error::CodegenError;
@@ -74,6 +76,7 @@ impl<'ctx> Vtables<'ctx> {
     /// This is the only call-site vtable lookup. It fails as an internal error
     /// when monomorphization did not collect the required table; emitting a
     /// null pointer instead would turn a compiler bug into a runtime crash.
+    #[cfg(test)]
     pub(crate) fn global_for_coercion(
         &self,
         tcx: &TyCtxt,

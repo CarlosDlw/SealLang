@@ -114,38 +114,58 @@ impl Checker<'_> {
                 self.results.record_expr(expr, expected);
                 expected
             }
-            Ok(false) => match self.coerce_to_closure_pointer(expr, found, expected) {
+            Err(()) => {
+                self.results.record_expr(expr, self.error_ty());
+                self.error_ty()
+            }
+            Ok(false) => match self.coerce_owning_wrapper(expr, found, expected) {
                 Ok(true) => {
-                    let closure = self
-                        .closure_of_ty(found)
-                        .expect("a closure-pointer coercion has a closure source");
-                    self.results.record_coercion(
-                        expr,
-                        Coercion::ClosureToFnPtr {
-                            closure,
-                            target: expected,
-                        },
-                    );
                     self.results.record_expr(expr, expected);
                     expected
                 }
-                Ok(false) => match self.coerce_to_function_pointer(expr, found, expected) {
-                    Ok(true) => {
-                        // The address is the same value; only the signature it
-                        // may be called with changed, so no MIR rvalue is needed.
-                        self.results.record_expr(expr, expected);
-                        expected
-                    }
-                    Ok(false) => {
-                        let span = self.hir.expr(expr).span;
-                        self.mismatch(span, expected, found);
-                        found
-                    }
-                    Err(()) => {
-                        self.results.record_expr(expr, self.error_ty());
-                        self.error_ty()
-                    }
-                },
+                Err(()) => {
+                    self.results.record_expr(expr, self.error_ty());
+                    self.error_ty()
+                }
+                Ok(false) => self.finish_non_owning_coercion(expr, found, expected),
+            },
+        }
+    }
+
+    /// Tries the conversions that do not change a value's representation.
+    fn finish_non_owning_coercion(
+        &mut self,
+        expr: HirExprId,
+        found: seal_ty::TyId,
+        expected: seal_ty::TyId,
+    ) -> seal_ty::TyId {
+        match self.coerce_to_closure_pointer(expr, found, expected) {
+            Ok(true) => {
+                let closure = self
+                    .closure_of_ty(found)
+                    .expect("a closure-pointer coercion has a closure source");
+                self.results.record_coercion(
+                    expr,
+                    Coercion::ClosureToFnPtr {
+                        closure,
+                        target: expected,
+                    },
+                );
+                self.results.record_expr(expr, expected);
+                expected
+            }
+            Ok(false) => match self.coerce_to_function_pointer(expr, found, expected) {
+                Ok(true) => {
+                    // The address is the same value; only the signature it may
+                    // be called with changed, so no MIR rvalue is needed.
+                    self.results.record_expr(expr, expected);
+                    expected
+                }
+                Ok(false) => {
+                    let span = self.hir.expr(expr).span;
+                    self.mismatch(span, expected, found);
+                    found
+                }
                 Err(()) => {
                     self.results.record_expr(expr, self.error_ty());
                     self.error_ty()
@@ -962,5 +982,264 @@ impl Checker<'_> {
         )
         .help("remove the overlapping implementation, or disambiguate the trait arguments")
         .emit();
+    }
+
+    /// Attempts an owning-wrapper conversion from `source` to `target`.
+    ///
+    /// `Ok(false)` means the pair is not two instantiations of one struct, so
+    /// the ordinary coercions and mismatch decide it. `Err(())` means the
+    /// pair opted in but the structural or lifetime contract rejected it.
+    fn coerce_owning_wrapper(
+        &mut self,
+        expr: HirExprId,
+        source: seal_ty::TyId,
+        target: seal_ty::TyId,
+    ) -> Result<bool, ()> {
+        let (source_adt, target_adt) = {
+            let tcx = self.hir.ty_ctxt();
+            let (Some((source_adt, _)), Some((target_adt, _))) =
+                (adt_parts(tcx, source), adt_parts(tcx, target))
+            else {
+                return Ok(false);
+            };
+            (source_adt, target_adt)
+        };
+        if source_adt != target_adt || source == target {
+            return Ok(false);
+        }
+        // A generic expected type can still be the source's type after
+        // inference. Unifying here keeps the ordinary compatibility path
+        // responsible for that case instead of reporting a missing marker.
+        if self.infer.unify(self.hir.ty_ctxt(), source, target).is_ok() {
+            return Ok(false);
+        }
+
+        let span = self.hir.expr(expr).span;
+        let goal = seal_ty::TraitRef::new(
+            self.hir.coerce_unsized_trait(),
+            source,
+            self.hir.ty_ctxt().substs(&[target]),
+        );
+        match self.prove_trait(goal) {
+            Proof::Missing => {
+                self.error(
+                    codes::E3001,
+                    span,
+                    format!(
+                        "mismatched types: expected `{}`, found `{}`",
+                        self.ty_text(target),
+                        self.ty_text(source)
+                    ),
+                )
+                .help(
+                    "implement `CoerceUnsized` for the source wrapper when it owns exactly one pointer field",
+                )
+                .emit();
+                return Err(());
+            }
+            Proof::Ambiguous => {
+                self.error(
+                    codes::E3046,
+                    span,
+                    format!(
+                        "more than one `CoerceUnsized` implementation matches `{}` to `{}`",
+                        self.ty_text(source),
+                        self.ty_text(target)
+                    ),
+                )
+                .help("remove the overlapping implementation, or disambiguate the trait arguments")
+                .emit();
+                return Err(());
+            }
+            Proof::Recursive => {
+                self.error(
+                    codes::E3046,
+                    span,
+                    format!(
+                        "cannot prove a unique `CoerceUnsized` implementation from `{}` to `{}`",
+                        self.ty_text(source),
+                        self.ty_text(target)
+                    ),
+                )
+                .help("the proof depends on itself; remove the recursive bound")
+                .emit();
+                return Err(());
+            }
+            Proof::Proven => {}
+        }
+
+        let plan = match self.hir.ty_ctxt().coerce_unsized_plan(source, target) {
+            Ok(plan) => plan,
+            Err(seal_ty::CoerceUnsizeError::Incompatible) => {
+                self.error(
+                    codes::E3047,
+                    span,
+                    format!(
+                        "cannot coerce `{}` to `{}` because their owning layouts do not agree",
+                        self.ty_text(source),
+                        self.ty_text(target)
+                    ),
+                )
+                .help(
+                    "the implementation must keep one struct definition, one changed field, identical siblings, and a legal unsizing terminal",
+                )
+                .emit();
+                return Err(());
+            }
+            Err(seal_ty::CoerceUnsizeError::Cycle | seal_ty::CoerceUnsizeError::Depth) => {
+                self.error(
+                    codes::E3136,
+                    span,
+                    format!(
+                        "the owning unsizing path from `{}` to `{}` does not terminate",
+                        self.ty_text(source),
+                        self.ty_text(target)
+                    ),
+                )
+                .help("break the cycle in the changed field, or use a shallower wrapper")
+                .emit();
+                return Err(());
+            }
+        };
+
+        if self.in_const_context() {
+            self.error(
+                codes::E3137,
+                span,
+                "owning unsizing is not allowed in a constant context",
+            )
+            .help(
+                "construct the wrapper at run time; a constant cannot build the converted pointer",
+            )
+            .emit();
+            return Err(());
+        }
+
+        let Some(terminal_pointee) =
+            self.prove_owning_wrapper_path(span, source, target, &plan.path)
+        else {
+            self.error(
+                codes::E3047,
+                span,
+                format!(
+                    "cannot coerce `{}` to `{}` because the owning plan has no pointer terminal",
+                    self.ty_text(source),
+                    self.ty_text(target)
+                ),
+            )
+            .help("the changed field must reach a pointer with a legal unsizing terminal")
+            .emit();
+            return Err(());
+        };
+        if !self.prove_unsize_terminal(span, terminal_pointee, plan.terminal) {
+            return Err(());
+        }
+
+        self.results
+            .record_coercion(expr, Coercion::CoerceUnsized { source, target });
+        Ok(true)
+    }
+
+    /// Proves every nested wrapper on the changed-field path and returns the
+    /// target pointer's pointee.
+    fn prove_owning_wrapper_path(
+        &mut self,
+        span: seal_span::Span,
+        source: seal_ty::TyId,
+        target: seal_ty::TyId,
+        path: &[usize],
+    ) -> Option<seal_ty::TyId> {
+        let mut current_source = source;
+        let mut current_target = target;
+        for (position, index) in path.iter().enumerate() {
+            if let (Some(_), Some(target_pointee)) = (
+                pointer_pointee(self.hir.ty_ctxt(), current_source),
+                pointer_pointee(self.hir.ty_ctxt(), current_target),
+            ) {
+                return Some(target_pointee);
+            }
+            let (source_adt, source_args) = adt_parts(self.hir.ty_ctxt(), current_source)?;
+            let (target_adt, target_args) = adt_parts(self.hir.ty_ctxt(), current_target)?;
+            if position > 0 {
+                let goal = seal_ty::TraitRef::new(
+                    self.hir.coerce_unsized_trait(),
+                    current_source,
+                    self.hir.ty_ctxt().substs(&[current_target]),
+                );
+                match self.prove_trait(goal) {
+                    Proof::Proven => {}
+                    Proof::Missing => {
+                        self.error(
+                            codes::E3047,
+                            span,
+                            format!(
+                                "the nested wrapper `{}` does not implement `CoerceUnsized` for `{}`",
+                                self.ty_text(current_source),
+                                self.ty_text(current_target)
+                            ),
+                        )
+                        .help("implement `CoerceUnsized` for the nested owning wrapper too")
+                        .emit();
+                        return None;
+                    }
+                    Proof::Ambiguous | Proof::Recursive => {
+                        self.error(
+                            codes::E3046,
+                            span,
+                            format!(
+                                "cannot prove a unique nested `CoerceUnsized` implementation from `{}` to `{}`",
+                                self.ty_text(current_source),
+                                self.ty_text(current_target)
+                            ),
+                        )
+                        .help("remove the overlapping or recursive implementation")
+                        .emit();
+                        return None;
+                    }
+                }
+            }
+            if source_adt != target_adt {
+                return None;
+            }
+            let field = self.hir.ty_ctxt().adt(source_adt).fields.get(*index)?.ty;
+            current_source = self.hir.ty_ctxt().substitute(field, source_args);
+            current_source = self
+                .hir
+                .ty_ctxt()
+                .concrete_definition(current_source)
+                .unwrap_or(current_source);
+            current_target = self.hir.ty_ctxt().substitute(field, target_args);
+            current_target = self
+                .hir
+                .ty_ctxt()
+                .concrete_definition(current_target)
+                .unwrap_or(current_target);
+        }
+        match (
+            pointer_pointee(self.hir.ty_ctxt(), current_source),
+            pointer_pointee(self.hir.ty_ctxt(), current_target),
+        ) {
+            (Some(_), Some(target_pointee)) => Some(target_pointee),
+            _ => None,
+        }
+    }
+}
+
+/// Returns the aggregate and its arguments when `ty` is an ADT instantiation.
+fn adt_parts(
+    tcx: &seal_ty::TyCtxt,
+    ty: seal_ty::TyId,
+) -> Option<(seal_ty::AdtId, seal_ty::SubstsId)> {
+    match tcx.kind(ty) {
+        TyKind::Adt { adt, args } => Some((adt, args)),
+        _ => None,
+    }
+}
+
+/// Returns a pointer's pointee, regardless of its reference family.
+fn pointer_pointee(tcx: &seal_ty::TyCtxt, ty: seal_ty::TyId) -> Option<seal_ty::TyId> {
+    match tcx.kind(ty) {
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => Some(pointee),
+        _ => None,
     }
 }

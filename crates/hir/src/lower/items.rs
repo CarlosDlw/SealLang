@@ -297,6 +297,18 @@ impl Lowering<'_> {
             .emit();
             return;
         }
+        if self.hir.definitions().name(self.hir.coerce_unsized_trait()) == name {
+            self.error(
+                codes::E2066,
+                name_span,
+                "the trait name `CoerceUnsized` is reserved for a compiler-provided trait",
+            )
+            .help(
+                "`CoerceUnsized` is provided by the compiler; implement it instead of declaring it",
+            )
+            .emit();
+            return;
+        }
 
         let definition = self.define_item(
             item_id,
@@ -1610,7 +1622,8 @@ impl Lowering<'_> {
             let protocol = self.hir.protocol_of_trait(trait_def);
             let builtin = protocol.is_some()
                 || self.hir.is_drop_trait(trait_def)
-                || self.hir.is_copy_trait(trait_def);
+                || self.hir.is_copy_trait(trait_def)
+                || self.hir.is_coerce_unsized_trait(trait_def);
             let order = if builtin {
                 declaration
                     .methods

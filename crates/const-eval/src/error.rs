@@ -84,6 +84,8 @@ pub enum EvalErrorKind {
     OwnedView,
     /// A constant creates a raw view.
     RawView,
+    /// A constant requests an owning unsizing conversion.
+    CoerceUnsized,
     /// A constant reads a union field that is not active.
     UnionInactiveField {
         /// The field the constant reads, by name.
@@ -130,6 +132,7 @@ impl EvalErrorKind {
             Self::OwnedView => codes::E4035,
             Self::RawView => codes::E4036,
             Self::UnionInactiveField { .. } => codes::E4037,
+            Self::CoerceUnsized => codes::E3137,
             Self::Internal(_) => return None,
         })
     }
@@ -145,6 +148,9 @@ impl EvalErrorKind {
             }
             Self::UnionInactiveField { .. } => {
                 Some("construct the constant with the field you read active")
+            }
+            Self::CoerceUnsized => {
+                Some("construct the owning wrapper at run time, not in a constant")
             }
             _ => None,
         }
@@ -220,6 +226,9 @@ impl EvalErrorKind {
                 "a raw view needs runtime storage and an unsafe liveness contract, so it cannot \
                  appear in a constant"
                     .to_owned()
+            }
+            Self::CoerceUnsized => {
+                "owning unsizing is not allowed in a constant context".to_owned()
             }
             Self::UnionInactiveField { requested, active } => match active {
                 Some(active) => format!(
@@ -335,6 +344,7 @@ mod tests {
             (EvalErrorKind::ExternStatic, Some("E4034")),
             (EvalErrorKind::OwnedView, Some("E4035")),
             (EvalErrorKind::RawView, Some("E4036")),
+            (EvalErrorKind::CoerceUnsized, Some("E3137")),
             (
                 EvalErrorKind::UnionInactiveField {
                     requested: "a".to_owned(),

@@ -256,6 +256,13 @@ pub enum Coercion {
         /// The pointer type after the coercion.
         target: TyId,
     },
+    /// A sized owning wrapper is rebuilt with an unsized pointer field.
+    CoerceUnsized {
+        /// The source wrapper type.
+        source: TyId,
+        /// The target wrapper type.
+        target: TyId,
+    },
     /// A closure without captures becomes a function pointer.
     ClosureToFnPtr {
         /// The closure whose body provides the function.

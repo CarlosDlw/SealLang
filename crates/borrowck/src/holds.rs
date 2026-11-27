@@ -271,7 +271,9 @@ fn transfer(
             }
             state.assign(place, loans);
         }
-        Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
+        Rvalue::MakeTraitObject { source, .. }
+        | Rvalue::MakeUnsized { source, .. }
+        | Rvalue::CoerceUnsized { source, .. } => {
             let loans = match source.place() {
                 Some(source) if source.is_deref() => all_loans.clone(),
                 Some(source) => state.at(&source),

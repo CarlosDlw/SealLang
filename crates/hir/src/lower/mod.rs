@@ -81,6 +81,7 @@ mod api;
 mod attributes;
 mod bodies;
 mod closure;
+mod coerce_unsized;
 mod coherence;
 mod copy;
 mod enums;
@@ -346,6 +347,11 @@ impl<'a> Lowering<'a> {
         builtin_traits.insert(hir.definitions().name(drop_trait), drop_trait);
         let copy_trait = hir.copy_trait();
         builtin_traits.insert(hir.definitions().name(copy_trait), copy_trait);
+        let coerce_unsized_trait = hir.coerce_unsized_trait();
+        builtin_traits.insert(
+            hir.definitions().name(coerce_unsized_trait),
+            coerce_unsized_trait,
+        );
         for kind in seal_ty::ClosureKind::ALL {
             let definition = hir.fn_trait(kind);
             builtin_traits.insert(hir.definitions().name(definition), definition);
@@ -453,6 +459,7 @@ impl<'a> Lowering<'a> {
         self.validate_coherence();
         self.validate_try_impls();
         self.validate_trait_impls();
+        self.validate_coerce_unsized_impls();
         self.validate_copy_impls();
         self.validate_drop_impls();
         self.validate_union_field_drops();

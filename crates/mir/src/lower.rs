@@ -935,6 +935,24 @@ impl<'a> BodyLowering<'a> {
                     span,
                 );
             }
+            Coercion::CoerceUnsized { source, target } => {
+                let source_place = self.new_temp(source, span);
+                self.lower_expr_into_uncoerced(expr, Some(source_place.clone()));
+                // The target owns the rebuilt wrapper. Moving the temporary
+                // prevents the source from being dropped after code generation
+                // has consumed its fields.
+                let source_operand = self.place_operand(source_place, source);
+                let target_place = dest.unwrap_or_else(|| self.new_temp(target, span));
+                self.assign_rvalue(
+                    target_place,
+                    Rvalue::CoerceUnsized {
+                        source: source_operand,
+                        source_ty: source,
+                        target_ty: target,
+                    },
+                    span,
+                );
+            }
             Coercion::ClosureToFnPtr { closure, target } => {
                 let closure_ty = self.expr_ty(expr);
                 let instance = self.closure_instance(closure, closure_ty);

@@ -7,6 +7,7 @@ mod c_types;
 mod calls;
 mod casts;
 mod closures;
+mod coerce_unsized;
 mod copy_optin;
 mod custom_dst;
 mod deprecated;

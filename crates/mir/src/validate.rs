@@ -207,6 +207,26 @@ pub enum ValidationError {
         /// The block containing the conversion.
         block: BasicBlockId,
     },
+    /// An owning unsizing conversion has an unsized source wrapper.
+    CoerceUnsizedSourceNotSized {
+        /// The block containing the conversion.
+        block: BasicBlockId,
+    },
+    /// An owning unsizing conversion has an unsized target wrapper.
+    CoerceUnsizedTargetNotSized {
+        /// The block containing the conversion.
+        block: BasicBlockId,
+    },
+    /// An owning unsizing conversion has no structural wrapper plan.
+    CoerceUnsizedPlanMissing {
+        /// The block containing the conversion.
+        block: BasicBlockId,
+    },
+    /// An owning unsizing conversion writes a different destination type.
+    CoerceUnsizedDestinationTypeMismatch {
+        /// The block containing the conversion.
+        block: BasicBlockId,
+    },
     /// An operand's type differs from the type recorded on its rvalue.
     RvalueOperandTypeMismatch {
         /// The block containing the rvalue.
@@ -549,6 +569,21 @@ impl fmt::Display for ValidationError {
             Self::UnsizedPlanMissing { block } => write!(
                 f,
                 "block {block:?} has no structural plan for its unsizing conversion"
+            ),
+            Self::CoerceUnsizedSourceNotSized { block } => write!(
+                f,
+                "block {block:?} starts an owning unsizing conversion from an unsized wrapper"
+            ),
+            Self::CoerceUnsizedTargetNotSized { block } => {
+                write!(f, "block {block:?} produces an unsized owning wrapper")
+            }
+            Self::CoerceUnsizedPlanMissing { block } => write!(
+                f,
+                "block {block:?} has no structural plan for its owning unsizing conversion"
+            ),
+            Self::CoerceUnsizedDestinationTypeMismatch { block } => write!(
+                f,
+                "block {block:?} writes an owning unsizing conversion to the wrong type"
             ),
             Self::RvalueOperandTypeMismatch { block } => write!(
                 f,
@@ -1134,6 +1169,38 @@ fn check_unsize_conversion(
     Ok(())
 }
 
+/// Checks a sized owning-wrapper conversion and its destination type.
+fn check_coerce_unsized_conversion(
+    body: &Body,
+    block: BasicBlockId,
+    destination: &Place,
+    source: &Operand,
+    source_ty: TyId,
+    target_ty: TyId,
+    hir: &Hir,
+) -> Result<(), ValidationError> {
+    let tcx = hir.ty_ctxt();
+    if contains_infer(hir, source_ty) || contains_infer(hir, target_ty) {
+        return Err(ValidationError::InferredRvalueType { block });
+    }
+    if !tcx.is_sized(source_ty) {
+        return Err(ValidationError::CoerceUnsizedSourceNotSized { block });
+    }
+    if !tcx.is_sized(target_ty) {
+        return Err(ValidationError::CoerceUnsizedTargetNotSized { block });
+    }
+    if operand_ty(hir, body, source).is_some_and(|ty| ty != source_ty) {
+        return Err(ValidationError::RvalueOperandTypeMismatch { block });
+    }
+    if place_ty(hir, body, destination) != target_ty {
+        return Err(ValidationError::CoerceUnsizedDestinationTypeMismatch { block });
+    }
+    if tcx.coerce_unsized_plan(source_ty, target_ty).is_err() {
+        return Err(ValidationError::CoerceUnsizedPlanMissing { block });
+    }
+    Ok(())
+}
+
 /// Returns the pointee of a reference or raw pointer.
 fn pointer_parts(tcx: &seal_ty::TyCtxt, ty: TyId) -> Option<TyId> {
     match tcx.kind(ty) {
@@ -1419,6 +1486,25 @@ fn check_rvalue(
             check_operand(body, block, source, hir)?;
             if let Some(hir) = hir {
                 check_unsize_conversion(body, block, source, *source_ty, *target_ty, hir)?;
+            }
+            Ok(())
+        }
+        Rvalue::CoerceUnsized {
+            source,
+            source_ty,
+            target_ty,
+        } => {
+            check_operand(body, block, source, hir)?;
+            if let Some(hir) = hir {
+                check_coerce_unsized_conversion(
+                    body,
+                    block,
+                    destination,
+                    source,
+                    *source_ty,
+                    *target_ty,
+                    hir,
+                )?;
             }
             Ok(())
         }

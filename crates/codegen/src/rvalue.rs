@@ -126,6 +126,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 source_ty,
                 target_ty,
             } => self.make_unsized(source, *source_ty, *target_ty),
+            Rvalue::CoerceUnsized {
+                source,
+                source_ty,
+                target_ty,
+            } => self.make_coerce_unsized(source, *source_ty, *target_ty),
             Rvalue::DynamicCall {
                 object_trait_ref,
                 slot,

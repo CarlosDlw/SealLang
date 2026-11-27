@@ -10,6 +10,7 @@ mod c_types;
 mod casts;
 mod cfg;
 mod closures;
+mod coerce_unsized;
 mod control_flow;
 mod copy_impls;
 mod deprecated;

@@ -372,6 +372,7 @@ impl<'a> Interpreter<'a> {
                 ),
                 span,
             )),
+            Rvalue::CoerceUnsized { .. } => Err(self.error(EvalErrorKind::CoerceUnsized, span)),
             Rvalue::MakeTraitObject {
                 source,
                 source_ty,

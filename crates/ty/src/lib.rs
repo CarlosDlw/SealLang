@@ -59,4 +59,4 @@ pub use metadata::PointerMetadata;
 pub use normalize::{MAX_NORMALIZE_DEPTH, NormalizeStatus, Normalized};
 pub use seal_target::CAbiProperties;
 pub use template::{TemplateMatch, TemplateUnifier, match_template, unify_templates};
-pub use unsize::{UnsizePlan, UnsizeTerminal};
+pub use unsize::{CoerceUnsizeError, MAX_COERCE_UNSIZE_DEPTH, UnsizePlan, UnsizeTerminal};

@@ -599,9 +599,9 @@ impl Collector<'_> {
     fn scan_rvalue(&mut self, rvalue: &Rvalue, span: Span) {
         match rvalue {
             Rvalue::Use(operand) | Rvalue::Cast { operand, .. } => self.scan_operand(operand, span),
-            Rvalue::MakeTraitObject { source, .. } | Rvalue::MakeUnsized { source, .. } => {
-                self.scan_operand(source, span)
-            }
+            Rvalue::MakeTraitObject { source, .. }
+            | Rvalue::MakeUnsized { source, .. }
+            | Rvalue::CoerceUnsized { source, .. } => self.scan_operand(source, span),
             Rvalue::Ref { place, .. } => self.scan_place(place, span),
             Rvalue::OwnedView { owner, source, .. } => {
                 self.scan_place(owner, span);
