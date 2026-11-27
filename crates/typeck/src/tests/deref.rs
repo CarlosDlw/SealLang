@@ -561,3 +561,347 @@ fn autoderef_is_rejected_in_a_constant_initializer() {
     let (fixture, _, _) = check_errors(&source);
     fixture.expect("E4017", "cannot use a custom protocol");
 }
+
+/// Returns the target of the first assignment in `body`.
+fn first_write_target(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir::HirExprId {
+    for statement in &hir.block(body.root).statements {
+        if let seal_hir::StmtKind::Expr(expr) = hir.stmt(*statement).kind
+            && let seal_hir::ExprKind::Assign { target, .. } = hir.expr(expr).kind
+        {
+            return target;
+        }
+    }
+    panic!("the body writes through a field");
+}
+
+#[test]
+fn autoderef_reads_a_field_on_the_target() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 42 }} }}; \
+             wrapper.value \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let field = tail(&hir, body);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, field)),
+        "i32"
+    );
+    let place = results.place(field).expect("the field is a place");
+    assert!(matches!(
+        place.projections.as_slice(),
+        [PlaceProjection::ProtocolDeref { expr, step: 0 }, PlaceProjection::Field(_)]
+            if *expr == field
+    ));
+    assert_eq!(place.deref, Some(RefKind::Shared));
+    let chain = results
+        .deref_chain(field)
+        .expect("the field records its chain");
+    assert_eq!(chain.len(), 1);
+    assert_eq!(
+        chain[0].method.receiver_adjust,
+        ReceiverAdjust::SharedBorrow
+    );
+}
+
+#[test]
+fn autoderef_prefers_a_field_on_the_base_type() {
+    let source = format!(
+        "struct Wrapper {{ value: i32, content: Content }} \
+         {CONTENT} \
+         impl Deref for Wrapper {{ \
+             type Target = Content; \
+             func deref(self: *Wrapper) -> *Content {{ &(*self).content }} \
+         }} \
+         func main() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 42, content: Content {{ value: 7 }} }}; \
+             wrapper.value \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let field = tail(&hir, body);
+    assert!(results.deref_chain(field).is_none());
+    let place = results.place(field).expect("the field is a place");
+    assert!(matches!(
+        place.projections.as_slice(),
+        [PlaceProjection::Field(_)]
+    ));
+}
+
+#[test]
+fn autoderef_walks_several_steps_for_a_field() {
+    let source = "\
+        struct Content { value: i32 } \
+        struct Middle { content: Content } \
+        impl Deref for Middle { \
+            type Target = Content; \
+            func deref(self: *Middle) -> *Content { &(*self).content } \
+        } \
+        struct Outer { middle: Middle } \
+        impl Deref for Outer { \
+            type Target = Middle; \
+            func deref(self: *Outer) -> *Middle { &(*self).middle } \
+        } \
+        func main() -> i32 { \
+            let outer = Outer { middle: Middle { content: Content { value: 42 } } }; \
+            outer.value \
+        }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let field = tail(&hir, body);
+    let place = results.place(field).expect("the field is a place");
+    assert!(matches!(
+        place.projections.as_slice(),
+        [
+            PlaceProjection::ProtocolDeref { expr: first, step: 0 },
+            PlaceProjection::ProtocolDeref { expr: second, step: 1 },
+            PlaceProjection::Field(_),
+        ] if *first == field && *second == field
+    ));
+    assert_eq!(results.deref_chain(field).map(|chain| chain.len()), Some(2));
+}
+
+#[test]
+fn autoderef_writes_a_field_with_deref_mut() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() {{ \
+             let mut wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             wrapper.value = 2; \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let target = first_write_target(&hir, body);
+    let place = results.place(target).expect("the write is a place");
+    assert!(matches!(
+        place.projections.as_slice(),
+        [PlaceProjection::ProtocolDeref { expr, step: 0 }, PlaceProjection::Field(_)]
+            if *expr == target
+    ));
+    assert_eq!(place.deref, Some(RefKind::Exclusive));
+    let chain = results
+        .deref_chain(target)
+        .expect("the write records a chain");
+    assert_eq!(
+        chain[0].method.receiver_adjust,
+        ReceiverAdjust::ExclusiveBorrow
+    );
+}
+
+#[test]
+fn a_field_write_needs_a_mutable_binding() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             wrapper.value = 2; \
+         }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3017", "not declared as mutable");
+}
+
+#[test]
+fn a_shared_only_field_write_reports_e3133() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT} func main() {{ \
+             let mut wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             wrapper.value = 2; \
+         }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3133", "does not implement `DerefMut`");
+}
+
+#[test]
+fn reading_a_non_copy_field_through_deref_is_e3134() {
+    let source = "\
+        struct Leaf { value: i32 } \
+        struct Payload { leaf: Leaf } \
+        struct Wrapper { payload: Payload } \
+        impl Deref for Wrapper { \
+            type Target = Payload; \
+            func deref(self: *Wrapper) -> *Payload { &(*self).payload } \
+        } \
+        func main() -> Leaf { \
+            let wrapper = Wrapper { payload: Payload { leaf: Leaf { value: 1 } } }; \
+            wrapper.leaf \
+        }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3134", "cannot move a value of type `Leaf`");
+}
+
+#[test]
+fn a_field_through_a_reference_records_a_reference_step() {
+    let source = "\
+        struct Point { x: i32 } \
+        func main() -> i32 { \
+            let point = Point { x: 42 }; \
+            let reference: *Point = &point; \
+            reference.x \
+        }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let field = tail(&hir, body);
+    let place = results.place(field).expect("the field is a place");
+    assert!(matches!(
+        place.projections.as_slice(),
+        [PlaceProjection::Deref, PlaceProjection::Field(_)]
+    ));
+    assert_eq!(place.deref, Some(RefKind::Shared));
+    assert!(results.deref_chain(field).is_none());
+}
+
+#[test]
+fn raw_pointer_field_access_stays_e3015() {
+    let source = "\
+        struct Point { x: i32 } \
+        func main() -> i32 { \
+            let mut point = Point { x: 1 }; \
+            let raw: *raw mut Point = &mut point as *raw mut Point; \
+            unsafe { raw.x } \
+        }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3015", "has no fields");
+}
+
+#[test]
+fn a_missing_field_names_the_innermost_target() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT} func main() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             wrapper.missing \
+         }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E2007", "the type `Content` has no field `missing`");
+}
+
+#[test]
+fn a_field_cycle_reports_e3132() {
+    let source = "\
+        struct Loop { value: i32 } \
+        impl Deref for Loop { \
+            type Target = Loop; \
+            func deref(self: *Loop) -> *Loop { self } \
+        } \
+        func main() -> i32 { let value = Loop { value: 1 }; value.missing }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3132", "does not terminate");
+}
+
+#[test]
+fn a_field_chain_reports_the_sixteen_step_limit() {
+    let mut declarations = String::new();
+    for index in 0..16 {
+        declarations.push_str(&format!(
+            "struct W{index} {{ next: W{next} }} \
+             impl Deref for W{index} {{ \
+                 type Target = W{next}; \
+                 func deref(self: *W{index}) -> *W{next} {{ &(*self).next }} \
+             }}",
+            next = index + 1
+        ));
+    }
+    declarations.push_str("struct W16 { value: i32 }");
+    let mut value = "W16 { value: 1 }".to_owned();
+    for index in (0..16).rev() {
+        value = format!("W{index} {{ next: {value} }}");
+    }
+    let source = format!("{declarations} func main() {{ let value = {value}; value.missing; }}");
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3132", "exceeds 16 steps");
+}
+
+#[test]
+fn field_autoderef_is_rejected_in_a_const_function() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT} const func read(value: Wrapper) -> i32 {{ value.value }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E4021", "cannot use a custom protocol");
+}
+
+#[test]
+fn autoderef_reads_a_tuple_element_on_the_target() {
+    let source = "\
+        struct PairHolder { pair: (i32, i32) } \
+        impl Deref for PairHolder { \
+            type Target = (i32, i32); \
+            func deref(self: *PairHolder) -> *(i32, i32) { &(*self).pair } \
+        } \
+        impl DerefMut for PairHolder { \
+            func deref_mut(self: *mut PairHolder) -> *mut (i32, i32) { &mut (*self).pair } \
+        } \
+        func main() -> i32 { \
+            let mut holder = PairHolder { pair: (41, 1) }; \
+            holder.0 += 1; \
+            holder.0 + holder.1 \
+        }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let target = first_write_target(&hir, body);
+    let place = results.place(target).expect("the write is a place");
+    assert!(matches!(
+        place.projections.as_slice(),
+        [PlaceProjection::ProtocolDeref { expr, step: 0 }, PlaceProjection::TupleField(0)]
+            if *expr == target
+    ));
+    assert_eq!(place.deref, Some(RefKind::Exclusive));
+}
+
+#[test]
+fn patterns_do_not_follow_deref() {
+    let source = "\
+        struct Point { x: i32 } \
+        struct Wrapper { point: Point } \
+        impl Deref for Wrapper { \
+            type Target = Point; \
+            func deref(self: *Wrapper) -> *Point { &(*self).point } \
+        } \
+        func main(wrapper: Wrapper) -> i32 { \
+            match wrapper { Point { x } => x, } \
+        }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
+fn a_union_field_through_deref_keeps_the_active_field_rule() {
+    let source = "\
+        union Word { integer: i32, float: f32 } \
+        struct Holder { word: Word } \
+        impl Deref for Holder { \
+            type Target = Word; \
+            func deref(self: *Holder) -> *Word { &(*self).word } \
+        } \
+        func main() -> i32 { \
+            let holder = Holder { word: Word { integer: 1 } }; \
+            holder.float \
+        }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3110", "not the proven active union field");
+}
+
+#[test]
+fn a_union_write_through_deref_clears_the_active_field_proof() {
+    let source = "\
+        union Word { integer: i32, float: f32 } \
+        struct Holder { word: Word } \
+        impl Deref for Holder { \
+            type Target = Word; \
+            func deref(self: *Holder) -> *Word { &(*self).word } \
+        } \
+        impl DerefMut for Holder { \
+            func deref_mut(self: *mut Holder) -> *mut Word { &mut (*self).word } \
+        } \
+        func main() -> i32 { \
+            let mut holder = Holder { word: Word { integer: 1 } }; \
+            unsafe { holder.float = 2.0; } \
+            holder.integer \
+        }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3110", "not the proven active union field");
+}

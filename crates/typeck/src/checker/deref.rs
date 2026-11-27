@@ -5,16 +5,19 @@
 //! trait lookup. The protocol machinery is shared with custom indexing, so the
 //! operator has no private candidate table.
 //!
-//! Only the explicit `*` operator is resolved here in phase 1. Method and field
-//! autoderef build on the same helper in later phases.
+//! The explicit `*` operator, method autoderef, and field/tuple autoderef all
+//! resolve their protocol steps through this module.
 
 use seal_error_codes as codes;
-use seal_hir::{Protocol, ProtocolMethod};
+use seal_hir::{HirExprId, Protocol, ProtocolMethod};
 use seal_span::Span;
-use seal_ty::{RefKind, TyId, TyKind};
+use seal_ty::{RawPtrKind, RefKind, TyId, TyKind};
 
 use super::Checker;
-use crate::results::ProtocolCall;
+use crate::results::{DerefStep, ProtocolCall, ResolvedPlace};
+
+/// The maximum number of reference and protocol steps in an autoderef chain.
+pub(super) const MAX_AUTODEREF_STEPS: usize = 16;
 
 /// One resolved custom dereference.
 pub(super) struct ResolvedDeref {
@@ -33,6 +36,48 @@ pub(super) enum DerefResolution {
     /// No visible implementation exists.
     Missing,
     /// An implementation exists, but its declaration is malformed.
+    Failed,
+}
+
+/// What a field probe found on one autoderef layer.
+pub(super) enum FieldProbe<T> {
+    /// The member exists on this layer; the value carries what the caller needs.
+    Found(T),
+    /// The layer is an aggregate that does not declare the requested member.
+    Missing(TyId),
+    /// The layer cannot declare this kind of member; keep following `Deref`.
+    Skip,
+    /// The probe reported a diagnostic and the search must stop.
+    Failed,
+}
+
+/// The base expression of a field or tuple-field access.
+pub(super) struct FieldBase<'a> {
+    /// The base expression, used for diagnostics and writability.
+    pub(super) expr: HirExprId,
+    /// The declared type of the base expression.
+    pub(super) ty: TyId,
+    /// The resolved place of the base, when it has one.
+    pub(super) place: Option<&'a ResolvedPlace>,
+    /// How diagnostics name the requested member.
+    pub(super) target: &'a str,
+}
+
+/// The outcome of the field autoderef search.
+pub(super) enum FieldChain<T> {
+    /// The member was found at this layer.
+    Found {
+        /// The value produced by the probe.
+        value: T,
+        /// The reference and protocol steps from the base type.
+        steps: Vec<DerefStep>,
+    },
+    /// No layer declares the member.
+    Missing {
+        /// The innermost aggregate inspected without finding it, if any.
+        candidate: Option<TyId>,
+    },
+    /// A diagnostic was already reported.
     Failed,
 }
 
@@ -145,6 +190,168 @@ impl Checker<'_> {
         !self
             .protocol_candidates(ty, trait_def, method_name, true)
             .is_empty()
+    }
+
+    /// Searches the base type, then each `Deref` target, for a field or tuple
+    /// element.
+    ///
+    /// Layer zero is the base type. Checked-reference layers are peeled first
+    /// and their kind accumulates, so exclusive access is requested only while
+    /// the whole path stays exclusive. Raw pointers are never peeled. The probe
+    /// runs on every owned layer and stops the walk when it finds the member.
+    pub(super) fn field_chain<T>(
+        &mut self,
+        base: FieldBase<'_>,
+        exclusive: bool,
+        span: Span,
+        mut probe: impl FnMut(&mut Self, TyId) -> FieldProbe<T>,
+    ) -> FieldChain<T> {
+        let FieldBase {
+            expr: base_expr,
+            ty: base_ty,
+            place: base_place,
+            target,
+        } = base;
+        let mut current = base_ty;
+        let mut steps = Vec::new();
+        let mut seen = vec![self.resolve_deep(base_ty)];
+        let mut effective_exclusive = exclusive;
+        // Whether the place produced by the steps so far can be borrowed
+        // exclusively. The base binding must be `mut` only when the chain takes
+        // a mutable borrow of that place directly; a `*mut` reference grants
+        // exclusive access without making its own binding mutable.
+        let mut writable = match base_place {
+            Some(place) if place.contains_raw_deref() => place.raw_deref == Some(RawPtrKind::Mut),
+            Some(place) if place.contains_deref() => place.deref == Some(RefKind::Exclusive),
+            Some(place) => self.root_is_writable(place.root),
+            None => true,
+        };
+        let mut candidate = None;
+        loop {
+            while let TyKind::Ref { kind, pointee } = self.hir.ty_ctxt().kind(current) {
+                let pointee = self.resolve_deep(pointee);
+                if seen.contains(&pointee) {
+                    self.report_field_cycle(base_ty, &steps, target, span);
+                    return FieldChain::Failed;
+                }
+                seen.push(pointee);
+                steps.push(DerefStep::Ref { kind });
+                effective_exclusive &= kind.is_exclusive();
+                writable = kind.is_exclusive();
+                current = pointee;
+            }
+
+            match probe(self, current) {
+                FieldProbe::Found(value) => return FieldChain::Found { value, steps },
+                FieldProbe::Missing(ty) => candidate = Some(ty),
+                FieldProbe::Skip => {}
+                FieldProbe::Failed => return FieldChain::Failed,
+            }
+
+            if matches!(self.hir.ty_ctxt().kind(current), TyKind::Error) {
+                return FieldChain::Failed;
+            }
+            if matches!(self.hir.ty_ctxt().kind(current), TyKind::RawPtr { .. }) {
+                return FieldChain::Missing { candidate };
+            }
+            if steps.len() >= MAX_AUTODEREF_STEPS {
+                self.report_field_limit(base_ty, &steps, target, span);
+                return FieldChain::Failed;
+            }
+            match self.resolve_deref(current, effective_exclusive, span) {
+                DerefResolution::Found(resolved) => {
+                    // A missing member is reported by the caller; only a real
+                    // `DerefMut` step needs a writable base place.
+                    if effective_exclusive && !writable {
+                        self.report_mutable_borrow(base_expr);
+                        return FieldChain::Failed;
+                    }
+                    if seen.contains(&resolved.target) {
+                        self.report_field_cycle(base_ty, &steps, target, span);
+                        return FieldChain::Failed;
+                    }
+                    seen.push(resolved.target);
+                    writable = resolved.kind.is_exclusive();
+                    steps.push(DerefStep::Protocol(resolved.call));
+                    current = resolved.target;
+                }
+                DerefResolution::Missing if effective_exclusive => {
+                    if self.has_shared_deref(current) {
+                        self.report_field_exclusive(target, current, span);
+                        return FieldChain::Failed;
+                    }
+                    return FieldChain::Missing { candidate };
+                }
+                DerefResolution::Missing => return FieldChain::Missing { candidate },
+                DerefResolution::Failed => return FieldChain::Failed,
+            }
+        }
+    }
+
+    /// Renders the types along a recorded chain for `E3132`.
+    pub(super) fn deref_chain_text(&self, base_ty: TyId, steps: &[DerefStep]) -> String {
+        let tcx = self.hir.ty_ctxt();
+        let mut current = base_ty;
+        let mut text = self.ty_text(current);
+        for step in steps {
+            let target = match step {
+                DerefStep::Ref { .. } => tcx.ref_parts(current).map(|(_, pointee)| pointee),
+                DerefStep::Protocol(call) => {
+                    tcx.ref_parts(call.method.ret_ty).map(|(_, target)| target)
+                }
+            };
+            let Some(target) = target else {
+                break;
+            };
+            text.push_str(" -> ");
+            text.push_str(&self.ty_text(target));
+            current = target;
+        }
+        text
+    }
+
+    /// Reports a field chain that repeats a type.
+    fn report_field_cycle(&self, base_ty: TyId, steps: &[DerefStep], target: &str, span: Span) {
+        self.error(
+            codes::E3132,
+            span,
+            format!(
+                "the dereference chain `{}` does not terminate while looking for {target}",
+                self.deref_chain_text(base_ty, steps)
+            ),
+        )
+        .help(
+            "make `Target` reach a different type, or dereference explicitly at the intended step",
+        )
+        .emit();
+    }
+
+    /// Reports a field chain longer than the step limit.
+    fn report_field_limit(&self, base_ty: TyId, steps: &[DerefStep], target: &str, span: Span) {
+        self.error(
+            codes::E3132,
+            span,
+            format!(
+                "the dereference chain `{}` exceeds {MAX_AUTODEREF_STEPS} steps while looking for {target}",
+                self.deref_chain_text(base_ty, steps)
+            ),
+        )
+        .help("make `Target` reach the final type in fewer steps, or dereference explicitly")
+        .emit();
+    }
+
+    /// Reports a missing `DerefMut` step in an exclusive field chain.
+    fn report_field_exclusive(&self, target: &str, ty: TyId, span: Span) {
+        self.error(
+            codes::E3133,
+            span,
+            format!(
+                "cannot access {target} of `{}` exclusively because it does not implement `DerefMut`",
+                self.ty_text(ty)
+            ),
+        )
+        .help("implement `DerefMut` for the type, or use a shared read")
+        .emit();
     }
 
     /// Reports a read that would move a non-`Copy` value out of a dereference.

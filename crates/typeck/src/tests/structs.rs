@@ -51,6 +51,14 @@ fn an_unknown_field_on_a_struct_is_reported() {
 }
 
 #[test]
+fn an_unknown_field_on_an_immutable_binding_is_still_the_field_error() {
+    let fixture =
+        Fixture::new("struct Point { x: i32 } func main() { let p = Point { x: 1 }; p.z = 2; }");
+    let _ = fixture.check(64);
+    fixture.expect("E2007", "no field `z`");
+}
+
+#[test]
 fn a_field_of_a_non_struct_is_reported() {
     let fixture = Fixture::new("func main() -> i32 { let x = 1; x.y }");
     let _ = fixture.check(64);
@@ -58,10 +66,21 @@ fn a_field_of_a_non_struct_is_reported() {
 }
 
 #[test]
-fn field_access_through_a_reference_requires_an_explicit_deref() {
-    let fixture = Fixture::new("struct Point { x: i32 } func f(p: *Point) -> i32 { p.x }");
-    let _ = fixture.check(64);
-    fixture.expect("E3015", "through a reference");
+fn field_access_through_a_reference_autodereferences() {
+    let (fixture, hir, results) =
+        check_clean("struct Point { x: i32 } func f(p: *Point) -> i32 { p.x }");
+    let (_, body) = function(&fixture, &hir, "f");
+    let field = tail(&hir, body);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, field)),
+        "i32"
+    );
+    let place = results.place(field).expect("place");
+    assert!(matches!(
+        place.projections.as_slice(),
+        [PlaceProjection::Deref, PlaceProjection::Field(_)]
+    ));
+    assert_eq!(place.deref, Some(seal_ty::RefKind::Shared));
 }
 
 #[test]

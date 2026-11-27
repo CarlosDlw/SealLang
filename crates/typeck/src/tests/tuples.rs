@@ -86,10 +86,19 @@ fn positional_access_on_a_non_tuple_reports_e3015() {
 }
 
 #[test]
-fn a_reference_needs_an_explicit_deref_before_a_tuple_field() {
-    let fixture = Fixture::new("func main(pair: *(i32, i32)) -> i32 { pair.0 }");
-    let _ = fixture.check(64);
-    fixture.expect("E3015", "through a reference");
+fn a_reference_autodereferences_before_a_tuple_field() {
+    let (fixture, hir, results) = check_clean("func main(pair: *(i32, i32)) -> i32 { pair.0 }");
+    let (_, body) = function(&fixture, &hir, "main");
+    let expression = tail(&hir, body);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
+        "i32"
+    );
+    let place = results.place(expression).expect("place");
+    assert!(matches!(
+        place.projections.as_slice(),
+        [PlaceProjection::Deref, PlaceProjection::TupleField(0)]
+    ));
 
     let (fixture, hir, results) = check_clean("func main(pair: *(i32, i32)) -> i32 { (*pair).0 }");
     let (_, body) = function(&fixture, &hir, "main");

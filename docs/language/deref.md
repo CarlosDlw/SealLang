@@ -162,6 +162,65 @@ reached at its target layer and dispatch selects the vtable slot there. The
 whole chain is recorded once by type checking and lowered once, so no step runs
 twice.
 
+## Fields and tuple elements
+
+`value.field` and `value.0` use the same chain. The lookup tries the base type
+first; when it has no such member, checked-reference layers are peeled and each
+`Deref::Target` is tried in order. Every protocol step becomes part of the
+place, so assignment, initialization, union active-field analysis, and borrow
+checking see the real path.
+
+```seal
+struct Content { value: i32 }
+struct Wrapper { content: Content }
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+
+func main() -> i32 {
+  let wrapper = Wrapper { content: Content { value: 42 } };
+  wrapper.value           // Content::value through one Deref step
+}
+```
+
+A field on the base type always wins: the search only follows `Deref` after the
+base layer has no such field. `reference.field` and `reference.0` peel the
+checked reference implicitly. Raw pointers are never peeled, so `(*pointer).x`
+stays an explicit `unsafe` operation.
+
+A write or exclusive borrow resolves `DerefMut` at every step and needs a
+writable base binding:
+
+```seal
+let mut boxed = Box::new(Point { x: 1, y: 2 })?;
+boxed.x = 3;              // DerefMut::deref_mut, then the field write
+```
+
+A step without `DerefMut` is `E3133`; a shared binding uses the ordinary
+mutation diagnostic `E3017`. A plain checked-reference layer keeps its existing
+rule: reading a field of a `*Self` receiver stays legal, including a field of a
+generic type. Reading a non-`Copy` field through a custom `Deref` step would
+move it out of the owner, so it is rejected with `E3134`:
+
+```seal
+struct Leaf { value: i32 }
+struct Payload { leaf: Leaf }
+struct Holder { payload: Payload }
+impl Deref for Holder {
+  type Target = Payload;
+  func deref(self: *Holder) -> *Payload { &(*self).payload }
+}
+
+func take(holder: Holder) -> Leaf {
+  holder.leaf             // E3134: cannot move out of a dereference
+}
+```
+
+The chain obeys the same 16-step limit and cycle rule as method autoderef
+(`E3132`). A member that no layer declares reports `E2007` naming the innermost
+type, or `E3015` when the base cannot have fields at all.
+
 ## Standard implementations
 
 `Box<T, A>` implements both protocols:
@@ -188,9 +247,9 @@ and the view cannot escape the pointee's storage.
 
 A custom dereference is a protocol call, and constant evaluation does not run
 user protocol bodies. Inside a constant initializer it is rejected with `E4017`;
-inside a `const func` it is rejected with `E4021`. A method call that needs an
-autoderef step is rejected by the same rules. Built-in reference and raw pointer
-dereferences keep their ordinary constant rules.
+inside a `const func` it is rejected with `E4021`. A method or field access that
+needs an autoderef step is rejected by the same rules. Built-in reference and
+raw pointer dereferences keep their ordinary constant rules.
 
 ## Diagnostics
 

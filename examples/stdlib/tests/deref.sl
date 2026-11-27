@@ -6,6 +6,8 @@
 use std::alloc::TestAllocator;
 use std::boxed::Box;
 
+struct Point { x: i32, y: i32 }
+
 test func box_deref_reads_the_owned_value() {
   let boxed = match Box::new(41) {
     Result::Ok(value) => value,
@@ -61,4 +63,49 @@ test func a_pointer_view_can_be_released() {
   let view: *mut i32 = pointer.deref_mut();
   *view = 42;
   assert(value == 42);
+}
+
+test func box_deref_reads_a_field() {
+  let boxed = match Box::new(Point { x: 40, y: 2 }) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  assert(boxed.x + boxed.y == 42);
+}
+
+test func box_deref_mut_writes_a_field() {
+  let mut boxed = match Box::new(Point { x: 40, y: 2 }) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  boxed.x += 2;
+  assert(boxed.x == 42);
+}
+
+test func a_reference_deref_reads_a_field() {
+  let point = Point { x: 40, y: 2 };
+  let reference: *Point = &point;
+  assert(reference.x + reference.y == 42);
+}
+
+test func a_mutable_reference_deref_writes_a_field() {
+  let mut point = Point { x: 40, y: 2 };
+  let pointer: *mut Point = &mut point;
+  pointer.x += 2;
+  assert(point.x == 42);
+}
+
+test func box_deref_reads_a_tuple_field() {
+  let boxed = match Box::new((40, 2)) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  assert(boxed.0 + boxed.1 == 42);
+}
+
+test func a_mutable_reference_deref_writes_a_tuple_field() {
+  let mut pair = (40, 2);
+  let pointer: *mut (i32, i32) = &mut pair;
+  pointer.0 += 2;
+  assert(pair.0 == 42);
 }

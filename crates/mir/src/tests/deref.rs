@@ -323,6 +323,119 @@ fn autoderef_lowers_a_generic_deref_bound_chain() {
 }
 
 #[test]
+fn autoderef_field_read_calls_deref_once_and_projects_the_field() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 7 }} }}; \
+             wrapper.value \
+         }}"
+    );
+    let (fixture, hir, mir) = lower_clean(&source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    let (call_place, _) = values
+        .iter()
+        .find(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref"))
+        .copied()
+        .expect("the field read calls Deref::deref");
+    assert_eq!(
+        values
+            .iter()
+            .filter(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref"))
+            .count(),
+        1,
+        "the protocol call runs exactly once"
+    );
+
+    let (_, rvalue) = values
+        .iter()
+        .find(|(place, _)| place.expect_local() == Body::return_local())
+        .expect("the return place is written");
+    let Rvalue::Use(crate::operand::Operand::Copy(place)) = rvalue else {
+        panic!("the read copies the projected field");
+    };
+    assert_eq!(place.expect_local(), call_place.expect_local());
+    assert!(matches!(
+        place.projections(),
+        [Projection::Deref, Projection::Field(_)]
+    ));
+}
+
+#[test]
+fn autoderef_field_write_calls_deref_mut_and_writes_the_field() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() {{ \
+             let mut wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             wrapper.value = 2; \
+         }}"
+    );
+    let (fixture, hir, mir) = lower_clean(&source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    let (call_place, _) = values
+        .iter()
+        .find(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref_mut"))
+        .copied()
+        .expect("the field write calls DerefMut::deref_mut");
+    assert!(
+        values
+            .iter()
+            .all(|(_, rvalue)| !is_call(&fixture, &hir, rvalue, "deref")),
+        "an exclusive field write does not call Deref::deref"
+    );
+    assert!(
+        values.iter().any(|(place, rvalue)| {
+            place.expect_local() == call_place.expect_local()
+                && matches!(
+                    place.projections(),
+                    [Projection::Deref, Projection::Field(_)]
+                )
+                && matches!(
+                    rvalue,
+                    Rvalue::Use(crate::operand::Operand::Constant(
+                        crate::operand::Constant::Int { value: 2, .. }
+                    ))
+                )
+        }),
+        "the assignment writes the field through the returned reference"
+    );
+}
+
+#[test]
+fn autoderef_tuple_field_read_projects_the_element() {
+    let source = "\
+        struct PairHolder { pair: (i32, i32) } \
+        impl Deref for PairHolder { \
+            type Target = (i32, i32); \
+            func deref(self: *PairHolder) -> *(i32, i32) { &(*self).pair } \
+        } \
+        func main() -> i32 { \
+            let holder = PairHolder { pair: (7, 1) }; \
+            holder.0 \
+        }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    let (call_place, _) = values
+        .iter()
+        .find(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref"))
+        .copied()
+        .expect("the tuple read calls Deref::deref");
+    let (_, rvalue) = values
+        .iter()
+        .find(|(place, _)| place.expect_local() == Body::return_local())
+        .expect("the return place is written");
+    let Rvalue::Use(crate::operand::Operand::Copy(place)) = rvalue else {
+        panic!("the read copies the projected element");
+    };
+    assert_eq!(place.expect_local(), call_place.expect_local());
+    assert!(matches!(
+        place.projections(),
+        [Projection::Deref, Projection::TupleField(0)]
+    ));
+}
+
+#[test]
 fn plain_reference_and_raw_dereferences_emit_no_protocol_call() {
     let source = "\
         func main() -> i32 { \

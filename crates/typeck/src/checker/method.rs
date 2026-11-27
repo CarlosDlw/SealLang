@@ -18,6 +18,7 @@ use seal_ty::{RefKind, TyId, TyKind};
 
 use super::Checker;
 use super::PlaceMode;
+use super::deref::MAX_AUTODEREF_STEPS;
 use super::dynamic::DynamicCall;
 use super::flow::Flow;
 use super::raw_contract;
@@ -25,8 +26,6 @@ use super::trait_solver::match_type;
 use crate::results::{
     DerefStep, MethodKind, ReceiverAdjust, ReceiverForm, ResolvedMethod, ResolvedPlace,
 };
-
-const MAX_RECEIVER_DEREFS: usize = 16;
 
 /// The checked pieces of one `receiver.name(arguments)` expression.
 pub(super) struct MethodCall<'a> {
@@ -317,7 +316,7 @@ impl Checker<'_> {
                 });
             }
 
-            if chain.len() >= MAX_RECEIVER_DEREFS {
+            if chain.len() >= MAX_AUTODEREF_STEPS {
                 self.report_autoderef_limit(receiver_ty, &chain, name, span);
                 return None;
             }
@@ -471,34 +470,12 @@ impl Checker<'_> {
             format!(
                 "the dereference chain `{}` exceeds {} steps while looking for `{}`",
                 self.deref_chain_text(receiver_ty, chain),
-                MAX_RECEIVER_DEREFS,
+                MAX_AUTODEREF_STEPS,
                 self.interner.resolve(name)
             ),
         )
         .help("make `Target` reach the final type in fewer steps, or dereference explicitly")
         .emit();
-    }
-
-    /// Renders the receiver types along a recorded chain for `E3132`.
-    fn deref_chain_text(&self, receiver_ty: TyId, chain: &[DerefStep]) -> String {
-        let tcx = self.hir.ty_ctxt();
-        let mut current = receiver_ty;
-        let mut text = self.ty_text(current);
-        for step in chain {
-            let target = match step {
-                DerefStep::Ref { .. } => tcx.ref_parts(current).map(|(_, pointee)| pointee),
-                DerefStep::Protocol(call) => {
-                    tcx.ref_parts(call.method.ret_ty).map(|(_, target)| target)
-                }
-            };
-            let Some(target) = target else {
-                break;
-            };
-            text.push_str(" -> ");
-            text.push_str(&self.ty_text(target));
-            current = target;
-        }
-        text
     }
 
     /// Returns whether the intrinsic catalog has a method with this name on
@@ -1595,7 +1572,7 @@ impl Checker<'_> {
                     }
                     refs.push(kind);
                     derefs += 1;
-                    if derefs > MAX_RECEIVER_DEREFS {
+                    if derefs > MAX_AUTODEREF_STEPS {
                         self.error(
                             codes::E3027,
                             name_span,

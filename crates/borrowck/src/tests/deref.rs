@@ -127,6 +127,47 @@ fn a_deref_view_can_be_reborrowed_and_released() {
 }
 
 #[test]
+fn a_field_view_keeps_the_wrapper_borrowed() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func f() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             let view: *i32 = &wrapper.value; \
+             let moved = wrapper; \
+             *view + moved.content.value \
+         }}"
+    );
+    let fixture = check_errors(&source);
+    fixture.expect("E5002", "because it is borrowed");
+}
+
+#[test]
+fn a_field_read_through_the_chain_releases_the_wrapper() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func f() -> i32 {{ \
+             let wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             let read = wrapper.value; \
+             let moved = wrapper; \
+             read + moved.content.value \
+         }}"
+    );
+    check_clean(&source);
+}
+
+#[test]
+fn an_exclusive_field_view_conflicts_with_a_shared_field_view() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func f() -> i32 {{ \
+             let mut wrapper = Wrapper {{ content: Content {{ value: 1 }} }}; \
+             let shared: *i32 = &wrapper.value; \
+             let exclusive: *mut i32 = &mut wrapper.value; \
+             *shared + *exclusive \
+         }}"
+    );
+    let fixture = check_errors(&source);
+    fixture.expect("E5008", "because it is already borrowed");
+}
+
+#[test]
 fn nested_protocol_views_keep_the_outer_loan() {
     let source = format!(
         "{WRAPPER_MUT} func f() -> i32 {{ \

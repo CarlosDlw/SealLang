@@ -7,10 +7,11 @@ use seal_span::Span;
 use seal_symbol::Symbol;
 use seal_ty::{FnPtrDef, InitState, Instance, PathElem, TyCtxt, TyId, TyKind};
 
+use super::deref::{FieldBase, FieldChain, FieldProbe};
 use super::flow::Flow;
 use super::protocol::IndexAccess;
 use super::{Checker, PlaceMode};
-use crate::results::{PlaceProjection, PlaceRoot, ReceiverAdjust, ResolvedPlace};
+use crate::results::{DerefStep, PlaceProjection, PlaceRoot, ReceiverAdjust, ResolvedPlace};
 
 /// The pieces of an index expression before its base type is known.
 struct IndexExpression {
@@ -733,71 +734,71 @@ impl Checker<'_> {
         self.checking_place_base = true;
         let base_ty = self.infer_expr_mode(base, None, flow, mode);
         self.checking_place_base = saved;
-        let (ty, field, is_union) = match self.hir.ty_ctxt().kind(base_ty) {
-            TyKind::Adt { adt, args } => match self.hir.ty_ctxt().field_by_name(adt, name) {
-                Some(field) => {
-                    let field_ty = self.hir.ty_ctxt().substitute(field.ty, args);
-                    let field_def = field.def;
-                    let _ = self.require_item_visible(field_def, name_span);
-                    self.warn_deprecated(field_def, name_span);
-                    let is_union = self.hir.ty_ctxt().adt(adt).is_union();
-                    (field_ty, Some(field_def), is_union)
-                }
-                None => {
-                    self.error(
-                        seal_error_codes::E2007,
-                        name_span,
-                        format!(
-                            "the type `{}` has no field `{}`",
-                            self.ty_text(base_ty),
-                            self.interner.resolve(name)
-                        ),
-                    )
-                    .help("check the field name against the struct declaration")
-                    .emit();
-                    (self.error_ty(), None, false)
-                }
+        let base_place = self.results.place(base).cloned();
+        let exclusive = matches!(mode, PlaceMode::Write | PlaceMode::BorrowExclusive);
+        let name_text = self.interner.resolve(name).to_owned();
+        let target = format!("field `{name_text}`");
+        let outcome = self.field_chain(
+            FieldBase {
+                expr: base,
+                ty: base_ty,
+                place: base_place.as_ref(),
+                target: &target,
             },
-            TyKind::Ref { .. } => {
-                self.error(
-                    seal_error_codes::E3015,
-                    span,
-                    "cannot access a field through a reference",
-                )
-                .help("dereference it first, as in `(*value).field`")
-                .emit();
-                (self.error_ty(), None, false)
-            }
-            TyKind::Error => (base_ty, None, false),
-            _ => {
-                self.error(
-                    seal_error_codes::E3015,
-                    span,
-                    format!("a value of type `{}` has no fields", self.ty_text(base_ty)),
-                )
-                .help("only struct and union values have named fields")
-                .emit();
-                (self.error_ty(), None, false)
-            }
-        };
+            exclusive,
+            span,
+            |checker, layer_ty| match checker.hir.ty_ctxt().kind(layer_ty) {
+                TyKind::Adt { adt, args } => match checker.hir.ty_ctxt().field_by_name(adt, name) {
+                    Some(field) => {
+                        let field_ty = checker.hir.ty_ctxt().substitute(field.ty, args);
+                        let field_def = field.def;
+                        let _ = checker.require_item_visible(field_def, name_span);
+                        checker.warn_deprecated(field_def, name_span);
+                        let is_union = checker.hir.ty_ctxt().adt(adt).is_union();
+                        FieldProbe::Found((field_ty, field_def, is_union))
+                    }
+                    None => FieldProbe::Missing(layer_ty),
+                },
+                TyKind::Error => FieldProbe::Failed,
+                _ => FieldProbe::Skip,
+            },
+        );
 
         let mut union_move = None;
-        if let (Some(field), Some(mut place)) = (field, self.results.place(base).cloned()) {
-            place.projections.push(if is_union {
-                PlaceProjection::UnionField(field)
-            } else {
-                PlaceProjection::Field(field)
-            });
-            place.ty = ty;
-            self.results.record_place(expr, place.clone());
-            if is_union && self.check_union_field_access(&place, field, mode, flow, span) {
-                union_move = Some(place);
+        let ty = match outcome {
+            FieldChain::Found { value, steps } => {
+                let (ty, field, is_union) = value;
+                if steps
+                    .iter()
+                    .any(|step| matches!(step, DerefStep::Protocol(_)))
+                {
+                    self.report_const_protocol(span);
+                }
+                let member = if is_union {
+                    PlaceProjection::UnionField(field)
+                } else {
+                    PlaceProjection::Field(field)
+                };
+                self.record_field_place(expr, base, &steps, member, ty);
+                if is_union
+                    && let Some(place) = self.results.place(expr).cloned()
+                    && self.check_union_field_access(&place, field, mode, flow, span)
+                {
+                    union_move = Some(place);
+                }
+                ty
             }
-        }
+            FieldChain::Missing { candidate } => {
+                self.report_missing_field(name, candidate.unwrap_or(base_ty), name_span, span);
+                self.error_ty()
+            }
+            FieldChain::Failed => self.error_ty(),
+        };
         self.check_capture_subplace_move(base, ty, mode, span);
         if mode.requires_initialized() && !self.is_error(ty) {
             self.require_initialized(expr, flow, span);
         }
+        self.report_field_move(expr, ty, mode, span);
         // The move is recorded after the initialization check, which reads the
         // same place: a move made first would make the move itself look like a
         // use of a moved value.
@@ -805,6 +806,102 @@ impl Checker<'_> {
             flow.move_out(place.root.def(), &place.path());
         }
         ty
+    }
+
+    /// Records the place of a field or tuple-field access reached through an
+    /// autoderef chain.
+    fn record_field_place(
+        &mut self,
+        expr: HirExprId,
+        base: HirExprId,
+        steps: &[DerefStep],
+        member: PlaceProjection,
+        ty: TyId,
+    ) {
+        let Some(mut place) = self.results.place(base).cloned() else {
+            return;
+        };
+        // The last step decides the access kind, exactly as the last
+        // dereference of an explicit place does. A base that already reads
+        // through a reference only constrains the steps that borrow it, which
+        // `field_chain` already checked.
+        let mut access = seal_ty::RefKind::Exclusive;
+        let mut calls = Vec::new();
+        for step in steps {
+            match step {
+                DerefStep::Ref { kind } => {
+                    access = combined_access(access, *kind);
+                    place.projections.push(PlaceProjection::Deref);
+                }
+                DerefStep::Protocol(call) => {
+                    let kind = if call.method.receiver_adjust == ReceiverAdjust::ExclusiveBorrow {
+                        seal_ty::RefKind::Exclusive
+                    } else {
+                        seal_ty::RefKind::Shared
+                    };
+                    access = combined_access(access, kind);
+                    place.projections.push(PlaceProjection::ProtocolDeref {
+                        expr,
+                        step: calls.len(),
+                    });
+                    calls.push(call.clone());
+                }
+            }
+        }
+        if !steps.is_empty() {
+            place.deref = Some(access);
+            place.raw_deref = None;
+        }
+        if !calls.is_empty() {
+            self.results.record_deref_chain(expr, calls);
+        }
+        place.projections.push(member);
+        place.ty = ty;
+        self.results.record_place(expr, place);
+    }
+
+    /// Reports a read that would move a non-`Copy` field or tuple element out
+    /// of storage reached through a custom `Deref` chain.
+    ///
+    /// A plain checked-reference layer keeps its existing rule: reading a field
+    /// of a `*Self` receiver stays legal, including a field of a generic type.
+    /// A captured sub-place already has its own move diagnostic, so this check
+    /// leaves that path to [`Checker::check_capture_subplace_move`].
+    fn report_field_move(&mut self, expr: HirExprId, ty: TyId, mode: PlaceMode, span: Span) {
+        if mode != PlaceMode::Read || self.is_error(ty) || self.is_copy(ty) {
+            return;
+        }
+        let through_protocol = self.results.place(expr).is_some_and(|place| {
+            place.contains_protocol_deref() && !matches!(place.root, PlaceRoot::Capture { .. })
+        });
+        if through_protocol {
+            self.report_move_out_of_deref(ty, span);
+        }
+    }
+
+    /// Reports a named field that no layer of the chain declares.
+    fn report_missing_field(&self, name: Symbol, ty: TyId, name_span: Span, span: Span) {
+        if matches!(self.hir.ty_ctxt().kind(ty), TyKind::Adt { .. }) {
+            self.error(
+                seal_error_codes::E2007,
+                name_span,
+                format!(
+                    "the type `{}` has no field `{}`",
+                    self.ty_text(ty),
+                    self.interner.resolve(name)
+                ),
+            )
+            .help("check the field name against the struct declaration")
+            .emit();
+        } else {
+            self.error(
+                seal_error_codes::E3015,
+                span,
+                format!("a value of type `{}` has no fields", self.ty_text(ty)),
+            )
+            .help("only struct and union values have named fields")
+            .emit();
+        }
     }
 
     /// Applies the union active-field rules to a field projection.
@@ -961,39 +1058,63 @@ impl Checker<'_> {
         self.checking_place_base = true;
         let base_ty = self.infer_expr_mode(base, None, flow, mode);
         self.checking_place_base = saved;
-        let (ty, projected) = match self.hir.ty_ctxt().kind(base_ty) {
-            TyKind::Tuple(tuple) => {
-                let arity = self.hir.ty_ctxt().tuple_len(tuple);
-                match self.hir.ty_ctxt().tuple_element(tuple, index as usize) {
-                    Some(element) => (element, true),
-                    None => {
-                        self.report_tuple_index(index, arity, index_span);
-                        (self.error_ty(), false)
+        let base_place = self.results.place(base).cloned();
+        let exclusive = matches!(mode, PlaceMode::Write | PlaceMode::BorrowExclusive);
+        let target = format!("tuple element `.{index}`");
+        let outcome = self.field_chain(
+            FieldBase {
+                expr: base,
+                ty: base_ty,
+                place: base_place.as_ref(),
+                target: &target,
+            },
+            exclusive,
+            index_span,
+            |checker, layer_ty| match checker.hir.ty_ctxt().kind(layer_ty) {
+                TyKind::Tuple(tuple) => {
+                    let arity = checker.hir.ty_ctxt().tuple_len(tuple);
+                    match checker.hir.ty_ctxt().tuple_element(tuple, index as usize) {
+                        Some(element) => FieldProbe::Found(element),
+                        None => {
+                            checker.report_tuple_index(index, arity, index_span);
+                            FieldProbe::Failed
+                        }
                     }
                 }
+                TyKind::Unit => {
+                    checker
+                        .error(
+                            seal_error_codes::E3036,
+                            index_span,
+                            "the unit value `()` has no tuple elements",
+                        )
+                        .help("the empty tuple cannot be indexed")
+                        .emit();
+                    FieldProbe::Failed
+                }
+                TyKind::Error => FieldProbe::Failed,
+                _ => FieldProbe::Skip,
+            },
+        );
+
+        let ty = match outcome {
+            FieldChain::Found { value, steps } => {
+                if steps
+                    .iter()
+                    .any(|step| matches!(step, DerefStep::Protocol(_)))
+                {
+                    self.report_const_protocol(index_span);
+                }
+                self.record_field_place(
+                    expr,
+                    base,
+                    &steps,
+                    PlaceProjection::TupleField(index),
+                    value,
+                );
+                value
             }
-            TyKind::Unit => {
-                self.error(
-                    seal_error_codes::E3036,
-                    index_span,
-                    "the unit value `()` has no tuple elements",
-                )
-                .help("the empty tuple cannot be indexed")
-                .emit();
-                (self.error_ty(), false)
-            }
-            TyKind::Ref { .. } => {
-                self.error(
-                    seal_error_codes::E3015,
-                    index_span,
-                    "cannot access a tuple element through a reference",
-                )
-                .help("dereference it first, as in `(*value).0`")
-                .emit();
-                (self.error_ty(), false)
-            }
-            TyKind::Error => (base_ty, false),
-            _ => {
+            FieldChain::Missing { .. } => {
                 self.error(
                     seal_error_codes::E3015,
                     index_span,
@@ -1004,19 +1125,16 @@ impl Checker<'_> {
                 )
                 .help("numeric field access is only valid on tuples")
                 .emit();
-                (self.error_ty(), false)
+                self.error_ty()
             }
+            FieldChain::Failed => self.error_ty(),
         };
 
-        if projected && let Some(mut place) = self.results.place(base).cloned() {
-            place.projections.push(PlaceProjection::TupleField(index));
-            place.ty = ty;
-            self.results.record_place(expr, place);
-            self.check_capture_subplace_move(base, ty, mode, index_span);
-        }
+        self.check_capture_subplace_move(base, ty, mode, index_span);
         if mode.requires_initialized() && !self.is_error(ty) {
             self.require_initialized(expr, flow, index_span);
         }
+        self.report_field_move(expr, ty, mode, index_span);
         ty
     }
 
@@ -1593,6 +1711,18 @@ impl Checker<'_> {
         )
         .help("add an `else` branch, or make the branch evaluate to `()`")
         .emit();
+    }
+}
+
+/// Combines two access kinds, keeping the weaker one.
+///
+/// A shared layer in the middle of a path makes everything after it read-only,
+/// even when the last reference is exclusive.
+fn combined_access(left: seal_ty::RefKind, right: seal_ty::RefKind) -> seal_ty::RefKind {
+    if left.is_exclusive() && right.is_exclusive() {
+        seal_ty::RefKind::Exclusive
+    } else {
+        seal_ty::RefKind::Shared
     }
 }
 

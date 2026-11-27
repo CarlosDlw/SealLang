@@ -112,6 +112,95 @@ fn autoderef_works_for_a_generic_deref_bound_at_o0_and_o2() {
 }
 
 #[test]
+fn autoderef_reads_and_writes_fields_at_o0_and_o2() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() -> i32 {{ \
+             let mut wrapper = Wrapper {{ content: Content {{ value: 40 }} }}; \
+             wrapper.value += 2; \
+             wrapper.value \
+         }}"
+    );
+    assert_result(&source, 42, "autoderef-field");
+}
+
+#[test]
+fn field_access_through_references_runs_at_o0_and_o2() {
+    let source = format!(
+        "{CONTENT} {WRAPPER_CONTENT_MUT} func main() -> i32 {{ \
+             let mut wrapper = Wrapper {{ content: Content {{ value: 40 }} }}; \
+             let read = {{ \
+                 let reference: *Wrapper = &wrapper; \
+                 reference.value \
+             }}; \
+             let written = {{ \
+                 let pointer: *mut Wrapper = &mut wrapper; \
+                 pointer.value += 2; \
+                 pointer.value \
+             }}; \
+             read + written - 40 \
+         }}"
+    );
+    assert_result(&source, 42, "autoderef-field-references");
+}
+
+#[test]
+fn a_two_step_field_chain_runs_at_o0_and_o2() {
+    let source = "\
+        struct Content { value: i32 } \
+        struct Middle { content: Content } \
+        impl Deref for Middle { \
+            type Target = Content; \
+            func deref(self: *Middle) -> *Content { &(*self).content } \
+        } \
+        struct Outer { middle: Middle } \
+        impl Deref for Outer { \
+            type Target = Middle; \
+            func deref(self: *Outer) -> *Middle { &(*self).middle } \
+        } \
+        func main() -> i32 { \
+            let outer = Outer { middle: Middle { content: Content { value: 42 } } }; \
+            outer.value \
+        }";
+    assert_result(source, 42, "autoderef-field-chain");
+}
+
+#[test]
+fn autoderef_tuple_fields_run_at_o0_and_o2() {
+    let source = "\
+        struct PairHolder { pair: (i32, i32) } \
+        impl Deref for PairHolder { \
+            type Target = (i32, i32); \
+            func deref(self: *PairHolder) -> *(i32, i32) { &(*self).pair } \
+        } \
+        impl DerefMut for PairHolder { \
+            func deref_mut(self: *mut PairHolder) -> *mut (i32, i32) { &mut (*self).pair } \
+        } \
+        func main() -> i32 { \
+            let mut holder = PairHolder { pair: (40, 1) }; \
+            holder.0 += 1; \
+            holder.0 + holder.1 \
+        }";
+    assert_result(source, 42, "autoderef-tuple-field");
+}
+
+#[test]
+fn a_nested_raw_pointer_field_write_runs_at_o0_and_o2() {
+    let source = "\
+        struct Inner { x: i32 } \
+        struct Outer { inner: *mut Inner } \
+        func main() -> i32 { \
+            let mut inner = Inner { x: 1 }; \
+            let mut outer = Outer { inner: &mut inner }; \
+            let raw: *raw mut Outer = &mut outer as *raw mut Outer; \
+            unsafe { \
+                (*raw).inner.x = 42; \
+                (*raw).inner.x \
+            } \
+        }";
+    assert_result(source, 42, "raw-nested-field");
+}
+
+#[test]
 fn the_deref_operator_reads_and_writes_at_o0_and_o2() {
     let source = format!(
         "{WRAPPER} func main() -> i32 {{ \

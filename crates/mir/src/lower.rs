@@ -3063,7 +3063,12 @@ impl<'a> BodyLowering<'a> {
     /// such as the array literal in `&[1, 2][0..1]`, is materialized the same
     /// way. The temporary owns the value for the rest of the frame.
     fn place_of_expr(&mut self, expr: HirExprId) -> Place {
-        if self.typeck.deref_chain(expr).is_some() {
+        // Only an explicit `*value` starts its place at a recorded chain. A
+        // field access also carries a chain, but its place already records each
+        // step as a projection and is resolved from the base place below.
+        if matches!(self.hir.expr(expr).kind, ExprKind::Deref { .. })
+            && self.typeck.deref_chain(expr).is_some()
+        {
             return self.lower_custom_deref_expr(expr);
         }
         if matches!(

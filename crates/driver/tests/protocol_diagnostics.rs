@@ -289,6 +289,188 @@ func main() {
 }
 
 #[test]
+fn box_autoderef_resolves_a_field() {
+    let file = SourceFile::new(
+        "box-field-autoderef",
+        r#"use std::boxed::Box;
+
+struct Content { value: i32 }
+
+func main() -> i32 {
+  let boxed = match Box::new(Content { value: 42 }) {
+    Result::Ok(value) => value,
+    Result::Err(_) => { return 1; }
+  };
+  boxed.value
+}
+"#,
+    );
+    let output = file.check();
+    assert!(
+        output.status.success(),
+        "Box field autoderef must resolve the target field: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_reference_autodereferences_a_field() {
+    let file = SourceFile::new(
+        "reference-field-autoderef",
+        r#"struct Point { x: i32 }
+
+func main() -> i32 {
+  let point = Point { x: 42 };
+  let reference: *Point = &point;
+  reference.x
+}
+"#,
+    );
+    let output = file.check();
+    assert!(
+        output.status.success(),
+        "field access through a reference must autodereference: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_tuple_field_through_a_reference_is_accepted() {
+    let file = SourceFile::new(
+        "reference-tuple-autoderef",
+        r#"func main() -> i32 {
+  let pair = (40, 2);
+  let reference: *(i32, i32) = &pair;
+  reference.0 + reference.1
+}
+"#,
+    );
+    let output = file.check();
+    assert!(
+        output.status.success(),
+        "tuple field access through a reference must autodereference: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_field_write_through_a_shared_only_deref_reports_e3133() {
+    reject(
+        "field-deref-not-mutable",
+        r#"struct Content { value: i32 }
+struct Wrapper { content: Content }
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+func main() {
+  let mut wrapper = Wrapper { content: Content { value: 1 } };
+  wrapper.value = 2;
+}
+"#,
+        "E3133",
+        "does not implement `DerefMut`",
+    );
+}
+
+#[test]
+fn a_field_write_needs_a_mutable_binding() {
+    reject(
+        "field-deref-immutable",
+        r#"struct Content { value: i32 }
+struct Wrapper { content: Content }
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+impl DerefMut for Wrapper {
+  func deref_mut(self: *mut Wrapper) -> *mut Content { &mut (*self).content }
+}
+func main() {
+  let wrapper = Wrapper { content: Content { value: 1 } };
+  wrapper.value = 2;
+}
+"#,
+        "E3017",
+        "not declared as mutable",
+    );
+}
+
+#[test]
+fn moving_a_non_copy_field_through_a_deref_reports_e3134() {
+    reject(
+        "field-deref-move-out",
+        r#"struct Leaf { value: i32 }
+struct Payload { leaf: Leaf }
+struct Wrapper { payload: Payload }
+impl Deref for Wrapper {
+  type Target = Payload;
+  func deref(self: *Wrapper) -> *Payload { &(*self).payload }
+}
+func main() -> Leaf {
+  let wrapper = Wrapper { payload: Payload { leaf: Leaf { value: 1 } } };
+  wrapper.leaf
+}
+"#,
+        "E3134",
+        "cannot move a value of type `Leaf` out of a dereference",
+    );
+}
+
+#[test]
+fn a_missing_field_names_the_innermost_target() {
+    reject(
+        "field-deref-missing",
+        r#"struct Content { value: i32 }
+struct Wrapper { content: Content }
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+func main() -> i32 {
+  let wrapper = Wrapper { content: Content { value: 1 } };
+  wrapper.missing
+}
+"#,
+        "E2007",
+        "the type `Content` has no field `missing`",
+    );
+}
+
+#[test]
+fn a_raw_pointer_field_needs_an_explicit_deref() {
+    reject(
+        "field-raw-pointer",
+        r#"struct Point { x: i32 }
+func main() -> i32 {
+  let mut point = Point { x: 1 };
+  let raw: *raw mut Point = &mut point as *raw mut Point;
+  unsafe { raw.x }
+}
+"#,
+        "E3015",
+        "has no fields",
+    );
+}
+
+#[test]
+fn field_autoderef_in_a_const_function_reports_e4021() {
+    reject(
+        "field-deref-const-fn",
+        r#"struct Content { value: i32 }
+struct Wrapper { content: Content }
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+const func read(wrapper: Wrapper) -> i32 { wrapper.value }
+"#,
+        "E4021",
+        "a `const func` cannot use a custom protocol",
+    );
+}
+
+#[test]
 fn a_custom_deref_in_a_constant_reports_e4017() {
     reject(
         "deref-const",
