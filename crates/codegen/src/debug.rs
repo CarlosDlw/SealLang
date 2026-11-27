@@ -394,6 +394,15 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                 };
                 self.slice_type(element)?
             }
+            // A custom DST pointee has no static size, so it cannot be described
+            // as a struct. The pointer itself is a data word plus one metadata
+            // word, which is exact for every unsized tail.
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. }
+                if self.tcx.is_custom_dst(pointee) =>
+            {
+                let name = self.tcx.display_with(ty, self.interner).to_string();
+                self.custom_dst_type(&name)?
+            }
             TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
                 let pointer_bits = u64::from(self.mapper.pointer_width());
                 let pointee = self.di_type(pointee)?;
@@ -625,7 +634,34 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
             .as_type())
     }
 
+    /// Describes a pointer to a custom DST as a data word and one metadata
+    /// word.
+    ///
+    /// The metadata is a slice length, a `str` length, or a vtable pointer
+    /// depending on the unsized tail, so the member keeps the neutral name
+    /// `metadata`.
+    fn custom_dst_type(&self, name: &str) -> Result<DIType<'ctx>, CodegenError> {
+        let byte = self
+            .builder
+            .create_basic_type("u8", 8, encoding::UNSIGNED, DIFlags::ZERO)
+            .map_err(|error| {
+                CodegenError::internal(format!("cannot describe `u8` in debug info: {error:?}"))
+            })?
+            .as_type();
+        self.fat_pointer_type(name, byte, "metadata")
+    }
+
     fn fat_type(&self, name: &str, data: DIType<'ctx>) -> Result<DIType<'ctx>, CodegenError> {
+        self.fat_pointer_type(name, data, "length")
+    }
+
+    /// Describes a two-word pointer with a named metadata member.
+    fn fat_pointer_type(
+        &self,
+        name: &str,
+        data: DIType<'ctx>,
+        metadata_name: &str,
+    ) -> Result<DIType<'ctx>, CodegenError> {
         let pointer_bits = u64::from(self.mapper.pointer_width());
         let align = bits_u32(pointer_bits)?;
         let scope = self.unit.as_debug_info_scope();
@@ -633,7 +669,7 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
             .builder
             .create_pointer_type("data", data, pointer_bits, align, AddressSpace::default())
             .as_type();
-        let length = self
+        let metadata = self
             .builder
             .create_basic_type("usize", pointer_bits, encoding::UNSIGNED, DIFlags::ZERO)
             .map_err(|error| {
@@ -654,18 +690,18 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                 data,
             )
             .as_type();
-        let length_member = self
+        let metadata_member = self
             .builder
             .create_member_type(
                 scope,
-                "length",
+                metadata_name,
                 self.unit_file,
                 0,
                 pointer_bits,
                 align,
                 pointer_bits,
                 DIFlags::ZERO,
-                length,
+                metadata,
             )
             .as_type();
         Ok(self
@@ -679,7 +715,7 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                 align,
                 DIFlags::ZERO,
                 None,
-                &[data_member, length_member],
+                &[data_member, metadata_member],
                 0,
                 None,
                 "",

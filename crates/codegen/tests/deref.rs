@@ -293,9 +293,6 @@ fn a_deref_coercion_to_a_trait_object_runs_at_o0_and_o2() {
     assert_result(source, 42, "deref-coercion-object");
 }
 
-/// A pointer to a custom DST has no debug information yet, so this case runs
-/// without it. The coercion itself must still produce the right value at both
-/// optimization levels.
 #[test]
 fn a_custom_dst_deref_coercion_runs_at_o0_and_o2() {
     let source = "\
@@ -311,18 +308,5 @@ fn a_custom_dst_deref_coercion_runs_at_o0_and_o2() {
             let reference: *Holder = &holder; \
             take(reference) \
         }";
-    for (opt_level, suffix) in [
-        (OptLevel::O0, "deref-coercion-dst-o0"),
-        (OptLevel::O2, "deref-coercion-dst-o2"),
-    ] {
-        let output = TempOutput::new(suffix);
-        compile(source, output.path(), Emit::Executable, opt_level, false).unwrap_or_else(
-            |error| panic!("the custom DST coercion failed to compile at {opt_level:?}: {error}"),
-        );
-        assert_eq!(
-            run(output.path()).code(),
-            Some(42),
-            "the custom DST coercion produced the wrong result at {opt_level:?}"
-        );
-    }
+    assert_result(source, 42, "deref-coercion-dst");
 }
