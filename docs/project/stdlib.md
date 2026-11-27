@@ -75,12 +75,12 @@ exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and `Err`
 from its prelude, and exposes its own `alloc` and `boxed` modules. `std::alloc` contains the validated layout
 and error types, the private runtime ABI declarations, the unsafe allocation
-wrappers, the `Allocator` backend contract, `Global`, `TestAllocator`, and
-`RawBuffer`. `std::boxed` contains the owning `Box<T: ?Sized, A = Global>` and
-its slice, string, and trait-object constructors, safe views, extraction,
-raw-owner, and leak operations; it also implements the
-compiler-provided `Deref`/`DerefMut` protocols for `Box`, while `core::ptr`
-supplies their canonical checked-reference implementations. The module files are
+wrappers, the `Allocator` backend contract with allocation, reallocation, and
+release, `Global`, `TestAllocator`, and `RawBuffer`. `std::boxed` contains the
+owning `Box<T: ?Sized, A = Global>` and its slice, string, and trait-object
+constructors, safe views, extraction, raw-owner, and leak operations; it also
+implements the compiler-provided `Deref`/`DerefMut` protocols for `Box`, while
+`core::ptr` supplies their canonical checked-reference implementations. The module files are
 listed in `std/seal.toml` under
 `[package.api] expose = ["root", "prelude", "alloc", "boxed"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
@@ -95,7 +95,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "8cd3e9569bc6469c68a8301a91e5adc36ab76fc0c08a27e33ee5f6885066bbb8"
+digest = "f23830f22db3a745a6c1991ec19301fb71712bec4fb89fa23ff5a4ebb72f363e"
 
 [prelude]
 std = "std::prelude"

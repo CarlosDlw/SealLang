@@ -21,7 +21,8 @@ fallible allocation results are ordinary `Result` values, so they propagate with
   no-op for a null pointer or zero size.
 - `Allocator` is the unsafe backend contract for callers and containers that
   need to be generic over the source of memory. It uses the same validated
-  `Layout` and `AllocError` vocabulary as the global functions.
+  `Layout` and `AllocError` vocabulary as the global functions and provides
+  allocation, reallocation, and release.
 - `RawBuffer` is the safe, non-`Copy` owner of one untyped block. It stores the
   exact layout, preserves its bytes and layout on a failed resize, and releases
   the block exactly once on `drop`. `as_ptr` exposes a raw pointer, so every
@@ -125,15 +126,37 @@ func allocate<A: Allocator>(
 ) -> Result<*raw mut u8, AllocError> {
   unsafe { allocator.allocate(layout) }
 }
+
+func grow<A: Allocator>(
+  allocator: *mut A,
+  pointer: *raw mut u8,
+  old_layout: Layout,
+  new_layout: Layout,
+) -> Result<*raw mut u8, AllocError> {
+  unsafe { allocator.reallocate(pointer, old_layout, new_layout) }
+}
 ```
 
-Both methods are `unsafe`. `allocate` returns a non-null pointer aligned to
+Every method is `unsafe`. `allocate` returns a non-null pointer aligned to
 `layout.align()` and valid for `layout.size()` bytes, or `AllocError` without
 touching a live block. A zero-size layout returns a non-null, aligned dangling
 pointer that must never be dereferenced. `deallocate` releases a block from the
 same allocator with the exact layout that created it; releasing a zero-size
-allocation is a no-op. An implementation must not panic, abort, or return a
-null pointer as a successful allocation.
+allocation is a no-op.
+
+`reallocate` resizes a live block. The default implementation allocates the new
+layout, copies the first `min(old_size, new_size)` bytes, and releases the old
+block only after the allocation succeeds, so a failed resize leaves the old
+block live and unchanged. A backend may override it to resize in place. A
+grown tail is uninitialized, a zero-size new layout releases the old block and
+returns a non-null, aligned dangling pointer, and a zero-size old layout
+allocates, copies nothing, and releases the previous allocation as a no-op.
+The alignment may change; a backend that cannot resize in place falls back to
+the copy path. When both layouts are identical and non-zero, the default
+implementation returns the existing block without allocating.
+
+An implementation must not panic, abort, or return a null pointer as a
+successful allocation.
 
 [`examples/064_allocator.sl`](../../../examples/064_allocator.sl) implements a
 counting allocator and a refusing allocator, then exercises both through a
@@ -144,9 +167,12 @@ different policies.
 ### `Global`
 
 `Global` is the standard zero-sized backend over the runtime system heap. It
-forwards `allocate` to `alloc` and `deallocate` to `dealloc`, so it has the same
-alignment, allocation-failure, and zero-size behavior as those functions while
-fitting the generic `Allocator` contract:
+forwards `allocate` to `alloc` and `deallocate` to `dealloc`. Its `reallocate`
+calls the runtime `realloc` when the alignment is unchanged and both layouts
+have a non-zero size, so a grow or shrink may resize in place; a zero size or a
+different alignment uses the portable allocate-copy-release path. It therefore
+has the same alignment, allocation-failure, and zero-size behavior as the raw
+functions while fitting the generic `Allocator` contract:
 
 ```seal
 use std::alloc::Allocator;
@@ -197,7 +223,10 @@ match second {
 `TestAllocator::new()` never injects a failure. `failing_after(n)` allows `n`
 successful allocations and then fails every later attempt; `failing_after(0)`
 fails the first allocation. The accessors `attempts`, `allocations`,
-`deallocations`, `failures`, and `live_blocks` expose the accounting. Zero-size
+`deallocations`, `failures`, and `live_blocks` expose the accounting.
+`reallocate` uses the default copy path, so a successful resize counts the
+replacement allocation and the release of the old block; a failed resize counts
+one attempt and one failure and leaves the old block live. Zero-size
 allocations consume the same attempt budget and still return a non-null aligned
 dangling pointer. [`examples/066_test_allocator.sl`](../../../examples/066_test_allocator.sl)
 is the runnable tour.

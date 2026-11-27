@@ -34,7 +34,7 @@ the compiler.
 | [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
-| [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
+| [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
 
 ## Paths and identity

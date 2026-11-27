@@ -88,6 +88,10 @@
 
 ### Standard library and prelude
 
+- `std::alloc::Allocator` now declares `reallocate`. The default body allocates
+  the new layout, copies the preserved prefix, and releases the old block only
+  after the allocation succeeds; `Global` forwards to the runtime `realloc`
+  when the alignment is unchanged and both layouts are non-zero.
 - `core` and `std` now ship real `Option` and `Result` enums. They are not
   `Copy`; variants remain qualified as `Option::Some` and `Result::Ok`.
 - Postfix `?` propagates `Option` into `Option` and `Result` into `Result` with

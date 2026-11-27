@@ -5,9 +5,11 @@ use core::result::Result;
 /// The standard zero-sized allocator backed by the runtime system heap.
 ///
 /// `Global` forwards `Allocator::allocate` and `Allocator::deallocate` to the
-/// module's `alloc` and `dealloc` functions. It therefore has the same
-/// alignment, allocation-failure, and zero-size behavior as the global
-/// functions, while presenting them through the generic backend contract.
+/// module's `alloc` and `dealloc` functions, and forwards `reallocate` to the
+/// module's `realloc` when the alignment is unchanged and both layouts are
+/// non-zero. It therefore has the same alignment, allocation-failure, and
+/// zero-size behavior as the global functions, while presenting them through
+/// the generic backend contract.
 ///
 /// The type carries no state and is constructed as `Global {}`. A generic
 /// caller can receive it through `A: Allocator` without special-casing the
@@ -52,5 +54,28 @@ impl Allocator for Global {
   ) {
     let _ = self;
     unsafe { dealloc(pointer, layout); }
+  }
+
+  /// Resizes through the runtime heap.
+  ///
+  /// When the alignment is unchanged and both layouts have a non-zero size,
+  /// this calls the runtime `realloc`, which may resize in place. A zero-size
+  /// layout, or a different alignment, uses the portable allocate-copy-release
+  /// path instead. On failure the old block is unchanged and still live.
+  unsafe func reallocate(
+    self: *mut Global,
+    pointer: *raw mut u8,
+    old_layout: Layout,
+    new_layout: Layout,
+  ) -> Result<*raw mut u8, AllocError> {
+    let _ = self;
+    let old_size = old_layout.size();
+    let new_size = new_layout.size();
+
+    if new_size == 0 || old_size == 0 || new_layout.align() != old_layout.align() {
+      return unsafe { reallocate_by_copy(self, pointer, old_layout, new_layout) };
+    }
+
+    unsafe { realloc(pointer, old_layout, new_size) }
   }
 }

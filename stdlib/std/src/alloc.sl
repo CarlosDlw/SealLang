@@ -6,8 +6,9 @@ module alloc;
 // ABI. It provides validated layouts, allocation failure as a value, unsafe
 // raw allocation, reallocation, and deallocation for callers that manage their
 // own storage, plus `RawBuffer` as the safe owner of an untyped block. The
-// `Allocator` trait names the backend contract that future owning containers
-// use without depending on the global heap, `Global` is the standard
+// `Allocator` trait names the backend contract with allocation, reallocation,
+// and release that future owning containers use without depending on the
+// global heap, `Global` is the standard
 // zero-sized backend over the runtime heap, and `TestAllocator` injects
 // deterministic failures for tests.
 //
