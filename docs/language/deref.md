@@ -298,12 +298,12 @@ context, a coercion that needs a protocol step is rejected with `E4017`, or
 `Box<T, A>` implements both protocols:
 
 ```seal
-impl<T, A: Allocator> Deref for Box<T, A> {
+impl<T: ?Sized, A: Allocator> Deref for Box<T, A> {
   type Target = T;
   func deref(self: *Box<T, A>) -> *T { self.as_ref() }
 }
 
-impl<T, A: Allocator> DerefMut for Box<T, A> {
+impl<T: ?Sized, A: Allocator> DerefMut for Box<T, A> {
   func deref_mut(self: *mut Box<T, A>) -> *mut T { self.as_mut() }
 }
 ```

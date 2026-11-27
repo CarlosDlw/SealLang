@@ -74,8 +74,9 @@ root, re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and `Err`
 from its prelude, and exposes its own `alloc` and `boxed` modules. `std::alloc` contains the validated layout
 and error types, the private runtime ABI declarations, the unsafe allocation
 wrappers, the `Allocator` backend contract, `Global`, `TestAllocator`, and
-`RawBuffer`. `std::boxed` contains the owning sized `Box<T, A = Global>` and its
-safe views, extraction, raw-owner, and leak operations; it also implements the
+`RawBuffer`. `std::boxed` contains the owning `Box<T: ?Sized, A = Global>` and
+its slice, string, and trait-object constructors, safe views, extraction,
+raw-owner, and leak operations; it also implements the
 compiler-provided `Deref`/`DerefMut` protocols for `Box`, while `core::ptr`
 supplies their canonical checked-reference implementations. The module files are
 listed in `std/seal.toml` under
@@ -92,7 +93,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "560a23809dfd4abf3576a7dd442320eec54cf79a3639c203f24167b64822f2e4"
+digest = "f7746e4c9aa9bc5a846704891222f3a63c0ff7afcbee965ad2cb9fdda012cb89"
 
 [prelude]
 std = "std::prelude"

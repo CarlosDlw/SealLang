@@ -799,9 +799,9 @@ system and explicit unsafe gate:
 
 The main differences are consequences of scope: Seal has no owning C heap
 types, so `CString`, `CStr`, and `Vec` wrappers do not exist; `c"..."` plus
-`with_len`/`as_str` covers the same ground. `std::boxed::Box` owns one sized
-Seal `Global` allocation, not a C allocation, and must not be passed to a C
-free function. `std::alloc::RawBuffer` owns untyped Seal allocations, not C
+`with_len`/`as_str` covers the same ground. `std::boxed::Box` owns one Seal
+`Global` allocation, sized or unsized, not a C allocation, and must not be
+passed to a C free function. `std::alloc::RawBuffer` owns untyped Seal allocations, not C
 memory, and it does not add a typed container.
 Seal also has no `#[repr(C)]` attribute because C layout is a distinct
 declaration form, `extern struct`, which cannot be confused with the default

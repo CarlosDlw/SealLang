@@ -418,14 +418,16 @@ drop glue with a fat pointer, or treats a custom DST as a sized value.
 | One trailing unsized field in a named `struct` | Same `struct` rule, including the unstable `unsized_locals` forms elsewhere |
 | `str`, `[T]`, `dyn Trait`, `T: ?Sized`, and nested custom DSTs | Same tail set, with additional `Pointee`/`Unsize` machinery |
 | Metadata and layout are internal queries; there is no public `Pointee` or `Unsize`, and `CoerceUnsized` is compiler-owned and excluded from package API snapshots | `Pointee`, `Unsize`, and `CoerceUnsized` are public (some unstable) |
-| No `Box<[T]>`, `Box<str>`, or `Box<dyn Trait>` in this feature | `Box` supports DST pointees |
+| `Box<T: ?Sized>` supports `[T]`, `str`, and `dyn Trait` pointees through the compiler-owned `CoerceUnsized` marker | `Box` uses the same owning-unsizing model |
 | `offset_of` accepts a sized prefix and rejects the tail with `E3122` | `offset_of!` has the same prefix/tail distinction |
 | A safe array-to-`str` unsize does not exist | The standard library uses unsafe conversions for UTF-8 |
 | A custom DST `data()` returns `*raw ()`/`*raw mut ()` | Pointer metadata and reconstruction use `ptr::metadata` and `from_raw_parts` |
 | Owning wrappers opt in through a compiler-owned marker and are rebuilt field by field | `CoerceUnsized` is used by `Box`, `Rc`, and `Arc` with the same single-pointer rule |
 
-`Box<T>` remains the sized owning pointer. Its DST forms are tracked separately
-in the project order and are not part of this surface.
+The custom-DST syntax and pointer rules in this chapter are independent of the
+standard library. `std::boxed::Box<T: ?Sized>` is the shipped owner for the
+`[T]`, `str`, and `dyn Trait` tails; [`stdlib/boxed.md`](stdlib/boxed.md)
+defines its constructors, drop contract, and raw ownership.
 
 ## 10. Complete examples
 
@@ -436,7 +438,9 @@ documented order. [`examples/070_dst_trait_tail.sl`](../../examples/070_dst_trai
 covers a `dyn` tail, its dynamic offset for two concrete alignments, and the
 vtable drop path. [`examples/075_owning_unsizing.sl`](../../examples/075_owning_unsizing.sl)
 covers owning wrappers that rebuild a slice, trait object, nested wrapper, custom
-DST, and `Copy` pointer value.
+DST, and `Copy` pointer value. [`examples/076_box_dst.sl`](../../examples/076_box_dst.sl)
+is the standard-library owner: slice, string, and trait-object boxes, custom
+allocator accounting, drop order, and raw metadata round trips.
 
 ```console
 $ sealc run examples/069_dst_structs.sl -O 0
@@ -446,6 +450,9 @@ $ sealc run examples/070_dst_trait_tail.sl -O 0
 $ echo $?
 0
 $ sealc run examples/075_owning_unsizing.sl -O 0
+$ echo $?
+42
+$ sealc run examples/076_box_dst.sl -O 0
 $ echo $?
 42
 ```

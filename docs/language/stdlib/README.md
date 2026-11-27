@@ -35,7 +35,7 @@ the compiler.
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
-| [`boxed.md`](boxed.md) | `Box<T, A = Global>`: owned sized values, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
+| [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
 
 ## Paths and identity
 
@@ -194,9 +194,11 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
   exercises deterministic allocation failure, live-block accounting, rollback,
   and zero-size attempts.
 - [`examples/068_box.sl`](../../../examples/068_box.sl) exercises the owned
-  `Box` surface, default and custom allocators, safe views, extraction, drop
-  order, allocation failure, raw ownership, leak, zero-sized payloads, and
-  nesting.
+  sized `Box` surface, default and custom allocators, safe views, extraction,
+  drop order, allocation failure, raw ownership, leak, zero-sized payloads, and
+  nesting. [`examples/076_box_dst.sl`](../../../examples/076_box_dst.sl) covers
+  slice, string, and trait-object boxes, element drop order, custom allocator
+  accounting, and raw metadata round trips.
 - [`examples/071_variant_constructors.sl`](../../../examples/071_variant_constructors.sl)
   imports `Some`, `None`, `Ok`, and `Err` explicitly and uses them as
   constructors and patterns.

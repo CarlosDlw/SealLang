@@ -2595,7 +2595,24 @@ impl<'a> BodyLowering<'a> {
             seal_typeck::ReceiverForm::Value => {
                 let place =
                     self.lower_receiver_chain(receiver, &resolved.receiver_chain, name_span);
-                IntrinsicReceiver::Value(self.place_operand(place, resolved.receiver_ty))
+                if self.hir.ty_ctxt().is_sized(resolved.receiver_ty) {
+                    IntrinsicReceiver::Value(self.place_operand(place, resolved.receiver_ty))
+                } else {
+                    // `str` and slice intrinsics receive the fat pointer itself,
+                    // not the unsized pointee. Autoderef through a wrapper ends
+                    // at the pointee place, so borrow it to rebuild the pointer
+                    // the intrinsic expects.
+                    let reference_ty = self
+                        .hir
+                        .ty_ctxt()
+                        .ref_ty_with(seal_ty::RefKind::Shared, resolved.receiver_ty);
+                    IntrinsicReceiver::Value(self.materialize_ref(
+                        place,
+                        seal_ty::RefKind::Shared,
+                        reference_ty,
+                        name_span,
+                    ))
+                }
             }
             seal_typeck::ReceiverForm::Place => {
                 let mut place = if !resolved.receiver_chain.is_empty() {
@@ -2646,21 +2663,44 @@ impl<'a> BodyLowering<'a> {
     ) {
         let dest = dest.unwrap_or_else(|| self.new_temp(resolved.ret_ty, span));
         let receiver_span = self.hir.expr(receiver).span;
-        let mut base = if let Some(place) = self.typeck.place(receiver) {
-            let place = place.clone();
-            self.resolved_place(&place)
+        let base = if resolved.receiver_chain.is_empty() {
+            let mut base = if let Some(place) = self.typeck.place(receiver) {
+                let place = place.clone();
+                self.resolved_place(&place)
+            } else {
+                let ty = self.expr_ty(receiver);
+                let temp = self.new_temp(ty, receiver_span);
+                self.lower_expr_into(receiver, Some(temp.clone()));
+                temp
+            };
+            // Method lookup already stripped the pointer layers down to `str`
+            // or `[u8]`; the view needs the pointer immediately below that
+            // target, so all but the final dereference select the base.
+            for _ in 0..resolved.receiver_derefs.saturating_sub(1) {
+                base = base.deref();
+            }
+            base
         } else {
-            let ty = self.expr_ty(receiver);
-            let temp = self.new_temp(ty, receiver_span);
-            self.lower_expr_into(receiver, Some(temp.clone()));
-            temp
+            // Autoderef ends at the pointee, but a string view is built from the
+            // fat pointer that reaches it. Borrow the pointee to rebuild that
+            // pointer in a temporary, exactly as an explicit `&*pointer` would.
+            let place =
+                self.lower_receiver_chain(receiver, &resolved.receiver_chain, receiver_span);
+            let reference_ty = self
+                .hir
+                .ty_ctxt()
+                .ref_ty_with(seal_ty::RefKind::Shared, resolved.receiver_ty);
+            let reference = self.new_temp(reference_ty, receiver_span);
+            self.assign_rvalue(
+                reference.clone(),
+                Rvalue::Ref {
+                    place,
+                    kind: seal_ty::RefKind::Shared,
+                },
+                receiver_span,
+            );
+            reference
         };
-        // Method lookup already stripped the pointer layers down to `str` or
-        // `[u8]`; the view needs the pointer immediately below that target, so
-        // all but the final dereference are part of selecting the base.
-        for _ in 0..resolved.receiver_derefs.saturating_sub(1) {
-            base = base.deref();
-        }
         self.promote_borrowed_temp(&base, &dest);
 
         let (start, end) = match kind {

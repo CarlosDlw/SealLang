@@ -134,8 +134,9 @@ func main() -> i32 {
   }
   drop(buffer);
 
-  // `Box` owns one sized value. Its default `Global` allocator releases the
-  // block once, and the explicit views avoid a raw dereference in safe code.
+  // This sized `Box` owns one value. Its default `Global` allocator releases
+  // the block once, and the explicit views avoid a raw dereference in safe
+  // code. The tests cover unsized boxes separately.
   let mut boxed = match Box::new(41) {
     Result::Ok(boxed) => boxed,
     Result::Err(_) => {

@@ -71,11 +71,12 @@ functions mirror the runtime ABI, while the owner presents a clearer empty
 value. Neither form permits passing a Seal block to C `free`; the matching
 `dealloc` or `RawBuffer::drop` is the only release path. `RawBuffer` owns bytes,
 not typed values, so it exposes no safe typed view and no container. The hosted
-`std::boxed::Box<T, A = Global>` is the typed owner for one sized value: it
-dispatches through `Allocator`, stores the backend with the pointer, and uses
-`owned_view` for `as_ref`/`as_mut`, so safe callers never reconstruct a typed
-view. `Vec<T>` and `String` remain future wrappers over the same allocator and
-view primitives. See [`boxed.md`](boxed.md) for the complete `Box` contract.
+`std::boxed::Box<T: ?Sized, A = Global>` is the typed owner for one sized or
+unsized value: it dispatches through `Allocator`, stores the backend with the
+pointer, derives an unsized layout from pointer metadata, and uses `owned_view`
+for `as_ref`/`as_mut`, so safe callers never reconstruct a typed view. `Vec<T>`
+and `String` remain separate wrappers over the same allocator and view
+primitives. See [`boxed.md`](boxed.md) for the complete `Box` contract.
 
 ### `Layout` reference
 

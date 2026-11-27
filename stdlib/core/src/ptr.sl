@@ -18,6 +18,11 @@ use option::Option;
 // object. `NonNull<T>` is `Copy` for every `T`, including those unsized
 // pointees.
 //
+// `NonNull` opts into owning unsizing through `CoerceUnsized`. The
+// implementation only authorizes the nested pointer field of an owning wrapper;
+// the compiler still proves the structural plan. `NonNull` itself owns nothing
+// and runs no destructor.
+//
 // `NonNull` removes only the null obligation. It does not promise that the
 // pointee is valid, and it does not provide niche layout for
 // `Option<NonNull<T>>`.
@@ -26,6 +31,8 @@ public struct NonNull<T: ?Sized> {
 }
 
 impl<T: ?Sized> Copy for NonNull<T> {}
+
+impl<T: ?Sized, U: ?Sized> CoerceUnsized<NonNull<U>> for NonNull<T> {}
 
 impl<T: ?Sized> NonNull<T> {
   // Wraps `pointer` when it is non-null.

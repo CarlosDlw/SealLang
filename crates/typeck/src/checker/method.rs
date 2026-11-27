@@ -516,6 +516,10 @@ impl Checker<'_> {
                     return seal_methods::find(MethodOwner::Array, name).is_some()
                         || seal_methods::find(MethodOwner::Slice, name).is_some();
                 }
+                TyKind::Slice { .. } => {
+                    return seal_methods::find(MethodOwner::Slice, self.interner.resolve(name))
+                        .is_some();
+                }
                 TyKind::Str => {
                     return seal_methods::find(MethodOwner::Str, self.interner.resolve(name))
                         .is_some();
@@ -1590,6 +1594,7 @@ impl Checker<'_> {
                 TyKind::Bool => break (MethodOwner::Bool, ty, ReceiverForm::Place),
                 TyKind::Char => break (MethodOwner::Char, ty, ReceiverForm::Place),
                 TyKind::Array { .. } => break (MethodOwner::Array, ty, ReceiverForm::Place),
+                TyKind::Slice { .. } => break (MethodOwner::Slice, ty, ReceiverForm::Value),
                 TyKind::Str => break (MethodOwner::Str, ty, ReceiverForm::Value),
                 TyKind::RawPtr { .. } => break (MethodOwner::RawPtr, ty, ReceiverForm::Value),
                 TyKind::Error => return None,

@@ -78,6 +78,10 @@ method that names `Self::Item`. It exits `42`.
 an opted-in pointer wrapper, a two-level `Owner<Ptr<T>>` path, array-to-slice
 and concrete-to-trait-object terminals, a nested custom DST, drop accounting,
 and a `Copy` wrapper that stays usable after conversion. It exits `42`.
+[`076_box_dst.sl`](076_box_dst.sl) is the unsized-box tour: an array coerced to
+`Box<[T]>`, a custom allocator with element-drop accounting, copied slice
+layouts, `Box<str>` string views, a `Box<dyn Trait>` dynamic call, and raw round
+trips that preserve slice and string metadata. It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

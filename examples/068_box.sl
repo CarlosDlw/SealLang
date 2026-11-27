@@ -1,6 +1,6 @@
-// `std::boxed::Box` owns one sized value. Its default allocator is `Global`,
-// and every ownership path releases the block exactly once. The documented
-// result is 0.
+// The sized tour of `std::boxed::Box`. Its default allocator is `Global`, and
+// every ownership path releases the block exactly once. Example 076 covers
+// unsized pointees. The documented result is 0.
 
 use std::alloc::alloc;
 use std::alloc::dealloc;

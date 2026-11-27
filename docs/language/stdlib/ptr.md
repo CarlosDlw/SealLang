@@ -34,7 +34,10 @@ wrapper is `Copy` for every pointee, keeps the thin or fat pointer shape, never
 owns the pointee, and runs no destructor. It removes only the null obligation:
 alignment, initialization, lifetime, and aliasing remain the caller's contract.
 `Option<NonNull<T>>` has no promised niche layout, and no allocation is
-involved. The raw-pointer guide covers the safety contract in
+involved. `NonNull<T>` also opts into the compiler-owned `CoerceUnsized`
+marker, so `NonNull<T>` converts to `NonNull<U>` when `T` owning-unsizes to
+`U`; `Box` uses that nested proof for its single pointer field. The raw-pointer
+guide covers the safety contract in
 [`../raw-pointers.md#non-null-pointers`](../raw-pointers.md#non-null-pointers).
 
 ## `Deref` implementations

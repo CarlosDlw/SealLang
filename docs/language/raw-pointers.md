@@ -1140,8 +1140,8 @@ unsafe code should be the smallest possible island.
 Seal has `core::ptr::NonNull` for a non-null raw pointer wrapper,
 `core::mem::MaybeUninit<T>` for uninitialized storage,
 `core::mem::ManuallyDrop<T>` for dropless storage, and
-`std::boxed::Box<T, A = Global>` for one sized owned value. `Vec` and `CString`
-are not part of the shipped surface yet.
+`std::boxed::Box<T: ?Sized, A = Global>` for one sized or unsized owned value.
+`Vec` and `CString` are not part of the shipped surface yet.
 The hosted standard library exposes an explicit allocator as `std::alloc`:
 validated `Layout` values, `AllocError`, unsafe
 `alloc`/`alloc_zeroed`/`realloc`/`dealloc`, and the non-`Copy` `RawBuffer` owner

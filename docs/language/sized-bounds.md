@@ -503,9 +503,9 @@ $ echo $?
 | `str`, slices, and trait objects are the only two-word pointees | Same set, plus custom DSTs |
 | Opaque C types and C signatures are thin pointers | `extern type` is unstable; opaque C types usually use `c_void` |
 
-Seal supports custom DSTs as pointer pointees, but not unsized locals, unsized
-returns, or `Box<T: ?Sized>`. Those forms are tracked separately and do not
-change the meaning of the bound described here.
+Seal supports custom DSTs and `Box<T: ?Sized>` as pointer pointees, but not
+unsized locals or unsized returns. Those forms do not change the meaning of the
+bound described here.
 
 ## 13. Quick reference
 

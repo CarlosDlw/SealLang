@@ -378,7 +378,8 @@ traits, trait methods, and trait impls accept type parameters with inline or
 `where` bounds; every reachable instance is monomorphized, so a generic call is
 still one direct call with no dictionary or runtime type search. The type table, the raw-pointer section of `docs/types.md`, and the
 raw-pointer guide in `docs/language/raw-pointers.md` define the surface; owning
-`Box<dyn Trait>` and upcasting between trait objects are not part of it yet. The trait-object examples in
+`Box<dyn Trait>` is supported through the standard library, while upcasting
+between trait objects is not part of it yet. The trait-object examples in
 `examples/032_trait_objects.sl` through
 `examples/034_trait_objects_generic.sl` show dispatch end to end,
 `examples/035_numeric_casts.sl` shows every cast family and its boundary, and

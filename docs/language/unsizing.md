@@ -272,9 +272,9 @@ a `Copy` wrapper, is
   or extended by source.
 - The conversion is limited to two instantiations of one named struct and one
   changed field. It is not a general `as`, `Deref`, or user-defined conversion.
-- `Box<T>` remains the sized owning pointer in this surface. `Box<[T]>`,
-  `Box<str>`, and `Box<dyn Trait>` belong to the separate standard-library
-  allocation work, which can opt in with the same mechanism.
+- `Box<T: ?Sized>` is the shipped owner that opts into this mechanism. Other
+  library owners must add the same compiler-owned marker and keep exactly one
+  changed field.
 - The conversion is rejected in constants. Dynamic dispatch and runtime
   metadata remain runtime operations.
 

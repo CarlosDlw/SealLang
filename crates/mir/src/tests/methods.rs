@@ -4,6 +4,7 @@ use seal_def::{DefId, DefKind};
 use seal_ty::RefKind;
 
 use crate::body::Body;
+use crate::operand::Operand;
 use crate::rvalue::{CallTarget, IntrinsicReceiver, Rvalue};
 use crate::terminator::TerminatorKind;
 
@@ -114,6 +115,31 @@ fn a_method_statement_keeps_its_side_effect() {
     assert_eq!(calls.len(), 1);
     assert!(matches!(calls[0].0, IntrinsicReceiver::Place(_)));
     assert_eq!(calls[0].1.len(), 1);
+}
+
+#[test]
+fn autoderef_to_str_passes_a_fat_pointer_to_len() {
+    let source = "\
+        struct Text { value: *str } \
+        impl Deref for Text { \
+            type Target = str; \
+            func deref(self: *Text) -> *str { (*self).value } \
+        } \
+        func length(text: Text) -> usize { text.len() }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "length");
+    let calls = intrinsics(body);
+    assert_eq!(calls.len(), 1);
+    let IntrinsicReceiver::Value(Operand::Copy(receiver)) = calls[0].0 else {
+        panic!("`str::len` receives the fat pointer as a value");
+    };
+    let receiver = body.local(receiver.local_id().expect("the receiver is a local"));
+    assert_eq!(
+        super::support::ty_text(&hir, receiver.ty),
+        "*str",
+        "the intrinsic receives a reference to the autodereferenced string"
+    );
+    assert!(calls[0].1.is_empty(), "`len` takes no arguments");
 }
 
 fn trait_method_def(fixture: &super::support::Fixture, hir: &seal_hir::Hir, name: &str) -> DefId {

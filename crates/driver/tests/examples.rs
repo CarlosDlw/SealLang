@@ -73,6 +73,8 @@ const DEREF_EXAMPLES: [&str; 1] = ["074_deref.sl"];
 
 const OWNING_UNSIZING_EXAMPLES: [&str; 1] = ["075_owning_unsizing.sl"];
 
+const BOX_DST_EXAMPLES: [&str; 1] = ["076_box_dst.sl"];
+
 fn check_examples(names: &[&str]) {
     for name in names {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -617,6 +619,32 @@ fn owning_unsizing_example_checks_and_runs_at_both_optimization_levels() {
     check_examples(&OWNING_UNSIZING_EXAMPLES);
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/075_owning_unsizing.sl");
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn box_dst_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&BOX_DST_EXAMPLES);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/076_box_dst.sl");
     for level in ["0", "2"] {
         let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
             .arg("run")

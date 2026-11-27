@@ -244,3 +244,197 @@ test func box_dropping_allocator_runs_on_the_drop_path() {
   assert(unsafe { PAYLOAD_DROPS } == 1);
   assert(unsafe { ALLOCATOR_DROPS } == 1);
 }
+
+trait Describe {
+  func value(self: *Self) -> i32;
+}
+
+impl Describe for Payload {
+  func value(self: *Payload) -> i32 {
+    (*self).value
+  }
+}
+
+test func box_array_coerces_to_slice_and_drops_every_element() {
+  reset_counters();
+  {
+    let array = match Box::new_in(
+      [new_payload(1), new_payload(2), new_payload(3)],
+      CountingAllocator { tag: 6 },
+    ) {
+      Result::Ok(boxed) => boxed,
+      Result::Err(_) => panic("expected a slice allocation"),
+    };
+    let slice: Box<[Payload], CountingAllocator> = array;
+    assert(slice.len() == 3);
+    let view = slice.as_ref();
+    assert(view[1].value == 2);
+  };
+  assert(unsafe { PAYLOAD_DROPS } == 3);
+  assert(unsafe { ALLOCATIONS } == 1);
+  assert(unsafe { DEALLOCATIONS } == 1);
+}
+
+test func box_slice_copy_is_independent_and_releases_through_its_allocator() {
+  reset_counters();
+  let mut values: [i32; 3] = [4, 5, 6];
+  {
+    let boxed = match Box::<[i32], CountingAllocator>::copy_from_slice_in(
+      &values[..],
+      CountingAllocator { tag: 7 },
+    ) {
+      Result::Ok(boxed) => boxed,
+      Result::Err(_) => panic("expected a copied slice allocation"),
+    };
+    values[0] = 40;
+    assert(boxed.len() == 3);
+    let view = boxed.as_ref();
+    assert(view[0] == 4);
+    assert(view[2] == 6);
+  };
+  assert(unsafe { ALLOCATIONS } == 1);
+  assert(unsafe { DEALLOCATIONS } == 1);
+}
+
+test func box_empty_and_zero_sized_slices_release_their_blocks() {
+  reset_counters();
+  {
+    let empty: [i32; 0] = [];
+    let boxed = match Box::<[i32], CountingAllocator>::copy_from_slice_in(
+      &empty[..],
+      CountingAllocator { tag: 8 },
+    ) {
+      Result::Ok(boxed) => boxed,
+      Result::Err(_) => panic("expected an empty slice allocation"),
+    };
+    assert(boxed.len() == 0);
+  };
+  assert(unsafe { ALLOCATIONS } == 1);
+  assert(unsafe { DEALLOCATIONS } == 1);
+
+  reset_counters();
+  {
+    let units: [(); 2] = [(), ()];
+    let boxed = match Box::<[()], CountingAllocator>::copy_from_slice_in(
+      &units[..],
+      CountingAllocator { tag: 9 },
+    ) {
+      Result::Ok(boxed) => boxed,
+      Result::Err(_) => panic("expected a zero-sized slice allocation"),
+    };
+    assert(boxed.len() == 2);
+  };
+  assert(unsafe { ALLOCATIONS } == 1);
+  assert(unsafe { DEALLOCATIONS } == 1);
+}
+
+test func box_str_copies_text_and_releases_through_its_allocator() {
+  reset_counters();
+  {
+    let text = match Box::<str, CountingAllocator>::from_str_in(
+      "seal",
+      CountingAllocator { tag: 10 },
+    ) {
+      Result::Ok(boxed) => boxed,
+      Result::Err(_) => panic("expected a string allocation"),
+    };
+    assert(text.len() == 4);
+    let bytes = text.as_bytes();
+    assert(bytes[0] == 115);
+    assert(bytes[3] == 108);
+  };
+  assert(unsafe { ALLOCATIONS } == 1);
+  assert(unsafe { DEALLOCATIONS } == 1);
+}
+
+test func box_empty_str_allocates_and_releases_a_zero_sized_block() {
+  reset_counters();
+  {
+    let text = match Box::<str, CountingAllocator>::from_str_in(
+      "",
+      CountingAllocator { tag: 11 },
+    ) {
+      Result::Ok(boxed) => boxed,
+      Result::Err(_) => panic("expected an empty string allocation"),
+    };
+    assert(text.len() == 0);
+  };
+  assert(unsafe { ALLOCATIONS } == 1);
+  assert(unsafe { DEALLOCATIONS } == 1);
+}
+
+test func box_trait_object_dispatches_and_drops_its_concrete_value() {
+  reset_counters();
+  {
+    let object: Box<dyn Describe> = match Box::new(new_payload(21)) {
+      Result::Ok(boxed) => boxed,
+      Result::Err(_) => panic("expected a trait-object allocation"),
+    };
+    assert(object.value() == 21);
+  };
+  assert(unsafe { PAYLOAD_DROPS } == 1);
+}
+
+test func box_copy_constructors_return_alloc_error_without_copying() {
+  let values: [i32; 3] = [1, 2, 3];
+  match Box::<[i32], TestAllocator>::copy_from_slice_in(
+    &values[..],
+    TestAllocator::failing_after(0),
+  ) {
+    Result::Ok(_) => panic("a refusing allocator must not return a copied slice"),
+    Result::Err(_) => {}
+  }
+  assert(values[0] == 1 && values[2] == 3);
+
+  match Box::<str, TestAllocator>::from_str_in("failure", TestAllocator::failing_after(0)) {
+    Result::Ok(_) => panic("a refusing allocator must not return a copied string"),
+    Result::Err(_) => {}
+  }
+}
+
+test func box_leak_preserves_unsized_metadata() {
+  let leaked_text = match Box::<str>::from_str("leak") {
+    Result::Ok(boxed) => boxed.leak(),
+    Result::Err(_) => panic("expected a string allocation"),
+  };
+  let text: *raw str = leaked_text as *raw str;
+  assert(text.len() == 4);
+
+  let values: [i32; 2] = [41, 42];
+  let leaked_slice = match Box::<[i32]>::copy_from_slice(&values[..]) {
+    Result::Ok(boxed) => boxed.leak(),
+    Result::Err(_) => panic("expected a slice allocation"),
+  };
+  let slice: *raw [i32] = leaked_slice as *raw [i32];
+  assert(slice.len() == 2);
+}
+
+test func box_raw_round_trips_preserve_slice_str_and_trait_metadata() {
+  let values: [i32; 2] = [31, 32];
+  let copied = match Box::<[i32]>::copy_from_slice(&values[..]) {
+    Result::Ok(boxed) => boxed,
+    Result::Err(_) => panic("expected a copied slice allocation"),
+  };
+  let raw_slice = copied.into_raw();
+  assert(raw_slice.len() == 2);
+  let rebuilt_slice = unsafe { Box::from_raw(raw_slice) };
+  assert(rebuilt_slice.len() == 2);
+  let slice_view = rebuilt_slice.as_ref();
+  assert(slice_view[1] == 32);
+
+  let text = match Box::<str>::from_str("raw") {
+    Result::Ok(boxed) => boxed,
+    Result::Err(_) => panic("expected a string allocation"),
+  };
+  let raw_text = text.into_raw();
+  let rebuilt_text = unsafe { Box::from_raw(raw_text) };
+  assert(rebuilt_text.len() == 3);
+
+  let object: Box<dyn Describe> = match Box::new(Payload { value: 33 }) {
+    Result::Ok(boxed) => boxed,
+    Result::Err(_) => panic("expected a trait-object allocation"),
+  };
+  let raw_object = object.into_raw();
+  let rebuilt_object = unsafe { Box::from_raw(raw_object) };
+  assert(rebuilt_object.value() == 33);
+}
