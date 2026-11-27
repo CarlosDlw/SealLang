@@ -641,3 +641,100 @@ func main() {
         "cannot infer",
     );
 }
+
+#[test]
+fn a_cyclic_deref_coercion_reports_e3132() {
+    reject(
+        "deref-coercion-cycle",
+        r#"struct Loop { value: i32 }
+impl Deref for Loop {
+  type Target = Loop;
+  func deref(self: *Loop) -> *Loop { self }
+}
+func convert(value: *Loop) -> *i32 { value }
+"#,
+        "E3132",
+        "does not terminate while coercing",
+    );
+}
+
+#[test]
+fn a_deref_coercion_that_stops_on_another_type_reports_e3001() {
+    reject(
+        "deref-coercion-mismatch",
+        r#"struct Wrapper { value: i32 }
+impl Deref for Wrapper {
+  type Target = i32;
+  func deref(self: *Wrapper) -> *i32 { &(*self).value }
+}
+func convert(value: *Wrapper) -> *u8 { value }
+"#,
+        "E3001",
+        "mismatched types",
+    );
+}
+
+#[test]
+fn a_shared_deref_coercion_to_an_exclusive_target_reports_e3001() {
+    reject(
+        "deref-coercion-kind",
+        r#"struct Wrapper { value: i32 }
+impl Deref for Wrapper {
+  type Target = i32;
+  func deref(self: *Wrapper) -> *i32 { &(*self).value }
+}
+func take(value: *mut i32) -> i32 { *value }
+func main() -> i32 {
+  let wrapper = Wrapper { value: 42 };
+  let reference: *Wrapper = &wrapper;
+  take(reference)
+}
+"#,
+        "E3001",
+        "mismatched types",
+    );
+}
+
+#[test]
+fn a_custom_deref_coercion_in_a_constant_reports_e4017() {
+    reject(
+        "deref-coercion-const",
+        r#"struct Wrapper { value: i32 }
+impl Deref for Wrapper {
+  type Target = i32;
+  func deref(self: *Wrapper) -> *i32 { &(*self).value }
+}
+const func take(value: *i32) -> i32 { *value }
+static WRAPPER: Wrapper = Wrapper { value: 41 };
+const VALUE: i32 = take(&WRAPPER);
+"#,
+        "E4017",
+        "a constant context cannot use a custom protocol",
+    );
+}
+
+#[test]
+fn a_box_deref_coercion_is_accepted() {
+    let file = SourceFile::new(
+        "box-deref-coercion",
+        r#"use std::boxed::Box;
+
+func take(value: *i32) -> i32 { *value }
+
+func main() -> i32 {
+  let boxed = match Box::new(42) {
+    Result::Ok(value) => value,
+    Result::Err(_) => { return 1; }
+  };
+  let reference: *Box<i32> = &boxed;
+  take(reference)
+}
+"#,
+    );
+    let output = file.check();
+    assert!(
+        output.status.success(),
+        "a Box deref coercion must be accepted: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

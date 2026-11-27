@@ -182,3 +182,52 @@ fn nested_protocol_views_keep_the_outer_loan() {
     let fixture = check_errors(&source);
     fixture.expect("E5002", "because it is borrowed");
 }
+
+#[test]
+fn a_deref_coercion_view_keeps_the_owner_borrowed() {
+    let source = format!(
+        "{WRAPPER_MUT} func identity(value: *i32) -> *i32 {{ value }} \
+         func f() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 1 }}; \
+             let reference: *Wrapper = &wrapper; \
+             let view: *i32 = identity(reference); \
+             let moved = wrapper; \
+             *view + moved.value \
+         }}"
+    );
+    let fixture = check_errors(&source);
+    fixture.expect("E5002", "because it is borrowed");
+}
+
+#[test]
+fn an_exclusive_deref_coercion_conflicts_with_reading_the_owner() {
+    let source = format!(
+        "{WRAPPER_MUT} func identity(value: *mut i32) -> *mut i32 {{ value }} \
+         func f() -> i32 {{ \
+             let mut wrapper = Wrapper {{ value: 1 }}; \
+             let reference: *mut Wrapper = &mut wrapper; \
+             let view: *mut i32 = identity(reference); \
+             let read = wrapper.value; \
+             *view = read; \
+             wrapper.value \
+         }}"
+    );
+    let fixture = check_errors(&source);
+    fixture.expect("E5007", "exclusively borrowed");
+}
+
+#[test]
+fn a_released_deref_coercion_does_not_keep_the_owner_borrowed() {
+    let source = format!(
+        "{WRAPPER_MUT} func identity(value: *i32) -> *i32 {{ value }} \
+         func f() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 1 }}; \
+             let reference: *Wrapper = &wrapper; \
+             let view: *i32 = identity(reference); \
+             let read = *view; \
+             let moved = wrapper; \
+             read + moved.value \
+         }}"
+    );
+    check_clean(&source);
+}

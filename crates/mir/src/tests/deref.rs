@@ -456,3 +456,223 @@ fn plain_reference_and_raw_dereferences_emit_no_protocol_call() {
         "built-in dereferences must not lower to protocol calls"
     );
 }
+
+const COERCIBLE_WRAPPER: &str = "\
+struct Wrapper { value: i32 } \
+impl Deref for Wrapper { \
+    type Target = i32; \
+    func deref(self: *Wrapper) -> *i32 { &(*self).value } \
+}";
+
+#[test]
+fn an_argument_deref_coercion_calls_deref_once() {
+    let source = format!(
+        "{COERCIBLE_WRAPPER} func take(value: *i32) -> i32 {{ *value }} \
+         func main() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 42 }}; \
+             let reference: *Wrapper = &wrapper; \
+             take(reference) \
+         }}"
+    );
+    let (fixture, hir, mir) = lower_clean(&source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    assert_eq!(
+        values
+            .iter()
+            .filter(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref"))
+            .count(),
+        1,
+        "the coercion calls Deref::deref exactly once"
+    );
+    let (_, rvalue) = values
+        .iter()
+        .find(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "take"))
+        .copied()
+        .expect("the callee receives the coerced reference");
+    let Rvalue::Call { args, .. } = rvalue else {
+        panic!("the callee is a call");
+    };
+    let crate::operand::Operand::Copy(argument) = &args[0] else {
+        panic!("the coerced argument is a reference copy");
+    };
+    let expected = hir
+        .ty_ctxt()
+        .ref_ty_with(seal_ty::RefKind::Shared, i32_type(&hir));
+    assert_eq!(body.local(argument.expect_local()).ty, expected);
+}
+
+#[test]
+fn a_deref_coercion_chain_calls_each_step_once() {
+    let source = "\
+        struct Inner { value: i32 } \
+        impl Deref for Inner { \
+            type Target = i32; \
+            func deref(self: *Inner) -> *i32 { &(*self).value } \
+        } \
+        struct Middle { inner: Inner } \
+        impl Deref for Middle { \
+            type Target = Inner; \
+            func deref(self: *Middle) -> *Inner { &(*self).inner } \
+        } \
+        struct Outer { middle: Middle } \
+        impl Deref for Outer { \
+            type Target = Middle; \
+            func deref(self: *Outer) -> *Middle { &(*self).middle } \
+        } \
+        func take(value: *i32) -> i32 { *value } \
+        func main() -> i32 { \
+            let outer = Outer { middle: Middle { inner: Inner { value: 42 } } }; \
+            let reference: *Outer = &outer; \
+            take(reference) \
+        }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    assert_eq!(
+        values
+            .iter()
+            .filter(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref"))
+            .count(),
+        3,
+        "each protocol step runs exactly once"
+    );
+}
+
+#[test]
+fn a_trait_object_deref_coercion_emits_the_unsize_once() {
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; } \
+        struct Circle { radius: i32 } \
+        impl Shape for Circle { func area(self: *Self) -> i32 { (*self).radius } } \
+        struct Holder { circle: Circle } \
+        impl Deref for Holder { \
+            type Target = Circle; \
+            func deref(self: *Holder) -> *Circle { &(*self).circle } \
+        } \
+        func take(shape: *dyn Shape) -> i32 { shape.area() } \
+        func main() -> i32 { \
+            let holder = Holder { circle: Circle { radius: 42 } }; \
+            let reference: *Holder = &holder; \
+            take(reference) \
+        }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    assert_eq!(
+        values
+            .iter()
+            .filter(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref"))
+            .count(),
+        1
+    );
+    let unsizes: Vec<_> = values
+        .iter()
+        .filter_map(|(_, rvalue)| match rvalue {
+            Rvalue::MakeTraitObject {
+                source_ty,
+                target_ty,
+                ..
+            } => Some((*source_ty, *target_ty)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unsizes.len(), 1, "the final unsize runs exactly once");
+    let (source_ty, target_ty) = unsizes[0];
+    assert!(matches!(
+        hir.ty_ctxt().kind(source_ty),
+        seal_ty::TyKind::Ref { pointee, .. }
+            if matches!(hir.ty_ctxt().kind(pointee), seal_ty::TyKind::Adt { .. })
+    ));
+    assert!(matches!(
+        hir.ty_ctxt().kind(target_ty),
+        seal_ty::TyKind::Ref { pointee, .. }
+            if matches!(hir.ty_ctxt().kind(pointee), seal_ty::TyKind::Dyn { .. })
+    ));
+}
+
+#[test]
+fn a_plain_reference_deref_coercion_emits_no_call() {
+    let source = "\
+        func take(value: *i32) -> i32 { *value } \
+        func main() -> i32 { \
+            let value = 42; \
+            let reference: *i32 = &value; \
+            let double: **i32 = &reference; \
+            take(double) \
+        }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    assert!(
+        values
+            .iter()
+            .all(|(_, rvalue)| !is_call(&fixture, &hir, rvalue, "deref")),
+        "a plain reference peel needs no protocol call"
+    );
+    let (_, rvalue) = values
+        .iter()
+        .find(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "take"))
+        .copied()
+        .expect("the callee receives the peeled reference");
+    let Rvalue::Call { args, .. } = rvalue else {
+        panic!("the callee is a call");
+    };
+    let crate::operand::Operand::Copy(argument) = &args[0] else {
+        panic!("the peeled argument is a reference copy");
+    };
+    let expected = hir
+        .ty_ctxt()
+        .ref_ty_with(seal_ty::RefKind::Shared, i32_type(&hir));
+    assert_eq!(body.local(argument.expect_local()).ty, expected);
+    assert!(
+        values.iter().any(|(_, rvalue)| {
+            matches!(
+                rvalue,
+                Rvalue::Use(crate::operand::Operand::Copy(place)) if place.is_deref()
+            )
+        }),
+        "the coercion copies the inner reference value"
+    );
+}
+
+fn i32_type(hir: &seal_hir::Hir) -> seal_ty::TyId {
+    hir.ty_ctxt()
+        .lookup(seal_ty::TyKind::Int(seal_ty::IntTy::I32))
+        .expect("i32 is interned")
+}
+
+#[test]
+fn a_custom_dst_deref_coercion_emits_the_unsize_once() {
+    let source = "\
+        struct SliceBox<T: ?Sized> { head: i32, tail: T } \
+        struct Holder { inner: SliceBox<[i32; 3]> } \
+        impl Deref for Holder { \
+            type Target = SliceBox<[i32; 3]>; \
+            func deref(self: *Holder) -> *SliceBox<[i32; 3]> { &(*self).inner } \
+        } \
+        func take(value: *SliceBox<[i32]>) -> i32 { (*value).head } \
+        func main() -> i32 { \
+            let holder = Holder { inner: SliceBox { head: 42, tail: [1, 2, 3] } }; \
+            let reference: *Holder = &holder; \
+            take(reference) \
+        }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    assert_eq!(
+        values
+            .iter()
+            .filter(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        values
+            .iter()
+            .filter(|(_, rvalue)| matches!(rvalue, Rvalue::MakeUnsized { .. }))
+            .count(),
+        1,
+        "the final structural unsize runs exactly once"
+    );
+}

@@ -221,6 +221,64 @@ The chain obeys the same 16-step limit and cycle rule as method autoderef
 (`E3132`). A member that no layer declares reports `E2007` naming the innermost
 type, or `E3015` when the base cannot have fields at all.
 
+## Deref coercions
+
+A checked reference to a `Deref` implementor coerces to a reference to its
+target when an expected type requires it. `*T` becomes `*U` when the chain from
+`T` reaches `U`, and `*mut T` becomes `*mut U` through `DerefMut`:
+
+```seal
+struct Wrapper { value: i32 }
+impl Deref for Wrapper {
+  type Target = i32;
+  func deref(self: *Wrapper) -> *i32 { &(*self).value }
+}
+
+func read(value: *i32) -> i32 { *value }
+
+func main() -> i32 {
+  let wrapper = Wrapper { value: 42 };
+  let reference: *Wrapper = &wrapper;
+  read(reference)          // calls Deref::deref, then read
+}
+```
+
+The search uses the same chain as method calls and field access. Each protocol
+step runs exactly once, in order: it borrows the current pointee, and its result
+becomes the next reference. A plain checked-reference layer is peeled without a
+call, so `**T` coerces to `*T`. The chain is bounded at 16 steps, and a cycle is
+`E3132`.
+
+The chain may end with the existing unsizing conversions. A reference to a
+`Deref` target can become a trait object or a custom DST pointer:
+
+```seal
+trait Measured { func measure(self: *Self) -> i32; }
+struct Measure { value: i32 }
+impl Measured for Measure {
+  func measure(self: *Self) -> i32 { (*self).value }
+}
+
+func read(value: *dyn Measured) -> i32 { value.measure() }
+
+func main() -> i32 {
+  let boxed = Box::new(Measure { value: 42 })?;
+  let reference: *Box<Measure> = &boxed;
+  read(reference)          // Deref::deref, then the trait-object unsize
+}
+```
+
+Both references must have the same kind. A shared source never becomes `*mut`;
+write `&*pointer` to reborrow an exclusive pointer as shared before coercing.
+The conversion is reference-to-reference only, so an owned `Box<T>` never
+becomes `*T` without an explicit borrow. A chain that ends on a different type
+is the ordinary `E3001` mismatch.
+
+Coercions apply wherever an expected type is checked: call arguments, return
+values, `let` annotations, struct fields, and the tail of a block. In a constant
+context, a coercion that needs a protocol step is rejected with `E4017`, or
+`E4021` inside a `const func`.
+
 ## Standard implementations
 
 `Box<T, A>` implements both protocols:

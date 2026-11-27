@@ -1,8 +1,8 @@
-//! The explicit `*` operator through the `Deref` protocols.
+//! The `Deref` protocols in `*` expressions, autoderef, and coercion sites.
 
 use seal_ty::RefKind;
 
-use crate::{DerefStep, MethodKind, PlaceProjection, ReceiverAdjust};
+use crate::{Coercion, DerefStep, MethodKind, PlaceProjection, ReceiverAdjust};
 
 use super::support::{
     check_clean, check_errors, expr_ty, function, statements, tail, ty_text_with,
@@ -62,6 +62,28 @@ struct Outer { middle: Middle } \
 impl Deref for Outer { \
     type Target = Middle; \
     func deref(self: *Outer) -> *Middle { &(*self).middle } \
+}";
+
+const SHAPE: &str = "\
+trait Shape { func area(self: *Self) -> i32; } \
+struct Circle { radius: i32 } \
+impl Shape for Circle { \
+    func area(self: *Self) -> i32 { (*self).radius } \
+}";
+
+const HOLDER_SHAPE: &str = "\
+struct Holder { circle: Circle } \
+impl Deref for Holder { \
+    type Target = Circle; \
+    func deref(self: *Holder) -> *Circle { &(*self).circle } \
+}";
+
+const SLICE_BOX: &str = "\
+struct SliceBox<T: ?Sized> { head: i32, tail: T } \
+struct SliceHolder { inner: SliceBox<[i32; 3]> } \
+impl Deref for SliceHolder { \
+    type Target = SliceBox<[i32; 3]>; \
+    func deref(self: *SliceHolder) -> *SliceBox<[i32; 3]> { &(*self).inner } \
 }";
 
 #[test]
@@ -904,4 +926,352 @@ fn a_union_write_through_deref_clears_the_active_field_proof() {
         }";
     let (fixture, _, _) = check_errors(source);
     fixture.expect("E3110", "not the proven active union field");
+}
+
+/// Returns the first argument of the call in a function's tail position.
+fn call_argument(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir::HirExprId {
+    match hir.expr(tail(hir, body)).kind {
+        seal_hir::ExprKind::Call { ref args, .. } => args[0],
+        ref other => panic!("the tail is a call, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_argument_coerces_through_one_deref_step() {
+    let source = format!(
+        "{WRAPPER} func take(value: *i32) -> i32 {{ *value }} \
+         func main() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 42 }}; \
+             let reference: *Wrapper = &wrapper; \
+             take(reference) \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let argument = call_argument(&hir, body);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, argument)),
+        "*i32"
+    );
+    let coercion = results
+        .deref_coercion(argument)
+        .expect("the argument coerces through Deref");
+    assert_eq!(ty_text_with(&fixture, &hir, coercion.source), "*Wrapper");
+    assert_eq!(ty_text_with(&fixture, &hir, coercion.intermediate), "*i32");
+    assert_eq!(ty_text_with(&fixture, &hir, coercion.target), "*i32");
+    assert_eq!(coercion.steps.len(), 1);
+    assert!(matches!(
+        coercion.steps[0],
+        DerefStep::Protocol(ref call)
+            if call.method.receiver_adjust == ReceiverAdjust::SharedBorrow
+    ));
+    assert!(coercion.unsize.is_none());
+}
+
+#[test]
+fn an_exclusive_argument_coerces_through_deref_mut() {
+    let source = format!(
+        "{WRAPPER_MUT} func take(value: *mut i32) -> i32 {{ *value }} \
+         func main() -> i32 {{ \
+             let mut wrapper = Wrapper {{ value: 42 }}; \
+             let reference: *mut Wrapper = &mut wrapper; \
+             take(reference) \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let argument = call_argument(&hir, body);
+    let coercion = results
+        .deref_coercion(argument)
+        .expect("the argument coerces through DerefMut");
+    assert!(matches!(
+        coercion.steps.as_slice(),
+        [DerefStep::Protocol(call)]
+            if call.method.receiver_adjust == ReceiverAdjust::ExclusiveBorrow
+    ));
+    assert_eq!(
+        ty_text_with(&fixture, &hir, coercion.intermediate),
+        "*mut i32"
+    );
+}
+
+#[test]
+fn a_coercion_chain_records_every_step() {
+    let source = "\
+        struct Inner { value: i32 } \
+        impl Deref for Inner { \
+            type Target = i32; \
+            func deref(self: *Inner) -> *i32 { &(*self).value } \
+        } \
+        struct Middle { inner: Inner } \
+        impl Deref for Middle { \
+            type Target = Inner; \
+            func deref(self: *Middle) -> *Inner { &(*self).inner } \
+        } \
+        struct Outer { middle: Middle } \
+        impl Deref for Outer { \
+            type Target = Middle; \
+            func deref(self: *Outer) -> *Middle { &(*self).middle } \
+        } \
+        func take(value: *i32) -> i32 { *value } \
+        func main() -> i32 { \
+            let outer = Outer { middle: Middle { inner: Inner { value: 42 } } }; \
+            let reference: *Outer = &outer; \
+            take(reference) \
+        }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let coercion = results
+        .deref_coercion(call_argument(&hir, body))
+        .expect("the chain coerces");
+    assert_eq!(coercion.steps.len(), 3);
+    assert!(
+        coercion
+            .steps
+            .iter()
+            .all(|step| matches!(step, DerefStep::Protocol(_)))
+    );
+    assert_eq!(ty_text_with(&fixture, &hir, coercion.intermediate), "*i32");
+}
+
+#[test]
+fn a_coercion_composes_with_trait_object_unsizing() {
+    let source = format!(
+        "{SHAPE} {HOLDER_SHAPE} \
+         func take(shape: *dyn Shape) -> i32 {{ shape.area() }} \
+         func main() -> i32 {{ \
+             let holder = Holder {{ circle: Circle {{ radius: 42 }} }}; \
+             let reference: *Holder = &holder; \
+             take(reference) \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let argument = call_argument(&hir, body);
+    let coercion = results
+        .deref_coercion(argument)
+        .expect("the chain ends in a trait object");
+    assert_eq!(coercion.steps.len(), 1);
+    let Some(Coercion::TraitObject { source, target }) = coercion.unsize else {
+        panic!("the final step is a trait-object unsize");
+    };
+    assert_eq!(ty_text_with(&fixture, &hir, source), "*Circle");
+    assert_eq!(ty_text_with(&fixture, &hir, target), "*dyn Shape");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, argument)),
+        "*dyn Shape"
+    );
+}
+
+#[test]
+fn a_coercion_composes_with_a_custom_dst() {
+    let source = format!(
+        "{SLICE_BOX} \
+         func take(value: *SliceBox<[i32]>) -> i32 {{ (*value).head }} \
+         func main() -> i32 {{ \
+             let holder = SliceHolder {{ inner: SliceBox {{ head: 42, tail: [1, 2, 3] }} }}; \
+             let reference: *SliceHolder = &holder; \
+             take(reference) \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let coercion = results
+        .deref_coercion(call_argument(&hir, body))
+        .expect("the chain ends in a custom DST");
+    assert_eq!(coercion.steps.len(), 1);
+    assert!(matches!(coercion.unsize, Some(Coercion::Unsized { .. })));
+}
+
+#[test]
+fn an_owned_value_does_not_coerce() {
+    let source = format!(
+        "{WRAPPER} func take(value: *i32) -> i32 {{ *value }} \
+         func main() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 42 }}; \
+             take(wrapper) \
+         }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
+fn a_shared_source_does_not_coerce_to_an_exclusive_target() {
+    let source = format!(
+        "{WRAPPER_MUT} func take(value: *mut i32) -> i32 {{ *value }} \
+         func main() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 42 }}; \
+             let reference: *Wrapper = &wrapper; \
+             take(reference) \
+         }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
+fn a_chain_that_stops_on_another_type_is_e3001() {
+    let source = format!("{WRAPPER} func convert(value: *Wrapper) -> *u8 {{ value }}");
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
+fn a_plain_reference_layer_coerces_without_a_protocol_call() {
+    let source = "\
+        func take(value: *i32) -> i32 { *value } \
+        func main() -> i32 { \
+            let value = 42; \
+            let reference: *i32 = &value; \
+            let double: **i32 = &reference; \
+            take(double) \
+        }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let coercion = results
+        .deref_coercion(call_argument(&hir, body))
+        .expect("a plain reference layer coerces");
+    assert_eq!(
+        coercion.steps,
+        [DerefStep::Ref {
+            kind: RefKind::Shared
+        }]
+    );
+}
+
+#[test]
+fn a_direct_object_implementor_wins_over_its_deref_target() {
+    let source = format!(
+        "{SHAPE} {HOLDER_SHAPE} \
+         impl Shape for Holder {{ \
+             func area(self: *Self) -> i32 {{ 7 }} \
+         }} \
+         func take(shape: *dyn Shape) -> i32 {{ shape.area() }} \
+         func main() -> i32 {{ \
+             let holder = Holder {{ circle: Circle {{ radius: 42 }} }}; \
+             let reference: *Holder = &holder; \
+             take(reference) \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let argument = call_argument(&hir, body);
+    assert!(matches!(
+        results.coercion(argument),
+        Some(Coercion::TraitObject { .. })
+    ));
+    assert!(results.deref_coercion(argument).is_none());
+}
+
+#[test]
+fn a_generic_bound_target_coerces() {
+    let source = "\
+        func convert<T: Deref<Target = i32>>(value: *T) -> *i32 { value }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "convert");
+    let value = tail(&hir, body);
+    let coercion = results
+        .deref_coercion(value)
+        .expect("the bound supplies the target");
+    assert_eq!(coercion.steps.len(), 1);
+}
+
+#[test]
+fn an_associated_type_target_normalizes_before_the_coercion() {
+    let source = format!(
+        "{WRAPPER} \
+         trait HasValue {{ type Value; }} \
+         struct Thing {{ tag: i32 }} \
+         impl HasValue for Thing {{ type Value = i32; }} \
+         func convert(value: *Wrapper) -> *<Thing as HasValue>::Value {{ value }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "convert");
+    let coercion = results
+        .deref_coercion(tail(&hir, body))
+        .expect("the associated type normalizes to i32");
+    assert_eq!(coercion.steps.len(), 1);
+}
+
+#[test]
+fn a_cyclic_coercion_chain_is_e3132() {
+    let source = "\
+        struct Wrapper { value: i32 } \
+        impl Deref for Wrapper { \
+            type Target = Wrapper; \
+            func deref(self: *Wrapper) -> *Wrapper { self } \
+        } \
+        func convert(value: *Wrapper) -> *i32 { value }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3132", "does not terminate while coercing");
+}
+
+#[test]
+fn a_coercion_chain_over_the_limit_is_e3132() {
+    let mut source = String::new();
+    for index in 0..17 {
+        let target = if index == 16 {
+            "i32".to_owned()
+        } else {
+            format!("W{}", index + 1)
+        };
+        source.push_str(&format!(
+            "struct W{index} {{ value: {target} }} \
+             impl Deref for W{index} {{ \
+                 type Target = {target}; \
+                 func deref(self: *W{index}) -> *{target} {{ &(*self).value }} \
+             }} "
+        ));
+    }
+    source.push_str("func convert(value: *W0) -> *i32 { value }");
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3132", "exceeds 16 steps while coercing");
+}
+
+#[test]
+fn a_deref_coercion_is_rejected_in_a_constant_initializer() {
+    let source = format!(
+        "{WRAPPER} const func take(value: *i32) -> i32 {{ *value }} \
+         static WRAPPER: Wrapper = Wrapper {{ value: 41 }}; \
+         const VALUE: i32 = take(&WRAPPER);"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E4017", "cannot use a custom protocol");
+}
+
+#[test]
+fn a_deref_coercion_is_rejected_in_a_const_function() {
+    let source = format!(
+        "{WRAPPER} const func take(value: *i32) -> i32 {{ *value }} \
+         const func read(value: *Wrapper) -> i32 {{ take(value) }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E4021", "cannot use a custom protocol");
+}
+
+#[test]
+fn a_coercion_at_a_let_annotation_records_the_target_type() {
+    let source = format!(
+        "{WRAPPER} func main() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 42 }}; \
+             let reference: *Wrapper = &wrapper; \
+             let view: *i32 = reference; \
+             *view \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let statement = statements(&hir, body)[2];
+    let seal_hir::StmtKind::Let {
+        init: Some(init), ..
+    } = hir.stmt(statement).kind
+    else {
+        panic!("expected an initialized local");
+    };
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, init)),
+        "*i32"
+    );
+    assert!(results.deref_coercion(init).is_some());
 }

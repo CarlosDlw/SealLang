@@ -13,13 +13,14 @@
 //! compatible; otherwise they fall back to `i32` and `f64`. Suffixed literals
 //! take their suffix, and an out-of-range literal is `E3009`.
 //!
-//! There is one implicit conversion: a thin pointer to a concrete value may
-//! coerce to a trait-object pointer at a coercion site. Two distinct scalar
-//! types never match (decision D12 of the memory model), and `!` is the only
-//! type that fits any expected type because an expression of type `!` never
-//! produces a value. Conditions must be `bool`, values stored in locals,
-//! parameters, and return positions must be `Sized`, and assignments require a
-//! mutable local.
+//! Implicit conversions at a coercion site are pointer unsizing (trait objects
+//! and custom DSTs), reference deref coercions, a safe function pointer to an
+//! `unsafe` one, and a closure without captures to a function pointer. Two
+//! distinct scalar types never match (decision D12 of the memory model), and
+//! `!` is the only type that fits any expected type because an expression of
+//! type `!` never produces a value. Conditions must be `bool`, values stored in
+//! locals, parameters, and return positions must be `Sized`, and assignments
+//! require a mutable local.
 //!
 //! # Definite initialization
 //!
@@ -45,10 +46,10 @@ mod results;
 mod tests;
 
 pub use results::{
-    BindingMode, CaptureInfo, CaptureStorage, ClosureInfo, Coercion, DerefStep, IndexProtocol,
-    IterationProtocol, MethodKind, PlaceProjection, PlaceRoot, ProtocolCall, ReceiverAdjust,
-    ReceiverForm, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature, TryCall, TryExpression,
-    TypeckResults,
+    BindingMode, CaptureInfo, CaptureStorage, ClosureInfo, Coercion, DerefCoercion, DerefStep,
+    IndexProtocol, IterationProtocol, MethodKind, PlaceProjection, PlaceRoot, ProtocolCall,
+    ReceiverAdjust, ReceiverForm, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature, TryCall,
+    TryExpression, TypeckResults,
 };
 
 use seal_diagnostics::DiagCtxt;

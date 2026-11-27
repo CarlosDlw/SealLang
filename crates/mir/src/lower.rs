@@ -18,8 +18,9 @@ use seal_methods::{IntrinsicOp, MethodId, MethodOwner};
 use seal_span::Span;
 use seal_ty::{ClosureKind, Instance, ParamEnv, RefKind, SubstsId, TyId, TyKind};
 use seal_typeck::{
-    CaptureStorage, Coercion, DerefStep, IndexProtocol, MethodKind, PlaceProjection, ProtocolCall,
-    ReceiverAdjust, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature, TypeckResults,
+    CaptureStorage, Coercion, DerefCoercion, DerefStep, IndexProtocol, MethodKind, PlaceProjection,
+    ProtocolCall, ReceiverAdjust, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature,
+    TypeckResults,
 };
 
 use crate::body::{BasicBlock, Body, BodyKind, LocalDecl, LocalKind};
@@ -188,6 +189,13 @@ impl<'a> TypeckView<'a> {
         self.body
             .coercion(expr)
             .or_else(|| self.declarations.coercion(expr))
+    }
+
+    fn deref_coercion(&self, expr: HirExprId) -> Option<DerefCoercion> {
+        self.body
+            .deref_coercion(expr)
+            .or_else(|| self.declarations.deref_coercion(expr))
+            .cloned()
     }
 
     fn cast_kind(&self, expr: HirExprId) -> Option<seal_ty::CastKind> {
@@ -784,7 +792,101 @@ impl<'a> BodyLowering<'a> {
             self.lower_coerced_expr_into(expr, coercion, dest);
             return;
         }
+        if let Some(coercion) = self.typeck.deref_coercion(expr) {
+            self.lower_deref_coercion_into(expr, &coercion, dest);
+            return;
+        }
         self.lower_expr_into_uncoerced(expr, dest);
+    }
+
+    /// Lowers a recorded deref coercion.
+    ///
+    /// The source is lowered with its natural reference type into a temporary.
+    /// Each plain peel reads the next reference value; each protocol step calls
+    /// `Deref` or `DerefMut` with the current pointee place and keeps the
+    /// returned reference. The optional final unsize converts the last
+    /// reference into the expected trait object or custom DST.
+    fn lower_deref_coercion_into(
+        &mut self,
+        expr: HirExprId,
+        coercion: &DerefCoercion,
+        dest: Option<Place>,
+    ) {
+        let span = self.hir.expr(expr).span;
+        let source_place = self.new_temp(coercion.source, span);
+        self.lower_expr_into_uncoerced(expr, Some(source_place.clone()));
+
+        let mut current = source_place;
+        let mut current_owned = match self.hir.ty_ctxt().ref_parts(coercion.source) {
+            Some((_, pointee)) => pointee,
+            None => panic!("a deref coercion source is a reference; this is a compiler bug"),
+        };
+        for step in &coercion.steps {
+            match step {
+                DerefStep::Ref { .. } => {
+                    // The current value refers to a reference value; reading that
+                    // place yields the inner reference itself.
+                    current_owned = match self.hir.ty_ctxt().ref_parts(current_owned) {
+                        Some((_, pointee)) => pointee,
+                        None => panic!(
+                            "a deref coercion peel step starts at a reference; this is a compiler bug"
+                        ),
+                    };
+                    current = current.deref();
+                }
+                DerefStep::Protocol(call) => {
+                    let receiver = self.lower_place_receiver(
+                        current.deref(),
+                        current_owned,
+                        &call.method,
+                        span,
+                    );
+                    let destination = self.new_temp(call.method.ret_ty, span);
+                    self.lower_protocol_call(
+                        call,
+                        receiver,
+                        Vec::new(),
+                        vec![span],
+                        Some(destination.clone()),
+                        span,
+                    );
+                    current_owned = match self.hir.ty_ctxt().ref_parts(call.method.ret_ty) {
+                        Some((_, target)) => target,
+                        None => panic!(
+                            "a protocol dereference returns a reference; this is a compiler bug"
+                        ),
+                    };
+                    current = destination;
+                }
+            }
+        }
+
+        let dest = dest.unwrap_or_else(|| self.new_temp(coercion.target, span));
+        let source = self.place_operand(current, coercion.intermediate);
+        match &coercion.unsize {
+            None => self.assign_operand(dest, source, span),
+            Some(Coercion::TraitObject { .. }) => self.assign_rvalue(
+                dest,
+                Rvalue::MakeTraitObject {
+                    source,
+                    source_ty: coercion.intermediate,
+                    target_ty: coercion.target,
+                },
+                span,
+            ),
+            Some(Coercion::Unsized { .. }) => self.assign_rvalue(
+                dest,
+                Rvalue::MakeUnsized {
+                    source,
+                    source_ty: coercion.intermediate,
+                    target_ty: coercion.target,
+                },
+                span,
+            ),
+            Some(other) => panic!(
+                "a deref coercion's final step is an unsizing conversion, found {other:?}; this is a compiler bug"
+            ),
+        }
     }
 
     /// Lowers an expression whose type checker result selected a coercion.
@@ -2979,7 +3081,7 @@ impl<'a> BodyLowering<'a> {
         };
         let ty = self.expr_ty(expr);
 
-        if self.typeck.coercion(expr).is_some() {
+        if self.typeck.coercion(expr).is_some() || self.typeck.deref_coercion(expr).is_some() {
             let temporary = self.new_temp(ty, span);
             self.lower_expr_into(expr, Some(temporary.clone()));
             return self.place_operand(temporary, ty);

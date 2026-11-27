@@ -109,3 +109,58 @@ test func a_mutable_reference_deref_writes_a_tuple_field() {
   pointer.0 += 2;
   assert(pair.0 == 42);
 }
+
+func read_pointer(value: *i32) -> i32 { *value }
+
+func write_pointer(value: *mut i32) { *value = 42; }
+
+trait Measured { func measure(self: *Self) -> i32; }
+
+struct Measure { value: i32 }
+
+impl Measured for Measure {
+  func measure(self: *Self) -> i32 { (*self).value }
+}
+
+func read_measured(value: *dyn Measured) -> i32 { value.measure() }
+
+test func a_box_reference_coerces_to_the_value_pointer() {
+  let boxed = match Box::new(41) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  let reference: *Box<i32> = &boxed;
+  assert(read_pointer(reference) == 41);
+}
+
+test func a_mutable_box_reference_coerces_to_the_mutable_value_pointer() {
+  let mut boxed = match Box::new(41) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  let reference: *mut Box<i32> = &mut boxed;
+  write_pointer(reference);
+  assert(*boxed == 42);
+}
+
+test func nested_boxes_coerce_through_every_deref_step() {
+  let inner = match Box::new(42) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  let outer = match Box::new(inner) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  let reference: *Box<Box<i32>> = &outer;
+  assert(read_pointer(reference) == 42);
+}
+
+test func a_box_reference_coerces_to_a_trait_object() {
+  let boxed = match Box::new(Measure { value: 42 }) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  let reference: *Box<Measure> = &boxed;
+  assert(read_measured(reference) == 42);
+}

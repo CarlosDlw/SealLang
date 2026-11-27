@@ -265,6 +265,27 @@ pub enum Coercion {
     },
 }
 
+/// One reference-to-reference conversion performed through `Deref`.
+///
+/// The chain starts at the pointee of `source` and produces, step by step, the
+/// reference `intermediate`. Every produced reference has the target's kind, so
+/// a shared source never becomes `*mut`. `unsize` is the optional final
+/// trait-object or custom-DST conversion applied to `intermediate`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerefCoercion {
+    /// The source reference type.
+    pub source: TyId,
+    /// The reference type produced by the chain, before any final unsize.
+    pub intermediate: TyId,
+    /// The expected reference type.
+    pub target: TyId,
+    /// The ordered reference peels and protocol calls.
+    pub steps: Vec<DerefStep>,
+    /// The final unsizing conversion, when the chain's pointee is not the
+    /// expected pointee.
+    pub unsize: Option<Coercion>,
+}
+
 /// How a closure environment stores one captured value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CaptureStorage {
@@ -614,6 +635,7 @@ pub struct TypeckResults {
     instantiations: FxHashMap<HirExprId, Instance>,
     function_addresses: FxHashMap<HirExprId, Instance>,
     coercions: FxHashMap<HirExprId, Coercion>,
+    deref_coercions: FxHashMap<HirExprId, DerefCoercion>,
     casts: FxHashMap<HirExprId, CastKind>,
     offset_paths: FxHashMap<HirExprId, Vec<usize>>,
     closure_info: FxHashMap<DefId, ClosureInfo>,
@@ -700,6 +722,11 @@ impl TypeckResults {
         self.coercions.get(&expr).copied()
     }
 
+    /// Returns the deref coercion applied to `expr`, if any.
+    pub fn deref_coercion(&self, expr: HirExprId) -> Option<&DerefCoercion> {
+        self.deref_coercions.get(&expr)
+    }
+
     /// Returns the conversion selected for a cast expression.
     pub fn cast_kind(&self, expr: HirExprId) -> Option<CastKind> {
         self.casts.get(&expr).copied()
@@ -755,6 +782,7 @@ impl TypeckResults {
         self.instantiations.extend(other.instantiations);
         self.function_addresses.extend(other.function_addresses);
         self.coercions.extend(other.coercions);
+        self.deref_coercions.extend(other.deref_coercions);
         self.casts.extend(other.casts);
         self.offset_paths.extend(other.offset_paths);
         self.closure_info.extend(other.closure_info);
@@ -793,6 +821,7 @@ impl TypeckResults {
             instantiations: FxHashMap::default(),
             function_addresses: FxHashMap::default(),
             coercions: FxHashMap::default(),
+            deref_coercions: FxHashMap::default(),
             casts: FxHashMap::default(),
             offset_paths: FxHashMap::default(),
             closure_info: FxHashMap::default(),
@@ -851,6 +880,10 @@ impl TypeckResults {
 
     pub(crate) fn record_coercion(&mut self, expr: HirExprId, coercion: Coercion) {
         self.coercions.insert(expr, coercion);
+    }
+
+    pub(crate) fn record_deref_coercion(&mut self, expr: HirExprId, coercion: DerefCoercion) {
+        self.deref_coercions.insert(expr, coercion);
     }
 
     pub(crate) fn record_cast(&mut self, expr: HirExprId, kind: CastKind) {

@@ -1,9 +1,13 @@
 //! Implicit coercions applied at expected-type boundaries.
 //!
-//! Two coercions exist:
+//! Four coercions exist:
 //!
 //! - `*S` becomes `*dyn Trait` when `S` implements the trait, and `*mut S`
 //!   becomes `*mut dyn Trait` under the same condition;
+//! - `*S` becomes a pointer to a custom DST when the structural unsizing rule
+//!   accepts the pair;
+//! - a reference becomes another reference through `Deref`, optionally ending in
+//!   one of the two unsizing conversions above;
 //! - a safe `func(...)` becomes an `unsafe func(...)` with the same signature.
 //!
 //! The source and target reference kinds must match. A trait-object coercion is
@@ -13,13 +17,14 @@
 
 use seal_error_codes as codes;
 use seal_hir::HirExprId;
-use seal_ty::{TraitRef, TyKind};
+use seal_ty::{RefKind, TraitRef, TyKind};
 
 use super::Checker;
 use super::PlaceMode;
+use super::deref::{DerefResolution, MAX_AUTODEREF_STEPS};
 use super::flow::Flow;
 use super::trait_solver::Proof;
-use crate::results::Coercion;
+use crate::results::{Coercion, DerefCoercion, DerefStep};
 
 impl Checker<'_> {
     /// Checks `expr` against `expected`, applying a trait-object coercion when
@@ -90,18 +95,22 @@ impl Checker<'_> {
         found: seal_ty::TyId,
         expected: seal_ty::TyId,
     ) -> seal_ty::TyId {
-        if let Some(pointee) = self.custom_dst_pointee(expected) {
-            return self.coerce_to_custom_dst(expr, found, expected, pointee);
+        match self.coerce_deref(expr, found, expected) {
+            Ok(true) => {
+                self.results.record_expr(expr, expected);
+                return expected;
+            }
+            Err(()) => {
+                self.results.record_expr(expr, self.error_ty());
+                return self.error_ty();
+            }
+            Ok(false) => {}
+        }
+        if self.custom_dst_pointee(expected).is_some() {
+            return self.coerce_to_custom_dst(expr, found, expected);
         }
         match self.coerce_to_trait_object(expr, found, expected) {
             Ok(true) => {
-                self.results.record_coercion(
-                    expr,
-                    Coercion::TraitObject {
-                        source: found,
-                        target: expected,
-                    },
-                );
                 self.results.record_expr(expr, expected);
                 expected
             }
@@ -149,7 +158,305 @@ impl Checker<'_> {
         }
     }
 
-    /// Attempts to coerce `source` to `target`.
+    /// Attempts a reference-to-reference deref coercion.
+    ///
+    /// `Ok(true)` means the chain was found, proved, and recorded. `Ok(false)`
+    /// means no chain applies, so the other coercions or the ordinary mismatch
+    /// decide the pair. `Err(())` means a cycle or limit was reported.
+    ///
+    /// Every layer must have the target's reference kind. A source pointee that
+    /// the direct unsizing coercion already accepts keeps that shorter path, so
+    /// an implementor of the object trait wins over its `Deref` target.
+    fn coerce_deref(
+        &mut self,
+        expr: HirExprId,
+        source: seal_ty::TyId,
+        target: seal_ty::TyId,
+    ) -> Result<bool, ()> {
+        let span = self.hir.expr(expr).span;
+        let (source_kind, source_pointee, target_kind, target_pointee) = {
+            let tcx = self.hir.ty_ctxt();
+            let (Some((source_kind, source_pointee)), Some((target_kind, target_pointee))) =
+                (tcx.ref_parts(source), tcx.ref_parts(target))
+            else {
+                return Ok(false);
+            };
+            (source_kind, source_pointee, target_kind, target_pointee)
+        };
+        if source_kind != target_kind || self.direct_unsize_applies(source, target) {
+            return Ok(false);
+        }
+
+        let mut current = self.resolve_deep(source_pointee);
+        let mut steps = Vec::new();
+        let mut seen = vec![current];
+        let mut protocol = false;
+        loop {
+            if !steps.is_empty() && current == target_pointee {
+                return self.finish_deref_coercion(
+                    expr,
+                    DerefCoercion {
+                        source,
+                        intermediate: self.hir.ty_ctxt().ref_ty_with(target_kind, current),
+                        target,
+                        steps,
+                        unsize: None,
+                    },
+                    protocol,
+                    span,
+                );
+            }
+            if !steps.is_empty() && self.can_unsize_now(current, target) {
+                let intermediate = self.hir.ty_ctxt().ref_ty_with(target_kind, current);
+                if let Some(unsize) = self.plan_deref_unsize(intermediate, target, span)? {
+                    return self.finish_deref_coercion(
+                        expr,
+                        DerefCoercion {
+                            source,
+                            intermediate,
+                            target,
+                            steps,
+                            unsize: Some(unsize),
+                        },
+                        protocol,
+                        span,
+                    );
+                }
+            }
+            if steps.len() >= MAX_AUTODEREF_STEPS {
+                self.report_coercion_limit(source, source_pointee, &steps, target, span);
+                return Err(());
+            }
+            let layer = match self.hir.ty_ctxt().kind(current) {
+                TyKind::Ref { kind, pointee } => Some((kind, pointee)),
+                _ => None,
+            };
+            if let Some((kind, pointee)) = layer {
+                if kind != target_kind {
+                    return Ok(false);
+                }
+                let pointee = self.resolve_deep(pointee);
+                if seen.contains(&pointee) {
+                    self.report_coercion_cycle(source, source_pointee, &steps, target, span);
+                    return Err(());
+                }
+                seen.push(pointee);
+                steps.push(DerefStep::Ref { kind });
+                current = pointee;
+                continue;
+            }
+            match self.resolve_deref(current, target_kind == RefKind::Exclusive, span) {
+                DerefResolution::Found(resolved) => {
+                    let next = self.resolve_deep(resolved.target);
+                    if seen.contains(&next) {
+                        self.report_coercion_cycle(source, source_pointee, &steps, target, span);
+                        return Err(());
+                    }
+                    seen.push(next);
+                    protocol = true;
+                    steps.push(DerefStep::Protocol(resolved.call));
+                    current = next;
+                }
+                DerefResolution::Missing => {
+                    // The chain ends here. Give the unsizing rules the chance to
+                    // name why this pointee cannot become the target, such as a
+                    // missing trait implementation.
+                    if !steps.is_empty()
+                        && (self.custom_dst_pointee(target).is_some()
+                            || matches!(
+                                self.hir.ty_ctxt().kind(target_pointee),
+                                TyKind::Dyn { .. }
+                            ))
+                    {
+                        let intermediate = self.hir.ty_ctxt().ref_ty_with(target_kind, current);
+                        if let Some(unsize) = self.plan_deref_unsize(intermediate, target, span)? {
+                            return self.finish_deref_coercion(
+                                expr,
+                                DerefCoercion {
+                                    source,
+                                    intermediate,
+                                    target,
+                                    steps,
+                                    unsize: Some(unsize),
+                                },
+                                protocol,
+                                span,
+                            );
+                        }
+                    }
+                    return Ok(false);
+                }
+                DerefResolution::Failed => return Err(()),
+            }
+        }
+    }
+
+    /// Records one complete deref coercion and reports a const-context use.
+    fn finish_deref_coercion(
+        &mut self,
+        expr: HirExprId,
+        coercion: DerefCoercion,
+        protocol: bool,
+        span: seal_span::Span,
+    ) -> Result<bool, ()> {
+        if protocol {
+            self.report_const_protocol(span);
+        }
+        self.results.record_deref_coercion(expr, coercion);
+        Ok(true)
+    }
+
+    /// Returns `true` when the current pointee is the first layer the unsizing
+    /// rules accept, so the search must stop instead of following `Deref`.
+    fn can_unsize_now(&mut self, current: seal_ty::TyId, target: seal_ty::TyId) -> bool {
+        let target_pointee = match self.hir.ty_ctxt().ref_parts(target) {
+            Some((_, pointee)) => pointee,
+            None => return false,
+        };
+        let target_dyn = match self.hir.ty_ctxt().kind(target_pointee) {
+            TyKind::Dyn {
+                trait_def, args, ..
+            } => Some((trait_def, args)),
+            _ => None,
+        };
+        if let Some((trait_def, args)) = target_dyn {
+            if matches!(self.hir.ty_ctxt().kind(current), TyKind::Dyn { .. }) {
+                return false;
+            }
+            if !self.is_sized(current) {
+                return false;
+            }
+            return self.prove_trait(TraitRef::new(trait_def, current, args)) == Proof::Proven;
+        }
+        self.hir.ty_ctxt().is_custom_dst(target_pointee)
+            && self.is_sized(current)
+            && self
+                .hir
+                .ty_ctxt()
+                .unsize_plan(current, target_pointee)
+                .is_some()
+    }
+
+    /// Returns `true` when the direct unsizing coercion already accepts the pair.
+    ///
+    /// The check is silent: it only decides precedence. The existing path then
+    /// performs the proof and reports its specific diagnostics.
+    fn direct_unsize_applies(&mut self, source: seal_ty::TyId, target: seal_ty::TyId) -> bool {
+        let (source_kind, source_pointee, target_kind, target_pointee) = {
+            let tcx = self.hir.ty_ctxt();
+            let (Some((source_kind, source_pointee)), Some((target_kind, target_pointee))) =
+                (tcx.ref_parts(source), tcx.ref_parts(target))
+            else {
+                return false;
+            };
+            (source_kind, source_pointee, target_kind, target_pointee)
+        };
+        if source_kind != target_kind {
+            return false;
+        }
+        let target_dyn = match self.hir.ty_ctxt().kind(target_pointee) {
+            TyKind::Dyn {
+                trait_def, args, ..
+            } => Some((trait_def, args)),
+            _ => None,
+        };
+        if let Some((trait_def, args)) = target_dyn {
+            if matches!(self.hir.ty_ctxt().kind(source_pointee), TyKind::Dyn { .. })
+                || !self.is_sized(source_pointee)
+            {
+                return true;
+            }
+            return self.prove_trait(TraitRef::new(trait_def, source_pointee, args))
+                == Proof::Proven;
+        }
+        self.hir.ty_ctxt().is_custom_dst(target_pointee)
+            && self.is_sized(source_pointee)
+            && self
+                .hir
+                .ty_ctxt()
+                .unsize_plan(source_pointee, target_pointee)
+                .is_some()
+    }
+
+    /// Plans the final unsize of a deref coercion.
+    ///
+    /// The intermediate reference is the last reference the chain produces. The
+    /// conversion reuses the custom-DST and trait-object rules, in that order.
+    fn plan_deref_unsize(
+        &mut self,
+        intermediate: seal_ty::TyId,
+        target: seal_ty::TyId,
+        span: seal_span::Span,
+    ) -> Result<Option<Coercion>, ()> {
+        if self.custom_dst_pointee(target).is_some() {
+            return if self.plan_custom_dst(intermediate, target, span)? {
+                Ok(Some(Coercion::Unsized {
+                    source: intermediate,
+                    target,
+                }))
+            } else {
+                Ok(None)
+            };
+        }
+        if self.plan_trait_object(intermediate, target, span)? {
+            Ok(Some(Coercion::TraitObject {
+                source: intermediate,
+                target,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Reports a deref coercion chain that repeats a type.
+    fn report_coercion_cycle(
+        &self,
+        source: seal_ty::TyId,
+        base: seal_ty::TyId,
+        steps: &[DerefStep],
+        target: seal_ty::TyId,
+        span: seal_span::Span,
+    ) {
+        self.error(
+            codes::E3132,
+            span,
+            format!(
+                "the dereference chain `{}` does not terminate while coercing `{}` to `{}`",
+                self.deref_chain_text(base, steps),
+                self.ty_text(source),
+                self.ty_text(target)
+            ),
+        )
+        .help(
+            "make `Target` reach a different type, or dereference explicitly at the intended step",
+        )
+        .emit();
+    }
+
+    /// Reports a deref coercion chain longer than the autoderef limit.
+    fn report_coercion_limit(
+        &self,
+        source: seal_ty::TyId,
+        base: seal_ty::TyId,
+        steps: &[DerefStep],
+        target: seal_ty::TyId,
+        span: seal_span::Span,
+    ) {
+        self.error(
+            codes::E3132,
+            span,
+            format!(
+                "the dereference chain `{}` exceeds {MAX_AUTODEREF_STEPS} steps while coercing `{}` to `{}`",
+                self.deref_chain_text(base, steps),
+                self.ty_text(source),
+                self.ty_text(target)
+            ),
+        )
+        .help("make `Target` reach the final type in fewer steps, or dereference explicitly")
+        .emit();
+    }
+
+    /// Attempts to coerce `source` to `target` and records the conversion.
     ///
     /// `Ok(false)` means the target is not a trait-object pointer, so ordinary
     /// type equality applies. `Err(())` means the target is a trait-object
@@ -159,6 +466,25 @@ impl Checker<'_> {
         expr: HirExprId,
         source: seal_ty::TyId,
         target: seal_ty::TyId,
+    ) -> Result<bool, ()> {
+        let span = self.hir.expr(expr).span;
+        if self.plan_trait_object(source, target, span)? {
+            self.results
+                .record_coercion(expr, Coercion::TraitObject { source, target });
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Decides and proves a trait-object coercion without recording it.
+    ///
+    /// `Ok(false)` means the target is not a trait-object pointer.
+    fn plan_trait_object(
+        &mut self,
+        source: seal_ty::TyId,
+        target: seal_ty::TyId,
+        span: seal_span::Span,
     ) -> Result<bool, ()> {
         let tcx = self.hir.ty_ctxt();
         let Some((target_kind, target_pointee)) = tcx.ref_parts(target) else {
@@ -173,7 +499,6 @@ impl Checker<'_> {
             return Ok(false);
         };
 
-        let span = self.hir.expr(expr).span;
         let Some((source_kind, source_pointee)) = tcx.ref_parts(source) else {
             self.error(
                 codes::E3047,
@@ -456,9 +781,28 @@ impl Checker<'_> {
         expr: HirExprId,
         source: seal_ty::TyId,
         target: seal_ty::TyId,
-        target_pointee: seal_ty::TyId,
     ) -> seal_ty::TyId {
         let span = self.hir.expr(expr).span;
+        match self.plan_custom_dst(source, target, span) {
+            Ok(true) => {
+                self.results
+                    .record_coercion(expr, Coercion::Unsized { source, target });
+                self.results.record_expr(expr, target);
+                target
+            }
+            Ok(false) | Err(()) => self.error_ty(),
+        }
+    }
+
+    /// Decides and proves a custom-DST coercion without recording it.
+    ///
+    /// `Ok(false)` means the target is not a pointer to a custom DST.
+    fn plan_custom_dst(
+        &mut self,
+        source: seal_ty::TyId,
+        target: seal_ty::TyId,
+        span: seal_span::Span,
+    ) -> Result<bool, ()> {
         let Some((source_kind, source_pointee)) = self.hir.ty_ctxt().ref_parts(source) else {
             self.error(
                 codes::E3047,
@@ -471,13 +815,14 @@ impl Checker<'_> {
             )
             .help("a custom DST coercion requires a pointer to a sized value")
             .emit();
-            return self.error_ty();
+            return Err(());
         };
-        let (target_kind, _) = self
-            .hir
-            .ty_ctxt()
-            .ref_parts(target)
-            .expect("a custom DST pointer has pointer parts");
+        let Some((target_kind, target_pointee)) = self.hir.ty_ctxt().ref_parts(target) else {
+            return Ok(false);
+        };
+        if !self.hir.ty_ctxt().is_custom_dst(target_pointee) {
+            return Ok(false);
+        }
         if source_kind != target_kind {
             self.error(
                 codes::E3047,
@@ -490,7 +835,7 @@ impl Checker<'_> {
             )
             .help("reborrow the pointer explicitly, as in `&*pointer`, to share a `*mut` value")
             .emit();
-            return self.error_ty();
+            return Err(());
         }
         if !self.is_sized(source_pointee) {
             self.error(
@@ -503,7 +848,7 @@ impl Checker<'_> {
             )
             .help("only a pointer to a sized value can be unsized")
             .emit();
-            return self.error_ty();
+            return Err(());
         }
         let Some(plan) = self
             .hir
@@ -523,15 +868,12 @@ impl Checker<'_> {
                 "unsizing requires the same struct definition, identical prefix fields, and a legal unsized tail",
             )
             .emit();
-            return self.error_ty();
+            return Err(());
         };
         if !self.prove_unsize_terminal(span, target_pointee, plan.terminal) {
-            return self.error_ty();
+            return Err(());
         }
-        self.results
-            .record_coercion(expr, Coercion::Unsized { source, target });
-        self.results.record_expr(expr, target);
-        target
+        Ok(true)
     }
 
     /// Proves the trait obligation of a structural unsizing terminal.

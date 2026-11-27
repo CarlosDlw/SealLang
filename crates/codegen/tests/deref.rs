@@ -225,3 +225,104 @@ fn the_deref_operator_preserves_the_pointer_forms_at_o0_and_o2() {
         }";
     assert_result(source, 42, "deref-builtins");
 }
+
+const COERCIBLE_WRAPPER: &str = "\
+struct Wrapper { value: i32 } \
+impl Deref for Wrapper { \
+    type Target = i32; \
+    func deref(self: *Wrapper) -> *i32 { &(*self).value } \
+}";
+
+#[test]
+fn a_deref_coerced_argument_runs_at_o0_and_o2() {
+    let source = format!(
+        "{COERCIBLE_WRAPPER} func take(value: *i32) -> i32 {{ *value }} \
+         func main() -> i32 {{ \
+             let wrapper = Wrapper {{ value: 42 }}; \
+             let reference: *Wrapper = &wrapper; \
+             take(reference) \
+         }}"
+    );
+    assert_result(&source, 42, "deref-coercion");
+}
+
+#[test]
+fn a_deref_coercion_chain_runs_at_o0_and_o2() {
+    let source = "\
+        struct Inner { value: i32 } \
+        impl Deref for Inner { \
+            type Target = i32; \
+            func deref(self: *Inner) -> *i32 { &(*self).value } \
+        } \
+        struct Middle { inner: Inner } \
+        impl Deref for Middle { \
+            type Target = Inner; \
+            func deref(self: *Middle) -> *Inner { &(*self).inner } \
+        } \
+        struct Outer { middle: Middle } \
+        impl Deref for Outer { \
+            type Target = Middle; \
+            func deref(self: *Outer) -> *Middle { &(*self).middle } \
+        } \
+        func take(value: *i32) -> i32 { *value } \
+        func main() -> i32 { \
+            let outer = Outer { middle: Middle { inner: Inner { value: 42 } } }; \
+            let reference: *Outer = &outer; \
+            take(reference) \
+        }";
+    assert_result(source, 42, "deref-coercion-chain");
+}
+
+#[test]
+fn a_deref_coercion_to_a_trait_object_runs_at_o0_and_o2() {
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; } \
+        struct Circle { radius: i32 } \
+        impl Shape for Circle { func area(self: *Self) -> i32 { (*self).radius } } \
+        struct Holder { circle: Circle } \
+        impl Deref for Holder { \
+            type Target = Circle; \
+            func deref(self: *Holder) -> *Circle { &(*self).circle } \
+        } \
+        func take(shape: *dyn Shape) -> i32 { shape.area() } \
+        func main() -> i32 { \
+            let holder = Holder { circle: Circle { radius: 42 } }; \
+            let reference: *Holder = &holder; \
+            take(reference) \
+        }";
+    assert_result(source, 42, "deref-coercion-object");
+}
+
+/// A pointer to a custom DST has no debug information yet, so this case runs
+/// without it. The coercion itself must still produce the right value at both
+/// optimization levels.
+#[test]
+fn a_custom_dst_deref_coercion_runs_at_o0_and_o2() {
+    let source = "\
+        struct SliceBox<T: ?Sized> { head: i32, tail: T } \
+        struct Holder { inner: SliceBox<[i32; 3]> } \
+        impl Deref for Holder { \
+            type Target = SliceBox<[i32; 3]>; \
+            func deref(self: *Holder) -> *SliceBox<[i32; 3]> { &(*self).inner } \
+        } \
+        func take(value: *SliceBox<[i32]>) -> i32 { (*value).head } \
+        func main() -> i32 { \
+            let holder = Holder { inner: SliceBox { head: 42, tail: [1, 2, 3] } }; \
+            let reference: *Holder = &holder; \
+            take(reference) \
+        }";
+    for (opt_level, suffix) in [
+        (OptLevel::O0, "deref-coercion-dst-o0"),
+        (OptLevel::O2, "deref-coercion-dst-o2"),
+    ] {
+        let output = TempOutput::new(suffix);
+        compile(source, output.path(), Emit::Executable, opt_level, false).unwrap_or_else(
+            |error| panic!("the custom DST coercion failed to compile at {opt_level:?}: {error}"),
+        );
+        assert_eq!(
+            run(output.path()).code(),
+            Some(42),
+            "the custom DST coercion produced the wrong result at {opt_level:?}"
+        );
+    }
+}
