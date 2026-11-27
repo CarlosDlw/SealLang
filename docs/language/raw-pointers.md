@@ -1140,8 +1140,9 @@ unsafe code should be the smallest possible island.
 Seal has `core::ptr::NonNull` for a non-null raw pointer wrapper,
 `core::mem::MaybeUninit<T>` for uninitialized storage,
 `core::mem::ManuallyDrop<T>` for dropless storage, and
-`std::boxed::Box<T: ?Sized, A = Global>` for one sized or unsized owned value.
-`Vec` and `CString` are not part of the shipped surface yet.
+`std::boxed::Box<T: ?Sized, A = Global>` for one sized or unsized owned value,
+and `std::vec::Vec<T, A = Global>` for a growable contiguous sequence.
+`CString` is not part of the shipped surface yet.
 The hosted standard library exposes an explicit allocator as `std::alloc`:
 validated `Layout` values, `AllocError`, unsafe
 `alloc`/`alloc_zeroed`/`realloc`/`dealloc`, and the non-`Copy` `RawBuffer` owner
@@ -1160,7 +1161,8 @@ in this chapter.
 `owned_view` is the compiler-side growth hook for typed containers.
 `std::boxed::Box<T, A = Global>` stores a non-null raw pointer and exposes
 `as_ref` and `as_mut` as safe methods whose returned reference borrows the box;
-`Vec<T>` and `String` can follow the same shape with `as_slice` and `as_str`.
+`std::vec::Vec<T, A = Global>` follows the same shape with `as_slice` and
+`as_mut_slice`, and a future `String` can expose `as_str`.
 Each wrapper calls `owned_view` internally and keeps its allocation or UTF-8
 invariant private, so safe callers never reconstruct a view themselves. The same
 MIR rvalue and loan model supports an owned view of `dyn Trait` by copying the

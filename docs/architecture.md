@@ -1080,8 +1080,9 @@ raw-memory touch, so it is excluded from the `noalias` proof even though the
 view itself is checked.
 - **Cost and growth.** The primitive adds no runtime allocation, check, or
 metadata rebuild. `std::boxed::Box<T: ?Sized, A = Global>` wraps it behind safe
-`as_ref`/`as_mut` methods; `Vec<T>`, `String`, and `dyn Trait` or generic
-pointees use the same loan and codegen model.
+`as_ref`/`as_mut` methods; `std::vec::Vec<T, A = Global>` uses the same loan
+through `as_slice`/`as_mut_slice`, and a future `String` or `dyn Trait` pointee
+reuses the same codegen model.
 
 ## C interoperability
 

@@ -88,6 +88,12 @@
 
 ### Standard library and prelude
 
+- `std::vec::Vec<T, A = Global>` is now shipped. It grows through
+  `Allocator::reallocate`, reports `TryReserveError` for overflow or allocation
+  failure, preserves state on failure, and provides construction, capacity,
+  mutation, views, shared/mutable/owning iteration, `Deref`/`Index`, raw parts,
+  and exact-once element and allocator drops. Zero-sized elements never
+  allocate, and `Vec` is exported by the `std` prelude.
 - `std::alloc::Allocator` now declares `reallocate`. The default body allocates
   the new layout, copies the preserved prefix, and releases the old block only
   after the allocation succeeds; `Global` forwards to the runtime `realloc`

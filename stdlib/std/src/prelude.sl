@@ -7,3 +7,4 @@ public use core::option::Option;
 public use core::option::Option::{Some, None};
 public use core::result::Result;
 public use core::result::Result::{Ok, Err};
+public use vec::Vec;

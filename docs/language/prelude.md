@@ -51,9 +51,10 @@ The standard library uses the `stdlib` form instead of a plan index:
 ```
 
 The driver resolves `"std"` against the injected standard-library packages, so
-the plan never stores an installation path. The shipped `core::prelude` and
-`std::prelude` re-export `Default`, `Option`, `Result`, `Some`, `None`, `Ok`,
-and `Err` from their canonical core declarations. See
+the plan never stores an installation path. The shipped `core::prelude` and `std::prelude` re-export `Default`, `Option`,
+`Result`, `Some`, `None`, `Ok`, and `Err` from their canonical core
+declarations. `std::prelude` also re-exports `Vec` from `std::vec`; `core` has
+no growable vector because it has no allocator. See
 [`stdlib/`](stdlib/README.md) for the full library surface.
 
 A package without a `prelude` field compiles exactly as before. The field is

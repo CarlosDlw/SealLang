@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, and `std::boxed` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, and `std::vec` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -36,6 +36,7 @@ the compiler.
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
+| [`vec.md`](vec.md) | The growable `Vec<T, A = Global>`: construction, capacity, mutation, views, iteration, drops, zero-sized elements, allocators, raw parts, and failure behavior |
 
 ## Paths and identity
 
@@ -80,6 +81,11 @@ std::alloc::Global
 std::alloc::TestAllocator
 std::alloc::RawBuffer
 std::boxed::Box
+std::vec::Vec
+std::vec::TryReserveError
+std::vec::Iter
+std::vec::IterMut
+std::vec::IntoIter
 ```
 
 The prelude aliases are canonical too:
@@ -99,6 +105,7 @@ std::prelude::Some
 std::prelude::None
 std::prelude::Ok
 std::prelude::Err
+std::prelude::Vec
 ```
 
 A value of `core::option::Option<i32>` can be returned as
@@ -119,9 +126,9 @@ produces the usual unused-import warning.
 ## Prelude
 
 `core::prelude` re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`,
-and `Err`. `std::prelude` re-exports the same seven names through `core`.
-`NonNull` and `Box` are not prelude names; import them from `std::ptr` and
-`std::boxed`. A package with `implicit-prelude = true` (the default) can
+and `Err`. `std::prelude` re-exports the same seven names through `core` and
+adds `Vec` from `std::vec`. `NonNull` and `Box` are not prelude names; import
+them from `std::ptr` and `std::boxed`. A package with `implicit-prelude = true` (the default) can
 therefore write those names without an import in both `std` and `core` modes:
 
 ```seal
@@ -164,10 +171,11 @@ public use core::option::Option;
 public use core::option::Option::{Some, None};
 public use core::result::Result;
 public use core::result::Result::{Ok, Err};
+public use vec::Vec;
 ```
 
-The root does not re-export `alloc` or `boxed`; those are hosted modules
-provided by their own source files. This keeps one definition of `Default`,
+The root does not re-export `alloc`, `boxed`, or `vec`; those are hosted
+modules provided by their own source files. This keeps one definition of `Default`,
 `Option`, and `Result` in the program, whether a file reaches them through
 `core`, `std`, or the prelude. It also keeps
 the bootstrap honest: `core` and `std` select `stdlib = "none"` and
@@ -193,6 +201,8 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
 - [`examples/066_test_allocator.sl`](../../../examples/066_test_allocator.sl)
   exercises deterministic allocation failure, live-block accounting, rollback,
   and zero-size attempts.
+- [`examples/stdlib/tests/vec.sl`](../../../examples/stdlib/tests/vec.sl) covers
+  the growable `Vec` surface, allocator accounting, iterators, and drops.
 - [`examples/068_box.sl`](../../../examples/068_box.sl) exercises the owned
   sized `Box` surface, default and custom allocators, safe views, extraction,
   drop order, allocation failure, raw ownership, leak, zero-sized payloads, and

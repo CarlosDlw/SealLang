@@ -51,6 +51,12 @@ stdlib/
         ├── prelude.sl
         ├── alloc.sl
         ├── boxed.sl
+        ├── vec.sl
+        ├── vec/
+        │   ├── capacity.sl
+        │   ├── iter.sl
+        │   ├── mutation.sl
+        │   └── traits.sl
         └── alloc/
             ├── allocator.sl
             ├── buffer.sl
@@ -73,7 +79,10 @@ and `1` for `Err` in `result`, the `str` surface in
 in `mem`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and `Err`
-from its prelude, and exposes its own `alloc` and `boxed` modules. `std::alloc` contains the validated layout
+from its prelude, and exposes its own `alloc`, `boxed`, and `vec` modules.
+`std::vec` contains the growable `Vec<T, A = Global>`, its capacity, mutation,
+iterator, drop, deref, and indexing layers, and the fallible
+`TryReserveError`; `Vec` is also re-exported by `std::prelude`. `std::alloc` contains the validated layout
 and error types, the private runtime ABI declarations, the unsafe allocation
 wrappers, the `Allocator` backend contract with allocation, reallocation, and
 release, `Global`, `TestAllocator`, and `RawBuffer`. `std::boxed` contains the
@@ -82,7 +91,7 @@ constructors, safe views, extraction, raw-owner, and leak operations; it also
 implements the compiler-provided `Deref`/`DerefMut` protocols for `Box`, while
 `core::ptr` supplies their canonical checked-reference implementations. The module files are
 listed in `std/seal.toml` under
-`[package.api] expose = ["root", "prelude", "alloc", "boxed"]`. Both manifests set
+`[package.api] expose = ["root", "prelude", "alloc", "boxed", "vec"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
 itself. Both package manifests also declare `edition = "2026"`. The language
 surface is documented in
@@ -95,7 +104,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "f23830f22db3a745a6c1991ec19301fb71712bec4fb89fa23ff5a4ebb72f363e"
+digest = "0105c6347c06e4a364eaedbcd4ff032be79872eef423e44bacc6fe898d8853f0"
 
 [prelude]
 std = "std::prelude"

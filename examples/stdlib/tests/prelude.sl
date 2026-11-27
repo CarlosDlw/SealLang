@@ -23,3 +23,10 @@ test func default_trait_is_in_the_std_prelude() {
   assert(number == 0);
   assert(i32::default() == 0);
 }
+
+test func vec_is_in_the_std_prelude() {
+  let mut values = Vec::<i32>::new();
+  values.push(41);
+  assert_eq(values.len(), 1);
+  assert_eq(values[0], 41);
+}

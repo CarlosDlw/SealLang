@@ -75,9 +75,10 @@ not typed values, so it exposes no safe typed view and no container. The hosted
 `std::boxed::Box<T: ?Sized, A = Global>` is the typed owner for one sized or
 unsized value: it dispatches through `Allocator`, stores the backend with the
 pointer, derives an unsized layout from pointer metadata, and uses `owned_view`
-for `as_ref`/`as_mut`, so safe callers never reconstruct a typed view. `Vec<T>`
-and `String` remain separate wrappers over the same allocator and view
-primitives. See [`boxed.md`](boxed.md) for the complete `Box` contract.
+for `as_ref`/`as_mut`, so safe callers never reconstruct a typed view. The
+growable `std::vec::Vec<T, A = Global>` is the owned sequence built on the same
+allocator and view primitives; `String` remains a separate future owner. See
+[`boxed.md`](boxed.md) and [`vec.md`](vec.md) for the owning contracts.
 
 ### `Layout` reference
 
