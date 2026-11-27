@@ -12,6 +12,9 @@ mod deref;
 mod drop;
 mod drop_in_place;
 mod dynamic;
+mod entry;
+
+pub(crate) use entry::check_entry_return;
 mod equality;
 mod exhaustive;
 mod expr;

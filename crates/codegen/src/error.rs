@@ -19,7 +19,8 @@ pub enum EntryPointError {
     Multiple(usize),
     /// `main` takes parameters.
     Parameters(usize),
-    /// `main` returns a type other than `i32` or `()`.
+    /// `main` returns a type that is neither `i32`, `()` nor a type
+    /// implementing `EntryReturn`.
     ReturnType(String),
     /// `main` declares generic parameters.
     Generic(usize),
@@ -43,7 +44,8 @@ impl fmt::Display for EntryPointError {
             ),
             Self::ReturnType(found) => write!(
                 f,
-                "the entry point must return `i32` or `()`, but `main` returns `{found}`"
+                "the entry point must return `i32`, `()`, or a type implementing \
+                 `EntryReturn`, but `main` returns `{found}`"
             ),
             Self::Generic(count) => write!(
                 f,

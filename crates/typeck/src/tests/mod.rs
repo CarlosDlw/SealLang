@@ -18,6 +18,7 @@ mod drop_builtin;
 mod drop_calls;
 mod drop_in_place;
 mod dyn_types;
+mod entry_return;
 mod enums;
 mod examples;
 mod exports;

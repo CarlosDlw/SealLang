@@ -1213,10 +1213,11 @@ pub const E2066: ErrorCode = ErrorCode {
     title: "reserved compiler-provided trait name",
     explanation: "\
 `Iterator`, `IntoIterator`, `Index`, `IndexMut`, `Deref`, `DerefMut`, `Try`,
-`FromResidual`, `Drop`, `Copy`, and `CoerceUnsized` are provided by the compiler
-so that operators, destruction, implicit copies, and owning pointer conversions
-have the same meaning in every file. Declaring a trait with one of those names
-would replace or conflict with that contract.\n\nImplement the existing compiler-provided trait for your type instead of declaring
+`FromResidual`, `EntryReturn`, `Drop`, `Copy`, and `CoerceUnsized` are provided
+by the compiler so that operators, propagation, entry conversion, destruction,
+implicit copies, and owning pointer conversions have the same meaning in every
+file. Declaring a trait with one of those names would replace or conflict with
+that contract.\n\nImplement the existing compiler-provided trait for your type instead of declaring
 a new trait with the same name. If the behavior is unrelated, choose a different
 trait name.",
 };
@@ -1393,7 +1394,7 @@ pub const E2087: ErrorCode = ErrorCode {
     code: "E2087",
     title: "invalid target entry point",
     explanation: "\
-A `bin`, `example`, or `generator` target names the function that starts the\nprogram with `entry = \"module::function\"`. The path must resolve to exactly\none function with no parameters that returns `i32` or `()`.\n\nCheck that the module is declared in one of the target's sources and that the\nfunction is declared at the module's top level.",
+A `bin`, `example`, or `generator` target names the function that starts the\nprogram with `entry = \"module::function\"`. The path must resolve to exactly\none function with no parameters that returns `i32`, `()`, or a type implementing\n`EntryReturn`.\n\nCheck that the module is declared in one of the target's sources and that the\nfunction is declared at the module's top level.",
 };
 
 /// A public re-export is declared in a module the package does not expose.
@@ -2989,12 +2990,23 @@ pub const E6001: ErrorCode = ErrorCode {
     code: "E6001",
     title: "invalid entry point",
     explanation: "\
-A native executable needs a `main` function with no parameters that returns
-`i32` or `()`. The code generator refuses to invent an entry point or to discard
-a value the language says `main` returns.
+A native executable needs an entry point: by default the free function `main`,
+or the function a target selects with `entry`. The entry point takes no
+parameters, and its return value becomes the process exit status. Three forms
+are accepted:
 
-Add `func main() -> i32 { ... }` or `func main() { ... }`. Object and assembly
-output do not require an entry point.",
+- `()` exits with `0`.
+- `i32` exits with the returned integer.
+- A type with exactly one implementation of the compiler-provided
+  `EntryReturn` protocol calls `into_exit_code(self: Self) -> i32` once, after
+  the entry point returns, and exits with its result.
+
+`Result<T, E>` implements `EntryReturn`: `Ok` exits with `0` and `Err` exits
+with `1`. Neither payload is printed; the inactive payload is dropped, and a
+program that needs a precise status calls `exit` explicitly.
+
+Return `i32` or `()`, return a `Result<T, E>`, or implement `EntryReturn` for a
+local type. Object and assembly output do not require an entry point.",
 };
 
 /// The requested target cannot be used for code generation.

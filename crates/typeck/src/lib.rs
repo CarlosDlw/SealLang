@@ -47,11 +47,12 @@ mod tests;
 
 pub use results::{
     BindingMode, CaptureInfo, CaptureStorage, ClosureInfo, Coercion, DerefCoercion, DerefStep,
-    IndexProtocol, IterationProtocol, MethodKind, PlaceProjection, PlaceRoot, ProtocolCall,
-    ReceiverAdjust, ReceiverForm, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature, TryCall,
-    TryExpression, TypeckResults,
+    EntryReturn, IndexProtocol, IterationProtocol, MethodKind, PlaceProjection, PlaceRoot,
+    ProtocolCall, ReceiverAdjust, ReceiverForm, ResolvedCall, ResolvedMethod, ResolvedPlace,
+    Signature, TryCall, TryExpression, TypeckResults,
 };
 
+use seal_def::DefId;
 use seal_diagnostics::DiagCtxt;
 use seal_hir::{BodyId, Hir};
 use seal_symbol::Interner;
@@ -100,6 +101,28 @@ pub fn check_body(
 ) -> TypeckResults {
     checker::Checker::for_body(hir, dcx, interner, pointer_width, declarations)
         .run_body(&hir.bodies()[body])
+}
+
+/// Resolves the exit-status contract of the entry point `definition`.
+///
+/// Returns [`EntryReturn::Unit`] for `()`, [`EntryReturn::I32`] for `i32`, and
+/// [`EntryReturn::Convert`] for a type with exactly one applicable
+/// `EntryReturn` implementation. A return type with no usable conversion is
+/// reported as `E6001` at the definition and yields `None`; a type that already
+/// produced a diagnostic yields `None` without a second error.
+///
+/// `results` must be the merged table of a fully checked file. The query reads
+/// the checked signature and never checks a body or re-infers a type, so the
+/// driver calls it after body checking and before MIR lowering.
+pub fn check_entry_return(
+    hir: &Hir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    results: &TypeckResults,
+    definition: DefId,
+) -> Option<EntryReturn> {
+    checker::check_entry_return(hir, dcx, interner, pointer_width, results, definition)
 }
 
 /// Returns the stable fingerprint of a declarations table.

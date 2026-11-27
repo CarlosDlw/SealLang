@@ -1,15 +1,16 @@
 //! Compiler-provided operator and propagation protocols.
 //!
-//! The language reserves trait names for operators that need a stable
-//! contract across every file: `Iterator`, `IntoIterator`, `Index`, `IndexMut`,
-//! `Deref`, `DerefMut`, `Try`, and `FromResidual`. This module installs their
-//! definitions before user items are collected, so ordinary trait lookup, impl
-//! validation, method dispatch, and object-safety checks can use them without a
-//! prelude or a second type system.
+//! The language reserves trait names for behavior that needs a stable contract
+//! across every file: the operator protocols `Iterator`, `IntoIterator`,
+//! `Index`, `IndexMut`, `Deref`, and `DerefMut`, the propagation protocols
+//! `Try` and `FromResidual`, and the entry conversion protocol `EntryReturn`.
+//! This module installs their definitions before user items are collected, so
+//! ordinary trait lookup, impl validation, method dispatch, and object-safety
+//! checks can use them without a prelude or a second type system.
 
 use seal_def::DefId;
 use seal_symbol::Interner;
-use seal_ty::{Bound, RefKind, TraitMethodReceiver, TraitRef, TyCtxt, TyId, TyKind};
+use seal_ty::{Bound, IntTy, RefKind, TraitMethodReceiver, TraitRef, TyCtxt, TyId, TyKind};
 
 use super::control_flow::{self, ControlFlowDefs};
 use super::try_protocol;
@@ -38,11 +39,14 @@ pub enum Protocol {
     Deref,
     /// `DerefMut`: a canonical exclusive dereference target.
     DerefMut,
+    /// `EntryReturn`: the conversion from an entry point's return value to a
+    /// process exit status.
+    EntryReturn,
 }
 
 impl Protocol {
     /// Every protocol, in installation order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Try,
         Self::FromResidual,
         Self::Iterator,
@@ -51,6 +55,7 @@ impl Protocol {
         Self::IndexMut,
         Self::Deref,
         Self::DerefMut,
+        Self::EntryReturn,
     ];
 
     /// Returns the source-level trait name.
@@ -64,6 +69,7 @@ impl Protocol {
             Self::IndexMut => "IndexMut",
             Self::Deref => "Deref",
             Self::DerefMut => "DerefMut",
+            Self::EntryReturn => "EntryReturn",
         }
     }
 
@@ -71,8 +77,8 @@ impl Protocol {
     ///
     /// Arrays and slices define iteration and indexing themselves, so an
     /// implementation of these protocols for one of them would never be
-    /// selected. `Try`, `FromResidual`, `Deref`, and `DerefMut` do not describe
-    /// sequence behavior and are not covered by that rule.
+    /// selected. `Try`, `FromResidual`, `Deref`, `DerefMut`, and `EntryReturn`
+    /// do not describe sequence behavior and are not covered by that rule.
     pub(crate) fn is_sequence(self) -> bool {
         matches!(
             self,
@@ -109,6 +115,8 @@ pub enum ProtocolMethod {
     Deref,
     /// `DerefMut::deref_mut`.
     DerefMut,
+    /// `EntryReturn::into_exit_code`.
+    IntoExitCode,
 }
 
 impl ProtocolMethod {
@@ -124,6 +132,7 @@ impl ProtocolMethod {
             Self::IndexMut => "index_mut",
             Self::Deref => "deref",
             Self::DerefMut => "deref_mut",
+            Self::IntoExitCode => "into_exit_code",
         }
     }
 }
@@ -153,6 +162,8 @@ pub struct ProtocolDefs {
     target: DefId,
     deref_fn: DefId,
     deref_mut_fn: DefId,
+    entry_return: DefId,
+    into_exit_code: DefId,
 }
 
 impl ProtocolDefs {
@@ -167,7 +178,18 @@ impl ProtocolDefs {
             Protocol::IndexMut => self.index_mut,
             Protocol::Deref => self.deref,
             Protocol::DerefMut => self.deref_mut,
+            Protocol::EntryReturn => self.entry_return,
         }
+    }
+
+    /// Returns the `EntryReturn` trait definition.
+    pub fn entry_return(self) -> DefId {
+        self.entry_return
+    }
+
+    /// Returns the `EntryReturn::into_exit_code` declaration.
+    pub fn into_exit_code(self) -> DefId {
+        self.into_exit_code
     }
 
     /// Returns the `Deref::Target` declaration.
@@ -207,6 +229,7 @@ impl ProtocolDefs {
             (Protocol::IndexMut, ProtocolMethod::IndexMut) => self.index_mut_fn,
             (Protocol::Deref, ProtocolMethod::Deref) => self.deref_fn,
             (Protocol::DerefMut, ProtocolMethod::DerefMut) => self.deref_mut_fn,
+            (Protocol::EntryReturn, ProtocolMethod::IntoExitCode) => self.into_exit_code,
             (_, method) => panic!(
                 "protocol `{}` has no method `{}`",
                 protocol.name(),
@@ -235,6 +258,7 @@ impl ProtocolDefs {
             (Protocol::IndexMut, ProtocolMethod::IndexMut),
             (Protocol::Deref, ProtocolMethod::Deref),
             (Protocol::DerefMut, ProtocolMethod::DerefMut),
+            (Protocol::EntryReturn, ProtocolMethod::IntoExitCode),
         ]
         .into_iter()
         .find(|(protocol, method)| self.method(*protocol, *method) == def)
@@ -263,6 +287,7 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
     let index_mut = install_index_mut(hir, interner, index.trait_def, index.output);
     let deref = install_deref(hir, interner);
     let deref_mut = install_deref_mut(hir, interner, deref.trait_def, deref.target);
+    let entry_return = install_entry_return(hir, interner);
 
     (
         ProtocolDefs {
@@ -288,6 +313,8 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
             target: deref.target,
             deref_fn: deref.deref,
             deref_mut_fn: deref_mut.deref_mut,
+            entry_return: entry_return.trait_def,
+            into_exit_code: entry_return.into_exit_code,
         },
         control_flow,
     )
@@ -327,6 +354,11 @@ struct DerefDefs {
 struct DerefMutDefs {
     trait_def: DefId,
     deref_mut: DefId,
+}
+
+struct EntryReturnDefs {
+    trait_def: DefId,
+    into_exit_code: DefId,
 }
 
 fn install_iterator(hir: &mut Hir, interner: &Interner) -> IteratorDefs {
@@ -553,6 +585,40 @@ fn install_deref(hir: &mut Hir, interner: &Interner) -> DerefDefs {
         trait_def,
         target: target.def,
         deref,
+    }
+}
+
+/// Installs the entry conversion protocol.
+///
+/// The method consumes the entry point's return value and produces the process
+/// exit status. A by-value receiver lets the implementation own the value and
+/// decide when its payloads are dropped; `i32` and `()` never reach it, because
+/// the compiler accepts those two types directly.
+fn install_entry_return(hir: &mut Hir, interner: &Interner) -> EntryReturnDefs {
+    let (trait_def, generics) = create_trait(hir, interner, Protocol::EntryReturn.name(), &[]);
+    let i32_ty = hir.ty_ctxt().int_ty(IntTy::I32);
+    let (into_exit_code, into_exit_code_def) = build_method(
+        hir,
+        interner,
+        trait_def,
+        ProtocolMethod::IntoExitCode.name(),
+        Some(TraitMethodReceiver { reference: None }),
+        Vec::new(),
+        i32_ty,
+    );
+    install_trait_definition(
+        hir,
+        interner,
+        Protocol::EntryReturn.name(),
+        trait_def,
+        generics,
+        Vec::new(),
+        vec![into_exit_code_def],
+    );
+
+    EntryReturnDefs {
+        trait_def,
+        into_exit_code,
     }
 }
 

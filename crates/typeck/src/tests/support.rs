@@ -241,6 +241,32 @@ impl Fixture {
         );
     }
 
+    /// Asserts that a diagnostic carries a label containing `fragment`.
+    pub(crate) fn expect_label(&self, code: &str, fragment: &str) {
+        let diagnostics = self.diagnostics();
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code().map(|code| code.as_str()) == Some(code)
+                    && diagnostic
+                        .labels()
+                        .iter()
+                        .any(|label| label.message.contains(fragment))
+            }),
+            "expected {code} with a label containing {fragment:?}, got {:?}",
+            diagnostics
+                .iter()
+                .map(|diagnostic| (
+                    diagnostic.code(),
+                    diagnostic
+                        .labels()
+                        .iter()
+                        .map(|label| label.message.clone())
+                        .collect::<Vec<_>>()
+                ))
+                .collect::<Vec<_>>()
+        );
+    }
+
     pub(crate) fn expect_help(&self, code: &str, message_fragment: &str) {
         let diagnostics = self.diagnostics();
         assert!(
@@ -265,6 +291,11 @@ impl Fixture {
 
     pub(crate) fn interner(&self) -> &Interner {
         &self.interner
+    }
+
+    /// Returns the diagnostic context, for queries run after `check`.
+    pub(crate) fn dcx(&self) -> &DiagCtxt {
+        &self.dcx
     }
 }
 

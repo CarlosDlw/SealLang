@@ -38,6 +38,7 @@ fn installs_every_protocol_with_its_methods() {
         (Protocol::IndexMut, &["index_mut"][..]),
         (Protocol::Deref, &["deref"][..]),
         (Protocol::DerefMut, &["deref_mut"][..]),
+        (Protocol::EntryReturn, &["into_exit_code"][..]),
     ];
     for (protocol, names) in expected {
         let definition = trait_def(&hir, protocol);
@@ -78,7 +79,7 @@ fn installs_every_protocol_with_its_methods() {
                 Protocol::FromResidual => 2,
                 Protocol::Iterator | Protocol::IntoIterator => 1,
                 Protocol::Index | Protocol::IndexMut => 2,
-                Protocol::Deref | Protocol::DerefMut => 1,
+                Protocol::Deref | Protocol::DerefMut | Protocol::EntryReturn => 1,
             }
         );
         assert_eq!(
@@ -112,6 +113,7 @@ fn protocol_method(protocol: Protocol, name: &str) -> ProtocolMethod {
         (Protocol::IndexMut, "index_mut") => ProtocolMethod::IndexMut,
         (Protocol::Deref, "deref") => ProtocolMethod::Deref,
         (Protocol::DerefMut, "deref_mut") => ProtocolMethod::DerefMut,
+        (Protocol::EntryReturn, "into_exit_code") => ProtocolMethod::IntoExitCode,
         _ => panic!("unexpected protocol method `{name}`"),
     }
 }
@@ -319,6 +321,109 @@ fn deref_mut_inherits_the_deref_target() {
     };
     assert_eq!(assoc, hir.protocol_defs().target());
     assert_param(&hir, &deref_mut, self_ty, 0);
+}
+
+#[test]
+fn entry_return_declares_one_value_receiver_returning_i32() {
+    let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
+    let definition = trait_def(&hir, Protocol::EntryReturn);
+    assert_eq!(
+        definition.name,
+        fixture.interner.intern(Protocol::EntryReturn.name())
+    );
+    assert_eq!(definition.def, hir.protocol_defs().entry_return());
+    assert!(definition.supertraits.is_empty());
+    assert!(definition.assoc_types.is_empty());
+    assert_eq!(definition.generics.params.len(), 1);
+    assert!(definition.generics.params[0].is_self);
+    assert_eq!(definition.methods.len(), 1);
+
+    let method = &definition.methods[0];
+    assert_eq!(method.def, hir.protocol_defs().into_exit_code());
+    assert_eq!(
+        method.name,
+        fixture.interner.intern(ProtocolMethod::IntoExitCode.name())
+    );
+    assert_eq!(
+        method.receiver,
+        Some(seal_ty::TraitMethodReceiver { reference: None })
+    );
+    assert!(method.signature.params.is_empty());
+    assert!(matches!(
+        hir.ty_ctxt().kind(method.signature.ret),
+        TyKind::Int(seal_ty::IntTy::I32)
+    ));
+    assert!(!method.has_body);
+    assert!(hir.is_builtin_def(method.def));
+    assert_eq!(
+        hir.protocol_method_of(method.def),
+        Some((Protocol::EntryReturn, ProtocolMethod::IntoExitCode))
+    );
+    assert_eq!(
+        hir.protocol_of_trait(definition.def),
+        Some(Protocol::EntryReturn)
+    );
+}
+
+#[test]
+fn entry_return_accepts_a_conforming_implementation() {
+    let (fixture, hir) = lower_clean(
+        "enum Outcome { Failure, Success } \
+         impl EntryReturn for Outcome { \
+             func into_exit_code(self: Outcome) -> i32 { 1 } \
+         }",
+    );
+    assert_eq!(hir.trait_impls().len(), 1);
+    assert_eq!(
+        hir.trait_impls()[0].trait_ref.trait_def,
+        hir.protocol_trait(Protocol::EntryReturn)
+    );
+    let outcome = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == DefKind::Enum && fixture.interner.resolve(data.name) == "Outcome"
+        })
+        .map(|(definition, _)| definition)
+        .expect("Outcome is registered");
+    let TraitMethodLookup::Found { trait_def, .. } =
+        hir.trait_method(outcome, fixture.interner.intern("into_exit_code"))
+    else {
+        panic!("EntryReturn::into_exit_code is available through the implementation");
+    };
+    assert_eq!(trait_def, hir.protocol_trait(Protocol::EntryReturn));
+}
+
+#[test]
+fn entry_return_implementations_are_shape_checked() {
+    let fixture = Fixture::new(
+        "enum Outcome { Failure } \
+         impl EntryReturn for Outcome { \
+             func into_exit_code(self: *Outcome) -> i32 { 1 } \
+         }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2024", "receiver does not match");
+
+    let fixture = Fixture::new(
+        "enum Outcome { Failure } \
+         impl EntryReturn for Outcome { \
+             func into_exit_code(self: Outcome) -> i64 { 1 } \
+         }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2024", "the return type is `i64`");
+
+    let fixture = Fixture::new("enum Outcome { Failure } impl EntryReturn for Outcome { }");
+    let _ = fixture.lower();
+    fixture.expect("E2022", "requires `into_exit_code`");
+}
+
+#[test]
+fn entry_return_cannot_be_a_trait_object() {
+    let fixture = Fixture::new("func object(value: *dyn EntryReturn) -> i32 { 0 }");
+    let _ = fixture.lower();
+    fixture.expect("E2065", "cannot be used as a trait object");
 }
 
 #[test]
@@ -558,8 +663,8 @@ fn protocol_impls_for_compiler_owned_sequences_are_rejected() {
             Protocol::FromResidual => "<i32>",
             Protocol::Iterator | Protocol::IntoIterator => "",
             Protocol::Index | Protocol::IndexMut => "<usize>",
-            Protocol::Deref | Protocol::DerefMut => {
-                unreachable!("dereference protocols are not sequence protocols")
+            Protocol::Deref | Protocol::DerefMut | Protocol::EntryReturn => {
+                unreachable!("dereference and entry-return protocols are not sequence protocols")
             }
         };
         for target in ["[i32; 2]", "[i32]", "*[i32]", "*mut [i32]", "*mut [i32; 2]"] {

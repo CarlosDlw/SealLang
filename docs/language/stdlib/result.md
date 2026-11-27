@@ -259,5 +259,39 @@ unwinding does not run, and destructors are not executed.
 fallback. The closure receives the error payload for `Err` and does not run for
 `Ok`.
 
+## Termination
+
+`core::result` implements the compiler-provided
+[`EntryReturn`](../entry-return.md) protocol for `Result`:
+
+| Method | Result | Contract |
+|--------|--------|----------|
+| `into_exit_code(self: Result<T, E>) -> i32` | `i32` | `0` for `Ok`, `1` for `Err` |
+
+An entry point may therefore return `Result<T, E>` directly. The result is
+moved into the call, so exactly one payload is dropped; the other does not
+exist at run time. The error value is never printed or converted to an integer,
+so `E` needs no `Display`, `Debug`, or numeric bound, and `Result::Err(7)`
+exits with `1`.
+
+```seal
+func main() -> Result<(), i32> {
+  let value = read_config()?;
+  apply(value)
+}
+```
+
+Use [`exit`](../builtins.md) when the error carries the status the
+process must report:
+
+```seal
+func main() -> Result<(), i32> {
+  match run() {
+    Result::Ok(()) => Result::Ok(()),
+    Result::Err(status) => exit(status),
+  }
+}
+```
+
 See [`propagation.md`](propagation.md) for `?`, residual markers, and the
 `map_err`/`ok` conversion contract.

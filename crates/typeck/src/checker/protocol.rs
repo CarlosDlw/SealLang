@@ -116,7 +116,8 @@ impl Checker<'_> {
             | Protocol::Iterator
             | Protocol::IntoIterator
             | Protocol::Deref
-            | Protocol::DerefMut => {
+            | Protocol::DerefMut
+            | Protocol::EntryReturn => {
                 unreachable!("index resolution only uses Index and IndexMut")
             }
         };

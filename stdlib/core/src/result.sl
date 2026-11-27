@@ -241,6 +241,22 @@ impl<T: Copy, E> Result<*mut T, E> {
   }
 }
 
+// Converts the result into the exit status of an entry point.
+//
+// `Result::Ok` exits with `0` and `Result::Err` exits with `1`. The result is
+// moved into the call, so exactly one payload is dropped; the other payload
+// does not exist at run time. The error value is never printed, inspected, or
+// converted to an integer, so `E` needs no `Display`, `Debug`, or numeric
+// bound. A program that needs a precise status writes it with `exit`.
+impl<T, E> EntryReturn for Result<T, E> {
+  func into_exit_code(self: Result<T, E>) -> i32 {
+    match self {
+      Result::Ok(_) => 0,
+      Result::Err(_) => 1,
+    }
+  }
+}
+
 func map_error<F, E, G: FnOnce(E) -> F>(error: E, f: G) -> F {
   f(error)
 }

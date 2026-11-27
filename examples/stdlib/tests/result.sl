@@ -252,3 +252,44 @@ test func copied_copies_from_shared_and_exclusive_views() {
     Result::Err(code) => code == 7,
   });
 }
+
+// `EntryReturn` for `Result`: the termination contract an entry point uses.
+
+struct EntryToken {
+  value: i32,
+}
+
+static mut ENTRY_DROPS: i32 = 0;
+
+impl Drop for EntryToken {
+  func drop(self: *mut EntryToken) {
+    unsafe {
+      ENTRY_DROPS += 1;
+    }
+  }
+}
+
+test func into_exit_code_maps_ok_to_zero_and_err_to_one() {
+  assert(Result::<(), i32>::Ok(()).into_exit_code() == 0);
+  assert(Result::<(), i32>::Err(7).into_exit_code() == 1);
+  assert(Result::<i32, i32>::Err(42).into_exit_code() == 1);
+  assert(Result::<EntryToken, i32>::Ok(EntryToken { value: 41 }).into_exit_code() == 0);
+}
+
+test func into_exit_code_drops_the_active_payload_once() {
+  unsafe {
+    ENTRY_DROPS = 0;
+  }
+  assert(Result::<EntryToken, i32>::Ok(EntryToken { value: 41 }).into_exit_code() == 0);
+  unsafe {
+    assert(ENTRY_DROPS == 1);
+  }
+
+  unsafe {
+    ENTRY_DROPS = 0;
+  }
+  assert(Result::<i32, EntryToken>::Err(EntryToken { value: 7 }).into_exit_code() == 1);
+  unsafe {
+    assert(ENTRY_DROPS == 1);
+  }
+}

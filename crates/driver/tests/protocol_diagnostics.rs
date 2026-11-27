@@ -10,6 +10,7 @@ fn redeclaring_a_protocol_trait_reports_e2066() {
         ("reserved-iterator", "Iterator"),
         ("reserved-deref", "Deref"),
         ("reserved-deref-mut", "DerefMut"),
+        ("reserved-entry-return", "EntryReturn"),
     ] {
         reject(
             name,

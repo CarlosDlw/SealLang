@@ -620,6 +620,23 @@ pub struct Signature {
     pub generics: Vec<GenericParamDef>,
 }
 
+/// How an entry point's return value becomes the process exit status.
+///
+/// The compiler resolves this contract once, after declarations and body
+/// checking and before MIR lowering, so code generation never solves a trait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryReturn {
+    /// The entry returns `()`; the process exits with status `0`.
+    Unit,
+    /// The entry returns `i32`; the process exits with that value.
+    I32,
+    /// The entry returns a value converted by this `EntryReturn` instance.
+    ///
+    /// The instance names the concrete `into_exit_code` method collected by
+    /// monomorphization.
+    Convert(Instance),
+}
+
 /// Type information for one file.
 ///
 /// Maps are keyed by HIR IDs, so no lookup re-resolves a name or re-reads the
