@@ -5,6 +5,7 @@ mod borrows;
 mod calls;
 mod casts;
 mod closures;
+mod coerce_unsized_dyn;
 mod constructed;
 mod copy_optin;
 mod deref;

@@ -6,6 +6,7 @@ mod calls;
 mod casts;
 mod closures;
 mod coerce_unsized;
+mod coerce_unsized_dyn;
 mod control_flow;
 mod copy_optin;
 mod deref;

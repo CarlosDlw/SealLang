@@ -896,11 +896,13 @@ impl Checker<'_> {
         Ok(true)
     }
 
-    /// Proves the trait obligation of a structural unsizing terminal.
+    /// Proves the trait object of a structural unsizing terminal.
     ///
     /// An `ArrayToSlice` terminal has no obligation. A `ConcreteToDyn` terminal
-    /// needs `Concrete: Trait`; this reports the missing, ambiguous, or recursive
-    /// proof and returns `false` so the caller can produce the error type.
+    /// needs `Concrete: Trait` and an implementation that chooses every bound
+    /// associated type. This reports missing, ambiguous, or recursive proofs
+    /// and binding mismatches, then returns `false` so the caller can produce
+    /// the error type.
     pub(super) fn prove_unsize_terminal(
         &mut self,
         span: seal_span::Span,
@@ -910,23 +912,43 @@ impl Checker<'_> {
         let seal_ty::UnsizeTerminal::ConcreteToDyn { trait_ref, .. } = terminal else {
             return true;
         };
-        let target_tail = match self.hir.ty_ctxt().kind(target_pointee) {
-            TyKind::Adt { adt, args } => self
-                .hir
-                .ty_ctxt()
-                .unsized_tail(adt, args)
-                .map(|tail| tail.field_ty)
-                .unwrap_or(target_pointee),
-            _ => target_pointee,
+        let Some(target_object) = self.terminal_trait_object(target_pointee) else {
+            self.error(
+                codes::E3047,
+                span,
+                "the unsizing plan does not end at a trait object",
+            )
+            .help("use a legal trait-object terminal for the pointer pointee")
+            .emit();
+            return false;
         };
+        let checked = self.normalize_and_check(target_object, span);
+        if self.is_error(checked) {
+            return false;
+        }
         match self.prove_trait(trait_ref) {
-            Proof::Proven => true,
+            Proof::Proven => self.verify_object_bindings(trait_ref.self_ty, target_object, span),
             Proof::Missing => {
-                self.report_missing_trait_object_impl(span, trait_ref.self_ty, target_tail);
-                false
+                // A binding mismatch proves the bare goal but not the goal with
+                // its associated-type promises. The binding check then names the
+                // type the implementation actually chose.
+                let bare = TraitRef::new(trait_ref.trait_def, trait_ref.self_ty, trait_ref.args);
+                if self
+                    .hir
+                    .ty_ctxt()
+                    .bindings_entries(trait_ref.bindings)
+                    .is_empty()
+                    || self.prove_trait(bare) != Proof::Proven
+                {
+                    self.report_missing_trait_object_impl(span, trait_ref.self_ty, target_object);
+                    false
+                } else {
+                    self.verify_object_bindings(trait_ref.self_ty, target_object, span);
+                    false
+                }
             }
             Proof::Ambiguous => {
-                self.report_ambiguous_trait_object_impl(span, trait_ref.self_ty, target_tail);
+                self.report_ambiguous_trait_object_impl(span, trait_ref.self_ty, target_object);
                 false
             }
             Proof::Recursive => {
@@ -935,13 +957,27 @@ impl Checker<'_> {
                     span,
                     format!(
                         "cannot prove a unique implementation of `{}` for `{}`",
-                        self.ty_text(target_tail),
+                        self.ty_text(target_object),
                         self.ty_text(trait_ref.self_ty)
                     ),
                 )
                 .help("the proof depends on itself; remove the recursive bound")
                 .emit();
                 false
+            }
+        }
+    }
+
+    /// Follows a custom DST's trailing fields to the trait object that supplies
+    /// its metadata. A direct trait object is returned unchanged.
+    fn terminal_trait_object(&self, mut pointee: seal_ty::TyId) -> Option<seal_ty::TyId> {
+        loop {
+            match self.hir.ty_ctxt().kind(pointee) {
+                TyKind::Dyn { .. } => return Some(pointee),
+                TyKind::Adt { adt, args } => {
+                    pointee = self.hir.ty_ctxt().unsized_tail(adt, args)?.field_ty;
+                }
+                _ => return None,
             }
         }
     }

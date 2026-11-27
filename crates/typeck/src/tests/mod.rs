@@ -8,6 +8,7 @@ mod calls;
 mod casts;
 mod closures;
 mod coerce_unsized;
+mod coerce_unsized_dyn;
 mod copy_optin;
 mod custom_dst;
 mod deprecated;

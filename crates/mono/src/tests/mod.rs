@@ -1,6 +1,7 @@
 //! Monomorphization tests.
 
 mod closures;
+mod coerce_unsized_dyn;
 mod collector;
 mod defaults;
 mod drop_glue;

@@ -14,7 +14,7 @@ use seal_mir::{
 use seal_span::Span;
 use seal_ty::{Instance, PointerMetadata, TyCtxt, TyId, TyKind};
 
-use crate::vtable::{VtableKey, key_of, key_of_coerce_unsized, key_of_unsize};
+use crate::vtable::{VtableKey, key_of, key_of_unsize};
 use crate::{MonoProgram, MonoVTable, VtableId};
 
 /// A broken only-monomorphic invariant.
@@ -613,13 +613,21 @@ fn check_rvalue(
             check_operand(tcx, instance, source)?;
             check_type(tcx, instance, *source_ty)?;
             check_type(tcx, instance, *target_ty)?;
-            if tcx.coerce_unsized_plan(*source_ty, *target_ty).is_err() {
-                return Err(MonoValidationError::MalformedCoerceUnsized { instance, span });
-            }
-            if let Some(key) = key_of_coerce_unsized(tcx, *source_ty, *target_ty)
-                && program.vtable_id(key).is_none()
+            let plan = tcx
+                .coerce_unsized_plan(*source_ty, *target_ty)
+                .map_err(|_| MonoValidationError::MalformedCoerceUnsized { instance, span })?;
+            if let seal_ty::UnsizeTerminal::ConcreteToDyn {
+                concrete,
+                trait_ref,
+            } = plan.terminal
             {
-                return Err(MonoValidationError::MissingVtable { instance, span });
+                let key = VtableKey {
+                    concrete,
+                    trait_ref,
+                };
+                if program.vtable_id(key).is_none() {
+                    return Err(MonoValidationError::MissingVtable { instance, span });
+                }
             }
             Ok(())
         }
