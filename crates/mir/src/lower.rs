@@ -160,6 +160,12 @@ impl<'a> TypeckView<'a> {
             .or_else(|| self.declarations.index_protocol(expr))
     }
 
+    fn deref_chain(&self, expr: HirExprId) -> Option<&[ProtocolCall]> {
+        self.body
+            .deref_chain(expr)
+            .or_else(|| self.declarations.deref_chain(expr))
+    }
+
     fn iteration(&self, source: HirExprId) -> Option<&seal_typeck::IterationProtocol> {
         self.body
             .iteration(source)
@@ -2748,6 +2754,59 @@ impl<'a> BodyLowering<'a> {
         (destination.deref(), element_ty)
     }
 
+    /// Lowers a `*value` whose operand uses a custom `Deref` or `DerefMut`
+    /// implementation.
+    fn lower_custom_deref_expr(&mut self, expr: HirExprId) -> Place {
+        let span = self.hir.expr(expr).span;
+        let ExprKind::Deref { operand } = self.hir.expr(expr).kind.clone() else {
+            panic!("a recorded custom dereference is a dereference; this is a compiler bug")
+        };
+        let base_place = self.place_of_expr(operand);
+        let base_ty = self.expr_ty(operand);
+        self.lower_custom_deref(expr, 0, base_place, base_ty, span)
+            .0
+    }
+
+    /// Lowers one recorded protocol dereference step.
+    ///
+    /// The call receives the current place by reference and writes its returned
+    /// pointer to a temporary. The selected place continues from
+    /// `temporary.deref()`, so the loan and drop behavior are the ordinary ones
+    /// of a call returning a reference.
+    fn lower_custom_deref(
+        &mut self,
+        expr: HirExprId,
+        step: usize,
+        base_place: Place,
+        base_ty: TyId,
+        span: Span,
+    ) -> (Place, TyId) {
+        let call = self
+            .typeck
+            .deref_chain(expr)
+            .and_then(|chain| chain.get(step))
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "custom dereference at {span:?} has no recorded step {step}; this is a compiler bug"
+                )
+            });
+        let receiver = self.lower_place_receiver(base_place, base_ty, &call.method, span);
+        let destination = self.new_temp(call.method.ret_ty, span);
+        self.lower_protocol_call(
+            &call,
+            receiver,
+            Vec::new(),
+            vec![span],
+            Some(destination.clone()),
+            span,
+        );
+        let Some((_, target)) = self.hir.ty_ctxt().ref_parts(call.method.ret_ty) else {
+            panic!("a protocol dereference returns a reference; this is a compiler bug")
+        };
+        (destination.deref(), target)
+    }
+
     /// Lowers the receiver of a call whose base storage is already known.
     fn lower_place_receiver(
         &mut self,
@@ -2928,6 +2987,9 @@ impl<'a> BodyLowering<'a> {
     /// such as the array literal in `&[1, 2][0..1]`, is materialized the same
     /// way. The temporary owns the value for the rest of the frame.
     fn place_of_expr(&mut self, expr: HirExprId) -> Place {
+        if self.typeck.deref_chain(expr).is_some() {
+            return self.lower_custom_deref_expr(expr);
+        }
         if matches!(
             self.typeck.index_protocol(expr),
             Some(IndexProtocol::Custom { .. })
@@ -3055,6 +3117,15 @@ impl<'a> BodyLowering<'a> {
                     root = custom.root;
                     projections = custom.projections;
                     ty = element_ty;
+                    slice_reference = None;
+                }
+                PlaceProjection::ProtocolDeref { expr, step } => {
+                    let base = Place::with_root(root, projections.clone());
+                    let span = self.hir.expr(*expr).span;
+                    let (custom, target_ty) = self.lower_custom_deref(*expr, *step, base, ty, span);
+                    root = custom.root;
+                    projections = custom.projections;
+                    ty = target_ty;
                     slice_reference = None;
                 }
                 PlaceProjection::Deref | PlaceProjection::RawDeref => {

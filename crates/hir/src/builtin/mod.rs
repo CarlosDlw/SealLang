@@ -144,13 +144,8 @@ pub(super) fn build_method(
 /// Creates one associated-type declaration of a compiler-provided trait.
 ///
 /// A compiler-provided trait declares an associated type the same way a source
-/// trait does, so a future reserved protocol can name `Self::Item` without the
-/// installer learning a second shape.
-///
-/// No reserved protocol declares an associated type yet. The helper is the
-/// documented entry point for the next one and is exercised by
-/// `crates/hir/src/tests/builtin_assoc_types.rs`.
-#[allow(dead_code)]
+/// trait does, so a reserved protocol can name `Self::Item` without the
+/// installer learning a second shape. `Deref::Target` uses this entry point.
 pub(super) fn create_assoc_type(
     hir: &mut Hir,
     interner: &Interner,
@@ -180,7 +175,6 @@ pub(super) fn create_assoc_type(
 /// The trait declaration is replaced, which also indexes the associated type by
 /// its own definition. Installing after the trait keeps the existing protocol
 /// installers unchanged.
-#[allow(dead_code)]
 pub(super) fn install_assoc_type(hir: &mut Hir, trait_def: DefId, declaration: AssocTypeDef) {
     let mut definition = hir
         .ty_ctxt()

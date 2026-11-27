@@ -162,7 +162,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Reports a custom iteration or indexing protocol in a constant context.
+    /// Reports a custom iteration, indexing, or dereference protocol in a
+    /// constant context.
     pub(super) fn report_const_protocol(&self, span: Span) {
         if !self.in_const_context() {
             return;
@@ -173,7 +174,7 @@ impl Checker<'_> {
                 span,
                 "a `const func` cannot use a custom protocol",
             )
-            .help("use built-in indexing, ranges, arrays, or slices")
+            .help("use built-in references, indexing, ranges, arrays, or slices")
             .emit();
         } else {
             self.error(
@@ -181,7 +182,7 @@ impl Checker<'_> {
                 span,
                 "a constant context cannot use a custom protocol",
             )
-            .help("use built-in indexing, ranges, arrays, or slices")
+            .help("use built-in references, indexing, ranges, arrays, or slices")
             .emit();
         }
     }

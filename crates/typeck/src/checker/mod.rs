@@ -8,6 +8,7 @@ mod cast;
 mod closure;
 mod coerce;
 mod const_context;
+mod deref;
 mod drop;
 mod drop_in_place;
 mod dynamic;

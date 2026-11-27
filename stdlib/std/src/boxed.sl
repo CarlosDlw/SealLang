@@ -22,9 +22,9 @@ module boxed;
 //
 // `T` is sized in this version. `Box<[T]>`, `Box<str>`, and `Box<dyn Trait>`
 // need the owning DST surface, including constructors and block layouts built
-// from pointer metadata, and are tracked separately. `Box` also does not
-// implement `Deref` yet, so callers use `as_ref`/`as_mut` explicitly until the
-// dereference traits land.
+// from pointer metadata, and are tracked separately. `Box` implements `Deref`
+// and `DerefMut`, so `*boxed` borrows the value and `*boxed = value` writes it;
+// the explicit `as_ref`/`as_mut` methods remain available.
 //
 // The default allocator is `Global`, so `Box<i32>` means
 // `Box<i32, Global>`. Allocation is fallible: `new` and `new_in` return
@@ -175,6 +175,21 @@ impl<T, A: Allocator> Box<T, A> {
     };
     forget(this);
     value
+  }
+}
+
+impl<T, A: Allocator> Deref for Box<T, A> {
+  /// Returns the canonical shared view of the boxed value.
+  type Target = T;
+  func deref(self: *Box<T, A>) -> *T {
+    self.as_ref()
+  }
+}
+
+impl<T, A: Allocator> DerefMut for Box<T, A> {
+  /// Returns the canonical exclusive view of the boxed value.
+  func deref_mut(self: *mut Box<T, A>) -> *mut T {
+    self.as_mut()
   }
 }
 

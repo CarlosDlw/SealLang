@@ -2,10 +2,10 @@
 
 use std::cell::Cell;
 
-use seal_hir::Hir;
+use seal_hir::{Hir, Protocol};
 use seal_index::Idx;
-use seal_mir::{Body, Rvalue, StatementKind};
-use seal_ty::TyKind;
+use seal_mir::{Body, CallTarget, Operand, Place, Rvalue, StatementKind};
+use seal_ty::{RefKind, TyKind};
 
 use crate::holds::Holds;
 use crate::id::LoanId;
@@ -56,6 +56,12 @@ pub(crate) fn collect(hir: &Hir, body: &Body) -> (Vec<Loan>, Vec<Vec<Option<Loan
                     };
                     (place, seal_ty::RefKind::Shared)
                 }
+                Rvalue::Call { target, args, .. } => {
+                    let Some(view) = reference_protocol_view(hir, body, *target, args) else {
+                        continue;
+                    };
+                    view
+                }
                 _ => continue,
             };
             let id = LoanId::from_usize(loans.len());
@@ -94,19 +100,9 @@ pub(crate) fn resolve(
             let Some(id) = loan_at[block_index][position] else {
                 continue;
             };
-            let StatementKind::Assign { rvalue, .. } = &statement.kind else {
+            let StatementKind::Assign { .. } = &statement.kind else {
                 continue;
             };
-            if !matches!(
-                rvalue,
-                Rvalue::Ref { .. }
-                    | Rvalue::OwnedView { .. }
-                    | Rvalue::RawView { .. }
-                    | Rvalue::SliceRef { .. }
-                    | Rvalue::StrView { .. }
-            ) {
-                continue;
-            }
             let loan = &loans[id.index() as usize];
             let place = loan.place.clone();
             let loan = &mut loans[id.index() as usize];
@@ -125,4 +121,55 @@ pub(crate) fn resolve(
             loan.parents = parents;
         }
     }
+}
+
+/// Returns the pointee loan carried by a call to a canonical reference
+/// `Deref` or `DerefMut` implementation.
+///
+/// The reference implementations return a reference to the pointee of their
+/// receiver value. The ordinary call-result rule copies the receiver's loan,
+/// which names the receiver slot rather than that pointee. A caller can copy a
+/// checked pointer before the call, so only a loan on the pointee keeps every
+/// alias from writing or reading through the returned view.
+fn reference_protocol_view(
+    hir: &Hir,
+    body: &Body,
+    target: CallTarget,
+    args: &[Operand],
+) -> Option<(Place, RefKind)> {
+    let CallTarget::Direct { instance, .. } = target else {
+        return None;
+    };
+    let defs = hir.protocol_defs();
+    let (deref, deref_mut) = (
+        defs.trait_def(Protocol::Deref),
+        defs.trait_def(Protocol::DerefMut),
+    );
+    let kind = hir.trait_impls().into_iter().find_map(|implementation| {
+        if !implementation
+            .methods
+            .iter()
+            .any(|(_, function)| *function == instance.def)
+            || !matches!(
+                hir.ty_ctxt().kind(implementation.trait_ref.self_ty),
+                TyKind::Ref { .. }
+            )
+        {
+            return None;
+        }
+        match implementation.trait_ref.trait_def {
+            trait_def if trait_def == deref => Some(RefKind::Shared),
+            trait_def if trait_def == deref_mut => Some(RefKind::Exclusive),
+            _ => None,
+        }
+    })?;
+    let receiver = args.first()?.place()?.clone();
+    let TyKind::Ref { pointee, .. } = hir.ty_ctxt().kind(origins::place_ty(hir, body, &receiver))
+    else {
+        return None;
+    };
+    if !matches!(hir.ty_ctxt().kind(pointee), TyKind::Ref { .. }) {
+        return None;
+    }
+    Some((receiver.deref().deref(), kind))
 }

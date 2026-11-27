@@ -147,7 +147,7 @@ fn cfg_attributes_on_associated_types_filter_each_declaration() {
     let declared = hir
         .definitions()
         .iter_enumerated()
-        .filter(|(_, data)| data.kind == DefKind::AssocType)
+        .filter(|(def, data)| data.kind == DefKind::AssocType && !hir.is_builtin_def(*def))
         .map(|(_, data)| fixture.symbol(data.name))
         .collect::<Vec<_>>();
     assert_eq!(

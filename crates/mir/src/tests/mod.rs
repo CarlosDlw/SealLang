@@ -7,6 +7,7 @@ mod casts;
 mod closures;
 mod control_flow;
 mod copy_optin;
+mod deref;
 mod drop_elaboration;
 mod drop_statements;
 mod drops;

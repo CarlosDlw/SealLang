@@ -2,18 +2,21 @@
 //!
 //! The language reserves trait names for operators that need a stable
 //! contract across every file: `Iterator`, `IntoIterator`, `Index`, `IndexMut`,
-//! `Try`, and `FromResidual`. This module installs their definitions before
-//! user items are collected, so ordinary trait lookup, impl validation, method
-//! dispatch, and object-safety checks can use them without a prelude or a
-//! second type system.
+//! `Deref`, `DerefMut`, `Try`, and `FromResidual`. This module installs their
+//! definitions before user items are collected, so ordinary trait lookup, impl
+//! validation, method dispatch, and object-safety checks can use them without a
+//! prelude or a second type system.
 
 use seal_def::DefId;
 use seal_symbol::Interner;
-use seal_ty::{RefKind, TraitMethodReceiver, TyCtxt, TyId, TyKind};
+use seal_ty::{Bound, RefKind, TraitMethodReceiver, TraitRef, TyCtxt, TyId, TyKind};
 
 use super::control_flow::{self, ControlFlowDefs};
 use super::try_protocol;
-use super::{build_method, create_trait, install_trait_definition, param_ty};
+use super::{
+    build_method, create_assoc_type, create_trait, install_assoc_type, install_trait_definition,
+    param_ty,
+};
 use crate::Hir;
 
 /// One compiler-provided protocol.
@@ -31,17 +34,23 @@ pub enum Protocol {
     Index,
     /// `IndexMut<I, T>`: writable indexed access.
     IndexMut,
+    /// `Deref`: a canonical shared dereference target.
+    Deref,
+    /// `DerefMut`: a canonical exclusive dereference target.
+    DerefMut,
 }
 
 impl Protocol {
     /// Every protocol, in installation order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Try,
         Self::FromResidual,
         Self::Iterator,
         Self::IntoIterator,
         Self::Index,
         Self::IndexMut,
+        Self::Deref,
+        Self::DerefMut,
     ];
 
     /// Returns the source-level trait name.
@@ -53,6 +62,8 @@ impl Protocol {
             Self::IntoIterator => "IntoIterator",
             Self::Index => "Index",
             Self::IndexMut => "IndexMut",
+            Self::Deref => "Deref",
+            Self::DerefMut => "DerefMut",
         }
     }
 
@@ -60,8 +71,8 @@ impl Protocol {
     ///
     /// Arrays and slices define iteration and indexing themselves, so an
     /// implementation of these protocols for one of them would never be
-    /// selected. `Try` and `FromResidual` do not describe sequence behavior and
-    /// are not covered by that rule.
+    /// selected. `Try`, `FromResidual`, `Deref`, and `DerefMut` do not describe
+    /// sequence behavior and are not covered by that rule.
     pub(crate) fn is_sequence(self) -> bool {
         matches!(
             self,
@@ -94,6 +105,10 @@ pub enum ProtocolMethod {
     Index,
     /// `IndexMut::index_mut`.
     IndexMut,
+    /// `Deref::deref`.
+    Deref,
+    /// `DerefMut::deref_mut`.
+    DerefMut,
 }
 
 impl ProtocolMethod {
@@ -107,6 +122,8 @@ impl ProtocolMethod {
             Self::Iter => "iter",
             Self::Index => "index",
             Self::IndexMut => "index_mut",
+            Self::Deref => "deref",
+            Self::DerefMut => "deref_mut",
         }
     }
 }
@@ -127,6 +144,11 @@ pub struct ProtocolDefs {
     iter: DefId,
     index_fn: DefId,
     index_mut_fn: DefId,
+    deref: DefId,
+    deref_mut: DefId,
+    target: DefId,
+    deref_fn: DefId,
+    deref_mut_fn: DefId,
 }
 
 impl ProtocolDefs {
@@ -139,7 +161,14 @@ impl ProtocolDefs {
             Protocol::IntoIterator => self.into_iterator,
             Protocol::Index => self.index,
             Protocol::IndexMut => self.index_mut,
+            Protocol::Deref => self.deref,
+            Protocol::DerefMut => self.deref_mut,
         }
+    }
+
+    /// Returns the `Deref::Target` declaration.
+    pub fn target(self) -> DefId {
+        self.target
     }
 
     /// Returns the method definition for `method` in `protocol`.
@@ -152,6 +181,8 @@ impl ProtocolDefs {
             (Protocol::IntoIterator, ProtocolMethod::Iter) => self.iter,
             (Protocol::Index, ProtocolMethod::Index) => self.index_fn,
             (Protocol::IndexMut, ProtocolMethod::IndexMut) => self.index_mut_fn,
+            (Protocol::Deref, ProtocolMethod::Deref) => self.deref_fn,
+            (Protocol::DerefMut, ProtocolMethod::DerefMut) => self.deref_mut_fn,
             (_, method) => panic!(
                 "protocol `{}` has no method `{}`",
                 protocol.name(),
@@ -178,6 +209,8 @@ impl ProtocolDefs {
             (Protocol::IntoIterator, ProtocolMethod::Iter),
             (Protocol::Index, ProtocolMethod::Index),
             (Protocol::IndexMut, ProtocolMethod::IndexMut),
+            (Protocol::Deref, ProtocolMethod::Deref),
+            (Protocol::DerefMut, ProtocolMethod::DerefMut),
         ]
         .into_iter()
         .find(|(protocol, method)| self.method(*protocol, *method) == def)
@@ -204,6 +237,8 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
     let into_iterator = install_into_iterator(hir, interner);
     let index = install_index(hir, interner);
     let index_mut = install_index_mut(hir, interner);
+    let deref = install_deref(hir, interner);
+    let deref_mut = install_deref_mut(hir, interner, deref.trait_def, deref.target);
 
     (
         ProtocolDefs {
@@ -220,6 +255,11 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
             iter: into_iterator.iter,
             index_fn: index.index,
             index_mut_fn: index_mut.index_mut,
+            deref: deref.trait_def,
+            deref_mut: deref_mut.trait_def,
+            target: deref.target,
+            deref_fn: deref.deref,
+            deref_mut_fn: deref_mut.deref_mut,
         },
         control_flow,
     )
@@ -244,6 +284,17 @@ struct IndexDefs {
 struct IndexMutDefs {
     trait_def: DefId,
     index_mut: DefId,
+}
+
+struct DerefDefs {
+    trait_def: DefId,
+    target: DefId,
+    deref: DefId,
+}
+
+struct DerefMutDefs {
+    trait_def: DefId,
+    deref_mut: DefId,
 }
 
 fn install_iterator(hir: &mut Hir, interner: &Interner) -> IteratorDefs {
@@ -371,5 +422,88 @@ fn install_index_mut(hir: &mut Hir, interner: &Interner) -> IndexMutDefs {
     IndexMutDefs {
         trait_def,
         index_mut,
+    }
+}
+
+fn install_deref(hir: &mut Hir, interner: &Interner) -> DerefDefs {
+    let (trait_def, generics) = create_trait(hir, interner, Protocol::Deref.name(), &[]);
+    let self_ty = param_ty(hir, trait_def, 0);
+    let target = create_assoc_type(
+        hir,
+        interner,
+        trait_def,
+        "Target",
+        vec![Bound::Sized { relaxed: true }],
+    );
+    let target_ty = hir
+        .ty_ctxt()
+        .projection_ty(target.def, self_ty, hir.ty_ctxt().empty_substs());
+    let return_ty = hir.ty_ctxt().ref_ty_with(RefKind::Shared, target_ty);
+    let (deref, deref_def) = build_method(
+        hir,
+        interner,
+        trait_def,
+        "deref",
+        Some(TraitMethodReceiver {
+            reference: Some(RefKind::Shared),
+        }),
+        Vec::new(),
+        return_ty,
+    );
+    install_trait_definition(
+        hir,
+        interner,
+        Protocol::Deref.name(),
+        trait_def,
+        generics,
+        Vec::new(),
+        vec![deref_def],
+    );
+    install_assoc_type(hir, trait_def, target.clone());
+
+    DerefDefs {
+        trait_def,
+        target: target.def,
+        deref,
+    }
+}
+
+fn install_deref_mut(
+    hir: &mut Hir,
+    interner: &Interner,
+    deref_trait: DefId,
+    target: DefId,
+) -> DerefMutDefs {
+    let (trait_def, generics) = create_trait(hir, interner, Protocol::DerefMut.name(), &[]);
+    let self_ty = param_ty(hir, trait_def, 0);
+    let target_ty = hir
+        .ty_ctxt()
+        .projection_ty(target, self_ty, hir.ty_ctxt().empty_substs());
+    let return_ty = hir.ty_ctxt().ref_ty_with(RefKind::Exclusive, target_ty);
+    let (deref_mut, deref_mut_def) = build_method(
+        hir,
+        interner,
+        trait_def,
+        "deref_mut",
+        Some(TraitMethodReceiver {
+            reference: Some(RefKind::Exclusive),
+        }),
+        Vec::new(),
+        return_ty,
+    );
+    let supertrait = TraitRef::new(deref_trait, self_ty, hir.ty_ctxt().empty_substs());
+    install_trait_definition(
+        hir,
+        interner,
+        Protocol::DerefMut.name(),
+        trait_def,
+        generics,
+        vec![supertrait],
+        vec![deref_mut_def],
+    );
+
+    DerefMutDefs {
+        trait_def,
+        deref_mut,
     }
 }

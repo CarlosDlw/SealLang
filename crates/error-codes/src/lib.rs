@@ -1212,10 +1212,10 @@ pub const E2066: ErrorCode = ErrorCode {
     code: "E2066",
     title: "reserved protocol trait name",
     explanation: "\
-`Iterator`, `IntoIterator`, `Index`, `IndexMut`, `Try`, and `FromResidual` are
-provided by the compiler so that `for` loops, `[]`, and `?` have the same
-meaning in every file. Declaring a trait with one of those names would replace
-or conflict with the operator contract.\n\nImplement the existing protocol trait for your type instead of declaring a new
+`Iterator`, `IntoIterator`, `Index`, `IndexMut`, `Deref`, `DerefMut`, `Try`, and
+`FromResidual` are provided by the compiler so that `for` loops, `[]`, `*`,
+autoderef, and `?` have the same meaning in every file. Declaring a trait with
+one of those names would replace or conflict with the operator contract.\n\nImplement the existing protocol trait for your type instead of declaring a new
 trait with the same name. If the behavior is unrelated to operators, choose a
 different trait name.",
 };
@@ -2235,6 +2235,42 @@ different types, so `dyn Trait<Name = u8>` and `dyn Trait<Name = i32>` are not
 interchangeable.",
 };
 
+/// A dereference chain repeats a type or exceeds its bound.
+pub const E3132: ErrorCode = ErrorCode {
+    code: "E3132",
+    title: "dereference chain does not terminate",
+    explanation: "\
+Autoderef follows `Deref::Target` from one type to the next. A target that
+reaches a type already on the chain would repeat forever, and a chain longer
+than sixteen steps is rejected before lookup can grow without bound. Both
+cases mean the search cannot name a final type.\n\nMake the target strictly smaller, break the cycle at the intended step with an
+explicit dereference, or implement the operation on one of the types on the
+chain.",
+};
+
+/// An exclusive dereference is required but `DerefMut` is not implemented.
+pub const E3133: ErrorCode = ErrorCode {
+    code: "E3133",
+    title: "exclusive dereference needs `DerefMut`",
+    explanation: "\
+`Deref` only lends shared access to its target. Writing, taking an exclusive
+reference, or calling a method with an exclusive receiver needs `DerefMut`,
+whose `deref_mut` method returns `*mut Target`.\n\nImplement `DerefMut` for the value type together with its `Deref`
+implementation, or use a shared read through `Deref`.",
+};
+
+/// A non-`Copy` value would be moved out of a dereference.
+pub const E3134: ErrorCode = ErrorCode {
+    code: "E3134",
+    title: "cannot move out of a dereference",
+    explanation: "\
+Dereferencing a value produces a place reached through the reference returned
+by `Deref::deref` or `DerefMut::deref_mut`. That place belongs to the value
+that owns the target, so reading a non-`Copy` value out of it would leave the
+owner's storage uninitialized.\n\nCopy a `Copy` value, borrow the target instead, or use an owner operation such
+as `Box::into_inner` to move the owned value out.",
+};
+
 /// Expression types do not match.
 pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
@@ -2409,12 +2445,14 @@ pub const E3012: ErrorCode = ErrorCode {
     code: "E3012",
     title: "cannot dereference this type",
     explanation: "\
-The `*` prefix reads the value a reference points to, so its operand must have a
-reference type `*T`. Seal has no raw pointers, no nullable references, and no
-implicit dereference of other types.
+The `*` prefix reads the value a reference or raw pointer points to, or the
+`Target` of a type implementing `Deref`. A type without a `Deref`
+implementation has no canonical dereference target, so the operand does not
+name storage.
 
-Write `*reference` where `reference` is a parameter or binding of type `*T`, or
-remove the `*`.",
+Write `*reference` for a checked reference, dereference a raw pointer inside
+`unsafe`, or implement `Deref` for the operand type. For an exclusive read or
+write, the type and the binding must also support `DerefMut`.",
 };
 
 /// A borrow is applied to an expression that is not a place.
@@ -5211,13 +5249,13 @@ pub const E4017: ErrorCode = ErrorCode {
     code: "E4017",
     title: "constant context uses a custom protocol",
     explanation: "\
-`for` loops and `[]` may resolve through user-defined `IntoIterator`, `Iterator`,
-`Index`, or `IndexMut` protocols whose bodies are ordinary functions. Constant
-evaluation cannot run those bodies at compile time unless they are const, and
-the protocol contract does not require it.
+`for` loops, `[]`, and `*` may resolve through user-defined `IntoIterator`,
+`Iterator`, `Index`, `IndexMut`, `Deref`, or `DerefMut` protocols whose bodies
+are ordinary functions. Constant evaluation cannot run those bodies at compile
+time unless they are const, and the protocol contract does not require it.
 
-Use a built-in array or slice in the constant, or compute the value in a
-`const func` without custom protocols.",
+Use a built-in array, slice, reference, or raw pointer in the constant, or
+compute the value in a `const func` without custom protocols.",
 };
 
 /// A `const func` calls a non-const function.
@@ -5414,20 +5452,20 @@ pub static ALL: &[ErrorCode] = &[
     E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097,
     E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110,
     E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
-    E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E4001, E4002, E4003, E4004, E4005,
-    E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018,
-    E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032,
-    E4033, E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008,
-    E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003, E6004, E6005,
-    E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001, E8002, E8003, E8004, E8005,
-    E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023,
-    E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036,
-    E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061,
-    E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090,
-    E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103,
-    E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123,
-    E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136,
-    E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E4001, E4002,
+    E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015,
+    E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028,
+    E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004, E5005,
+    E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002,
+    E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001, E8002,
+    E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020,
+    E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033,
+    E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046,
+    E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087,
+    E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100,
+    E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120,
+    E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133,
+    E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -5908,7 +5946,7 @@ mod tests {
                 "E3102", "E3103", "E3104", "E3105", "E3106", "E3107", "E3108", "E3109", "E3110",
                 "E3111", "E3112", "E3113", "E3114", "E3115", "E3116", "E3117", "E3118", "E3119",
                 "E3120", "E3121", "E3122", "E3123", "E3124", "E3125", "E3126", "E3127", "E3128",
-                "E3129", "E3130", "E3131",
+                "E3129", "E3130", "E3131", "E3132", "E3133", "E3134",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

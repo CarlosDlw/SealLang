@@ -265,12 +265,28 @@ impl Checker<'_> {
         .emit();
     }
 
-    /// Types `*reference` as the pointee of its reference type.
+    /// Types `*operand` as the pointee of a reference, raw pointer, or `Deref`
+    /// implementation.
     ///
-    /// The pointee may be unsized (`str`); whether it can be stored is decided
-    /// by the context that uses the dereference.
-    pub(super) fn check_deref(&mut self, operand: HirExprId, flow: &mut Flow, span: Span) -> TyId {
-        let pointer = self.infer_expr(operand, None, flow);
+    /// A custom dereference is resolved once and recorded for MIR lowering. A
+    /// write or exclusive borrow selects `DerefMut` and requires the base place
+    /// to be writable. The pointee may be unsized (`str`); whether it can be
+    /// stored is decided by the context that uses the dereference.
+    pub(super) fn check_deref(
+        &mut self,
+        expr: HirExprId,
+        operand: HirExprId,
+        mode: PlaceMode,
+        flow: &mut Flow,
+        span: Span,
+    ) -> TyId {
+        let exclusive = matches!(mode, PlaceMode::Write | PlaceMode::BorrowExclusive);
+        let operand_mode = if exclusive {
+            PlaceMode::BorrowExclusive
+        } else {
+            mode
+        };
+        let pointer = self.infer_expr_mode(operand, None, flow, operand_mode);
         match self.hir.ty_ctxt().kind(pointer) {
             TyKind::Ref { pointee, .. }
                 if matches!(self.hir.ty_ctxt().kind(pointee), TyKind::Slice { .. })
@@ -325,19 +341,53 @@ impl Checker<'_> {
                 }
             }
             TyKind::Error => pointer,
-            _ => {
-                self.error(
-                    codes::E3012,
-                    span,
-                    format!(
-                        "cannot dereference a value of type `{}`",
-                        self.ty_text(pointer)
-                    ),
-                )
-                .help("only reference or raw pointer values can be dereferenced")
-                .emit();
-                self.error_ty()
-            }
+            _ => match self.resolve_deref(pointer, exclusive, span) {
+                super::deref::DerefResolution::Found(resolved) => {
+                    if resolved.kind.is_exclusive() && !self.borrow_is_writable(operand) {
+                        self.report_mutable_borrow(operand);
+                        return self.error_ty();
+                    }
+                    if self.in_const_context() {
+                        self.report_const_protocol(span);
+                    }
+                    self.results.record_deref_chain(expr, vec![resolved.call]);
+                    resolved.target
+                }
+                super::deref::DerefResolution::Missing if exclusive => {
+                    if self.has_shared_deref(pointer) {
+                        self.error(
+                            codes::E3133,
+                            span,
+                            format!(
+                                "cannot dereference `{}` exclusively because it does not implement `DerefMut`",
+                                self.ty_text(pointer)
+                            ),
+                        )
+                        .help(
+                            "implement `DerefMut` for the type, or use a shared read through `Deref`",
+                        )
+                        .emit();
+                    } else {
+                        self.report_not_dereferenceable(pointer, span);
+                    }
+                    self.error_ty()
+                }
+                super::deref::DerefResolution::Missing => {
+                    self.report_not_dereferenceable(pointer, span);
+                    self.error_ty()
+                }
+                super::deref::DerefResolution::Failed => self.error_ty(),
+            },
         }
+    }
+
+    fn report_not_dereferenceable(&self, ty: TyId, span: Span) {
+        self.error(
+            codes::E3012,
+            span,
+            format!("cannot dereference a value of type `{}`", self.ty_text(ty)),
+        )
+        .help("dereference a reference or raw pointer, or implement `Deref` for the value type")
+        .emit();
     }
 }

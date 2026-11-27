@@ -1,0 +1,64 @@
+// The standard library provides the canonical dereference implementations:
+// `Box<T, A>` dereferences to `T`, and checked references dereference to their
+// pointee. These tests exercise reads, writes, custom allocators, and unsized
+// targets.
+
+use std::alloc::TestAllocator;
+use std::boxed::Box;
+
+test func box_deref_reads_the_owned_value() {
+  let boxed = match Box::new(41) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  assert(*boxed == 41);
+}
+
+test func box_deref_mut_writes_the_owned_value() {
+  let mut boxed = match Box::new(41) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  *boxed = *boxed + 1;
+  assert(*boxed == 42);
+}
+
+test func box_with_a_custom_allocator_implements_both_protocols() {
+  let mut boxed = match Box::new_in(41, TestAllocator::new()) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the test allocation must succeed"),
+  };
+  *boxed = *boxed + 1;
+  assert(*boxed == 42);
+}
+
+test func checked_references_implement_deref() {
+  let mut value = 41;
+  let shared: *i32 = &value;
+  let shared_again: *i32 = shared.deref();
+  assert(*(shared_again) == 41);
+
+  let mut exclusive: *mut i32 = &mut value;
+  let exclusive_again: *mut i32 = exclusive.deref_mut();
+  *exclusive_again = 42;
+  assert(*(exclusive_again) == 42);
+}
+
+test func unsized_references_implement_deref() {
+  let text: *str = "seal";
+  let text_again: *str = text.deref();
+  assert(text_again.len() == 4);
+
+  let values: [i32; 2] = [1, 2];
+  let slice: *[i32] = &values[..];
+  let slice_again: *[i32] = slice.deref();
+  assert(slice_again.len() == 2);
+}
+
+test func a_pointer_view_can_be_released() {
+  let mut value = 1;
+  let mut pointer: *mut i32 = &mut value;
+  let view: *mut i32 = pointer.deref_mut();
+  *view = 42;
+  assert(value == 42);
+}

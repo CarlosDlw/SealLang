@@ -7,6 +7,7 @@ mod casts;
 mod closures;
 mod constructed;
 mod copy_optin;
+mod deref;
 mod drop_builtin;
 mod drop_rules;
 mod drops;

@@ -321,6 +321,17 @@ fn transfer(
                 state.clear(place);
             }
         }
+        Rvalue::Call { args, .. } if loan.is_some() => {
+            // A canonical reference `Deref`/`DerefMut` call returns a view of
+            // its receiver's pointee. Its loan is recorded by the call itself,
+            // not inherited from the receiver slot.
+            state.clear(place);
+            if destination_has_reference {
+                let mut loans = LoanSet::default();
+                loans.extend(loan);
+                state.assign(place, loans);
+            }
+        }
         Rvalue::Call { args, .. } => {
             let mut loans = LoanSet::default();
             if destination_has_reference {

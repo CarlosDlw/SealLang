@@ -10,6 +10,7 @@ mod closures;
 mod copy_optin;
 mod custom_dst;
 mod deprecated;
+mod deref;
 mod drop_builtin;
 mod drop_calls;
 mod drop_in_place;

@@ -1,7 +1,7 @@
 //! The compiler-provided iteration and indexing protocol definitions.
 
 use seal_def::DefKind;
-use seal_ty::{RefKind, TraitDef, TraitMethodDef, TyKind};
+use seal_ty::{RefKind, Sizedness, TraitDef, TraitMethodDef, TyKind};
 
 use crate::{Hir, Protocol, ProtocolMethod, TraitMethodLookup};
 
@@ -36,6 +36,8 @@ fn installs_every_protocol_with_its_methods() {
         (Protocol::IntoIterator, &["iter"][..]),
         (Protocol::Index, &["index"][..]),
         (Protocol::IndexMut, &["index_mut"][..]),
+        (Protocol::Deref, &["deref"][..]),
+        (Protocol::DerefMut, &["deref_mut"][..]),
     ];
     for (protocol, names) in expected {
         let definition = trait_def(&hir, protocol);
@@ -52,7 +54,15 @@ fn installs_every_protocol_with_its_methods() {
                 .map(|name| fixture.interner.intern(name))
                 .collect::<Vec<_>>()
         );
-        assert!(definition.supertraits.is_empty());
+        if protocol == Protocol::DerefMut {
+            assert_eq!(definition.supertraits.len(), 1);
+            assert_eq!(
+                definition.supertraits[0].trait_def,
+                hir.protocol_trait(Protocol::Deref)
+            );
+        } else {
+            assert!(definition.supertraits.is_empty());
+        }
         assert!(definition.generics.params[0].is_self);
         assert_eq!(
             definition.generics.params.len(),
@@ -61,6 +71,7 @@ fn installs_every_protocol_with_its_methods() {
                 Protocol::FromResidual => 2,
                 Protocol::Iterator => 2,
                 Protocol::IntoIterator | Protocol::Index | Protocol::IndexMut => 3,
+                Protocol::Deref | Protocol::DerefMut => 1,
             }
         );
         assert_eq!(
@@ -92,6 +103,8 @@ fn protocol_method(protocol: Protocol, name: &str) -> ProtocolMethod {
         (Protocol::IntoIterator, "iter") => ProtocolMethod::Iter,
         (Protocol::Index, "index") => ProtocolMethod::Index,
         (Protocol::IndexMut, "index_mut") => ProtocolMethod::IndexMut,
+        (Protocol::Deref, "deref") => ProtocolMethod::Deref,
+        (Protocol::DerefMut, "deref_mut") => ProtocolMethod::DerefMut,
         _ => panic!("unexpected protocol method `{name}`"),
     }
 }
@@ -170,6 +183,124 @@ fn index_signatures_return_references_to_the_element_parameter() {
 }
 
 #[test]
+fn deref_declares_an_unsized_target_and_pointer_receivers() {
+    let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
+    let deref = trait_def(&hir, Protocol::Deref);
+    assert_eq!(deref.assoc_types.len(), 1);
+    let target = &deref.assoc_types[0];
+    assert_eq!(target.name, fixture.interner.intern("Target"));
+    assert_eq!(target.sizedness(), Sizedness::MaybeUnsized);
+    assert_eq!(target.def, hir.protocol_defs().target());
+    assert_eq!(hir.definitions().kind(target.def), DefKind::AssocType);
+    assert!(hir.is_builtin_def(target.def));
+
+    let method = method(&fixture, &deref, "deref");
+    assert_eq!(
+        method.receiver,
+        Some(seal_ty::TraitMethodReceiver {
+            reference: Some(RefKind::Shared)
+        })
+    );
+    assert!(method.signature.params.is_empty());
+    let TyKind::Ref { kind, pointee } = hir.ty_ctxt().kind(method.signature.ret) else {
+        panic!("Deref::deref must return a pointer");
+    };
+    assert_eq!(kind, RefKind::Shared);
+    let TyKind::Projection { assoc, self_ty, .. } = hir.ty_ctxt().kind(pointee) else {
+        panic!("Deref::deref must return the Target projection");
+    };
+    assert_eq!(assoc, target.def);
+    assert_param(&hir, &deref, self_ty, 0);
+}
+
+#[test]
+fn deref_mut_inherits_the_deref_target() {
+    let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
+    let deref_mut = trait_def(&hir, Protocol::DerefMut);
+    assert_eq!(deref_mut.supertraits.len(), 1);
+    assert_eq!(
+        deref_mut.supertraits[0].trait_def,
+        hir.protocol_trait(Protocol::Deref)
+    );
+    assert!(deref_mut.assoc_types.is_empty());
+
+    let method = method(&fixture, &deref_mut, "deref_mut");
+    assert_eq!(
+        method.receiver,
+        Some(seal_ty::TraitMethodReceiver {
+            reference: Some(RefKind::Exclusive)
+        })
+    );
+    let TyKind::Ref { kind, pointee } = hir.ty_ctxt().kind(method.signature.ret) else {
+        panic!("DerefMut::deref_mut must return a pointer");
+    };
+    assert_eq!(kind, RefKind::Exclusive);
+    let TyKind::Projection { assoc, self_ty, .. } = hir.ty_ctxt().kind(pointee) else {
+        panic!("DerefMut::deref_mut must return the inherited Target projection");
+    };
+    assert_eq!(assoc, hir.protocol_defs().target());
+    assert_param(&hir, &deref_mut, self_ty, 0);
+}
+
+#[test]
+fn deref_impls_are_validated_and_object_bindings_are_required() {
+    let (fixture, hir) = lower_clean(
+        "struct Wrapper { value: i32 } \
+         impl Deref for Wrapper { \
+             type Target = i32; \
+             func deref(self: *Wrapper) -> *i32 { &(*self).value } \
+         } \
+         impl DerefMut for Wrapper { \
+             func deref_mut(self: *mut Wrapper) -> *mut i32 { &mut (*self).value } \
+         } \
+         func read<W: Deref<Target = i32>>(value: W) -> i32 { 0 } \
+         func object(value: *dyn Deref<Target = i32>) -> i32 { 0 }",
+    );
+    assert_eq!(hir.trait_impls().len(), 2);
+    for implementation in hir.trait_impls() {
+        assert!(matches!(
+            implementation.trait_ref.trait_def,
+            trait_def if trait_def == hir.protocol_trait(Protocol::Deref)
+                || trait_def == hir.protocol_trait(Protocol::DerefMut)
+        ));
+    }
+    let wrapper = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == DefKind::Struct && fixture.interner.resolve(data.name) == "Wrapper"
+        })
+        .map(|(definition, _)| definition)
+        .expect("Wrapper is registered");
+    let TraitMethodLookup::Found {
+        trait_def,
+        function,
+        ..
+    } = hir.trait_method(wrapper, fixture.interner.intern("deref"))
+    else {
+        panic!("Deref::deref is available through the implementation");
+    };
+    assert_eq!(trait_def, hir.protocol_trait(Protocol::Deref));
+    assert_eq!(hir.definitions().get(function).parent, Some(wrapper));
+
+    let fixture = Fixture::new("func object(value: *dyn Deref) -> i32 { 0 }");
+    let _ = fixture.lower();
+    fixture.expect("E3130", "does not determine `Deref::Target`");
+}
+
+#[test]
+fn deref_impl_requires_its_target_binding() {
+    let fixture = Fixture::new(
+        "struct Wrapper { value: i32 } \
+         impl Deref for Wrapper { \
+             func deref(self: *Wrapper) -> *i32 { &(*self).value } \
+         }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3126", "requires the associated type `Target`");
+}
+
+#[test]
 fn protocol_traits_are_available_to_impls_and_bounds() {
     let (fixture, hir) = lower_clean(
         "struct Cursor { value: i32 } \
@@ -221,9 +352,16 @@ fn every_protocol_accepts_a_conforming_custom_implementation() {
          } \
          impl IndexMut<usize, i32> for Holder { \
              func index_mut(self: *mut Holder, index: usize) -> *mut i32 { &mut (*self).value } \
+         } \
+         impl Deref for Holder { \
+             type Target = Holder; \
+             func deref(self: *Holder) -> *Holder { self } \
+         } \
+         impl DerefMut for Holder { \
+             func deref_mut(self: *mut Holder) -> *mut Holder { self } \
          }",
     );
-    assert_eq!(hir.trait_impls().len(), 4);
+    assert_eq!(hir.trait_impls().len(), 6);
 }
 
 #[test]
@@ -328,6 +466,9 @@ fn protocol_impls_for_compiler_owned_sequences_are_rejected() {
             Protocol::Iterator => "<i32>",
             Protocol::IntoIterator => "<i32, i32>",
             Protocol::Index | Protocol::IndexMut => "<usize, i32>",
+            Protocol::Deref | Protocol::DerefMut => {
+                unreachable!("dereference protocols are not sequence protocols")
+            }
         };
         for target in ["[i32; 2]", "[i32]", "*[i32]", "*mut [i32]", "*mut [i32; 2]"] {
             let source = format!("impl {}{arguments} for {target} {{}}", protocol.name());

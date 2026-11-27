@@ -130,8 +130,9 @@ value.
   the owning box surface itself is not part of this feature. `drop_in_place`
   already accepts unsized pointees, and `Layout::new::<T>()` keeps its sized
   requirement because a DST layout needs a runtime metadata word.
-- `Box` does not implement `Deref` or `DerefMut` yet. Use `as_ref`/`as_mut`
-  explicitly; the dereference traits are tracked separately.
+- `Box` implements `Deref` and `DerefMut`, with `Target = T`. `*boxed` reads
+  the value and `*boxed = value` writes it; `as_ref`/`as_mut` remain available
+  when an explicit view is clearer.
 - There is no `into_raw_with_allocator`, `from_raw_in`, `allocator` accessor, or
   raw conversion for custom backends. Adding them requires a raw-owner design
   that carries the allocator state.

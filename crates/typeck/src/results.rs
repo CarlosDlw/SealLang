@@ -49,6 +49,13 @@ pub enum PlaceProjection {
         /// Whether the selected protocol is `IndexMut` rather than `Index`.
         mutable: bool,
     },
+    /// Selects the target of one recorded `Deref` or `DerefMut` call.
+    ProtocolDeref {
+        /// The dereference expression whose protocol chain is recorded.
+        expr: HirExprId,
+        /// The zero-based step in that chain.
+        step: usize,
+    },
 }
 
 /// How a pattern binding receives the value it matches.
@@ -164,6 +171,7 @@ impl ResolvedPlace {
                 PlaceProjection::Deref
                     | PlaceProjection::RawDeref
                     | PlaceProjection::CustomIndex { .. }
+                    | PlaceProjection::ProtocolDeref { .. }
             )
         })
     }
@@ -178,6 +186,13 @@ impl ResolvedPlace {
         self.projections
             .iter()
             .any(|projection| matches!(projection, PlaceProjection::CustomIndex { .. }))
+    }
+
+    /// Returns `true` if the place crosses a custom dereference protocol.
+    pub fn contains_protocol_deref(&self) -> bool {
+        self.projections
+            .iter()
+            .any(|projection| matches!(projection, PlaceProjection::ProtocolDeref { .. }))
     }
 
     /// Returns `true` if the place names the whole local.
@@ -195,7 +210,9 @@ impl ResolvedPlace {
         let mut path = Vec::new();
         for projection in &self.projections {
             match projection {
-                PlaceProjection::Deref | PlaceProjection::RawDeref => break,
+                PlaceProjection::Deref
+                | PlaceProjection::RawDeref
+                | PlaceProjection::ProtocolDeref { .. } => break,
                 PlaceProjection::Field(field) => path.push(PathElem::Field(*field)),
                 PlaceProjection::UnionField(field) => path.push(PathElem::UnionField(*field)),
                 PlaceProjection::TupleField(index) => path.push(PathElem::TupleField(*index)),
@@ -568,6 +585,7 @@ pub struct TypeckResults {
     binding_modes: FxHashMap<DefId, BindingMode>,
     signatures: FxHashMap<DefId, Signature>,
     places: FxHashMap<HirExprId, ResolvedPlace>,
+    deref_chains: FxHashMap<HirExprId, Vec<ProtocolCall>>,
     methods: FxHashMap<HirExprId, ResolvedMethod>,
     index_protocols: FxHashMap<HirExprId, IndexProtocol>,
     try_expressions: FxHashMap<HirExprId, TryExpression>,
@@ -621,6 +639,13 @@ impl TypeckResults {
     /// `None` means the expression uses built-in array or slice indexing.
     pub fn index_protocol(&self, expr: HirExprId) -> Option<&IndexProtocol> {
         self.index_protocols.get(&expr)
+    }
+
+    /// Returns the ordered `Deref`/`DerefMut` calls recorded for `expr`.
+    ///
+    /// `None` means the expression does not use a custom dereference protocol.
+    pub fn deref_chain(&self, expr: HirExprId) -> Option<&[ProtocolCall]> {
+        self.deref_chains.get(&expr).map(Vec::as_slice)
     }
 
     /// Returns the protocol selected for a `?` expression.
@@ -701,6 +726,7 @@ impl TypeckResults {
         self.binding_modes.extend(other.binding_modes);
         self.signatures.extend(other.signatures);
         self.places.extend(other.places);
+        self.deref_chains.extend(other.deref_chains);
         self.methods.extend(other.methods);
         self.index_protocols.extend(other.index_protocols);
         self.try_expressions.extend(other.try_expressions);
@@ -738,6 +764,7 @@ impl TypeckResults {
             binding_modes: FxHashMap::default(),
             signatures: FxHashMap::default(),
             places: FxHashMap::default(),
+            deref_chains: FxHashMap::default(),
             methods: FxHashMap::default(),
             index_protocols: FxHashMap::default(),
             try_expressions: FxHashMap::default(),
@@ -767,6 +794,10 @@ impl TypeckResults {
 
     pub(crate) fn record_place(&mut self, expr: HirExprId, place: ResolvedPlace) {
         self.places.insert(expr, place);
+    }
+
+    pub(crate) fn record_deref_chain(&mut self, expr: HirExprId, chain: Vec<ProtocolCall>) {
+        self.deref_chains.insert(expr, chain);
     }
 
     pub(crate) fn insert_signature(&mut self, function: DefId, signature: Signature) {

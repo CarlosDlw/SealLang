@@ -2,15 +2,184 @@
 
 mod support;
 
-use support::reject;
+use support::{SourceFile, reject};
 
 #[test]
 fn redeclaring_a_protocol_trait_reports_e2066() {
+    for (name, trait_name) in [
+        ("reserved-iterator", "Iterator"),
+        ("reserved-deref", "Deref"),
+        ("reserved-deref-mut", "DerefMut"),
+    ] {
+        reject(
+            name,
+            &format!("trait {trait_name} {{ }}\nfunc main() {{ }}\n"),
+            "E2066",
+            "reserved",
+        );
+    }
+}
+
+#[test]
+fn a_box_view_keeps_the_box_loaned_reports_e5002() {
     reject(
-        "reserved-protocol",
-        "trait Iterator { }\nfunc main() { }\n",
-        "E2066",
-        "reserved",
+        "box-deref-loan",
+        r#"use std::boxed::Box;
+
+func main() -> i32 {
+  let boxed = match Box::new(41) {
+    Result::Ok(value) => value,
+    Result::Err(_) => { return 1; },
+  };
+  let view: *i32 = &*boxed;
+  let moved = boxed;
+  *view + *moved
+}
+"#,
+        "E5002",
+        "because it is borrowed",
+    );
+}
+
+#[test]
+fn a_pointer_deref_mut_view_cannot_escape_its_local() {
+    reject(
+        "pointer-deref-escape",
+        r#"func main() -> *mut i32 {
+  let mut value = 1;
+  let mut pointer: *mut i32 = &mut value;
+  pointer.deref_mut()
+}
+"#,
+        "E5004",
+        "local",
+    );
+}
+
+#[test]
+fn a_pointer_deref_mut_view_conflicts_with_a_direct_write() {
+    reject(
+        "pointer-deref-write-conflict",
+        r#"func main() -> i32 {
+  let mut value = 1;
+  let mut pointer: *mut i32 = &mut value;
+  let view: *mut i32 = pointer.deref_mut();
+  *pointer = 2;
+  *view
+}
+"#,
+        "E5008",
+        "is exclusively borrowed",
+    );
+}
+
+#[test]
+fn a_pointer_deref_mut_view_conflicts_with_a_write_through_a_copied_pointer() {
+    reject(
+        "pointer-deref-alias-write",
+        r#"func main() -> i32 {
+  let mut value = 1;
+  let mut pointer: *mut i32 = &mut value;
+  let alias = pointer;
+  let view: *mut i32 = pointer.deref_mut();
+  *alias = 2;
+  *view
+}
+"#,
+        "E5008",
+        "is exclusively borrowed",
+    );
+}
+
+#[test]
+fn a_pointer_deref_mut_view_allows_reading_the_pointer() {
+    let file = SourceFile::new(
+        "pointer-deref-read",
+        r#"func main() -> i32 {
+  let mut value = 1;
+  let mut pointer: *mut i32 = &mut value;
+  let view: *mut i32 = pointer.deref_mut();
+  let _copy = pointer;
+  *view
+}
+"#,
+    );
+    let output = file.check();
+    assert!(
+        output.status.success(),
+        "reading the pointer value does not access its pointee: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn writing_through_a_shared_only_deref_reports_e3133() {
+    reject(
+        "deref-not-mutable",
+        r#"struct Wrapper { value: i32 }
+impl Deref for Wrapper {
+  type Target = i32;
+  func deref(self: *Wrapper) -> *i32 { &(*self).value }
+}
+func main() {
+  let mut value = Wrapper { value: 1 };
+  *value = 2;
+}
+"#,
+        "E3133",
+        "does not implement `DerefMut`",
+    );
+}
+
+#[test]
+fn moving_a_non_copy_target_out_of_a_deref_reports_e3134() {
+    reject(
+        "deref-move-out",
+        r#"struct Payload { value: i32 }
+struct Wrapper { value: Payload }
+impl Deref for Wrapper {
+  type Target = Payload;
+  func deref(self: *Wrapper) -> *Payload { &(*self).value }
+}
+func main() -> Payload {
+  let value = Wrapper { value: Payload { value: 1 } };
+  *value
+}
+"#,
+        "E3134",
+        "cannot move a value of type `Payload` out of a dereference",
+    );
+}
+
+#[test]
+fn a_custom_deref_in_a_constant_reports_e4017() {
+    reject(
+        "deref-const",
+        r#"struct Wrapper { value: i32 }
+impl Deref for Wrapper {
+  type Target = i32;
+  func deref(self: *Wrapper) -> *i32 { &(*self).value }
+}
+const VALUE: i32 = *Wrapper { value: 1 };
+"#,
+        "E4017",
+        "cannot use a custom protocol",
+    );
+}
+
+#[test]
+fn a_custom_deref_in_a_const_function_reports_e4021() {
+    reject(
+        "deref-const-fn",
+        r#"struct Wrapper { value: i32 }
+impl Deref for Wrapper {
+  type Target = i32;
+  func deref(self: *Wrapper) -> *i32 { &(*self).value }
+}
+const func read(value: Wrapper) -> i32 { *value }
+"#,
+        "E4021",
+        "a `const func` cannot use a custom protocol",
     );
 }
 

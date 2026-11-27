@@ -396,6 +396,12 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             for arg in args {
                 check_operand(statement, arg, context);
             }
+            // A canonical reference view borrows the pointee of its receiver,
+            // not the receiver slot copied into the call.
+            if let Some(id) = context.current_loan {
+                let loan = context.loan(id);
+                check_borrow(&loan.place, loan.kind, statement.span, context);
+            }
             // A function pointer call carries the pointer value as its first
             // argument. It is a `Copy` scalar, not a source argument, so the
             // loan check and its one-based diagnostics skip it.
@@ -568,7 +574,15 @@ fn check_drop_remaining(
 }
 
 /// Reports a write that overlaps a live loan of `place`.
+///
+/// A write through a dereference also reads the reference that names the
+/// storage. Checking that prefix catches a loan on the pointer itself, such as
+/// the `owned_view` loan carried by `DerefMut for *mut T`; the pointee keys
+/// alone would miss it.
 fn report_write_conflicts(place: &Place, span: Span, context: &Context<'_>) {
+    if let Some(base) = deref_base(place) {
+        check_read(&base, span, context);
+    }
     if place_is_reported(context, place) {
         return;
     }
@@ -582,6 +596,21 @@ fn report_write_conflicts(place: &Place, span: Span, context: &Context<'_>) {
             context.reporter.assign_while_borrowed(place, span, loan);
         }
     }
+}
+
+/// Returns the reference place read before the first dereference of `place`.
+fn deref_base(place: &Place) -> Option<Place> {
+    let index = place.projections.iter().position(|projection| {
+        matches!(
+            projection,
+            seal_mir::Projection::Deref | seal_mir::Projection::RawDeref
+        )
+    })?;
+    let local = place.local_id()?;
+    Some(Place::with_projections(
+        local,
+        place.projections[..index].to_vec(),
+    ))
 }
 
 /// Reports a move that overlaps a live loan of `place`.

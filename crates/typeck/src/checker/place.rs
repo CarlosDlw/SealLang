@@ -389,7 +389,9 @@ impl Checker<'_> {
                 }
                 PlaceProjection::Index { constant: None, .. }
                 | PlaceProjection::CustomIndex { .. } => text.push_str("[..]"),
-                PlaceProjection::Deref | PlaceProjection::RawDeref => {}
+                PlaceProjection::Deref
+                | PlaceProjection::RawDeref
+                | PlaceProjection::ProtocolDeref { .. } => {}
             }
         }
         text

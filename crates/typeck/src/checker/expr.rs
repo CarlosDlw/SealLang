@@ -10,7 +10,7 @@ use seal_ty::{FnPtrDef, InitState, Instance, PathElem, TyCtxt, TyId, TyKind};
 use super::flow::Flow;
 use super::protocol::IndexAccess;
 use super::{Checker, PlaceMode};
-use crate::results::{PlaceProjection, PlaceRoot, ResolvedPlace};
+use crate::results::{PlaceProjection, PlaceRoot, ReceiverAdjust, ResolvedPlace};
 
 /// The pieces of an index expression before its base type is known.
 struct IndexExpression {
@@ -121,32 +121,62 @@ impl Checker<'_> {
             }
             ExprKind::RawView { source } => self.check_raw_view(source, span, flow),
             ExprKind::Deref { operand } => {
-                let ty = self.check_deref(operand, flow, span);
-                let raw = self
+                let ty = self.check_deref(expr, operand, mode, flow, span);
+                if let Some(chain) = self
                     .results
-                    .expr_ty(operand)
-                    .and_then(|pointer| self.hir.ty_ctxt().raw_parts(pointer))
-                    .map(|(kind, _)| kind);
-                let deref = self.reference_kind(operand);
-                if let Some(mut place) = self.results.place(operand).cloned() {
-                    place.projections.push(match raw {
-                        Some(_) => PlaceProjection::RawDeref,
-                        None => PlaceProjection::Deref,
-                    });
-                    place.ty = ty;
-                    place.deref = if raw.is_some() { None } else { deref };
-                    place.raw_deref = raw;
-                    self.results.record_place(expr, place);
-                }
-                // A raw pointer dereference moves a non-`Copy` value; only a
-                // reference dereference is a read that cannot give up ownership.
-                if raw.is_none()
-                    && mode == PlaceMode::Read
-                    && !self.checking_place_base
-                    && !self.is_error(ty)
-                    && !self.is_copy(ty)
+                    .deref_chain(expr)
+                    .map(<[crate::results::ProtocolCall]>::to_vec)
                 {
-                    self.report_move_out_of_reference(ty, span);
+                    if let Some(mut place) = self.results.place(operand).cloned() {
+                        place
+                            .projections
+                            .push(PlaceProjection::ProtocolDeref { expr, step: 0 });
+                        place.ty = ty;
+                        place.deref = chain.first().map(|call| {
+                            if call.method.receiver_adjust == ReceiverAdjust::ExclusiveBorrow {
+                                seal_ty::RefKind::Exclusive
+                            } else {
+                                seal_ty::RefKind::Shared
+                            }
+                        });
+                        place.raw_deref = None;
+                        self.results.record_place(expr, place);
+                    }
+                    if mode == PlaceMode::Read
+                        && !self.checking_place_base
+                        && !self.is_error(ty)
+                        && !self.is_copy(ty)
+                    {
+                        self.report_move_out_of_deref(ty, span);
+                    }
+                } else {
+                    let raw = self
+                        .results
+                        .expr_ty(operand)
+                        .and_then(|pointer| self.hir.ty_ctxt().raw_parts(pointer))
+                        .map(|(kind, _)| kind);
+                    let deref = self.reference_kind(operand);
+                    if let Some(mut place) = self.results.place(operand).cloned() {
+                        place.projections.push(match raw {
+                            Some(_) => PlaceProjection::RawDeref,
+                            None => PlaceProjection::Deref,
+                        });
+                        place.ty = ty;
+                        place.deref = if raw.is_some() { None } else { deref };
+                        place.raw_deref = raw;
+                        self.results.record_place(expr, place);
+                    }
+                    // A raw pointer dereference moves a non-`Copy` value; only
+                    // a reference dereference is a read that cannot give up
+                    // ownership.
+                    if raw.is_none()
+                        && mode == PlaceMode::Read
+                        && !self.checking_place_base
+                        && !self.is_error(ty)
+                        && !self.is_copy(ty)
+                    {
+                        self.report_move_out_of_reference(ty, span);
+                    }
                 }
                 ty
             }
@@ -1585,7 +1615,8 @@ fn projection_path(projections: &[PlaceProjection]) -> Option<Vec<PathElem>> {
             PlaceProjection::Deref
             | PlaceProjection::RawDeref
             | PlaceProjection::Index { constant: None, .. }
-            | PlaceProjection::CustomIndex { .. } => return None,
+            | PlaceProjection::CustomIndex { .. }
+            | PlaceProjection::ProtocolDeref { .. } => return None,
         }
     }
     Some(path)
