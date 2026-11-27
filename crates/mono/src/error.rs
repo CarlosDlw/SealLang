@@ -99,7 +99,7 @@ impl fmt::Display for MonoError {
         match self {
             Self::GenericEntryPoint { parameters } => write!(
                 f,
-                "the entry point cannot be generic, but `main` declares {parameters} type \
+                "the entry point cannot be generic, but it declares {parameters} type \
                  parameter(s)"
             ),
             Self::MissingImpl {

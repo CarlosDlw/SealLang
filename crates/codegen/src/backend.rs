@@ -77,10 +77,18 @@ pub struct CodegenInput<'a> {
     pub noalias_functions: &'a FxHashSet<DefId>,
     /// The exit-status contract the driver resolved for the entry point.
     ///
-    /// `None` is for callers without an entry point (libraries, `seal check`,
-    /// direct code generation tests). It keeps the legacy rule: `i32` and `()`
-    /// are accepted and every other return type is `E6001`. It never treats an
-    /// aggregate as zero.
+    /// `Some` names the conversion the type checker selected, so code
+    /// generation never solves a trait: it looks the instance up in the
+    /// monomorphized program and calls it once.
+    ///
+    /// `None` is for callers without a process entry (libraries, `seal check`, a
+    /// test or benchmark harness, direct code generation tests). It keeps the
+    /// legacy rule: `i32` and `()` are accepted, and every other return type is
+    /// `E6001`. It never treats an aggregate as zero.
+    ///
+    /// A harness build ignores this field: its entry is the generated test or
+    /// benchmark dispatch, and `@test`/`@bench` functions keep their own
+    /// unit-return rule.
     pub entry_exit: Option<EntryExit>,
 }
 

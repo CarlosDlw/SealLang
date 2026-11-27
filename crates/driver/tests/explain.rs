@@ -113,6 +113,38 @@ fn raw_view_codes_explain_the_action() {
 }
 
 #[test]
+fn entry_codes_explain_the_action() {
+    for (code, fragment) in [
+        ("E6001", "`into_exit_code(self: Self) -> i32`"),
+        ("E2066", "`EntryReturn`"),
+        ("E7003", "there is no caller to supply its type"),
+        (
+            "E8107",
+            "free function with no generic parameters, no parameters, and a unit return type",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("explain")
+            .arg(code)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            output.status.success(),
+            "{code} failed to explain: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains(fragment),
+            "{code} explanation is missing {fragment:?}: {text}"
+        );
+    }
+}
+
+#[test]
 fn monomorphization_codes_explain_the_action() {
     for (code, fragment) in [
         ("E1002", "The grammar required a specific token"),

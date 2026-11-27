@@ -708,6 +708,66 @@ fn a_kernel_template_builds_freestanding_and_exits_42() {
 }
 
 #[test]
+fn a_selected_entry_returning_result_decides_the_status() {
+    let fixture = fixture("selected-result");
+    assert_success(&output(
+        seal()
+            .arg("new")
+            .arg(&fixture.root)
+            .arg("--vcs")
+            .arg("none")
+            .arg("--yes"),
+    ));
+    write(
+        &fixture.root.join("seal.toml"),
+        "[project]\nname = \"seal-cli-test\"\nlanguage = \"0.1\"\n\n\
+         [package]\nname = \"seal-cli-test\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n\
+         [targets.main]\nkind = \"bin\"\nentry = \"root::start\"\n",
+    );
+    write(
+        &fixture.root.join("src/main.sl"),
+        "func main() -> i32 {\n  9\n}\n\n\
+         func start() -> Result<(), i32> {\n  Result::Err(3)\n}\n",
+    );
+    let run = output(seal().arg("run").arg("--project").arg(&fixture.root));
+    assert_eq!(
+        run.status.code(),
+        Some(1),
+        "the selected entry, not `main`, decides the status: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn a_freestanding_entry_returning_result_converts_before_exit() {
+    let fixture = fixture("kernel-result");
+    assert_success(&output(
+        seal()
+            .arg("new")
+            .arg(&fixture.root)
+            .arg("--template")
+            .arg("kernel")
+            .arg("--vcs")
+            .arg("none")
+            .arg("--yes"),
+    ));
+    let source = fixture.root.join("src/main.sl");
+    for (body, expected) in [("Result::Err(1)", 1), ("Result::Ok(())", 0)] {
+        write(
+            &source,
+            &format!("func _start() -> Result<(), i32> {{\n  {body}\n}}\n"),
+        );
+        let run = output(seal().arg("run").arg("--project").arg(&fixture.root));
+        assert_eq!(
+            run.status.code(),
+            Some(expected),
+            "the conversion runs without the runtime: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
 fn a_compiler_template_builds_the_multi_file_pipeline() {
     let fixture = fixture("compiler");
     assert_success(&output(

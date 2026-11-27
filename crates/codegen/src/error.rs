@@ -17,12 +17,12 @@ pub enum EntryPointError {
     Missing,
     /// More than one function is named `main`.
     Multiple(usize),
-    /// `main` takes parameters.
+    /// The entry point takes parameters.
     Parameters(usize),
-    /// `main` returns a type that is neither `i32`, `()` nor a type
+    /// The entry point returns a type that is neither `i32`, `()` nor a type
     /// implementing `EntryReturn`.
     ReturnType(String),
-    /// `main` declares generic parameters.
+    /// The entry point declares generic parameters.
     Generic(usize),
 }
 
@@ -30,7 +30,7 @@ impl fmt::Display for EntryPointError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing => f.write_str(
-                "an executable needs a `func main() -> i32` or `func main()` entry point",
+                "an executable needs an entry point: declare `main` with no parameters, returning `()`, `i32`, or a type implementing `EntryReturn`",
             ),
             Self::Multiple(count) => {
                 write!(
@@ -40,16 +40,16 @@ impl fmt::Display for EntryPointError {
             }
             Self::Parameters(count) => write!(
                 f,
-                "the entry point must take no parameters, but `main` declares {count}"
+                "the entry point must take no parameters, but it declares {count}"
             ),
             Self::ReturnType(found) => write!(
                 f,
                 "the entry point must return `i32`, `()`, or a type implementing \
-                 `EntryReturn`, but `main` returns `{found}`"
+                 `EntryReturn`, but it returns `{found}`"
             ),
             Self::Generic(count) => write!(
                 f,
-                "the entry point cannot be generic, but `main` declares {count} type parameter(s)"
+                "the entry point cannot be generic, but it declares {count} type parameter(s)"
             ),
         }
     }
@@ -142,6 +142,9 @@ impl CodegenError {
     /// internal-compiler-error path instead.
     pub fn diag_code(&self) -> Option<DiagCode> {
         match self {
+            // A generic entry has its own code: monomorphization reports the same
+            // mistake with `E7003`, and one mistake keeps one code.
+            Self::EntryPoint(EntryPointError::Generic(_)) => Some(codes::E7003.diag_code()),
             Self::EntryPoint(_) => Some(codes::E6001.diag_code()),
             Self::UnsupportedTarget { .. } => Some(codes::E6002.diag_code()),
             Self::Harness { .. } => Some(codes::E8107.diag_code()),

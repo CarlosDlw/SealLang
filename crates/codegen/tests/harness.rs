@@ -94,6 +94,59 @@ fn a_test_in_a_module_keeps_its_module_path_in_the_harness_name() {
 }
 
 #[test]
+fn a_harness_entry_ignores_the_process_entry_contract() {
+    // A test target has its own generated entry. `main` returns a local type
+    // with an `EntryReturn` implementation, but the harness never applies the
+    // process contract: no conversion is selected, needed, or called.
+    let source = "\
+enum Outcome { Failure } \
+impl EntryReturn for Outcome { \
+    func into_exit_code(self: Outcome) -> i32 { 0 } \
+} \
+func main() -> Outcome { Outcome::Failure } \
+@test \
+func checks() { }";
+    let output = TempOutput::new("harness-ignores-entry");
+    compile_harness(source, output.path(), OptLevel::O0, HarnessKind::Test)
+        .expect("the harness build ignores the process entry contract");
+    let listed = Command::new(output.path())
+        .arg("--list")
+        .output()
+        .expect("the harness runs");
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["checks"]
+    );
+    let run = Command::new(output.path())
+        .args(["--run", "checks"])
+        .output()
+        .expect("the harness runs");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn an_entry_return_implementation_does_not_relax_the_test_signature() {
+    let source = "\
+enum Outcome { Failure } \
+impl EntryReturn for Outcome { \
+    func into_exit_code(self: Outcome) -> i32 { 0 } \
+} \
+@test \
+func invalid() -> Outcome { Outcome::Failure }";
+    let output = TempOutput::new("harness-entry-signature");
+    let error = compile_harness(source, output.path(), OptLevel::O0, HarnessKind::Test)
+        .expect_err("a test function still must return `()`");
+    assert_eq!(
+        error.diag_code().map(|code| code.as_str()),
+        Some("E8107"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("must return `()`"), "{error}");
+}
+
+#[test]
 fn invalid_attribute_test_signatures_are_e8107() {
     for (suffix, source, detail) in [
         (
