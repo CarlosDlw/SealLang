@@ -72,6 +72,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Associated types, projections, bindings, and objects | G52–G56, S21–S23, S79–S86 | `crates/parser/src/tests/{traits,impls,generics,types}.rs`; `crates/hir/src/tests/{traits,dyn_types,generics,cfg,api,builtin_assoc_types}.rs`; `crates/typeck/src/tests/{traits,dyn_types,custom_dst,copy_optin}.rs`; `crates/borrowck/src/tests/generics.rs`; `crates/layout/src/layout.rs`; `crates/mono/src/tests/{vtables,validate}.rs`; `crates/codegen/tests/associated_types.rs`; `crates/driver/tests/{plan_file,examples,spec_docs}.rs`; `crates/api/src/{snapshot,semver}.rs`; `crates/doc/src/lib.rs`; `crates/cli/tests/acceptance.rs`; `examples/stdlib/tests/associated_types.sl`; `examples/073_associated_types.sl` |
 | Default type parameters: API and docs | S21, S63 | `crates/driver/tests/plan_file.rs::plan_mode_emits_default_type_parameters_in_the_api_snapshot`; `crates/api/src/snapshot.rs::{generic_parameters_round_trip_in_declaration_order,version_one_is_rejected_with_regeneration_guidance}`; `crates/api/src/semver.rs::{adding_a_default_is_minor_and_changing_or_removing_it_is_breaking,adding_removing_or_renaming_a_parameter_is_breaking}`; `crates/cli/src/tests/semver.rs::a_changed_default_is_breaking_and_an_added_default_is_minor`; `crates/cli/tests/workspace_cli.rs::semver_check_rejects_a_changed_default_and_accepts_an_added_one`; `crates/doc/src/lib.rs::generic_parameters_reach_json_and_html_for_struct_trait_and_alias`; `crates/driver/tests/examples.rs::default_type_parameters_example_runs_at_both_optimization_levels`; [`examples/067_default_type_parameters.sl`](../../examples/067_default_type_parameters.sl) |
 | Deref protocols, autoderef, and coercions | S87–S90 | `crates/hir/src/tests/{protocols,builtin_assoc_types}.rs`; `crates/typeck/src/tests/deref.rs`; `crates/mir/src/tests/deref.rs`; `crates/borrowck/src/tests/deref.rs`; `crates/codegen/tests/deref.rs`; `crates/driver/tests/{examples,spec_docs,protocol_diagnostics}.rs`; `crates/cli/tests/acceptance.rs`; `examples/stdlib/tests/deref.sl`; [`examples/074_deref.sl`](../../examples/074_deref.sl) |
+| Owning unsizing | S91–S93 | `crates/hir/src/tests/coerce_unsized.rs`; `crates/ty/src/unsize/tests.rs`; `crates/typeck/src/tests/{coerce_unsized,coerce_unsized_dyn,coerce_unsized_nested}.rs`; `crates/mir/src/tests/{coerce_unsized,coerce_unsized_dyn}.rs`; `crates/borrowck/src/tests/coerce_unsized_dyn.rs`; `crates/mono/src/tests/coerce_unsized_dyn.rs`; `crates/const-eval/tests/errors.rs::owning_unsizing_is_rejected_in_a_constant_initializer`, `::owning_unsizing_is_rejected_inside_a_const_function`; `crates/codegen/tests/{coerce_unsized,coerce_unsized_nested}.rs`; `crates/driver/tests/{examples,spec_docs,plan_file,explain}.rs`; `crates/cli/tests/acceptance.rs::the_owning_unsizing_example_builds_and_runs_in_a_project`; [`examples/075_owning_unsizing.sl`](../../examples/075_owning_unsizing.sl) |
 
 ## Dynamic evidence
 
@@ -93,6 +94,7 @@ requirements for editors (G45). A recovered file is never a conforming program.
 | Associated-type erasure | D38 | `crates/mir/src/tests`; `crates/mono/src/tests/{vtables,validate}.rs`; `crates/layout/src/layout.rs`; `crates/codegen/tests/associated_types.rs`; `crates/driver/tests/examples.rs::associated_type_example_checks_and_runs_at_both_optimization_levels`; [`examples/073_associated_types.sl`](../../examples/073_associated_types.sl) |
 | Type alias erasure | D30 | `crates/driver/tests/type_aliases.rs::aliases_check_through_typeck_borrowck_and_monomorphization`; `examples/type-aliases` |
 | Deref calls, loans, and erasure | D39 | `crates/mir/src/tests/deref.rs`; `crates/borrowck/src/tests/deref.rs`; `crates/codegen/tests/deref.rs`; `crates/driver/tests/examples.rs::deref_example_checks_and_runs_at_both_optimization_levels`; `crates/driver/tests/spec_docs.rs`; [`examples/074_deref.sl`](../../examples/074_deref.sl) |
+| Owning-unsizing rebuild | D40 | `crates/mir/src/tests/{coerce_unsized,coerce_unsized_dyn}.rs`; `crates/mono/src/tests/coerce_unsized_dyn.rs`; `crates/codegen/tests/{coerce_unsized,coerce_unsized_nested}.rs`; `crates/driver/tests/examples.rs::owning_unsizing_example_checks_and_runs_at_both_optimization_levels`; `crates/driver/tests/spec_docs.rs`; [`examples/075_owning_unsizing.sl`](../../examples/075_owning_unsizing.sl) |
 
 ## Commands
 
@@ -142,7 +144,9 @@ The conformance claim is not only the happy path. The following must stay green:
   union field/active-field/pattern/FFI failures, and deref failures: reserved
   names, target shape and bindings, missing `DerefMut`, non-`Copy` moves,
   cycles and the step limit, raw-pointer/pattern/index non-autoderef, constant
-  protocol steps, and coercion kind or target mismatches
+  protocol steps, coercion kind or target mismatches, invalid `CoerceUnsized`
+  implementation shapes, owning-path cycles and depth failures, missing or
+  mismatched owning terminals, and constant owning unsizing
   (`crates/typeck/src/tests`, `crates/borrowck/src/tests`,
   `crates/driver/tests/*_diagnostics.rs`, `crates/hir/src/tests/type_aliases.rs`,
   `crates/hir/src/tests/protocols.rs`, `crates/typeck/src/tests/deref.rs`,

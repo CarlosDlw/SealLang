@@ -27,16 +27,16 @@ allowed to depend only on crates below it in the list.
 | `seal-lexer` | Single-pass tokenizer: tokens, trivia, numeric/string/char literals, lexical diagnostics. |
 | `seal-ast` | Syntax tree: typed arena IDs, nodes with exact spans, and the `AstBuilder` the parser writes through. |
 | `seal-parser` | Recursive descent for items and statements, Pratt parsing for expressions, recovery, `E1xxx` diagnostics. |
-| `seal-ty` | Interned semantic types, nominal aggregates, structural tuples, arrays, slices, references, raw pointers, and trait objects; inference variables, unification, the `Copy`/`Sized`/`Drop` queries from the memory model, the shared initialization lattice, and the single classification of numeric and pointer cast pairs. |
+| `seal-ty` | Interned semantic types, nominal aggregates, structural tuples, arrays, slices, references, raw pointers, and trait objects; inference variables, unification, the `Copy`/`Sized`/`Drop` queries from the memory model, structural pointer and owning-unsizing plans, the shared initialization lattice, and the single classification of numeric and pointer cast pairs. |
 | `seal-methods` | The closed compiler-owned intrinsic method catalog: owners, receiver modes, signatures, return kinds, unsafe gates, and semantic operations shared by type checking, MIR, and code generation, including the string and raw pointer methods. |
 | `seal-layout` | Deterministic struct, enum, tuple, array, and vtable layout: field offsets, alignment, tag and payload layout, vtable header and method slots, and size derived from `TyCtxt` types. |
 | `seal-def` | Definition identities: `DefId`, kind, name and spans, owner, and binding mutability. |
-| `seal-hir` | AST lowering and name resolution: one body per function, trait default method, constant, or static, inherent impl and receiver registries, trait and impl coherence, default-method lookup, resolved paths, places, match patterns, and the control-flow and introspection built-ins, `E2xxx` diagnostics. |
-| `seal-typeck` | Type and initialization checking: expression/local/signature types, generic argument inference and bounds, default trait method resolution, array and slice bounds, array-to-slice and trait-object coercion, object safety, address-space limits, explicit numeric casts, literal ranges, built-in divergence and type queries, mutability, match guards and exhaustiveness, `E3xxx` diagnostics. |
-| `seal-mir` | Control-flow-graph lowering of checked HIR: locals, blocks, statements, field, tuple, index, variant, and raw pointer projections, instantiated aggregates, direct, symbolic, and trait-object call targets, trait-object construction and reborrow, numeric and pointer casts, raw intrinsic calls, bounds checks, match dispatch, type-information values, panic/exit terminators, and structural plus type validation. |
+| `seal-hir` | AST lowering and name resolution: one body per function, trait default method, constant, or static, compiler-provided traits and protocol validation, inherent impl and receiver registries, trait and impl coherence, default-method lookup, resolved paths, places, match patterns, and the control-flow and introspection built-ins, `E2xxx` diagnostics. |
+| `seal-typeck` | Type and initialization checking: expression/local/signature types, generic argument inference and bounds, default trait method resolution, array and slice bounds, array-to-slice, trait-object, deref, and owning-wrapper coercion, object safety, address-space limits, explicit numeric casts, literal ranges, built-in divergence and type queries, mutability, match guards and exhaustiveness, `E3xxx` diagnostics. |
+| `seal-mir` | Control-flow-graph lowering of checked HIR: locals, blocks, statements, field, tuple, index, variant, and raw pointer projections, instantiated aggregates, direct, symbolic, and trait-object call targets, trait-object construction and reborrow, owning-wrapper rebuilds, numeric and pointer casts, raw intrinsic calls, bounds checks, match dispatch, type-information values, panic/exit terminators, and structural plus type validation. |
 | `seal-borrowck` | Liveness, may-hold loan, and initialization dataflow over MIR: shared aliasing, moves, tuple and array element paths, cast operand reads, raw pointer origins, escaping references, global effects including raw accesses, `E5xxx` diagnostics. |
-| `seal-mono` | Monomorphization: reachable-instance collection from non-generic function roots, specialization of MIR types, cast endpoints, and aggregate arguments, resolution of trait calls to impl methods or default bodies, vtable collection from code and constant values, drop glue collection per concrete type (destructor instance and children), reachable static and const-allocation collection, recursion, instance, vtable, and glue limits, stable instance and type fingerprints, and global validation (`E7xxx`). |
-| `seal-codegen` | LLVM lowering of checked MIR, saturating numeric conversions, raw pointer loads/stores/arithmetic and copy intrinsics, one internal drop glue function per concrete type (vtable slot 0 points at it), vtable globals and indirect dispatch, DWARF emission, optimization, and object/assembly/executable artifacts with the embedded runtime (`E6xxx`). |
+| `seal-mono` | Monomorphization: reachable-instance collection from non-generic function roots, specialization of MIR types, cast endpoints, owning-unsizing plans, and aggregate arguments, resolution of trait calls to impl methods or default bodies, vtable collection from code and constant values, drop glue collection per concrete type (destructor instance and children), reachable static and const-allocation collection, recursion, instance, vtable, and glue limits, stable instance and type fingerprints, and global validation (`E7xxx`). |
+| `seal-codegen` | LLVM lowering of checked MIR, saturating numeric conversions, raw pointer loads/stores/arithmetic and copy intrinsics, owning-wrapper rebuilds, one internal drop glue function per concrete type (vtable slot 0 points at it), vtable globals and indirect dispatch, DWARF emission, optimization, and object/assembly/executable artifacts with the embedded runtime (`E6xxx`). |
 | `seal-llvm-ffi` | Isolated FFI bridge for GEP construction, `ptrtoint`/`inttoptr` observations, and the LLVM 19+ debug-record API that inkwell 0.11 exposes unsafely or mis-wraps; the only crate that permits `unsafe`. |
 | `seal-version` | `LanguageVersion` and feature gates. |
 | `seal-target` | Target triples and the properties derived from them. |
@@ -373,11 +373,13 @@ vtable, heap object, or runtime lookup.
     exactly when their IDs are equal; the arena never holds two equal kinds, and
     comparing two types never walks the structure.
 18. **Unification is sound.** Only inference variables are bound, every binding
-    passes an occurs check, and distinct scalar types never unify. The only
-    implicit conversion is trait-object pointer unsizing, selected at an
-    expected-type boundary and recorded on the expression. `Error` is the only
-    type that absorbs another, and it is only built after a diagnostic was
-    reported.
+    passes an occurs check, and distinct scalar types never unify. The implicit
+    conversions are array-to-slice and concrete-to-trait-object reference
+    unsizing, checked `Deref` coercion, owning-wrapper unsizing through
+    `CoerceUnsized`, and a function item to a Seal `func` pointer. Each is
+    selected at an expected-type boundary and recorded on the expression.
+    `Error` is the only type that absorbs another, and it is only built after a
+    diagnostic was reported.
 19. **Memory classification is derived.** `Sized` and `Drop` are queries over
     the interned type, never flags stored beside it. `Copy` is structural for
     built-in types and backed by the validated `CopyImpls` registry for nominal
@@ -418,12 +420,13 @@ vtable, heap object, or runtime lookup.
     then block and never its else branch, and a `while let` pattern is scoped to
     the loop body.
 27. **Types are assigned under one coercion rule.** Checked types are exactly
-    equal, or one side is `!`/`Error`, or a thin pointer to a sized concrete
-    value coerces to a trait-object pointer of the same reference kind, or a
-    function item coerces to a Seal `func` pointer with the same signature. There
-    is no implicit numeric conversion (D12). A literal adopts the expected type
-    only when that type belongs to the same numeric family, and a suffix always
-    wins.
+    equal, or one side is `!`/`Error`, or a reference unsizes from an array to a
+    slice or from a concrete pointee to a trait object of the same reference
+    kind, or a checked reference follows a `Deref` chain, or one struct wrapper
+    opts into owning unsizing, or a function item coerces to a Seal `func`
+    pointer with the same signature. There is no implicit numeric conversion
+    (D12). A literal adopts the expected type only when that type belongs to the
+    same numeric family, and a suffix always wins.
 28. **Every value expression has a type.** The results map covers every HIR
     expression except the callee of a valid direct call, which is not read as a
     value. Every local has a type and every function has a signature. A function
@@ -946,6 +949,19 @@ vtable, heap object, or runtime lookup.
     kind or reconstructs an environment. Capture-free closures cross to `func`
     only through the internal trampoline, which preserves the internal Seal ABI;
     the C trampoline remains a separate path for `*raw extern "c" func`.
+93. **Owning unsizing has one structural plan and one rebuild.** HIR installs
+    the compiler-owned `CoerceUnsized<Target>` marker and validates every impl
+    shape once. `TyCtxt::coerce_unsized_plan` records the changed-field path and
+    terminal metadata source with a cycle guard and the sixteen-level limit.
+    Type checking proves the marker and every nested wrapper, normalizes generic
+    and associated-type pointees, rejects constants with `E3137`, and records
+    `Coercion::CoerceUnsized`. MIR keeps one `Rvalue::CoerceUnsized` carrying
+    the whole source and both wrapper types; validation rejects a missing plan
+    or a non-sized endpoint, substitution recomputes the plan per instance, and
+    drop/init/borrow visitors treat the source as one move or copy. Code
+    generation loads the source, converts the planned pointer, copies every
+    sibling into the target aggregate, and never bitcasts the wrapper or copies
+    the pointee.
 
 ## Global data and constant evaluation
 

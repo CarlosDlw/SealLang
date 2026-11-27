@@ -1059,3 +1059,68 @@ expected type is checked, including call arguments, return values, `let`
 annotations, struct and variant fields, and the tail of a block. A coercion
 that needs a custom step in a constant initializer is `E4017`, and in a `const
 func` is `E4021`.
+
+## Owning unsizing
+
+**S91. The owning-unsizing trait and implementation shape.**
+`CoerceUnsized<Target>` is a compiler-provided marker trait with the fixed
+declaration `trait CoerceUnsized<Target> {}`. It declares no method, associated
+type, or supertrait, and the name is reserved: a source declaration of that name
+is `E2066`, and a use with a missing or extra `Target` argument is `E2052`. The
+trait is usable in bounds, impls, and generic code. An implementation authorizes
+a conversion but never proves one; type checking still derives the structural
+plan of S92.
+
+An implementation is accepted only when all of the following hold:
+
+- `Self` and `Target` are two sized instantiations of the same struct
+definition, not of different structs, enums, unions, tuples, arrays, or custom
+DSTs;
+- after substituting both instantiations, exactly one field differs;
+- every sibling field has the same type on both sides;
+- the changed field is either a pair of pointers of one family and mutability
+(`*T`/`*T`, `*mut T`/`*mut T`, `*raw T`/`*raw T`, or `*raw mut T`/`*raw mut
+T`) or a pair of nested wrappers that itself satisfies this rule and has an
+accepted `CoerceUnsized` implementation.
+
+A changed field that fails one of those conditions is `E3135`. The marker does
+not make an enum, union, tuple, array, or trailing-unsized wrapper convertible.
+
+**S92. The structural owning plan.** For a source and target accepted by S91,
+the compiler builds one plan from the changed field to a pointer terminal. The
+plan records the changed field index at every wrapper level, followed by the
+existing pointer-unsizing path. A nested wrapper pair is accepted only when its
+own `CoerceUnsized` implementation proves. At the terminal, the source pointer's
+pointee MUST be sized, the target pointer's pointee MUST be unsized, both
+pointers MUST have the same family and mutability, and the pointer-unsizing plan
+MUST be one of:
+
+- an array viewed as a slice of the same element type;
+- a concrete type viewed as a trait object, with the object's trait arguments
+and associated-type bindings satisfied by the concrete type.
+
+A generic or associated-type pointee is normalized before the plan is built.
+The changed-field path is limited to sixteen wrapper levels; a repeated wrapper
+instantiation pair is a cycle. A missing or invalid plan is `E3047`, while a
+cycle or an over-limit path is `E3136`. Reverse, thinning, enum, union, tuple,
+array, and arbitrary generic coercions have no plan.
+
+**S93. Owning-unsizing coercion sites, ownership, and constants.** At an
+expected-type boundary, a source and target that are different instantiations
+of one struct coerce when the `CoerceUnsized` proof and the S92 plan both
+succeed. The sites are the ordinary coercion sites: call arguments, return
+values, `let` annotations, struct and variant field values, and the tail of a
+block.
+
+A non-`Copy` source is moved exactly once. A `Copy` source is copied and remains
+usable. Every unchanged field is copied, including zero-sized fields; the
+target wrapper is a fresh aggregate containing the converted pointer and those
+copied fields. The conversion allocates nothing, copies no pointee, runs no user
+code, and does not drop the source. The target owns the same pointee value and
+is dropped once through the ordinary ownership rules.
+
+Owning unsizing is rejected in a constant context with `E3137`, both in a
+constant initializer and in a `const func`. A missing top-level implementation
+is the ordinary type mismatch `E3001`; an ambiguous or recursive trait proof is
+`E3046`; an invalid structural plan is `E3047`; and the cycle or depth failure
+is `E3136`.

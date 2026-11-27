@@ -3,6 +3,7 @@
 mod support;
 
 use seal_const_eval::EvalLimits;
+use seal_mir::{Body, BodyKind, Constant, Operand, Rvalue, StatementKind};
 use support::Fixture;
 
 #[test]
@@ -326,6 +327,74 @@ fn a_custom_dst_pointer_is_not_a_constant() {
         }),
         "the diagnostic names the custom DST limitation: {messages:?}"
     );
+}
+
+#[test]
+fn owning_unsizing_is_rejected_in_a_constant_initializer() {
+    let fixture = Fixture::compile_edited("const VALUE: i32 = 1;", |_, mir| {
+        replace_first_assignment(mir, |body| body.kind == BodyKind::Const);
+    });
+    fixture.expect_code("E3137");
+    assert!(
+        fixture
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message().contains("owning unsizing")),
+        "the invariant names owning unsizing: {:?}",
+        fixture
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.message().to_owned())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn owning_unsizing_is_rejected_inside_a_const_function() {
+    let fixture = Fixture::compile_edited(
+        "const func produce() -> i32 { 1 } \
+         const RESULT: i32 = produce();",
+        |_, mir| {
+            replace_first_assignment(mir, |body| body.kind == BodyKind::Function && body.is_const);
+        },
+    );
+    fixture.expect_code("E3137");
+    assert!(
+        fixture
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message().contains("owning unsizing")),
+        "the invariant names owning unsizing: {:?}",
+        fixture
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.message().to_owned())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Rewrites the first assignment of a selected body into a `CoerceUnsized`
+/// rvalue that no source program can reach, so the evaluator's defensive arm is
+/// exercised directly.
+fn replace_first_assignment(mir: &mut seal_mir::Mir, select: impl Fn(&Body) -> bool) {
+    let body = mir
+        .bodies
+        .iter_mut()
+        .find(|body| select(body))
+        .expect("the fixture has the selected body");
+    let ty = body.locals[Body::return_local()].ty;
+    let statement = body.blocks[body.entry]
+        .statements
+        .first_mut()
+        .expect("the fixture body starts with an assignment");
+    let StatementKind::Assign { rvalue, .. } = &mut statement.kind else {
+        panic!("the fixture body starts with an assignment");
+    };
+    *rvalue = Rvalue::CoerceUnsized {
+        source: Operand::Constant(Constant::Int { value: 1, ty }),
+        source_ty: ty,
+        target_ty: ty,
+    };
 }
 
 #[test]

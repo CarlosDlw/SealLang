@@ -26,6 +26,7 @@ wins and the guide is corrected.
 | [`raw-pointers.md`](raw-pointers.md) | `*raw T` and `*raw mut T`, casts, arithmetic, thin and fat pointees, generic `?Sized` pointees, owned views, `NonNull`, `unsafe`, constants, provenance, diagnostics, and patterns |
 | [`sized-bounds.md`](sized-bounds.md) | Default `Sized`, the `?Sized` relaxation, per-instance pointer shapes, storage rules, casts, FFI boundaries, and diagnostics |
 | [`dynamically-sized-types.md`](dynamically-sized-types.md) | Custom DSTs: legal trailing unsized fields, the tail set, metadata, layout, structural unsizing, places, drop order, layout queries, raw `len`/`data`, restrictions, and diagnostics |
+| [`unsizing.md`](unsizing.md) | Owning unsizing: the compiler-owned `CoerceUnsized` marker, accepted wrappers, structural paths, thin-to-fat rebuilding, moves and copies, constants, diagnostics, and a complete example |
 | [`ffi.md`](ffi.md) | Complete guide to C interop: `extern "c"` functions, statics, structs, opaque types, variadics and `c"..."`, function pointers and callbacks, buffers, linking, the safety contract, constant evaluation, diagnostics, and the acceptance matrix |
 | [`first-class-functions.md`](first-class-functions.md) | `func` and `unsafe func` types, closures and capture, `move`, `Fn`/`FnMut`/`FnOnce` bounds, coercion, drop and borrow rules, ABI, diagnostics, and limits |
 | [`modules.md`](modules.md) | Multi-file packages, module declarations and fragments, absolute imports, visibility, the public API, `cfg` filtering, cycles, and the `--plan` driver |

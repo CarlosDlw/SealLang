@@ -228,6 +228,35 @@ fn deref_codes_explain_the_action() {
 }
 
 #[test]
+fn owning_unsizing_codes_explain_the_action() {
+    for (code, fragment) in [
+        ("E3135", "same\nstruct"),
+        ("E3136", "repeats on that path"),
+        ("E3137", "Construct the wrapper at run time"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("explain")
+            .arg(code)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            output.status.success(),
+            "{code} failed to explain: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let fragment = fragment.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            text.contains(&fragment),
+            "{code} explanation is missing {fragment:?}: {text}"
+        );
+    }
+}
+
+#[test]
 fn variant_import_codes_explain_the_action() {
     for (code, fragment) in [
         ("E2076", "retired"),

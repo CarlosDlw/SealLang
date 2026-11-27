@@ -871,6 +871,21 @@ use this form. A custom DST value is never stored; only its pointer is a value.
 The complete rules are in
 [`language/dynamically-sized-types.md`](language/dynamically-sized-types.md).
 
+Two sized instantiations of one struct can opt into owning unsizing with
+`impl CoerceUnsized<Target>`. `CoerceUnsized<Target>` is a compiler-provided
+marker trait with no methods or associated types; the name is reserved, and one
+type argument is required. The implementation must keep the same struct
+definition, both instantiations sized, exactly one changed field, equal
+siblings, and a changed field that is either a pointer pair of one kind or a
+nested accepted wrapper. A generic or associated-type pointee is normalized
+before the plan is chosen. The plan follows the changed fields to an
+array-to-slice or concrete-to-`dyn` terminal, is bounded at sixteen levels, and
+rejects cycles (`E3136`). The target wrapper is rebuilt field by field: the data
+address is preserved, metadata is added, unchanged fields are copied, and no
+allocation or pointee copy occurs. A non-`Copy` source is moved once; a `Copy`
+source remains usable. Constant contexts reject the operation with `E3137`.
+The complete guide is [`language/unsizing.md`](language/unsizing.md).
+
 ## Enums
 
 ```seal

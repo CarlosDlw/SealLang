@@ -570,6 +570,50 @@ fn plan_mode_emits_associated_types_and_implementation_bindings() {
 }
 
 #[test]
+fn plan_mode_excludes_the_compiler_coerce_unsized_trait_but_keeps_public_impls() {
+    let (fixture, source) = fixture(
+        "public struct Ptr<T: ?Sized> { public raw: *raw mut T }\n\
+         impl<T: ?Sized, U: ?Sized> CoerceUnsized<Ptr<U>> for Ptr<T> {}\n\
+         func main() -> i32 { 0 }\n",
+    );
+    let plan = plan(&source, Some("root::main"), BuildMode::Check, None);
+    let path = write_plan(&fixture.root, &plan);
+    let output_path = fixture.root.join("api.json");
+    let output = run(&[
+        "build",
+        "--emit=api",
+        "--plan-file",
+        &path.display().to_string(),
+        "-o",
+        &output_path.display().to_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output_path).expect("api file")).expect("api json");
+    let items = snapshot["items"].as_array().expect("items");
+    assert!(
+        !items.iter().any(|item| item["name"] == "CoerceUnsized"),
+        "the compiler-owned trait is not a package item: {items:#?}"
+    );
+    let pointer = items
+        .iter()
+        .find(|item| item["name"] == "Ptr")
+        .expect("the public wrapper is listed");
+    assert!(
+        pointer["implementations"]
+            .as_array()
+            .expect("implementations")
+            .iter()
+            .any(|implementation| implementation["trait"] == "CoerceUnsized"),
+        "a public opt-in implementation is an additive API entry: {pointer:#?}"
+    );
+}
+
+#[test]
 fn plan_mode_emits_an_api_snapshot() {
     let (fixture, source) = fixture("func main() -> i32 { 0 }\n");
     let plan = plan(&source, Some("root::main"), BuildMode::Check, None);

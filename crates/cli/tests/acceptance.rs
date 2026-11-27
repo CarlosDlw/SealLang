@@ -251,6 +251,44 @@ fn the_deref_example_builds_and_runs_in_a_project() {
 }
 
 #[test]
+fn the_owning_unsizing_example_builds_and_runs_in_a_project() {
+    let fixture = fixture("owning-unsizing-example");
+    std::fs::create_dir_all(fixture.root.join("src")).expect("create the source directory");
+    std::fs::write(
+        fixture.root.join("seal.toml"),
+        "[project]\nname = \"owning-unsizing-example\"\nlanguage = \"0.1\"\n\n\
+         [package]\nname = \"owning-unsizing-example\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\
+         description = \"The owning unsizing example in a project\"\n",
+    )
+    .expect("write the manifest");
+    std::fs::copy(
+        examples().join("075_owning_unsizing.sl"),
+        fixture.root.join("src/main.sl"),
+    )
+    .expect("copy the example into the project");
+
+    let check = output(seal().arg("check").arg("--project").arg(&fixture.root));
+    assert_success(&check);
+    let build = output(seal().arg("build").arg("--project").arg(&fixture.root));
+    assert_success(&build);
+    for release in [false, true] {
+        let mut command = seal();
+        command.arg("run").arg("--project").arg(&fixture.root);
+        if release {
+            command.arg("--release");
+        }
+        let run = output(&mut command);
+        assert_eq!(
+            run.status.code(),
+            Some(42),
+            "release: {release}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
 fn the_type_alias_example_exposes_canonical_aliases() {
     let fixture = copy_example("type-aliases");
     let api = output(

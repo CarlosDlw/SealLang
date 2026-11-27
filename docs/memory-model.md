@@ -852,6 +852,38 @@ typing, ownership, and destructor safety), and allowing droppable fields behind
 `unsafe` (unsafe may reinterpret bytes, but it must not make destruction
 ambiguous).
 
+### D29 — Owning unsizing transfers one pointer owner, not the pointee
+
+A sized owning wrapper can opt into changing the metadata of its one pointer
+field through `CoerceUnsized<Target>`. The trait is a compiler-owned marker:
+it authorizes the conversion, but the structural plan is still the proof. The
+source and target are two sized instantiations of one struct, exactly one field
+changes, every sibling is identical, and the changed field is a pointer pair of
+one family and mutability or a nested wrapper with its own accepted
+implementation.
+
+The conversion preserves the pointer's data address and adds the target's
+length or vtable metadata. It rebuilds the wrapper field by field: the changed
+pointer is converted, every sibling is copied, including zero-sized fields, and
+the result is a fresh target aggregate. There is no bitcast, allocation,
+pointee copy, user code, or second ownership mode. A non-`Copy` source is moved
+once; a `Copy` source is duplicated and stays usable. The target owns the same
+pointer value, so its ordinary destructor runs once and the source is not
+dropped again.
+
+The changed-field path is limited to sixteen wrapper levels, a repeated
+instantiation pair is a cycle, and every terminal must be an array-to-slice or
+concrete-to-trait-object pointer conversion. Enums, unions, tuples, arrays,
+trailing-unsized wrappers, reverse conversions, and thinning conversions have
+no owning plan. A constant initializer or `const func` rejects the conversion
+with `E3137`, because the evaluator does not build runtime metadata or vtables.
+
+Alternatives rejected: treating `CoerceUnsized` as proof of every pair (it
+would accept layouts with two changed fields or unrelated definitions),
+allocating a new wrapper or pointee (hidden cost and a different ownership
+model), and bitcasting one wrapper representation to another (it would ignore
+the metadata word and the field-by-field contract).
+
 ### Memory-utility growth path
 
 `mem::forget` fixed the compiler boundary for consuming memory utilities. The
@@ -931,7 +963,10 @@ transfer primitives now follow this dependency order:
   rewrites parameters through references, arrays, slices, tuples, and aggregate
   arguments without expanding a recursive definition. `Instance { def, args }`
   is the monomorphization key, and `MonoMir` bodies contain no `Param`, no
-  `Infer`, and no symbolic trait call.
+  `Infer`, and no symbolic trait call. `TyCtxt::coerce_unsized_plan` is the
+  shared structural proof for owning wrappers: it records changed-field indices
+  and the terminal metadata source, with a cycle guard and the sixteen-level
+  limit (D29).
 - `Str` and `Slice` are distinct kinds, not aliases for `*u8`, because they are
   unsized and their references carry a length (D7, D14).
 - `Copy`, `Sized`, and `Drop` are **queries** (`TyCtxt::is_copy`,
@@ -963,9 +998,10 @@ transfer primitives now follow this dependency order:
   resolves syntax.
 - **Type checking** decides the type of every expression and place, resolves
   every field projection, checks object safety when a `dyn Trait` is formed,
-  records each implicit trait-object coercion with its source and target types,
-  runs definite-initialization analysis over move paths, and inserts drop
-  obligations for the destructor HIR recorded from a validated `impl Drop`.
+  records each implicit trait-object, deref, and owning-wrapper coercion with
+  its source and target types, runs definite-initialization analysis over move
+  paths, and inserts drop obligations for the destructor HIR recorded from a
+  validated `impl Drop`.
 - **Drop elaboration** runs on MIR before constant evaluation and borrow
   checking. One drop site expands into the values the type's glue visits: the
   fields of a struct without a destructor, in declaration order, and one unit for
@@ -1140,6 +1176,12 @@ transfer primitives now follow this dependency order:
     wrapper call or drop glue, and is rejected in a constant context; a `Copy`
     operand remains usable, while a non-`Copy` operand is moved and cannot be
     used again.
+41. Owning unsizing rebuilds the one changed wrapper from the source value,
+    preserves the pointer's data address, adds exactly the target metadata, and
+    copies every sibling once. The source is moved or copied under the ordinary
+    rules, never dropped by the conversion, and the target owns the pointer
+    value. The compiler trait has no runtime representation and a constant
+    context rejects the conversion with `E3137`.
 
 ## Reserved syntax
 

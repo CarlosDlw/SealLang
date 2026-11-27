@@ -8,6 +8,7 @@ const MODULES: &str = include_str!("../../../docs/language/modules.md");
 const PRELUDE: &str = include_str!("../../../docs/language/prelude.md");
 const ASSOCIATED_TYPES: &str = include_str!("../../../docs/language/associated-types.md");
 const DEREF: &str = include_str!("../../../docs/language/deref.md");
+const UNSIZING: &str = include_str!("../../../docs/language/unsizing.md");
 const DST: &str = include_str!("../../../docs/language/dynamically-sized-types.md");
 const RAW_POINTERS: &str = include_str!("../../../docs/language/raw-pointers.md");
 const LANGUAGE_README: &str = include_str!("../../../docs/language/README.md");
@@ -103,6 +104,59 @@ fn the_specification_cross_references_deref() {
     assert!(TYPES.contains("language/deref.md"));
     assert!(ACCEPTANCE.contains("A64"));
     assert!(EXAMPLES_README.contains("074_deref.sl"));
+}
+
+#[test]
+fn the_specification_cross_references_owning_unsizing() {
+    for rule in ["**S91.", "**S92.", "**S93."] {
+        assert!(
+            STATIC_SEMANTICS.contains(rule),
+            "static-semantics.md is missing {rule}"
+        );
+    }
+    assert!(STATIC_SEMANTICS.contains("## Owning unsizing"));
+    assert!(DYNAMIC_SEMANTICS.contains("**D40."));
+    assert!(DYNAMIC_SEMANTICS.contains("Owning unsizing rebuilds one wrapper"));
+    assert!(CONFORMANCE.contains("S91–S93"));
+    assert!(CONFORMANCE.contains("D40"));
+    assert!(UNSIZING.contains("CoerceUnsized"));
+    assert!(UNSIZING.contains("E3137"));
+    assert!(UNSIZING.contains("examples/075_owning_unsizing.sl"));
+    assert!(UNSIZING.contains("../spec/static-semantics.md#owning-unsizing"));
+    assert!(UNSIZING.contains("../spec/dynamic-semantics.md#owning-unsizing"));
+    assert!(LANGUAGE_README.contains("[`unsizing.md`](unsizing.md)"));
+    assert!(TYPES.contains("language/unsizing.md"));
+    assert!(DST.contains("unsizing.md"));
+    assert!(MEMORY_MODEL.contains("### D29"));
+    assert!(ACCEPTANCE.contains("A65"));
+    assert!(EXAMPLES_README.contains("075_owning_unsizing.sl"));
+}
+
+#[test]
+fn no_page_claims_that_owning_unsizing_is_absent() {
+    let retired = [
+        "owning unsizing is not supported",
+        "owning unsizing is unsupported",
+        "there is no owning unsizing",
+        "unsizing is pointer-only",
+        "only pointer unsizing exists",
+    ];
+    for (name, page) in [
+        ("types.md", TYPES),
+        ("memory-model.md", MEMORY_MODEL),
+        ("architecture.md", ARCHITECTURE),
+        ("dynamically-sized-types.md", DST),
+        ("unsizing.md", UNSIZING),
+        ("README.md", LANGUAGE_README),
+    ] {
+        let lower = page.to_lowercase();
+        for phrase in retired {
+            assert!(
+                !lower.contains(phrase),
+                "{name} still contains the retired phrase {phrase:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -200,6 +200,15 @@ fields after substitution. The last field is the only field that may differ.
 The data address is preserved and the metadata word is appended. No value is
 copied, allocated, or re-laid-out.
 
+A sized owning wrapper is a second, explicit form of the same conversion. It
+opts in with `impl CoerceUnsized<Target>` on two instantiations of one struct.
+The wrapper still owns its pointer; the changed field is converted and every
+sibling is copied into a fresh target value. The pointer's data address is
+preserved and its length or vtable word is added. This is not a pointer cast and
+it does not allocate, copy the pointee, or drop the source. The trait, the
+implementation shape, nested wrappers, ownership, and constant rejection are in
+[`unsizing.md`](unsizing.md).
+
 ```seal
 let sized = SliceBox { head: 7, tail: [10, 20, 30] };
 let view: *SliceBox<[i32]> = &sized;
@@ -391,6 +400,9 @@ destructor drops before the tail.
 | A dependent metadata operation before substitution | `E3108` |
 | An invalid structural unsize | `E3047` |
 | A missing or ambiguous terminal trait implementation | `E3046` |
+| An invalid owning wrapper shape | `E3135` |
+| An owning path cycle or more than sixteen wrapper levels | `E3136` |
+| Owning unsizing in a constant | `E3137` |
 | A custom DST by value in a C signature | `E3084` |
 | A custom DST pointer in a C signature | `E3084`: it is a fat pointer |
 | A custom DST in constant evaluation | `E4027` with a clear message |
@@ -405,11 +417,12 @@ drop glue with a fat pointer, or treats a custom DST as a sized value.
 |------|------|
 | One trailing unsized field in a named `struct` | Same `struct` rule, including the unstable `unsized_locals` forms elsewhere |
 | `str`, `[T]`, `dyn Trait`, `T: ?Sized`, and nested custom DSTs | Same tail set, with additional `Pointee`/`Unsize` machinery |
-| Metadata and layout are internal queries; there is no public `Pointee` or `Unsize` trait | `Pointee`, `Unsize`, and `CoerceUnsized` are public (some unstable) |
+| Metadata and layout are internal queries; there is no public `Pointee` or `Unsize`, and `CoerceUnsized` is compiler-owned and excluded from package API snapshots | `Pointee`, `Unsize`, and `CoerceUnsized` are public (some unstable) |
 | No `Box<[T]>`, `Box<str>`, or `Box<dyn Trait>` in this feature | `Box` supports DST pointees |
 | `offset_of` accepts a sized prefix and rejects the tail with `E3122` | `offset_of!` has the same prefix/tail distinction |
 | A safe array-to-`str` unsize does not exist | The standard library uses unsafe conversions for UTF-8 |
 | A custom DST `data()` returns `*raw ()`/`*raw mut ()` | Pointer metadata and reconstruction use `ptr::metadata` and `from_raw_parts` |
+| Owning wrappers opt in through a compiler-owned marker and are rebuilt field by field | `CoerceUnsized` is used by `Box`, `Rc`, and `Arc` with the same single-pointer rule |
 
 `Box<T>` remains the sized owning pointer. Its DST forms are tracked separately
 in the project order and are not part of this surface.
@@ -421,7 +434,9 @@ and `str` tails, prefix and tail field access, structural unsizing,
 `size_of_val`, `align_of_val`, raw `len`/`data`, and `drop_in_place` with the
 documented order. [`examples/070_dst_trait_tail.sl`](../../examples/070_dst_trait_tail.sl)
 covers a `dyn` tail, its dynamic offset for two concrete alignments, and the
-vtable drop path.
+vtable drop path. [`examples/075_owning_unsizing.sl`](../../examples/075_owning_unsizing.sl)
+covers owning wrappers that rebuild a slice, trait object, nested wrapper, custom
+DST, and `Copy` pointer value.
 
 ```console
 $ sealc run examples/069_dst_structs.sl -O 0
@@ -430,4 +445,7 @@ $ echo $?
 $ sealc run examples/070_dst_trait_tail.sl -O 0
 $ echo $?
 0
+$ sealc run examples/075_owning_unsizing.sl -O 0
+$ echo $?
+42
 ```

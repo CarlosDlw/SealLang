@@ -61,6 +61,41 @@ fn a_different_struct_definition_is_rejected() {
 }
 
 #[test]
+fn only_a_struct_can_opt_into_owning_unsizing() {
+    let enum_source = "\
+        enum Slot<T> { Value(T) }\n\
+        impl<T, U> CoerceUnsized<Slot<U>> for Slot<T> {}";
+    let fixture = Fixture::new(enum_source);
+    let _ = fixture.lower();
+    fixture.expect(
+        "E3135",
+        "source of a `CoerceUnsized` implementation must be a struct",
+    );
+
+    let union_source = "\
+        union Slot { value: *raw mut [i32; 3] }\n\
+        impl CoerceUnsized<Slot> for Slot {}";
+    let fixture = Fixture::new(union_source);
+    let _ = fixture.lower();
+    fixture.expect(
+        "E3135",
+        "source of a `CoerceUnsized` implementation must be a struct",
+    );
+
+    for source in [
+        "impl CoerceUnsized<[i32; 3]> for [i32; 3] {}",
+        "impl CoerceUnsized<(i32, i32)> for (i32, i32) {}",
+    ] {
+        let fixture = Fixture::new(source);
+        let _ = fixture.lower();
+        fixture.expect(
+            "E3135",
+            "source of a `CoerceUnsized` implementation must be a struct",
+        );
+    }
+}
+
+#[test]
 fn two_changed_fields_are_rejected() {
     let source = "\
         struct Two<T: ?Sized> {\n  shared: *T,\n  owned: *raw mut T,\n}\n\

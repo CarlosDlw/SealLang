@@ -380,3 +380,27 @@ and the final reference value. Constant evaluation never runs a user protocol
 body: a custom step in a constant initializer is `E4017`, and in a `const func`
 is `E4021` (S89, S90). Explicit `.deref()` and `.deref_mut()` calls are ordinary
 trait method calls and follow the same evaluation and loan rules.
+
+## Owning unsizing
+
+**D40. Owning unsizing rebuilds one wrapper.** An owning conversion evaluates
+its source exactly once. A non-`Copy` source is moved into the conversion; a
+`Copy` source is copied and remains usable. The source wrapper is read, its
+changed field follows the S92 plan, and the target wrapper is built from the
+converted field and a copy of every sibling. Each nested wrapper on the path is
+rebuilt the same way, so a custom-DST terminal keeps its recursive metadata.
+
+At an array-to-slice terminal, the data address is preserved and the length is
+read from the source array type. At a concrete-to-trait-object terminal, the
+same data address is preserved and the vtable is selected by the concrete
+pointee, the fully substituted trait reference, and its associated-type
+bindings. The pointer family and mutability do not change. No allocation,
+pointee copy, bitcast, user code, or source drop occurs. The target wrapper owns
+the pointer value and is dropped once by the ordinary scope and move rules; the
+source is not dropped again.
+
+The `CoerceUnsized` trait has no runtime representation. Constant evaluation
+never executes an owning conversion: an initializer or a `const func` that
+reaches one reports `E3137` (S93). Removing or adding the wrapper changes only
+the copied fields and the pointer metadata word; layout, ABI, drop order, and
+observable results are otherwise unchanged, and `-O0` and `-O2` agree.

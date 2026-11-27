@@ -74,6 +74,10 @@ method that names `Self::Item`. It exits `42`.
 [`074_deref.sl`](074_deref.sl) is the dereference tour: a custom `Deref` and
 `DerefMut` pair, reads and writes through `*`, method and field autoderef, and a
 `*Wrapper`-to-`*Counter` coercion at a call argument. It exits `42`.
+[`075_owning_unsizing.sl`](075_owning_unsizing.sl) is the owning-unsizing tour:
+an opted-in pointer wrapper, a two-level `Owner<Ptr<T>>` path, array-to-slice
+and concrete-to-trait-object terminals, a nested custom DST, drop accounting,
+and a `Copy` wrapper that stays usable after conversion. It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
