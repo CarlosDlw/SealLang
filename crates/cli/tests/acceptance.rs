@@ -415,6 +415,255 @@ fn the_deprecation_example_warns_on_use() {
     assert!(stderr.contains("use current"), "{stderr}");
 }
 
+/// Copies one single-file example into a project with the given manifest mode.
+fn example_project(name: &str, file: &str, mode: &str) -> Fixture {
+    let fixture = fixture(name);
+    std::fs::create_dir_all(fixture.root.join("src")).expect("create the source directory");
+    std::fs::write(
+        fixture.root.join("seal.toml"),
+        format!(
+            "[project]\nname = \"{name}\"\nlanguage = \"0.1\"\n\n\
+             [package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\
+             stdlib = \"{mode}\"\n"
+        ),
+    )
+    .expect("write the manifest");
+    std::fs::copy(examples().join(file), fixture.root.join("src/main.sl"))
+        .expect("copy the example into the project");
+    fixture
+}
+
+/// Builds and runs a copied example, returning its status and output.
+fn build_and_run(fixture: &Fixture, expected: i32) {
+    let check = output(seal().arg("check").arg("--project").arg(&fixture.root));
+    assert_success(&check);
+    let build = output(seal().arg("build").arg("--project").arg(&fixture.root));
+    assert_success(&build);
+    let run = output(seal().arg("run").arg("--project").arg(&fixture.root));
+    assert_eq!(
+        run.status.code(),
+        Some(expected),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn the_macro_example_builds_and_runs_in_a_project() {
+    let fixture = copy_example("macros");
+    build_and_run(&fixture, 6);
+}
+
+#[test]
+fn the_macro_items_example_builds_and_runs_in_a_project() {
+    let fixture = example_project("macro-items", "079_macro_items.sl", "std");
+    build_and_run(&fixture, 42);
+}
+
+#[test]
+fn the_macro_hygiene_example_builds_and_runs_in_a_project() {
+    let fixture = example_project("macro-hygiene", "080_macro_hygiene.sl", "std");
+    build_and_run(&fixture, 46);
+}
+
+#[test]
+fn a_macro_program_survives_a_rebuild() {
+    let fixture = example_project("macro-rebuild", "078_macros.sl", "std");
+    for _ in 0..2 {
+        let build = output(seal().arg("build").arg("--project").arg(&fixture.root));
+        assert_success(&build);
+        let run = output(seal().arg("run").arg("--project").arg(&fixture.root));
+        assert_eq!(run.status.code(), Some(45));
+    }
+}
+
+#[test]
+fn a_macro_program_is_reproducible() {
+    let fixture = copy_example("macros");
+    let repro = output(
+        seal()
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("verify-repro"),
+    );
+    assert_success(&repro);
+    assert!(
+        String::from_utf8_lossy(&repro.stdout).contains("reproducible"),
+        "stdout: {}",
+        String::from_utf8_lossy(&repro.stdout)
+    );
+}
+
+/// A project whose only source is `source`.
+fn failing_project(name: &str, source: &str) -> Fixture {
+    let fixture = fixture(name);
+    std::fs::create_dir_all(fixture.root.join("src")).expect("create the source directory");
+    std::fs::write(
+        fixture.root.join("seal.toml"),
+        format!(
+            "[project]\nname = \"{name}\"\nlanguage = \"0.1\"\n\n\
+             [package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n"
+        ),
+    )
+    .expect("write the manifest");
+    std::fs::write(fixture.root.join("src/main.sl"), source).expect("write the source");
+    fixture
+}
+
+#[test]
+fn a_macro_error_has_a_stable_exit_code() {
+    let fixture = failing_project("macro-error", "func main() -> i32 { missing!() }\n");
+    let check = output(seal().arg("check").arg("--project").arg(&fixture.root));
+    assert_eq!(check.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&check.stderr).contains("E2220"),
+        "stderr: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn a_macro_error_has_a_stable_json_shape() {
+    let fixture = failing_project("macro-error-json", "func main() -> i32 { missing!() }\n");
+    let check = output(
+        seal()
+            .arg("check")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--message-format")
+            .arg("json"),
+    );
+    assert_eq!(check.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(stdout.contains("\"code\":\"E2220\""), "stdout: {stdout}");
+    assert!(stdout.contains("unknown macro"), "stdout: {stdout}");
+}
+
+#[test]
+fn a_macro_program_runs_with_no_stdlib() {
+    let fixture = example_project("macro-no-stdlib", "080_macro_hygiene.sl", "none");
+    build_and_run(&fixture, 46);
+}
+
+#[test]
+fn a_macro_program_runs_with_core_only() {
+    let fixture = fixture("macro-core-only");
+    std::fs::create_dir_all(fixture.root.join("src")).expect("create the source directory");
+    std::fs::write(
+        fixture.root.join("seal.toml"),
+        "[project]\nname = \"macro-core-only\"\nlanguage = \"0.1\"\n\n\
+         [package]\nname = \"macro-core-only\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\
+         stdlib = \"core\"\n",
+    )
+    .expect("write the manifest");
+    std::fs::write(
+        fixture.root.join("src/main.sl"),
+        "func main() -> i32 {\n  if matches!(2, 1 | 2) { 0 } else { 1 }\n}\n",
+    )
+    .expect("write the source");
+    build_and_run(&fixture, 0);
+}
+
+#[test]
+fn the_macro_api_is_listed_in_plan_mode() {
+    let fixture = fixture("macro-api");
+    std::fs::create_dir_all(fixture.root.join("src")).expect("create the source directory");
+    std::fs::write(
+        fixture.root.join("seal.toml"),
+        "[project]\nname = \"macro-api\"\nlanguage = \"0.1\"\n\n\
+         [package]\nname = \"macro-api\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .expect("write the manifest");
+    std::fs::write(
+        fixture.root.join("src/lib.sl"),
+        "/// Doubles a value.\npublic macro doubled -> expr { ($value:expr) => $value + $value }\n\npublic func value() -> i32 { doubled!(1) }\n",
+    )
+    .expect("write the source");
+    let doc = output(
+        seal()
+            .arg("doc")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--format")
+            .arg("json")
+            .arg("--json"),
+    );
+    assert_success(&doc);
+    let json = String::from_utf8_lossy(&doc.stdout);
+    assert!(json.contains("doubled"), "stdout: {json}");
+    assert!(json.contains("macro"), "stdout: {json}");
+}
+
+#[test]
+fn the_macro_docs_are_generated() {
+    let fixture = fixture("macro-docs");
+    std::fs::create_dir_all(fixture.root.join("src")).expect("create the source directory");
+    std::fs::write(
+        fixture.root.join("seal.toml"),
+        "[project]\nname = \"macro-docs\"\nlanguage = \"0.1\"\n\n\
+         [package]\nname = \"macro-docs\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .expect("write the manifest");
+    std::fs::write(
+        fixture.root.join("src/lib.sl"),
+        "/// Doubles a value.\npublic macro doubled -> expr { ($value:expr) => $value + $value }\n\npublic func value() -> i32 { doubled!(1) }\n",
+    )
+    .expect("write the source");
+    let doc = output(
+        seal()
+            .arg("doc")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--format")
+            .arg("json")
+            .arg("--json"),
+    );
+    assert_success(&doc);
+    let json = String::from_utf8_lossy(&doc.stdout);
+    assert!(json.contains("\"kind\": \"macro\""), "stdout: {json}");
+    assert!(json.contains("doubled"), "stdout: {json}");
+}
+
+#[test]
+fn the_spec_docs_cross_check_passes() {
+    let grammar = include_str!("../../../docs/spec/grammar.md");
+    let statics = include_str!("../../../docs/spec/static-semantics.md");
+    let dynamics = include_str!("../../../docs/spec/dynamic-semantics.md");
+    let lexical = include_str!("../../../docs/spec/lexical.md");
+    for rule in ["**L23.", "**G57.", "**G58.", "**G59.", "**G60.", "**G61."] {
+        assert!(
+            grammar.contains(rule) || lexical.contains(rule),
+            "the specification is missing {rule}"
+        );
+    }
+    for rule in [
+        "**S95.", "**S96.", "**S97.", "**S98.", "**S99.", "**S100.", "**S101.", "**S102.",
+        "**S103.", "**S104.",
+    ] {
+        assert!(
+            statics.contains(rule),
+            "static-semantics.md is missing {rule}"
+        );
+    }
+    assert!(dynamics.contains("**D42."));
+}
+
+#[test]
+fn the_guide_index_lists_macros() {
+    let index = include_str!("../../../docs/language/README.md");
+    assert!(index.contains("[`macros.md`](macros.md)"));
+    assert!(index.contains("`vec!`"));
+}
+
+#[test]
+fn the_grammar_snapshot_covers_the_new_surface() {
+    let grammar = include_str!("../../../editors/vscode/syntaxes/seal.tmLanguage.json");
+    assert!(grammar.contains("macro"));
+    let snippets = include_str!("../../../editors/vscode/snippets/seal.json");
+    assert!(snippets.contains("Macro definition"));
+}
+
 #[test]
 fn metadata_and_doctor_describe_a_multi_file_project() {
     let fixture = copy_example("multi-module");

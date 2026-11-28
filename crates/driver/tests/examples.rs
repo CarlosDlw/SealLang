@@ -77,6 +77,13 @@ const BOX_DST_EXAMPLES: [&str; 1] = ["076_box_dst.sl"];
 
 const ENTRY_RETURN_EXAMPLES: [&str; 1] = ["077_entry_return.sl"];
 
+const MACRO_EXAMPLES: [(&str, i32); 4] = [
+    ("078_macros.sl", 45),
+    ("079_macro_items.sl", 42),
+    ("080_macro_hygiene.sl", 46),
+    ("081_macro_identifiers.sl", 42),
+];
+
 fn check_examples(names: &[&str]) {
     for name in names {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -692,6 +699,71 @@ fn entry_return_example_checks_and_runs_at_both_optimization_levels() {
             "-O{level}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+/// Runs one macro example at both optimization levels and returns its stdout.
+fn run_macro_example(name: &str, expected: i32) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(name);
+    let mut stdout = String::new();
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{name} -O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{name} -O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    }
+    stdout
+}
+
+#[test]
+fn macro_expression_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&["078_macros.sl"]);
+    run_macro_example("078_macros.sl", 45);
+}
+
+#[test]
+fn macro_item_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&["079_macro_items.sl"]);
+    run_macro_example("079_macro_items.sl", 42);
+}
+
+#[test]
+fn macro_hygiene_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&["080_macro_hygiene.sl"]);
+    run_macro_example("080_macro_hygiene.sl", 46);
+}
+
+#[test]
+fn macro_identifiers_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&["081_macro_identifiers.sl"]);
+    run_macro_example("081_macro_identifiers.sl", 42);
+}
+
+#[test]
+fn macro_examples_have_the_expected_stdout() {
+    // The examples report their result through the process status, like every
+    // other single-file example, so the expected stdout is empty at both
+    // levels.
+    for (name, expected) in MACRO_EXAMPLES {
+        let stdout = run_macro_example(name, expected);
+        assert_eq!(stdout, "", "{name} writes no stdout");
     }
 }
 

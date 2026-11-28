@@ -16,7 +16,7 @@ the example stays free of generated artifacts.
 | [`freestanding/`](freestanding/) | `runtime = "none"`, linker script, `_start`, panic trap | exits `42` |
 | [`registry/`](registry/) | TUF-verified registry dependency, vendoring, offline build | exits `42` |
 | [`deprecation/`](deprecation/) | `deprecated(...)` metadata, a use-site `deprecated` warning, and its replacement | exits `42` |
-| [`stdlib/`](stdlib/) | Hosted standard library, prelude, `Option`/`Result` matches, `core::str`, `mem::forget`, and tests | exits `0` |
+| [`stdlib/`](stdlib/) | Hosted standard library, prelude, `vec!`/`matches!`, `Option`/`Result` matches, `core::str`, `mem::forget`, and tests | exits `0` |
 | [`core-only/`](core-only/) | `stdlib = "core"`, core prelude, same canonical types | exits `0` |
 
 The numbered single-file programs (`examples/NNN_*.sl`) are checked by
@@ -86,6 +86,18 @@ trips that preserve slice and string metadata. It exits `42`.
 returns `Result`, `?` propagates an error into that carrier, and the core
 `EntryReturn` implementation turns `Ok` into status `0` and `Err` into status
 `1`. It exits `0`.
+[`078_macros.sl`](078_macros.sl) is the expression-macro tour: a capture, a
+repetition with a trailing comma, an empty repetition, nested calls, and the
+parenthesized splice that keeps the caller's precedence. It exits `45`.
+[`079_macro_items.sl`](079_macro_items.sl) is the item-macro tour: a generated
+struct and implementation, a generated `@test`, and a generated macro that
+produces a function the module calls. It exits `42`.
+[`080_macro_hygiene.sl`](080_macro_hygiene.sl) is the hygiene tour: a template
+binding beside the caller's, a private helper reached from the definition site,
+and a `#name` the caller can use. It exits `46`.
+[`081_macro_identifiers.sl`](081_macro_identifiers.sl) is the identifier-template
+tour: generated fields, getters, variants, and a method named from a captured
+identifier. It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
