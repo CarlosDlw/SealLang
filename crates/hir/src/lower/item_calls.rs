@@ -160,12 +160,17 @@ impl Lowering<'_> {
                 return Outcome::Done;
             }
         };
+        let record = self.expander.traces().get(expansion.trace);
         self.hir.push_expansion(crate::ExpansionRecord {
             definition,
             call_span: call.span,
             ctx: expansion.ctx,
             mark: expansion.mark,
             trace: expansion.trace,
+            rule_index: record.map_or(0, |record| record.rule_index),
+            parent: record
+                .and_then(|record| record.parent)
+                .map(seal_expand::TraceId::as_u32),
             kind: MacroKind::Item,
             arguments: fingerprint,
         });

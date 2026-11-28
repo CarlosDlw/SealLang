@@ -373,6 +373,12 @@ pub(crate) struct Lowering<'a> {
     /// The trace of each expansion whose body is being lowered, outermost
     /// first; the last one is the parent of the next nested call.
     expansion_traces: Vec<seal_expand::TraceId>,
+    /// The module that made each active call, in the same order as
+    /// `expansion_traces`.
+    ///
+    /// A body path resolves beside the definition, so this is what lets a
+    /// failure explain that the name exists at the call site.
+    expansion_callers: Vec<ModuleId>,
     /// The macro and argument fingerprint of each active expansion, for cycle
     /// detection on the parent chain.
     expansion_stack: Vec<(DefId, seal_hash::Fingerprint)>,
@@ -601,6 +607,7 @@ impl<'a> Lowering<'a> {
             macros: FxHashMap::default(),
             expander: seal_expand::Expander::new(interner),
             expansion_traces: Vec::new(),
+            expansion_callers: Vec::new(),
             expansion_stack: Vec::new(),
             expansion_budget: None,
             globals: FxHashMap::default(),
@@ -1032,6 +1039,10 @@ impl<'a> Lowering<'a> {
             return None;
         }
         if self.import_failed(name, ctx) {
+            return None;
+        }
+
+        if self.report_def_site_invisible(name, span) {
             return None;
         }
 
@@ -2262,10 +2273,72 @@ impl<'a> Lowering<'a> {
         span: Span,
         message: impl Into<String>,
     ) -> ErrorBuilder<'_> {
-        self.dcx
+        let builder = self
+            .dcx
             .error(message)
             .code(code.diag_code())
-            .primary(span, "")
+            .primary(span, "");
+        match self.current_expansion() {
+            Some(expansion) => builder.expansion(expansion),
+            None => builder,
+        }
+    }
+
+    /// Returns the expansion whose body is being lowered, as a diagnostic
+    /// field.
+    ///
+    /// Only the innermost expansion is reported: a consumer can follow the
+    /// parent identifiers to the outermost call.
+    fn current_expansion(&self) -> Option<seal_diagnostics::ExpansionInfo> {
+        let trace = *self.expansion_traces.last()?;
+        let record = self
+            .hir
+            .expansions()
+            .iter()
+            .find(|record| record.trace == trace)?;
+        Some(seal_diagnostics::ExpansionInfo {
+            rule: record.rule_index,
+            mark: record.mark.as_u32(),
+            parent: record.parent,
+            call_site: record.call_span,
+        })
+    }
+
+    /// Reports `E2240` when a path in an expansion body names an item that
+    /// exists only at the call site.
+    ///
+    /// A body resolves beside its definition, so this is not a misspelling: the
+    /// item is real and it is in the wrong module for this position. Returns
+    /// `true` when it reported, so the caller does not add the generic "not
+    /// found" diagnostic on top.
+    pub(super) fn report_def_site_invisible(&self, name: Symbol, span: Span) -> bool {
+        let visible_at_call = self
+            .expansion_callers
+            .last()
+            .copied()
+            .is_some_and(|caller| {
+                self.hir
+                    .items_in_module(caller)
+                    .into_iter()
+                    .any(|definition| self.hir.definitions().name(definition) == name)
+            });
+        if !visible_at_call {
+            return false;
+        }
+        self.error(
+            codes::E2240,
+            span,
+            format!(
+                "the macro body cannot see `{}`: it is declared in the module that calls the macro",
+                self.interner.resolve(name)
+            ),
+        )
+        .help(
+            "import it beside the macro definition, or pass it through a capture and write `#name`",
+        )
+        .note("the body resolves names beside the definition, not at the call site")
+        .emit();
+        true
     }
 
     /// Reports one failure of the expansion engine.
@@ -2298,6 +2371,19 @@ impl<'a> Lowering<'a> {
         }
         for note in error.notes() {
             diagnostic = diagnostic.note(note);
+        }
+        // A budget error already names the chain it walked; every other call
+        // error says which expansions contained the call, outermost first, so
+        // the reader can walk from the call back to the definition.
+        if !matches!(&error, seal_expand::ExpandError::Budget { .. }) {
+            let chain = self.expansion_chain();
+            if !chain.is_empty() {
+                let steps: Vec<String> = chain.iter().map(|name| format!("`{name}`")).collect();
+                diagnostic = diagnostic.note(format!(
+                    "the call is inside the expansion of {}",
+                    steps.join(" -> ")
+                ));
+            }
         }
         if let Some(help) = error.help() {
             diagnostic = diagnostic.help(help);

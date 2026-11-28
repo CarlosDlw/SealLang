@@ -50,6 +50,22 @@ pub struct Suggestion {
     pub replacements: Vec<(Span, String)>,
 }
 
+/// The expansion a diagnostic happened inside.
+///
+/// The fields are optional in the JSON output, so a consumer that predates the
+/// object keeps reading the rest of the diagnostic unchanged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ExpansionInfo {
+    /// The matched rule's index in the definition, zero-based.
+    pub rule: usize,
+    /// The mark the expansion allocated.
+    pub mark: u32,
+    /// The trace of the expansion that contains this one, when nested.
+    pub parent: Option<u32>,
+    /// The span of the call that started the expansion.
+    pub call_site: Span,
+}
+
 /// A fully structured diagnostic.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Diagnostic {
@@ -61,6 +77,7 @@ pub struct Diagnostic {
     pub(crate) notes: Vec<String>,
     pub(crate) helps: Vec<String>,
     pub(crate) suggestions: Vec<Suggestion>,
+    pub(crate) expansion: Option<ExpansionInfo>,
 }
 
 impl Diagnostic {
@@ -75,6 +92,7 @@ impl Diagnostic {
             notes: Vec::new(),
             helps: Vec::new(),
             suggestions: Vec::new(),
+            expansion: None,
         }
     }
 
@@ -114,6 +132,13 @@ impl Diagnostic {
     #[must_use]
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.helps.push(help.into());
+        self
+    }
+
+    /// Attaches the expansion the diagnostic happened inside.
+    #[must_use]
+    pub fn with_expansion(mut self, expansion: ExpansionInfo) -> Self {
+        self.expansion = Some(expansion);
         self
     }
 
@@ -170,6 +195,13 @@ impl Diagnostic {
     #[inline]
     pub fn suggestions(&self) -> &[Suggestion] {
         &self.suggestions
+    }
+
+    /// Returns the expansion the diagnostic happened inside, when it was
+    /// reported while lowering an expanded body.
+    #[inline]
+    pub fn expansion(&self) -> Option<ExpansionInfo> {
+        self.expansion
     }
 }
 

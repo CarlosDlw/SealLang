@@ -6,7 +6,7 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::code::DiagCode;
-use crate::diagnostic::{Applicability, Diagnostic, LabelStyle, Suggestion};
+use crate::diagnostic::{Applicability, Diagnostic, ExpansionInfo, LabelStyle, Suggestion};
 use crate::emitter::Emitter;
 use crate::level::Level;
 use crate::lint::LintLevel;
@@ -355,6 +355,13 @@ impl DiagnosticBuilder<'_> {
         self
     }
 
+    /// Attaches the expansion the diagnostic happened inside.
+    #[must_use]
+    pub fn expansion(mut self, expansion: ExpansionInfo) -> Self {
+        self.diagnostic = self.diagnostic.with_expansion(expansion);
+        self
+    }
+
     /// Adds a note.
     #[must_use]
     pub fn note(mut self, note: impl Into<String>) -> Self {
@@ -431,6 +438,11 @@ impl ErrorBuilder<'_> {
         Self(self.0.secondary(span, message))
     }
 
+    /// Attaches the expansion the diagnostic happened inside.
+    pub fn expansion(self, expansion: ExpansionInfo) -> Self {
+        Self(self.0.expansion(expansion))
+    }
+
     /// Adds a note.
     pub fn note(self, note: impl Into<String>) -> Self {
         Self(self.0.note(note))
@@ -478,6 +490,11 @@ impl WarningBuilder<'_> {
     /// Adds a secondary label.
     pub fn secondary(self, span: Span, message: impl Into<String>) -> Self {
         Self(self.0.secondary(span, message))
+    }
+
+    /// Attaches the expansion the diagnostic happened inside.
+    pub fn expansion(self, expansion: ExpansionInfo) -> Self {
+        Self(self.0.expansion(expansion))
     }
 
     /// Adds a note.

@@ -222,7 +222,7 @@ impl Lowering<'_> {
                         )
                         .help("annotations accept primitive types, references, and struct names")
                         .emit();
-                    } else {
+                    } else if !this.report_def_site_invisible(last.name, span) {
                         this.error(
                             codes::E2002,
                             span,
@@ -476,7 +476,7 @@ impl Lowering<'_> {
                     )
                     .help("declare the parameter, or use a concrete type")
                     .emit();
-                } else {
+                } else if !self.report_def_site_invisible(symbol, span) {
                     self.error(
                         codes::E2002,
                         span,

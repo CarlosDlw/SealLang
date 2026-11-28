@@ -256,12 +256,17 @@ impl<'a> Lowering<'a> {
                 return None;
             }
         };
+        let record = self.expander.traces().get(expansion.trace);
         self.hir.push_expansion(crate::ExpansionRecord {
             definition,
             call_span: call.span,
             ctx: expansion.ctx,
             mark: expansion.mark,
             trace: expansion.trace,
+            rule_index: record.map_or(0, |record| record.rule_index),
+            parent: record
+                .and_then(|record| record.parent)
+                .map(seal_expand::TraceId::as_u32),
             kind: expected,
             arguments: fingerprint,
         });
@@ -276,6 +281,7 @@ impl<'a> Lowering<'a> {
             fragment,
             trace: expansion.trace,
             definition,
+            caller_module: self.current_module,
         })
     }
 
@@ -333,6 +339,7 @@ impl<'a> Lowering<'a> {
             fragment,
             trace,
             definition,
+            caller_module,
         } = expansion;
         // The body is now inside `definition`: a call that spells its name is a
         // recursive call, and a token of its template may reach the siblings of
@@ -355,12 +362,14 @@ impl<'a> Lowering<'a> {
             }
         });
         self.expansion_traces.push(trace);
+        self.expansion_callers.push(caller_module);
         let previous = std::mem::replace(&mut self.ast, AstRef::owned(fragment.ast));
         let result = lower(self, fragment.root);
         self.ast = previous;
         self.self_macro = saved_macro;
         self.fragment_scope = saved_scope;
         self.expansion_traces.pop();
+        self.expansion_callers.pop();
         self.expansion_stack.pop();
         if self.expansion_stack.is_empty() {
             self.expansion_budget = None;
@@ -444,6 +453,11 @@ struct ExpandedFragment {
     trace: seal_expand::TraceId,
     /// The macro whose template the body is.
     definition: DefId,
+    /// The module that made the call.
+    ///
+    /// A body path resolves beside the definition, so this is only used to say
+    /// that a name exists at the call site but not at the definition.
+    caller_module: crate::ModuleId,
 }
 
 /// Fingerprints the tokens a call passes, ignoring spans and contexts.

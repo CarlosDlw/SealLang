@@ -482,3 +482,254 @@ fn e2228_names_both_captures_and_counts() {
     assert_eq!(labels[2].message, "`b` supplies 2 elements here");
     assert_help(&error, "make both captures repeat the same number of times");
 }
+
+/// Returns the source text one span covers in a single-file fixture.
+fn covered(source: &str, span: seal_span::Span) -> &str {
+    &source[span.lo().to_usize()..span.hi().to_usize()]
+}
+
+#[test]
+fn e2240_names_the_invisible_def_site_item() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "module app;\nfunc helper() -> i32 { 1 }\nfunc main() -> i32 { tools::call!() }",
+        ),
+        (
+            "tools.sl",
+            "module tools;\ninternal macro call -> expr { () => helper() }",
+        ),
+    ]);
+    let _ = fixture.lower_package();
+
+    let error = diagnostic(&fixture, "E2240");
+    assert!(
+        error.message().contains("cannot see `helper`"),
+        "the message names the invisible item: {}",
+        error.message()
+    );
+    assert!(
+        error
+            .notes()
+            .iter()
+            .any(|note| note.contains("beside the definition")),
+        "the note explains where the body resolves: {:?}",
+        error.notes()
+    );
+    assert_help(&error, "import it beside the macro definition");
+}
+
+#[test]
+fn e2241_explains_hash_name_positions() {
+    let fixture = Fixture::new(
+        "macro bad -> item { () => { func #1() -> i32 { 0 } } }\n\
+         bad!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    let error = diagnostic(&fixture, "E2241");
+    assert!(
+        error
+            .message()
+            .contains("`#` must be followed by an identifier or `self`"),
+        "the message names both accepted forms: {}",
+        error.message()
+    );
+}
+
+#[test]
+fn e2242_requires_a_caller_visible_public_name() {
+    let fixture = Fixture::new(
+        "macro make -> item { () => { public func hidden() -> i32 { 0 } } }\n\
+         make!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    let error = diagnostic(&fixture, "E2242");
+    assert!(
+        error
+            .message()
+            .contains("is not visible to the code around the call"),
+        "the message names the reader that cannot reach the item: {}",
+        error.message()
+    );
+    assert_help(&error, "`#name`");
+    assert_help(&error, "backtick template");
+}
+
+#[test]
+fn e2243_rejects_a_generated_module() {
+    let fixture = Fixture::new(
+        "macro bad -> item { () => { module child; } }\n\
+         bad!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    let error = diagnostic(&fixture, "E2243");
+    assert!(
+        error.message().contains("a macro cannot generate a module"),
+        "the message states the restriction: {}",
+        error.message()
+    );
+    assert_help(&error, "declare the module in source");
+}
+
+#[test]
+fn a_definition_error_has_no_expansion_trace() {
+    let fixture = Fixture::new("macro make -> expr { () 1; }\nfunc main() -> i32 { 0 }");
+    let _ = fixture.lower();
+
+    let error = diagnostic(&fixture, "E2200");
+    assert!(
+        error.expansion().is_none(),
+        "a definition error is reported before any call exists"
+    );
+}
+
+#[test]
+fn a_call_error_has_a_trace_note() {
+    let fixture = Fixture::new(
+        "macro inner -> expr { (a) => 1 }\n\
+         macro outer -> expr { () => { inner!(b) } }\n\
+         func main() -> i32 { outer!() }",
+    );
+    let _ = fixture.lower();
+
+    let error = diagnostic(&fixture, "E2222");
+    assert!(
+        error
+            .notes()
+            .iter()
+            .any(|note| note.contains("the call is inside the expansion of `outer`")),
+        "the note walks from the call back to the definition: {:?}",
+        error.notes()
+    );
+}
+
+#[test]
+fn a_generated_token_maps_to_the_template_span() {
+    let source = "macro broken -> expr { () => missing_value }\n\
+                  func main() -> i32 { broken!() }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+
+    let error = diagnostic(&fixture, "E2002");
+    let label = error.labels().first().expect("the path is labelled");
+    assert_eq!(
+        covered(source, label.span),
+        "missing_value",
+        "a token the template wrote points at the template"
+    );
+}
+
+#[test]
+fn a_captured_token_maps_to_the_caller_span() {
+    let source = "macro identity -> expr { ($value:expr) => $value }\n\
+                  func main() -> i32 { identity!(missing_name) }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+
+    let error = diagnostic(&fixture, "E2002");
+    let label = error.labels().first().expect("the path is labelled");
+    assert_eq!(
+        covered(source, label.span),
+        "missing_name",
+        "a token the caller passed points at the call"
+    );
+    assert!(
+        error.expansion().is_some(),
+        "the diagnostic still records the expansion it came from"
+    );
+}
+
+#[test]
+fn the_same_error_has_the_same_json_shape() {
+    use seal_diagnostics::{Emitter, JsonEmitter};
+    use seal_span::SourceMap;
+
+    let source = "macro make -> expr { (a) => 1 }\n\
+                  macro outer -> expr { () => { make!(b) } }\n\
+                  func main() -> i32 { outer!() }";
+    let first = {
+        let fixture = Fixture::new(source);
+        let _ = fixture.lower();
+        diagnostic(&fixture, "E2222")
+    };
+    let second = {
+        let fixture = Fixture::new(source);
+        let _ = fixture.lower();
+        diagnostic(&fixture, "E2222")
+    };
+
+    let map = SourceMap::new();
+    let mut first_json = Vec::new();
+    let mut second_json = Vec::new();
+    JsonEmitter::new(&mut first_json)
+        .emit(&first, &map)
+        .expect("json writes");
+    JsonEmitter::new(&mut second_json)
+        .emit(&second, &map)
+        .expect("json writes");
+
+    let first_json = String::from_utf8(first_json).expect("utf-8");
+    let second_json = String::from_utf8(second_json).expect("utf-8");
+    assert_eq!(first_json, second_json, "one error, one JSON shape");
+    assert!(
+        first_json.contains("\"expansion\":{"),
+        "the object carries the expansion: {first_json}"
+    );
+    assert!(
+        first_json.contains("\"rule\":0"),
+        "the object names the matched rule: {first_json}"
+    );
+}
+
+#[test]
+fn the_same_error_renders_identically_twice() {
+    let source = "macro mix -> expr { (a b) => 1; ($e:ident) => 2 }\n\
+                  func main() -> i32 { mix!(a + b) }";
+    let render = || {
+        let fixture = Fixture::new(source);
+        let _ = fixture.lower();
+        let error = diagnostic(&fixture, "E2222");
+        (
+            error.message().to_owned(),
+            error
+                .labels()
+                .iter()
+                .map(|label| (label.message.clone(), label.style))
+                .collect::<Vec<_>>(),
+            error.notes().to_vec(),
+            error.helps().to_vec(),
+            error.expansion(),
+        )
+    };
+
+    assert_eq!(render(), render(), "the same source renders identically");
+}
+
+#[test]
+fn e2240_covers_a_type_path_in_the_body() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "module app;\nstruct Widget { x: i32 }\nfunc main() -> i32 { tools::make!() }",
+        ),
+        (
+            "tools.sl",
+            "module tools;\n\
+             internal macro make -> expr { () => { let value: Widget = missing(); 0 } }",
+        ),
+    ]);
+    let _ = fixture.lower_package();
+
+    let error = diagnostic(&fixture, "E2240");
+    assert!(
+        error.message().contains("cannot see `Widget`"),
+        "a type path in a body names the item that lives at the call site: {}",
+        error.message()
+    );
+}

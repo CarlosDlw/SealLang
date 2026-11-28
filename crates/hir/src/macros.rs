@@ -70,6 +70,10 @@ pub struct ExpansionRecord {
     pub mark: MarkId,
     /// The trace identifier of this expansion.
     pub trace: TraceId,
+    /// The index of the rule that matched, zero-based.
+    pub rule_index: usize,
+    /// The trace of the expansion that contains this call, when it is nested.
+    pub parent: Option<u32>,
     /// What the call produced.
     pub kind: MacroKind,
     /// The fingerprint of the argument tokens the call passed, ignoring spans

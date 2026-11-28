@@ -29,7 +29,7 @@ pub use context::{
     DEFAULT_ERROR_LIMIT, DiagCtxt, DiagnosticBuilder, ErrorBuilder, ErrorGuaranteed, FatalError,
     IcePanic, WarningBuilder,
 };
-pub use diagnostic::{Applicability, Diagnostic, Label, LabelStyle, Suggestion};
+pub use diagnostic::{Applicability, Diagnostic, ExpansionInfo, Label, LabelStyle, Suggestion};
 pub use emitter::{
     ColorChoice, Emitter, JsonEmitter, RichEmitter, SCHEMA_VERSION, SilentEmitter, should_use_color,
 };
