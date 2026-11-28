@@ -28,6 +28,7 @@ mod extern_item;
 mod generics;
 mod id;
 mod item;
+mod macro_syntax;
 mod modifiers;
 mod module;
 mod pattern;
@@ -57,6 +58,7 @@ pub use item::{
     OpaqueTypeDecl, Param, StaticDecl, StructDecl, TraitDecl, TraitMethodDecl, TupleFieldDecl,
     TypeAliasDecl, UnionDecl, VariantDecl, VariantFieldList,
 };
+pub use macro_syntax::{CaptureKind, Delimiter, MacroKind, PathFragment, TokenTree};
 pub use modifiers::{Modifiers, Visibility};
 pub use module::{ModuleDecl, UseDecl, UseItem, UsePath, UseRoot, UseSegment};
 pub use pattern::{

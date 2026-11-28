@@ -53,6 +53,15 @@ use seal_symbol::Interner;
 
 pub use token::{Lexed, NumericBase, NumericSuffix, Token, TokenKind, Trivia, TriviaKind};
 
+/// Returns the keyword token for `text`, if it is reserved.
+///
+/// The lexer's keyword table is the single definition of reserved spellings.
+/// Phases that build a name from text, such as an identifier template, use this
+/// to reject a spelling the parser would never accept as an identifier.
+pub fn keyword_token(text: &str) -> Option<TokenKind> {
+    keyword::lookup(text)
+}
+
 /// Lexes `file`, reporting errors through `dcx` and interning names and string
 /// contents in `interner`.
 ///

@@ -73,6 +73,74 @@ impl fmt::Debug for Symbol {
     }
 }
 
+/// A compact handle for one hygiene context.
+///
+/// Every token and every name carries a syntax context. Source code uses
+/// [`SyntaxContextId::ROOT`]; a macro expansion allocates one context per
+/// expansion, and the tokens it emits carry that context. The handle is opaque:
+/// the mapping from a context to its definition site and mark lives in the
+/// expansion engine (`seal-expand`), not in this crate, because only the
+/// expansion phase owns that table and this crate is used by every phase.
+///
+/// The numeric value is dense and process-local. It must never be serialized
+/// directly; persist expansion traces instead.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SyntaxContextId(NonZeroU32);
+
+impl SyntaxContextId {
+    /// The context of source code.
+    ///
+    /// This is index `0`, matching [`Symbol::EMPTY`]'s convention so that the
+    /// "no expansion" case survives in an `Option` without extra storage.
+    pub const ROOT: Self = Self(match NonZeroU32::new(1) {
+        Some(raw) => raw,
+        None => unreachable!(),
+    });
+
+    /// Returns the dense zero-based table index.
+    #[inline]
+    pub const fn index(self) -> usize {
+        self.0.get() as usize - 1
+    }
+
+    /// Creates a context from a dense zero-based table index.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is `u32::MAX` or larger. The hygiene table refuses to
+    /// allocate such a context, so reaching this panic indicates an internal
+    /// invariant violation.
+    #[inline]
+    pub fn from_index(index: usize) -> Self {
+        match u32::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_add(1))
+        {
+            Some(raw) => match NonZeroU32::new(raw) {
+                Some(raw) => Self(raw),
+                None => panic!("syntax context index {index} exceeds the context table capacity"),
+            },
+            None => panic!("syntax context index {index} exceeds the context table capacity"),
+        }
+    }
+
+    /// Returns `true` for [`SyntaxContextId::ROOT`].
+    #[inline]
+    pub const fn is_root(self) -> bool {
+        self.0.get() == 1
+    }
+}
+
+impl fmt::Debug for SyntaxContextId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_root() {
+            f.write_str("SyntaxContextId(root)")
+        } else {
+            write!(f, "SyntaxContextId({})", self.index())
+        }
+    }
+}
+
 /// Strings the compiler needs before it has parsed anything.
 ///
 /// The declaration order is part of the symbol-table ABI. Append new entries at
@@ -332,7 +400,7 @@ impl Interner {
 
 #[cfg(test)]
 mod tests {
-    use super::{Interner, PredefinedSymbol, Symbol};
+    use super::{Interner, PredefinedSymbol, Symbol, SyntaxContextId};
 
     #[test]
     fn predefined_symbols_have_stable_indices() {
@@ -400,6 +468,46 @@ mod tests {
             std::mem::size_of::<Symbol>()
         );
         assert_eq!(std::mem::size_of::<Symbol>(), 4);
+    }
+
+    #[test]
+    fn syntax_context_root_is_index_zero() {
+        assert_eq!(SyntaxContextId::ROOT.index(), 0);
+        assert_eq!(SyntaxContextId::from_index(0), SyntaxContextId::ROOT);
+        assert!(SyntaxContextId::ROOT.is_root());
+        assert!(!SyntaxContextId::from_index(1).is_root());
+        assert_eq!(SyntaxContextId::from_index(1).index(), 1);
+    }
+
+    #[test]
+    fn syntax_context_is_a_four_byte_handle() {
+        assert_eq!(std::mem::size_of::<SyntaxContextId>(), 4);
+        assert_eq!(
+            std::mem::size_of::<Option<SyntaxContextId>>(),
+            std::mem::size_of::<SyntaxContextId>()
+        );
+    }
+
+    #[test]
+    fn syntax_context_indices_are_dense_and_distinct() {
+        let mut seen = std::collections::BTreeSet::new();
+        for index in 0..1024 {
+            let context = SyntaxContextId::from_index(index);
+            assert_eq!(context.index(), index);
+            assert!(seen.insert(context));
+        }
+    }
+
+    #[test]
+    fn syntax_context_debug_marks_the_root() {
+        assert_eq!(
+            format!("{:?}", SyntaxContextId::ROOT),
+            "SyntaxContextId(root)"
+        );
+        assert_eq!(
+            format!("{:?}", SyntaxContextId::from_index(7)),
+            "SyntaxContextId(7)"
+        );
     }
 
     #[test]

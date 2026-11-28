@@ -1,6 +1,6 @@
 //! Type syntax.
 
-use seal_ast::{PathSegment, PrimitiveType, TraitPath, TypeId, TypeKind, TypePath};
+use seal_ast::{CaptureKind, PathSegment, PrimitiveType, TraitPath, TypeId, TypeKind, TypePath};
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
 use seal_symbol::Symbol;
@@ -12,6 +12,17 @@ impl Parser<'_> {
     /// or trait object such as `dyn Shape`.
     pub(crate) fn parse_type(&mut self) -> TypeId {
         let start = self.current_span();
+        if self.stopped() {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1004,
+                start,
+                format!("expected a type, found {found}"),
+            )
+            .help("write a built-in type name, or a reference such as `*i32` or `*mut i32`")
+            .emit();
+            return self.builder.push_type(TypeKind::Error, start);
+        }
         if self.depth >= MAX_DEPTH {
             return self.depth_error_type(start);
         }
@@ -138,6 +149,11 @@ impl Parser<'_> {
             .emit();
             self.parse_fn_sig_type()
         } else if let TokenKind::Ident(symbol) = self.current_kind() {
+            let _ = self.check_hole(
+                symbol,
+                start,
+                &[CaptureKind::Ty, CaptureKind::Path, CaptureKind::Ident],
+            );
             let text = self.interner.resolve(symbol);
             match PrimitiveType::from_name(text) {
                 Some(primitive) => {
@@ -344,6 +360,13 @@ impl Parser<'_> {
     /// signature is structural: the same parameter and result types produce the
     /// same function pointer type, and the list is never variadic.
     fn parse_seal_fn_ptr_type(&mut self, is_unsafe: bool) -> TypeId {
+        self.suspend += 1;
+        let ty = self.parse_seal_fn_ptr_type_inner(is_unsafe);
+        self.suspend -= 1;
+        ty
+    }
+
+    fn parse_seal_fn_ptr_type_inner(&mut self, is_unsafe: bool) -> TypeId {
         let start = self.current_span();
         if is_unsafe {
             self.bump();
@@ -420,6 +443,13 @@ impl Parser<'_> {
     /// description of a C function, so its parameter list contains types only;
     /// names would be a declaration detail, not part of the pointer type.
     fn parse_fn_sig_type(&mut self) -> TypeId {
+        self.suspend += 1;
+        let ty = self.parse_fn_sig_type_inner();
+        self.suspend -= 1;
+        ty
+    }
+
+    fn parse_fn_sig_type_inner(&mut self) -> TypeId {
         let start = self.current_span();
         self.bump();
         let (abi, abi_span) = self.parse_abi();
@@ -517,7 +547,7 @@ impl Parser<'_> {
 
     /// Parses type arguments on one type path segment, with or without the
     /// expression-style `::` before `<`.
-    fn parse_type_segment_args(&mut self) -> Option<seal_ast::GenericArgs> {
+    pub(crate) fn parse_type_segment_args(&mut self) -> Option<seal_ast::GenericArgs> {
         if self.at(TokenKind::ColonColon) && matches!(self.peek_kind(), Some(TokenKind::Lt)) {
             self.bump();
             self.parse_generic_args()

@@ -6,8 +6,8 @@
 //! Enum field patterns recurse through the same entry point.
 
 use seal_ast::{
-    ExprId, ExprKind, MatchArm, NamedPatternField, PatternId, PatternKind, PatternLiteral,
-    VariantPatternFields,
+    CaptureKind, ExprId, ExprKind, MatchArm, NamedPatternField, PatternId, PatternKind,
+    PatternLiteral, VariantPatternFields,
 };
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
@@ -103,6 +103,17 @@ impl Parser<'_> {
     /// Parses one pattern, including top-level `|` alternatives.
     pub(crate) fn parse_match_pattern(&mut self) -> PatternId {
         let start = self.current_span();
+        if self.stopped() {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1011,
+                start,
+                format!("expected a pattern, found {found}"),
+            )
+            .help("write a pattern such as `_`, a binding name, or a variant pattern")
+            .emit();
+            return self.builder.push_pattern(PatternKind::Error, start);
+        }
         if self.depth >= MAX_DEPTH {
             self.report_depth(start);
             if !self.is_eof() {
@@ -114,7 +125,7 @@ impl Parser<'_> {
         self.depth += 1;
 
         let mut alternatives = vec![self.parse_primary_pattern()];
-        while self.eat(TokenKind::Pipe) {
+        while !self.stopped() && self.eat(TokenKind::Pipe) {
             alternatives.push(self.parse_primary_pattern());
         }
         if self.at(TokenKind::Question) {
@@ -151,6 +162,16 @@ impl Parser<'_> {
                 self.builder.push_pattern(PatternKind::Wildcard, token.span)
             }
             TokenKind::Ident(symbol) => {
+                let _ = self.check_hole(
+                    symbol,
+                    token.span,
+                    &[
+                        CaptureKind::Pat,
+                        CaptureKind::Ident,
+                        CaptureKind::Path,
+                        CaptureKind::Literal,
+                    ],
+                );
                 self.bump();
                 if self.eat(TokenKind::ColonColon) {
                     let (name, name_span) = self.expect_ident("a variant name after `::`");
@@ -465,6 +486,13 @@ impl Parser<'_> {
 
     /// Parses a struct pattern after its name, starting at `{`.
     fn parse_struct_pattern(&mut self, name: seal_symbol::Symbol, start: Span) -> PatternId {
+        self.suspend += 1;
+        let pattern = self.parse_struct_pattern_inner(name, start);
+        self.suspend -= 1;
+        pattern
+    }
+
+    fn parse_struct_pattern_inner(&mut self, name: seal_symbol::Symbol, start: Span) -> PatternId {
         let (fields, has_rest) = self.parse_named_pattern_fields();
         let span = start.cover(self.previous_span());
         self.builder.push_pattern(
@@ -484,6 +512,13 @@ impl Parser<'_> {
     /// rest rule is written once: `..` must be the last entry, and any field
     /// after it is reported before the parser skips to the closing brace.
     fn parse_named_pattern_fields(&mut self) -> (Vec<NamedPatternField>, bool) {
+        self.suspend += 1;
+        let fields = self.parse_named_pattern_fields_inner();
+        self.suspend -= 1;
+        fields
+    }
+
+    fn parse_named_pattern_fields_inner(&mut self) -> (Vec<NamedPatternField>, bool) {
         self.bump();
         let mut fields = Vec::new();
         let mut has_rest = false;
@@ -566,6 +601,13 @@ impl Parser<'_> {
 
     /// Parses a fixed-size array pattern after its `[`.
     fn parse_array_pattern(&mut self, start: Span) -> PatternId {
+        self.suspend += 1;
+        let pattern = self.parse_array_pattern_inner(start);
+        self.suspend -= 1;
+        pattern
+    }
+
+    fn parse_array_pattern_inner(&mut self, start: Span) -> PatternId {
         self.bump();
         let mut prefix = Vec::new();
         let mut suffix = Vec::new();
@@ -655,6 +697,13 @@ impl Parser<'_> {
 
     /// Parses the optional field list after a variant name.
     fn parse_variant_pattern_fields(&mut self) -> VariantPatternFields {
+        self.suspend += 1;
+        let fields = self.parse_variant_pattern_fields_inner();
+        self.suspend -= 1;
+        fields
+    }
+
+    fn parse_variant_pattern_fields_inner(&mut self) -> VariantPatternFields {
         if self.at(TokenKind::LParen) {
             self.bump();
             let mut patterns = Vec::new();

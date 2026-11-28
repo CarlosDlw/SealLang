@@ -116,6 +116,13 @@ impl Parser<'_> {
     /// An empty list is diagnosed but still represented, so callers can keep
     /// lowering through the rest of the item.
     pub(crate) fn parse_generic_args(&mut self) -> Option<GenericArgs> {
+        self.suspend += 1;
+        let arguments = self.parse_generic_args_inner();
+        self.suspend -= 1;
+        arguments
+    }
+
+    fn parse_generic_args_inner(&mut self) -> Option<GenericArgs> {
         if !self.eat(TokenKind::Lt) {
             return None;
         }
@@ -658,6 +665,7 @@ impl Parser<'_> {
                 kind: TokenKind::Gt,
                 span: second,
                 preceded_by_newline: false,
+                ctx: token.ctx,
             });
             return true;
         }

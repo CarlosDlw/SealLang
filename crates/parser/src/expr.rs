@@ -9,8 +9,8 @@
 //! the same spelling: prefix position decides, so `&x & y` is `(&x) & y`.
 
 use seal_ast::{
-    AssignOp, BinaryOp, ExprId, ExprKind, FieldInit, Literal, PathSegment, PatternId, UnaryOp,
-    UpdateOp,
+    AssignOp, BinaryOp, CaptureKind, ExprId, ExprKind, FieldInit, Literal, PathSegment, PatternId,
+    UnaryOp, UpdateOp,
 };
 use seal_error_codes as codes;
 use seal_lexer::{NumericSuffix, TokenKind};
@@ -70,7 +70,7 @@ impl Parser<'_> {
 
         let mut lhs = self.parse_prefix();
         loop {
-            if self.is_eof() {
+            if self.is_eof() || self.stopped() {
                 break;
             }
             let kind = self.current_kind();
@@ -281,6 +281,9 @@ impl Parser<'_> {
 
     pub(crate) fn parse_prefix(&mut self) -> ExprId {
         let token = self.current();
+        if self.reject_sigil() {
+            return self.builder.push_expr(ExprKind::Error, token.span);
+        }
         match token.kind {
             TokenKind::Int {
                 value,
@@ -332,6 +335,17 @@ impl Parser<'_> {
             TokenKind::Move => self.parse_closure(true, token.span),
             TokenKind::Pipe | TokenKind::OrOr => self.parse_closure(false, token.span),
             TokenKind::Ident(symbol) => {
+                let _ = self.check_hole(
+                    symbol,
+                    token.span,
+                    &[
+                        CaptureKind::Expr,
+                        CaptureKind::Path,
+                        CaptureKind::Ident,
+                        CaptureKind::Literal,
+                        CaptureKind::Block,
+                    ],
+                );
                 self.bump();
                 self.parse_named_expr(symbol, token.span)
             }
@@ -387,7 +401,9 @@ impl Parser<'_> {
                 let allowed = self.struct_literal_allowed;
                 self.struct_literal_allowed = true;
                 self.bump();
+                self.suspend += 1;
                 if self.eat(TokenKind::RParen) {
+                    self.suspend -= 1;
                     self.struct_literal_allowed = allowed;
                     let span = token.span.cover(self.previous_span());
                     self.builder.push_expr(
@@ -423,11 +439,13 @@ impl Parser<'_> {
                             self.ensure_progress(before);
                         }
                         let _ = self.expect(TokenKind::RParen, "`)` to close the tuple literal");
+                        self.suspend -= 1;
                         self.struct_literal_allowed = allowed;
                         let span = token.span.cover(self.previous_span());
                         self.builder.push_expr(ExprKind::Tuple { elements }, span)
                     } else {
                         let _ = self.expect(TokenKind::RParen, "`)`");
+                        self.suspend -= 1;
                         self.struct_literal_allowed = allowed;
                         let span = token.span.cover(self.previous_span());
                         self.builder.push_expr(ExprKind::Paren(first), span)
@@ -491,6 +509,13 @@ impl Parser<'_> {
     /// closures; both stay binary operators everywhere else because only
     /// prefix position reaches this function.
     fn parse_closure(&mut self, is_move: bool, start: seal_span::Span) -> ExprId {
+        self.suspend += 1;
+        let result = self.parse_closure_inner(is_move, start);
+        self.suspend -= 1;
+        result
+    }
+
+    fn parse_closure_inner(&mut self, is_move: bool, start: seal_span::Span) -> ExprId {
         if self.depth >= MAX_DEPTH {
             return self.depth_error_expr(start);
         }
@@ -963,6 +988,13 @@ impl Parser<'_> {
     /// Struct literals and variant literals share the same grammar, so both use
     /// this routine; `context` only changes the wording of diagnostics.
     fn parse_field_initializers(&mut self, context: InitializerContext) -> Vec<FieldInit> {
+        self.suspend += 1;
+        let fields = self.parse_field_initializers_inner(context);
+        self.suspend -= 1;
+        fields
+    }
+
+    fn parse_field_initializers_inner(&mut self, context: InitializerContext) -> Vec<FieldInit> {
         debug_assert!(self.at(TokenKind::LBrace));
         self.bump();
         let mut fields = Vec::new();
@@ -1013,6 +1045,13 @@ impl Parser<'_> {
     /// `[]` is an empty array; `[a, b, c]` has one element per expression; and
     /// `[value; N]` evaluates `value` once and copies it into `N` elements.
     fn parse_array_literal(&mut self, start: seal_span::Span) -> ExprId {
+        self.suspend += 1;
+        let literal = self.parse_array_literal_inner(start);
+        self.suspend -= 1;
+        literal
+    }
+
+    fn parse_array_literal_inner(&mut self, start: seal_span::Span) -> ExprId {
         self.bump();
         let allowed = self.struct_literal_allowed;
         self.struct_literal_allowed = true;
@@ -1063,6 +1102,13 @@ impl Parser<'_> {
 
     /// Parses `base[index]` or a range `base[start..end]`.
     fn parse_index(&mut self, base: ExprId) -> ExprId {
+        self.suspend += 1;
+        let expr = self.parse_index_inner(base);
+        self.suspend -= 1;
+        expr
+    }
+
+    fn parse_index_inner(&mut self, base: ExprId) -> ExprId {
         self.bump();
         let allowed = self.struct_literal_allowed;
         self.struct_literal_allowed = true;
@@ -1117,6 +1163,13 @@ impl Parser<'_> {
 
     /// Parses a parenthesized argument list, including both parentheses.
     fn parse_call_arguments(&mut self) -> (Vec<ExprId>, seal_span::Span) {
+        self.suspend += 1;
+        let arguments = self.parse_call_arguments_inner();
+        self.suspend -= 1;
+        arguments
+    }
+
+    fn parse_call_arguments_inner(&mut self) -> (Vec<ExprId>, seal_span::Span) {
         self.bump();
         let allowed = self.struct_literal_allowed;
         self.struct_literal_allowed = true;

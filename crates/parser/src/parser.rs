@@ -1,10 +1,10 @@
 //! Parser state, token access, diagnostics, and top-level items.
 
 use seal_ast::{
-    AssocTypeDecl, Ast, AstBuilder, Attribute, ConstDecl, EnumDecl, ExprId, ExprKind, FieldDeclId,
-    FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Modifiers, ParamId, StaticDecl, TraitDecl,
-    TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl, TypeId, TypeKind, UnionDecl, VariantDeclId,
-    VariantFieldList, Visibility,
+    AssocTypeDecl, Ast, AstBuilder, Attribute, CaptureKind, ConstDecl, EnumDecl, ExprId, ExprKind,
+    FieldDeclId, FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Modifiers, ParamId, StaticDecl,
+    TraitDecl, TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl, TypeId, TypeKind, UnionDecl,
+    VariantDeclId, VariantFieldList, Visibility,
 };
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -75,6 +75,20 @@ pub(crate) struct Parser<'a> {
     pub(crate) pending_docs: Option<Span>,
     /// Inner docs collected for the file's module declaration.
     pub(crate) pending_module_docs: Option<Span>,
+    /// Tokens that end a fragment at its outermost level. `None` when parsing a
+    /// source file; fragment parsing sets it to the capture boundary.
+    pub(crate) stop: Option<crate::fragments::StopSet>,
+    /// How many delimited constructs enclose the current position. Stop tokens
+    /// only apply at zero, so a comma inside `Vec<i32, A>` is not a boundary.
+    pub(crate) suspend: usize,
+    /// The marker symbols that stand for template holes, with their kinds.
+    pub(crate) holes: Vec<(Symbol, CaptureKind)>,
+    /// Whether unconsumed tokens after a fragment are an error.
+    ///
+    /// A probe that measures a self-delimiting capture stops at the end of the
+    /// construct and leaves the caller's remaining tokens alone. A template is
+    /// validated as a whole, so there the leftover tokens are an error.
+    pub(crate) fragment_trailing: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -105,7 +119,79 @@ impl<'a> Parser<'a> {
             saw_item: false,
             pending_docs: None,
             pending_module_docs: None,
+            stop: None,
+            suspend: 0,
+            holes: Vec::new(),
+            fragment_trailing: false,
         }
+    }
+
+    /// Allows unconsumed tokens after a fragment probe.
+    pub(crate) fn with_trailing(mut self, allowed: bool) -> Self {
+        self.fragment_trailing = allowed;
+        self
+    }
+
+    /// Sets the fragment stop set.
+    pub(crate) fn with_stop(mut self, stop: crate::fragments::StopSet) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
+    /// Sets the template-hole markers this parse accepts.
+    pub(crate) fn with_holes(mut self, holes: Vec<(Symbol, CaptureKind)>) -> Self {
+        self.holes = holes;
+        self
+    }
+
+    /// Returns `true` when the current token ends the fragment.
+    ///
+    /// Stop tokens are only checked at the outermost level of the fragment.
+    /// Every delimited construct raises `suspend`, so its contents are parsed as
+    /// ordinary syntax rather than being cut at the first matching token.
+    pub(crate) fn stopped(&self) -> bool {
+        if self.suspend > 0 {
+            return false;
+        }
+        match &self.stop {
+            Some(stop) => stop.contains(self.current_kind()),
+            None => false,
+        }
+    }
+
+    /// Returns the capture kind of a hole marker, if `symbol` is one.
+    pub(crate) fn hole_kind(&self, symbol: Symbol) -> Option<CaptureKind> {
+        self.holes
+            .iter()
+            .find_map(|(marker, kind)| (*marker == symbol).then_some(*kind))
+    }
+
+    /// Reports `E2207` unless `symbol` is a hole whose kind is legal here.
+    ///
+    /// `allowed` lists the kinds the position accepts; `tt` is accepted
+    /// everywhere because its splice is reparsed after emission.
+    pub(crate) fn check_hole(&self, symbol: Symbol, span: Span, allowed: &[CaptureKind]) -> bool {
+        let Some(kind) = self.hole_kind(symbol) else {
+            return true;
+        };
+        if kind == CaptureKind::Tt || allowed.contains(&kind) {
+            return true;
+        }
+        self.error(
+            codes::E2207,
+            span,
+            format!("a `{}` hole cannot be used here", kind.as_str()),
+        )
+        .help(format!(
+            "this position accepts {}, or `tt`",
+            allowed
+                .iter()
+                .map(|kind| format!("`{}`", kind.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .emit();
+        false
     }
 
     /// Collects the outer doc comments that precede the next token.
@@ -243,7 +329,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses one non-import item after its modifiers were collected.
-    fn parse_item(&mut self) -> ItemId {
+    pub(crate) fn parse_item(&mut self) -> ItemId {
+        if self.reject_sigil() {
+            let span = self.previous_span();
+            return self.builder.push_item(ItemKind::Error, span);
+        }
         let docs = self.pending_docs.take();
         let attributes = std::mem::take(&mut self.item_attributes);
         let start = self.current_span();
@@ -1574,6 +1664,7 @@ impl<'a> Parser<'a> {
                 kind: TokenKind::Eof,
                 span: self.previous,
                 preceded_by_newline: false,
+                ctx: seal_symbol::SyntaxContextId::ROOT,
             })
     }
 
@@ -1669,6 +1760,7 @@ impl<'a> Parser<'a> {
         let token = self.current();
         match token.kind {
             TokenKind::Ident(symbol) => {
+                let _ = self.check_hole(symbol, token.span, &[CaptureKind::Ident]);
                 self.bump();
                 (symbol, token.span)
             }
@@ -1690,6 +1782,37 @@ impl<'a> Parser<'a> {
                 (Symbol::EMPTY, token.span)
             }
         }
+    }
+
+    /// Rejects a macro sigil outside a macro rule or template.
+    ///
+    /// `$`, `#`, and a backtick are ordinary tokens so the expansion engine can
+    /// read them from a token tree, but source code has no rule or template that
+    /// could give them a meaning here. Consumes the token and reports the
+    /// dedicated code; returns `false` when the current token is not a sigil.
+    pub(crate) fn reject_sigil(&mut self) -> bool {
+        let (code, message, help) = match self.current_kind() {
+            TokenKind::Dollar => (
+                codes::E1018,
+                "`$` is only allowed inside a macro rule",
+                "write `$name:kind` in the matcher of a `macro` item, or remove the `$`",
+            ),
+            TokenKind::Hash => (
+                codes::E1019,
+                "`#` is only allowed inside a macro template",
+                "remove the `#`; comments use `//` and `/* ... */`",
+            ),
+            TokenKind::Backtick(_) => (
+                codes::E1020,
+                "an identifier template is only allowed inside a macro template",
+                "remove the backticks and write the name directly",
+            ),
+            _ => return false,
+        };
+        let span = self.current_span();
+        self.error(code, span, message).help(help).emit();
+        self.bump();
+        true
     }
 
     /// Builds a diagnostic in this file's position space.
@@ -1741,6 +1864,13 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_array_length(&mut self, context: &str) -> (u64, Span) {
         let token = self.current();
         let TokenKind::Int { value, suffix, .. } = token.kind else {
+            if let TokenKind::Ident(symbol) = token.kind {
+                let _ = self.check_hole(symbol, token.span, &[CaptureKind::Literal]);
+                if self.hole_kind(symbol) == Some(CaptureKind::Literal) {
+                    self.bump();
+                    return (0, token.span);
+                }
+            }
             let found = self.describe(token.kind);
             self.error(
                 codes::E1009,

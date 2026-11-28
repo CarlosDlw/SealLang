@@ -39,6 +39,15 @@ impl Parser<'_> {
                 prefix.attributes.push(self.parse_legacy_test());
                 continue;
             }
+            if let Some(attribute) = self.parse_hole_attribute() {
+                prefix.attributes.push(attribute);
+                continue;
+            }
+            if self.at_visibility_hole() {
+                prefix.modifiers.visibility = seal_ast::Visibility::Private;
+                prefix.modifiers.has_visibility = true;
+                continue;
+            }
             let before = self.index;
             let start = self.current_span();
             let next = self.parse_modifiers();
@@ -129,8 +138,41 @@ impl Parser<'_> {
         }
     }
 
+    /// Consumes an `attr` template hole as a placeholder attribute.
+    fn parse_hole_attribute(&mut self) -> Option<Attribute> {
+        let TokenKind::Ident(symbol) = self.current_kind() else {
+            return None;
+        };
+        if self.hole_kind(symbol) != Some(seal_ast::CaptureKind::Attr) {
+            return None;
+        }
+        let span = self.current_span();
+        let _ = self.check_hole(symbol, span, &[seal_ast::CaptureKind::Attr]);
+        self.bump();
+        Some(Attribute {
+            name: symbol,
+            name_span: span,
+            args: None,
+            span,
+        })
+    }
+
+    /// Consumes a `vis` template hole, reporting it if it is misplaced.
+    fn at_visibility_hole(&mut self) -> bool {
+        let TokenKind::Ident(symbol) = self.current_kind() else {
+            return false;
+        };
+        if self.hole_kind(symbol) != Some(seal_ast::CaptureKind::Vis) {
+            return false;
+        }
+        let span = self.current_span();
+        let _ = self.check_hole(symbol, span, &[seal_ast::CaptureKind::Vis]);
+        self.bump();
+        true
+    }
+
     /// Parses one attribute, starting at `@`.
-    fn parse_attribute(&mut self) -> Attribute {
+    pub(crate) fn parse_attribute(&mut self) -> Attribute {
         let start = self.bump().span;
         let (name, name_span) = match self.current_kind() {
             TokenKind::Ident(name) => {
@@ -188,6 +230,13 @@ impl Parser<'_> {
 
     /// Parses a parenthesized attribute argument list.
     fn parse_attribute_args(&mut self) -> AttributeArgs {
+        self.suspend += 1;
+        let args = self.parse_attribute_args_inner();
+        self.suspend -= 1;
+        args
+    }
+
+    fn parse_attribute_args_inner(&mut self) -> AttributeArgs {
         let start = self.bump().span;
         let mut args = Vec::new();
         while !self.at(TokenKind::RParen) && !self.is_eof() {

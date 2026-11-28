@@ -84,6 +84,7 @@ mod attributes;
 mod cfg;
 mod expr;
 mod extern_item;
+mod fragments;
 mod generics;
 mod modifiers;
 mod module;
@@ -99,6 +100,11 @@ use seal_ast::Ast;
 use seal_diagnostics::DiagCtxt;
 use seal_lexer::Lexed;
 use seal_symbol::Interner;
+
+pub use fragments::{
+    Fragment, FragmentError, FragmentKind, FragmentRoot, NameFragment, StopSet, TemplateError,
+    TemplateHole, parse_fragment, try_parse_fragment, validate_template,
+};
 
 /// Parses a lexed file.
 ///

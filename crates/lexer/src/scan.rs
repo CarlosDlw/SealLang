@@ -9,7 +9,7 @@ use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
 use seal_error_codes::ErrorCode;
 use seal_span::{SourceFile, Span};
-use seal_symbol::Interner;
+use seal_symbol::{Interner, SyntaxContextId};
 use seal_unicode::{is_bidi_control, is_ident_continue, is_ident_start};
 
 use crate::cursor::Cursor;
@@ -59,6 +59,7 @@ impl<'a> Scanner<'a> {
             kind: TokenKind::Eof,
             span: self.span(end, end),
             preceded_by_newline: self.newline_pending,
+            ctx: SyntaxContextId::ROOT,
         });
 
         Lexed {
@@ -92,6 +93,7 @@ impl<'a> Scanner<'a> {
                 Some(self.string(start, true))
             }
             '\'' => Some(self.character()),
+            '`' => Some(self.identifier_template()),
             '0'..='9' => Some(self.number()),
             _ if is_punctuation(character) => Some(self.punctuation()),
             _ if is_ident_start(character) => Some(self.identifier()),
@@ -104,8 +106,45 @@ impl<'a> Scanner<'a> {
             kind,
             span: self.span(start, self.cursor.position()),
             preceded_by_newline: self.newline_pending,
+            ctx: SyntaxContextId::ROOT,
         });
         self.newline_pending = false;
+    }
+
+    /// Scans one backtick-delimited identifier template.
+    ///
+    /// The token's symbol is the text between the delimiters. The template must
+    /// close on the same line: a newline or the end of the file before the second
+    /// backtick is `E1020`, and an unterminated template consumes the rest of the
+    /// line so lexing resumes at a sensible position.
+    fn identifier_template(&mut self) -> TokenKind {
+        let start = self.cursor.position();
+        self.cursor.bump_byte();
+        let content_start = self.cursor.position();
+        loop {
+            match self.cursor.first() {
+                Some('`') => {
+                    let content = self.cursor.slice(content_start..self.cursor.position());
+                    self.cursor.bump_byte();
+                    return TokenKind::Backtick(self.interner.intern(content));
+                }
+                Some('\n') | None => {
+                    let span = self.span(start, self.cursor.position());
+                    self.error(
+                        codes::E1020,
+                        span,
+                        "an identifier template must be closed with a backtick",
+                    )
+                    .secondary(span, "this template has no closing backtick")
+                    .help("close the template on the same line, for example `get_$field`")
+                    .emit();
+                    return TokenKind::Error;
+                }
+                Some(_) => {
+                    self.cursor.bump_char();
+                }
+            }
+        }
     }
 
     pub(crate) fn push_trivia(&mut self, kind: crate::token::TriviaKind, start: usize) {
@@ -366,6 +405,8 @@ impl<'a> Scanner<'a> {
                     TokenKind::Pipe
                 }
             }
+            b'$' => TokenKind::Dollar,
+            b'#' => TokenKind::Hash,
             b'^' => {
                 if self.cursor.eat_byte(b'=') {
                     TokenKind::CaretEq
@@ -464,5 +505,7 @@ fn is_punctuation(character: char) -> bool {
             | '&'
             | '|'
             | '^'
+            | '$'
+            | '#'
     )
 }

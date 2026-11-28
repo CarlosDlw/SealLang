@@ -1,11 +1,22 @@
 //! Blocks and statements.
 
-use seal_ast::{BlockId, ConstDecl, ExprKind, ForSource, StaticDecl, StmtId};
+use seal_ast::{BlockId, CaptureKind, ConstDecl, ExprId, ExprKind, ForSource, StaticDecl, StmtId};
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
 use seal_span::Span;
 
 use crate::parser::Parser;
+
+/// The result of parsing one statement form.
+///
+/// A final expression without `;` is a block tail; a fragment turns the tail
+/// into an expression statement.
+enum ParseStatement {
+    /// A complete statement.
+    Stmt(StmtId),
+    /// The last expression of a block.
+    Tail(ExprId),
+}
 
 impl Parser<'_> {
     /// Parses a braced block. A missing opening brace becomes an empty block and
@@ -22,92 +33,10 @@ impl Parser<'_> {
         // an `if` condition that suppresses them.
         let allowed = self.struct_literal_allowed;
         self.struct_literal_allowed = true;
+        self.suspend += 1;
 
-        let mut statements: Vec<StmtId> = Vec::new();
-        let mut tail = None;
-        while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
-            if self.at(TokenKind::Let) {
-                let statement = self.parse_let();
-                statements.push(statement);
-            } else if self.at(TokenKind::Const) {
-                let statement = self.parse_const_stmt();
-                statements.push(statement);
-            } else if self.at(TokenKind::Static) {
-                let statement = self.parse_static_stmt();
-                statements.push(statement);
-            } else if self.at(TokenKind::Return) {
-                let statement = self.parse_return();
-                statements.push(statement);
-            } else if self.at(TokenKind::While) {
-                let statement = self.parse_while();
-                statements.push(statement);
-            } else if self.at(TokenKind::For) {
-                let statement = self.parse_for();
-                statements.push(statement);
-            } else if self.at(TokenKind::Break) {
-                let statement = self.parse_break();
-                statements.push(statement);
-            } else if self.at(TokenKind::Continue) {
-                let statement = self.parse_continue();
-                statements.push(statement);
-            } else if self.at_extern_item() {
-                let start = self.current_span();
-                self.error(
-                    codes::E3092,
-                    start,
-                    "an `extern` declaration cannot be a statement",
-                )
-                .help("declare external items at file scope")
-                .emit();
-                self.skip_declaration();
-                let span = start.cover(self.previous_span());
-                statements.push(self.builder.push_error_stmt(span));
-            } else {
-                // A block-like expression in statement position stands alone: a
-                // token on the next line starts a new statement, so `if c { }`
-                // followed by `*r` is not a multiplication.
-                let expr = if self.at(TokenKind::If)
-                    || self.at(TokenKind::Match)
-                    || self.at(TokenKind::Unsafe)
-                {
-                    self.parse_prefix()
-                } else {
-                    self.parse_expr(0)
-                };
-                let expr_span = self.builder.ast().expr(expr).span;
-                if self.eat(TokenKind::Semicolon) {
-                    let span = expr_span.cover(self.previous_span());
-                    statements.push(self.builder.push_expr_stmt(span, expr));
-                } else if self.at(TokenKind::RBrace) || self.is_eof() {
-                    tail = Some(expr);
-                    break;
-                } else if matches!(
-                    self.builder.ast().expr(expr).kind,
-                    ExprKind::If { .. }
-                        | ExprKind::IfLet { .. }
-                        | ExprKind::Match { .. }
-                        | ExprKind::Unsafe(_)
-                ) {
-                    // Block-like expressions are statements without a `;`.
-                    statements.push(self.builder.push_expr_stmt(expr_span, expr));
-                } else {
-                    let found = self.describe(self.current_kind());
-                    self.error(
-                        codes::E1002,
-                        self.current_span(),
-                        format!("expected `;` after this expression, found {found}"),
-                    )
-                    .help("end the statement with `;`, or make it the last expression in the block")
-                    .emit();
-                    statements.push(self.builder.push_expr_stmt(expr_span, expr));
-                    if self.index == before {
-                        self.recover_statement();
-                    }
-                }
-            }
-            self.ensure_progress(before);
-        }
+        let (statements, tail) = self.parse_statement_list();
+        self.suspend -= 1;
 
         let close = if self.at(TokenKind::RBrace) {
             self.bump();
@@ -126,6 +55,139 @@ impl Parser<'_> {
         self.struct_literal_allowed = allowed;
         let span = open.cover(close);
         self.builder.push_block(span, statements, tail)
+    }
+
+    /// Parses statements until `}`, end of input, or a fragment boundary.
+    ///
+    /// The returned tail is the final expression of a block. A fragment parses
+    /// the same statement forms without braces, which is what a `stmt` capture
+    /// and a `stmt` macro template need; the caller decides what to do with a
+    /// tail there.
+    pub(crate) fn parse_statement_list(&mut self) -> (Vec<StmtId>, Option<ExprId>) {
+        let mut statements: Vec<StmtId> = Vec::new();
+        let mut tail = None;
+        while !self.at(TokenKind::RBrace) && !self.is_eof() && !self.stopped() {
+            let before = self.index;
+            match self.parse_statement() {
+                ParseStatement::Stmt(statement) => statements.push(statement),
+                ParseStatement::Tail(expr) => {
+                    tail = Some(expr);
+                    break;
+                }
+            }
+            self.ensure_progress(before);
+        }
+        (statements, tail)
+    }
+
+    /// Returns `true` when the current token is a `stmt` template hole.
+    fn at_statement_hole(&self) -> bool {
+        matches!(
+            self.current_kind(),
+            TokenKind::Ident(symbol) if self.hole_kind(symbol) == Some(CaptureKind::Stmt)
+        )
+    }
+
+    /// Consumes one `stmt` template hole as a placeholder statement.
+    fn parse_statement_hole(&mut self) -> StmtId {
+        let token = self.current();
+        if let TokenKind::Ident(symbol) = token.kind {
+            let _ = self.check_hole(symbol, token.span, &[CaptureKind::Stmt]);
+        }
+        self.bump();
+        self.builder.push_error_stmt(token.span)
+    }
+
+    /// Parses exactly one statement, without consuming the next one.
+    pub(crate) fn parse_one_statement(&mut self) -> StmtId {
+        match self.parse_statement() {
+            ParseStatement::Stmt(statement) => statement,
+            ParseStatement::Tail(expr) => {
+                let span = self.builder.ast().expr(expr).span;
+                self.builder.push_expr_stmt(span, expr)
+            }
+        }
+    }
+
+    /// Dispatches the statement forms shared by blocks and statement fragments.
+    fn parse_statement(&mut self) -> ParseStatement {
+        if self.at(TokenKind::Let) {
+            ParseStatement::Stmt(self.parse_let())
+        } else if self.at(TokenKind::Const) {
+            ParseStatement::Stmt(self.parse_const_stmt())
+        } else if self.at(TokenKind::Static) {
+            ParseStatement::Stmt(self.parse_static_stmt())
+        } else if self.at(TokenKind::Return) {
+            ParseStatement::Stmt(self.parse_return())
+        } else if self.at(TokenKind::While) {
+            ParseStatement::Stmt(self.parse_while())
+        } else if self.at(TokenKind::For) {
+            ParseStatement::Stmt(self.parse_for())
+        } else if self.at(TokenKind::Break) {
+            ParseStatement::Stmt(self.parse_break())
+        } else if self.at(TokenKind::Continue) {
+            ParseStatement::Stmt(self.parse_continue())
+        } else if self.at_extern_item() {
+            let start = self.current_span();
+            self.error(
+                codes::E3092,
+                start,
+                "an `extern` declaration cannot be a statement",
+            )
+            .help("declare external items at file scope")
+            .emit();
+            self.skip_declaration();
+            let span = start.cover(self.previous_span());
+            ParseStatement::Stmt(self.builder.push_error_stmt(span))
+        } else if self.at_statement_hole() {
+            ParseStatement::Stmt(self.parse_statement_hole())
+        } else {
+            self.parse_expression_statement()
+        }
+    }
+
+    /// Parses an expression statement, or a block tail when nothing follows it.
+    fn parse_expression_statement(&mut self) -> ParseStatement {
+        let before = self.index;
+        // A block-like expression in statement position stands alone: a token on
+        // the next line starts a new statement, so `if c { }` followed by `*r` is
+        // not a multiplication.
+        let expr =
+            if self.at(TokenKind::If) || self.at(TokenKind::Match) || self.at(TokenKind::Unsafe) {
+                self.parse_prefix()
+            } else {
+                self.parse_expr(0)
+            };
+        let expr_span = self.builder.ast().expr(expr).span;
+        if self.eat(TokenKind::Semicolon) {
+            let span = expr_span.cover(self.previous_span());
+            return ParseStatement::Stmt(self.builder.push_expr_stmt(span, expr));
+        }
+        if self.at(TokenKind::RBrace) || self.is_eof() || self.stopped() {
+            return ParseStatement::Tail(expr);
+        }
+        if matches!(
+            self.builder.ast().expr(expr).kind,
+            ExprKind::If { .. }
+                | ExprKind::IfLet { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Unsafe(_)
+        ) {
+            // Block-like expressions are statements without a `;`.
+            return ParseStatement::Stmt(self.builder.push_expr_stmt(expr_span, expr));
+        }
+        let found = self.describe(self.current_kind());
+        self.error(
+            codes::E1002,
+            self.current_span(),
+            format!("expected `;` after this expression, found {found}"),
+        )
+        .help("end the statement with `;`, or make it the last expression in the block")
+        .emit();
+        if self.index == before {
+            self.recover_statement();
+        }
+        ParseStatement::Stmt(self.builder.push_expr_stmt(expr_span, expr))
     }
 
     fn parse_let(&mut self) -> StmtId {

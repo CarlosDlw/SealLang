@@ -1,0 +1,20 @@
+[package]
+name = "seal-expand"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+seal-ast.workspace = true
+seal-diagnostics.workspace = true
+seal-error-codes.workspace = true
+seal-hash.workspace = true
+seal-lexer.workspace = true
+seal-parser.workspace = true
+seal-span.workspace = true
+seal-symbol.workspace = true
+seal-unicode.workspace = true
+
+[lints]
+workspace = true

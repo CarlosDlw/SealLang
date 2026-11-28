@@ -1,11 +1,16 @@
 //! Tokens, trivia, and literal metadata.
 //!
-//! A [`Token`] is a kind plus a span; everything else about the lexeme lives in
-//! the kind or in the source text. Identifiers and string literals are interned,
-//! so the token stays `Copy` and cheap to move.
+//! A [`Token`] is a kind, a span, and a syntax context; everything else about the
+//! lexeme lives in the kind or in the source text. Identifiers and string
+//! literals are interned, so the token stays `Copy` and cheap to move.
+//!
+//! The lexer always produces [`SyntaxContextId::ROOT`]: a context records which
+//! macro expansion produced a token, and no expansion has run yet. Macro
+//! expansion rewrites contexts on the tokens it emits and leaves captured tokens
+//! untouched.
 
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 /// The base of an integer literal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +319,23 @@ pub enum TokenKind {
     /// `>>`
     Shr,
 
+    /// `$`
+    ///
+    /// Starts a macro capture or repetition inside a macro rule. Outside a rule
+    /// the parser rejects it with `E1018`.
+    Dollar,
+    /// `#`
+    ///
+    /// Escapes one caller name inside a macro template. Outside a template the
+    /// parser rejects it with `E1019`.
+    Hash,
+    /// A backtick-delimited identifier template, with its inner text interned.
+    ///
+    /// The token covers both delimiters. The expansion engine splits the inner
+    /// text into fixed parts and `$ident` holes; the lexer only validates that
+    /// the template is closed on its own line.
+    Backtick(Symbol),
+
     /// `+=`
     PlusEq,
     /// `-=`
@@ -354,6 +376,27 @@ pub struct Token {
     /// even if only inside a block comment. Useful for layout-aware parsing and
     /// diagnostics.
     pub preceded_by_newline: bool,
+    /// Which expansion produced the token; [`SyntaxContextId::ROOT`] for source.
+    pub ctx: SyntaxContextId,
+}
+
+impl Token {
+    /// Creates a source-context token.
+    #[inline]
+    pub const fn new(kind: TokenKind, span: Span, preceded_by_newline: bool) -> Self {
+        Self {
+            kind,
+            span,
+            preceded_by_newline,
+            ctx: SyntaxContextId::ROOT,
+        }
+    }
+
+    /// Returns this token with a different syntax context.
+    #[inline]
+    pub const fn with_ctx(self, ctx: SyntaxContextId) -> Self {
+        Self { ctx, ..self }
+    }
 }
 
 /// Comments are preserved as trivia so formatters, documentation tools, and

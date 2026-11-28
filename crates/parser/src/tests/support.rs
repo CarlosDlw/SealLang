@@ -69,6 +69,27 @@ impl Fixture {
         crate::parse(&lexed, &self.dcx, &self.interner)
     }
 
+    /// Returns the significant tokens of the fixture source.
+    pub(crate) fn tokens(&self) -> Vec<seal_lexer::Token> {
+        let lexed = seal_lexer::lex(&self.file, &self.dcx, &self.interner);
+        significant(lexed.tokens)
+    }
+
+    /// Lexes another file into the same source map.
+    ///
+    /// The second file gets its own position range, which is what a fragment
+    /// assembled from a template and a call site looks like.
+    pub(crate) fn tokens_of(&self, text: &str) -> Vec<seal_lexer::Token> {
+        let name = FileName::virtual_name(format!("extra-{text:?}"));
+        let id = self
+            .map
+            .add_file_distinct(name, text.to_owned())
+            .expect("extra file registers");
+        let file = self.map.file(id).expect("extra file exists");
+        let lexed = seal_lexer::lex(&file, &self.dcx, &self.interner);
+        significant(lexed.tokens)
+    }
+
     pub(crate) fn diagnostics(&self) -> Vec<Diagnostic> {
         self.recording.diagnostics()
     }
@@ -117,6 +138,55 @@ impl Fixture {
 
     pub(crate) fn text(&self, span: Span) -> &str {
         self.file.snippet(span).expect("span covers this file")
+    }
+}
+
+/// Drops the trailing `Eof` from a token stream.
+fn significant(tokens: Vec<seal_lexer::Token>) -> Vec<seal_lexer::Token> {
+    tokens
+        .into_iter()
+        .filter(|token| token.kind != seal_lexer::TokenKind::Eof)
+        .collect()
+}
+
+/// Checks that every handle a fragment's root names resolves in its arena.
+pub(crate) fn assert_fragment_invariants(fragment: &crate::Fragment) {
+    let ast = &fragment.ast;
+    match &fragment.root {
+        crate::FragmentRoot::Expr(id) => {
+            let _ = ast.expr(*id);
+        }
+        crate::FragmentRoot::Type(id) => {
+            let _ = ast.ty(*id);
+        }
+        crate::FragmentRoot::Pattern(id) => {
+            let _ = ast.pattern(*id);
+        }
+        crate::FragmentRoot::Block(id) => {
+            let _ = ast.block(*id);
+        }
+        crate::FragmentRoot::Item(id) => {
+            let _ = ast.item(*id);
+        }
+        crate::FragmentRoot::Stmt(id) => {
+            let _ = ast.stmt(*id);
+        }
+        crate::FragmentRoot::Items(items) => {
+            for id in items {
+                let _ = ast.item(*id);
+            }
+        }
+        crate::FragmentRoot::Stmts(stmts) => {
+            for id in stmts {
+                let _ = ast.stmt(*id);
+            }
+        }
+        crate::FragmentRoot::Path(_)
+        | crate::FragmentRoot::Ident(_)
+        | crate::FragmentRoot::Literal(_)
+        | crate::FragmentRoot::Attr(_)
+        | crate::FragmentRoot::Vis(_)
+        | crate::FragmentRoot::Tt(_) => {}
     }
 }
 
