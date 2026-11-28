@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex};
 use seal_ast::{
     Ast, Attribute, AttributeArg, AttributeValueKind, Block, BlockId, BoundId, BoundKind,
     CfgExprId, CfgExprKind, Expr, ExprId, ExprKind, FieldDeclId, FnDecl, GenericArgs,
-    GenericParamId, GenericParams, ItemId, ItemKind, Modifiers, ParamId, PatternId, PatternKind,
-    StmtId, StmtKind, TupleFieldDeclId, TypeId, TypeKind, UsePath, UseSegment, VariantDeclId,
-    VariantFieldList, VariantPatternFields, WhereClause,
+    GenericParamId, GenericParams, ItemId, ItemKind, Modifiers, ParamId, PathFragment, PatternId,
+    PatternKind, StmtId, StmtKind, TupleFieldDeclId, TypeId, TypeKind, UsePath, UseSegment,
+    VariantDeclId, VariantFieldList, VariantPatternFields, WhereClause,
 };
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_span::{FileName, SourceFile, SourceMap, Span};
 use seal_symbol::{Interner, Symbol};
+
+use crate::{Fragment, FragmentRoot};
 
 #[derive(Clone, Default)]
 struct Recording(Arc<Mutex<Vec<Diagnostic>>>);
@@ -149,45 +151,16 @@ fn significant(tokens: Vec<seal_lexer::Token>) -> Vec<seal_lexer::Token> {
         .collect()
 }
 
-/// Checks that every handle a fragment's root names resolves in its arena.
-pub(crate) fn assert_fragment_invariants(fragment: &crate::Fragment) {
-    let ast = &fragment.ast;
-    match &fragment.root {
-        crate::FragmentRoot::Expr(id) => {
-            let _ = ast.expr(*id);
-        }
-        crate::FragmentRoot::Type(id) => {
-            let _ = ast.ty(*id);
-        }
-        crate::FragmentRoot::Pattern(id) => {
-            let _ = ast.pattern(*id);
-        }
-        crate::FragmentRoot::Block(id) => {
-            let _ = ast.block(*id);
-        }
-        crate::FragmentRoot::Item(id) => {
-            let _ = ast.item(*id);
-        }
-        crate::FragmentRoot::Stmt(id) => {
-            let _ = ast.stmt(*id);
-        }
-        crate::FragmentRoot::Items(items) => {
-            for id in items {
-                let _ = ast.item(*id);
-            }
-        }
-        crate::FragmentRoot::Stmts(stmts) => {
-            for id in stmts {
-                let _ = ast.stmt(*id);
-            }
-        }
-        crate::FragmentRoot::Path(_)
-        | crate::FragmentRoot::Ident(_)
-        | crate::FragmentRoot::Literal(_)
-        | crate::FragmentRoot::Attr(_)
-        | crate::FragmentRoot::Vis(_)
-        | crate::FragmentRoot::Tt(_) => {}
-    }
+/// Checks that a fragment's arena nodes are exactly the ones its root reaches.
+///
+/// File-span cohesion is deliberately not part of this walk: a fragment's
+/// nodes can carry spans from a macro template and from a call site, so no
+/// single file contains all of them (M20). Whole-file parses keep checking
+/// cohesion through [`assert_invariants`].
+pub(crate) fn assert_fragment_invariants(fragment: &Fragment) {
+    let mut reachability = Reachability::new(&fragment.ast, None);
+    reachability.walk_fragment(&fragment.root);
+    reachability.finish();
 }
 
 pub(crate) fn sole_function(ast: &Ast) -> &FnDecl {
@@ -227,29 +200,20 @@ pub(crate) fn parse_clean(source: &str) -> (Fixture, Ast) {
 /// Verifies that every ID reference resolves, every node span is inside the
 /// file, and every arena node is reachable from the program.
 pub(crate) fn assert_invariants(fixture: &Fixture, ast: &Ast) {
-    let mut reachability = Reachability {
-        fixture,
-        ast,
-        exprs: BTreeSet::new(),
-        stmts: BTreeSet::new(),
-        blocks: BTreeSet::new(),
-        generic_params: BTreeSet::new(),
-        bounds: BTreeSet::new(),
-        cfg_exprs: BTreeSet::new(),
-        fields: BTreeSet::new(),
-        tuple_fields: BTreeSet::new(),
-        variants: BTreeSet::new(),
-        types: BTreeSet::new(),
-        params: BTreeSet::new(),
-        items: BTreeSet::new(),
-    };
-    reachability.run();
+    let mut reachability = Reachability::new(ast, Some(fixture));
+    reachability.walk_program();
+    reachability.finish();
 }
 
 /// Walks the tree once, recording every node it sees.
 struct Reachability<'a> {
-    fixture: &'a Fixture,
     ast: &'a Ast,
+    /// The file every span must stay inside.
+    ///
+    /// A fragment has no single source file: its nodes may come from the macro
+    /// template and from the call site, so file-span cohesion is checked for
+    /// source files only and a fragment walk passes `None` here.
+    source: Option<&'a Fixture>,
     exprs: BTreeSet<ExprId>,
     stmts: BTreeSet<StmtId>,
     blocks: BTreeSet<BlockId>,
@@ -260,16 +224,90 @@ struct Reachability<'a> {
     tuple_fields: BTreeSet<TupleFieldDeclId>,
     variants: BTreeSet<VariantDeclId>,
     types: BTreeSet<TypeId>,
+    patterns: BTreeSet<PatternId>,
     params: BTreeSet<ParamId>,
     items: BTreeSet<ItemId>,
 }
 
-impl Reachability<'_> {
-    fn run(&mut self) {
+impl<'a> Reachability<'a> {
+    fn new(ast: &'a Ast, source: Option<&'a Fixture>) -> Self {
+        Self {
+            ast,
+            source,
+            exprs: BTreeSet::new(),
+            stmts: BTreeSet::new(),
+            blocks: BTreeSet::new(),
+            generic_params: BTreeSet::new(),
+            bounds: BTreeSet::new(),
+            cfg_exprs: BTreeSet::new(),
+            fields: BTreeSet::new(),
+            tuple_fields: BTreeSet::new(),
+            variants: BTreeSet::new(),
+            types: BTreeSet::new(),
+            patterns: BTreeSet::new(),
+            params: BTreeSet::new(),
+            items: BTreeSet::new(),
+        }
+    }
+
+    fn walk_program(&mut self) {
         for item_id in self.ast.program().items() {
             self.check_item(*item_id);
         }
+    }
 
+    /// Walks a fragment from its root.
+    ///
+    /// The walk starts at the construct the fragment produced, not at a
+    /// program, so a fragment holding a single expression still checks that
+    /// expression and every node below it. Owned roots (`Ident`, `Literal`,
+    /// `Vis`, `Tt`) hold no arena handles and therefore walk nothing.
+    fn walk_fragment(&mut self, root: &FragmentRoot) {
+        match root {
+            FragmentRoot::Expr(id) => self.check_expr(*id),
+            FragmentRoot::Type(id) => self.check_type(*id),
+            FragmentRoot::Pattern(id) => self.check_pattern(*id),
+            FragmentRoot::Block(id) => self.check_block(*id),
+            FragmentRoot::Item(id) => self.check_item(*id),
+            FragmentRoot::Stmt(id) => self.check_stmt(*id),
+            FragmentRoot::Items(items) => {
+                for id in items {
+                    self.check_item(*id);
+                }
+            }
+            FragmentRoot::Stmts(stmts) => {
+                for id in stmts {
+                    self.check_stmt(*id);
+                }
+            }
+            FragmentRoot::Path(path) => self.check_path_fragment(path),
+            FragmentRoot::Attr(attribute) => self.check_attribute(attribute),
+            FragmentRoot::Ident(_)
+            | FragmentRoot::Literal(_)
+            | FragmentRoot::Vis(_)
+            | FragmentRoot::Tt(_) => {}
+        }
+    }
+
+    fn check_path_fragment(&mut self, path: &PathFragment) {
+        if path.absolute {
+            self.assert_span(path.absolute_span);
+        }
+        self.assert_span(path.root_span);
+        self.assert_span(path.span);
+        if let Some(args) = &path.args {
+            self.check_generic_args(args);
+        }
+        let segments = path.segments.clone();
+        for segment in &segments {
+            self.assert_span(segment.name_span);
+            if let Some(args) = &segment.args {
+                self.check_generic_args(args);
+            }
+        }
+    }
+
+    fn finish(&mut self) {
         assert_eq!(
             self.items.len(),
             self.ast.item_arena().len(),
@@ -310,6 +348,11 @@ impl Reachability<'_> {
             self.types.len(),
             self.ast.type_arena().len(),
             "unreachable type nodes"
+        );
+        assert_eq!(
+            self.patterns.len(),
+            self.ast.pattern_arena().len(),
+            "unreachable pattern nodes"
         );
         assert_eq!(
             self.params.len(),
@@ -661,8 +704,11 @@ impl Reachability<'_> {
     }
 
     fn assert_span(&self, span: Span) {
+        let Some(source) = self.source else {
+            return;
+        };
         assert!(
-            self.fixture.file.contains_span(span),
+            source.file.contains_span(span),
             "span {span:?} is outside the file"
         );
     }
@@ -701,20 +747,25 @@ impl Reachability<'_> {
 
     fn check_attributes(&mut self, attributes: &[Attribute]) {
         for attribute in attributes {
-            self.assert_span(attribute.name_span);
-            self.assert_span(attribute.span);
-            if let Some(args) = &attribute.args {
-                self.assert_span(args.span);
-                for argument in &args.args {
-                    match argument {
-                        AttributeArg::Positional(value) => self.check_attribute_value(value),
-                        AttributeArg::Named {
-                            name_span, value, ..
-                        } => {
-                            self.assert_span(*name_span);
-                            self.check_attribute_value(value);
-                        }
-                    }
+            self.check_attribute(attribute);
+        }
+    }
+
+    fn check_attribute(&mut self, attribute: &Attribute) {
+        self.assert_span(attribute.name_span);
+        self.assert_span(attribute.span);
+        let Some(args) = attribute.args.clone() else {
+            return;
+        };
+        self.assert_span(args.span);
+        for argument in &args.args {
+            match argument {
+                AttributeArg::Positional(value) => self.check_attribute_value(value),
+                AttributeArg::Named {
+                    name_span, value, ..
+                } => {
+                    self.assert_span(*name_span);
+                    self.check_attribute_value(value);
                 }
             }
         }
@@ -1068,6 +1119,9 @@ impl Reachability<'_> {
     }
 
     fn check_pattern(&mut self, id: PatternId) {
+        if !self.patterns.insert(id) {
+            return;
+        }
         let (span, kind) = {
             let pattern = self.ast.pattern(id);
             (pattern.span, pattern.kind.clone())

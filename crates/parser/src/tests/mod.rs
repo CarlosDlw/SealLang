@@ -17,6 +17,7 @@ mod extern_items;
 mod fn_ptrs;
 mod fn_sigs;
 mod for_loop;
+mod fragment_reachability;
 mod fragments;
 mod generics;
 mod globals;
