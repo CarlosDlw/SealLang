@@ -1051,44 +1051,88 @@ impl ModuleGraph {
             {
                 continue;
             }
-            let (name, namespace, class) = match &item.kind {
-                ItemKind::Struct(declaration) => {
-                    (declaration.name, Namespace::Type, ItemClass::NominalType)
-                }
-                ItemKind::Union(declaration) => {
-                    (declaration.name, Namespace::Type, ItemClass::NominalType)
-                }
-                ItemKind::Enum(declaration) => (declaration.name, Namespace::Type, ItemClass::Enum),
-                ItemKind::OpaqueType(declaration) => {
-                    (declaration.name, Namespace::Type, ItemClass::NominalType)
-                }
-                ItemKind::TypeAlias(declaration) => {
-                    (declaration.name, Namespace::Type, ItemClass::TypeAlias)
-                }
-                ItemKind::Trait(declaration) => {
-                    (declaration.name, Namespace::Trait, ItemClass::Trait)
-                }
-                ItemKind::Func(declaration) => {
-                    (declaration.name, Namespace::Value, ItemClass::Value)
-                }
-                ItemKind::Const(declaration) => {
-                    (declaration.name, Namespace::Value, ItemClass::Value)
-                }
-                ItemKind::Static(declaration) => {
-                    (declaration.name, Namespace::Value, ItemClass::Value)
-                }
-                ItemKind::ExternFunc(declaration) => {
-                    (declaration.name, Namespace::Value, ItemClass::Value)
-                }
-                ItemKind::ExternStatic(declaration) => {
-                    (declaration.name, Namespace::Value, ItemClass::Value)
-                }
-                ItemKind::Macro(declaration) => {
-                    (declaration.name, Namespace::Macro, ItemClass::Macro)
-                }
+            let (name, ctx, namespace, class) = match &item.kind {
+                ItemKind::Struct(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Type,
+                    ItemClass::NominalType,
+                ),
+                ItemKind::Union(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Type,
+                    ItemClass::NominalType,
+                ),
+                ItemKind::Enum(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Type,
+                    ItemClass::Enum,
+                ),
+                ItemKind::OpaqueType(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Type,
+                    ItemClass::NominalType,
+                ),
+                ItemKind::TypeAlias(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Type,
+                    ItemClass::TypeAlias,
+                ),
+                ItemKind::Trait(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Trait,
+                    ItemClass::Trait,
+                ),
+                ItemKind::Func(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Value,
+                    ItemClass::Value,
+                ),
+                ItemKind::Const(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Value,
+                    ItemClass::Value,
+                ),
+                ItemKind::Static(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Value,
+                    ItemClass::Value,
+                ),
+                ItemKind::ExternFunc(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Value,
+                    ItemClass::Value,
+                ),
+                ItemKind::ExternStatic(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Value,
+                    ItemClass::Value,
+                ),
+                ItemKind::Macro(declaration) => (
+                    declaration.name,
+                    declaration.name_ctx,
+                    Namespace::Macro,
+                    ItemClass::Macro,
+                ),
                 ItemKind::Module(_) | ItemKind::Use(_) | ItemKind::Impl(_) => continue,
                 _ => continue,
             };
+            // A name an expansion wrote is private to that expansion. The
+            // graph only answers context-free questions (imports, re-exports,
+            // the public API), so it holds root names only.
+            if ctx != seal_symbol::SyntaxContextId::ROOT {
+                continue;
+            }
             self.items.entry((module, name)).or_insert(ItemInfo {
                 namespace,
                 class,

@@ -75,7 +75,7 @@ impl Lowering<'_> {
             };
             let mut reported = false;
             for path in &supertraits {
-                if self.trait_def(path.name, path.span) != Some(copy) {
+                if self.trait_def(path.name, path.span, path.ctx) != Some(copy) {
                     continue;
                 }
                 self.error(

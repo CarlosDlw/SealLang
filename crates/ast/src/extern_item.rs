@@ -6,7 +6,7 @@
 //! same shape as a Seal one.
 
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::id::{ItemId, ParamId, TypeId};
 
@@ -56,6 +56,8 @@ pub struct ExternFnDecl {
     pub name: Symbol,
     /// The span of the declared name.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Parameters in source order.
     pub params: Vec<ParamId>,
     /// The declared return type; `None` means `void`.
@@ -79,6 +81,8 @@ pub struct ExternStaticDecl {
     pub name: Symbol,
     /// The span of the declared name.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Whether the declaration is `static mut`.
     pub mutable: bool,
     /// The declared storage type.

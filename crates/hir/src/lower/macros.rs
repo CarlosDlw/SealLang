@@ -79,7 +79,7 @@ impl<'a> Lowering<'a> {
         let site = self.resolve_site(ctx);
         self.with_resolve_site(site, |this| {
             if path.segments.is_empty() {
-                return this.macro_def_lookup(path.root.name, path.root.name_span, report);
+                return this.macro_def_lookup(path.root.name, path.root.name_span, report, ctx);
             }
             let segments: Vec<_> = path.iter().collect();
             // The prefix names modules; the last segment names the macro.

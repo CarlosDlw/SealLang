@@ -551,7 +551,7 @@ impl Parser<'_> {
             self.bump();
             while !self.at(TokenKind::Pipe) && !self.is_eof() {
                 let before = self.index;
-                let (name, name_span) = self.expect_ident("a closure parameter name");
+                let (name, name_span, name_ctx) = self.expect_name("a closure parameter name");
                 let ty = if self.eat(TokenKind::Colon) {
                     Some(self.parse_type())
                 } else {
@@ -560,6 +560,7 @@ impl Parser<'_> {
                 params.push(seal_ast::ClosureParam {
                     name,
                     name_span,
+                    name_ctx,
                     ty,
                 });
                 if self.eat(TokenKind::Comma) {
@@ -737,7 +738,7 @@ impl Parser<'_> {
         let name_ctx = self.previous_ctx;
         if !self.eat(TokenKind::ColonColon) {
             return if self.struct_literal_allowed && self.at(TokenKind::LBrace) {
-                self.parse_struct_literal(name, name_span, None)
+                self.parse_struct_literal(name, name_span, name_ctx, None)
             } else {
                 self.path_expr(name, name_span, None)
             };
@@ -746,7 +747,7 @@ impl Parser<'_> {
         let type_args = self.parse_optional_generic_args();
         if type_args.is_some() && !self.at(TokenKind::ColonColon) {
             if self.struct_literal_allowed && self.at(TokenKind::LBrace) {
-                return self.parse_struct_literal(name, name_span, type_args);
+                return self.parse_struct_literal(name, name_span, name_ctx, type_args);
             }
             if self.at(TokenKind::Gt) || self.at(TokenKind::Shr) {
                 self.error(
@@ -843,9 +844,11 @@ impl Parser<'_> {
                 return self.parse_variant_literal(
                     name,
                     name_span,
+                    name_ctx,
                     type_args,
                     segment.name,
                     segment.name_span,
+                    segment.ctx,
                 );
             }
             if type_args.is_some() && (self.at(TokenKind::Gt) || self.at(TokenKind::Shr)) {
@@ -935,6 +938,7 @@ impl Parser<'_> {
         &mut self,
         name: Symbol,
         start: seal_span::Span,
+        ctx: seal_symbol::SyntaxContextId,
         type_args: Option<seal_ast::GenericArgs>,
     ) -> ExprId {
         let fields = self.parse_field_initializers(InitializerContext::Struct);
@@ -943,6 +947,7 @@ impl Parser<'_> {
             ExprKind::Struct {
                 name,
                 name_span: start,
+                ctx,
                 type_args,
                 fields,
             },
@@ -951,13 +956,16 @@ impl Parser<'_> {
     }
 
     /// Parses a qualified variant literal after its name.
+    #[allow(clippy::too_many_arguments)]
     fn parse_variant_literal(
         &mut self,
         type_name: Symbol,
         type_span: seal_span::Span,
+        type_ctx: seal_symbol::SyntaxContextId,
         type_args: Option<seal_ast::GenericArgs>,
         name: Symbol,
         name_span: seal_span::Span,
+        name_ctx: seal_symbol::SyntaxContextId,
     ) -> ExprId {
         let fields = self.parse_field_initializers(InitializerContext::Variant);
         let span = type_span.cover(self.previous_span());
@@ -965,9 +973,11 @@ impl Parser<'_> {
             ExprKind::Variant {
                 type_name,
                 type_span,
+                type_ctx,
                 type_args,
                 name,
                 name_span,
+                name_ctx,
                 fields,
             },
             span,

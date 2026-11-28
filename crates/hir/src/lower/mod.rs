@@ -269,6 +269,12 @@ pub(crate) struct Lowering<'a> {
     pub(super) globals: FxHashMap<(ModuleId, Symbol), DefId>,
     pub(super) types: FxHashMap<(ModuleId, Symbol), DefId>,
     pub(super) traits: FxHashMap<(ModuleId, Symbol), DefId>,
+    /// Module names whose token carries an expansion context.
+    ///
+    /// A name a template wrote is invisible outside the expansion that wrote
+    /// it, so it cannot live in the context-free maps. The namespace is part of
+    /// the key so a marked type and a marked value may share a spelling.
+    marked_names: FxHashMap<(ModuleId, Symbol, Namespace), Vec<(SyntaxContextId, DefId)>>,
     builtin_types: FxHashMap<Symbol, DefId>,
     builtin_traits: FxHashMap<Symbol, DefId>,
     function_item_of: FxHashMap<DefId, ItemRef>,
@@ -476,6 +482,7 @@ impl<'a> Lowering<'a> {
             globals: FxHashMap::default(),
             types: FxHashMap::default(),
             traits: FxHashMap::default(),
+            marked_names: FxHashMap::default(),
             builtin_types,
             builtin_traits,
             function_item_of: FxHashMap::default(),
@@ -601,7 +608,7 @@ impl<'a> Lowering<'a> {
         let ctx = call.path.segments.last().unwrap_or(&call.path.root).ctx;
         let site = self.resolve_site(ctx);
         let definition = self.with_resolve_site(site, |this| {
-            this.macro_def_lookup(call.path.root.name, call.path.root.name_span, false)
+            this.macro_def_lookup(call.path.root.name, call.path.root.name_span, false, ctx)
         })?;
         let macro_def = self.hir.macro_def(definition)?;
         (macro_def.kind == seal_ast::MacroKind::Stmt).then_some(call)
@@ -839,7 +846,7 @@ impl<'a> Lowering<'a> {
         ctx: SyntaxContextId,
         span: Span,
     ) -> Option<Res> {
-        if let Some(value) = self.value_res(name, span) {
+        if let Some(value) = self.value_res(name, span, ctx) {
             return Some(match value {
                 ValueRes::Item(definition) => {
                     self.warn_deprecated(definition, span);
@@ -856,7 +863,7 @@ impl<'a> Lowering<'a> {
                 }
             });
         }
-        if self.type_def(name, span).is_some() {
+        if self.type_def(name, span, ctx).is_some() {
             self.error(
                 codes::E2010,
                 span,
@@ -879,7 +886,7 @@ impl<'a> Lowering<'a> {
             .emit();
             return None;
         }
-        if self.trait_def(name, span).is_some() {
+        if self.trait_def(name, span, ctx).is_some() {
             self.error(
                 codes::E2027,
                 span,
@@ -942,12 +949,23 @@ impl<'a> Lowering<'a> {
         false
     }
 
-    pub(super) fn value_res(&self, name: Symbol, span: Span) -> Option<ValueRes> {
-        self.value_res_lookup(name, span, true)
+    pub(super) fn value_res(
+        &self,
+        name: Symbol,
+        span: Span,
+        ctx: SyntaxContextId,
+    ) -> Option<ValueRes> {
+        self.value_res_lookup(name, span, ctx, true)
     }
 
-    fn value_res_lookup(&self, name: Symbol, span: Span, mark_used: bool) -> Option<ValueRes> {
-        if let Some(definition) = self.module_def(Namespace::Value, name) {
+    fn value_res_lookup(
+        &self,
+        name: Symbol,
+        span: Span,
+        ctx: SyntaxContextId,
+        mark_used: bool,
+    ) -> Option<ValueRes> {
+        if let Some(definition) = self.module_def(Namespace::Value, name, ctx) {
             return Some(self.value_res_for(definition));
         }
         if let Some(value) = self.imported_value(name, mark_used) {
@@ -970,8 +988,13 @@ impl<'a> Lowering<'a> {
     /// Pattern lowering accepts only variants as path targets. An import is
     /// marked used only when it resolves to a variant, so a pattern binding
     /// that shadows an imported value does not use that import.
-    pub(super) fn variant_res(&self, name: Symbol, span: Span) -> Option<ValueRes> {
-        if let Some(definition) = self.module_def(Namespace::Value, name) {
+    pub(super) fn variant_res(
+        &self,
+        name: Symbol,
+        span: Span,
+        ctx: SyntaxContextId,
+    ) -> Option<ValueRes> {
+        if let Some(definition) = self.module_def(Namespace::Value, name, ctx) {
             let value = self.value_res_for(definition);
             return matches!(value, ValueRes::Variant { .. }).then_some(value);
         }
@@ -1038,12 +1061,18 @@ impl<'a> Lowering<'a> {
     }
 
     /// Returns the type declared as `name` in the current module or imported.
-    pub(super) fn type_def(&self, name: Symbol, span: Span) -> Option<DefId> {
-        self.type_def_lookup(name, span, true)
+    pub(super) fn type_def(&self, name: Symbol, span: Span, ctx: SyntaxContextId) -> Option<DefId> {
+        self.type_def_lookup(name, span, ctx, true)
     }
 
-    fn type_def_lookup(&self, name: Symbol, span: Span, report: bool) -> Option<DefId> {
-        if let Some(definition) = self.module_def(Namespace::Type, name) {
+    fn type_def_lookup(
+        &self,
+        name: Symbol,
+        span: Span,
+        ctx: SyntaxContextId,
+        report: bool,
+    ) -> Option<DefId> {
+        if let Some(definition) = self.module_def(Namespace::Type, name, ctx) {
             return Some(definition);
         }
         if let Some(definition) = self.imported(name, Namespace::Type) {
@@ -1062,12 +1091,23 @@ impl<'a> Lowering<'a> {
     }
 
     /// Returns the trait declared as `name` in the current module or imported.
-    pub(super) fn trait_def(&self, name: Symbol, span: Span) -> Option<DefId> {
-        self.trait_def_lookup(name, span, true)
+    pub(super) fn trait_def(
+        &self,
+        name: Symbol,
+        span: Span,
+        ctx: SyntaxContextId,
+    ) -> Option<DefId> {
+        self.trait_def_lookup(name, span, ctx, true)
     }
 
-    fn trait_def_lookup(&self, name: Symbol, span: Span, report: bool) -> Option<DefId> {
-        if let Some(definition) = self.module_def(Namespace::Trait, name) {
+    fn trait_def_lookup(
+        &self,
+        name: Symbol,
+        span: Span,
+        ctx: SyntaxContextId,
+        report: bool,
+    ) -> Option<DefId> {
+        if let Some(definition) = self.module_def(Namespace::Trait, name, ctx) {
             return Some(definition);
         }
         if let Some(definition) = self.imported(name, Namespace::Trait) {
@@ -1402,18 +1442,19 @@ impl<'a> Lowering<'a> {
 
     /// Returns `true` when the current module or an import names a value.
     pub(super) fn value_exists(&self, name: Symbol) -> bool {
-        self.value_res_lookup(name, Span::default(), false)
+        self.value_res_lookup(name, Span::default(), SyntaxContextId::ROOT, false)
             .is_some()
     }
 
     /// Returns `true` when the current module or an import names a type.
     pub(super) fn type_exists(&self, name: Symbol) -> bool {
-        self.type_def_lookup(name, Span::default(), false).is_some()
+        self.type_def_lookup(name, Span::default(), SyntaxContextId::ROOT, false)
+            .is_some()
     }
 
     /// Returns `true` when the current module or an import names a trait.
     pub(super) fn trait_exists(&self, name: Symbol) -> bool {
-        self.trait_def_lookup(name, Span::default(), false)
+        self.trait_def_lookup(name, Span::default(), SyntaxContextId::ROOT, false)
             .is_some()
     }
 
@@ -1427,6 +1468,114 @@ impl<'a> Lowering<'a> {
         self.types.get(&(self.current_module, name)).copied()
     }
 
+    /// Returns the definition a marked name refers to from a token in `ctx`.
+    ///
+    /// `ROOT` names live in the context-free maps; a name an expansion emitted
+    /// is visible only to tokens carrying the same context, which is what lets
+    /// two expansions declare the same private name.
+    pub(super) fn marked_name(
+        &self,
+        namespace: Namespace,
+        name: Symbol,
+        ctx: SyntaxContextId,
+    ) -> Option<DefId> {
+        if ctx == SyntaxContextId::ROOT {
+            return None;
+        }
+        self.marked_names
+            .get(&(self.current_module, name, namespace))?
+            .iter()
+            .find(|(entry, _)| *entry == ctx)
+            .map(|(_, definition)| *definition)
+    }
+
+    /// Returns the definition already declared for `name` in the same scope.
+    pub(super) fn module_name_conflict(
+        &self,
+        namespace: Namespace,
+        name: Symbol,
+        ctx: SyntaxContextId,
+    ) -> Option<DefId> {
+        if ctx != SyntaxContextId::ROOT {
+            return self.marked_name(namespace, name, ctx);
+        }
+        match namespace {
+            Namespace::Value => self.local_value(name),
+            Namespace::Type => self.local_type(name),
+            Namespace::Trait => self.local_trait(name),
+            Namespace::Macro => self.macros.get(&(self.current_module, name)).copied(),
+        }
+    }
+
+    /// Records a module-level name in the scope of its name token.
+    ///
+    /// A `ROOT` name joins the context-free namespace maps, where every token
+    /// finds it. A marked name joins `marked_names` and is visible only to
+    /// tokens carrying the same context.
+    pub(super) fn insert_module_name(
+        &mut self,
+        namespace: Namespace,
+        name: Symbol,
+        ctx: SyntaxContextId,
+        definition: DefId,
+    ) {
+        if ctx != SyntaxContextId::ROOT {
+            self.marked_names
+                .entry((self.current_module, name, namespace))
+                .or_default()
+                .push((ctx, definition));
+            return;
+        }
+        match namespace {
+            Namespace::Value => {
+                self.globals.insert((self.current_module, name), definition);
+            }
+            Namespace::Type => {
+                self.types.insert((self.current_module, name), definition);
+            }
+            Namespace::Trait => {
+                self.traits.insert((self.current_module, name), definition);
+            }
+            Namespace::Macro => {
+                self.macros.insert((self.current_module, name), definition);
+            }
+        }
+    }
+
+    /// Rejects a generated name that code outside the expansion cannot spell.
+    ///
+    /// A name written literally in a template carries the expansion's context,
+    /// so a caller cannot write it. A `public` or `internal` declaration with
+    /// such a name is unreachable from its own module, which is almost never
+    /// what the macro meant: the macro has to emit a caller-visible name, or
+    /// keep the declaration private to the expansion.
+    pub(super) fn reject_unspellable_name(
+        &mut self,
+        definition: DefId,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+    ) {
+        if ctx == SyntaxContextId::ROOT {
+            return;
+        }
+        if self.hir.definitions().visibility(definition) == seal_def::Visibility::Private {
+            return;
+        }
+        self.error(
+            codes::E2242,
+            name_span,
+            format!(
+                "the generated name `{}` is not visible to the code around the call",
+                self.interner.resolve(name)
+            ),
+        )
+        .help(
+            "write the name as `#name` or as a backtick template, or make the declaration private",
+        )
+        .emit();
+    }
+
     /// Looks a trait up in the current module only, ignoring imports.
     pub(super) fn local_trait(&self, name: Symbol) -> Option<DefId> {
         self.traits.get(&(self.current_module, name)).copied()
@@ -1434,8 +1583,14 @@ impl<'a> Lowering<'a> {
 
     /// Resolves a macro in the current module, its imports, its globs, or the
     /// package prelude, in that order.
-    pub(super) fn macro_def_lookup(&self, name: Symbol, span: Span, report: bool) -> Option<DefId> {
-        if let Some(definition) = self.module_def(Namespace::Macro, name) {
+    pub(super) fn macro_def_lookup(
+        &self,
+        name: Symbol,
+        span: Span,
+        report: bool,
+        ctx: SyntaxContextId,
+    ) -> Option<DefId> {
+        if let Some(definition) = self.module_def(Namespace::Macro, name, ctx) {
             return Some(definition);
         }
         if let Some(definition) = self.imported(name, Namespace::Macro) {
@@ -1452,7 +1607,15 @@ impl<'a> Lowering<'a> {
         self.prelude_def(name, Namespace::Macro)
     }
 
-    fn module_def(&self, namespace: Namespace, name: Symbol) -> Option<DefId> {
+    fn module_def(
+        &self,
+        namespace: Namespace,
+        name: Symbol,
+        ctx: SyntaxContextId,
+    ) -> Option<DefId> {
+        if let Some(definition) = self.marked_name(namespace, name, ctx) {
+            return Some(definition);
+        }
         match namespace {
             Namespace::Value => self.local_value(name),
             Namespace::Type => self.local_type(name),

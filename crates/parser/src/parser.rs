@@ -30,6 +30,8 @@ enum AssocOwner {
 pub(crate) struct ValueDecl {
     pub(crate) name: Symbol,
     pub(crate) name_span: Span,
+    /// The syntax context of the name token.
+    pub(crate) name_ctx: seal_symbol::SyntaxContextId,
     pub(crate) ty: TypeId,
     pub(crate) init: ExprId,
 }
@@ -556,6 +558,7 @@ impl<'a> Parser<'a> {
             ConstDecl {
                 name: declaration.name,
                 name_span: declaration.name_span,
+                name_ctx: declaration.name_ctx,
                 ty: declaration.ty,
                 init: declaration.init,
             },
@@ -585,6 +588,7 @@ impl<'a> Parser<'a> {
             StaticDecl {
                 name: declaration.name,
                 name_span: declaration.name_span,
+                name_ctx: declaration.name_ctx,
                 mutable,
                 ty: declaration.ty,
                 init: declaration.init,
@@ -600,7 +604,7 @@ impl<'a> Parser<'a> {
     /// once as `E1012`, and the declaration still gets a total node with an
     /// error type or expression so later phases see the written shape.
     pub(crate) fn parse_value_decl(&mut self, keyword: &str) -> ValueDecl {
-        let (name, name_span) = self.expect_ident("a declaration name");
+        let (name, name_span, name_ctx) = self.expect_name("a declaration name");
         let ty = if self.eat(TokenKind::Colon) {
             Some(self.parse_type())
         } else {
@@ -646,6 +650,7 @@ impl<'a> Parser<'a> {
         ValueDecl {
             name,
             name_span,
+            name_ctx,
             ty,
             init,
         }
@@ -733,7 +738,7 @@ impl<'a> Parser<'a> {
     /// one exact source range.
     fn parse_function(&mut self, is_const: bool, is_unsafe: bool, start: Span) -> ItemId {
         let _keyword = self.bump();
-        let (name, name_span, generics, params, ret) = self.parse_signature();
+        let (name, name_span, name_ctx, generics, params, ret) = self.parse_signature();
         let where_clause = self.parse_where_clause();
         let body = if self.at(TokenKind::LBrace) {
             self.parse_block()
@@ -755,6 +760,7 @@ impl<'a> Parser<'a> {
             ItemKind::Func(FnDecl {
                 name,
                 name_span,
+                name_ctx,
                 is_const,
                 is_unsafe,
                 generics,
@@ -774,8 +780,17 @@ impl<'a> Parser<'a> {
     /// Parameters stop at the closing parenthesis, the arrow, a `{`, or a `;`,
     /// so a missing `)` in a trait signature does not swallow the semicolon that
     /// ends the declaration.
-    fn parse_signature(&mut self) -> (Symbol, Span, GenericParams, Vec<ParamId>, Option<TypeId>) {
-        let (name, name_span) = self.expect_ident("a function name");
+    fn parse_signature(
+        &mut self,
+    ) -> (
+        Symbol,
+        Span,
+        seal_symbol::SyntaxContextId,
+        GenericParams,
+        Vec<ParamId>,
+        Option<TypeId>,
+    ) {
+        let (name, name_span, name_ctx) = self.expect_name("a function name");
         let generics = self.parse_generic_params();
         let _ = self.expect(TokenKind::LParen, "`(` after the function name");
 
@@ -805,13 +820,13 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
-            let (param_name, param_name_span) = self.expect_ident("a parameter name");
+            let (param_name, param_name_span, param_ctx) = self.expect_name("a parameter name");
             let _ = self.expect(TokenKind::Colon, "`:` after the parameter name");
             let ty = self.parse_type();
             let span = param_name_span.cover(self.builder.ast().ty(ty).span);
             params.push(
                 self.builder
-                    .push_param(param_name, param_name_span, ty, span),
+                    .push_param(param_name, param_name_span, param_ctx, ty, span),
             );
 
             if self.eat(TokenKind::Comma) {
@@ -845,7 +860,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        (name, name_span, generics, params, ret)
+        (name, name_span, name_ctx, generics, params, ret)
     }
 
     /// Parses `impl Type { func ... }` and `impl Trait for Type { func ... }`.
@@ -1030,7 +1045,7 @@ impl<'a> Parser<'a> {
     fn parse_trait(&mut self) -> ItemId {
         let modifiers = std::mem::take(&mut self.item_modifiers);
         let keyword = self.bump();
-        let (name, name_span) = self.expect_ident("a trait name");
+        let (name, name_span, name_ctx) = self.expect_name("a trait name");
         let generics = self.parse_generic_params();
         let mut supertraits = Vec::new();
         if self.eat(TokenKind::Colon) {
@@ -1130,6 +1145,7 @@ impl<'a> Parser<'a> {
             ItemKind::Trait(TraitDecl {
                 name,
                 name_span,
+                name_ctx,
                 generics,
                 supertraits,
                 where_clause,
@@ -1245,7 +1261,7 @@ impl<'a> Parser<'a> {
     fn parse_trait_method(&mut self, is_unsafe: bool, start: Span) -> ItemId {
         let modifiers = std::mem::take(&mut self.item_modifiers);
         let _keyword = self.bump();
-        let (name, name_span, generics, params, ret) = self.parse_signature();
+        let (name, name_span, name_ctx, generics, params, ret) = self.parse_signature();
         let where_clause = self.parse_where_clause();
 
         let body = if self.eat(TokenKind::Semicolon) {
@@ -1271,6 +1287,7 @@ impl<'a> Parser<'a> {
             ItemKind::TraitMethod(TraitMethodDecl {
                 name,
                 name_span,
+                name_ctx,
                 is_unsafe,
                 generics,
                 params,
@@ -1292,7 +1309,7 @@ impl<'a> Parser<'a> {
     /// lowering can reject bounds on a transparent alias explicitly.
     fn parse_type_alias(&mut self) -> ItemId {
         let keyword = self.bump();
-        let (name, name_span) = self.expect_ident("a type alias name");
+        let (name, name_span, name_ctx) = self.expect_name("a type alias name");
         let generics = self.parse_generic_params();
         let where_clause = self.parse_where_clause();
         let _ = self.expect(TokenKind::Eq, "`=` after the type alias name");
@@ -1313,6 +1330,7 @@ impl<'a> Parser<'a> {
             ItemKind::TypeAlias(TypeAliasDecl {
                 name,
                 name_span,
+                name_ctx,
                 generics,
                 where_clause,
                 ty,
@@ -1324,15 +1342,23 @@ impl<'a> Parser<'a> {
 
     fn parse_struct(&mut self) -> ItemId {
         let keyword = self.bump();
-        let (name, name_span) = self.expect_ident("a struct name");
+        let (name, name_span, name_ctx) = self.expect_name("a struct name");
         let generics = self.parse_generic_params();
         let where_clause = self.parse_where_clause();
-        self.parse_struct_body(keyword.span, name, name_span, generics, where_clause, false)
+        self.parse_struct_body(
+            keyword.span,
+            name,
+            name_span,
+            name_ctx,
+            generics,
+            where_clause,
+            false,
+        )
     }
 
     fn parse_union(&mut self) -> ItemId {
         let keyword = self.bump();
-        let (name, name_span) = self.expect_ident("a union name");
+        let (name, name_span, name_ctx) = self.expect_name("a union name");
         let generics = self.parse_generic_params();
         let where_clause = self.parse_where_clause();
         let fields = self.parse_named_field_list("union");
@@ -1341,6 +1367,7 @@ impl<'a> Parser<'a> {
             ItemKind::Union(UnionDecl {
                 name,
                 name_span,
+                name_ctx,
                 generics,
                 where_clause,
                 fields,
@@ -1352,7 +1379,7 @@ impl<'a> Parser<'a> {
 
     fn parse_enum(&mut self) -> ItemId {
         let keyword = self.bump();
-        let (name, name_span) = self.expect_ident("an enum name");
+        let (name, name_span, name_ctx) = self.expect_name("an enum name");
         let generics = self.parse_generic_params();
         let where_clause = self.parse_where_clause();
         let _ = self.expect(TokenKind::LBrace, "`{` after the enum name");
@@ -1388,6 +1415,7 @@ impl<'a> Parser<'a> {
             ItemKind::Enum(EnumDecl {
                 name,
                 name_span,
+                name_ctx,
                 generics,
                 where_clause,
                 variants,

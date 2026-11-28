@@ -93,8 +93,12 @@ pub enum PatternKind {
         type_name: Symbol,
         /// The span of the enum name.
         type_span: Span,
+        /// The syntax context of the enum name token; `ROOT` for source syntax.
+        type_ctx: SyntaxContextId,
         /// The variant name.
         name: Symbol,
+        /// The syntax context of the variant name token.
+        name_ctx: SyntaxContextId,
         /// The span of the variant name.
         name_span: Span,
         /// The fields matched by the pattern.
@@ -107,6 +111,8 @@ pub enum PatternKind {
         name: Symbol,
         /// The span of the struct name.
         name_span: Span,
+        /// The syntax context of the name token; `ROOT` for source syntax.
+        ctx: SyntaxContextId,
         /// The fields matched by the pattern, in source order.
         fields: Vec<NamedPatternField>,
         /// Whether the pattern ends with `..`, ignoring the other fields.

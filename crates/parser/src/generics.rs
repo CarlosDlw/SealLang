@@ -316,7 +316,7 @@ impl Parser<'_> {
                 break;
             }
 
-            let (name, name_span) = self.expect_ident("a bound name");
+            let (name, name_span, name_ctx) = self.expect_name("a bound name");
             let args = if self.is_fn_trait_name(name) && self.at(TokenKind::LParen) {
                 Some(self.parse_fn_trait_sugar(name_span))
             } else {
@@ -362,6 +362,7 @@ impl Parser<'_> {
                 BoundKind::Trait(TraitPath {
                     name,
                     name_span,
+                    ctx: name_ctx,
                     args,
                     span,
                 })
@@ -582,12 +583,13 @@ impl Parser<'_> {
             .emit();
             self.bump();
         }
-        let (name, name_span) = self.expect_ident("a trait name");
+        let (name, name_span, name_ctx) = self.expect_name("a trait name");
         let args = self.parse_optional_generic_args();
         let end = args.as_ref().map_or(name_span, |args| args.span);
         TraitPath {
             name,
             name_span,
+            ctx: name_ctx,
             args,
             span: name_span.cover(end),
         }
@@ -604,11 +606,13 @@ impl Parser<'_> {
             TypeKind::Path(TypePath {
                 name,
                 name_span,
+                ctx,
                 args,
                 ..
             }) => TraitPath {
                 name,
                 name_span,
+                ctx,
                 args,
                 span,
             },

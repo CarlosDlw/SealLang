@@ -3,7 +3,7 @@
 use seal_def::{DefData, DefId, DefKind};
 use seal_error_codes as codes;
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 use seal_ty::TyId;
 
 use super::Lowering;
@@ -20,6 +20,7 @@ impl Lowering<'_> {
         owner: DefId,
         name: Symbol,
         name_span: Span,
+        ctx: SyntaxContextId,
         span: Span,
         ty: TyId,
     ) -> ParamData {
@@ -32,7 +33,7 @@ impl Lowering<'_> {
             false,
         ));
 
-        if let Some(first) = self.scopes.current(name) {
+        if let Some(first) = self.scopes.current_in(name, ctx) {
             let first_span = self.hir.definitions().get(first).name_span;
             self.error(
                 codes::E2001,
@@ -46,7 +47,7 @@ impl Lowering<'_> {
             .help("rename one of the parameters")
             .emit();
         } else {
-            self.scopes.insert(name, definition);
+            self.scopes.insert_in(name, ctx, definition);
         }
 
         ParamData {

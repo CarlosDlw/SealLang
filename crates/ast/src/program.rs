@@ -447,10 +447,18 @@ impl AstBuilder {
     }
 
     /// Adds a parameter and returns its ID.
-    pub fn push_param(&mut self, name: Symbol, name_span: Span, ty: TypeId, span: Span) -> ParamId {
+    pub fn push_param(
+        &mut self,
+        name: Symbol,
+        name_span: Span,
+        name_ctx: seal_symbol::SyntaxContextId,
+        ty: TypeId,
+        span: Span,
+    ) -> ParamId {
         self.ast.params.push(Param {
             name,
             name_span,
+            name_ctx,
             ty,
             span,
         })

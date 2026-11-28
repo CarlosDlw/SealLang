@@ -150,6 +150,11 @@ pub struct TraitPath {
     pub name: Symbol,
     /// The span of the name.
     pub name_span: Span,
+    /// The syntax context the name was written in.
+    ///
+    /// A trait named in a template carries the definition's context, so it
+    /// resolves in the macro's module rather than in the caller's.
+    pub ctx: SyntaxContextId,
     /// Explicit trait arguments, or `None` when omitted.
     pub args: Option<GenericArgs>,
     /// The span from the name through the last argument.
@@ -162,6 +167,7 @@ impl TraitPath {
         Self {
             name,
             name_span,
+            ctx: SyntaxContextId::ROOT,
             args: None,
             span: name_span,
         }

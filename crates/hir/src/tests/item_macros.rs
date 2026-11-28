@@ -11,8 +11,17 @@ use seal_def::DefKind;
 
 use crate::CfgEnvironment;
 use crate::tests::support::{
-    Fixture, child_module, function, item_in_module, lower_clean, lower_package_clean, root_module,
+    Fixture, child_module, function, item_in_module, lower_clean, lower_package_clean, path_res,
+    root_module, tail,
 };
+
+/// Resolves the callee of a call, which is where a call expression's path lives.
+fn callee_res(hir: &crate::Hir, call: crate::HirExprId) -> crate::Res {
+    let crate::ExprKind::Call { callee, .. } = hir.expr(call).kind else {
+        panic!("expected a call expression");
+    };
+    path_res(hir, callee)
+}
 
 fn cfg_with(features: &[&str]) -> CfgEnvironment {
     CfgEnvironment {
@@ -26,7 +35,7 @@ fn cfg_with(features: &[&str]) -> CfgEnvironment {
 
 #[test]
 fn generates_a_function() {
-    let source = "macro make -> item { () => { func helper() -> i32 { 7 } } }\n\
+    let source = "macro make -> item { () => { func #helper() -> i32 { 7 } } }\n\
                   make!();\n\
                   func main() -> i32 { helper() }";
     let (fixture, hir) = lower_clean(source);
@@ -48,7 +57,7 @@ fn generates_a_function() {
 
 #[test]
 fn generates_a_struct() {
-    let source = "macro make -> item { () => { struct Point { x: i32 } } }\n\
+    let source = "macro make -> item { () => { struct #Point { x: i32 } } }\n\
                   make!();\n\
                   func origin() -> Point { Point { x: 0 } }";
     let (fixture, hir) = lower_clean(source);
@@ -60,7 +69,7 @@ fn generates_a_struct() {
 
 #[test]
 fn generates_an_enum() {
-    let source = "macro make -> item { () => { enum Color { Red, Green } } }\n\
+    let source = "macro make -> item { () => { enum #Color { Red, Green } } }\n\
                   make!();\n\
                   func first() -> Color { Color::Red }";
     let (fixture, hir) = lower_clean(source);
@@ -72,7 +81,7 @@ fn generates_an_enum() {
 
 #[test]
 fn generates_a_const() {
-    let source = "macro make -> item { () => { const ANSWER: i32 = 42; } }\n\
+    let source = "macro make -> item { () => { const #ANSWER: i32 = 42; } }\n\
                   make!();\n\
                   func main() -> i32 { ANSWER }";
     let (fixture, hir) = lower_clean(source);
@@ -83,7 +92,7 @@ fn generates_a_const() {
 
 #[test]
 fn generates_a_static() {
-    let source = "macro make -> item { () => { static COUNTER: i32 = 0; } }\n\
+    let source = "macro make -> item { () => { static #COUNTER: i32 = 0; } }\n\
                   make!();\n\
                   func main() -> i32 { COUNTER }";
     let (fixture, hir) = lower_clean(source);
@@ -99,7 +108,7 @@ fn generates_a_static() {
 
 #[test]
 fn generates_a_type_alias() {
-    let source = "macro make -> item { () => { type Id = i32; } }\n\
+    let source = "macro make -> item { () => { type #Id = i32; } }\n\
                   make!();\n\
                   func zero() -> Id { 0 }";
     let (fixture, hir) = lower_clean(source);
@@ -155,9 +164,9 @@ fn generates_zero_items() {
 #[test]
 fn generates_many_items() {
     let source = "macro many -> item { () => {\n\
-                      func one() -> i32 { 1 }\n\
-                      func two() -> i32 { 2 }\n\
-                      struct Pair { a: i32, b: i32 }\n\
+                      func #one() -> i32 { 1 }\n\
+                      func #two() -> i32 { 2 }\n\
+                      struct #Pair { a: i32, b: i32 }\n\
                   } }\n\
                   many!();\n\
                   func main() -> i32 { one() + two() }";
@@ -176,7 +185,7 @@ fn generated_items_belong_to_the_invocation_module() {
         ("main.sl", "module app;\nroot::make!();"),
         (
             "macro.sl",
-            "macro make -> item { () => { func helper() -> i32 { 1 } } }",
+            "macro make -> item { () => { func #helper() -> i32 { 1 } } }",
         ),
     ]);
 
@@ -187,7 +196,7 @@ fn generated_items_belong_to_the_invocation_module() {
 
 #[test]
 fn a_generated_item_is_visible_after_its_call_site() {
-    let source = "macro make -> item { () => { func helper() -> i32 { 1 } } }\n\
+    let source = "macro make -> item { () => { func #helper() -> i32 { 1 } } }\n\
                   make!();\n\
                   func main() -> i32 { helper() }";
     let (fixture, hir) = lower_clean(source);
@@ -199,7 +208,7 @@ fn a_generated_item_is_visible_after_its_call_site() {
 
 #[test]
 fn forward_reference_to_a_generated_item() {
-    let source = "macro make -> item { () => { func helper() -> i32 { 1 } } }\n\
+    let source = "macro make -> item { () => { func #helper() -> i32 { 1 } } }\n\
                   func main() -> i32 { helper() }\n\
                   make!();";
     let (fixture, hir) = lower_clean(source);
@@ -210,8 +219,8 @@ fn forward_reference_to_a_generated_item() {
 
 #[test]
 fn two_calls_append_two_units() {
-    let source = "macro first -> item { () => { func one() -> i32 { 1 } } }\n\
-                  macro second -> item { () => { func two() -> i32 { 2 } } }\n\
+    let source = "macro first -> item { () => { func #one() -> i32 { 1 } } }\n\
+                  macro second -> item { () => { func #two() -> i32 { 2 } } }\n\
                   first!();\n\
                   second!();\n\
                   func main() -> i32 { one() + two() }";
@@ -256,11 +265,11 @@ fn an_item_macro_in_a_second_module_is_expanded() {
 #[test]
 fn a_generated_macro_is_callable_in_the_next_round() {
     let source = "macro outer -> item { () => {\n\
-                      macro inner -> item { () => { func deep() -> i32 { 3 } } }\n\
+                      macro #inner -> item { () => { func deep() -> i32 { 3 } } }\n\
                   } }\n\
                   outer!();\n\
                   inner!();\n\
-                  func main() -> i32 { deep() }";
+                  func main() -> i32 { 0 }";
     let (fixture, hir) = lower_clean(source);
 
     item_in_module(&hir, &fixture, root_module(&hir), DefKind::Function, "deep");
@@ -374,7 +383,7 @@ fn an_item_call_cycle_is_e2226() {
 
 #[test]
 fn an_item_call_does_not_create_a_definition() {
-    let source = "macro make -> item { () => { func helper() -> i32 { 1 } } }\n\
+    let source = "macro make -> item { () => { func #helper() -> i32 { 1 } } }\n\
                   make!();\n\
                   func main() -> i32 { helper() }";
     let (fixture, hir) = lower_clean(source);
@@ -387,5 +396,199 @@ fn an_item_call_does_not_create_a_definition() {
             .count(),
         1,
         "only the macro declaration carries the name"
+    );
+}
+
+#[test]
+fn a_generated_name_is_visible_inside_its_own_expansion() {
+    let source = "macro make -> item { () => {\n\
+                      func deep() -> i32 { 3 }\n\
+                      func #run() -> i32 { deep() }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { run() }";
+    let (fixture, hir) = lower_clean(source);
+
+    let run = item_in_module(&hir, &fixture, root_module(&hir), DefKind::Function, "run");
+    let body = hir.body_of(run).expect("run has a body");
+    let expected = item_in_module(&hir, &fixture, root_module(&hir), DefKind::Function, "deep");
+    match callee_res(&hir, tail(&hir, body)) {
+        crate::Res::Function(def) => assert_eq!(
+            def, expected,
+            "the body resolves the name its own expansion wrote"
+        ),
+        other => panic!("expected a resolved function, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_generated_private_name_is_not_spelled_by_the_caller() {
+    let fixture = Fixture::new(
+        "macro make -> item { () => { func hidden() -> i32 { 0 } } }\n\
+         make!();\n\
+         func main() -> i32 { hidden() }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2002", "cannot find `hidden` in this scope");
+}
+
+#[test]
+fn two_expansions_declare_the_same_private_name() {
+    let source = "macro one -> item { () => {\n\
+                      func helper() -> i32 { 1 }\n\
+                      func #first() -> i32 { helper() }\n\
+                  } }\n\
+                  macro two -> item { () => {\n\
+                      func helper() -> i32 { 2 }\n\
+                      func #second() -> i32 { helper() }\n\
+                  } }\n\
+                  one!();\n\
+                  two!();\n\
+                  func main() -> i32 { first() + second() }";
+    let (fixture, hir) = lower_clean(source);
+
+    for name in ["first", "second", "helper"] {
+        let _ = item_in_module(&hir, &fixture, root_module(&hir), DefKind::Function, name);
+    }
+    assert_eq!(
+        hir.items_in_module(root_module(&hir))
+            .into_iter()
+            .filter(|def| {
+                hir.definitions().kind(*def) == DefKind::Function
+                    && fixture.symbol(hir.definitions().name(*def)) == "helper"
+            })
+            .count(),
+        2,
+        "each expansion keeps its own helper"
+    );
+}
+
+#[test]
+fn a_source_name_and_a_generated_private_name_coexist() {
+    let source = "func helper() -> i32 { 5 }\n\
+                  macro make -> item { () => {\n\
+                      func helper() -> i32 { 6 }\n\
+                      func #run() -> i32 { helper() }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { helper() + run() }";
+    let (fixture, hir) = lower_clean(source);
+
+    let run = item_in_module(&hir, &fixture, root_module(&hir), DefKind::Function, "run");
+    let helper = fixture.interner.intern("helper");
+    let helpers: Vec<_> = hir
+        .items_in_module(root_module(&hir))
+        .into_iter()
+        .filter(|def| {
+            hir.definitions().kind(*def) == DefKind::Function
+                && hir.definitions().name(*def) == helper
+        })
+        .collect();
+    assert_eq!(
+        helpers.len(),
+        2,
+        "the source and the generated helper coexist"
+    );
+    let (source_helper, generated_helper) = (helpers[0], helpers[1]);
+
+    let body = hir.body_of(run).expect("run has a body");
+    match callee_res(&hir, tail(&hir, body)) {
+        crate::Res::Function(def) => {
+            assert_eq!(def, generated_helper, "run calls the helper it generated");
+        }
+        other => panic!("expected a resolved function, got {other:?}"),
+    }
+
+    let (_, main) = function(&fixture, &hir, "main");
+    let sum = tail(&hir, main);
+    let crate::ExprKind::Binary { lhs, .. } = hir.expr(sum).kind else {
+        panic!("main ends in a sum");
+    };
+    match callee_res(&hir, lhs) {
+        crate::Res::Function(def) => {
+            assert_eq!(def, source_helper, "main calls the source helper");
+        }
+        other => panic!("expected a resolved function, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_generated_public_name_is_e2242() {
+    let fixture = Fixture::new(
+        "macro make -> item { () => { public func hidden() -> i32 { 0 } } }\n\
+         make!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2242", "is not visible to the code around the call");
+}
+
+#[test]
+fn a_generated_internal_name_is_e2242() {
+    let fixture = Fixture::new(
+        "macro make -> item { () => { internal func hidden() -> i32 { 0 } } }\n\
+         make!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2242", "is not visible to the code around the call");
+}
+
+#[test]
+fn a_generated_public_name_from_the_caller_is_visible() {
+    let source = "macro make -> item { () => { public func #shown() -> i32 { 4 } } }\n\
+                  make!();\n\
+                  func main() -> i32 { shown() }";
+    let (fixture, hir) = lower_clean(source);
+
+    let _ = item_in_module(
+        &hir,
+        &fixture,
+        root_module(&hir),
+        DefKind::Function,
+        "shown",
+    );
+}
+
+#[test]
+fn a_generated_struct_is_usable_inside_its_expansion() {
+    let source = "macro make -> item { () => {\n\
+                      struct Widget { x: i32 }\n\
+                      func #build() -> Widget { Widget { x: 1 } }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { let widget = build(); widget.x }";
+    let _ = lower_clean(source);
+}
+
+#[test]
+fn a_generated_enum_is_matchable_inside_its_expansion() {
+    let source = "macro make -> item { () => {\n\
+                      enum Mode { On, Off }\n\
+                      func #read(mode: Mode) -> i32 {\n\
+                          match mode { Mode::On => 1, Mode::Off => 0 }\n\
+                      }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { 0 }";
+    let _ = lower_clean(source);
+}
+
+#[test]
+fn an_identifier_template_names_a_generated_item() {
+    let source = "macro make -> item { ($name:ident) => { func `get_$name`() -> i32 { 9 } } }\n\
+                  make!(thing);\n\
+                  func main() -> i32 { get_thing() }";
+    let (fixture, hir) = lower_clean(source);
+
+    let _ = item_in_module(
+        &hir,
+        &fixture,
+        root_module(&hir),
+        DefKind::Function,
+        "get_thing",
     );
 }

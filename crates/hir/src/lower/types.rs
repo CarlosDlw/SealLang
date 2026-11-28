@@ -405,8 +405,9 @@ impl Lowering<'_> {
                 }
 
                 let site = self.resolve_site(path.ctx);
-                let definition =
-                    self.with_resolve_site(site, |this| this.type_def(symbol, path.name_span));
+                let definition = self.with_resolve_site(site, |this| {
+                    this.type_def(symbol, path.name_span, path.ctx)
+                });
                 if let Some(definition) = definition {
                     let span = self.ast.ty(ty).span;
                     return self.lower_type_definition(

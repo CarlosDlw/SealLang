@@ -139,16 +139,21 @@ impl Lowering<'_> {
             AstPatternKind::Variant {
                 type_name,
                 type_span,
+                type_ctx,
                 name,
+                name_ctx,
                 name_span,
                 fields,
-            } => self.build_raw_variant(type_name, type_span, name, name_span, fields),
+            } => self.build_raw_variant(
+                type_name, type_span, type_ctx, name, name_span, name_ctx, fields,
+            ),
             AstPatternKind::Struct {
                 name,
                 name_span,
+                ctx,
                 fields,
                 has_rest,
-            } => self.build_raw_struct(name, name_span, &fields, has_rest),
+            } => self.build_raw_struct(name, name_span, ctx, &fields, has_rest),
             AstPatternKind::Tuple(elements) => RawPatternKind::Tuple(
                 elements
                     .into_iter()
@@ -200,7 +205,8 @@ impl Lowering<'_> {
             };
         }
 
-        if let Some(ValueRes::Variant { adt, variant, .. }) = self.variant_res(name, name_span) {
+        if let Some(ValueRes::Variant { adt, variant, .. }) = self.variant_res(name, name_span, ctx)
+        {
             let variant_def = self
                 .variant_definition_at(adt, variant)
                 .expect("a resolved variant belongs to its enum");
@@ -241,15 +247,19 @@ impl Lowering<'_> {
         RawPatternKind::Error
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_raw_variant(
         &mut self,
         type_name: Symbol,
         type_span: Span,
+        type_ctx: seal_symbol::SyntaxContextId,
         name: Symbol,
         name_span: Span,
+        name_ctx: seal_symbol::SyntaxContextId,
         fields: VariantPatternFields,
     ) -> RawPatternKind {
-        let Some(definition) = self.type_def(type_name, type_span) else {
+        let _ = name_ctx;
+        let Some(definition) = self.type_def(type_name, type_span, type_ctx) else {
             self.report_missing_pattern_type(type_name, type_span);
             self.discard_variant_fields(fields);
             return RawPatternKind::Error;
@@ -577,10 +587,11 @@ impl Lowering<'_> {
         &mut self,
         name: Symbol,
         name_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
         fields: &[NamedPatternField],
         has_rest: bool,
     ) -> RawPatternKind {
-        let Some(definition) = self.type_def(name, name_span) else {
+        let Some(definition) = self.type_def(name, name_span, ctx) else {
             self.report_missing_pattern_type(name, name_span);
             for field in fields {
                 self.build_raw_pattern(field.pattern);

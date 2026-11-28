@@ -746,6 +746,36 @@ fn mark_template(
                 }
                 index += 2;
             }
+            // A caller name is a name the call site supplies, so the output
+            // grammar sees the plain identifier and the check stays about the
+            // position, exactly as for a capture hole.
+            TokenTree::Token(token) if token.kind == TokenKind::Hash => {
+                match template.get(index + 1) {
+                    Some(TokenTree::Token(next)) if matches!(next.kind, TokenKind::Ident(_)) => {
+                        out.push(template[index + 1].clone());
+                        index += 2;
+                    }
+                    _ => {
+                        out.push(template[index].clone());
+                        index += 1;
+                    }
+                }
+            }
+            // An identifier template renders one identifier, so the parser sees
+            // a placeholder name and the rendered spelling is checked by the
+            // engine when the template expands.
+            TokenTree::Token(Token {
+                kind: TokenKind::Backtick(_),
+                span,
+                preceded_by_newline,
+                ctx,
+            }) => {
+                let name = interner.intern("__identifier_template");
+                out.push(TokenTree::Token(
+                    Token::new(TokenKind::Ident(name), *span, *preceded_by_newline).with_ctx(*ctx),
+                ));
+                index += 1;
+            }
             TokenTree::Group {
                 delimiter,
                 open,

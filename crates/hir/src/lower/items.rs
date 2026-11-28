@@ -9,11 +9,12 @@ use seal_def::{DefData, DefId, DefKind};
 use seal_error_codes as codes;
 use seal_hash::FxHashMap;
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 use seal_ty::{AdtKind, GenericSignature, NormalizeStatus, RefKind, TraitRef, TyId, TyKind};
 
 use super::{ItemRef, Lowering};
 use crate::generics::InherentImpl;
+use crate::module::Namespace;
 use crate::{Protocol, ReceiverKind};
 
 /// One method signature declared by a trait.
@@ -128,7 +129,13 @@ impl Lowering<'_> {
                 continue;
             };
             let span = self.ast.item(item_id).span;
-            self.collect_struct(item_id, declaration.name, declaration.name_span, span);
+            self.collect_struct(
+                item_id,
+                declaration.name,
+                declaration.name_span,
+                declaration.name_ctx,
+                span,
+            );
         }
 
         for item in items {
@@ -138,7 +145,13 @@ impl Lowering<'_> {
                 continue;
             };
             let span = self.ast.item(item_id).span;
-            self.collect_union(item_id, declaration.name, declaration.name_span, span);
+            self.collect_union(
+                item_id,
+                declaration.name,
+                declaration.name_span,
+                declaration.name_ctx,
+                span,
+            );
         }
 
         for item in items {
@@ -148,7 +161,13 @@ impl Lowering<'_> {
                 continue;
             };
             let span = self.ast.item(item_id).span;
-            self.collect_opaque_type(item_id, declaration.name, declaration.name_span, span);
+            self.collect_opaque_type(
+                item_id,
+                declaration.name,
+                declaration.name_span,
+                declaration.name_ctx,
+                span,
+            );
         }
 
         for item in items {
@@ -158,7 +177,13 @@ impl Lowering<'_> {
                 continue;
             };
             let span = self.ast.item(item_id).span;
-            self.collect_enum(item_id, declaration.name, declaration.name_span, span);
+            self.collect_enum(
+                item_id,
+                declaration.name,
+                declaration.name_span,
+                declaration.name_ctx,
+                span,
+            );
         }
 
         for item in items {
@@ -168,7 +193,13 @@ impl Lowering<'_> {
                 continue;
             };
             let span = self.ast.item(item_id).span;
-            self.collect_type_alias(item_id, declaration.name, declaration.name_span, span);
+            self.collect_type_alias(
+                item_id,
+                declaration.name,
+                declaration.name_span,
+                declaration.name_ctx,
+                span,
+            );
         }
 
         for item in items {
@@ -178,7 +209,13 @@ impl Lowering<'_> {
                 continue;
             };
             let span = self.ast.item(item_id).span;
-            self.collect_trait(item_id, declaration.name, declaration.name_span, span);
+            self.collect_trait(
+                item_id,
+                declaration.name,
+                declaration.name_span,
+                declaration.name_ctx,
+                span,
+            );
         }
 
         for item in items {
@@ -188,30 +225,39 @@ impl Lowering<'_> {
                 continue;
             };
             let span = self.ast.item(item_id).span;
-            self.collect_function(item_id, declaration.name, declaration.name_span, span);
+            self.collect_function(
+                item_id,
+                declaration.name,
+                declaration.name_span,
+                declaration.name_ctx,
+                span,
+            );
         }
 
         for item in items {
             self.enter_unit(item.unit);
             let item_id = item.id;
-            let (kind, name, name_span, mutable, span) = match &self.ast.item(item_id).kind {
-                ItemKind::Const(declaration) => (
-                    DefKind::Const,
-                    declaration.name,
-                    declaration.name_span,
-                    false,
-                    self.ast.item(item_id).span,
-                ),
-                ItemKind::Static(declaration) => (
-                    DefKind::Static,
-                    declaration.name,
-                    declaration.name_span,
-                    declaration.mutable,
-                    self.ast.item(item_id).span,
-                ),
-                _ => continue,
-            };
-            self.collect_value(item_id, kind, name, name_span, mutable, span);
+            let (kind, name, name_span, name_ctx, mutable, span) =
+                match &self.ast.item(item_id).kind {
+                    ItemKind::Const(declaration) => (
+                        DefKind::Const,
+                        declaration.name,
+                        declaration.name_span,
+                        declaration.name_ctx,
+                        false,
+                        self.ast.item(item_id).span,
+                    ),
+                    ItemKind::Static(declaration) => (
+                        DefKind::Static,
+                        declaration.name,
+                        declaration.name_span,
+                        declaration.name_ctx,
+                        declaration.mutable,
+                        self.ast.item(item_id).span,
+                    ),
+                    _ => continue,
+                };
+            self.collect_value(item_id, kind, name, name_span, name_ctx, mutable, span);
         }
 
         for item in items {
@@ -235,8 +281,8 @@ impl Lowering<'_> {
     fn collect_macro(&mut self, item_id: ItemId, declaration: &seal_ast::MacroDecl, span: Span) {
         let name = declaration.name;
         let name_span = declaration.name_span;
-        let key = (self.current_module, name);
-        if let Some(first) = self.macros.get(&key).copied() {
+        let ctx = declaration.name_ctx;
+        if let Some(first) = self.module_name_conflict(Namespace::Macro, name, ctx) {
             self.duplicate(
                 first,
                 name_span,
@@ -252,7 +298,8 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::Macro, name, name_span, span, None, false),
         );
-        self.macros.insert(key, definition);
+        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.insert_module_name(Namespace::Macro, name, ctx, definition);
         let file = self.files[self.current_unit].file;
         let def_site = self.expander.intern_def_site(seal_expand::DefSite::new(
             self.current_package.index(),
@@ -349,7 +396,14 @@ impl Lowering<'_> {
     }
 
     /// Registers a trait and its method signatures.
-    fn collect_trait(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+    fn collect_trait(
+        &mut self,
+        item_id: ItemId,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) {
         if self.reject_reserved_type_name(name, name_span) {
             return;
         }
@@ -447,7 +501,10 @@ impl Lowering<'_> {
         self.queue_bounds(definition, &generics, &supertraits, &where_clause, None);
         self.trait_items.push((self.item_ref(item_id), definition));
 
-        let existing = self.local_type(name).or_else(|| self.local_trait(name));
+        self.reject_unspellable_name(definition, name, name_span, ctx);
+        let existing = self
+            .module_name_conflict(Namespace::Type, name, ctx)
+            .or_else(|| self.module_name_conflict(Namespace::Trait, name, ctx));
         if let Some(first) = existing {
             let first_span = self.hir.definitions().get(first).name_span;
             self.error(
@@ -462,8 +519,10 @@ impl Lowering<'_> {
             .help("give each struct, enum, and trait a distinct name")
             .emit();
         } else {
-            self.traits.insert((self.current_module, name), definition);
-            self.hir.insert_trait_name(name, definition);
+            self.insert_module_name(Namespace::Trait, name, ctx, definition);
+            if ctx == SyntaxContextId::ROOT {
+                self.hir.insert_trait_name(name, definition);
+            }
         }
 
         // Associated types are registered first: a method signature may name
@@ -2492,7 +2551,14 @@ impl Lowering<'_> {
         }
     }
 
-    fn collect_function(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+    fn collect_function(
+        &mut self,
+        item_id: ItemId,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) {
         let definition = self.define_item(
             item_id,
             DefData::new(DefKind::Function, name, name_span, span, None, false),
@@ -2546,7 +2612,8 @@ impl Lowering<'_> {
             }
         }
 
-        if let Some(first) = self.local_value(name) {
+        self.reject_unspellable_name(definition, name, name_span, ctx);
+        if let Some(first) = self.module_name_conflict(Namespace::Value, name, ctx) {
             self.duplicate(
                 first,
                 name_span,
@@ -2557,11 +2624,18 @@ impl Lowering<'_> {
                 codes::E2001,
             );
         } else {
-            self.globals.insert((self.current_module, name), definition);
+            self.insert_module_name(Namespace::Value, name, ctx, definition);
         }
     }
 
-    fn collect_struct(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+    fn collect_struct(
+        &mut self,
+        item_id: ItemId,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) {
         if self.reject_reserved_type_name(name, name_span) {
             return;
         }
@@ -2569,6 +2643,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::Struct, name, name_span, span, None, false),
         );
+        self.reject_unspellable_name(definition, name, name_span, ctx);
         let is_extern = matches!(
             &self.ast.item(item_id).kind,
             ItemKind::Struct(declaration) if declaration.is_extern
@@ -2601,7 +2676,7 @@ impl Lowering<'_> {
             );
         }
 
-        if let Some(first) = self.local_type(name) {
+        if let Some(first) = self.module_name_conflict(Namespace::Type, name, ctx) {
             self.duplicate(
                 first,
                 name_span,
@@ -2612,11 +2687,18 @@ impl Lowering<'_> {
                 codes::E2005,
             );
         } else {
-            self.types.insert((self.current_module, name), definition);
+            self.insert_module_name(Namespace::Type, name, ctx, definition);
         }
     }
 
-    fn collect_opaque_type(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+    fn collect_opaque_type(
+        &mut self,
+        item_id: ItemId,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) {
         if self.reject_reserved_type_name(name, name_span) {
             return;
         }
@@ -2624,8 +2706,9 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::OpaqueType, name, name_span, span, None, false),
         );
+        self.reject_unspellable_name(definition, name, name_span, ctx);
         self.opaque_items.push((self.item_ref(item_id), definition));
-        if let Some(first) = self.local_type(name) {
+        if let Some(first) = self.module_name_conflict(Namespace::Type, name, ctx) {
             self.duplicate(
                 first,
                 name_span,
@@ -2636,7 +2719,7 @@ impl Lowering<'_> {
                 codes::E2005,
             );
         } else {
-            self.types.insert((self.current_module, name), definition);
+            self.insert_module_name(Namespace::Type, name, ctx, definition);
         }
     }
 
@@ -2645,7 +2728,14 @@ impl Lowering<'_> {
     /// The target may name an alias declared later, so only the definition and
     /// its generic parameters are created here. [`Lowering::lower_type_aliases`]
     /// fills the target once every type definition exists.
-    fn collect_type_alias(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+    fn collect_type_alias(
+        &mut self,
+        item_id: ItemId,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) {
         if self.reject_reserved_type_name(name, name_span) {
             return;
         }
@@ -2653,6 +2743,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::TypeAlias, name, name_span, span, None, false),
         );
+        self.reject_unspellable_name(definition, name, name_span, ctx);
         let declaration = match &self.ast.item(item_id).kind {
             ItemKind::TypeAlias(declaration) => Some(declaration.clone()),
             _ => None,
@@ -2686,7 +2777,10 @@ impl Lowering<'_> {
         self.type_alias_decl
             .insert(definition, self.item_ref(item_id));
 
-        if let Some(first) = self.local_type(name).or_else(|| self.local_trait(name)) {
+        let existing = self
+            .module_name_conflict(Namespace::Type, name, ctx)
+            .or_else(|| self.module_name_conflict(Namespace::Trait, name, ctx));
+        if let Some(first) = existing {
             self.duplicate(
                 first,
                 name_span,
@@ -2697,11 +2791,18 @@ impl Lowering<'_> {
                 codes::E2005,
             );
         } else {
-            self.types.insert((self.current_module, name), definition);
+            self.insert_module_name(Namespace::Type, name, ctx, definition);
         }
     }
 
-    fn collect_union(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+    fn collect_union(
+        &mut self,
+        item_id: ItemId,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) {
         if self.reject_reserved_type_name(name, name_span) {
             return;
         }
@@ -2709,6 +2810,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::Union, name, name_span, span, None, false),
         );
+        self.reject_unspellable_name(definition, name, name_span, ctx);
         let adt = self
             .hir
             .ty_ctxt()
@@ -2729,7 +2831,7 @@ impl Lowering<'_> {
             );
         }
 
-        if let Some(first) = self.local_type(name) {
+        if let Some(first) = self.module_name_conflict(Namespace::Type, name, ctx) {
             self.duplicate(
                 first,
                 name_span,
@@ -2740,11 +2842,18 @@ impl Lowering<'_> {
                 codes::E2005,
             );
         } else {
-            self.types.insert((self.current_module, name), definition);
+            self.insert_module_name(Namespace::Type, name, ctx, definition);
         }
     }
 
-    fn collect_enum(&mut self, item_id: ItemId, name: Symbol, name_span: Span, span: Span) {
+    fn collect_enum(
+        &mut self,
+        item_id: ItemId,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) {
         if self.reject_reserved_type_name(name, name_span) {
             return;
         }
@@ -2752,6 +2861,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::Enum, name, name_span, span, None, false),
         );
+        self.reject_unspellable_name(definition, name, name_span, ctx);
         let adt = self.hir.ty_ctxt().push_adt(definition, name, AdtKind::Enum);
         self.hir.insert_adt(definition, adt);
         self.enum_items.push((self.item_ref(item_id), definition));
@@ -2769,7 +2879,7 @@ impl Lowering<'_> {
             );
         }
 
-        if let Some(first) = self.local_type(name) {
+        if let Some(first) = self.module_name_conflict(Namespace::Type, name, ctx) {
             self.duplicate(
                 first,
                 name_span,
@@ -2780,7 +2890,7 @@ impl Lowering<'_> {
                 codes::E2005,
             );
         } else {
-            self.types.insert((self.current_module, name), definition);
+            self.insert_module_name(Namespace::Type, name, ctx, definition);
         }
     }
 

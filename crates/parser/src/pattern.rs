@@ -187,7 +187,9 @@ impl Parser<'_> {
                         PatternKind::Variant {
                             type_name: symbol,
                             type_span: token.span,
+                            type_ctx: token.ctx,
                             name,
+                            name_ctx: self.previous_ctx,
                             name_span,
                             fields,
                         },
@@ -207,7 +209,7 @@ impl Parser<'_> {
                         span,
                     )
                 } else if self.at(TokenKind::LBrace) {
-                    self.parse_struct_pattern(symbol, token.span)
+                    self.parse_struct_pattern(symbol, token.span, token.ctx)
                 } else if self.at(TokenKind::LParen) {
                     let fields = self.parse_variant_pattern_fields();
                     let span = token.span.cover(self.previous_span());
@@ -494,20 +496,31 @@ impl Parser<'_> {
     }
 
     /// Parses a struct pattern after its name, starting at `{`.
-    fn parse_struct_pattern(&mut self, name: seal_symbol::Symbol, start: Span) -> PatternId {
+    fn parse_struct_pattern(
+        &mut self,
+        name: seal_symbol::Symbol,
+        start: Span,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> PatternId {
         self.suspend += 1;
-        let pattern = self.parse_struct_pattern_inner(name, start);
+        let pattern = self.parse_struct_pattern_inner(name, start, ctx);
         self.suspend -= 1;
         pattern
     }
 
-    fn parse_struct_pattern_inner(&mut self, name: seal_symbol::Symbol, start: Span) -> PatternId {
+    fn parse_struct_pattern_inner(
+        &mut self,
+        name: seal_symbol::Symbol,
+        start: Span,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> PatternId {
         let (fields, has_rest) = self.parse_named_pattern_fields();
         let span = start.cover(self.previous_span());
         self.builder.push_pattern(
             PatternKind::Struct {
                 name,
                 name_span: start,
+                ctx,
                 fields,
                 has_rest,
             },

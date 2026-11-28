@@ -259,6 +259,7 @@ impl Parser<'_> {
             ConstDecl {
                 name: declaration.name,
                 name_span: declaration.name_span,
+                name_ctx: declaration.name_ctx,
                 ty: declaration.ty,
                 init: declaration.init,
             },
@@ -281,6 +282,7 @@ impl Parser<'_> {
             StaticDecl {
                 name: declaration.name,
                 name_span: declaration.name_span,
+                name_ctx: declaration.name_ctx,
                 mutable,
                 ty: declaration.ty,
                 init: declaration.init,

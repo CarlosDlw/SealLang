@@ -208,6 +208,8 @@ pub struct ClosureParam {
     pub name: Symbol,
     /// The span of the name.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// The declared type, or `None` when the source omits it.
     pub ty: Option<TypeId>,
 }
@@ -329,6 +331,8 @@ pub enum ExprKind {
         name: Symbol,
         /// The span of the struct name.
         name_span: Span,
+        /// The syntax context of the name token; `ROOT` for source syntax.
+        ctx: SyntaxContextId,
         /// Explicit type arguments written as `Name::<...>`.
         type_args: Option<GenericArgs>,
         /// Initializers in source order.
@@ -358,6 +362,10 @@ pub enum ExprKind {
         type_name: Symbol,
         /// The span of the enum name.
         type_span: Span,
+        /// The syntax context of the enum name token; `ROOT` for source syntax.
+        type_ctx: SyntaxContextId,
+        /// The syntax context of the variant name token.
+        name_ctx: SyntaxContextId,
         /// Explicit type arguments written as `Enum::<...>::Variant`.
         type_args: Option<GenericArgs>,
         /// The variant name.

@@ -33,19 +33,24 @@ impl Lowering<'_> {
     ///
     /// Runs with the resolving site current, so a path written in a template
     /// consults the macro's module and file rather than the caller's.
-    fn resolve_qualified_root(&mut self, type_name: Symbol, type_span: Span) -> QualifiedRoot {
-        if self.type_def(type_name, type_span).is_none()
+    fn resolve_qualified_root(
+        &mut self,
+        type_name: Symbol,
+        type_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> QualifiedRoot {
+        if self.type_def(type_name, type_span, ctx).is_none()
             && let Some(module) = self.module_named(type_name, type_span)
         {
             return QualifiedRoot::Module(module);
         }
-        let Some(type_def) = self.type_def(type_name, type_span) else {
+        let Some(type_def) = self.type_def(type_name, type_span, ctx) else {
             if self.import_failed(type_name) {
                 return QualifiedRoot::Missing;
             }
             let missing = self.interner.resolve(type_name);
             if self
-                .trait_def(type_name, type_span)
+                .trait_def(type_name, type_span, ctx)
                 .is_some_and(|trait_def| self.hir.is_drop_trait(trait_def))
             {
                 self.error(
@@ -56,7 +61,7 @@ impl Lowering<'_> {
                 .help("the compiler runs `drop` when the value goes out of scope; remove this call")
                 .emit();
             } else if self
-                .trait_def(type_name, type_span)
+                .trait_def(type_name, type_span, ctx)
                 .is_some_and(|trait_def| self.hir.is_copy_trait(trait_def))
             {
                 self.error(
@@ -112,7 +117,9 @@ impl Lowering<'_> {
                 ctx,
                 args,
             } => {
-                if let Some(kind) = self.lower_bare_variant_path(name, name_span, args.as_ref()) {
+                if let Some(kind) =
+                    self.lower_bare_variant_path(name, name_span, ctx, args.as_ref())
+                {
                     kind
                 } else {
                     match self.resolve_in(name, ctx, span) {
@@ -250,22 +257,27 @@ impl Lowering<'_> {
             AstExprKind::Struct {
                 name,
                 name_span,
+                ctx,
                 type_args,
                 fields,
-            } => self.lower_struct_literal(name, name_span, type_args.as_ref(), &fields),
+            } => self.lower_struct_literal(name, name_span, ctx, type_args.as_ref(), &fields),
             AstExprKind::Variant {
                 type_name,
                 type_span,
+                type_ctx,
                 type_args,
                 name,
                 name_span,
+                name_ctx,
                 fields,
             } => self.lower_variant_literal(
                 type_name,
                 type_span,
+                type_ctx,
                 type_args.as_ref(),
                 name,
                 name_span,
+                name_ctx,
                 &fields,
             ),
             AstExprKind::Array { elements } => ExprKind::Array {
@@ -556,7 +568,7 @@ impl Lowering<'_> {
         }
         let site = self.resolve_site(ctx);
         let resolved = self.with_resolve_site(site, |this| {
-            this.resolve_qualified_root(type_name, type_span)
+            this.resolve_qualified_root(type_name, type_span, ctx)
         });
         let type_def = match resolved {
             QualifiedRoot::Module(module) => {
@@ -1052,7 +1064,8 @@ impl Lowering<'_> {
                 if self.scopes.lookup_in(name, ctx).is_some() {
                     return None;
                 }
-                let Some(ValueRes::Variant { adt, variant, def }) = self.value_res(name, name_span)
+                let Some(ValueRes::Variant { adt, variant, def }) =
+                    self.value_res(name, name_span, ctx)
                 else {
                     return None;
                 };
@@ -1097,7 +1110,7 @@ impl Lowering<'_> {
                 ctx,
             } => {
                 let definition = self.with_resolve_site(self.resolve_site(ctx), |this| {
-                    this.type_def(type_name, type_span)
+                    this.type_def(type_name, type_span, ctx)
                 })?;
                 if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
                     self.warn_deprecated(definition, type_span);
@@ -1195,12 +1208,13 @@ impl Lowering<'_> {
         &mut self,
         name: Symbol,
         name_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
         type_args: Option<&seal_ast::GenericArgs>,
     ) -> Option<ExprKind> {
         if self.scopes.lookup(name).is_some() {
             return None;
         }
-        let ValueRes::Variant { adt, variant, def } = self.value_res(name, name_span)? else {
+        let ValueRes::Variant { adt, variant, def } = self.value_res(name, name_span, ctx)? else {
             return None;
         };
         self.warn_deprecated(adt, name_span);
@@ -2161,7 +2175,7 @@ impl Lowering<'_> {
             let (module, is_type, is_parameter) = self.with_resolve_site(site, |this| {
                 (
                     this.module_named(root, root_span),
-                    this.type_def(root, root_span).is_some(),
+                    this.type_def(root, root_span, ctx).is_some(),
                     this.generic_scope_param(root, ctx).is_some(),
                 )
             });
@@ -2422,12 +2436,13 @@ impl Lowering<'_> {
         &mut self,
         name: seal_symbol::Symbol,
         name_span: seal_span::Span,
+        ctx: seal_symbol::SyntaxContextId,
         type_args: Option<&seal_ast::GenericArgs>,
         fields: &[seal_ast::FieldInit],
     ) -> ExprKind {
         let initializers = self.lower_initializers(fields);
 
-        let Some(definition) = self.type_def(name, name_span) else {
+        let Some(definition) = self.type_def(name, name_span, ctx) else {
             if self.import_failed(name) {
                 return ExprKind::Error;
             }
@@ -2616,18 +2631,22 @@ impl Lowering<'_> {
         initializers
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_variant_literal(
         &mut self,
         type_name: Symbol,
         type_span: Span,
+        type_ctx: seal_symbol::SyntaxContextId,
         type_args: Option<&seal_ast::GenericArgs>,
         name: Symbol,
         name_span: Span,
+        name_ctx: seal_symbol::SyntaxContextId,
         fields: &[seal_ast::FieldInit],
     ) -> ExprKind {
+        let _ = name_ctx;
         let initializers = self.lower_initializers(fields);
 
-        if self.type_def(type_name, type_span).is_none()
+        if self.type_def(type_name, type_span, type_ctx).is_none()
             && let Some(module) = self.module_named(type_name, type_span)
         {
             return self.lower_module_struct_value(
@@ -2638,7 +2657,7 @@ impl Lowering<'_> {
                 initializers,
             );
         }
-        let Some(definition) = self.type_def(type_name, type_span) else {
+        let Some(definition) = self.type_def(type_name, type_span, type_ctx) else {
             if self.import_failed(type_name) {
                 return ExprKind::Error;
             }

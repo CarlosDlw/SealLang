@@ -73,9 +73,9 @@ func main() -> i32 {
 fn a_program_with_item_macros_compiles() {
     let program = r#"macro make_counter -> item {
   () => {
-    struct Counter { value: i32 }
+    struct #Counter { value: i32 }
     impl Counter { func zero() -> Counter { Counter { value: 0 } } }
-    func helper() -> i32 { 3 }
+    func #helper() -> i32 { 3 }
   }
 }
 

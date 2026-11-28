@@ -2,7 +2,7 @@
 
 use seal_def::Deprecation;
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::attribute::Attribute;
 use crate::extern_item::{ExternBlockDecl, ExternFnDecl, ExternStaticDecl};
@@ -90,6 +90,12 @@ pub struct StructDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token.
+    ///
+    /// A name written in source carries `ROOT`. A name an expansion emitted
+    /// carries that expansion's context, which is what keeps a generated
+    /// private name invisible outside the expansion that wrote it.
+    pub name_ctx: SyntaxContextId,
     /// Whether the declaration was written with `extern struct`.
     ///
     /// An external struct has the C representation: fields keep declaration
@@ -115,6 +121,8 @@ pub struct UnionDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Declared type parameters.
     pub generics: GenericParams,
     /// Bounds written after the header.
@@ -133,6 +141,8 @@ pub struct OpaqueTypeDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
 }
 
 /// A transparent type alias declared by `type Name = Type;`.
@@ -146,6 +156,8 @@ pub struct TypeAliasDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Declared type parameters.
     pub generics: GenericParams,
     /// A rejected `where` clause, retained so recovery can diagnose it.
@@ -161,6 +173,8 @@ pub struct EnumDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Declared type parameters.
     pub generics: GenericParams,
     /// Bounds written after the header.
@@ -281,6 +295,8 @@ pub struct TraitDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Declared type parameters.
     pub generics: GenericParams,
     /// Traits every implementor must also implement, in source order.
@@ -305,6 +321,8 @@ pub struct TraitMethodDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Whether the method is declared `unsafe func`.
     pub is_unsafe: bool,
     /// Declared method type parameters.
@@ -353,6 +371,8 @@ pub struct FnDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Whether the declaration is a `const func`.
     pub is_const: bool,
     /// Whether the declaration is an `unsafe func`.
@@ -380,6 +400,8 @@ pub struct ConstDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// The declared type.
     pub ty: TypeId,
     /// The constant expression.
@@ -397,6 +419,8 @@ pub struct StaticDecl {
     pub name: Symbol,
     /// The span of the name, for diagnostics that point at it.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// Whether the declaration is `static mut`.
     pub mutable: bool,
     /// The declared type.
@@ -412,6 +436,8 @@ pub struct Param {
     pub name: Symbol,
     /// The span of the name.
     pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
     /// The declared parameter type.
     pub ty: TypeId,
     /// The span from the name through the type.

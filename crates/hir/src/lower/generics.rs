@@ -891,7 +891,7 @@ impl Lowering<'_> {
         path: &TraitPath,
         self_ty: Option<TyId>,
     ) -> Option<LoweredTraitPath> {
-        let Some(trait_def) = self.trait_def(path.name, path.name_span) else {
+        let Some(trait_def) = self.trait_def(path.name, path.name_span, path.ctx) else {
             let name = self.interner.resolve(path.name);
             if self.type_exists(path.name) || self.value_exists(path.name) {
                 self.error(

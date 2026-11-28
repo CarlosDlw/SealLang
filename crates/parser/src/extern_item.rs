@@ -111,7 +111,7 @@ impl Parser<'_> {
     /// Parses `extern struct Name { fields }`.
     fn parse_extern_struct(&mut self, start: Span) -> ItemId {
         let _keyword = self.bump();
-        let (name, name_span) = self.expect_ident("a struct name");
+        let (name, name_span, name_ctx) = self.expect_name("a struct name");
         let generics = self.parse_generic_params();
         let where_clause = self.parse_where_clause();
         if !generics.is_empty() || !where_clause.predicates.is_empty() {
@@ -128,13 +128,21 @@ impl Parser<'_> {
             .help("remove the parameters and bounds; a C struct has one concrete layout")
             .emit();
         }
-        self.parse_struct_body(start, name, name_span, generics, where_clause, true)
+        self.parse_struct_body(
+            start,
+            name,
+            name_span,
+            name_ctx,
+            generics,
+            where_clause,
+            true,
+        )
     }
 
     /// Parses `extern type Name;`.
     fn parse_extern_opaque(&mut self, start: Span) -> ItemId {
         let _keyword = self.bump();
-        let (name, name_span) = self.expect_ident("an opaque type name");
+        let (name, name_span, name_ctx) = self.expect_name("an opaque type name");
         if self.at(TokenKind::Lt) {
             let generics = self.parse_generic_params();
             self.error(
@@ -158,7 +166,11 @@ impl Parser<'_> {
         }
         let span = start.cover(self.previous_span());
         self.builder.push_item_with_modifiers(
-            ItemKind::OpaqueType(OpaqueTypeDecl { name, name_span }),
+            ItemKind::OpaqueType(OpaqueTypeDecl {
+                name,
+                name_span,
+                name_ctx,
+            }),
             span,
             self.item_modifiers,
         )
@@ -228,11 +240,13 @@ impl Parser<'_> {
     }
 
     /// Parses the braced field list shared by `struct` and `extern struct`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_struct_body(
         &mut self,
         start: Span,
         name: Symbol,
         name_span: Span,
+        name_ctx: seal_symbol::SyntaxContextId,
         generics: seal_ast::GenericParams,
         where_clause: seal_ast::WhereClause,
         is_extern: bool,
@@ -243,6 +257,7 @@ impl Parser<'_> {
             ItemKind::Struct(StructDecl {
                 name,
                 name_span,
+                name_ctx,
                 is_extern,
                 generics,
                 where_clause,
@@ -428,7 +443,7 @@ impl Parser<'_> {
     /// Parses one external function declaration.
     fn parse_extern_function(&mut self, abi: Symbol, abi_span: Span, start: Span) -> ItemId {
         let _keyword = self.bump();
-        let (name, name_span) = self.expect_ident("a function name");
+        let (name, name_span, name_ctx) = self.expect_name("a function name");
 
         if self.at(TokenKind::Lt) {
             let generics = self.parse_generic_params();
@@ -455,13 +470,13 @@ impl Parser<'_> {
                 break;
             }
 
-            let (param_name, param_name_span) = self.expect_ident("a parameter name");
+            let (param_name, param_name_span, param_ctx) = self.expect_name("a parameter name");
             let _ = self.expect(TokenKind::Colon, "`:` after the parameter name");
             let ty = self.parse_type();
             let span = param_name_span.cover(self.builder.ast().ty(ty).span);
             params.push(
                 self.builder
-                    .push_param(param_name, param_name_span, ty, span),
+                    .push_param(param_name, param_name_span, param_ctx, ty, span),
             );
 
             if self.eat(TokenKind::Comma) {
@@ -538,6 +553,7 @@ impl Parser<'_> {
                 abi_span,
                 name,
                 name_span,
+                name_ctx,
                 params,
                 ret,
                 link_name,
@@ -578,7 +594,7 @@ impl Parser<'_> {
     fn parse_extern_static(&mut self, abi: Symbol, abi_span: Span, start: Span) -> ItemId {
         let _keyword = self.bump();
         let mutable = self.eat(TokenKind::Mut);
-        let (name, name_span) = self.expect_ident("a static name");
+        let (name, name_span, name_ctx) = self.expect_name("a static name");
         let _ = self.expect(TokenKind::Colon, "`:` after the static name");
         let ty: TypeId = self.parse_type();
         if !self.eat(TokenKind::Semicolon) {
@@ -599,6 +615,7 @@ impl Parser<'_> {
                 abi_span,
                 name,
                 name_span,
+                name_ctx,
                 mutable,
                 ty,
                 span,

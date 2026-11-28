@@ -142,11 +142,17 @@ impl Lowering<'_> {
     }
 
     fn lower_param(&mut self, param: seal_ast::ParamId, function: DefId) -> ParamData {
-        let (name, name_span, ty, span) = {
+        let (name, name_span, name_ctx, ty, span) = {
             let param = self.ast.param(param);
-            (param.name, param.name_span, param.ty, param.span)
+            (
+                param.name,
+                param.name_span,
+                param.name_ctx,
+                param.ty,
+                param.span,
+            )
         };
         let ty = self.lower_type(ty);
-        self.define_param(function, name, name_span, span, ty)
+        self.define_param(function, name, name_span, name_ctx, span, ty)
     }
 }

@@ -10,7 +10,7 @@ use seal_ast::{ExprId as AstExprId, GenericParams, ItemId, ItemKind, TypeId as A
 use seal_def::{DefData, DefId, DefKind};
 use seal_error_codes as codes;
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use super::{CaptureContext, Lowering};
 use crate::BodyId;
@@ -18,12 +18,14 @@ use crate::body::{Block, Body, BodyKind};
 
 impl Lowering<'_> {
     /// Registers one file-scope constant or static in the value namespace.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn collect_value(
         &mut self,
         item_id: ItemId,
         kind: DefKind,
         name: Symbol,
         name_span: Span,
+        ctx: SyntaxContextId,
         mutable: bool,
         span: Span,
     ) {
@@ -33,8 +35,9 @@ impl Lowering<'_> {
         );
         self.register_generics(definition, &GenericParams::empty(span), None, false);
         self.value_items.push((self.item_ref(item_id), definition));
+        self.reject_unspellable_name(definition, name, name_span, ctx);
 
-        if let Some(first) = self.local_value(name) {
+        if let Some(first) = self.module_name_conflict(crate::module::Namespace::Value, name, ctx) {
             self.duplicate(
                 first,
                 name_span,
@@ -45,7 +48,7 @@ impl Lowering<'_> {
                 codes::E2068,
             );
         } else {
-            self.globals.insert((self.current_module, name), definition);
+            self.insert_module_name(crate::module::Namespace::Value, name, ctx, definition);
         }
     }
 
