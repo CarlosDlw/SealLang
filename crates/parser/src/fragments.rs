@@ -640,6 +640,7 @@ impl Parser<'_> {
             if name == Symbol::EMPTY {
                 break;
             }
+            let token_ctx = self.previous_ctx;
             let args = self.parse_type_segment_args();
             end = name_span;
             if let Some(args) = &args {
@@ -648,6 +649,7 @@ impl Parser<'_> {
             segments.push(seal_ast::PathSegment {
                 name,
                 name_span,
+                ctx: token_ctx,
                 args,
             });
         }

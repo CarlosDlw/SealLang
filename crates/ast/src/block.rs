@@ -1,7 +1,7 @@
 //! Blocks, statements, and `let` bindings.
 
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::id::{BlockId, ExprId, PatternId, StmtId, TypeId};
 use crate::item::{ConstDecl, StaticDecl};
@@ -93,12 +93,26 @@ pub enum ForSource {
 }
 
 /// A `let` binding.
+/// The name a `let` binds, with the span and context it was written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BindingName {
+    /// The bound name.
+    pub name: Symbol,
+    /// The span of the name.
+    pub name_span: Span,
+    /// The syntax context the name was written in.
+    pub ctx: SyntaxContextId,
+}
+
+/// A `let` binding statement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LetStmt {
     /// The bound name.
     pub name: Symbol,
     /// The span of the name.
     pub name_span: Span,
+    /// The syntax context the name was written in.
+    pub ctx: SyntaxContextId,
     /// Whether the binding was declared `mut` and can be reassigned.
     pub mutable: bool,
     /// The optional type annotation.

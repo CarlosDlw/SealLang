@@ -97,32 +97,73 @@ fn a_pattern_macro_expands_in_a_match_arm() {
 #[test]
 fn a_statement_macro_splices_its_statements_into_the_block() {
     let source = "macro two_values -> stmt { () => { let a = 1; let b = 2; } }\n\
-                  func main() -> i32 { two_values!(); a + b }";
+                  func main() -> i32 { two_values!(); 0 }";
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
     assert_eq!(
         hir.block(main.root).statements.len(),
         2,
-        "the block receives both declarations"
+        "both declarations are spliced into the block"
     );
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(&hir, main)).kind, ExprKind::Lit(_)));
 }
 
 #[test]
-fn a_statement_macro_in_a_nested_block_stays_inside_it() {
+fn a_statement_macro_binding_is_private_to_the_template() {
     let source = "macro one -> stmt { () => { let inner = 1; } }\n\
                   func main() -> i32 { { one!(); inner } }";
-    let (fixture, hir) = lower_clean(source);
+    let fixture = Fixture::new(source);
+    let hir = fixture.lower();
 
+    // The declaration lands in the block, but it was written by the template,
+    // so a caller's `inner` does not see it.
+    fixture.expect("E2002", "cannot find `inner` in this scope");
     let (_, main) = function(&fixture, &hir, "main");
     let ExprKind::Block(block) = &hir.expr(tail(&hir, main)).kind else {
         panic!("the tail is a block");
     };
     assert_eq!(hir.block(*block).statements.len(), 1);
+}
+
+#[test]
+fn a_capture_keeps_the_callers_binding_despite_a_template_binding() {
+    // The template binds `tmp` in its own context and then splices the captured
+    // `tmp`. The capture was written at the call site, so it must name the
+    // caller's binding, not the template's.
+    let source = "macro with_tmp -> expr { ($value:expr) => { let tmp = 99; $value } }\n\
+                  func main() -> i32 { let tmp = 1; let pair = (with_tmp!(tmp), tmp); 0 }";
+    let (fixture, hir) = lower_clean(source);
+
+    let (_, main) = function(&fixture, &hir, "main");
+    let statement = hir
+        .block(main.root)
+        .statements
+        .get(1)
+        .copied()
+        .expect("the pair binding is the second statement");
+    let StmtKind::Let { init, .. } = &hir.stmt(statement).kind else {
+        panic!("the statement is a let");
+    };
+    let ExprKind::Tuple { elements } = &hir.expr(init.expect("an initializer")).kind else {
+        panic!("the initializer is a tuple");
+    };
+    let ExprKind::Block(block) = &hir.expr(elements[0]).kind else {
+        panic!("the expanded template is a block");
+    };
+    let Res::Local(from_expansion) = path_res(
+        &hir,
+        hir.block(*block).tail.expect("the capture is the tail"),
+    ) else {
+        panic!("the captured reference is a local");
+    };
+    let Res::Local(from_call_site) = path_res(&hir, elements[1]) else {
+        panic!("the call-site reference is a local");
+    };
+    assert_eq!(
+        from_expansion, from_call_site,
+        "both references must name the caller's binding"
+    );
 }
 
 #[test]

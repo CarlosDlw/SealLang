@@ -194,6 +194,7 @@ impl Parser<'_> {
         let keyword = self.bump();
         let mutable = self.eat(TokenKind::Mut);
         let (name, name_span) = self.expect_ident("a binding name");
+        let name_ctx = self.previous_ctx;
         let ty = if self.eat(TokenKind::Colon) {
             Some(self.parse_type())
         } else {
@@ -227,8 +228,17 @@ impl Parser<'_> {
         }
 
         let span = keyword.span.cover(self.previous_span());
-        self.builder
-            .push_let(span, name, name_span, mutable, ty, init)
+        self.builder.push_let(
+            span,
+            seal_ast::BindingName {
+                name,
+                name_span,
+                ctx: name_ctx,
+            },
+            mutable,
+            ty,
+            init,
+        )
     }
 
     /// Parses a block-scope `const` declaration.

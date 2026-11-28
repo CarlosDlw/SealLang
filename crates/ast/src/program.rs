@@ -5,7 +5,7 @@ use seal_span::Span;
 use seal_symbol::Symbol;
 
 use crate::attribute::Attribute;
-use crate::block::{Block, LetStmt, Stmt, StmtKind};
+use crate::block::{BindingName, Block, LetStmt, Stmt, StmtKind};
 use crate::cfg::{CfgExpr, CfgExprKind};
 use crate::expr::{Expr, ExprKind};
 use crate::generics::{Bound, GenericParamDecl};
@@ -590,19 +590,28 @@ impl AstBuilder {
     }
 
     /// Adds a `let` statement and returns its ID.
+    /// Pushes a `let` statement.
+    ///
+    /// `name` carries the bound name with its span and context, because a
+    /// binding introduced by an expansion lives in the definition's context.
     pub fn push_let(
         &mut self,
         span: Span,
-        name: Symbol,
-        name_span: Span,
+        name: BindingName,
         mutable: bool,
         ty: Option<TypeId>,
         init: Option<ExprId>,
     ) -> StmtId {
+        let BindingName {
+            name,
+            name_span,
+            ctx,
+        } = name;
         self.ast.stmts.push(Stmt {
             kind: StmtKind::Let(LetStmt {
                 name,
                 name_span,
+                ctx,
                 mutable,
                 ty,
                 init,

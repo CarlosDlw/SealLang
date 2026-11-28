@@ -31,12 +31,13 @@ impl Lowering<'_> {
             AstExprKind::Path {
                 name,
                 name_span,
+                ctx,
                 args,
             } => {
                 if let Some(kind) = self.lower_bare_variant_path(name, name_span, args.as_ref()) {
                     kind
                 } else {
-                    match self.resolve(name, span) {
+                    match self.resolve_in(name, ctx, span) {
                         Some(res) => {
                             let expected = match res {
                                 crate::Res::Function(function)
@@ -1011,9 +1012,10 @@ impl Lowering<'_> {
             AstExprKind::Path {
                 name,
                 name_span,
+                ctx,
                 args: type_args,
             } => {
-                if self.scopes.lookup(name).is_some() {
+                if self.scopes.lookup_in(name, ctx).is_some() {
                     return None;
                 }
                 let Some(ValueRes::Variant { adt, variant, def }) = self.value_res(name, name_span)
@@ -1629,6 +1631,7 @@ impl Lowering<'_> {
                 AstExprKind::Path {
                     name,
                     name_span,
+                    ctx: _,
                     args: None,
                 } => {
                     path.push(OffsetSelector::Named {

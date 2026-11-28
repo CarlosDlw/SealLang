@@ -30,7 +30,7 @@ impl Lowering<'_> {
                     self.function,
                     binding.mutable,
                 ));
-                self.scopes.insert(binding.name, local);
+                self.scopes.insert_in(binding.name, binding.ctx, local);
                 StmtKind::Let { local, ty, init }
             }
             AstStmtKind::Const(declaration) => {

@@ -5,7 +5,7 @@
 //! every delimiter and name was written.
 
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::id::{BoundId, GenericParamId, TypeId};
 
@@ -127,6 +127,11 @@ pub struct PathSegment {
     pub name: Symbol,
     /// The span of the name.
     pub name_span: Span,
+    /// The syntax context the segment was written in.
+    ///
+    /// A token a macro emitted carries the definition's context, so the same
+    /// spelling in a template and at the call site can name different bindings.
+    pub ctx: SyntaxContextId,
     /// Explicit arguments written on this segment, if any.
     pub args: Option<GenericArgs>,
 }

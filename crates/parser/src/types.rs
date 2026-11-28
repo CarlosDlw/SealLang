@@ -181,6 +181,7 @@ impl Parser<'_> {
                         if name == Symbol::EMPTY {
                             break;
                         }
+                        let segment_ctx = self.previous_ctx;
                         let args = self.parse_type_segment_args();
                         end = name_span;
                         if let Some(args) = &args {
@@ -189,6 +190,7 @@ impl Parser<'_> {
                         segments.push(PathSegment {
                             name,
                             name_span,
+                            ctx: segment_ctx,
                             args,
                         });
                     }

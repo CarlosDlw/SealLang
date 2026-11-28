@@ -1,7 +1,7 @@
 //! Expressions, operators, and literals.
 
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::generics::{GenericArgs, PathSegment};
 use crate::id::{BlockId, ExprId, PatternId, TypeId};
@@ -245,6 +245,8 @@ pub enum ExprKind {
         name: Symbol,
         /// The span of the name.
         name_span: Span,
+        /// The syntax context the name was written in.
+        ctx: SyntaxContextId,
         /// Explicit arguments written as `name::<...>`.
         args: Option<GenericArgs>,
     },

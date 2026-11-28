@@ -567,8 +567,20 @@ impl<'a> Lowering<'a> {
     /// Inside a closure body, a name that belongs to an enclosing body becomes a
     /// capture. The innermost closure always receives the capture; outer closures
     /// receive it too when the value has to travel through their environments.
-    pub(super) fn resolve(&mut self, name: Symbol, span: Span) -> Option<Res> {
-        if let Some(definition) = self.scopes.lookup(name) {
+    /// Resolves a name written in `ctx` against the local scopes, then the
+    /// module namespaces.
+    ///
+    /// The context decides which local bindings are in scope: a name a macro
+    /// emitted has the definition's context and never sees a caller's binding,
+    /// while a captured reference keeps the caller's context and never sees a
+    /// binding the template introduced. Module namespaces are context-free.
+    pub(super) fn resolve_in(
+        &mut self,
+        name: Symbol,
+        ctx: seal_symbol::SyntaxContextId,
+        span: Span,
+    ) -> Option<Res> {
+        if let Some(definition) = self.scopes.lookup_in(name, ctx) {
             if let Some(barrier) = &self.capture {
                 let parent = self.hir.definitions().get(definition).parent;
                 if parent.is_some_and(|parent| barrier.forbids(parent)) {

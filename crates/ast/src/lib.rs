@@ -39,7 +39,7 @@ pub use attribute::{
     Attribute, AttributeArg, AttributeArgs, AttributePath, AttributePathSegment, AttributeValue,
     AttributeValueKind,
 };
-pub use block::{Block, ForSource, LetStmt, Stmt, StmtKind};
+pub use block::{BindingName, Block, ForSource, LetStmt, Stmt, StmtKind};
 pub use cfg::{CfgCmpOp, CfgExpr, CfgExprKind, CfgLiteral};
 pub use expr::{
     AssignOp, BinaryOp, ClosureParam, Expr, ExprKind, FieldInit, Literal, UnaryOp, UpdateOp,

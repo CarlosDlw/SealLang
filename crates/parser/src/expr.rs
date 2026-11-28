@@ -777,10 +777,12 @@ impl Parser<'_> {
                 span,
             );
         }
+        let first_ctx = self.previous_ctx;
         let first_args = self.parse_segment_args();
         let mut segments = vec![PathSegment {
             name: first,
             name_span: first_span,
+            ctx: first_ctx,
             args: first_args,
         }];
         while self.eat(TokenKind::ColonColon) {
@@ -788,10 +790,12 @@ impl Parser<'_> {
             if segment == Symbol::EMPTY {
                 break;
             }
+            let segment_ctx = self.previous_ctx;
             let args = self.parse_segment_args();
             segments.push(PathSegment {
                 name: segment,
                 name_span: segment_span,
+                ctx: segment_ctx,
                 args,
             });
         }
@@ -912,10 +916,12 @@ impl Parser<'_> {
     ) -> ExprId {
         let end = args.as_ref().map_or(name_span, |args| args.span);
         let span = name_span.cover(end);
+        let ctx = self.previous_ctx;
         self.builder.push_expr(
             ExprKind::Path {
                 name,
                 name_span,
+                ctx,
                 args,
             },
             span,
