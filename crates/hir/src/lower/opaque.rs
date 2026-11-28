@@ -12,7 +12,7 @@ impl Lowering<'_> {
     pub(super) fn lower_opaque_types(&mut self) {
         let items = self.opaque_items.clone();
         for (item, definition) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::OpaqueType(declaration) = &self.ast.item(item_id).kind else {
                 continue;

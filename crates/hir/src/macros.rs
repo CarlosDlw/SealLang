@@ -64,4 +64,8 @@ pub struct ExpansionRecord {
     pub trace: TraceId,
     /// What the call produced.
     pub kind: MacroKind,
+    /// The fingerprint of the argument tokens the call passed, ignoring spans
+    /// and contexts. Two calls with the same macro and the same arguments are
+    /// the same step of an expansion chain.
+    pub arguments: seal_hash::Fingerprint,
 }

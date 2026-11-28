@@ -13,7 +13,7 @@ impl Lowering<'_> {
     pub(super) fn lower_structs(&mut self) {
         let items = self.struct_items.clone();
         for (item, definition) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let (declaration, span) = {
                 let item = self.ast.item(item_id);

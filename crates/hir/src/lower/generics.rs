@@ -106,7 +106,7 @@ impl Lowering<'_> {
             .insert_generics(Generics::new(owner, parent, declared));
         self.pending_defaults.push(super::PendingDefault {
             owner,
-            file: self.current_file,
+            unit: self.current_unit,
             params: params.clone(),
         });
     }
@@ -145,7 +145,7 @@ impl Lowering<'_> {
     ) {
         self.pending_bounds.push(super::PendingBounds {
             owner,
-            file: self.current_file,
+            unit: self.current_unit,
             params: params.clone(),
             supertraits: supertraits.to_vec(),
             where_clause: where_clause.clone(),
@@ -172,7 +172,7 @@ impl Lowering<'_> {
         let pending = std::mem::take(&mut self.pending_defaults);
         self.default_decls.clear();
         for entry in &pending {
-            let ast = &self.files[entry.file].ast;
+            let ast = self.files[entry.unit].ast.clone();
             for (position, declaration_id) in entry.params.params.iter().enumerate() {
                 let declaration = ast.generic_param(*declaration_id);
                 let Some(default) = declaration.default else {
@@ -181,7 +181,7 @@ impl Lowering<'_> {
                 self.default_decls.insert(
                     (entry.owner, position),
                     super::DefaultDecl {
-                        file: entry.file,
+                        unit: entry.unit,
                         ty: default,
                     },
                 );
@@ -219,7 +219,7 @@ impl Lowering<'_> {
             _ => "declaration",
         };
         let owner_name = self.hir.definitions().name(entry.owner);
-        let ast = &self.files[entry.file].ast;
+        let ast = self.files[entry.unit].ast.clone();
         for declaration_id in &entry.params.params {
             let declaration = ast.generic_param(*declaration_id);
             let Some(default) = declaration.default else {
@@ -247,7 +247,7 @@ impl Lowering<'_> {
     /// Defaults must form a suffix, so every parameter after the first default
     /// also needs a default. `T, U = i32` is legal; `T = i32, U` is not.
     fn report_default_order(&mut self, entry: &super::PendingDefault) {
-        let ast = &self.files[entry.file].ast;
+        let ast = self.files[entry.unit].ast.clone();
         let mut first_default = None;
         for (position, declaration_id) in entry.params.params.iter().enumerate() {
             if ast.generic_param(*declaration_id).default.is_some() {
@@ -302,7 +302,7 @@ impl Lowering<'_> {
         }
         let declaration = self.default_decls.get(&(owner, position)).copied()?;
         let key = (owner, position);
-        let span = self.files[declaration.file].ast.ty(declaration.ty).span;
+        let span = self.files[declaration.unit].ast.ty(declaration.ty).span;
 
         if let Some(start) = self.default_stack.iter().position(|entry| *entry == key) {
             let current = self.describe_default(key);
@@ -326,12 +326,12 @@ impl Lowering<'_> {
         }
 
         self.default_stack.push(key);
-        let previous_file = self.current_file;
-        self.enter_file(declaration.file);
+        let previous_unit = self.current_unit;
+        self.enter_unit(declaration.unit);
         let levels = self.push_generic_scope(owner);
         let lowered = self.lower_type(declaration.ty);
         self.pop_generic_scope(levels);
-        self.enter_file(previous_file);
+        self.enter_unit(previous_unit);
         self.default_stack.pop();
 
         if let Some(offender) = self.default_forward_reference(owner, index, lowered) {
@@ -409,14 +409,14 @@ impl Lowering<'_> {
 
     fn lower_owner_bounds(&mut self, pending: &super::PendingBounds) {
         let owner = pending.owner;
-        let previous_file = self.current_file;
-        self.enter_file(pending.file);
+        let previous_unit = self.current_unit;
+        self.enter_unit(pending.unit);
         let levels = self.push_generic_scope(owner);
         let saved = self.self_ty;
 
         let Some(mut generics) = self.hir.generics(owner) else {
             self.pop_generic_scope(levels);
-            self.enter_file(previous_file);
+            self.enter_unit(previous_unit);
             return;
         };
         if let Some(self_ty) = pending.self_ty {
@@ -536,7 +536,7 @@ impl Lowering<'_> {
 
         self.self_ty = saved;
         self.pop_generic_scope(levels);
-        self.enter_file(previous_file);
+        self.enter_unit(previous_unit);
     }
 
     fn lower_bound_ids(
@@ -1064,7 +1064,7 @@ impl Lowering<'_> {
     pub(super) fn build_trait_definitions(&mut self) {
         let traits = self.trait_items.clone();
         for (item, trait_def) in traits {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let Some(generics) = self.hir.generics(trait_def) else {
                 continue;
             };

@@ -16,13 +16,22 @@ use super::Lowering;
 impl Lowering<'_> {
     /// Validates every declaration's attributes and records the typed values.
     pub(super) fn lower_attributes(&mut self) {
-        for index in 0..self.files.len() {
-            self.enter_file(index);
-            let ast = self.files[index].ast;
-            for &item_id in ast.program().items() {
-                if let Some(target) = top_level_target(ast, item_id) {
-                    self.lower_item(ast, index, item_id, target);
-                }
+        for unit in 0..self.files.len() {
+            self.lower_unit_attributes(unit);
+        }
+    }
+
+    /// Validates the attributes of one unit's declarations.
+    ///
+    /// Item expansion calls this for the unit it appended, before filtering the
+    /// unit's items by `cfg`, so a generated `@test` or `@cfg` is honored
+    /// exactly like a source one.
+    pub(super) fn lower_unit_attributes(&mut self, unit: usize) {
+        self.enter_unit(unit);
+        let ast = self.files[unit].ast.clone();
+        for &item_id in ast.program().items() {
+            if let Some(target) = top_level_target(&ast, item_id) {
+                self.lower_item(&ast, unit, item_id, target);
             }
         }
     }
@@ -38,9 +47,9 @@ impl Lowering<'_> {
     }
 
     /// Returns the typed configuration condition on an item.
-    pub(super) fn typed_cfg(&self, file: usize, item_id: ItemId) -> Option<seal_ast::CfgExprId> {
+    pub(super) fn typed_cfg(&self, unit: usize, item_id: ItemId) -> Option<seal_ast::CfgExprId> {
         self.item_attributes
-            .get(&(file, item_id))?
+            .get(&(unit, item_id))?
             .iter()
             .find_map(|attribute| match attribute.kind {
                 AttributeKind::Cfg(condition) => Some(condition),
@@ -51,7 +60,7 @@ impl Lowering<'_> {
     /// Returns the declared deprecation for a field, including `@deprecated`.
     pub(super) fn field_deprecation(&self, field: FieldDeclId) -> Option<seal_def::Deprecation> {
         self.field_attributes
-            .get(&(self.current_file, field))
+            .get(&(self.current_unit, field))
             .and_then(|attributes| {
                 attributes
                     .iter()
@@ -69,7 +78,7 @@ impl Lowering<'_> {
         variant: VariantDeclId,
     ) -> Option<seal_def::Deprecation> {
         self.variant_attributes
-            .get(&(self.current_file, variant))
+            .get(&(self.current_unit, variant))
             .and_then(|attributes| {
                 attributes
                     .iter()
@@ -84,12 +93,12 @@ impl Lowering<'_> {
     /// Returns the span of the first typed attribute matching `predicate`.
     pub(super) fn item_attribute_span(
         &self,
-        file: usize,
+        unit: usize,
         item_id: ItemId,
         predicate: impl Fn(&AttributeKind) -> bool,
     ) -> Option<seal_span::Span> {
         self.item_attributes
-            .get(&(file, item_id))?
+            .get(&(unit, item_id))?
             .iter()
             .find(|attribute| predicate(&attribute.kind))
             .map(|attribute| attribute.span)
@@ -97,12 +106,12 @@ impl Lowering<'_> {
 
     fn has_item_attribute(
         &self,
-        file: usize,
+        unit: usize,
         item_id: ItemId,
         predicate: impl Fn(&AttributeKind) -> bool,
     ) -> bool {
         self.item_attributes
-            .get(&(file, item_id))
+            .get(&(unit, item_id))
             .is_some_and(|attributes| {
                 attributes
                     .iter()
@@ -112,7 +121,7 @@ impl Lowering<'_> {
 
     /// Attaches validated field attributes to `def`.
     pub(super) fn attach_field_attributes(&mut self, def: seal_def::DefId, id: FieldDeclId) {
-        let Some(attributes) = self.field_attributes.get(&(self.current_file, id)).cloned() else {
+        let Some(attributes) = self.field_attributes.get(&(self.current_unit, id)).cloned() else {
             return;
         };
         self.hir.insert_attributes(def, attributes);
@@ -122,7 +131,7 @@ impl Lowering<'_> {
     pub(super) fn attach_variant_attributes(&mut self, def: seal_def::DefId, id: VariantDeclId) {
         let Some(attributes) = self
             .variant_attributes
-            .get(&(self.current_file, id))
+            .get(&(self.current_unit, id))
             .cloned()
         else {
             return;
@@ -130,7 +139,7 @@ impl Lowering<'_> {
         self.hir.insert_attributes(def, attributes);
     }
 
-    fn lower_item(&mut self, ast: &Ast, file: usize, item_id: ItemId, target: AttributeTarget) {
+    fn lower_item(&mut self, ast: &Ast, unit: usize, item_id: ItemId, target: AttributeTarget) {
         let item = ast.item(item_id);
         let attributes = item.attributes.clone();
         let modifiers = item.modifiers;
@@ -146,40 +155,40 @@ impl Lowering<'_> {
         };
         self.check_attribute_conflicts(modifiers, legacy_deprecated, &typed);
         if !typed.is_empty() {
-            self.item_attributes.insert((file, item_id), typed);
+            self.item_attributes.insert((unit, item_id), typed);
         }
 
         let kind = item.kind.clone();
         match kind {
             ItemKind::Struct(declaration) => {
                 for field in declaration.fields {
-                    self.lower_field(ast, file, field);
+                    self.lower_field(ast, unit, field);
                 }
             }
             ItemKind::Union(declaration) => {
                 for field in declaration.fields {
-                    self.lower_field(ast, file, field);
+                    self.lower_field(ast, unit, field);
                 }
             }
             ItemKind::Enum(declaration) => {
                 for variant in declaration.variants {
-                    self.lower_variant(ast, file, variant);
+                    self.lower_variant(ast, unit, variant);
                 }
             }
             ItemKind::Impl(declaration) => {
                 for function in declaration.functions {
-                    self.lower_item(ast, file, function, AttributeTarget::ImplFunction);
+                    self.lower_item(ast, unit, function, AttributeTarget::ImplFunction);
                 }
                 for assoc in declaration.assoc_types {
-                    self.lower_item(ast, file, assoc, AttributeTarget::AssociatedType);
+                    self.lower_item(ast, unit, assoc, AttributeTarget::AssociatedType);
                 }
             }
             ItemKind::Trait(declaration) => {
                 for method in declaration.methods {
-                    self.lower_item(ast, file, method, AttributeTarget::TraitMethod);
+                    self.lower_item(ast, unit, method, AttributeTarget::TraitMethod);
                 }
                 for assoc in declaration.assoc_types {
-                    self.lower_item(ast, file, assoc, AttributeTarget::AssociatedType);
+                    self.lower_item(ast, unit, assoc, AttributeTarget::AssociatedType);
                 }
             }
             ItemKind::Macro(_) | ItemKind::MacroCall(_) => {}
@@ -191,7 +200,7 @@ impl Lowering<'_> {
                         }
                         _ => continue,
                     };
-                    self.lower_item(ast, file, member, target);
+                    self.lower_item(ast, unit, member, target);
                 }
             }
             ItemKind::Module(_)
@@ -209,7 +218,7 @@ impl Lowering<'_> {
         }
     }
 
-    fn lower_field(&mut self, ast: &Ast, file: usize, field_id: FieldDeclId) {
+    fn lower_field(&mut self, ast: &Ast, unit: usize, field_id: FieldDeclId) {
         let field = ast.field(field_id);
         let validation = seal_attributes::validate(
             &field.attributes,
@@ -222,11 +231,11 @@ impl Lowering<'_> {
         self.check_legacy_deprecation_conflict(field.deprecated, &validation.attributes);
         if !validation.attributes.is_empty() {
             self.field_attributes
-                .insert((file, field_id), validation.attributes);
+                .insert((unit, field_id), validation.attributes);
         }
     }
 
-    fn lower_variant(&mut self, ast: &Ast, file: usize, variant_id: VariantDeclId) {
+    fn lower_variant(&mut self, ast: &Ast, unit: usize, variant_id: VariantDeclId) {
         let variant = ast.variant(variant_id);
         let validation = seal_attributes::validate(
             &variant.attributes,
@@ -239,11 +248,11 @@ impl Lowering<'_> {
         self.check_legacy_deprecation_conflict(variant.deprecated, &validation.attributes);
         if !validation.attributes.is_empty() {
             self.variant_attributes
-                .insert((file, variant_id), validation.attributes);
+                .insert((unit, variant_id), validation.attributes);
         }
         if let VariantFieldList::Named(fields) = &variant.fields {
             for &field in fields {
-                self.lower_field(ast, file, field);
+                self.lower_field(ast, unit, field);
             }
         }
     }

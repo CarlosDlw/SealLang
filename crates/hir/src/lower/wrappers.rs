@@ -22,7 +22,7 @@ impl Lowering<'_> {
     pub(super) fn mark_compiler_wrappers(&mut self) {
         let items = self.struct_items.clone();
         for (item, definition) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             if self
                 .hir
                 .compiler_wrapper(definition, self.interner)

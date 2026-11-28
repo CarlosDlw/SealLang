@@ -92,6 +92,7 @@ mod expr;
 mod externs;
 mod generics;
 mod imports;
+mod item_calls;
 mod items;
 mod macros;
 mod object_safety;
@@ -113,19 +114,30 @@ mod wrappers;
 pub(crate) use closure::CaptureContext;
 pub(crate) use types::intern_primitives;
 
-/// One parsed file and the module it contributes to.
-pub(crate) struct AstFile<'a> {
+/// One tree that contributes items to a module.
+///
+/// A source file is one unit. An item-position expansion appends one more unit
+/// to the invocation's module, so the items it produces are lowered like any
+/// other items of that module while keeping their own tree. The file is the one
+/// whose imports and diagnostics the unit uses; a generated unit shares the
+/// invocation's file, because the call sits there.
+pub(crate) struct AstUnit<'a> {
+    /// The position of the unit's file among the plan's files.
+    pub(crate) file_index: usize,
     pub(crate) file: FileId,
-    pub(crate) ast: &'a Ast,
+    pub(crate) ast: ast_ref::AstRef<'a>,
     pub(crate) module: ModuleId,
     pub(crate) package: PackageId,
     pub(crate) instance: PackageInstanceId,
+    /// The call that produced the unit, as `(unit, item, index among the
+    /// call's units)`. `None` for a source file.
+    pub(crate) origin: Option<(usize, ItemId, usize)>,
 }
 
-/// A top-level item together with the file that declares it.
+/// A top-level item together with the unit that declares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ItemRef {
-    pub(crate) file: usize,
+    pub(crate) unit: usize,
     pub(crate) id: ItemId,
 }
 
@@ -182,27 +194,47 @@ fn lower_plan(
     graph.resolve_deferred_exposures(dcx, interner);
     graph.preludes = prelude::resolve_preludes(plan, &graph, dcx, interner);
     let imports = imports::resolve_imports(&graph, asts, dcx, interner);
-    let files: Vec<AstFile<'_>> = asts
+    let files: Vec<AstUnit<'_>> = asts
         .iter()
-        .map(|(file, ast)| {
+        .enumerate()
+        .map(|(index, (file, ast))| {
             let module = graph.file_module[file];
             let package = graph.file_package[file];
-            AstFile {
+            AstUnit {
+                file_index: index,
                 file: *file,
-                ast,
+                ast: ast_ref::AstRef::borrowed(ast),
                 module,
                 package,
                 instance: graph.packages[package].instance,
+                origin: None,
             }
         })
         .collect();
-    Lowering::new(&files, graph, imports, plan.primary, dcx, interner, ty_ctxt).run()
+    Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt).run()
 }
 
 /// One lowering pass over every file of a package plan.
 pub(crate) struct Lowering<'a> {
-    pub(super) files: &'a [AstFile<'a>],
+    /// Every tree that contributes items, in append order. Item expansion
+    /// appends one unit per call, so this vector grows before bodies are read.
+    pub(super) files: Vec<AstUnit<'a>>,
+    /// Item calls that already produced a unit, so a round never expands one
+    /// twice. A call that failed or deferred is marked when its outcome is
+    /// final.
+    expanded_item_calls: FxHashSet<(usize, ItemId)>,
+    /// The expansion each item call produced, keyed by its item. The parent
+    /// chain of a nested call reads it to detect recursion.
+    item_call_expansions: FxHashMap<(usize, ItemId), ItemExpansion>,
+    /// The module tree and item name table. Item expansion appends a unit's
+    /// names here, so a later round resolves a generated item through the same
+    /// lookups a source item uses.
+    pub(super) graph: crate::module::ModuleGraph,
     pub(super) ast: ast_ref::AstRef<'a>,
+    /// The position of the unit being lowered among `files`.
+    pub(super) current_unit: usize,
+    /// The position of the unit's file among the plan's files; imports are
+    /// looked up by it. Several units share one file when a call produced them.
     pub(super) current_file: usize,
     pub(super) current_module: ModuleId,
     pub(super) current_package: PackageId,
@@ -300,7 +332,10 @@ pub(crate) struct Lowering<'a> {
     self_ty: Option<TyId>,
     function: Option<DefId>,
     loop_depth: usize,
-    /// Validated attributes of top-level, impl, trait, and extern items.
+    /// Validated attributes of item `(unit, item)`.
+    ///
+    /// The key is the unit, not the file: an expansion appends a second tree
+    /// that shares the invocation's file, so item ids alone would collide.
     item_attributes: FxHashMap<(usize, ItemId), Vec<Attribute>>,
     /// Validated attributes of named fields.
     field_attributes: FxHashMap<(usize, FieldDeclId), Vec<Attribute>>,
@@ -322,8 +357,8 @@ pub(crate) struct Lowering<'a> {
 /// One owner's bounds waiting for every type definition to be collected.
 struct PendingBounds {
     owner: DefId,
-    /// The file that owns `params` and the bound IDs.
-    file: usize,
+    /// The unit that owns `params` and the bound IDs.
+    unit: usize,
     params: GenericParams,
     supertraits: Vec<seal_ast::TraitPath>,
     where_clause: seal_ast::WhereClause,
@@ -333,21 +368,34 @@ struct PendingBounds {
 /// One owner's generic list waiting for its defaults to be lowered.
 struct PendingDefault {
     owner: DefId,
-    /// The file that owns `params` and the default type IDs.
-    file: usize,
+    /// The unit that owns `params` and the default type IDs.
+    unit: usize,
     params: GenericParams,
+}
+
+/// The expansion one item call produced.
+#[derive(Clone, Copy)]
+struct ItemExpansion {
+    /// The macro that matched the call.
+    definition: DefId,
+    /// The argument token fingerprint, which makes two calls to the same macro
+    /// with different arguments distinct steps of a chain.
+    arguments: seal_hash::Fingerprint,
+    /// The trace allocated for the expansion, the parent of any call the unit
+    /// itself contains.
+    trace: seal_expand::TraceId,
 }
 
 /// One declared default and the file that owns its syntax.
 #[derive(Clone, Copy)]
 struct DefaultDecl {
-    file: usize,
+    unit: usize,
     ty: AstTypeId,
 }
 
 impl<'a> Lowering<'a> {
     fn new(
-        files: &'a [AstFile<'a>],
+        files: Vec<AstUnit<'a>>,
         graph: crate::module::ModuleGraph,
         imports: Vec<ImportTable>,
         primary_package: PackageId,
@@ -358,17 +406,17 @@ impl<'a> Lowering<'a> {
         let imports_by_file: FxHashMap<FileId, ImportTable> = files
             .iter()
             .zip(imports.iter())
-            .map(|(file, table)| (file.file, table.clone()))
+            .map(|(unit, table)| (unit.file, table.clone()))
             .collect();
         let mut hir = Hir::empty(ty_ctxt, interner);
         hir.install_graph(
-            graph.modules,
-            graph.packages,
-            graph.file_module,
-            graph.api,
-            graph.children,
-            graph.exports,
-            graph.preludes,
+            graph.modules.clone(),
+            graph.packages.clone(),
+            graph.file_module.clone(),
+            graph.api.clone(),
+            graph.children.clone(),
+            graph.exports.clone(),
+            graph.preludes.clone(),
             imports_by_file,
             primary_package,
         );
@@ -399,9 +447,14 @@ impl<'a> Lowering<'a> {
         let first = &files[0];
         let (module, package, instance) = (first.module, first.package, first.instance);
         let import_count = imports.len();
+        let ast = files[0].ast.clone();
         Self {
             files,
-            ast: ast_ref::AstRef::borrowed(files[0].ast),
+            expanded_item_calls: FxHashSet::default(),
+            item_call_expansions: FxHashMap::default(),
+            graph,
+            ast,
+            current_unit: 0,
             current_file: 0,
             current_module: module,
             current_package: package,
@@ -473,6 +526,9 @@ impl<'a> Lowering<'a> {
     fn run(mut self) -> Hir {
         self.lower_attributes();
         self.collect_items();
+        // Item calls append units before any body is lowered, so a generated
+        // declaration is indistinguishable from a source one afterwards.
+        self.expand_item_calls();
         self.collect_extern_items();
         self.lower_pending_defaults();
         self.collect_impls();
@@ -552,13 +608,14 @@ impl<'a> Lowering<'a> {
     }
 
     /// Switches the pass to one file and its module.
-    pub(super) fn enter_file(&mut self, index: usize) {
-        self.current_file = index;
-        self.ast = ast_ref::AstRef::borrowed(self.files[index].ast);
-        let file = &self.files[index];
-        self.current_module = file.module;
-        self.current_package = file.package;
-        self.current_instance = file.instance;
+    pub(super) fn enter_unit(&mut self, index: usize) {
+        let unit = &self.files[index];
+        self.current_unit = index;
+        self.current_file = unit.file_index;
+        self.current_module = unit.module;
+        self.current_package = unit.package;
+        self.current_instance = unit.instance;
+        self.ast = unit.ast.clone();
     }
 
     /// Returns the site of the source currently being lowered.
@@ -630,59 +687,95 @@ impl<'a> Lowering<'a> {
         result
     }
 
-    /// Returns one file's tree without changing the current file.
-    pub(super) fn ast_of(&self, item: ItemRef) -> &'a Ast {
-        self.files[item.file].ast
+    /// Returns one item's tree without changing the current unit.
+    ///
+    /// The reference may own a fragment's tree, so it is cloned: a borrow of
+    /// `self` would end as soon as the caller mutates the pass.
+    pub(super) fn ast_of(&self, item: ItemRef) -> ast_ref::AstRef<'a> {
+        self.files[item.unit].ast.clone()
     }
 
     /// Returns whether the item's `cfg` condition is active in this instance.
     pub(super) fn item_enabled(&self, item_id: ItemId) -> bool {
-        let modifiers = self.ast.item(item_id).modifiers;
-        let cfg = &self.hir.package(self.current_package).cfg;
-        let has_test_attribute = self.has_test_attribute(self.current_file, item_id);
-        let has_bench_attribute = self.has_bench_attribute(self.current_file, item_id);
-        // `@test` and `@bench` are configuration gates: the item exists only in
-        // the matching harness build, so normal builds never type-check or
-        // generate test bodies.
+        self.item_visible(self.current_unit, item_id)
+    }
+
+    /// Returns every top-level item, in lowering order.
+    pub(super) fn top_level_items(&self) -> Vec<ItemRef> {
+        let mut children: FxHashMap<(usize, ItemId), Vec<usize>> = FxHashMap::default();
+        for (unit, source) in self.files.iter().enumerate() {
+            if let Some((parent, item, _)) = source.origin {
+                children.entry((parent, item)).or_default().push(unit);
+            }
+        }
+        let mut items = Vec::new();
+        for (unit, source) in self.files.iter().enumerate() {
+            if source.origin.is_none() {
+                self.push_unit_items(unit, &children, &mut items);
+            }
+        }
+        items
+    }
+
+    /// Returns the items one unit contributes, without its expansions.
+    ///
+    /// A generated unit is collected on its own when it is appended, so it is
+    /// not read again from the invocation's tree.
+    pub(super) fn unit_items(&self, unit: usize) -> Vec<ItemRef> {
+        self.files[unit]
+            .ast
+            .program()
+            .items()
+            .iter()
+            .filter(|id| self.item_visible(unit, **id))
+            .map(|id| ItemRef { unit, id: *id })
+            .collect()
+    }
+
+    /// Appends one unit's items, expanding a call's units in place.
+    ///
+    /// This is the item order the plan calls "append after the call site": a
+    /// generated declaration is lowered immediately after the item that
+    /// produced it, and a nested call recurses depth first. `ItemRef` identity
+    /// never changes, so the order is stable across rounds.
+    fn push_unit_items(
+        &self,
+        unit: usize,
+        children: &FxHashMap<(usize, ItemId), Vec<usize>>,
+        items: &mut Vec<ItemRef>,
+    ) {
+        for id in self.files[unit].ast.program().items() {
+            let id = *id;
+            if !self.item_visible(unit, id) {
+                continue;
+            }
+            items.push(ItemRef { unit, id });
+            for child in children.get(&(unit, id)).into_iter().flatten() {
+                self.push_unit_items(*child, children, items);
+            }
+        }
+    }
+
+    /// Returns whether the item exists in the build of the unit's package.
+    ///
+    /// Only `@cfg`, `@test`, and `@bench` remove an item; every other attribute
+    /// is validated later and cannot change its existence.
+    pub(super) fn item_visible(&self, unit: usize, id: ItemId) -> bool {
+        let source = &self.files[unit];
+        let cfg = &self.hir.package(source.package).cfg;
+        if !crate::cfg::module_enabled(&source.ast, cfg, self.interner) {
+            return false;
+        }
+        let modifiers = source.ast.item(id).modifiers;
+        let has_test_attribute = self.has_test_attribute(unit, id);
+        let has_bench_attribute = self.has_bench_attribute(unit, id);
         if (has_test_attribute && !cfg.test)
             || ((modifiers.is_bench || has_bench_attribute) && !cfg.bench)
         {
             return false;
         }
-        let condition = self.typed_cfg(self.current_file, item_id).or(modifiers.cfg);
-        let Some(condition) = condition else {
-            return true;
-        };
-        cfg.evaluate(&self.ast, condition, self.interner)
-    }
-
-    /// Returns every top-level item of every file, in file order.
-    pub(super) fn top_level_items(&self) -> Vec<ItemRef> {
-        let mut items = Vec::new();
-        for (file, source) in self.files.iter().enumerate() {
-            let cfg = &self.hir.package(source.package).cfg;
-            if !crate::cfg::module_enabled(source.ast, cfg, self.interner) {
-                continue;
-            }
-            for &id in source.ast.program().items() {
-                let modifiers = source.ast.item(id).modifiers;
-                let has_test_attribute = self.has_test_attribute(file, id);
-                let has_bench_attribute = self.has_bench_attribute(file, id);
-                if (has_test_attribute && !cfg.test)
-                    || ((modifiers.is_bench || has_bench_attribute) && !cfg.bench)
-                {
-                    continue;
-                }
-                let condition = self.typed_cfg(file, id).or(modifiers.cfg);
-                if condition
-                    .is_some_and(|condition| !cfg.evaluate(source.ast, condition, self.interner))
-                {
-                    continue;
-                }
-                items.push(ItemRef { file, id });
-            }
-        }
-        items
+        let condition = self.typed_cfg(unit, id).or(modifiers.cfg);
+        !condition.is_some_and(|condition| !cfg.evaluate(&source.ast, condition, self.interner))
     }
 
     /// Resolves a name against the local scopes, then the module namespaces.
@@ -1587,7 +1680,7 @@ impl<'a> Lowering<'a> {
     ) {
         let first_span = self.hir.definitions().get(first).name_span;
         let first_file = self.hir.definitions().file(first);
-        let file = self.files[self.current_file].file;
+        let file = self.files[self.current_unit].file;
         let code = if first_file.is_some_and(|first_file| first_file != file) {
             codes::E2083
         } else {
@@ -1604,7 +1697,7 @@ impl<'a> Lowering<'a> {
         data.package = self.current_package;
         data.instance = self.current_instance;
         data.module = self.current_module;
-        data.file = Some(self.files[self.current_file].file);
+        data.file = Some(self.files[self.current_unit].file);
         self.hir.define(data)
     }
 
@@ -1614,7 +1707,7 @@ impl<'a> Lowering<'a> {
         let definition = self.define(data);
         let attributes = self
             .item_attributes
-            .get(&(self.current_file, item_id))
+            .get(&(self.current_unit, item_id))
             .cloned()
             .unwrap_or_default();
         let is_test_attribute = attributes
@@ -1716,7 +1809,7 @@ impl<'a> Lowering<'a> {
     /// Returns the item reference of a definition declared in the current file.
     pub(super) fn item_ref(&self, id: ItemId) -> ItemRef {
         ItemRef {
-            file: self.current_file,
+            unit: self.current_unit,
             id,
         }
     }

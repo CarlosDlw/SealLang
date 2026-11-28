@@ -2064,6 +2064,49 @@ needs a name to resolve; `#` before a keyword, `_`, a literal, or punctuation ha
 no referent.\n\nWrite `#name` with an identifier, or `#self` for the caller's receiver.",
 };
 
+/// A generated public name is not writable by the call site.
+///
+/// Names a template introduces carry the definition's expansion context, so
+/// code outside the macro cannot spell them. An item that code outside the
+/// macro must reach therefore needs a caller-visible name: a capture written
+/// with `#name`, or an identifier template written in backticks. A `public` or
+/// `internal` declaration with a hygienic name is unreachable from its own
+/// module, which is almost never what the macro meant.
+///
+/// Write the name as `#name` (caller spelling) or as a backtick template, or
+/// make the declaration private to the expansion.
+pub const E2242: ErrorCode = ErrorCode {
+    code: "E2242",
+    title: "a generated public name is not caller-visible",
+    explanation: "\
+`#name` is the caller escape inside a macro template: it resolves `name` in the
+caller's scope. A name written literally in a template belongs to the macro's
+own expansion and is invisible to the code around the call.\n\nAn item that code outside the macro must reach therefore needs a caller-visible
+name: a capture written with `#name`, or an identifier template written in
+backticks. A `public` or `internal` declaration with a hygienic name is
+unreachable from its own module, which is almost never what the macro meant.\n\nWrite the name as `#name` or as a backtick template, or make the declaration
+private to the expansion.",
+};
+
+/// A macro generated a `module` declaration.
+///
+/// The module tree, module identifiers, and the per-file import tables are built
+/// from source before any call expands. A module produced by a call would have
+/// no identifier and would silently change the meaning of every path that names
+/// it, so the compiler rejects it instead of half-supporting it.
+///
+/// Declare the module in source and generate its items from the call, or
+/// generate items whose names come from captures.
+pub const E2243: ErrorCode = ErrorCode {
+    code: "E2243",
+    title: "a macro cannot generate a module",
+    explanation: "\
+The module tree is built from source before any item call expands. A module
+produced by a call would have no module identifier, and every path that names it
+would resolve against a tree that does not contain it.\n\nDeclare the module in source and let the call generate its items, or generate
+the items in the invoking module.",
+};
+
 // E2113 remains reserved. The variant and glob codes are registered with their
 // explanations before the phase that emits each one, so the catalogue and
 // allocation order stay stable across the phased implementation.
@@ -5795,30 +5838,30 @@ pub static ALL: &[ErrorCode] = &[
     E2098, E2099, E2100, E2101, E2102, E2103, E2104, E2105, E2106, E2107, E2108, E2109, E2110,
     E2111, E2112, E2114, E2115, E2116, E2117, E2118, E2119, E2120, E2121, E2122, E2123, E2200,
     E2201, E2202, E2203, E2204, E2205, E2206, E2207, E2208, E2209, E2210, E2220, E2221, E2222,
-    E2223, E2224, E2225, E2226, E2228, E2240, E2241, E3001, E3002, E3003, E3004, E3005, E3006,
-    E3007, E3008, E3009, E3010, E3011, E3012, E3013, E3014, E3015, E3016, E3017, E3018, E3019,
-    E3020, E3021, E3022, E3023, E3024, E3025, E3026, E3027, E3028, E3029, E3030, E3031, E3032,
-    E3033, E3034, E3035, E3036, E3037, E3038, E3039, E3040, E3041, E3042, E3043, E3044, E3045,
-    E3046, E3047, E3048, E3049, E3050, E3051, E3052, E3053, E3054, E3055, E3056, E3057, E3058,
-    E3059, E3060, E3062, E3063, E3064, E3065, E3066, E3067, E3068, E3069, E3070, E3071, E3072,
-    E3073, E3074, E3075, E3076, E3077, E3078, E3080, E3081, E3082, E3083, E3084, E3085, E3086,
-    E3087, E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097, E3098, E3099,
-    E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110, E3111, E3112,
-    E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123, E3124, E3125,
-    E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136, E3137, E4001,
-    E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014,
-    E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027,
-    E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004,
-    E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001,
-    E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001,
-    E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014,
-    E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032,
-    E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045,
-    E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086,
-    E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099,
-    E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112,
-    E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132,
-    E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E2223, E2224, E2225, E2226, E2228, E2240, E2241, E2242, E2243, E3001, E3002, E3003, E3004,
+    E3005, E3006, E3007, E3008, E3009, E3010, E3011, E3012, E3013, E3014, E3015, E3016, E3017,
+    E3018, E3019, E3020, E3021, E3022, E3023, E3024, E3025, E3026, E3027, E3028, E3029, E3030,
+    E3031, E3032, E3033, E3034, E3035, E3036, E3037, E3038, E3039, E3040, E3041, E3042, E3043,
+    E3044, E3045, E3046, E3047, E3048, E3049, E3050, E3051, E3052, E3053, E3054, E3055, E3056,
+    E3057, E3058, E3059, E3060, E3062, E3063, E3064, E3065, E3066, E3067, E3068, E3069, E3070,
+    E3071, E3072, E3073, E3074, E3075, E3076, E3077, E3078, E3080, E3081, E3082, E3083, E3084,
+    E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097,
+    E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110,
+    E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
+    E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136,
+    E3137, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012,
+    E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025,
+    E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002,
+    E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015,
+    E5016, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007,
+    E7008, E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012,
+    E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030,
+    E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043,
+    E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084,
+    E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097,
+    E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110,
+    E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130,
+    E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -6271,7 +6314,8 @@ mod tests {
                 "E2109", "E2110", "E2111", "E2112", "E2114", "E2115", "E2116", "E2117", "E2118",
                 "E2119", "E2120", "E2121", "E2122", "E2123", "E2200", "E2201", "E2202", "E2203",
                 "E2204", "E2205", "E2206", "E2207", "E2208", "E2209", "E2210", "E2220", "E2221",
-                "E2222", "E2223", "E2224", "E2225", "E2226", "E2228", "E2240", "E2241",
+                "E2222", "E2223", "E2224", "E2225", "E2226", "E2228", "E2240", "E2241", "E2242",
+                "E2243",
             ]
         );
         // Module, API, and prelude codes are allocated in order. Codes are

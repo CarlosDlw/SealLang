@@ -61,33 +61,45 @@ impl<'a> Lowering<'a> {
     /// a module path is resolved, then looks the last segment up in that module,
     /// including the module's public re-exports.
     fn resolve_macro(&mut self, call: &MacroCall) -> Option<DefId> {
+        let resolved = self.macro_binding(call, true);
+        if resolved.is_none() {
+            self.report_unresolved_macro(call.bang_span, &call.path);
+        }
+        resolved
+    }
+
+    /// Resolves the macro a call names, optionally reporting a missing module
+    /// prefix.
+    ///
+    /// Item expansion resolves quietly because a name that does not exist yet
+    /// may be produced by a later round; the fixed point reports at the end.
+    pub(super) fn macro_binding(&mut self, call: &MacroCall, report: bool) -> Option<DefId> {
         let path = &call.path;
         let ctx = path.segments.last().unwrap_or(&path.root).ctx;
         let site = self.resolve_site(ctx);
-        let resolved = self.with_resolve_site(site, |this| {
+        self.with_resolve_site(site, |this| {
             if path.segments.is_empty() {
-                this.macro_def_lookup(path.root.name, path.root.name_span, true)
-            } else {
-                let segments: Vec<_> = path.iter().collect();
-                // The prefix names modules; the last segment names the macro.
-                let (first, rest) = segments.split_first()?;
-                let (last, prefix) = rest.split_last()?;
-                // The first segment names a module, a package alias, or an
-                // imported module; the rest name child modules of it.
-                let mut module = this.resolve_root_module(first.name, first.name_span);
-                for segment in prefix {
-                    module = module.and_then(|module| this.hir.child_module(module, segment.name));
-                }
-                module.and_then(|module| {
-                    this.module_item(module, last.name, Namespace::Macro)
-                        .map(|(definition, _)| definition)
-                })
+                return this.macro_def_lookup(path.root.name, path.root.name_span, report);
             }
-        });
-        if resolved.is_none() {
-            self.report_unresolved_macro(call.bang_span, path);
-        }
-        resolved
+            let segments: Vec<_> = path.iter().collect();
+            // The prefix names modules; the last segment names the macro.
+            let (first, rest) = segments.split_first()?;
+            let (last, prefix) = rest.split_last()?;
+            // The first segment names a module, a package alias, or an
+            // imported module; the rest name child modules of it.
+            let mut module = if report {
+                this.resolve_root_module(first.name, first.name_span)
+            } else {
+                this.quiet_root_module(first.name)
+            };
+            for segment in prefix {
+                module = module.and_then(|module| this.hir.child_module(module, segment.name));
+            }
+            module.and_then(|module| {
+                this.module_item(module, last.name, Namespace::Macro)
+                    .map(|(definition, _)| definition)
+            })
+        })
     }
 
     /// Expands `call` and returns the parsed fragment together with the trace
@@ -176,6 +188,7 @@ impl<'a> Lowering<'a> {
             mark: expansion.mark,
             trace: expansion.trace,
             kind: expected,
+            arguments: fingerprint,
         });
         let fragment = parse_fragment(
             FragmentKind::of_macro(expected),
@@ -210,7 +223,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Reports `E2226` with the call order of the cycle.
-    fn report_expansion_cycle(&mut self, chain: &[DefId], span: Span) {
+    pub(super) fn report_expansion_cycle(&mut self, chain: &[DefId], span: Span) {
         let names: Vec<String> = chain
             .iter()
             .map(|def| {
@@ -333,7 +346,7 @@ struct ExpandedFragment {
 ///
 /// The engine records the same fingerprint on its trace, so cycle detection and
 /// the trace agree on what "the same arguments" means.
-fn argument_fingerprint(arguments: &[TokenTree]) -> seal_hash::Fingerprint {
+pub(super) fn argument_fingerprint(arguments: &[TokenTree]) -> seal_hash::Fingerprint {
     let tokens = seal_expand::flatten(arguments);
     seal_expand::argument_fingerprint(&seal_expand::Input::new(tokens))
 }

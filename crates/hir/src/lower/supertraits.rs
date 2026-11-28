@@ -67,7 +67,7 @@ impl Lowering<'_> {
         let copy = self.hir.copy_trait();
         let traits = self.trait_items.clone();
         for (item, trait_def) in traits {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let supertraits = match &self.ast.item(item_id).kind {
                 ItemKind::Trait(declaration) => declaration.supertraits.clone(),

@@ -323,6 +323,36 @@ impl Lowering<'_> {
         None
     }
 
+    /// Resolves a module prefix without reporting a failure.
+    ///
+    /// Item expansion retries a call whose prefix does not exist yet, because a
+    /// later round may generate the module binding. Only modules count here; a
+    /// glob ambiguity and a visibility failure are left to the reporting
+    /// resolution, which runs once the fixed point has settled.
+    pub(super) fn quiet_root_module(&mut self, root: Symbol) -> Option<ModuleId> {
+        let package = self.current_package;
+        let root_module = self.hir.package(package).root;
+        if self.interner.resolve(root) == "root" {
+            return Some(root_module);
+        }
+        if let Some(module) = self.hir.child_module(root_module, root) {
+            return Some(module);
+        }
+        if let Some(table) = self.imports.get(self.current_file) {
+            if let Some(binding) = table.get(root) {
+                if let crate::module::ImportTarget::Module { module } = binding.target {
+                    return Some(module);
+                }
+            }
+        }
+        self.hir
+            .package(package)
+            .dependencies
+            .iter()
+            .find(|dependency| dependency.alias == root)
+            .map(|dependency| self.hir.package(dependency.package).root)
+    }
+
     fn module_if_reachable(&mut self, module: ModuleId, span: Span) -> Option<ModuleId> {
         self.module_reachable(module, span).then_some(module)
     }

@@ -383,7 +383,8 @@ impl Lowering<'_> {
         else {
             return;
         };
-        let ItemKind::Trait(declaration) = &self.ast_of(*item).item(item.id).kind else {
+        let ast = self.ast_of(*item);
+        let ItemKind::Trait(declaration) = &ast.item(item.id).kind else {
             return;
         };
         for (slot, path) in declaration.supertraits.iter().enumerate() {

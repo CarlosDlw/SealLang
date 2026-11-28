@@ -17,7 +17,7 @@ impl Lowering<'_> {
     pub(super) fn lower_unions(&mut self) {
         let items = self.union_items.clone();
         for (item, definition) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let (declaration, span) = {
                 let item = self.ast.item(item_id);
@@ -112,7 +112,7 @@ impl Lowering<'_> {
     pub(super) fn validate_union_field_drops(&mut self) {
         let items = self.union_items.clone();
         for (item, definition) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let Some(adt) = self.hir.adt(definition) else {
                 continue;
             };

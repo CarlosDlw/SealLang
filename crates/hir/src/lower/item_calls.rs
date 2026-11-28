@@ -1,0 +1,323 @@
+//! Item-position macro calls and the fixed point that appends their units.
+//!
+//! A call in item position is not an expression: it produces declarations that
+//! belong to the invoking module, after the call itself. Expansion therefore
+//! runs before any body is lowered and never mutates the source trees. Each
+//! successful call appends one unit to [`Lowering::files`], the unit's own
+//! declarations are collected immediately, and a round only ends when no
+//! call made progress. A call that names a macro which does not exist yet stays
+//! pending, because a later call in the same round may generate that macro.
+//!
+//! The order of units is append order, and [`Lowering::top_level_items`]
+//! interleaves a unit's items after the call that produced it. That keeps the
+//! item order stable across rounds: a call's declarations never move once
+//! appended.
+
+use seal_ast::{Ast, ItemKind, MacroCall, MacroKind};
+use seal_def::DefId;
+use seal_error_codes as codes;
+use seal_expand::{Limits, TraceId};
+use seal_hash::Fingerprint;
+
+use super::ast_ref::AstRef;
+use super::{AstUnit, ItemRef, Lowering};
+
+/// What happened to one item call in the current round.
+enum Outcome {
+    /// The call produced a unit, a diagnostic, or was skipped for good.
+    Done,
+    /// The call names no macro yet and may resolve after another call.
+    Deferred,
+}
+
+impl Lowering<'_> {
+    /// Expands every item-position call to a fixed point.
+    ///
+    /// Calls are visited in item order, once each. A round that expands nothing
+    /// ends the loop: the pending calls are reported as unknown macros, because
+    /// no later round can name a macro they name. The round limit is the outer
+    /// guard against a chain that keeps generating new calls without repeating
+    /// a step, which is `E2226`.
+    pub(super) fn expand_item_calls(&mut self) {
+        let limit = Limits::LANGUAGE.rounds;
+        let mut round = 1;
+        loop {
+            let calls = self.unexpanded_item_calls();
+            if calls.is_empty() {
+                break;
+            }
+            let mut progress = false;
+            let mut deferred = Vec::new();
+            for call in calls {
+                match self.expand_item_call(call) {
+                    Outcome::Done => progress = true,
+                    Outcome::Deferred => deferred.push(call),
+                }
+            }
+            if !progress {
+                for call in deferred {
+                    self.report_pending_item_call(call);
+                }
+                break;
+            }
+            if round >= limit {
+                if let Some(call) = self.unexpanded_item_calls().first().copied() {
+                    self.report_round_limit(call, limit);
+                }
+                break;
+            }
+            round += 1;
+        }
+    }
+
+    /// Returns the calls that have no final outcome yet, in item order.
+    fn unexpanded_item_calls(&self) -> Vec<ItemRef> {
+        self.top_level_items()
+            .into_iter()
+            .filter(|item| self.is_item_call(*item))
+            .filter(|item| !self.expanded_item_calls.contains(&(item.unit, item.id)))
+            .collect()
+    }
+
+    /// Returns whether the item is a macro call in item position.
+    fn is_item_call(&self, item: ItemRef) -> bool {
+        let ast = self.files[item.unit].ast.clone();
+        matches!(ast.item(item.id).kind, ItemKind::MacroCall(_))
+    }
+
+    /// Expands one item call, or leaves it pending for the next round.
+    fn expand_item_call(&mut self, item: ItemRef) -> Outcome {
+        self.enter_unit(item.unit);
+        let ast = self.files[item.unit].ast.clone();
+        let ItemKind::MacroCall(call) = &ast.item(item.id).kind else {
+            return Outcome::Done;
+        };
+        let call = call.clone();
+        if !self.item_enabled(item.id) {
+            // A disabled call is not expanded and does not defer: the `cfg`
+            // decision is final for this build.
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        let Some(definition) = self.macro_binding(&call, false) else {
+            return Outcome::Deferred;
+        };
+        let Some(macro_def) = self.hir.macro_def(definition).cloned() else {
+            // The declaration failed to compile and already reported why. The
+            // call does not repeat that diagnostic.
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        };
+        if macro_def.kind != MacroKind::Item {
+            let message = format!(
+                "a `{}` macro cannot be used in item position",
+                macro_def.kind.as_str()
+            );
+            self.error(codes::E2221, call.bang_span, message)
+                .help("this position needs a `-> item` macro; declare it with `-> item`")
+                .emit();
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        let arguments: &[seal_ast::TokenTree] = match &call.args {
+            seal_ast::TokenTree::Group { tokens, .. } => tokens,
+            single => std::slice::from_ref(single),
+        };
+        let fingerprint = super::macros::argument_fingerprint(arguments);
+        let chain = self.item_call_chain(item.unit);
+        if let Some(start) = chain
+            .iter()
+            .position(|(def, arguments)| *def == definition && *arguments == fingerprint)
+        {
+            let mut cycle: Vec<DefId> = chain[start..].iter().map(|(def, _)| *def).collect();
+            cycle.push(definition);
+            self.report_expansion_cycle(&cycle, call.path.span);
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        if chain.len() >= Limits::LANGUAGE.expansion_depth {
+            let limit = Limits::LANGUAGE.expansion_depth;
+            self.error(
+                codes::E2224,
+                call.path.span,
+                format!("macro expansion is nested more than {limit} levels deep"),
+            )
+            .help("split the macro into smaller ones, or stop the recursion with another rule")
+            .emit();
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        self.warn_deprecated(definition, call.path.span);
+        let parent = self.item_call_trace(item.unit);
+        let mut budget = seal_expand::Budget::new(Limits::LANGUAGE);
+        let caller_ctx = call.path.segments.last().unwrap_or(&call.path.root).ctx;
+        let expansion = self.expander.expand(
+            &macro_def.definition,
+            arguments,
+            caller_ctx,
+            call.span,
+            parent,
+            &mut budget,
+        );
+        let expansion = match expansion {
+            Ok(expansion) => expansion,
+            Err(error) => {
+                self.error(error.code(), error.span(), error.message())
+                    .emit();
+                self.expanded_item_calls.insert((item.unit, item.id));
+                return Outcome::Done;
+            }
+        };
+        self.hir.push_expansion(crate::ExpansionRecord {
+            definition,
+            call_span: call.span,
+            ctx: expansion.ctx,
+            mark: expansion.mark,
+            trace: expansion.trace,
+            kind: MacroKind::Item,
+            arguments: fingerprint,
+        });
+        let fragment = seal_parser::parse_fragment(
+            seal_parser::FragmentKind::Items,
+            &expansion.tokens,
+            self.dcx,
+            self.interner,
+        );
+        if let Some(module) = self.generated_module(&fragment.ast) {
+            self.error(codes::E2243, module, "a macro cannot generate a module")
+                .help(
+                    "declare the module in source; an item macro may generate items, \
+                 implementations, and macros inside the invoking module",
+                )
+                .emit();
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        self.append_generated_unit(item, fragment.ast, definition, fingerprint, expansion.trace);
+        Outcome::Done
+    }
+
+    /// Returns the span of a module declaration in a generated fragment.
+    ///
+    /// The module tree is built once from source, so a generated `module` has
+    /// no id to join and would silently change the meaning of every path that
+    /// names it. It is rejected instead of half-supported.
+    fn generated_module(&self, ast: &Ast) -> Option<seal_span::Span> {
+        ast.program()
+            .items()
+            .iter()
+            .find(|id| matches!(ast.item(**id).kind, ItemKind::Module(_)))
+            .map(|id| ast.item(*id).span)
+    }
+
+    /// Appends the unit one call produced and collects its declarations.
+    fn append_generated_unit(
+        &mut self,
+        item: ItemRef,
+        ast: Ast,
+        definition: DefId,
+        arguments: Fingerprint,
+        trace: TraceId,
+    ) {
+        let invocation = &self.files[item.unit];
+        let (file_index, file, module, package, instance) = (
+            invocation.file_index,
+            invocation.file,
+            invocation.module,
+            invocation.package,
+            invocation.instance,
+        );
+        let index = self
+            .files
+            .iter()
+            .filter(|unit| {
+                unit.origin
+                    .is_some_and(|origin| origin.0 == item.unit && origin.1 == item.id)
+            })
+            .count();
+        let unit = self.files.len();
+        self.files.push(AstUnit {
+            file_index,
+            file,
+            ast: AstRef::owned(ast),
+            module,
+            package,
+            instance,
+            origin: Some((item.unit, item.id, index)),
+        });
+        self.item_call_expansions.insert(
+            (item.unit, item.id),
+            super::ItemExpansion {
+                definition,
+                arguments,
+                trace,
+            },
+        );
+        self.expanded_item_calls.insert((item.unit, item.id));
+        // The unit's attributes are validated before its items are filtered by
+        // `cfg`, so a generated `@test` or `@cfg` behaves like a source one.
+        self.lower_unit_attributes(unit);
+        let generated = self.files[unit].ast.clone();
+        let cfg = self.hir.package(package).cfg.clone();
+        self.graph
+            .collect_item_names(module, &generated, &cfg, self.interner);
+        let items = self.unit_items(unit);
+        self.collect_items_of(&items);
+    }
+
+    /// Returns the resolved expansions that produced `unit`, outermost first.
+    ///
+    /// A unit records the call it came from, so the chain is the parent chain of
+    /// the expansion that is about to run. A repeated `(macro, arguments)` pair
+    /// on it is recursion that would never end.
+    fn item_call_chain(&self, unit: usize) -> Vec<(DefId, Fingerprint)> {
+        let mut frames = Vec::new();
+        let mut current = self.files[unit]
+            .origin
+            .map(|(parent, item, _)| (parent, item));
+        while let Some((parent, item)) = current {
+            let Some(expansion) = self.item_call_expansions.get(&(parent, item)) else {
+                break;
+            };
+            frames.push((expansion.definition, expansion.arguments));
+            current = self.files[parent]
+                .origin
+                .map(|(ancestor, item, _)| (ancestor, item));
+        }
+        frames.reverse();
+        frames
+    }
+
+    /// Returns the trace of the expansion that produced `unit`.
+    fn item_call_trace(&self, unit: usize) -> Option<TraceId> {
+        let (parent, item, _) = self.files[unit].origin?;
+        Some(self.item_call_expansions.get(&(parent, item))?.trace)
+    }
+
+    /// Reports a call that no round could resolve.
+    fn report_pending_item_call(&mut self, item: ItemRef) {
+        self.enter_unit(item.unit);
+        let ast = self.files[item.unit].ast.clone();
+        let ItemKind::MacroCall(call) = &ast.item(item.id).kind else {
+            return;
+        };
+        let call: MacroCall = call.clone();
+        self.report_unresolved_macro(call.bang_span, &call.path);
+    }
+
+    /// Reports that the fixed point did not settle within the round limit.
+    fn report_round_limit(&mut self, item: ItemRef, limit: usize) {
+        self.enter_unit(item.unit);
+        let ast = self.files[item.unit].ast.clone();
+        let ItemKind::MacroCall(call) = &ast.item(item.id).kind else {
+            return;
+        };
+        self.error(
+            codes::E2226,
+            call.bang_span,
+            format!("item macro expansion did not settle after {limit} rounds"),
+        )
+        .help("make each call generate a different item, or stop the chain with a `cfg` or a rule")
+        .emit();
+    }
+}

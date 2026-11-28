@@ -22,7 +22,7 @@ impl Lowering<'_> {
     pub(super) fn lower_type_aliases(&mut self) {
         let items = self.type_alias_items.clone();
         for (item, definition) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let span = self.ast.item(item.id).span;
             let _ = self.ensure_type_alias_target(definition, span);
         }
@@ -81,12 +81,12 @@ impl Lowering<'_> {
         definition: DefId,
         use_span: Span,
     ) -> TyId {
-        let previous_file = self.current_file;
-        self.enter_file(item.file);
+        let previous_unit = self.current_unit;
+        self.enter_unit(item.unit);
         let declaration = match &self.ast.item(item.id).kind {
             ItemKind::TypeAlias(declaration) => declaration.clone(),
             _ => {
-                self.enter_file(previous_file);
+                self.enter_unit(previous_unit);
                 return self.hir.ty_ctxt_mut().error_ty();
             }
         };
@@ -95,7 +95,7 @@ impl Lowering<'_> {
         let target = self.lower_type(declaration.ty);
         self.pop_generic_scope(levels);
         self.type_alias_stack.pop();
-        self.enter_file(previous_file);
+        self.enter_unit(previous_unit);
         self.hir.insert_type_alias(definition, target);
         let _ = use_span;
         target

@@ -53,7 +53,7 @@ impl Lowering<'_> {
     pub(super) fn lower_value_bodies(&mut self) {
         let items = self.value_items.clone();
         for (item, definition) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let (ty, init, kind) = match &self.ast.item(item_id).kind {
                 ItemKind::Const(declaration) => (declaration.ty, declaration.init, BodyKind::Const),

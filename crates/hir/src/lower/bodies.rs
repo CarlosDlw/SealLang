@@ -18,7 +18,7 @@ impl Lowering<'_> {
     pub(super) fn lower_bodies(&mut self) {
         let items = self.function_items.clone();
         for (item, function) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let (ret, params, body, is_const, is_unsafe) = {
                 let item = self.ast.item(item_id);
@@ -58,7 +58,7 @@ impl Lowering<'_> {
     pub(super) fn lower_trait_bodies(&mut self) {
         let items = self.trait_method_items.clone();
         for (item, method) in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let (ret, params, body, is_unsafe) = {
                 let item = self.ast.item(item_id);

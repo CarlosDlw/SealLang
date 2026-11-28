@@ -1031,7 +1031,12 @@ impl ModuleGraph {
     }
 
     /// Records every top-level item's namespace and visibility.
-    fn collect_item_names(
+    /// Adds the names one tree declares to its module's item table.
+    ///
+    /// The build calls this for every source file. Item expansion calls it for
+    /// each unit it appends, so a generated name joins the same table a source
+    /// name uses and a later round resolves it through the ordinary lookups.
+    pub(crate) fn collect_item_names(
         &mut self,
         module: ModuleId,
         ast: &seal_ast::Ast,

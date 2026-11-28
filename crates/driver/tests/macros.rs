@@ -70,6 +70,32 @@ func main() -> i32 {
 }
 
 #[test]
+fn a_program_with_item_macros_compiles() {
+    let program = r#"macro make_counter -> item {
+  () => {
+    struct Counter { value: i32 }
+    impl Counter { func zero() -> Counter { Counter { value: 0 } } }
+    func helper() -> i32 { 3 }
+  }
+}
+
+make_counter!();
+
+func main() -> i32 {
+  let counter = Counter::zero();
+  counter.value + helper()
+}
+"#;
+
+    let output = SourceFile::new("item-macro-expansion", program).check();
+    assert!(
+        output.status.success(),
+        "the driver rejected a valid item macro program:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn an_unknown_macro_reports_e2220() {
     reject(
         "macro-unknown",

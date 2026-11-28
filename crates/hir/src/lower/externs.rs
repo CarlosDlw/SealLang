@@ -37,7 +37,7 @@ impl Lowering<'_> {
     pub(super) fn collect_extern_items(&mut self) {
         let items = self.top_level_items();
         for item in items {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             match self.ast.item(item_id).kind.clone() {
                 ItemKind::ExternFunc(declaration) => {
@@ -78,7 +78,7 @@ impl Lowering<'_> {
     pub(super) fn lower_extern_declarations(&mut self) {
         let functions = self.extern_function_items.clone();
         for (item, definition) in functions {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::ExternFunc(declaration) = self.ast.item(item_id).kind.clone() else {
                 continue;
@@ -114,7 +114,7 @@ impl Lowering<'_> {
 
         let statics = self.extern_static_items.clone();
         for (item, definition) in statics {
-            self.enter_file(item.file);
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::ExternStatic(declaration) = self.ast.item(item_id).kind.clone() else {
                 continue;

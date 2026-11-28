@@ -58,7 +58,7 @@ pub(super) struct PendingImplAssoc {
     /// The implementation the definitions belong to.
     pub(super) impl_def: DefId,
     /// The file that owns the definition syntax.
-    pub(super) file: usize,
+    pub(super) unit: usize,
     /// The trait the implementation provides.
     pub(super) trait_ref: TraitRef,
     /// The type that plays the role of `Self`.
@@ -109,12 +109,20 @@ impl Lowering<'_> {
     /// `Point::new` needs the impl registry to be complete, so bodies are
     /// lowered only after every pass.
     pub(super) fn collect_items(&mut self) {
+        let items = self.top_level_items();
+        self.collect_items_of(&items);
+    }
+
+    /// Creates definitions for the given items.
+    ///
+    /// Item expansion appends a unit and then calls this with the unit's items,
+    /// so a generated declaration is defined before the next round resolves the
+    /// calls that follow it.
+    pub(super) fn collect_items_of(&mut self, items: &[ItemRef]) {
         // `Module` and `Use` are syntax only here: the module graph already
         // consumed them, and every collection loop below skips them.
-        let items = self.top_level_items();
-
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Struct(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -123,8 +131,8 @@ impl Lowering<'_> {
             self.collect_struct(item_id, declaration.name, declaration.name_span, span);
         }
 
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Union(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -133,8 +141,8 @@ impl Lowering<'_> {
             self.collect_union(item_id, declaration.name, declaration.name_span, span);
         }
 
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::OpaqueType(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -143,8 +151,8 @@ impl Lowering<'_> {
             self.collect_opaque_type(item_id, declaration.name, declaration.name_span, span);
         }
 
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Enum(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -153,8 +161,8 @@ impl Lowering<'_> {
             self.collect_enum(item_id, declaration.name, declaration.name_span, span);
         }
 
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::TypeAlias(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -163,8 +171,8 @@ impl Lowering<'_> {
             self.collect_type_alias(item_id, declaration.name, declaration.name_span, span);
         }
 
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Trait(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -173,8 +181,8 @@ impl Lowering<'_> {
             self.collect_trait(item_id, declaration.name, declaration.name_span, span);
         }
 
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Func(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -183,8 +191,8 @@ impl Lowering<'_> {
             self.collect_function(item_id, declaration.name, declaration.name_span, span);
         }
 
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let (kind, name, name_span, mutable, span) = match &self.ast.item(item_id).kind {
                 ItemKind::Const(declaration) => (
@@ -206,8 +214,8 @@ impl Lowering<'_> {
             self.collect_value(item_id, kind, name, name_span, mutable, span);
         }
 
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Macro(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -245,7 +253,7 @@ impl Lowering<'_> {
             DefData::new(DefKind::Macro, name, name_span, span, None, false),
         );
         self.macros.insert(key, definition);
-        let file = self.files[self.current_file].file;
+        let file = self.files[self.current_unit].file;
         let def_site = self.expander.intern_def_site(seal_expand::DefSite::new(
             self.current_package.index(),
             self.current_instance.index(),
@@ -324,8 +332,8 @@ impl Lowering<'_> {
     /// collection would read the default before its semantic type exists.
     pub(super) fn collect_impls(&mut self) {
         let items = self.top_level_items();
-        for item in &items {
-            self.enter_file(item.file);
+        for item in items {
+            self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Impl(declaration) = &self.ast.item(item_id).kind else {
                 continue;
@@ -1090,7 +1098,7 @@ impl Lowering<'_> {
                 let entries = self.collect_impl_assoc_types(declaration, header_bindings);
                 self.pending_assoc_defs.push(PendingImplAssoc {
                     impl_def,
-                    file: self.current_file,
+                    unit: self.current_unit,
                     trait_ref,
                     self_ty,
                     entries,
@@ -1232,7 +1240,7 @@ impl Lowering<'_> {
     }
 
     fn lower_one_impl_assoc_types(&mut self, implementation: PendingImplAssoc) {
-        self.enter_file(implementation.file);
+        self.enter_unit(implementation.unit);
         let impl_def = implementation.impl_def;
         let trait_ref = implementation.trait_ref;
         let trait_name = self
@@ -1722,7 +1730,7 @@ impl Lowering<'_> {
     /// every dynamic call.
     fn reject_track_caller_trait_methods(&mut self, declaration: &ImplDecl) {
         for &item_id in &declaration.functions {
-            let Some(span) = self.item_attribute_span(self.current_file, item_id, |kind| {
+            let Some(span) = self.item_attribute_span(self.current_unit, item_id, |kind| {
                 matches!(kind, AttributeKind::TrackCaller)
             }) else {
                 continue;
@@ -2092,7 +2100,7 @@ impl Lowering<'_> {
     /// impl's `Self` substituted.
     fn lowered_impl_signature(&mut self, function: DefId, self_ty: TyId) -> Option<ImplSignature> {
         let item = *self.function_item_of.get(&function)?;
-        self.enter_file(item.file);
+        self.enter_unit(item.unit);
         let item_id = item.id;
         let (name, params, ret, name_span, is_unsafe) = {
             let ItemKind::Func(declaration) = &self.ast.item(item_id).kind else {
@@ -2456,7 +2464,7 @@ impl Lowering<'_> {
             return;
         }
         let attribute_span = self
-            .item_attribute_span(self.current_file, item_id, |kind| {
+            .item_attribute_span(self.current_unit, item_id, |kind| {
                 matches!(kind, AttributeKind::TrackCaller)
             })
             .unwrap_or(span);
