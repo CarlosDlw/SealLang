@@ -375,6 +375,16 @@ impl AstBuilder {
         self.push_item_with_modifiers(ItemKind::Macro(declaration), span, modifiers)
     }
 
+    /// Adds an item-position macro call and returns its ID.
+    pub fn push_macro_call_item(
+        &mut self,
+        span: Span,
+        call: crate::macro_syntax::MacroCall,
+        modifiers: Modifiers,
+    ) -> ItemId {
+        self.push_item_with_modifiers(ItemKind::MacroCall(call), span, modifiers)
+    }
+
     /// Adds a macro call expression and returns its ID.
     pub fn push_macro_call_expr(
         &mut self,

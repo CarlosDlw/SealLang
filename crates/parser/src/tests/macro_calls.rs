@@ -319,3 +319,139 @@ fn a_bang_that_is_not_a_call_stays_a_not_operator() {
     let tail = tail(&ast, function);
     assert!(matches!(tail.kind, ExprKind::Unary { .. }));
 }
+
+/// Returns the only item's macro call, rejecting every other item kind.
+fn sole_item_call(ast: &seal_ast::Ast) -> &seal_ast::MacroCall {
+    let items = ast.program().items();
+    assert_eq!(items.len(), 1, "the file has exactly one item");
+    match &ast.item(items[0]).kind {
+        ItemKind::MacroCall(call) => call,
+        other => panic!("expected an item macro call, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_item_call_parses() {
+    let (fixture, ast) = parse_clean("answer!(1);");
+    assert_invariants(&fixture, &ast);
+
+    let call = sole_item_call(&ast);
+    assert_eq!(fixture.symbol(call.path.root.name), "answer");
+    assert!(call.path.is_single());
+    assert!(call.args.is_group());
+}
+
+#[test]
+fn an_item_call_accepts_a_qualified_path() {
+    let (fixture, ast) = parse_clean("macros::math::answer!(1);");
+    let call = sole_item_call(&ast);
+    let names: Vec<String> = call
+        .path
+        .iter()
+        .map(|segment| fixture.symbol(segment.name))
+        .collect();
+    assert_eq!(names, ["macros", "math", "answer"]);
+}
+
+#[test]
+fn an_item_call_semicolon_is_optional() {
+    let (_, without) = parse_clean("answer!(1)");
+    let call = sole_item_call(&without);
+    let item = without.item(without.program().items()[0]);
+    assert_eq!(
+        item.span, call.span,
+        "without `;` the item ends at the call"
+    );
+
+    let (_, with) = parse_clean("answer!(1);");
+    let call = sole_item_call(&with);
+    let item = with.item(with.program().items()[0]);
+    assert!(item.span.hi() > call.span.hi(), "the item covers the `;`");
+}
+
+#[test]
+fn an_item_call_keeps_its_cfg_attribute() {
+    let (fixture, ast) = parse_clean("@cfg(feature(\"extra\"))\nanswer!();");
+    let item = ast.item(ast.program().items()[0]);
+    assert_eq!(item.attributes.len(), 1);
+    assert_eq!(fixture.symbol(item.attributes[0].name), "cfg");
+}
+
+#[test]
+fn an_item_call_keeps_its_cfg_modifier() {
+    let (_, ast) = parse_clean("cfg(test)\nanswer!();");
+    let item = ast.item(ast.program().items()[0]);
+    assert!(item.modifiers.cfg.is_some());
+    assert!(item.attributes.is_empty());
+}
+
+#[test]
+fn an_item_call_attaches_its_docs() {
+    let (_, ast) = parse_clean("/// total\nanswer!(1);");
+    let item = ast.item(ast.program().items()[0]);
+    assert!(item.docs.is_some());
+}
+
+#[test]
+fn an_item_call_follows_a_definition() {
+    let (_, ast) = parse_clean("macro make -> item { () => { const X: i32 = 0; } }\nmake!();");
+    assert_eq!(ast.program().items().len(), 2);
+    assert!(matches!(
+        ast.item(ast.program().items()[1]).kind,
+        ItemKind::MacroCall(_)
+    ));
+}
+
+#[test]
+fn an_item_call_rejects_a_visibility_modifier() {
+    let fixture = Fixture::new("public answer!(1);");
+    let _ = fixture.parse();
+    fixture.expect("E2079", "cannot have a visibility modifier");
+}
+
+#[test]
+fn an_item_call_rejects_unsafe_and_const() {
+    let unsafe_call = Fixture::new("unsafe answer!(1);");
+    let _ = unsafe_call.parse();
+    unsafe_call.expect("E2079", "cannot be `unsafe`");
+
+    let const_call = Fixture::new("const answer!(1);");
+    let _ = const_call.parse();
+    const_call.expect("E2079", "cannot be `const`");
+}
+
+#[test]
+fn an_item_call_rejects_export() {
+    let fixture = Fixture::new("export \"C\" answer!(1);");
+    let _ = fixture.parse();
+    fixture.expect("E2079", "cannot be exported");
+}
+
+#[test]
+fn an_item_call_rejects_the_deprecated_modifier() {
+    let fixture = Fixture::new("deprecated(since: \"0.2.0\")\nanswer!(1);");
+    let _ = fixture.parse();
+    fixture.expect("E2079", "cannot be deprecated");
+}
+
+#[test]
+fn an_item_call_rejects_every_other_attribute() {
+    for source in [
+        "@test\nanswer!(1);",
+        "@bench\nanswer!(1);",
+        "@track_caller\nanswer!(1);",
+        "@inline\nanswer!(1);",
+        "@deprecated(since: \"0.2.0\")\nanswer!(1);",
+    ] {
+        let fixture = Fixture::new(source);
+        let _ = fixture.parse();
+        fixture.expect("E2079", "cannot carry");
+    }
+}
+
+#[test]
+fn an_item_call_requires_a_delimiter() {
+    let fixture = Fixture::new("answer!");
+    let _ = fixture.parse();
+    fixture.expect("E1006", "needs a delimiter");
+}

@@ -564,6 +564,7 @@ impl<'a> Reachability<'a> {
                 self.assert_span(declaration.name_span);
                 self.check_macro_rules(&declaration.rules);
             }
+            ItemKind::MacroCall(call) => self.check_macro_call(&call),
             ItemKind::Error => {}
         }
     }

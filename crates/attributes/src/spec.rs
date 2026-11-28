@@ -54,6 +54,13 @@ pub enum AttributeTarget {
     /// attributes (`@test`, `@bench`, `@track_caller`) are rejected because a
     /// macro is never called at run time.
     Macro,
+    /// A macro call in item position.
+    ///
+    /// A call accepts only `@cfg`: every other attribute describes an item, and
+    /// the items a call produces carry their own prefixes. The parser reports
+    /// the others as `E2079` and drops them, so this target exists for the
+    /// `@cfg` that survives.
+    MacroCall,
 }
 
 /// The value shape accepted by an attribute argument.

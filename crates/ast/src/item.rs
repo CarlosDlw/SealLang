@@ -73,6 +73,12 @@ pub enum ItemKind {
     ExternStatic(ExternStaticDecl),
     /// A declarative macro definition.
     Macro(crate::macro_syntax::MacroDecl),
+    /// A macro call in item position.
+    ///
+    /// The call expands to zero or more items in the invocation module. The
+    /// node owns its path and argument tree, exactly like a call in another
+    /// position; the items it produces are not part of the AST.
+    MacroCall(crate::macro_syntax::MacroCall),
     /// Syntax the parser could not turn into an item.
     Error,
 }

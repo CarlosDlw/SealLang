@@ -32,6 +32,7 @@ const CFG_TARGETS: &[AttributeTarget] = &[
     AttributeTarget::ExternFunction,
     AttributeTarget::ExternStatic,
     AttributeTarget::Macro,
+    AttributeTarget::MacroCall,
 ];
 const DEPRECATED_TARGETS: &[AttributeTarget] = &[
     AttributeTarget::FreeFunction,

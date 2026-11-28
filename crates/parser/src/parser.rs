@@ -340,6 +340,9 @@ impl<'a> Parser<'a> {
         if self.macro_definition_ahead() {
             return self.parse_macro_item();
         }
+        if self.item_macro_call_ahead() {
+            return self.parse_macro_call_item();
+        }
         let docs = self.pending_docs.take();
         let attributes = std::mem::take(&mut self.item_attributes);
         let start = self.current_span();

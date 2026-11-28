@@ -354,7 +354,119 @@ impl Parser<'_> {
     /// The scan is a lookahead only: a path followed by `!` is a call, while the
     /// same path without `!` keeps its ordinary meaning.
     pub(crate) fn macro_call_ahead(&self) -> bool {
+        self.macro_call_ahead_from(0)
+    }
+
+    /// Returns `true` when an item-position macro call starts here.
+    ///
+    /// `unsafe` and `const` are consumed by the item caller rather than by a
+    /// grammar production of their own, so the scan skips them: the call still
+    /// parses and the rejection is one E2079 at the call instead of a generic
+    /// "expected an item" cascade.
+    pub(crate) fn item_macro_call_ahead(&self) -> bool {
         let mut offset = 0;
+        while matches!(
+            self.nth_kind(offset),
+            Some(TokenKind::Unsafe) | Some(TokenKind::Const)
+        ) {
+            offset += 1;
+        }
+        self.macro_call_ahead_from(offset)
+    }
+
+    /// Parses an item-position macro call, attaching its docs and `@cfg`.
+    ///
+    /// A call carries no prefix of its own: visibility, `unsafe`, `const`,
+    /// `export`, a `deprecated` modifier, and every attribute except `@cfg` are
+    /// E2079, because the items the call produces carry their own prefixes. The
+    /// rejected attributes are dropped so lowering does not report them a
+    /// second time, and the optional trailing `;` is consumed here.
+    pub(crate) fn parse_macro_call_item(&mut self) -> seal_ast::ItemId {
+        let start = self.current_span();
+        let docs = self.pending_docs.take();
+        let attributes = std::mem::take(&mut self.item_attributes);
+        let modifiers = std::mem::take(&mut self.item_modifiers);
+
+        if modifiers.has_visibility {
+            self.error(
+                codes::E2079,
+                start,
+                "a macro call cannot have a visibility modifier",
+            )
+            .help("give the generated items their own visibility")
+            .emit();
+        }
+        if let Some(span) = modifiers.export_span {
+            self.error(codes::E2079, span, "a macro call cannot be exported")
+                .help("export a function the macro expands to instead")
+                .emit();
+        }
+        if let Some(span) = modifiers.bench_span {
+            self.error(codes::E2079, span, "a macro call cannot be a benchmark")
+                .help("benchmark a function the macro expands to instead")
+                .emit();
+        }
+        if let Some(deprecation) = modifiers.deprecated {
+            self.error(
+                codes::E2079,
+                deprecation.span,
+                "a macro call cannot be deprecated",
+            )
+            .help("deprecate the macro definition, or the items it generates")
+            .emit();
+        }
+
+        let mut kept = Vec::with_capacity(attributes.len());
+        for attribute in attributes {
+            let name = self.interner.resolve(attribute.name).to_owned();
+            if name == "cfg" {
+                kept.push(attribute);
+            } else {
+                self.error(
+                    codes::E2079,
+                    attribute.span,
+                    format!("a macro call cannot carry `@{name}`"),
+                )
+                .help("write the attribute on the items the macro expands to")
+                .emit();
+            }
+        }
+
+        if self.at(TokenKind::Unsafe) || self.at(TokenKind::Const) {
+            let span = self.current_span();
+            let spelling = if self.at(TokenKind::Unsafe) {
+                "unsafe"
+            } else {
+                "const"
+            };
+            self.error(
+                codes::E2079,
+                span,
+                format!("a macro call cannot be `{spelling}`"),
+            )
+            .help("remove the keyword; the call expands to ordinary items")
+            .emit();
+            self.bump();
+        }
+
+        let Some(call) = self.parse_macro_call() else {
+            let span = start.cover(self.previous_span());
+            return self.builder.push_item(seal_ast::ItemKind::Error, span);
+        };
+        self.accept(TokenKind::Semicolon);
+        let span = start.cover(self.previous_span());
+        let mut kept_modifiers = seal_ast::Modifiers::none();
+        kept_modifiers.cfg = modifiers.cfg;
+        let item = self
+            .builder
+            .push_macro_call_item(span, call, kept_modifiers);
+        self.builder.set_item_docs(item, docs);
+        self.builder.set_item_attributes(item, kept);
+        item
+    }
+
+    /// Returns `true` when the macro call path at `offset` ends in `!`.
+    fn macro_call_ahead_from(&self, mut offset: usize) -> bool {
         if !matches!(self.nth_kind(offset), Some(TokenKind::Ident(_))) {
             return false;
         }
