@@ -2268,6 +2268,25 @@ impl<'a> Lowering<'a> {
             .primary(span, "")
     }
 
+    /// Reports one failure of the expansion engine.
+    ///
+    /// The engine owns the message, the secondary label, the help, and the notes
+    /// of a code, so both lowering paths (a body call and an item call) report a
+    /// definition or call error through this one adapter and cannot drift apart.
+    pub(super) fn report_expand_error(&mut self, error: &seal_expand::ExpandError) {
+        let mut diagnostic = self.error(error.code(), error.span(), error.message());
+        if let Some((span, label)) = error.secondary() {
+            diagnostic = diagnostic.secondary(span, label);
+        }
+        for note in error.notes() {
+            diagnostic = diagnostic.note(note);
+        }
+        if let Some(help) = error.help() {
+            diagnostic = diagnostic.help(help);
+        }
+        diagnostic.emit();
+    }
+
     /// Reports a duplicate declared by two different files.
     pub(super) fn duplicate(
         &mut self,

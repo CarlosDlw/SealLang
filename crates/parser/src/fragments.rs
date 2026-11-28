@@ -259,6 +259,38 @@ pub fn try_parse_fragment(
     Ok(fragment)
 }
 
+/// Returns the message of an `E2207` diagnostic.
+///
+/// One text serves both paths: the definition parser reports the failure while
+/// it validates a rule, and the engine reports the same failure when it compiles
+/// the rule again, so the position, the hole kind, and the grammar's expectation
+/// are named the same way in both.
+pub fn hole_position_message(template: MacroKind, hole: CaptureKind, reason: &str) -> String {
+    let head = format!(
+        "a `{}` hole cannot stand in a `{}` template",
+        hole.as_str(),
+        template.as_str()
+    );
+    // When the grammar stops at the hole itself, its message repeats the head, so
+    // only a message about something else adds information.
+    if reason.contains("hole") {
+        head
+    } else {
+        format!("{head}: {reason}")
+    }
+}
+
+/// Returns the help an `E2207` diagnostic shows.
+pub fn hole_position_help() -> &'static str {
+    "capture the fragment with the kind this position expects, or move the hole to a \
+     position that accepts its own kind"
+}
+
+/// Returns the help an `E2206` diagnostic shows.
+pub fn template_parse_help() -> &'static str {
+    "fix the template shape, or declare the kind that matches what the template produces"
+}
+
 /// Validates that a template parses in `kind`'s output grammar.
 ///
 /// Holes are replaced by marker identifiers; the parser accepts a marker only
@@ -295,10 +327,7 @@ pub fn validate_template(
         Some(hole) => Err(TemplateError {
             code: codes::E2207,
             span: hole.span,
-            message: format!(
-                "the `{}` hole at this position does not fit the template",
-                hole.kind.as_str()
-            ),
+            message: hole_position_message(kind, hole.kind, &message),
         }),
         None => Err(TemplateError {
             code: codes::E2206,

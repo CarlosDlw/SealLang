@@ -156,11 +156,19 @@ pub(crate) fn compile_template(
         let span = error.span;
         let message = error.message;
         if error.code.code() == codes::E2207.code() {
-            let kind = tokens
+            // The failing position belongs to the hole the parser stopped at, so
+            // the diagnostic names that hole and the grammar's expectation.
+            let hole = tokens
                 .holes
-                .first()
+                .iter()
+                .find(|hole| hole.span == span)
+                .or_else(|| tokens.holes.first())
                 .map_or(CaptureKind::Tt, |hole| hole.kind);
-            vec![ExpandError::HolePosition { span, kind }]
+            vec![ExpandError::HolePosition {
+                span,
+                kind: hole,
+                message: seal_parser::hole_position_message(kind, hole, &message),
+            }]
         } else {
             vec![ExpandError::TemplateParse { span, message }]
         }
@@ -464,10 +472,7 @@ impl TemplateCompiler<'_> {
             return index + 2;
         }
         let Some(capture) = self.capture(symbol).copied() else {
-            self.errors.push(ExpandError::UnknownCapture {
-                span: name.span,
-                name: self.interner.resolve(symbol).to_owned(),
-            });
+            self.errors.push(self.unknown_capture(symbol, name.span));
             return index + 2;
         };
         self.check_use_depth(&capture, depth, name.span);
@@ -542,10 +547,8 @@ impl TemplateCompiler<'_> {
                     });
                 }
                 None => {
-                    self.errors.push(ExpandError::UnknownCapture {
-                        span,
-                        name: self.interner.resolve(name).to_owned(),
-                    });
+                    let error = self.unknown_capture(name, span);
+                    self.errors.push(error);
                 }
             }
         }
@@ -571,9 +574,10 @@ impl TemplateCompiler<'_> {
         if inner_depth > self.limits.repetition_depth {
             self.errors.push(ExpandError::Depth {
                 span,
+                capture: None,
                 message: format!(
-                    "repetitions are nested more than {} deep",
-                    self.limits.repetition_depth
+                    "repetitions are nested {} deep, and the limit is {}",
+                    inner_depth, self.limits.repetition_depth
                 ),
             });
         }
@@ -626,6 +630,7 @@ impl TemplateCompiler<'_> {
         if drivers.is_empty() {
             self.errors.push(ExpandError::Depth {
                 span,
+                capture: None,
                 message: "a template repetition needs a repeated capture to drive it".to_owned(),
             });
         }
@@ -640,6 +645,22 @@ impl TemplateCompiler<'_> {
         cursor
     }
 
+    /// Returns the `E2208` error for a name this rule does not bind.
+    ///
+    /// The note lists the captures the rule does bind, so a misspelling is
+    /// visible without scrolling to the matcher.
+    fn unknown_capture(&self, name: Symbol, span: Span) -> ExpandError {
+        ExpandError::UnknownCapture {
+            span,
+            name: self.interner.resolve(name).to_owned(),
+            bound: self
+                .captures
+                .iter()
+                .map(|capture| self.interner.resolve(capture.name).to_owned())
+                .collect(),
+        }
+    }
+
     /// Returns the capture `name` refers to.
     fn capture(&self, name: Symbol) -> Option<&CaptureInfo> {
         self.captures.iter().find(|capture| capture.name == name)
@@ -650,9 +671,11 @@ impl TemplateCompiler<'_> {
         if capture.depth > use_depth {
             self.errors.push(ExpandError::Depth {
                 span,
+                capture: Some(self.interner.resolve(capture.name).to_owned()),
                 message: format!(
-                    "`{}` is captured inside a repetition and cannot be used outside it",
-                    self.interner.resolve(capture.name)
+                    "`{}` is captured at repetition depth {} and used at depth {use_depth}",
+                    self.interner.resolve(capture.name),
+                    capture.depth
                 ),
             });
         }
@@ -825,7 +848,12 @@ fn emit_parts(
                         .select(*capture, path)
                         .ok_or_else(|| ExpandError::Depth {
                             span: *span,
-                            message: "a capture has no value at this repetition level".to_owned(),
+                            capture: None,
+                            message: format!(
+                                "the capture has no value at repetition level {} of depth {}",
+                                path.len(),
+                                path.len() + 1
+                            ),
                         })?;
                 if matches!(kind, CaptureKind::Expr | CaptureKind::Pat) {
                     let open = Token::new(TokenKind::LParen, *span, false).with_ctx(context.ctx);
@@ -891,9 +919,13 @@ fn emit_parts(
                 if count < op.minimum() {
                     return Err(ExpandError::Depth {
                         span: *span,
-                        message:
-                            "a repeated capture matched fewer elements than the operator requires"
-                                .to_owned(),
+                        capture: None,
+                        message: format!(
+                            "the repetition matched {count} element(s), and `{}` requires at \
+                             least {}",
+                            op.as_str(),
+                            op.minimum()
+                        ),
                     });
                 }
                 for index in 0..count {

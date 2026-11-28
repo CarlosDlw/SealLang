@@ -162,8 +162,7 @@ impl Lowering<'_> {
         let expansion = match expansion {
             Ok(expansion) => expansion,
             Err(error) => {
-                self.error(error.code(), error.span(), error.message())
-                    .emit();
+                self.report_expand_error(&error);
                 self.expanded_item_calls.insert((item.unit, item.id));
                 return Outcome::Done;
             }

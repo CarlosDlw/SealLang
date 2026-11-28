@@ -344,9 +344,8 @@ impl Lowering<'_> {
             match seal_expand::compile(&source, &seal_expand::Limits::LANGUAGE, self.interner) {
                 Ok(compilation) => compilation,
                 Err(errors) => {
-                    for error in errors {
-                        self.error(error.code(), error.span(), error.message())
-                            .emit();
+                    for error in &errors {
+                        self.report_expand_error(error);
                     }
                     return;
                 }

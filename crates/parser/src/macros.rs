@@ -21,7 +21,7 @@ use seal_symbol::Symbol;
 
 use seal_error_codes as codes;
 
-use crate::fragments::{TemplateHole, validate_template};
+use crate::fragments::{TemplateHole, hole_position_help, template_parse_help, validate_template};
 use crate::parser::Parser;
 
 /// The marker prefix that stands for a hole during template validation.
@@ -175,7 +175,7 @@ impl Parser<'_> {
         self.error(
             codes::E2201,
             token.span,
-            format!("`{found}` is not a macro output kind"),
+            format!("{found} is not a macro output kind"),
         )
         .help("the output kinds are `expr`, `ty`, `pat`, `stmt`, and `item`")
         .emit();
@@ -594,7 +594,14 @@ impl Parser<'_> {
         mark_template(body, &holes, self.interner(), &mut marked);
         flatten(&marked, &mut tokens);
         if let Err(error) = validate_template(kind, &tokens, &holes, self.interner()) {
-            self.error(error.code, error.span, error.message).emit();
+            let help = if error.code.code() == codes::E2207.code() {
+                hole_position_help()
+            } else {
+                template_parse_help()
+            };
+            self.error(error.code, error.span, error.message)
+                .help(help)
+                .emit();
         }
     }
 }

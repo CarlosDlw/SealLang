@@ -104,7 +104,8 @@ use seal_symbol::Interner;
 
 pub use fragments::{
     Fragment, FragmentError, FragmentKind, FragmentRoot, NameFragment, StopSet, TemplateError,
-    TemplateHole, parse_fragment, try_parse_fragment, validate_template,
+    TemplateHole, hole_position_help, hole_position_message, parse_fragment, template_parse_help,
+    try_parse_fragment, validate_template,
 };
 
 /// Parses a lexed file.

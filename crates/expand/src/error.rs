@@ -4,6 +4,10 @@
 //! and the context a user needs to fix the definition or the call. The engine
 //! never panics on tokens, spans, or counts derived from user input: an invalid
 //! rule is diagnosed, and a call that cannot expand reports why.
+//!
+//! The message, the secondary label, the help, and the notes of each code are
+//! built here and nowhere else, so the text of one code cannot drift between the
+//! two lowering paths that report it.
 
 use seal_ast::CaptureKind;
 use seal_error_codes::{self as codes, ErrorCode};
@@ -42,11 +46,15 @@ pub enum ExpandError {
         span: Span,
         /// The rejected spelling.
         name: String,
+        /// Whether the spelling named a macro kind or a capture kind.
+        capture: bool,
     },
     /// A capture has no boundary in its matcher (`E2202`).
     UnboundedCapture {
         /// The capture that cannot end.
         span: Span,
+        /// The capture's kind spelling.
+        kind: String,
         /// Why the boundary is missing.
         message: String,
     },
@@ -70,6 +78,8 @@ pub enum ExpandError {
     Depth {
         /// The construct with the invalid depth.
         span: Span,
+        /// The capture whose depth is wrong, when one is involved.
+        capture: Option<String>,
         /// What is wrong.
         message: String,
     },
@@ -86,6 +96,9 @@ pub enum ExpandError {
         span: Span,
         /// The capture kind.
         kind: CaptureKind,
+        /// The text the parser produced for the position, from
+        /// [`seal_parser::hole_position_message`], so both paths agree.
+        message: String,
     },
     /// A template uses a capture the rule does not bind (`E2208`).
     UnknownCapture {
@@ -93,6 +106,8 @@ pub enum ExpandError {
         span: Span,
         /// The unknown name.
         name: String,
+        /// The captures the rule does bind, in binding order.
+        bound: Vec<String>,
     },
     /// An identifier template cannot produce a valid identifier (`E2209`).
     IdentTemplate {
@@ -215,7 +230,6 @@ impl ExpandError {
     pub fn message(&self) -> String {
         match self {
             Self::MalformedDefinition { message, .. }
-            | Self::UnboundedCapture { message, .. }
             | Self::BadRepetition { message, .. }
             | Self::Depth { message, .. }
             | Self::TemplateParse { message, .. }
@@ -223,15 +237,23 @@ impl ExpandError {
             | Self::SpliceParse { message, .. }
             | Self::Hygiene { message, .. }
             | Self::HashMisuse { message, .. } => message.clone(),
-            Self::UnknownKind { name, .. } => {
-                format!("`{name}` is not a macro or capture kind")
+            Self::UnknownKind {
+                name,
+                capture: true,
+                ..
+            } => format!("`{name}` is not a capture kind"),
+            Self::UnknownKind {
+                name,
+                capture: false,
+                ..
+            } => format!("`{name}` is not a macro output kind"),
+            Self::UnboundedCapture { kind, message, .. } => {
+                format!("a `{kind}` capture has no boundary: {message}")
             }
             Self::DuplicateCapture { name, .. } => {
                 format!("the capture `{name}` is bound twice in one rule")
             }
-            Self::HolePosition { kind, .. } => {
-                format!("a `{}` hole cannot be used here", kind.as_str())
-            }
+            Self::HolePosition { message, .. } => message.clone(),
             Self::UnknownCapture { name, .. } => {
                 format!("the template uses `{name}`, which this rule does not capture")
             }
@@ -254,13 +276,98 @@ impl ExpandError {
         }
     }
 
-    /// Returns the secondary span, when the error points at a second place.
-    pub fn secondary(&self) -> Option<Span> {
+    /// Returns the secondary span and its label, when the error points at a
+    /// second place.
+    pub fn secondary(&self) -> Option<(Span, &'static str)> {
         match self {
-            Self::DuplicateCapture { previous, .. } | Self::DuplicateRule { previous, .. } => {
-                Some(*previous)
+            Self::DuplicateCapture { previous, .. } => Some((*previous, "first bound here")),
+            Self::DuplicateRule { previous, .. } => {
+                Some((*previous, "first rule with this matcher"))
             }
             _ => None,
+        }
+    }
+
+    /// Returns the help a definition error shows.
+    ///
+    /// A call error names the fix at the call site in `4.2`; until then only the
+    /// definition codes carry one.
+    pub fn help(&self) -> Option<String> {
+        let help = match self {
+            Self::MalformedDefinition { .. } => {
+                "write `macro name -> kind { (matcher) => template; }`; `expr`, `ty`, \
+                 and `pat` templates end with `;`"
+            }
+            Self::UnknownKind { capture: true, .. } => {
+                "the capture kinds are `expr`, `ty`, `pat`, `path`, `ident`, `literal`, \
+                 `block`, `item`, `stmt`, `attr`, `vis`, and `tt`"
+            }
+            Self::UnknownKind { .. } => {
+                "the output kinds are `expr`, `ty`, `pat`, `stmt`, and `item`"
+            }
+            Self::UnboundedCapture { .. } => {
+                "separate the captures with a literal token, or make the first one \
+                 single-token (`ident`, `literal`, `tt`, `item`, `stmt`)"
+            }
+            Self::BadRepetition { .. } => {
+                "write `$( ... )` followed by `*`, `+`, or `?`, with at most one \
+                 separator token"
+            }
+            Self::DuplicateCapture { name, .. } => {
+                return Some(format!(
+                    "rename one of the two `{name}` captures, or bind the first one \
+                     outside the repetition"
+                ));
+            }
+            Self::Depth {
+                capture: Some(_), ..
+            } => {
+                "repeat the value inside the same repetition, or bind it once outside \
+                 every repetition"
+            }
+            Self::Depth { .. } => {
+                "give the repetition a repeated capture to drive it, and nest fewer \
+                 repetitions"
+            }
+            Self::TemplateParse { .. } => seal_parser::template_parse_help(),
+            Self::HolePosition { .. } => seal_parser::hole_position_help(),
+            Self::UnknownCapture { .. } => {
+                "add the capture to the matcher, or correct the spelling in the template"
+            }
+            Self::IdentTemplate { .. } => {
+                "adjust the fixed text, or capture the variable part as `$name:ident`"
+            }
+            Self::DuplicateRule { .. } => {
+                "remove the duplicate, or change one matcher so the rules accept \
+                 different input"
+            }
+            _ => return None,
+        };
+        Some(help.to_owned())
+    }
+
+    /// Returns the notes a definition error shows.
+    pub fn notes(&self) -> Vec<String> {
+        match self {
+            Self::UnknownCapture { bound, .. } if bound.is_empty() => vec![
+                "this rule binds no capture at all, so the template can only use fixed \
+                 text and `#name`"
+                    .to_owned(),
+            ],
+            Self::UnknownCapture { bound, .. } => vec![format!(
+                "the captures this rule binds are {}",
+                bound
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )],
+            Self::UnknownKind {
+                name,
+                capture: false,
+                ..
+            } if name.is_empty() => Vec::new(),
+            _ => Vec::new(),
         }
     }
 }

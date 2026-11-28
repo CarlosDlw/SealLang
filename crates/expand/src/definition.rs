@@ -685,6 +685,7 @@ impl MatcherCompiler<'_> {
             self.errors.push(ExpandError::UnknownKind {
                 span: kind_token.span,
                 name: self.interner.resolve(kind_name).to_owned(),
+                capture: true,
             });
             return index + 4;
         };
@@ -727,6 +728,7 @@ impl MatcherCompiler<'_> {
         if inner_depth > self.limits.repetition_depth {
             self.errors.push(ExpandError::Depth {
                 span,
+                capture: None,
                 message: format!(
                     "repetitions are nested more than {} deep",
                     self.limits.repetition_depth
@@ -828,6 +830,7 @@ impl MatcherCompiler<'_> {
                     if next.is_capture() {
                         self.errors.push(ExpandError::UnboundedCapture {
                             span: *span,
+                            kind: kind.as_str().to_owned(),
                             message: "two captures with no literal between them have no boundary"
                                 .to_owned(),
                         });
@@ -836,6 +839,7 @@ impl MatcherCompiler<'_> {
                     {
                         self.errors.push(ExpandError::UnboundedCapture {
                             span: *span,
+                            kind: kind.as_str().to_owned(),
                             message: "this capture runs into a repetition whose body starts with a capture"
                                 .to_owned(),
                         });

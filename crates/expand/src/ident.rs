@@ -128,12 +128,35 @@ pub(crate) fn parse_template(
         parts.push(IdentPart::Text(fixed));
     }
     let template = IdentTemplate { parts };
-    validate_shape(&template, span)?;
+    validate_shape(&template, span, interner)?;
     Ok(template)
 }
 
+/// Returns the template's spelling with its holes written as `$name`.
+///
+/// The diagnostic quotes this, so the user sees the name the template is meant to
+/// produce instead of only the character that broke it.
+fn describe(template: &IdentTemplate, interner: &Interner) -> String {
+    let mut text = String::new();
+    for part in &template.parts {
+        match part {
+            IdentPart::Text(fixed) => text.push_str(fixed),
+            IdentPart::Hole { name, .. } => {
+                text.push('$');
+                text.push_str(interner.resolve(*name));
+            }
+        }
+    }
+    text
+}
+
 /// Validates that the template can produce one identifier.
-fn validate_shape(template: &IdentTemplate, span: Span) -> Result<(), ExpandError> {
+fn validate_shape(
+    template: &IdentTemplate,
+    span: Span,
+    interner: &Interner,
+) -> Result<(), ExpandError> {
+    let described = describe(template, interner);
     let first_text = match template.parts.first() {
         Some(IdentPart::Text(text)) => Some(text.as_str()),
         Some(IdentPart::Hole { .. }) => None,
@@ -150,7 +173,10 @@ fn validate_shape(template: &IdentTemplate, span: Span) -> Result<(), ExpandErro
     {
         return Err(ExpandError::IdentTemplate {
             span,
-            message: format!("an identifier cannot start with `{}`", first.escape_debug()),
+            message: format!(
+                "`{described}` is not an identifier: a name cannot start with `{}`",
+                first.escape_debug()
+            ),
         });
     }
     for part in &template.parts {
@@ -160,7 +186,8 @@ fn validate_shape(template: &IdentTemplate, span: Span) -> Result<(), ExpandErro
                     return Err(ExpandError::IdentTemplate {
                         span,
                         message: format!(
-                            "`{}` cannot appear in an identifier",
+                            "`{described}` is not an identifier: `{}` cannot appear in an \
+                             identifier",
                             character.escape_debug()
                         ),
                     });

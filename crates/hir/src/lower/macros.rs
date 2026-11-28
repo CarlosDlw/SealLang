@@ -176,8 +176,7 @@ impl<'a> Lowering<'a> {
         let expansion = match expansion {
             Ok(expansion) => expansion,
             Err(error) => {
-                self.error(error.code(), error.span(), error.message())
-                    .emit();
+                self.report_expand_error(&error);
                 return None;
             }
         };
