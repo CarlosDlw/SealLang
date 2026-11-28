@@ -1,0 +1,9 @@
+[project]
+name = "macros"
+language = "0.1"
+
+[package]
+name = "macros"
+version = "0.1.0"
+edition = "2026"
+description = "Declarative macros that expand to items, imports, and expressions"

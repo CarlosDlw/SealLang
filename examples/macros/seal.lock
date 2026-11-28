@@ -1,0 +1,29 @@
+version = 2
+toolchain = "seal 0.1.0"
+targets = ["x86_64-unknown-linux"]
+
+[[package]]
+name = "macros"
+version = "0.1.0"
+source = "path+."
+checksum = "sha256:6e06d43d0a3cd8544b56f6bf0705eea0273de030ccc1bb83505a7f2a56a3ba10"
+
+[package.cfg]
+os = "linux"
+arch = "x86_64"
+env = ""
+pointer_width = 64
+debug_assertions = true
+
+[[instances]]
+name = "macros"
+version = "0.1.0"
+source = "path+."
+instance = 3306649839
+
+[instances.cfg]
+os = "linux"
+arch = "x86_64"
+env = ""
+pointer_width = 64
+debug_assertions = true

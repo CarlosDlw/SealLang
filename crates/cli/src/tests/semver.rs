@@ -32,6 +32,7 @@ fn snapshot(signature: &str) -> ApiSnapshot {
             deprecated: None,
             layout: None,
             implementations: Vec::new(),
+            ..ApiItem::default()
         }],
     }
 }

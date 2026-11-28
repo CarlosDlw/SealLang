@@ -40,6 +40,7 @@ fn snapshot() -> ApiSnapshot {
                 deprecated: None,
                 layout: Some(seal_api::ApiLayout { size: 4, align: 4 }),
                 implementations: Vec::new(),
+                ..ApiItem::default()
             },
             ApiItem {
                 name: "Value".to_owned(),
@@ -72,6 +73,7 @@ fn snapshot() -> ApiSnapshot {
                 deprecated: None,
                 layout: Some(seal_api::ApiLayout { size: 4, align: 4 }),
                 implementations: Vec::new(),
+                ..ApiItem::default()
             },
         ],
     }

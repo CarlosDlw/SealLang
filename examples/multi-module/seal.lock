@@ -1,0 +1,29 @@
+version = 2
+toolchain = "seal 0.1.0"
+targets = ["x86_64-unknown-linux"]
+
+[[package]]
+name = "multi-module"
+version = "0.1.0"
+source = "path+."
+checksum = "sha256:0e1664bcf92e077a6ebd71006b035af70c863d22d7bc9c2a05387d334e998167"
+
+[package.cfg]
+os = "linux"
+arch = "x86_64"
+env = ""
+pointer_width = 64
+debug_assertions = true
+
+[[instances]]
+name = "multi-module"
+version = "0.1.0"
+source = "path+."
+instance = 794665555
+
+[instances.cfg]
+os = "linux"
+arch = "x86_64"
+env = ""
+pointer_width = 64
+debug_assertions = true

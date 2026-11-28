@@ -83,6 +83,9 @@ fn run_comparison(cli: &Cli, root: &Path, first: &Path, second: &Path) -> ExitCo
             );
         }
     }
+    if let Err(error) = compare_observations(first, second) {
+        return ui::error("E8104", &error);
+    }
     ui::status(
         cli,
         &format!(
@@ -91,6 +94,72 @@ fn run_comparison(cli: &Cli, root: &Path, first: &Path, second: &Path) -> ExitCo
         ),
     );
     ExitCode::SUCCESS
+}
+
+/// The commands whose output must not depend on the build directory.
+///
+/// `check` carries the diagnostics, `expand` the traces and marks, and
+/// `api --json` the fingerprints. Object checksums are covered by the artifact
+/// comparison.
+const OBSERVATIONS: [&[&str]; 3] = [&["check"], &["expand"], &["api", "--json"]];
+
+/// The api observation has nothing to say for a package without a library.
+const NO_LIBRARY: &str = "has no `lib` target to snapshot";
+
+/// Compares what the compiler reports for both copies.
+fn compare_observations(first: &Path, second: &Path) -> Result<(), String> {
+    for arguments in OBSERVATIONS {
+        let left = observe(first, arguments)?;
+        let right = observe(second, arguments)?;
+        if left != right {
+            let line = left
+                .as_deref()
+                .unwrap_or_default()
+                .lines()
+                .zip(right.as_deref().unwrap_or_default().lines())
+                .position(|(left, right)| left != right)
+                .map(|index| format!(" at line {}", index + 1))
+                .unwrap_or_default();
+            return Err(format!(
+                "`seal {}` output differs between the two builds{line}",
+                arguments.join(" ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Runs one observation in a copy and normalizes its own path away.
+///
+/// Returns `None` when the observation does not apply, which only happens for
+/// the api snapshot of a package without a library target.
+fn observe(copy: &Path, arguments: &[&str]) -> Result<Option<String>, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("cannot find the seal executable: {error}"))?;
+    let output = Command::new(executable)
+        .arg("--project")
+        .arg(copy)
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("cannot run `seal {}`: {error}", arguments.join(" ")))?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() {
+        if stderr.contains(NO_LIBRARY) {
+            return Ok(None);
+        }
+        return Err(format!(
+            "`seal {}` failed in `{}`: {}",
+            arguments.join(" "),
+            copy.display(),
+            stderr.trim()
+        ));
+    }
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&stderr);
+    Ok(Some(text.replace(
+        &copy.to_string_lossy().into_owned(),
+        "<project>",
+    )))
 }
 
 fn build_copy(cli: &Cli, copy: &Path) -> Result<(), String> {
