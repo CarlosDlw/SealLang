@@ -1,0 +1,49 @@
+use std::sync::Arc;
+
+use seal_ast::Ast;
+use seal_symbol::{Interner, Symbol};
+
+use crate::Diagnostic;
+
+/// The result of parsing one file.
+///
+/// The value owns the tree, its diagnostics, and the symbol table that gives
+/// the tree's identifiers their text. It is immutable and shared: every syntax
+/// feature reads the same value, and a new revision produces a new one while
+/// old readers keep theirs.
+pub struct Parse {
+    /// The resilient syntax tree. Missing constructs are error nodes, so the
+    /// tree is complete for every valid id.
+    pub ast: Ast,
+    /// Diagnostics produced while lexing and parsing.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The process-wide symbol table used by the tree and the diagnostics.
+    pub symbols: Arc<Interner>,
+    /// The length of the parsed text in bytes.
+    pub text_len: u32,
+}
+
+impl Parse {
+    /// Returns the text of a symbol from this parse's symbol table.
+    pub fn symbol_name(&self, symbol: Symbol) -> &'static str {
+        self.symbols.resolve(symbol)
+    }
+
+    /// Returns `true` when parsing produced no errors.
+    pub fn is_clean(&self) -> bool {
+        !self
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == crate::Severity::Error)
+    }
+}
+
+impl std::fmt::Debug for Parse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Parse")
+            .field("items", &self.ast.program().items().len())
+            .field("diagnostics", &self.diagnostics.len())
+            .field("text_len", &self.text_len)
+            .finish()
+    }
+}

@@ -1,0 +1,116 @@
+use lsp_types::{
+    ClientCapabilities, OneOf, PositionEncodingKind, SaveOptions, ServerCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
+};
+use seal_vfs::PositionEncoding;
+
+/// Chooses the position encoding for the session.
+///
+/// UTF-8 is preferred because it makes a position a byte offset and removes a
+/// conversion from the hot path. The protocol default is UTF-16, which every
+/// client supports.
+pub(crate) fn negotiate(client: &ClientCapabilities) -> PositionEncoding {
+    let offered = client
+        .general
+        .as_ref()
+        .and_then(|general| general.position_encodings.as_ref());
+    match offered {
+        Some(encodings) if encodings.iter().any(|kind| kind.as_str() == "utf-8") => {
+            PositionEncoding::Utf8
+        }
+        Some(encodings) if encodings.iter().any(|kind| kind.as_str() == "utf-32") => {
+            PositionEncoding::Utf32
+        }
+        _ => PositionEncoding::Utf16,
+    }
+}
+
+/// Returns the protocol value for an encoding.
+pub(crate) fn position_encoding(encoding: PositionEncoding) -> PositionEncodingKind {
+    match encoding {
+        PositionEncoding::Utf8 => PositionEncodingKind::UTF8,
+        PositionEncoding::Utf16 => PositionEncodingKind::UTF16,
+        PositionEncoding::Utf32 => PositionEncodingKind::UTF32,
+    }
+}
+
+/// Builds the capabilities this milestone implements.
+///
+/// A capability is advertised only when its feature exists: the server does not
+/// list hover, completion, or pull diagnostics until those handlers answer real
+/// results.
+pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
+    ServerCapabilities {
+        position_encoding: Some(position_encoding(encoding)),
+        text_document_sync: Some(TextDocumentSyncCapability::Options(
+            TextDocumentSyncOptions {
+                open_close: Some(true),
+                change: Some(TextDocumentSyncKind::INCREMENTAL),
+                save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions {
+                    include_text: Some(true),
+                })),
+                ..TextDocumentSyncOptions::default()
+            },
+        )),
+        document_symbol_provider: Some(OneOf::Left(true)),
+        workspace: Some(WorkspaceServerCapabilities {
+            workspace_folders: Some(WorkspaceFoldersServerCapabilities {
+                supported: Some(true),
+                change_notifications: Some(OneOf::Left(true)),
+            }),
+            file_operations: None,
+        }),
+        ..ServerCapabilities::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lsp_types::{ClientCapabilities, GeneralClientCapabilities, PositionEncodingKind};
+    use seal_vfs::PositionEncoding;
+
+    use super::{negotiate, position_encoding, server_capabilities};
+
+    fn client(encodings: Vec<PositionEncodingKind>) -> ClientCapabilities {
+        ClientCapabilities {
+            general: Some(GeneralClientCapabilities {
+                position_encodings: Some(encodings),
+                ..GeneralClientCapabilities::default()
+            }),
+            ..ClientCapabilities::default()
+        }
+    }
+
+    #[test]
+    fn prefers_utf8_when_the_client_offers_it() {
+        let capabilities = client(vec![
+            PositionEncodingKind::UTF16,
+            PositionEncodingKind::UTF8,
+        ]);
+        assert_eq!(negotiate(&capabilities), PositionEncoding::Utf8);
+    }
+
+    #[test]
+    fn defaults_to_utf16() {
+        assert_eq!(
+            negotiate(&ClientCapabilities::default()),
+            PositionEncoding::Utf16
+        );
+        assert_eq!(
+            negotiate(&client(vec![PositionEncodingKind::UTF16])),
+            PositionEncoding::Utf16
+        );
+    }
+
+    #[test]
+    fn the_result_reports_the_negotiated_encoding_and_incremental_sync() {
+        let capabilities = server_capabilities(PositionEncoding::Utf8);
+        assert_eq!(
+            capabilities.position_encoding,
+            Some(position_encoding(PositionEncoding::Utf8))
+        );
+        assert!(capabilities.document_symbol_provider.is_some());
+        assert!(capabilities.text_document_sync.is_some());
+    }
+}

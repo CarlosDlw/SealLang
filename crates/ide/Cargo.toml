@@ -1,0 +1,16 @@
+[package]
+name = "seal-ide"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+seal-ast.workspace = true
+seal-ide-db.workspace = true
+seal-vfs.workspace = true
+seal-workspace.workspace = true
+salsa.workspace = true
