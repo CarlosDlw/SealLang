@@ -7,3 +7,4 @@ public use option::Option;
 public use option::Option::{Some, None};
 public use result::Result;
 public use result::Result::{Ok, Err};
+public use matches::matches;

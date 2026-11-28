@@ -473,3 +473,31 @@ impl<T> Default for Vec<T> {
     Vec::<T>::new()
   }
 }
+
+// Creates a one-element vector on the global heap.
+//
+// This is the definition-site helper of `vec!`: the first value fixes the
+// element type, so the remaining values need no annotation. It is private to
+// this module and reachable from the macro's template without a caller import.
+func singleton<T>(value: T) -> Vec<T> {
+  let mut vector: Vec<T> = Vec::new();
+  vector.push(value);
+  vector
+}
+
+// Creates a vector from a list of values.
+//
+// `vec![]` creates an empty vector; the element type then comes from the place
+// the vector is used. With one or more values the type is inferred from the
+// first value. A trailing comma is accepted, and the values may themselves be
+// `vec!` calls. Every value is evaluated once, in source order.
+public macro vec -> expr {
+  () => { Vec::new() };
+  ($head:expr $(, $tail:expr)* $(,)?) => {
+    {
+      let mut vector = singleton($head);
+      $(vector.push($tail);)*
+      vector
+    }
+  }
+}

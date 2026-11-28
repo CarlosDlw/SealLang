@@ -1,0 +1,335 @@
+//! The `vec!` and `matches!` macros of the standard library.
+//!
+//! Each case compiles a real program through `sealc`, so the macro, the prelude
+//! export, and the expansion are exercised together. The digest and
+//! documentation checks read the shipped files, not a copy.
+
+mod support;
+
+use std::process::Command;
+
+use support::{SourceFile, reject};
+
+/// Compiles a program with `arguments` and requires success.
+fn compiles(name: &str, source: &str, arguments: &[&str]) {
+    let file = SourceFile::new(name, source);
+    let output = file.check_with(arguments);
+    assert!(
+        output.status.success(),
+        "{name}: the driver rejected a valid program:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+mod stdlib {
+    use super::*;
+
+    #[test]
+    fn vec_empty() {
+        compiles(
+            "vec-empty",
+            "func main() -> i32 {\n  let values: Vec<i32> = vec![];\n  values.len() as i32\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_one() {
+        compiles(
+            "vec-one",
+            "func main() -> i32 {\n  let values = vec![7];\n  values[0]\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_many() {
+        compiles(
+            "vec-many",
+            "func main() -> i32 {\n  let values = vec![1, 2, 3];\n  values[0] + values[1] + values[2]\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_trailing_comma() {
+        compiles(
+            "vec-trailing-comma",
+            "func main() -> i32 {\n  let values = vec![1, 2, 3,];\n  values.len() as i32\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_nested() {
+        compiles(
+            "vec-nested",
+            "func main() -> i32 {\n  let values = vec![vec![1], vec![2, 3]];\n  values[1][1]\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_in_a_function_argument() {
+        compiles(
+            "vec-argument",
+            "func total(values: Vec<i32>) -> i32 { values[0] + values[1] }\n\nfunc main() -> i32 { total(vec![20, 22]) }\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_in_a_return() {
+        compiles(
+            "vec-return",
+            "func values() -> Vec<i32> { vec![1, 2] }\n\nfunc main() -> i32 {\n  let values = values();\n  values[1]\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_in_a_match_arm() {
+        compiles(
+            "vec-match-arm",
+            "func main() -> i32 {\n  let values = match 1 {\n    1 => vec![4, 2],\n    _ => vec![0],\n  };\n  values[0]\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_type_infers() {
+        compiles(
+            "vec-infer",
+            "func main() -> i32 {\n  let values = vec![1, 2];\n  values[0] + 1\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_empty_type_is_annotated() {
+        reject(
+            "vec-empty-untyped",
+            "func main() -> i32 {\n  let values = vec![];\n  0\n}\n",
+            "E3038",
+            "cannot infer type parameter",
+        );
+    }
+
+    #[test]
+    fn vec_is_hygienic_inside_a_shadowed_vec() {
+        compiles(
+            "vec-hygiene",
+            "func main() -> i32 {\n  let vector = 40;\n  let values = vec![1, 2];\n  vector + values.len() as i32\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn vec_uses_the_core_prelude() {
+        // The caller imports only the macro. `Vec` and `push` are resolved in
+        // `std::vec`, beside the definition, not in the caller's prelude.
+        compiles(
+            "vec-def-site",
+            "use std::vec::vec;\n\nfunc main() -> i32 {\n  let values = vec![1, 2];\n  values.len() as i32\n}\n",
+            &["--no-prelude"],
+        );
+    }
+
+    #[test]
+    fn matches_true() {
+        compiles(
+            "matches-true",
+            "func main() -> i32 {\n  if matches!(1, 1) { 0 } else { 1 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn matches_false() {
+        compiles(
+            "matches-false",
+            "func main() -> i32 {\n  if matches!(1, 1 | 3) { 1 } else { 0 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn matches_with_guard() {
+        compiles(
+            "matches-guard",
+            "func main() -> i32 {\n  if matches!(3, value if value > 2) { 0 } else { 1 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn matches_nested_pattern() {
+        compiles(
+            "matches-nested",
+            "func main() -> i32 {\n  if matches!(Some(2), Some(inner) if inner == 2) { 0 } else { 1 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn matches_or_pattern() {
+        compiles(
+            "matches-or",
+            "func main() -> i32 {\n  if matches!(1, 1 | 2 | 3) { 0 } else { 1 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn matches_binds_nothing() {
+        compiles(
+            "matches-no-binding",
+            "func main() -> i32 {\n  let inner = 1;\n  let found = matches!(Some(2), Some(inner));\n  if found { inner } else { 0 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn matches_in_a_const() {
+        compiles(
+            "matches-const",
+            "const FOUND: bool = matches!(1, 1);\n\nfunc main() -> i32 {\n  if FOUND { 0 } else { 1 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn matches_in_a_trait_default() {
+        compiles(
+            "matches-trait-default",
+            "trait Checked {\n  func checked(self: *Self) -> bool { matches!(2, 1 | 2) }\n}\n\nstruct Point { x: i32 }\n\nimpl Checked for Point {}\n\nfunc main() -> i32 {\n  let point = Point { x: 0 };\n  if point.checked() { 0 } else { 1 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn matches_does_not_double_evaluate() {
+        let file = SourceFile::new(
+            "matches-once",
+            "func value() -> i32 { 1 }\n\nfunc main() -> i32 {\n  if matches!(value(), 1) { 0 } else { 1 }\n}\n",
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("expand")
+            .arg(file.path())
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let printed = stdout
+            .lines()
+            .find(|line| line.trim_start().starts_with("printed:"))
+            .expect("the expansion prints its output");
+        assert_eq!(
+            printed.matches("value ( )").count(),
+            1,
+            "the expansion prints the subject once: {printed}"
+        );
+    }
+
+    #[test]
+    fn a_macro_is_exported_by_the_std_prelude() {
+        compiles(
+            "prelude-std",
+            "func main() -> i32 {\n  let values = vec![1, 2];\n  if matches!(values.len(), 2) { 0 } else { 1 }\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn a_macro_is_exported_by_the_core_prelude() {
+        compiles(
+            "prelude-core",
+            "func main() -> i32 {\n  if matches!(1, 1) { 0 } else { 1 }\n}\n",
+            &["--core-only"],
+        );
+    }
+
+    #[test]
+    fn a_no_std_program_can_import_core_macros() {
+        compiles(
+            "core-explicit",
+            "use core::matches::matches;\n\nfunc main() -> i32 {\n  if matches!(1, 1) { 0 } else { 1 }\n}\n",
+            &["--core-only", "--no-prelude"],
+        );
+    }
+
+    #[test]
+    fn a_no_prelude_program_imports_explicitly() {
+        compiles(
+            "explicit-imports",
+            "use std::vec::vec;\nuse core::matches::matches;\n\nfunc main() -> i32 {\n  let values = vec![1];\n  if matches!(values.len(), 1) { 0 } else { 1 }\n}\n",
+            &["--no-prelude"],
+        );
+    }
+
+    #[test]
+    fn the_prelude_macro_order_is_stable() {
+        let prelude = include_str!("../../../stdlib/std/src/prelude.sl");
+        let vec = prelude
+            .find("public use vec::vec;")
+            .expect("the std prelude exports vec");
+        let matches = prelude
+            .find("public use core::matches::matches;")
+            .expect("the std prelude exports matches");
+        assert!(vec < matches, "the prelude keeps its export order");
+        let core = include_str!("../../../stdlib/core/src/prelude.sl");
+        assert!(core.contains("public use matches::matches;"));
+    }
+
+    #[test]
+    fn a_public_macro_is_in_the_stdlib_api() {
+        let std = include_str!("../../../stdlib/std/src/vec.sl");
+        assert!(std.contains("public macro vec -> expr"));
+        let core = include_str!("../../../stdlib/core/src/matches.sl");
+        assert!(core.contains("public macro matches -> expr"));
+        let manifest = include_str!("../../../stdlib/core/seal.toml");
+        assert!(
+            manifest.contains("\"matches\""),
+            "the core package exposes the module"
+        );
+    }
+
+    #[test]
+    fn the_stdlib_digest_changes_once() {
+        let descriptor = include_str!("../../../stdlib/stdlib.toml");
+        let digest = descriptor
+            .lines()
+            .find_map(|line| line.strip_prefix("digest = \""))
+            .and_then(|line| line.strip_suffix('"'))
+            .expect("the descriptor names a digest");
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(
+            digest, "0105c6347c06e4a364eaedbcd4ff032be79872eef423e44bacc6fe898d8853f0",
+            "the prelude macros changed the digest from the pre-macro value"
+        );
+    }
+
+    #[test]
+    fn the_stdlib_docs_match_the_macro_pages() {
+        let guidelines = include_str!("../../../docs/language/macros.md");
+        assert!(guidelines.contains("`vec!`"));
+        assert!(guidelines.contains("`matches!`"));
+        let vec = include_str!("../../../docs/language/stdlib/vec.md");
+        assert!(vec.contains("vec![a, b, c,]"));
+        let prelude = include_str!("../../../docs/language/prelude.md");
+        assert!(prelude.contains("`matches!`"));
+    }
+
+    #[test]
+    fn the_stdlib_readme_lists_the_macros() {
+        let readme = include_str!("../../../docs/language/stdlib/README.md");
+        assert!(readme.contains("`vec![…]`"));
+        assert!(readme.contains("`matches!(value, pattern)`"));
+        assert!(readme.contains("../../language/prelude.md"));
+    }
+}

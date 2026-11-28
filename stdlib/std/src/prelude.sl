@@ -8,3 +8,5 @@ public use core::option::Option::{Some, None};
 public use core::result::Result;
 public use core::result::Result::{Ok, Err};
 public use vec::Vec;
+public use vec::vec;
+public use core::matches::matches;
