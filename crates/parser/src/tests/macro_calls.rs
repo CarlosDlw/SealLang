@@ -455,3 +455,147 @@ fn an_item_call_requires_a_delimiter() {
     let _ = fixture.parse();
     fixture.expect("E1006", "needs a delimiter");
 }
+
+#[test]
+fn an_identifier_template_outside_a_template_is_e1020() {
+    // A backtick name is only meaningful inside a rule. Inside one, an unclosed
+    // template is reported as `E1020`; outside a rule the token is simply not a
+    // name, so the ordinary name diagnostics fire instead.
+    let fixture = Fixture::new("macro make -> item { () => { func `name() {} } }");
+    let _ = fixture.parse();
+    fixture.expect("E1020", "identifier template");
+
+    let outside = Fixture::new("func `name`() {}");
+    let _ = outside.parse();
+    assert!(
+        outside.codes().iter().any(|code| code == "E1005"),
+        "a stray template is not a name: {:?}",
+        outside.codes()
+    );
+}
+
+#[test]
+fn an_item_call_with_brackets() {
+    let (_, ast) = parse_clean("answer![1, 2];");
+
+    let call = sole_item_call(&ast);
+    match &call.args {
+        seal_ast::TokenTree::Group { delimiter, .. } => {
+            assert_eq!(*delimiter, seal_ast::Delimiter::Bracket);
+        }
+        other => panic!("expected a bracketed argument tree, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_item_call_with_braces() {
+    let (_, ast) = parse_clean("answer! { answer() };");
+
+    let call = sole_item_call(&ast);
+    match &call.args {
+        seal_ast::TokenTree::Group { delimiter, .. } => {
+            assert_eq!(*delimiter, seal_ast::Delimiter::Brace);
+        }
+        other => panic!("expected a braced argument tree, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_item_call_with_generic_arguments_is_rejected() {
+    let fixture = Fixture::new("answer::<i32>(1);");
+    let _ = fixture.parse();
+
+    assert!(
+        !fixture.codes().is_empty(),
+        "a call path has no generic arguments"
+    );
+}
+
+#[test]
+fn an_item_call_after_a_module_declaration() {
+    let (_, ast) = parse_clean("module inner;\nanswer!();");
+    let items = ast.program().items();
+
+    assert_eq!(items.len(), 2);
+    assert!(matches!(ast.item(items[0]).kind, ItemKind::Module(_)));
+    assert!(matches!(ast.item(items[1]).kind, ItemKind::MacroCall(_)));
+}
+
+#[test]
+fn an_item_call_before_an_import_is_rejected_like_an_item() {
+    // Imports come before every item, and a call is an item in that rule.
+    let fixture = Fixture::new("answer!();\nuse root::other;");
+    let ast = fixture.parse();
+
+    fixture.expect("E1001", "imports must appear before every item");
+    let items = ast.program().items();
+    assert_eq!(items.len(), 2, "both declarations are parsed");
+    assert!(matches!(ast.item(items[0]).kind, ItemKind::MacroCall(_)));
+    assert!(matches!(ast.item(items[1]).kind, ItemKind::Use(_)));
+}
+
+#[test]
+fn an_item_call_in_a_trait_body_is_rejected() {
+    let fixture = Fixture::new("trait Shown { answer!(); }");
+    let ast = fixture.parse();
+
+    assert!(
+        fixture
+            .codes()
+            .iter()
+            .any(|code| code == "E1001" || code == "E1003"),
+        "a trait body holds declarations only: {:?}",
+        fixture.codes()
+    );
+    let _ = ast;
+}
+
+#[test]
+fn an_item_call_in_an_impl_body_is_rejected() {
+    let fixture = Fixture::new("struct S {}\nimpl S { answer!(); }");
+    let ast = fixture.parse();
+
+    assert!(
+        fixture
+            .codes()
+            .iter()
+            .any(|code| code == "E1001" || code == "E1003"),
+        "an impl body holds declarations only: {:?}",
+        fixture.codes()
+    );
+    let _ = ast;
+}
+
+#[test]
+fn an_item_call_recovers_at_the_next_item() {
+    let fixture = Fixture::new("answer!\nfunc main() {}");
+    let ast = fixture.parse();
+
+    fixture.expect("E1006", "needs a delimiter");
+    assert_eq!(
+        ast.program().items().len(),
+        2,
+        "the parser continues after the malformed call"
+    );
+}
+
+#[test]
+fn an_item_call_argument_tree_keeps_nested_delimiters() {
+    let (_, ast) = parse_clean("answer!({ let inner = [1, (2)]; });");
+
+    let call = sole_item_call(&ast);
+    let seal_ast::TokenTree::Group { tokens, .. } = &call.args else {
+        panic!("expected an argument group");
+    };
+    assert_eq!(tokens.len(), 1, "the braced statement stays one tree");
+    assert!(matches!(tokens[0], seal_ast::TokenTree::Group { .. }));
+}
+
+#[test]
+fn an_item_call_rejects_internal_and_private_visibility() {
+    for source in ["internal answer!(1);", "private answer!(1);"] {
+        let fixture = Fixture::new(source);
+        let _ = fixture.parse();
+        fixture.expect("E2079", "cannot have a visibility modifier");
+    }
+}

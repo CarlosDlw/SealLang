@@ -359,6 +359,53 @@ fn an_expr_macro_at_item_position_is_e2221() {
 }
 
 #[test]
+fn a_ty_macro_at_item_position_is_e2221() {
+    let fixture = Fixture::new(
+        "macro ty_of -> ty { () => i32 }\n\
+         ty_of!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2221", "cannot be used in item position");
+}
+
+#[test]
+fn a_pat_macro_at_item_position_is_e2221() {
+    let fixture = Fixture::new(
+        "macro binding -> pat { () => value }\n\
+         binding!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2221", "cannot be used in item position");
+}
+
+#[test]
+fn a_stmt_macro_at_item_position_is_e2221() {
+    let fixture = Fixture::new(
+        "macro step -> stmt { () => let value = 1; }\n\
+         step!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2221", "cannot be used in item position");
+}
+
+#[test]
+fn an_item_call_inside_a_block_is_e2221() {
+    let fixture = Fixture::new(
+        "macro make -> item { () => { func #helper() {} } }\n\
+         func main() -> i32 { make!(); 0 }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2221", "cannot be used as an expression");
+}
+
+#[test]
 fn an_unknown_item_macro_is_e2220() {
     let fixture = Fixture::new(
         "missing!();\n\
@@ -591,4 +638,253 @@ fn an_identifier_template_names_a_generated_item() {
         DefKind::Function,
         "get_thing",
     );
+}
+
+#[test]
+fn generates_a_method() {
+    let source = "struct Worker {}\n\
+                  macro make -> item { () => { impl Worker { func work() -> i32 { 3 } } } }\n\
+                  make!();\n\
+                  func main() -> i32 { (Worker {}).work() }";
+    let _ = lower_clean(source);
+}
+
+#[test]
+fn a_generated_public_item_with_a_caller_name_is_in_the_api() {
+    let (fixture, hir) = lower_clean(
+        "macro make -> item { () => { public func #shown() -> i32 { 4 } } }\n\
+         make!();\n\
+         func main() -> i32 { shown() }",
+    );
+
+    let shown = item_in_module(
+        &hir,
+        &fixture,
+        root_module(&hir),
+        DefKind::Function,
+        "shown",
+    );
+    assert!(
+        hir.api().items().contains(&shown),
+        "a public generated item joins the API"
+    );
+}
+
+#[test]
+fn a_generated_private_item_is_not_in_the_api() {
+    let (fixture, hir) = lower_clean(
+        "macro make -> item { () => { func hidden() -> i32 { 4 } } }\n\
+         make!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let hidden = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| data.kind == DefKind::Function && fixture.symbol(data.name) == "hidden")
+        .map(|(definition, _)| definition)
+        .expect("the generated function exists");
+
+    assert!(
+        !hir.api().items().contains(&hidden),
+        "a private generated item stays out of the API"
+    );
+    assert!(hir.is_generated_def(hidden), "the item is generated");
+}
+
+#[test]
+fn a_generated_item_body_uses_a_def_site_helper() {
+    let (fixture, hir) = lower_package_clean(&[
+        (
+            "main.sl",
+            "use macros::make;\n\
+             make!();\n\
+             func main() -> i32 { run() }",
+        ),
+        (
+            "macros.sl",
+            "module macros;\n\
+             func helper() -> i32 { 5 }\n\
+             internal macro make -> item { () => { public func #run() -> i32 { helper() } } }",
+        ),
+    ]);
+
+    // The body resolves at the macro's definition site, where `helper` lives;
+    // the invoking module has no such name.
+    let run = item_in_module(&hir, &fixture, root_module(&hir), DefKind::Function, "run");
+    let (definition, _) = function(&fixture, &hir, "run");
+    assert_eq!(run, definition);
+}
+
+#[test]
+fn a_generated_item_body_uses_a_def_site_private_type() {
+    let source = "macro make -> item { () => {\n\
+                      struct Widget { x: i32 }\n\
+                      func #build() -> Widget { Widget { x: 1 } }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { let widget = build(); widget.x }";
+    let _ = lower_clean(source);
+}
+
+#[test]
+fn a_generated_public_signature_cannot_leak_a_private_type() {
+    let fixture = Fixture::new(
+        "macro make -> item { () => {\n\
+             struct Widget { x: i32 }\n\
+             public func #build() -> Widget { Widget { x: 1 } }\n\
+         } }\n\
+         make!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E3100", "exposes the non-public type `Widget`");
+}
+
+#[test]
+fn a_generated_impl_obeys_coherence() {
+    let fixture = Fixture::new(
+        "trait Marker {}\n\
+         struct Point {}\n\
+         macro first -> item { () => { impl Marker for Point {} } }\n\
+         macro second -> item { () => { impl Marker for Point {} } }\n\
+         first!();\n\
+         second!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let _ = fixture.lower();
+
+    assert!(
+        fixture
+            .codes()
+            .iter()
+            .any(|code| code == "E2021" || code == "E2058"),
+        "two identical generated impls conflict: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
+fn a_generated_method_is_callable() {
+    let source = "macro make -> item { () => {\n\
+                      struct #Point { x: i32 }\n\
+                      impl Point { func #measure() -> i32 { 3 } }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { (Point { x: 1 }).measure() }";
+    let _ = lower_clean(source);
+}
+
+#[test]
+fn a_generated_variant_is_constructible() {
+    let source = "macro make -> item { () => { enum #Mode { #On, #Off } } }\n\
+                  make!();\n\
+                  func main() -> i32 { let mode = Mode::On; 0 }";
+    let _ = lower_clean(source);
+}
+
+#[test]
+fn a_generated_field_is_nominal() {
+    let source = "macro make -> item { () => { struct #Point { #x: i32 } } }\n\
+                  make!();\n\
+                  func main() -> i32 { let point = Point { x: 1 }; point.x }";
+    let _ = lower_clean(source);
+}
+
+#[test]
+fn a_generated_test_is_discovered() {
+    let fixture = Fixture::new(
+        "macro make -> item { () => { @test func generated_check() {} } }\n\
+         make!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let hir = fixture.lower_package_with_cfg(CfgEnvironment {
+        test: true,
+        ..CfgEnvironment::default()
+    });
+    fixture.assert_clean();
+
+    let check = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == DefKind::Function && fixture.symbol(data.name) == "generated_check"
+        })
+        .map(|(definition, _)| definition)
+        .expect("the generated test exists");
+    assert!(
+        hir.is_test(check),
+        "the harness discovers the generated test"
+    );
+}
+
+#[test]
+fn a_generated_bench_is_discovered() {
+    let fixture = Fixture::new(
+        "macro make -> item { () => { @bench func generated_bench() {} } }\n\
+         make!();\n\
+         func main() -> i32 { 0 }",
+    );
+    let hir = fixture.lower_package_with_cfg(CfgEnvironment {
+        bench: true,
+        ..CfgEnvironment::default()
+    });
+    fixture.assert_clean();
+
+    let bench = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == DefKind::Function && fixture.symbol(data.name) == "generated_bench"
+        })
+        .map(|(definition, _)| definition)
+        .expect("the generated benchmark exists");
+    assert!(
+        hir.definitions().is_bench(bench),
+        "the harness discovers the generated benchmark"
+    );
+}
+
+#[test]
+fn a_generated_deprecated_item_warns() {
+    let source = "macro make -> item { () => {\n\
+                      @deprecated(since: \"1.0\") func #old() -> i32 { 1 }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { old() }";
+    let fixture = Fixture::new(source);
+    let _ = fixture.lower();
+
+    assert!(
+        fixture
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message().contains("deprecated")),
+        "expected a deprecation warning, got {:?}",
+        fixture
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.message())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_generated_track_caller_function_is_valid() {
+    let source = "macro make -> item { () => {\n\
+                      @track_caller func #checker() -> i32 { 1 }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { checker() }";
+    let _ = lower_clean(source);
+}
+
+#[test]
+fn a_generated_extern_item_is_valid() {
+    let source = "macro make -> item { () => {\n\
+                      extern \"c\" { func #abs(value: i32) -> i32; }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { unsafe { abs(-1) } }";
+    let _ = lower_clean(source);
 }
