@@ -1962,6 +1962,49 @@ mod tests {
     }
 
     #[test]
+    fn the_query_stamp_changes_exactly_once() {
+        let file = TempFile::new(
+            "macro-stamp",
+            "macro twice -> expr { ($value:expr) => $value + $value }\n\n\
+             func main() -> i32 { twice!(1) }\n",
+        );
+        let (arguments, outcome) = check_bare(&file.0, "macro-stamp");
+        assert!(matches!(outcome, Outcome::Success));
+        let _ = measurement(&arguments, outcome);
+
+        let (_, outcome) = check_bare(&file.0, "macro-stamp");
+        let unchanged = measurement(&arguments, outcome);
+        assert_eq!(
+            unchanged.misses(QueryKind::ModuleItems),
+            0,
+            "an unchanged file reuses its module items"
+        );
+        assert!(unchanged.hits(QueryKind::ModuleItems) >= 1);
+
+        std::fs::write(
+            &file.0,
+            "macro twice -> expr { ($value:expr) => $value + $value }\n\n\
+             func main() -> i32 { twice!(2) }\n",
+        )
+        .expect("the edit is writable");
+        let (_, outcome) = check_bare(&file.0, "macro-stamp");
+        let edited = measurement(&arguments, outcome);
+        assert_eq!(
+            edited.misses(QueryKind::ModuleItems),
+            1,
+            "the real change computes the module items once"
+        );
+
+        let (_, outcome) = check_bare(&file.0, "macro-stamp");
+        let settled = measurement(&arguments, outcome);
+        assert_eq!(
+            settled.misses(QueryKind::ModuleItems),
+            0,
+            "the stamp does not change again without an edit"
+        );
+    }
+
+    #[test]
     fn a_macro_call_edit_invalidates_the_file() {
         let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\n\
                       func main() -> i32 { twice!(1) }\n";

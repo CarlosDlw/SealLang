@@ -1,0 +1,207 @@
+//! Cache and replay behavior for macro projects.
+//!
+//! A second run must report exactly what a clean run reports, removing a macro
+//! must remove its records, and a cycle must be reported every time. The
+//! comparison is between two invocations of the real binary, so the on-disk
+//! cache and the session cache both participate.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Project(PathBuf);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn project(name: &str, source: &str) -> Project {
+    let root = std::env::temp_dir().join(format!(
+        "seal-cache-{}-{}-{name}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).expect("the project directory is writable");
+    std::fs::write(
+        root.join("seal.toml"),
+        format!(
+            "[project]\nname = \"{name}\"\nlanguage = \"0.1\"\n\n\
+             [package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n"
+        ),
+    )
+    .expect("the manifest is writable");
+    std::fs::write(root.join("src/lib.sl"), source).expect("the source is writable");
+    Project(root)
+}
+
+impl Project {
+    fn write(&self, source: &str) {
+        std::fs::write(self.0.join("src/lib.sl"), source).expect("the source is writable");
+    }
+
+    fn run(&self, arguments: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_seal"))
+            .arg("--project")
+            .arg(&self.0)
+            .args(arguments)
+            .output()
+            .expect("the seal binary runs")
+    }
+
+    /// Copies the source, keeping the package name so output stays comparable.
+    fn copy(&self, name: &str) -> Project {
+        let copy = project(name, "");
+        std::fs::copy(self.0.join("seal.toml"), copy.0.join("seal.toml"))
+            .expect("the manifest copy");
+        std::fs::copy(self.0.join("src/lib.sl"), copy.0.join("src/lib.sl"))
+            .expect("the source copy");
+        copy
+    }
+}
+
+fn text(output: &Output) -> String {
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    text
+}
+
+/// Replaces each project's own path so two copies are comparable.
+fn normalized(output: &Output, project: &Project) -> String {
+    text(output).replace(&project.0.to_string_lossy().into_owned(), "<project>")
+}
+
+const TWICE: &str = "internal macro twice -> expr { ($value:expr) => $value + $value }\n\n\
+                     public func value() -> i32 { twice!(1) }\n";
+
+const FAILING: &str = "internal macro twice -> expr { ($value:expr) => $value + $value }\n\n\
+                       public func value() -> i32 { twice!(true) }\n";
+
+#[test]
+fn a_cached_run_and_a_clean_run_report_the_same_diagnostics() {
+    let project = project("diagnostics-cached", FAILING);
+    let first = project.run(&["check"]);
+    let second = project.run(&["check"]);
+    assert!(!first.status.success(), "the fixture has an error");
+    let clean_project = project.copy("diagnostics-clean");
+    let clean = clean_project.run(&["check"]);
+    assert_eq!(
+        normalized(&second, &project),
+        normalized(&clean, &clean_project),
+        "a repeated run reports what a clean run reports"
+    );
+}
+
+#[test]
+fn a_cached_run_and_a_clean_run_have_the_same_traces() {
+    let project = project("traces-cached", TWICE);
+    let first = project.run(&["expand"]);
+    let second = project.run(&["expand"]);
+    assert!(first.status.success(), "stderr: {}", text(&first));
+    assert_eq!(normalized(&first, &project), normalized(&second, &project));
+    let clean = project.copy("traces-clean");
+    let clean_output = clean.run(&["expand"]);
+    assert_eq!(
+        normalized(&second, &project),
+        normalized(&clean_output, &clean),
+        "a repeated run prints the traces a clean run prints"
+    );
+}
+
+#[test]
+fn removing_a_macro_removes_its_records() {
+    let project = project("removal", TWICE);
+    let before = project.run(&["expand"]);
+    assert!(
+        text(&before).contains("twice!"),
+        "stderr: {}",
+        text(&before)
+    );
+
+    project.write("public func value() -> i32 { 1 }\n");
+    let after = project.run(&["expand"]);
+    assert!(after.status.success(), "stderr: {}", text(&after));
+    assert!(
+        !text(&after).contains("twice!"),
+        "the removed macro leaves no record: {}",
+        text(&after)
+    );
+}
+
+#[test]
+fn adding_a_macro_records_it_once() {
+    let project = project("addition", "public func value() -> i32 { 1 }\n");
+    let before = project.run(&["expand"]);
+    assert!(before.status.success(), "stderr: {}", text(&before));
+    assert!(!text(&before).contains("twice!"));
+
+    project.write(TWICE);
+    let after = project.run(&["expand"]);
+    assert!(after.status.success(), "stderr: {}", text(&after));
+    assert_eq!(
+        text(&after).matches("twice!").count(),
+        1,
+        "one call produces one record: {}",
+        text(&after)
+    );
+}
+
+#[test]
+fn a_generated_macro_round_is_replayed() {
+    let source = "macro outer -> item {\n  () => {\n    \
+                  macro `inner` -> expr { () => 7 }\n  }\n}\n\n\
+                  outer!();\n\npublic func value() -> i32 { inner!() }\n";
+    let project = project("generated-round", source);
+    let first = project.run(&["expand"]);
+    let second = project.run(&["expand"]);
+    assert!(first.status.success(), "stderr: {}", text(&first));
+    assert!(
+        text(&first).contains("inner!"),
+        "the generated macro round is recorded: {}",
+        text(&first)
+    );
+    assert_eq!(normalized(&first, &project), normalized(&second, &project));
+}
+
+#[test]
+fn a_cycle_is_reported_on_every_run() {
+    let source = "macro looping -> expr { () => looping!() }\n\n\
+                  public func value() -> i32 { looping!() }\n";
+    let project = project("cycle", source);
+    let first = project.run(&["check"]);
+    let second = project.run(&["check"]);
+    assert!(!first.status.success(), "the cycle is an error");
+    assert_eq!(
+        normalized(&first, &project),
+        normalized(&second, &project),
+        "the cycle is reported identically on every run"
+    );
+}
+
+#[test]
+fn no_stale_generated_unit_survives() {
+    let source = "macro emit -> item {\n  () => {\n    \
+                  public func `generated`() -> i32 { 1 }\n  }\n}\n\n\
+                  emit!();\n\npublic func value() -> i32 { generated() }\n";
+    let project = project("stale", source);
+    let before = project.run(&["check"]);
+    assert!(before.status.success(), "stderr: {}", text(&before));
+
+    // Keep the use, drop the call: the generated unit must not linger.
+    project.write(
+        "macro emit -> item {\n  () => {\n    \
+         public func `generated`() -> i32 { 1 }\n  }\n}\n\n\
+         public func value() -> i32 { generated() }\n",
+    );
+    let after = project.run(&["check"]);
+    assert!(!after.status.success(), "the generated item is gone");
+    assert!(
+        text(&after).contains("generated"),
+        "the error names the missing generated item: {}",
+        text(&after)
+    );
+}
