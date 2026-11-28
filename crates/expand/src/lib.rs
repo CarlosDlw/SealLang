@@ -185,6 +185,7 @@ impl<'a> Expander<'a> {
         budget.enter().map_err(|kind| ExpandError::Budget {
             span: call_site,
             kind,
+            limit: budget.limit(kind),
             chain: Vec::new(),
         })?;
         let result =

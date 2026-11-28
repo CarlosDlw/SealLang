@@ -365,6 +365,106 @@ pub enum TokenKind {
     Error,
 }
 
+impl TokenKind {
+    /// Returns the source spelling of a fixed token, or `None` for a token whose
+    /// text depends on the literal or the symbol it carries.
+    ///
+    /// One table serves every phase that quotes a token in a message, so a
+    /// keyword or a punctuation mark is spelled in exactly one way.
+    pub const fn spelling(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Func => "func",
+            Self::Struct => "struct",
+            Self::Impl => "impl",
+            Self::Trait => "trait",
+            Self::Dyn => "dyn",
+            Self::For => "for",
+            Self::In => "in",
+            Self::If => "if",
+            Self::Else => "else",
+            Self::Let => "let",
+            Self::Move => "move",
+            Self::Mut => "mut",
+            Self::While => "while",
+            Self::Match => "match",
+            Self::Break => "break",
+            Self::Continue => "continue",
+            Self::Return => "return",
+            Self::True => "true",
+            Self::False => "false",
+            Self::Where => "where",
+            Self::As => "as",
+            Self::Const => "const",
+            Self::Static => "static",
+            Self::Unsafe => "unsafe",
+
+            Self::LParen => "(",
+            Self::RParen => ")",
+            Self::LBrace => "{",
+            Self::RBrace => "}",
+            Self::LBracket => "[",
+            Self::RBracket => "]",
+
+            Self::Comma => ",",
+            Self::Semicolon => ";",
+            Self::Colon => ":",
+            Self::ColonColon => "::",
+            Self::Dot => ".",
+            Self::DotDot => "..",
+            Self::DotDotEq => "..=",
+            Self::DotDotDot => "...",
+            Self::At => "@",
+            Self::Arrow => "->",
+            Self::FatArrow => "=>",
+
+            Self::Plus => "+",
+            Self::Minus => "-",
+            Self::Star => "*",
+            Self::Slash => "/",
+            Self::Percent => "%",
+
+            Self::PlusPlus => "++",
+            Self::MinusMinus => "--",
+
+            Self::Eq => "=",
+            Self::EqEq => "==",
+            Self::NotEq => "!=",
+            Self::Lt => "<",
+            Self::Gt => ">",
+            Self::LtEq => "<=",
+            Self::GtEq => ">=",
+
+            Self::AndAnd => "&&",
+            Self::OrOr => "||",
+            Self::Bang => "!",
+            Self::Question => "?",
+
+            Self::Amp => "&",
+            Self::Pipe => "|",
+            Self::Caret => "^",
+            Self::Tilde => "~",
+            Self::Shl => "<<",
+            Self::Shr => ">>",
+
+            Self::Dollar => "$",
+            Self::Hash => "#",
+
+            Self::PlusEq => "+=",
+            Self::MinusEq => "-=",
+            Self::StarEq => "*=",
+            Self::SlashEq => "/=",
+            Self::PercentEq => "%=",
+            Self::AmpEq => "&=",
+            Self::PipeEq => "|=",
+            Self::CaretEq => "^=",
+            Self::ShlEq => "<<=",
+            Self::ShrEq => ">>=",
+
+            _ => return None,
+        })
+    }
+}
+
 /// A significant token.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Token {

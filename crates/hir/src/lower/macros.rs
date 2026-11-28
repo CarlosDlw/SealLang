@@ -17,6 +17,7 @@ use crate::module::Namespace;
 use seal_error_codes::ErrorCode;
 use seal_parser::{FragmentKind, FragmentRoot, parse_fragment};
 use seal_span::Span;
+use seal_symbol::SyntaxContextId;
 
 use super::Lowering;
 use super::ast_ref::AstRef;
@@ -34,11 +35,101 @@ impl<'a> Lowering<'a> {
     /// The message spells the path as written, so the call site is identifiable
     /// without the source. The helper exists so every position (expression,
     /// type, pattern, statement) reports one wording.
+    ///
+    /// An unqualified call also gets the names it could have used, because the
+    /// usual mistake here is a misspelling or a missing `use`: nothing else in
+    /// the file renames a macro.
     pub(super) fn report_unresolved_macro(&mut self, span: Span, path: &MacroPath) {
         let spelling = self.render_macro_path(path);
-        self.error(UNKNOWN_MACRO, span, format!("unknown macro `{spelling}`"))
-            .help("declare it with `macro name -> expr { ... }` or import it with `use`")
-            .emit();
+        let mut diagnostic = self
+            .error(UNKNOWN_MACRO, span, format!("unknown macro `{spelling}`"))
+            .help("declare it with `macro name -> expr { ... }` or import it with `use`");
+        if path.segments.is_empty() {
+            let ctx = path.root.ctx;
+            let names = self.macros_in_scope(ctx);
+            diagnostic = diagnostic.note(self.scope_note(&names));
+        }
+        diagnostic.emit();
+    }
+
+    /// Renders the note that lists the macro names a call site can use.
+    ///
+    /// A short list stays on one line; a long one is cut, because the note is a
+    /// hint and not an inventory of the module.
+    fn scope_note(&self, names: &[String]) -> String {
+        const LISTED: usize = 8;
+        if names.is_empty() {
+            return "no macro is declared or imported in this module".to_owned();
+        }
+        let listed: Vec<String> = names
+            .iter()
+            .take(LISTED)
+            .map(|name| format!("`{name}`"))
+            .collect();
+        let mut note = format!("the macros in scope here are {}", listed.join(", "));
+        if names.len() > LISTED {
+            note.push_str(&format!(", and {} more", names.len() - LISTED));
+        }
+        note
+    }
+
+    /// Returns the macro names an unqualified call can use, sorted.
+    ///
+    /// The macros declared in the current module and the ones its imports bind
+    /// are both callable by their bare name, so the list is the union of the two
+    /// in name order.
+    fn macros_in_scope(&self, ctx: SyntaxContextId) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .macros
+            .keys()
+            .filter(|(module, _)| *module == self.current_module)
+            .map(|(_, name)| self.interner.resolve(*name).to_owned())
+            .collect();
+        for (_, table) in self.import_tables(ctx) {
+            for (name, binding) in table.iter() {
+                if matches!(
+                    binding.target,
+                    crate::module::ImportTarget::Item {
+                        namespace: Namespace::Macro,
+                        ..
+                    }
+                ) {
+                    names.push(self.interner.resolve(name).to_owned());
+                }
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// Reports a call in a position its macro does not produce.
+    ///
+    /// Both positions are named because either side may be the mistake: the
+    /// macro may have been declared with another kind, or the call may be in the
+    /// wrong place. One helper serves the expression, type, pattern, statement,
+    /// and item paths.
+    pub(super) fn report_wrong_position(
+        &mut self,
+        span: Span,
+        declared: MacroKind,
+        used: MacroKind,
+    ) {
+        self.error(
+            WRONG_POSITION,
+            span,
+            format!(
+                "a `{}` macro cannot be used as {}",
+                declared.as_str(),
+                position_name(used)
+            ),
+        )
+        .help(format!(
+            "this position needs a `{}` macro; declare it with `-> {}`",
+            used.as_str(),
+            used.as_str()
+        ))
+        .emit();
     }
 
     /// Renders a macro path as written.
@@ -112,21 +203,7 @@ impl<'a> Lowering<'a> {
         let definition = self.resolve_macro(call)?;
         let macro_def = self.hir.macro_def(definition)?.clone();
         if macro_def.kind != expected {
-            let position = position_name(expected);
-            self.error(
-                WRONG_POSITION,
-                call.bang_span,
-                format!(
-                    "a `{}` macro cannot be used as {position}",
-                    macro_def.kind.as_str()
-                ),
-            )
-            .help(format!(
-                "this position needs a `{}` macro; declare it with `-> {}`",
-                expected.as_str(),
-                expected.as_str()
-            ))
-            .emit();
+            self.report_wrong_position(call.bang_span, macro_def.kind, expected);
             return None;
         }
         let arguments: &[TokenTree] = match &call.args {
@@ -141,13 +218,12 @@ impl<'a> Lowering<'a> {
         }
         let limit = seal_expand::Limits::LANGUAGE.expansion_depth;
         if self.expansion_stack.len() >= limit {
-            self.error(
-                seal_error_codes::E2224,
-                call.path.span,
-                format!("macro expansion is nested more than {limit} levels deep"),
-            )
-            .help("split the macro into smaller ones, or stop the recursion with another rule")
-            .emit();
+            self.report_expand_error(&seal_expand::ExpandError::Budget {
+                span: call.path.span,
+                kind: seal_expand::LimitKind::ExpansionDepth,
+                limit,
+                chain: Vec::new(),
+            });
             return None;
         }
         self.warn_deprecated(definition, call.path.span);

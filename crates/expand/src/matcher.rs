@@ -216,9 +216,9 @@ pub enum MatchOutcome {
         /// The captured values.
         captures: Captures,
     },
-    /// No rule matched; the attempts are ordered by rule.
+    /// No rule matched; the attempts are ordered by progress, best first.
     NoMatch {
-        /// How far each rule got.
+        /// How far each rule got, at most [`REPORTED_ATTEMPTS`].
         attempts: Vec<RuleAttempt>,
     },
 }
@@ -252,10 +252,28 @@ pub fn try_match(
                 captures: matcher.captures,
             });
         }
+        // A rule that matched only part of the arguments stopped where it ran
+        // out, so that position is its progress and the token it could not
+        // consume is what the report names.
+        let (progress, expected) = match end {
+            Some(end) => (
+                end.max(matcher.furthest),
+                "the end of the arguments".to_owned(),
+            ),
+            None if matcher.furthest_expected.is_empty() => {
+                (matcher.furthest, "a different token".to_owned())
+            }
+            None => (matcher.furthest, matcher.furthest_expected.clone()),
+        };
+        let found = input.tokens().get(progress).map_or_else(
+            || "the end of the arguments".to_owned(),
+            |token| describe_token(token.kind, interner),
+        );
         attempts.push(RuleAttempt {
             rule: index,
-            progress: matcher.furthest,
-            expected: matcher.furthest_expected.clone(),
+            progress,
+            expected,
+            found,
             reason: if end.is_some() {
                 "tokens were left over after the rule matched".to_owned()
             } else {
@@ -264,8 +282,16 @@ pub fn try_match(
             span: rule.span,
         });
     }
+    // The reader wants the rule that came closest, not the rule that was tried
+    // first, and a report long enough to read. The sort is stable, so rules that
+    // stop at the same position stay in definition order.
+    attempts.sort_by_key(|attempt| std::cmp::Reverse(attempt.progress));
+    attempts.truncate(REPORTED_ATTEMPTS);
     Ok(MatchOutcome::NoMatch { attempts })
 }
+
+/// How many rule attempts a no-rule report shows.
+const REPORTED_ATTEMPTS: usize = 3;
 
 /// One undo step for a capture binding.
 struct Undo {
@@ -350,7 +376,7 @@ impl Matcher<'_> {
                         self.match_nodes(list, ni + 1, end, limit, path)?
                     }
                     _ => {
-                        self.note_kind(pos, token_tree::open_kind(seal_ast::Delimiter::Paren));
+                        self.note_capture(pos, *kind);
                         let _ = span;
                         None
                     }
@@ -554,7 +580,7 @@ impl Matcher<'_> {
     fn note_progress(&mut self, pos: usize, expected: &Token) {
         if pos >= self.furthest {
             self.furthest = pos;
-            self.furthest_expected = describe_kind(expected.kind);
+            self.furthest_expected = describe_token(expected.kind, self.interner);
         }
     }
 
@@ -562,7 +588,15 @@ impl Matcher<'_> {
     fn note_kind(&mut self, pos: usize, expected: TokenKind) {
         if pos >= self.furthest {
             self.furthest = pos;
-            self.furthest_expected = describe_kind(expected);
+            self.furthest_expected = describe_token(expected, self.interner);
+        }
+    }
+
+    /// Records that a capture matched nothing at `pos`.
+    fn note_capture(&mut self, pos: usize, kind: CaptureKind) {
+        if pos >= self.furthest {
+            self.furthest = pos;
+            self.furthest_expected = format!("a `{}` fragment", kind.as_str());
         }
     }
 
@@ -601,6 +635,7 @@ impl Matcher<'_> {
         ExpandError::Budget {
             span,
             kind,
+            limit: self.budget.limit(kind),
             chain: Vec::new(),
         }
     }
@@ -682,11 +717,21 @@ fn is_visibility(kind: TokenKind, interner: &Interner) -> bool {
     }
 }
 
-/// Renders an expected token kind for the no-rule report.
-fn describe_kind(kind: TokenKind) -> String {
+/// Renders one token for the no-rule report, as an expectation or as the token
+/// the arguments held.
+fn describe_token(kind: TokenKind, interner: &Interner) -> String {
     match kind {
-        TokenKind::Ident(symbol) => format!("identifier {symbol:?}"),
-        TokenKind::Eof => "end of arguments".to_owned(),
-        other => format!("{other:?}"),
+        TokenKind::Ident(symbol) => format!("`{}`", interner.resolve(symbol)),
+        TokenKind::Int { .. } => "a number".to_owned(),
+        TokenKind::Float { .. } => "a floating-point number".to_owned(),
+        TokenKind::Str(_) => "a string literal".to_owned(),
+        TokenKind::CStr(_) => "a C string literal".to_owned(),
+        TokenKind::Char(_) => "a character literal".to_owned(),
+        TokenKind::Eof => "the end of the arguments".to_owned(),
+        TokenKind::Error => "a malformed token".to_owned(),
+        other => match other.spelling() {
+            Some(name) => format!("`{name}`"),
+            None => "a token".to_owned(),
+        },
     }
 }

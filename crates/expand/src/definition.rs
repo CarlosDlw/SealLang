@@ -309,6 +309,7 @@ pub fn compile(source: &MacroSource, limits: &Limits, interner: &Interner) -> Co
         errors.push(ExpandError::Budget {
             span: source.rules[0].span,
             kind: LimitKind::Rules,
+            limit: limits.rules,
             chain: Vec::new(),
         });
         return Err(errors);
@@ -563,6 +564,7 @@ impl MatcherCompiler<'_> {
             self.errors.push(ExpandError::Budget {
                 span: rule.matcher.span(),
                 kind: LimitKind::MatcherTokens,
+                limit: self.limits.matcher_tokens,
                 chain: Vec::new(),
             });
         }

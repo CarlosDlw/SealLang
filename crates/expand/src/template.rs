@@ -915,7 +915,7 @@ fn emit_parts(
                 drivers,
                 span,
             } => {
-                let count = repetition_count(context, drivers, path, *span)?;
+                let count = repetition_count(context, drivers, parts, path, *span)?;
                 if count < op.minimum() {
                     return Err(ExpandError::Depth {
                         span: *span,
@@ -954,6 +954,7 @@ fn name_of(context: &EmitContext<'_>, symbol: seal_symbol::Symbol) -> String {
 fn repetition_count(
     context: &EmitContext<'_>,
     drivers: &[u16],
+    parts: &[TemplatePart],
     path: &[usize],
     span: Span,
 ) -> Result<usize, ExpandError> {
@@ -974,8 +975,10 @@ fn repetition_count(
                     span,
                     left,
                     left_count: first_count,
+                    left_span: hole_span(parts, first).unwrap_or(span),
                     right,
                     right_count: driver_count,
+                    right_span: hole_span(parts, *driver).unwrap_or(span),
                 });
             }
             Some(_) => {}
@@ -983,6 +986,31 @@ fn repetition_count(
         }
     }
     Ok(count.map_or(0, |(_, count)| count))
+}
+
+/// Returns the span of the first hole that splices `capture`, searching the
+/// repetition body and the groups nested in it.
+///
+/// A repetition's drivers are the captures its body uses, so the search finds
+/// the hole that made the count differ and the label points at it instead of at
+/// the whole repetition.
+fn hole_span(parts: &[TemplatePart], capture: u16) -> Option<Span> {
+    for part in parts {
+        match part {
+            TemplatePart::Hole {
+                capture: hole,
+                span,
+                ..
+            } if *hole == capture => return Some(*span),
+            TemplatePart::Group { parts, .. } | TemplatePart::Repeat { parts, .. } => {
+                if let Some(span) = hole_span(parts, capture) {
+                    return Some(span);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Pushes one token, charging the budget first.
@@ -997,6 +1025,7 @@ fn push_token(
         .map_err(|kind| ExpandError::Budget {
             span: token.span,
             kind,
+            limit: context.budget.limit(kind),
             chain: Vec::new(),
         })?;
     out.push(token);

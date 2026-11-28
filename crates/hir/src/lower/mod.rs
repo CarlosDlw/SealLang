@@ -2270,12 +2270,30 @@ impl<'a> Lowering<'a> {
 
     /// Reports one failure of the expansion engine.
     ///
-    /// The engine owns the message, the secondary label, the help, and the notes
+    /// The engine owns the message, the secondary labels, the help, and the notes
     /// of a code, so both lowering paths (a body call and an item call) report a
     /// definition or call error through this one adapter and cannot drift apart.
+    ///
+    /// A budget error leaves the engine without the call chain, because the
+    /// chain is made of definitions the lowering resolved; the adapter fills it
+    /// in before the text is built.
     pub(super) fn report_expand_error(&mut self, error: &seal_expand::ExpandError) {
+        let error = match error {
+            seal_expand::ExpandError::Budget {
+                span,
+                kind,
+                limit,
+                chain,
+            } if chain.is_empty() => seal_expand::ExpandError::Budget {
+                span: *span,
+                kind: *kind,
+                limit: *limit,
+                chain: self.expansion_chain(),
+            },
+            other => other.clone(),
+        };
         let mut diagnostic = self.error(error.code(), error.span(), error.message());
-        if let Some((span, label)) = error.secondary() {
+        for (span, label) in error.secondaries() {
             diagnostic = diagnostic.secondary(span, label);
         }
         for note in error.notes() {
@@ -2285,6 +2303,33 @@ impl<'a> Lowering<'a> {
             diagnostic = diagnostic.help(help);
         }
         diagnostic.emit();
+    }
+
+    /// Returns the names of the macros whose expansion contains this position,
+    /// outermost first.
+    ///
+    /// A body call keeps its enclosing expansions on a stack; an item call keeps
+    /// them on the generated unit it is lowering, so a budget error inside
+    /// either path can name the same chain the user wrote.
+    fn expansion_chain(&self) -> Vec<String> {
+        let definitions: Vec<DefId> = if self.expansion_stack.is_empty() {
+            self.item_call_chain(self.current_unit)
+                .into_iter()
+                .map(|(definition, _)| definition)
+                .collect()
+        } else {
+            self.expansion_stack
+                .iter()
+                .map(|(definition, _)| *definition)
+                .collect()
+        };
+        definitions
+            .into_iter()
+            .map(|definition| {
+                let name = self.hir.definitions().name(definition);
+                self.interner.resolve(name).to_owned()
+            })
+            .collect()
     }
 
     /// Reports a duplicate declared by two different files.

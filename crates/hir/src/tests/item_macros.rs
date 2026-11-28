@@ -355,7 +355,7 @@ fn an_expr_macro_at_item_position_is_e2221() {
     );
     let _ = fixture.lower();
 
-    fixture.expect("E2221", "cannot be used in item position");
+    fixture.expect("E2221", "cannot be used as an item");
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn a_ty_macro_at_item_position_is_e2221() {
     );
     let _ = fixture.lower();
 
-    fixture.expect("E2221", "cannot be used in item position");
+    fixture.expect("E2221", "cannot be used as an item");
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn a_pat_macro_at_item_position_is_e2221() {
     );
     let _ = fixture.lower();
 
-    fixture.expect("E2221", "cannot be used in item position");
+    fixture.expect("E2221", "cannot be used as an item");
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn a_stmt_macro_at_item_position_is_e2221() {
     );
     let _ = fixture.lower();
 
-    fixture.expect("E2221", "cannot be used in item position");
+    fixture.expect("E2221", "cannot be used as an item");
 }
 
 #[test]

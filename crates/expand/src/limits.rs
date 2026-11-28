@@ -123,6 +123,20 @@ impl Budget {
         self.depth
     }
 
+    /// Returns the value of one limit, so a diagnostic can print the number the
+    /// expansion reached.
+    pub fn limit(&self, kind: LimitKind) -> usize {
+        match kind {
+            LimitKind::Rules => self.limits.rules,
+            LimitKind::MatcherTokens => self.limits.matcher_tokens,
+            LimitKind::RepetitionDepth => usize::from(self.limits.repetition_depth),
+            LimitKind::ExpansionDepth => self.limits.expansion_depth,
+            LimitKind::EmittedTokens => self.limits.emitted_tokens,
+            LimitKind::MatcherSteps => self.limits.matcher_steps,
+            LimitKind::Rounds => self.limits.rounds,
+        }
+    }
+
     /// Charges `count` matcher steps.
     pub fn charge_steps(&mut self, count: usize) -> Result<(), LimitKind> {
         self.steps = self.steps.saturating_add(count);

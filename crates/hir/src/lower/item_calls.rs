@@ -109,13 +109,7 @@ impl Lowering<'_> {
             return Outcome::Done;
         };
         if macro_def.kind != MacroKind::Item {
-            let message = format!(
-                "a `{}` macro cannot be used in item position",
-                macro_def.kind.as_str()
-            );
-            self.error(codes::E2221, call.bang_span, message)
-                .help("this position needs a `-> item` macro; declare it with `-> item`")
-                .emit();
+            self.report_wrong_position(call.bang_span, macro_def.kind, MacroKind::Item);
             self.expanded_item_calls.insert((item.unit, item.id));
             return Outcome::Done;
         }
@@ -137,13 +131,12 @@ impl Lowering<'_> {
         }
         if chain.len() >= Limits::LANGUAGE.expansion_depth {
             let limit = Limits::LANGUAGE.expansion_depth;
-            self.error(
-                codes::E2224,
-                call.path.span,
-                format!("macro expansion is nested more than {limit} levels deep"),
-            )
-            .help("split the macro into smaller ones, or stop the recursion with another rule")
-            .emit();
+            self.report_expand_error(&seal_expand::ExpandError::Budget {
+                span: call.path.span,
+                kind: seal_expand::LimitKind::ExpansionDepth,
+                limit,
+                chain: Vec::new(),
+            });
             self.expanded_item_calls.insert((item.unit, item.id));
             return Outcome::Done;
         }
@@ -285,7 +278,7 @@ impl Lowering<'_> {
     /// A unit records the call it came from, so the chain is the parent chain of
     /// the expansion that is about to run. A repeated `(macro, arguments)` pair
     /// on it is recursion that would never end.
-    fn item_call_chain(&self, unit: usize) -> Vec<(DefId, Fingerprint)> {
+    pub(super) fn item_call_chain(&self, unit: usize) -> Vec<(DefId, Fingerprint)> {
         let mut frames = Vec::new();
         let mut current = self.files[unit]
             .origin

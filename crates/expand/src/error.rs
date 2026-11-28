@@ -24,10 +24,28 @@ pub struct RuleAttempt {
     pub progress: usize,
     /// What the rule expected at that position.
     pub expected: String,
+    /// What the argument list held at that position, for the user to read.
+    pub found: String,
     /// A short explanation of the failure.
     pub reason: String,
     /// The span of the rule's matcher.
     pub span: Span,
+}
+
+impl RuleAttempt {
+    /// Returns the label that points at this rule from the no-rule report.
+    ///
+    /// The count is spelled in arguments rather than in tokens because the
+    /// matcher's position is an index into the flattened argument list, and the
+    /// user counts the arguments they wrote.
+    pub fn label(&self) -> String {
+        format!(
+            "rule {} expected {} after {} argument token(s)",
+            self.rule + 1,
+            self.expected,
+            self.progress
+        )
+    }
 }
 
 /// Everything that can go wrong while defining or expanding a macro.
@@ -143,6 +161,8 @@ pub enum ExpandError {
         span: Span,
         /// Which limit was reached.
         kind: LimitKind,
+        /// The value of that limit.
+        limit: usize,
         /// The chain of calls, outermost first.
         chain: Vec<String>,
     },
@@ -154,10 +174,14 @@ pub enum ExpandError {
         left: String,
         /// Its count.
         left_count: usize,
+        /// Where the first capture is spliced.
+        left_span: Span,
         /// The second capture.
         right: String,
         /// Its count.
         right_count: usize,
+        /// Where the second capture is spliced.
+        right_span: Span,
     },
     /// A macro body cannot see an item at its definition site (`E2240`).
     Hygiene {
@@ -234,9 +258,11 @@ impl ExpandError {
             | Self::Depth { message, .. }
             | Self::TemplateParse { message, .. }
             | Self::IdentTemplate { message, .. }
-            | Self::SpliceParse { message, .. }
             | Self::Hygiene { message, .. }
             | Self::HashMisuse { message, .. } => message.clone(),
+            Self::SpliceParse { message, .. } => format!(
+                "the tokens spliced from a `tt` capture do not parse in this position: {message}"
+            ),
             Self::UnknownKind {
                 name,
                 capture: true,
@@ -261,8 +287,19 @@ impl ExpandError {
                 "this rule has the same matcher as an earlier rule".to_owned()
             }
             Self::NoRule { .. } => "no rule of this macro matches the call".to_owned(),
-            Self::Budget { kind, .. } => {
-                format!("macro expansion exceeded the {} limit", kind.as_str())
+            // A nesting budget is about the shape of the expansion, so it reads
+            // as depth; every other budget is about its size.
+            Self::Budget { kind, limit, .. } if *kind == LimitKind::ExpansionDepth => {
+                format!("macro expansion is nested more than {limit} levels deep")
+            }
+            Self::Budget { kind, limit, .. } if *kind == LimitKind::Rounds => {
+                format!("macro expansion did not settle within {limit} rounds")
+            }
+            Self::Budget { kind, limit, .. } => {
+                format!(
+                    "macro expansion exceeded the {} limit of {limit}",
+                    kind.as_str()
+                )
             }
             Self::RepetitionLength {
                 left,
@@ -271,20 +308,50 @@ impl ExpandError {
                 right_count,
                 ..
             } => format!(
-                "`{left}` repeats {left_count} times but `{right}` repeats {right_count} times"
+                "`{left}` repeats {} but `{right}` repeats {}",
+                times(*left_count),
+                times(*right_count)
             ),
         }
     }
 
-    /// Returns the secondary span and its label, when the error points at a
-    /// second place.
-    pub fn secondary(&self) -> Option<(Span, &'static str)> {
+    /// Returns the secondary labels, in the order they should be read.
+    ///
+    /// A definition error points at the second place of a relationship: the
+    /// earlier binding, the earlier rule, the other capture of a repetition. A
+    /// no-rule report points at each rule that got close, ordered by how far it
+    /// got, so the first label is the best attempt.
+    pub fn secondaries(&self) -> Vec<(Span, String)> {
         match self {
-            Self::DuplicateCapture { previous, .. } => Some((*previous, "first bound here")),
-            Self::DuplicateRule { previous, .. } => {
-                Some((*previous, "first rule with this matcher"))
+            Self::DuplicateCapture { previous, .. } => {
+                vec![(*previous, "first bound here".to_owned())]
             }
-            _ => None,
+            Self::DuplicateRule { previous, .. } => {
+                vec![(*previous, "first rule with this matcher".to_owned())]
+            }
+            Self::NoRule { attempts, .. } => attempts
+                .iter()
+                .map(|attempt| (attempt.span, attempt.label()))
+                .collect(),
+            Self::RepetitionLength {
+                left,
+                left_count,
+                left_span,
+                right,
+                right_count,
+                right_span,
+                ..
+            } => vec![
+                (
+                    *left_span,
+                    format!("`{left}` supplies {} here", elements(*left_count)),
+                ),
+                (
+                    *right_span,
+                    format!("`{right}` supplies {} here", elements(*right_count)),
+                ),
+            ],
+            _ => Vec::new(),
         }
     }
 
@@ -341,14 +408,58 @@ impl ExpandError {
                 "remove the duplicate, or change one matcher so the rules accept \
                  different input"
             }
+            Self::NoRule { .. } => {
+                "add a rule that accepts these arguments, or change the call so it \
+                 matches a rule"
+            }
+            Self::SpliceParse { .. } => {
+                "splice tokens the position can accept, or move the `tt` hole to a \
+                 position that accepts any token"
+            }
+            Self::Budget { kind, .. } => match kind {
+                LimitKind::ExpansionDepth => {
+                    "split the macro into smaller ones, or stop the recursion with \
+                     another rule"
+                }
+                LimitKind::Rounds => {
+                    "generate the item in one round instead of waiting for a call a \
+                     later round would produce"
+                }
+                _ => {
+                    "make each expansion do less work, or split the macro so no single \
+                     call emits or matches this much"
+                }
+            },
+            Self::RepetitionLength { .. } => {
+                "make both captures repeat the same number of times, or drop one of \
+                 them from the repetition"
+            }
             _ => return None,
         };
         Some(help.to_owned())
     }
 
-    /// Returns the notes a definition error shows.
+    /// Returns the notes a diagnostic shows.
     pub fn notes(&self) -> Vec<String> {
         match self {
+            // The best attempt already says where the arguments stopped; this
+            // note names the token itself, which is the fastest way to see that
+            // the call does not start the way any rule expects.
+            Self::NoRule { attempts, .. } => {
+                let Some(best) = attempts.first() else {
+                    return Vec::new();
+                };
+                if best.progress == 0 {
+                    return vec![format!("the arguments start with {}", best.found)];
+                }
+                vec![format!(
+                    "no rule matched past {} argument token(s); the arguments hold {} there",
+                    best.progress, best.found
+                )]
+            }
+            Self::Budget { chain, .. } if !chain.is_empty() => {
+                vec![format!("the expansion chain is {}", render_chain(chain))]
+            }
             Self::UnknownCapture { bound, .. } if bound.is_empty() => vec![
                 "this rule binds no capture at all, so the template can only use fixed \
                  text and `#name`"
@@ -370,4 +481,54 @@ impl ExpandError {
             _ => Vec::new(),
         }
     }
+}
+
+/// Renders `count` as a number of repetition elements.
+fn elements(count: usize) -> String {
+    if count == 1 {
+        "1 element".to_owned()
+    } else {
+        format!("{count} elements")
+    }
+}
+
+/// Renders `count` as a repetition count.
+fn times(count: usize) -> String {
+    if count == 1 {
+        "1 time".to_owned()
+    } else {
+        format!("{count} times")
+    }
+}
+
+/// Renders a call chain for the budget note.
+///
+/// A recursive macro repeats its own name once per level, so a run of the same
+/// name collapses into a count; a chain longer than a few steps keeps its ends
+/// and hides the middle, because the end nearest the failure is what the reader
+/// needs and the first step names the call they wrote.
+fn render_chain(chain: &[String]) -> String {
+    /// How many steps the note keeps on each side of the ellipsis.
+    const SHOWN: usize = 3;
+    let mut steps: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < chain.len() {
+        let name = &chain[index];
+        let mut run = 1;
+        while index + run < chain.len() && &chain[index + run] == name {
+            run += 1;
+        }
+        steps.push(if run == 1 {
+            format!("`{name}`")
+        } else {
+            format!("`{name}` x{run}")
+        });
+        index += run;
+    }
+    if steps.len() > 2 * SHOWN {
+        let head = steps[..SHOWN].join(" -> ");
+        let tail = steps[steps.len() - SHOWN..].join(" -> ");
+        return format!("{head} -> … -> {tail}");
+    }
+    steps.join(" -> ")
 }

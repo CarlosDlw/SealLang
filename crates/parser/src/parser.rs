@@ -1864,7 +1864,7 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let found = self.describe(token.kind);
-                let help = match token_name(token.kind) {
+                let help = match token.kind.spelling() {
                     Some(keyword) => {
                         format!("`{keyword}` is a reserved keyword; rename the identifier")
                     }
@@ -2026,88 +2026,12 @@ impl<'a> Parser<'a> {
             TokenKind::Char(_) => "a character literal".to_owned(),
             TokenKind::Eof => "end of file".to_owned(),
             TokenKind::Error => "a malformed token".to_owned(),
-            other => match token_name(other) {
+            other => match other.spelling() {
                 Some(name) => format!("`{name}`"),
                 None => "a token".to_owned(),
             },
         }
     }
-}
-
-fn token_name(kind: TokenKind) -> Option<&'static str> {
-    Some(match kind {
-        TokenKind::Func => "func",
-        TokenKind::Struct => "struct",
-        TokenKind::Impl => "impl",
-        TokenKind::Trait => "trait",
-        TokenKind::Dyn => "dyn",
-        TokenKind::For => "for",
-        TokenKind::In => "in",
-        TokenKind::If => "if",
-        TokenKind::Else => "else",
-        TokenKind::Let => "let",
-        TokenKind::Move => "move",
-        TokenKind::Mut => "mut",
-        TokenKind::While => "while",
-        TokenKind::Match => "match",
-        TokenKind::Break => "break",
-        TokenKind::Continue => "continue",
-        TokenKind::Return => "return",
-        TokenKind::True => "true",
-        TokenKind::False => "false",
-        TokenKind::Where => "where",
-        TokenKind::Const => "const",
-        TokenKind::Static => "static",
-        TokenKind::Unsafe => "unsafe",
-        TokenKind::LParen => "(",
-        TokenKind::RParen => ")",
-        TokenKind::LBrace => "{",
-        TokenKind::RBrace => "}",
-        TokenKind::LBracket => "[",
-        TokenKind::RBracket => "]",
-        TokenKind::Comma => ",",
-        TokenKind::Semicolon => ";",
-        TokenKind::Colon => ":",
-        TokenKind::ColonColon => "::",
-        TokenKind::Dot => ".",
-        TokenKind::DotDotDot => "...",
-        TokenKind::Arrow => "->",
-        TokenKind::FatArrow => "=>",
-        TokenKind::Plus => "+",
-        TokenKind::Minus => "-",
-        TokenKind::Star => "*",
-        TokenKind::Slash => "/",
-        TokenKind::Percent => "%",
-        TokenKind::PlusPlus => "++",
-        TokenKind::MinusMinus => "--",
-        TokenKind::Eq => "=",
-        TokenKind::EqEq => "==",
-        TokenKind::NotEq => "!=",
-        TokenKind::Lt => "<",
-        TokenKind::Gt => ">",
-        TokenKind::LtEq => "<=",
-        TokenKind::GtEq => ">=",
-        TokenKind::AndAnd => "&&",
-        TokenKind::OrOr => "||",
-        TokenKind::Bang => "!",
-        TokenKind::Amp => "&",
-        TokenKind::Pipe => "|",
-        TokenKind::Caret => "^",
-        TokenKind::Tilde => "~",
-        TokenKind::Shl => "<<",
-        TokenKind::Shr => ">>",
-        TokenKind::PlusEq => "+=",
-        TokenKind::MinusEq => "-=",
-        TokenKind::StarEq => "*=",
-        TokenKind::SlashEq => "/=",
-        TokenKind::PercentEq => "%=",
-        TokenKind::AmpEq => "&=",
-        TokenKind::PipeEq => "|=",
-        TokenKind::CaretEq => "^=",
-        TokenKind::ShlEq => "<<=",
-        TokenKind::ShrEq => ">>=",
-        _ => return None,
-    })
 }
 
 /// Returns `true` when a token can start a type.
