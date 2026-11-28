@@ -215,7 +215,7 @@ fn an_expansion_is_recorded_with_its_context_and_trace() {
         lower_clean("macro one -> expr { () => 1 }\nfunc main() -> i32 { one!() }");
 
     assert_eq!(hir.expansions().len(), 1, "one call, one expansion");
-    let record = hir.expansions()[0];
+    let record = &hir.expansions()[0];
     assert_eq!(record.kind, MacroKind::Expr);
     assert_ne!(
         record.ctx,

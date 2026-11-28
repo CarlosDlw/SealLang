@@ -7,7 +7,7 @@
 
 mod support;
 
-use support::{SourceFile, reject};
+use support::{SourceFile, package_root, reject};
 
 fn accept(name: &str, program: &str) {
     let output = SourceFile::new(name, program).check();
@@ -170,4 +170,84 @@ func main() -> i32 {
 "#;
 
     reject("item-macro-import-leak", leaky, "E2002", "`imported`");
+}
+
+#[test]
+fn two_packages_use_one_item_macro() {
+    use seal_plan::{BuildMode, CompilePlan, PlanFile, PlanPackage, PlanProfile};
+
+    let root = package_root("two-packages");
+    let alpha = root.join("alpha.sl");
+    let beta = root.join("beta.sl");
+    std::fs::write(
+        &alpha,
+        "public macro emit -> item {\n  () => {\n    public func `alpha_fn`() -> i32 { 1 }\n  }\n}\n\nemit!();\n",
+    )
+    .expect("alpha writes");
+    std::fs::write(
+        &beta,
+        "use alpha::emit;\n\nemit!();\n\npublic func beta_fn() -> i32 { alpha::alpha_fn() + 1 }\n",
+    )
+    .expect("beta writes");
+    let plan = CompilePlan {
+        version: seal_plan::FORMAT_VERSION,
+        target: seal_target::host_triple().as_str().to_owned(),
+        profile: PlanProfile::default(),
+        mode: BuildMode::Check,
+        packages: vec![
+            PlanPackage {
+                name: "alpha".to_owned(),
+                version: "1.0.0".to_owned(),
+                edition: "2026".to_owned(),
+                instance: 0,
+                root: root.clone(),
+                files: vec![PlanFile {
+                    path: alpha,
+                    primary: true,
+                }],
+                exposed: vec!["root".to_owned()],
+                dependencies: Vec::new(),
+                cfg: seal_plan::CfgOptions::default(),
+                prelude: None,
+                stdlib: seal_plan::PlanStdlibMode::None,
+            },
+            PlanPackage {
+                name: "beta".to_owned(),
+                version: "1.0.0".to_owned(),
+                edition: "2026".to_owned(),
+                instance: 0,
+                root: root.clone(),
+                files: vec![PlanFile {
+                    path: beta,
+                    primary: true,
+                }],
+                exposed: vec!["root".to_owned()],
+                dependencies: vec![seal_plan::PlanDependency {
+                    alias: "alpha".to_owned(),
+                    package: 0,
+                }],
+                cfg: seal_plan::CfgOptions::default(),
+                prelude: None,
+                stdlib: seal_plan::PlanStdlibMode::None,
+            },
+        ],
+        primary: 1,
+        stdlib: None,
+        entry: None,
+        metadata: seal_plan::PlanMetadata::default(),
+        output: None,
+        target_spec: None,
+    };
+    let path = root.join("plan.json");
+    plan.write(&path).expect("the plan writes");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .args(["check", "--plan-file", &path.display().to_string()])
+        .output()
+        .expect("the compiler runs");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        output.status.success(),
+        "one item macro serves two packages: {stderr}"
+    );
 }

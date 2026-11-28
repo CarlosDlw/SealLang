@@ -1,0 +1,245 @@
+//! Acceptance tests for `sealc expand`.
+//!
+//! The command reports what the compiler did with each macro call, so the tests
+//! run the real binary and pin the record layout: the header, the capture
+//! extents, the printed tokens, the parent of a nested call, and the exit
+//! status when the program does not compile.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// A temporary source file removed on drop.
+struct Source(PathBuf);
+
+impl Source {
+    fn new(name: &str, source: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "seal-expand-{}-{}-{name}.sl",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, source).expect("the source is writable");
+        Self(path)
+    }
+
+    fn expand(&self) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("expand")
+            .arg(&self.0)
+            .output()
+            .expect("the compiler runs")
+    }
+
+    /// Returns the stdout of a successful expansion.
+    fn records(&self) -> String {
+        let output = self.expand();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().expect("the path is UTF-8")
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Returns the lines that start a record.
+fn headers(records: &str) -> Vec<&str> {
+    records
+        .lines()
+        .filter(|line| !line.starts_with(' ') && line.contains("!"))
+        .collect()
+}
+
+/// Returns the body lines of the record whose header contains `needle`.
+fn record_body<'a>(records: &'a str, needle: &str) -> Vec<&'a str> {
+    let start = records
+        .find(needle)
+        .unwrap_or_else(|| panic!("no record for {needle:?}: {records}"));
+    let mut lines = records[start..].lines();
+    let header = lines.next().unwrap_or_default();
+    assert!(
+        header.contains(needle),
+        "the match must be on a record header: {header}"
+    );
+    lines.take_while(|line| !line.contains("! (rule")).collect()
+}
+
+#[test]
+fn prints_one_record_per_call() {
+    let source = Source::new(
+        "two-calls",
+        "macro make -> expr { () => 1 }\nfunc main() -> i32 { make!() + make!() }\n",
+    );
+    let records = source.records();
+
+    let headers = headers(&records);
+    assert_eq!(headers.len(), 2, "one record per call: {records}");
+    for header in headers {
+        assert!(
+            header.contains("make!"),
+            "each record names the macro: {header}"
+        );
+    }
+}
+
+#[test]
+fn prints_the_rule_and_mark() {
+    let source = Source::new(
+        "rule-mark",
+        "macro pick -> expr { (a) => 1; (b) => 2 }\nfunc main() -> i32 { pick!(b) }\n",
+    );
+    let records = source.records();
+
+    assert!(
+        records.contains("(rule 1, mark "),
+        "the record names the matched rule, zero-based, and the mark: {records}"
+    );
+    let header = headers(&records)[0];
+    let mark = header
+        .rsplit("mark ")
+        .next()
+        .and_then(|rest| rest.trim_end_matches(')').parse::<u32>().ok());
+    assert!(
+        mark.is_some_and(|mark| mark > 0),
+        "the mark is a number above zero: {header}"
+    );
+}
+
+#[test]
+fn prints_each_capture_extent() {
+    let source = Source::new(
+        "captures",
+        "macro double -> expr { ($value:expr) => $value + $value }\n\
+         func main() -> i32 { double!(7) }\n",
+    );
+    let records = source.records();
+
+    let capture = records
+        .lines()
+        .find(|line| line.trim_start().starts_with("$value (expr) at "))
+        .unwrap_or_else(|| panic!("the capture is listed: {records}"));
+    assert!(
+        capture.ends_with(": 7"),
+        "the capture line shows the extent and the matched tokens: {capture}"
+    );
+    assert!(
+        capture.contains(source.path()),
+        "the extent points at the call's own file: {capture}"
+    );
+    assert!(
+        capture.contains(":2:"),
+        "the extent is on the call's line, not the matcher's: {capture}"
+    );
+}
+
+#[test]
+fn prints_nested_calls_with_parents() {
+    let source = Source::new(
+        "nested",
+        "macro inner -> expr { () => 2 }\n\
+         macro outer -> expr { () => inner!() * 3 }\n\
+         func main() -> i32 { outer!() }\n",
+    );
+    let records = source.records();
+
+    let body = record_body(&records, "inner! (rule 0");
+    let parent = body
+        .iter()
+        .find(|line| line.trim_start().starts_with("parent: "))
+        .unwrap_or_else(|| panic!("the nested record names its parent: {body:?}"));
+    assert!(
+        parent.contains("outer!"),
+        "the parent is the call that wrote the nested one: {parent}"
+    );
+}
+
+#[test]
+fn prints_the_printed_tokens() {
+    let source = Source::new(
+        "printed",
+        "macro bump -> expr { ($value:expr) => $value + 1 }\n\
+         func main() -> i32 { bump!(2) }\n",
+    );
+    let records = source.records();
+
+    let printed = records
+        .lines()
+        .find(|line| line.trim_start().starts_with("printed: "))
+        .unwrap_or_else(|| panic!("the record shows the printed tokens: {records}"));
+    assert!(
+        printed.contains('2') && printed.contains('+') && printed.contains('1'),
+        "the printed line keeps every token: {printed}"
+    );
+}
+
+#[test]
+fn prints_nothing_for_no_calls() {
+    let source = Source::new("no-calls", "func main() -> i32 { 1 }\n");
+    let output = source.expand();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "a program without calls prints nothing: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn exits_nonzero_on_a_macro_error() {
+    let source = Source::new(
+        "macro-error",
+        "macro make -> expr { (a) => 1 }\nfunc main() -> i32 { make!(b) }\n",
+    );
+    let output = source.expand();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a macro error fails the command"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("error[E2222]"),
+        "the diagnostic is printed: {stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "no record is printed for a call that did not expand"
+    );
+}
+
+#[test]
+fn a_generated_item_call_appears_under_its_parent() {
+    let source = Source::new(
+        "generated",
+        "macro gen -> item { () => { macro inner -> expr { () => 3 } public func `helper`() -> i32 { inner!() } } }\n\
+         gen!();\n\
+         func main() -> i32 { helper() }\n",
+    );
+    let records = source.records();
+
+    let body = record_body(&records, "inner! (rule 0");
+    assert!(
+        body.iter()
+            .any(|line| line.trim_start().starts_with("parent: ") && line.contains("gen!")),
+        "the generated call is nested under the call that wrote it: {body:?}"
+    );
+}

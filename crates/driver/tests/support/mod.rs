@@ -73,3 +73,18 @@ pub(crate) fn reject(name: &str, source: &str, code: &str, fragment: &str) -> Ou
     );
     output
 }
+
+/// Returns a fresh directory for a multi-package plan, removed by the caller.
+///
+/// A plan file names its sources directly, so the fixture only has to own the
+/// directory: a test writes each package's file next to the plan and passes the
+/// paths to [`seal_plan::CompilePlan`].
+pub(crate) fn package_root(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "seal-driver-packages-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("the package directory is created");
+    root
+}

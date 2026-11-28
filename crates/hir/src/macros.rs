@@ -58,7 +58,7 @@ pub(crate) type MacroTable = FxHashMap<DefId, MacroDef>;
 /// The record is what lets a tool answer "where did this come from": the call
 /// site, the definition, the mark and syntax context the body carries, and the
 /// trace identifier the engine allocated for it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ExpansionRecord {
     /// The macro that produced the tokens.
     pub definition: DefId,
@@ -80,4 +80,25 @@ pub struct ExpansionRecord {
     /// and contexts. Two calls with the same macro and the same arguments are
     /// the same step of an expansion chain.
     pub arguments: seal_hash::Fingerprint,
+    /// The captures the call supplied, in matcher order.
+    pub captures: Vec<MacroCapture>,
+    /// The tokens the template printed, rendered the way `seal expand` shows
+    /// them.
+    pub printed: String,
+}
+
+/// One capture as the call supplied it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroCapture {
+    /// The capture name, without the leading `$`.
+    pub name: seal_symbol::Symbol,
+    /// The capture grammar, as the matcher spells it.
+    pub kind: &'static str,
+    /// The capture's position in the matcher.
+    pub span: seal_span::Span,
+    /// The source extent the call supplied, when its tokens carry one.
+    pub extent: seal_span::Span,
+    /// The tokens the capture matched, printed for the tool that reads this
+    /// record.
+    pub tokens: String,
 }

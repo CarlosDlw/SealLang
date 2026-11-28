@@ -173,6 +173,21 @@ impl Lowering<'_> {
                 .map(seal_expand::TraceId::as_u32),
             kind: MacroKind::Item,
             arguments: fingerprint,
+            captures: expansion
+                .captures
+                .iter()
+                .map(|capture| crate::MacroCapture {
+                    name: capture.name,
+                    kind: capture.kind.as_str(),
+                    span: capture.span,
+                    extent: match (capture.tokens.first(), capture.tokens.last()) {
+                        (Some(first), Some(last)) => first.span.cover(last.span),
+                        _ => capture.span,
+                    },
+                    tokens: seal_expand::print_tokens(&capture.tokens, self.interner),
+                })
+                .collect(),
+            printed: seal_expand::print_tokens(&expansion.tokens, self.interner),
         });
         let fragment = seal_parser::parse_fragment(
             seal_parser::FragmentKind::Items,
@@ -321,7 +336,7 @@ impl Lowering<'_> {
     }
 
     /// Returns the trace of the expansion that produced `unit`.
-    fn item_call_trace(&self, unit: usize) -> Option<TraceId> {
+    pub(super) fn item_call_trace(&self, unit: usize) -> Option<TraceId> {
         let (parent, item, _) = self.files[unit].origin?;
         Some(self.item_call_expansions.get(&(parent, item))?.trace)
     }

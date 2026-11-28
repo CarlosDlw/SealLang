@@ -227,7 +227,14 @@ impl<'a> Lowering<'a> {
             return None;
         }
         self.warn_deprecated(definition, call.path.span);
-        let parent = self.expansion_traces.last().copied();
+        // A call written inside a generated unit is contained by the call that
+        // wrote that unit, even though no body expansion is running: the unit
+        // records its own origin, and the trace table knows the call site.
+        let parent = self
+            .expansion_traces
+            .last()
+            .copied()
+            .or_else(|| self.item_call_trace(self.current_unit));
         if self.expansion_stack.is_empty() {
             // A failed top-level expansion can leave its budget behind; a new
             // top-level expansion starts with a fresh one.
@@ -269,6 +276,21 @@ impl<'a> Lowering<'a> {
                 .map(seal_expand::TraceId::as_u32),
             kind: expected,
             arguments: fingerprint,
+            captures: expansion
+                .captures
+                .iter()
+                .map(|capture| crate::MacroCapture {
+                    name: capture.name,
+                    kind: capture.kind.as_str(),
+                    span: capture.span,
+                    extent: match (capture.tokens.first(), capture.tokens.last()) {
+                        (Some(first), Some(last)) => first.span.cover(last.span),
+                        _ => capture.span,
+                    },
+                    tokens: seal_expand::print_tokens(&capture.tokens, self.interner),
+                })
+                .collect(),
+            printed: seal_expand::print_tokens(&expansion.tokens, self.interner),
         });
         let fragment = parse_fragment(
             FragmentKind::of_macro(expected),

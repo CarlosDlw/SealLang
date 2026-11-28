@@ -14,6 +14,7 @@ mod config;
 mod dependency;
 mod doc;
 mod doctor;
+mod expand;
 mod graph;
 mod harness;
 mod info;
@@ -196,6 +197,8 @@ pub(crate) enum Command {
     Run(RunArgs),
     /// Analyze targets without writing artifacts.
     Check(CheckArgs),
+    /// Print the expansion records of the selected targets.
+    Expand(ExpandArgs),
     /// Build and run the test targets of the selected packages.
     Test(TestArgs),
     /// Build and run benchmark targets.
@@ -441,6 +444,13 @@ pub(crate) struct RunArgs {
 /// `seal check`.
 #[derive(Debug, Args)]
 pub(crate) struct CheckArgs {
+    #[command(flatten)]
+    pub(crate) selection: Selection,
+}
+
+/// `seal expand`.
+#[derive(Debug, Args)]
+pub(crate) struct ExpandArgs {
     #[command(flatten)]
     pub(crate) selection: Selection,
 }
@@ -1199,6 +1209,7 @@ where
         Command::Build(args) => build::build(&cli, &project, args),
         Command::Run(args) => run::run(&cli, &project, args),
         Command::Check(args) => check::check(&cli, &project, args),
+        Command::Expand(args) => expand::expand(&cli, &project, args),
         Command::Test(args) => test::test(&cli, &project, args),
         Command::Bench(args) => bench::bench(&cli, &project, args),
         Command::Watch(args) => watch::watch(&cli, &project, args),

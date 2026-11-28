@@ -13,6 +13,7 @@ mod codegen;
 mod compile;
 mod diagnostics;
 mod emit_runtime;
+mod expand;
 mod explain;
 mod link;
 mod optimization;
@@ -34,6 +35,7 @@ pub(crate) use check::CheckArgs;
 pub(crate) use codegen::CodegenArgs;
 pub(crate) use compile::CompileArgs;
 pub(crate) use emit_runtime::EmitRuntimeArgs;
+pub(crate) use expand::ExpandArgs;
 pub(crate) use explain::ExplainArgs;
 pub(crate) use link::LinkArgs;
 pub(crate) use output::OutputArgs;
@@ -77,6 +79,8 @@ pub(crate) enum CliCommand {
     Run(RunArgs),
     /// Check inputs without writing an artifact.
     Check(CheckArgs),
+    /// Print the expansion records of each input.
+    Expand(ExpandArgs),
     /// Generate one object from a `.sealmono` unit.
     Codegen(CodegenArgs),
     /// Explain a diagnostic code.
@@ -103,6 +107,7 @@ impl Cli {
         let compile = match &self.command {
             CliCommand::Build(build) => Some(&build.compile),
             CliCommand::Check(check) => Some(&check.compile),
+            CliCommand::Expand(expand) => Some(&expand.compile),
             _ => None,
         };
         if let Some(compile) = compile {

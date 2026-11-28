@@ -26,7 +26,9 @@ use crate::body_cache;
 use crate::cli::plan::resolve_entry;
 use crate::frontend::Lowered;
 
-use crate::cli::{BuildArgs, CheckArgs, CompileArgs, EmitArg, LinkArgs, OutputArgs, RunArgs};
+use crate::cli::{
+    BuildArgs, CheckArgs, CompileArgs, EmitArg, ExpandArgs, LinkArgs, OutputArgs, RunArgs,
+};
 use crate::options::{session_options, validate_lints};
 use crate::output::artifact_path;
 use crate::report;
@@ -49,6 +51,8 @@ enum Request<'a> {
     },
     /// Write a JSON API snapshot after analysis.
     Api { path: PathBuf },
+    /// Print the expansion records and stop before type checking.
+    Expand,
 }
 
 /// Project-level settings that accompany a lowered HIR body.
@@ -93,7 +97,7 @@ impl Request<'_> {
     /// Returns the output options that affect session configuration, if any.
     fn output(&self) -> Option<&OutputArgs> {
         match self {
-            Self::Check | Self::Api { .. } => None,
+            Self::Check | Self::Api { .. } | Self::Expand => None,
             Self::Build { output, .. } => Some(output),
         }
     }
@@ -102,6 +106,7 @@ impl Request<'_> {
     fn action(&self) -> &'static str {
         match self {
             Self::Check => "check",
+            Self::Expand => "expand",
             Self::Build { .. } => "compile",
             Self::Api { .. } => "snapshot",
         }
@@ -259,6 +264,11 @@ pub(crate) fn codegen(args: &crate::cli::CodegenArgs) -> Result<ExitCode, String
 /// Analyzes every input without writing anything.
 pub(crate) fn check(args: &CheckArgs) -> Result<ExitCode, String> {
     compile(&args.compile, Request::Check).map(Outcome::code)
+}
+
+/// Prints the expansion records of every input without writing anything.
+pub(crate) fn expand(args: &ExpandArgs) -> Result<ExitCode, String> {
+    compile(&args.compile, Request::Expand).map(Outcome::code)
 }
 
 /// Creates the session, compiles each input, and reports the final status.
@@ -1049,6 +1059,68 @@ impl Drop for ArenaSnapshot<'_> {
 }
 
 /// Runs every phase after lowering for one complete program.
+/// Prints one block per expansion, in the order the expansions ran.
+///
+/// The header names the call, the rule it matched, and the mark the body
+/// carries. Each capture line shows the extent the call supplied and the tokens
+/// it matched, the printed line shows what the template produced, and a nested
+/// call names the record that contains it.
+fn print_expansions(session: &Session, hir: &seal_hir::Hir) {
+    use std::fmt::Write as _;
+
+    let interner = session.interner();
+    let map = session.source_map();
+    let mut output = String::new();
+    for record in hir.expansions() {
+        // A call whose template printed nothing contributes no line: the
+        // command reports tokens, and there are none to show.
+        if record.printed.trim().is_empty() {
+            continue;
+        }
+        let name = interner.resolve(hir.definitions().name(record.definition));
+        let location = map
+            .span_to_string(record.call_span)
+            .unwrap_or_else(|| "<unknown>".to_owned());
+        let _ = writeln!(
+            output,
+            "{location}: {name}! (rule {}, mark {})",
+            record.rule_index,
+            record.mark.as_u32()
+        );
+        for capture in &record.captures {
+            let extent = map
+                .span_to_string(capture.extent)
+                .unwrap_or_else(|| "<unknown>".to_owned());
+            let _ = writeln!(
+                output,
+                "  ${} ({}) at {extent}: {}",
+                interner.resolve(capture.name),
+                capture.kind,
+                one_line(&capture.tokens)
+            );
+        }
+        let _ = writeln!(output, "  printed: {}", one_line(&record.printed));
+        if let Some(parent) = record.parent
+            && let Some(parent) = hir
+                .expansions()
+                .iter()
+                .find(|candidate| candidate.trace.as_u32() == parent)
+        {
+            let location = map
+                .span_to_string(parent.call_span)
+                .unwrap_or_else(|| "<unknown>".to_owned());
+            let name = interner.resolve(hir.definitions().name(parent.definition));
+            let _ = writeln!(output, "  parent: {location}: {name}!");
+        }
+    }
+    print!("{output}");
+}
+
+/// Collapses the printer's layout into one line, keeping token separation.
+fn one_line(tokens: &str) -> String {
+    tokens.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn compile_hir(
     session: &Session,
     request: Request<'_>,
@@ -1064,6 +1136,12 @@ fn compile_hir(
         profile,
         plan,
     } = planned;
+    // Expansion ends the request: the records are what the user asked for, and
+    // type checking would only add diagnostics the command does not report.
+    if matches!(&request, Request::Expand) {
+        print_expansions(session, hir);
+        return;
+    }
     let errors = session.diag().error_count();
     let _arena = ArenaSnapshot {
         session,
