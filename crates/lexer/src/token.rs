@@ -366,6 +366,44 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
+    /// Returns `true` when this token can separate repetition elements.
+    ///
+    /// A separator is one punctuation token. Delimiters and the repetition
+    /// operators have syntactic meaning of their own, and `$`, `#`, and a
+    /// backtick start a capture or a template form, so none of them can be a
+    /// separator.
+    pub fn is_separator(self) -> bool {
+        let Some(text) = self.spelling() else {
+            return false;
+        };
+        if text
+            .chars()
+            .next()
+            .is_none_or(|first| first.is_ascii_alphanumeric() || first == '_')
+        {
+            return false;
+        }
+        !matches!(
+            self,
+            Self::LParen
+                | Self::RParen
+                | Self::LBracket
+                | Self::RBracket
+                | Self::LBrace
+                | Self::RBrace
+                | Self::Star
+                | Self::Plus
+                | Self::Question
+                | Self::PlusPlus
+                | Self::MinusMinus
+                | Self::Dollar
+                | Self::Hash
+                | Self::Backtick(_)
+                | Self::Eof
+                | Self::Error
+        )
+    }
+
     /// Returns the source spelling of a fixed token, or `None` for a token whose
     /// text depends on the literal or the symbol it carries.
     ///

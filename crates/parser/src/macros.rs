@@ -686,22 +686,25 @@ fn mark_template(
         match &template[index] {
             TokenTree::Token(token) if token.kind == TokenKind::Dollar => {
                 // A repetition in the template repeats its body, so the output
-                // grammar sees one value of the body's kind where the repetition
-                // is written. Validating the repetition syntax itself would
-                // report every repetition as a parse error.
+                // grammar sees one copy of the body where the repetition is
+                // written. Validating the repetition syntax itself would report
+                // every repetition as a parse error, and validating only the
+                // body's first hole would reject a body that spells a whole
+                // construct, such as a field declaration.
                 if let Some(TokenTree::Group { tokens, .. }) = template.get(index + 1) {
+                    // A separator written as the first token of the body
+                    // belongs to the repetition, not to the body's syntax.
+                    let element = match tokens.first() {
+                        Some(TokenTree::Token(separator))
+                            if tokens.len() > 1 && separator.kind.is_separator() =>
+                        {
+                            &tokens[1..]
+                        }
+                        _ => tokens.as_slice(),
+                    };
                     let mut inner = Vec::new();
-                    mark_template(tokens, holes, interner, &mut inner);
-                    if let Some(marker) = inner.iter().find(|tree| {
-                        matches!(
-                            tree,
-                            TokenTree::Token(token)
-                                if matches!(token.kind, TokenKind::Ident(symbol)
-                                    if holes.iter().any(|hole| hole.marker == symbol))
-                        )
-                    }) {
-                        out.push(marker.clone());
-                    }
+                    mark_template(element, holes, interner, &mut inner);
+                    out.extend(inner);
                     index += 2;
                     // The repetition may carry a separator before its operator,
                     // as in `$($item),*`; both belong to the repetition syntax

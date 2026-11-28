@@ -297,6 +297,29 @@ fn the_template_of_an_item_macro_is_a_braced_list() {
 }
 
 #[test]
+fn a_repeated_body_that_spells_a_whole_construct_is_validated_once() {
+    // The repetition's body is what the output grammar sees, so a body that
+    // spells a whole field declaration must be validated as a field, not as its
+    // first hole alone.
+    let fixture = Fixture::new(
+        "macro record -> item { ($name:ident, $($field:ident: $ty:ty),*) => { \
+         struct `$name` { $(`$field`: $ty,)* } } }",
+    );
+    let _ = fixture.parse();
+    fixture.assert_clean();
+}
+
+#[test]
+fn a_leading_separator_is_not_part_of_the_repeated_body() {
+    // `$(, $item:expr)*` separates elements the same way `$($item:expr),*`
+    // does, so the comma is repetition syntax and not the first node of the
+    // body the output grammar sees.
+    let fixture = Fixture::new("macro list -> expr { ($(, $item:expr)*) => [$($item),*] }");
+    let _ = fixture.parse();
+    fixture.assert_clean();
+}
+
+#[test]
 fn a_definition_keeps_its_docs() {
     let fixture = Fixture::new(
         "/// Doubles a value.\nmacro double -> expr { ($value:expr) => $value + $value; }",

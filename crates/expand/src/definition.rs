@@ -855,40 +855,8 @@ impl MatcherCompiler<'_> {
 
 /// Returns `true` for tokens that can separate repetition elements.
 ///
-/// A separator is one punctuation token. Delimiters and the repetition operators
-/// have syntactic meaning of their own, and `$`, `#`, and a backtick start a
-/// capture or a template form, so none of them can be a separator.
+/// The rule lives in the lexer so the parser and the engine cannot disagree
+/// about which token is a separator.
 pub(crate) fn valid_separator(kind: seal_lexer::TokenKind) -> bool {
-    use seal_lexer::TokenKind;
-    // A separator is punctuation: an identifier, a literal, or a keyword could
-    // otherwise be mistaken for the first node of a repeated body.
-    let Some(text) = crate::print::spelling(kind) else {
-        return false;
-    };
-    if text
-        .chars()
-        .next()
-        .is_none_or(|first| first.is_ascii_alphanumeric() || first == '_')
-    {
-        return false;
-    }
-    !matches!(
-        kind,
-        TokenKind::LParen
-            | TokenKind::RParen
-            | TokenKind::LBracket
-            | TokenKind::RBracket
-            | TokenKind::LBrace
-            | TokenKind::RBrace
-            | TokenKind::Star
-            | TokenKind::Plus
-            | TokenKind::Question
-            | TokenKind::PlusPlus
-            | TokenKind::MinusMinus
-            | TokenKind::Dollar
-            | TokenKind::Hash
-            | TokenKind::Backtick(_)
-            | TokenKind::Eof
-            | TokenKind::Error
-    )
+    kind.is_separator()
 }
