@@ -1545,7 +1545,7 @@ fn write_link_metadata(session: &Session, hir: &seal_hir::Hir, path: &Path) -> R
 mod tests {
     use std::path::PathBuf;
 
-    use seal_query::QueryKind;
+    use seal_query::{QueryKind, QueryStats};
 
     use super::*;
     use crate::cli::Cli;
@@ -1694,5 +1694,282 @@ mod tests {
         assert_eq!(after.by_kind[&QueryKind::Signature].misses, 1);
         assert_eq!(after.by_kind[&QueryKind::Tokens].misses, 1);
         assert!(after.by_kind[&QueryKind::TypeckBody].misses >= 2);
+    }
+
+    /// The result of one measured compile.
+    struct Measurement {
+        outcome: Outcome,
+        errors: usize,
+        stats: QueryStats,
+    }
+
+    impl Measurement {
+        fn misses(&self, kind: QueryKind) -> u64 {
+            self.stats
+                .by_kind
+                .get(&kind)
+                .map_or(0, |stats| stats.misses)
+        }
+
+        fn hits(&self, kind: QueryKind) -> u64 {
+            self.stats.by_kind.get(&kind).map_or(0, |stats| stats.hits)
+        }
+    }
+
+    /// Compiles `before`, resets the statistics, compiles `after`, and returns
+    /// both measurements. Macro fixtures use this to observe what an edit
+    /// invalidates.
+    fn measure_edit(name: &str, before: &str, after: &str) -> (Measurement, Measurement) {
+        let file = TempFile::new(name, before);
+        let (arguments, outcome) = check_bare(&file.0, name);
+        let first = measurement(&arguments, outcome);
+
+        std::fs::write(&file.0, after).expect("the edit is writable");
+        let (_, outcome) = check_bare(&file.0, name);
+        let second = measurement(&arguments, outcome);
+        (first, second)
+    }
+
+    /// Checks one file without the standard library, so the statistics of a
+    /// macro fixture are not dominated by the library's own inputs.
+    fn check_bare(path: &Path, tag: &str) -> (crate::cli::CompileArgs, Outcome) {
+        let cli = Cli::parse_from([
+            "sealc".to_owned(),
+            "check".to_owned(),
+            path.display().to_string(),
+            "--no-stdlib".to_owned(),
+            "--remap-path-prefix".to_owned(),
+            format!("/seal-test-{tag}-never-present={tag}"),
+        ])
+        .expect("valid check arguments");
+        let crate::cli::CliCommand::Check(args) = cli.command else {
+            unreachable!("the command is check");
+        };
+        let outcome = compile(&args.compile, Request::Check).expect("the check runs");
+        (args.compile, outcome)
+    }
+
+    fn measurement(arguments: &crate::cli::CompileArgs, outcome: Outcome) -> Measurement {
+        let options = session_options(arguments, None);
+        let session = crate::session_cache::acquire(&options).expect("the session exists");
+        let session = session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stats = session.queries().stats();
+        let errors = session.diag().error_count();
+        session.queries().reset_stats();
+        Measurement {
+            outcome,
+            errors,
+            stats,
+        }
+    }
+
+    #[test]
+    fn a_body_edit_keeps_macro_ids() {
+        let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\
+                      func first() -> i32 { twice!(1) }\n\
+                      func second() -> i32 { 2 }\n";
+        let after = before.replace("second() -> i32 { 2 }", "second() -> i32 { 3 }");
+        let (first, second) = measure_edit("macro-body-edit", before, &after);
+        assert!(matches!(first.outcome, Outcome::Success), "first build");
+        assert!(matches!(second.outcome, Outcome::Success), "second build");
+        assert_eq!(second.errors, 0, "the macro call still resolves");
+        assert_eq!(
+            second.misses(QueryKind::TypeckBody),
+            1,
+            "only the edited body is checked"
+        );
+        assert_eq!(
+            second.misses(QueryKind::MirBody),
+            1,
+            "only the edited body is lowered"
+        );
+    }
+
+    #[test]
+    fn a_definition_edit_invalidates_its_callers() {
+        let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\
+                      func first() -> i32 { twice!(1) }\n\
+                      func second() -> i32 { twice!(2) }\n";
+        let after = before.replace("$value + $value", "$value * 3");
+        let (first, second) = measure_edit("macro-definition-edit", before, &after);
+        assert!(matches!(first.outcome, Outcome::Success));
+        assert!(matches!(second.outcome, Outcome::Success));
+        assert_eq!(second.errors, 0);
+        assert!(
+            second.misses(QueryKind::TypeckBody) >= 2,
+            "both callers are checked again: {}",
+            second.misses(QueryKind::TypeckBody)
+        );
+    }
+
+    #[test]
+    fn an_unused_definition_edit_reports_no_diagnostic() {
+        let before = "macro unused -> expr { ($value:expr) => $value + $value }\n\
+                      func first() -> i32 { 1 }\n\
+                      func second() -> i32 { 2 }\n";
+        let after = before.replace("$value + $value", "$value * 3");
+        let (first, second) = measure_edit("macro-unused-edit", before, &after);
+        assert!(matches!(first.outcome, Outcome::Success));
+        assert!(matches!(second.outcome, Outcome::Success));
+        assert_eq!(second.errors, 0);
+        // A declaration edit changes the unit's declaration fingerprint, so
+        // the unit's own bodies are lowered again; what it must not do is make
+        // the edit look like an error.
+        assert!(
+            second.misses(QueryKind::TypeckBody) <= 3,
+            "only the unit's own bodies are refreshed: {:?}",
+            second.stats
+        );
+    }
+
+    #[test]
+    fn a_caller_edit_does_not_change_other_modules() {
+        let before = "func first() -> i32 { 2 }\n\
+                      func second() -> i32 { 3 }\n\
+                      func untouched() -> i32 { 4 }\n";
+        let after = before.replace("second() -> i32 { 3 }", "second() -> i32 { 3 + 1 }");
+        let (first, second) = measure_edit("caller-edit", before, &after);
+        assert!(matches!(first.outcome, Outcome::Success));
+        assert!(matches!(second.outcome, Outcome::Success));
+        assert_eq!(second.errors, 0);
+        assert!(
+            second.misses(QueryKind::TypeckBody) <= 2,
+            "only the edited file's bodies are refreshed: {:?}",
+            second.stats
+        );
+        assert!(
+            second.hits(QueryKind::TypeckBody) >= 1,
+            "the untouched body comes from the cache"
+        );
+    }
+
+    #[test]
+    fn a_cfg_flip_removes_and_adds_a_generated_item() {
+        let enabled = "macro emit -> item {\n  () => {\n    public func `generated`() -> i32 { 1 }\n  }\n}\n\n\
+                       cfg(true) emit!();\n\nfunc main() -> i32 { generated() }\n";
+        let disabled = enabled.replace("cfg(true)", "cfg(false)");
+        let (present, removed) = measure_edit("macro-cfg-off", enabled, &disabled);
+        assert!(matches!(present.outcome, Outcome::Success));
+        assert_eq!(present.errors, 0);
+        assert!(matches!(removed.outcome, Outcome::Failed(_)));
+        assert_eq!(removed.errors, 1, "the generated item is gone");
+
+        let file = TempFile::new("macro-cfg-on", &disabled);
+        let (arguments, outcome) = check(&file.0, "macro-cfg-on");
+        assert!(matches!(outcome, Outcome::Failed(_)));
+        let _ = measurement(&arguments, outcome);
+        std::fs::write(&file.0, enabled).expect("the edit is writable");
+        let (_, outcome) = check(&file.0, "macro-cfg-on");
+        let restored = measurement(&arguments, outcome);
+        assert!(matches!(restored.outcome, Outcome::Success));
+        assert_eq!(restored.errors, 0, "the generated item is back");
+    }
+
+    #[test]
+    fn a_generated_item_change_invalidates_its_module() {
+        let before = "macro emit -> item {\n  () => {\n    public func `generated`() -> i32 { 1 }\n  }\n}\n\n\
+                      emit!();\n\nfunc main() -> i32 { generated() }\n";
+        let after = before.replace(
+            "public func `generated`() -> i32 { 1 }",
+            "public func `generated`() -> bool { true }",
+        );
+        let (first, second) = measure_edit("generated-item-change", before, &after);
+        assert!(matches!(first.outcome, Outcome::Success));
+        assert!(matches!(second.outcome, Outcome::Failed(_)));
+        assert_eq!(
+            second.errors, 1,
+            "the caller sees the generated type change"
+        );
+        assert!(second.misses(QueryKind::TypeckBody) >= 1);
+    }
+
+    /// A package directory compiled through `--plan`.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("seal-incremental-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("the test directory is writable");
+            Self(path)
+        }
+
+        fn write(&self, name: &str, source: &str) {
+            std::fs::write(self.0.join(name), source).expect("the test source is writable");
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_macro_import_edit_invalidates_the_file() {
+        let directory = TempDir::new("macro-import");
+        directory.write(
+            "util.sl",
+            "module app::util;\n\ninternal macro emit -> item {\n  () => {\n    \
+             internal func `generated`() -> i32 { 1 }\n  }\n}\n",
+        );
+        directory.write(
+            "main.sl",
+            "use app::util::emit;\n\nemit!();\n\nfunc main() -> i32 { generated() }\n",
+        );
+        let compile = |tag: &str| {
+            let cli = Cli::parse_from([
+                "sealc".to_owned(),
+                "check".to_owned(),
+                directory.0.join("main.sl").display().to_string(),
+                directory.0.join("util.sl").display().to_string(),
+                "--plan".to_owned(),
+                "--no-stdlib".to_owned(),
+                "--remap-path-prefix".to_owned(),
+                format!("/seal-test-{tag}-never-present={tag}"),
+            ])
+            .expect("valid check arguments");
+            let crate::cli::CliCommand::Check(args) = cli.command else {
+                unreachable!("the command is check");
+            };
+            let outcome = compile(&args.compile, Request::Check).expect("the check runs");
+            (args.compile, outcome)
+        };
+
+        let (arguments, outcome) = compile("macro-import");
+        assert!(
+            matches!(outcome, Outcome::Success),
+            "the original import resolves"
+        );
+        let _ = measurement(&arguments, outcome);
+
+        directory.write(
+            "main.sl",
+            "use app::util::missing;\n\nfunc main() -> i32 { 0 }\n",
+        );
+        let (_, outcome) = compile("macro-import");
+        let after = measurement(&arguments, outcome);
+        assert!(matches!(after.outcome, Outcome::Failed(_)));
+        assert_eq!(after.errors, 1, "the edited import no longer resolves");
+        assert_eq!(
+            after.misses(QueryKind::ModuleItems),
+            1,
+            "the edited file is lowered again"
+        );
+    }
+
+    #[test]
+    fn a_macro_call_edit_invalidates_the_file() {
+        let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\n\
+                      func main() -> i32 { twice!(1) }\n";
+        let after = before.replace("twice!(1)", "twice!(true)");
+        let (first, second) = measure_edit("macro-call-edit", before, &after);
+        assert!(matches!(first.outcome, Outcome::Success));
+        assert!(matches!(second.outcome, Outcome::Failed(_)));
+        assert_eq!(second.errors, 1, "the new argument is rejected");
+        assert_eq!(second.misses(QueryKind::Tokens), 1);
     }
 }

@@ -303,7 +303,7 @@ mod tests {
 
     use seal_hir::PackagePlan;
 
-    use super::{ast_dependency, lex, lower_package, parse};
+    use super::{ast_dependency, declaration_source_fingerprint, lex, lower_package, parse};
 
     #[test]
     fn repeated_frontend_requests_hit_the_queries() {
@@ -349,5 +349,57 @@ mod tests {
         assert_eq!(stats.by_kind[&QueryKind::Ast].hits, 1);
         assert_eq!(stats.by_kind[&QueryKind::ModuleItems].misses, 1);
         assert_eq!(stats.by_kind[&QueryKind::ModuleItems].hits, 1);
+    }
+
+    /// Lowers one macro source in a fresh session and returns its declaration
+    /// fingerprint.
+    fn macro_fingerprint(name: &str, source: &str) -> seal_hash::Fingerprint {
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let file_id = session
+            .add_file(FileName::virtual_name(name), source.to_owned())
+            .expect("source");
+        let file = session.source_map().file(file_id).expect("source file");
+        let tokens = lex(&session, file_id, &file).expect("lex");
+        let ast = parse(&session, file_id, &file, &tokens).expect("parse");
+        let plan = PackagePlan::single(session.interner().intern("main"), file_id);
+        let dependency = ast_dependency(&session, file_id, &file).expect("parse dependency");
+        let lowered = lower_package(
+            &session,
+            "generated-body",
+            &plan,
+            &[(file_id, Arc::unwrap_or_clone(ast))],
+            [dependency],
+        )
+        .expect("hir");
+        let hir = lowered
+            .hir
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        declaration_source_fingerprint(&session, &hir)
+    }
+
+    #[test]
+    fn a_generated_body_is_not_in_the_declaration_fingerprint() {
+        let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\
+                      func main() -> i32 { twice!(1) }\n";
+        let after = before.replace("twice!(1)", "twice!(2)");
+        let first = macro_fingerprint("generated-body.sl", before);
+        let second = macro_fingerprint("generated-body.sl", &after);
+        assert_eq!(
+            first, second,
+            "the tokens a call generates are not declarations"
+        );
+    }
+
+    #[test]
+    fn a_definition_edit_changes_the_declaration_fingerprint() {
+        let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\
+                      func main() -> i32 { twice!(1) }\n";
+        let after = before.replace("$value + $value", "$value * 3");
+        let first = macro_fingerprint("definition.sl", before);
+        let second = macro_fingerprint("definition.sl", &after);
+        assert_ne!(first, second, "a definition edit must reach the callers");
     }
 }
