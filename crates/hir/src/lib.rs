@@ -188,6 +188,12 @@ pub struct Hir {
     preludes: FxHashMap<PackageId, module::PreludeTable>,
     imports: FxHashMap<FileId, module::ImportTable>,
     attributes: FxHashMap<DefId, Vec<Attribute>>,
+    /// Definitions an item expansion produced, in creation order.
+    ///
+    /// A generated declaration lives in the invoking module and is otherwise
+    /// indistinguishable from a source one, so tools that answer "is this the
+    /// user's code" read this table instead of comparing spans.
+    generated_defs: Vec<DefId>,
     api: module::ApiTable,
     primary_package: PackageId,
 }
@@ -946,6 +952,24 @@ impl Hir {
         self.macro_defs.get(&def)
     }
 
+    /// Returns whether an expansion produced `def`.
+    pub fn is_generated_def(&self, def: DefId) -> bool {
+        self.generated_defs.binary_search(&def).is_ok()
+    }
+
+    /// Returns the definitions the item expansions produced, in creation order.
+    pub fn generated_items(&self) -> &[DefId] {
+        &self.generated_defs
+    }
+
+    /// Records that an item expansion produced `def`.
+    ///
+    /// Definitions are created in increasing order, so the table stays sorted
+    /// and a membership test is a binary search.
+    pub(crate) fn mark_generated(&mut self, def: DefId) {
+        self.generated_defs.push(def);
+    }
+
     /// Stores a compiled macro definition.
     pub(crate) fn insert_macro_def(&mut self, def: DefId, macro_def: macros::MacroDef) {
         self.macro_defs.insert(def, macro_def);
@@ -1232,6 +1256,7 @@ impl Hir {
             preludes: FxHashMap::default(),
             imports: FxHashMap::default(),
             attributes: FxHashMap::default(),
+            generated_defs: Vec::new(),
             api: module::ApiTable::default(),
             primary_package: PackageId::from_usize(0),
         };

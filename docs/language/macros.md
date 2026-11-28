@@ -85,6 +85,82 @@ func main() -> i32 { doubled!(2) + maths::doubled!(2) }
 Macros and other items live in different namespaces, so a macro and a function
 may share a name.
 
+## Item macros
+
+A `-> item` macro is called where a declaration may stand. The call produces one
+document of declarations, and each declaration belongs to the module that made
+the call, after the call itself:
+
+```seal
+macro point -> item {
+  ($name:ident) => {
+    struct #name { x: i32, y: i32 }
+  }
+}
+
+point!(Origin);
+```
+
+The declarations are expanded to a fixed point before any body is lowered, so a
+call may produce another item macro and call it, and a call may name a macro a
+later call produces. A declaration that never resolves is an error at the end of
+the point, and a chain that never settles is `E2226`. An item macro cannot
+produce a `module`: the module tree is built from source, so a generated one is
+`E2243`.
+
+`@cfg` is evaluated for a generated declaration in the invoking package, and a
+disabled declaration is absent, as if it had never been written.
+
+## Generated names
+
+A name a template writes is private to the expansion that wrote it. To have the
+text around the call name it, write the name as `#name` (the caller supplies the
+spelling) or as a backtick identifier template. A `public` or `internal`
+declaration whose name is not spelled by the caller is `E2242`, because the
+visibility promises a reader that the caller's context cannot reach.
+
+```seal
+macro counter -> item {
+  () => {
+    func bump() -> i32 { 1 }        // private: only this expansion can name it
+    public func #reset() -> i32 { 0 } // public: the caller names it `reset`
+  }
+}
+```
+
+A generated `use` binds its name for that expansion only. A generated `public
+use` is a re-export like any other and must be spelled by the caller.
+
+## Generated macros
+
+An item macro may declare a macro. It is callable from the next expansion
+onward, and it belongs to the invoking module, not to the macro that wrote it.
+Its body resolves the declarations of the unit that declared it first — a
+sibling item, a sibling import, a sibling macro — and then the world of the
+template it came from:
+
+```seal
+macro instrument -> item {
+  () => {
+    macro measure -> item { () => { func #taken() -> i32 { 0 } } }
+    public macro #run -> item { () => { measure!(); } }
+  }
+}
+
+instrument!();
+run!();
+```
+
+A call inside a generated macro's body that spells the macro's own name is a
+recursive call to it, so a private generated macro can recurse without a caller
+capturing the name. Two macros the same unit declared are siblings and call each
+other by spelling.
+
+The rules of a generated macro cannot capture: `$name` and `#name` in its
+matcher and template are read by the expansion that compiled the template, so
+the declaration reports the unknown capture (`E2208`) instead of binding a
+caller-dependent name.
+
 ## Hygiene
 
 Tokens a template contributes carry the definition's syntax context, while
@@ -127,6 +203,9 @@ the caller's own code.
 | `E2225` | expansion work exceeds the limit                              |
 | `E2226` | expansion rounds exceed the limit                             |
 | `E2228` | repetition lengths disagree inside one repetition              |
+| `E2241` | `#` is not followed by an identifier                          |
+| `E2242` | a generated `public`/`internal` name is not caller-visible     |
+| `E2243` | an item macro tried to produce a module                       |
 
 `@cfg` and `@deprecated` apply to a definition. `unsafe`, `const`, `export`, and
 `@test`/`@bench` do not: they describe a function, and a macro definition is not

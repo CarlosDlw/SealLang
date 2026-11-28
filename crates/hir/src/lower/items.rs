@@ -298,15 +298,24 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::Macro, name, name_span, span, None, false),
         );
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         self.insert_module_name(Namespace::Macro, name, ctx, definition);
-        let file = self.files[self.current_unit].file;
-        let def_site = self.expander.intern_def_site(seal_expand::DefSite::new(
-            self.current_package.index(),
-            self.current_instance.index(),
-            self.current_module.index(),
-            file.index(),
-        ));
+        let unit = self.current_unit;
+        let file = self.files[unit].file;
+        let group = self.files[unit].origin.map(|_| unit);
+        // A generated macro's template belongs to the expansion that emitted
+        // it, so the tokens of its body resolve at that definition site; the
+        // unit's own module is where it was declared. A source macro is its own
+        // definition site.
+        let recorded = self.files[unit].def_site;
+        let def_site = recorded.unwrap_or_else(|| {
+            self.expander.intern_def_site(seal_expand::DefSite::new(
+                self.current_package.index(),
+                self.current_instance.index(),
+                self.current_module.index(),
+                file.index(),
+            ))
+        });
         let source = seal_expand::MacroSource {
             name,
             kind: declaration.kind,
@@ -368,8 +377,12 @@ impl Lowering<'_> {
                 def_site,
                 module: self.current_module,
                 file: Some(file),
+                group,
             },
         );
+        if let Some(group) = group {
+            self.macro_group.insert((group, name), definition);
+        }
     }
 
     /// Registers impl blocks after every declaration default is lowered.
@@ -501,7 +514,7 @@ impl Lowering<'_> {
         self.queue_bounds(definition, &generics, &supertraits, &where_clause, None);
         self.trait_items.push((self.item_ref(item_id), definition));
 
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         let existing = self
             .module_name_conflict(Namespace::Type, name, ctx)
             .or_else(|| self.module_name_conflict(Namespace::Trait, name, ctx));
@@ -2612,7 +2625,7 @@ impl Lowering<'_> {
             }
         }
 
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         if let Some(first) = self.module_name_conflict(Namespace::Value, name, ctx) {
             self.duplicate(
                 first,
@@ -2643,7 +2656,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::Struct, name, name_span, span, None, false),
         );
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         let is_extern = matches!(
             &self.ast.item(item_id).kind,
             ItemKind::Struct(declaration) if declaration.is_extern
@@ -2706,7 +2719,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::OpaqueType, name, name_span, span, None, false),
         );
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         self.opaque_items.push((self.item_ref(item_id), definition));
         if let Some(first) = self.module_name_conflict(Namespace::Type, name, ctx) {
             self.duplicate(
@@ -2743,7 +2756,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::TypeAlias, name, name_span, span, None, false),
         );
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         let declaration = match &self.ast.item(item_id).kind {
             ItemKind::TypeAlias(declaration) => Some(declaration.clone()),
             _ => None,
@@ -2810,7 +2823,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::Union, name, name_span, span, None, false),
         );
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         let adt = self
             .hir
             .ty_ctxt()
@@ -2861,7 +2874,7 @@ impl Lowering<'_> {
             item_id,
             DefData::new(DefKind::Enum, name, name_span, span, None, false),
         );
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         let adt = self.hir.ty_ctxt().push_adt(definition, name, AdtKind::Enum);
         self.hir.insert_adt(definition, adt);
         self.enum_items.push((self.item_ref(item_id), definition));

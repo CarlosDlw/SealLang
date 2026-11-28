@@ -200,6 +200,7 @@ impl<'a> Lowering<'a> {
         Some(ExpandedFragment {
             fragment,
             trace: expansion.trace,
+            definition,
         })
     }
 
@@ -253,11 +254,37 @@ impl<'a> Lowering<'a> {
         expansion: ExpandedFragment,
         lower: impl FnOnce(&mut Self, FragmentRoot) -> R,
     ) -> R {
-        let ExpandedFragment { fragment, trace } = expansion;
+        let ExpandedFragment {
+            fragment,
+            trace,
+            definition,
+        } = expansion;
+        // The body is now inside `definition`: a call that spells its name is a
+        // recursive call, and a token of its template may reach the siblings of
+        // the unit that declared it. The previous values are restored on every
+        // return path, including after a nested expansion.
+        let saved_macro = self.self_macro;
+        let saved_scope = self.fragment_scope;
+        self.self_macro = Some(definition);
+        let group = self
+            .hir
+            .macro_def(definition)
+            .and_then(|macro_def| macro_def.group);
+        self.fragment_scope = group.map(|group| {
+            let unit = &self.files[group];
+            super::FragmentScope {
+                module: unit.module,
+                package: unit.package,
+                file: unit.file_index,
+                ctx: unit.ctx,
+            }
+        });
         self.expansion_traces.push(trace);
         let previous = std::mem::replace(&mut self.ast, AstRef::owned(fragment.ast));
         let result = lower(self, fragment.root);
         self.ast = previous;
+        self.self_macro = saved_macro;
+        self.fragment_scope = saved_scope;
         self.expansion_traces.pop();
         self.expansion_stack.pop();
         if self.expansion_stack.is_empty() {
@@ -340,6 +367,8 @@ struct ExpandedFragment {
     fragment: seal_parser::Fragment,
     /// The trace every call inside the body names as its parent.
     trace: seal_expand::TraceId,
+    /// The macro whose template the body is.
+    definition: DefId,
 }
 
 /// Fingerprints the tokens a call passes, ignoring spans and contexts.

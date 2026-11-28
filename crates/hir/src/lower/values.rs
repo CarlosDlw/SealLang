@@ -35,7 +35,7 @@ impl Lowering<'_> {
         );
         self.register_generics(definition, &GenericParams::empty(span), None, false);
         self.value_items.push((self.item_ref(item_id), definition));
-        self.reject_unspellable_name(definition, name, name_span, ctx);
+        self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
 
         if let Some(first) = self.module_name_conflict(crate::module::Namespace::Value, name, ctx) {
             self.duplicate(

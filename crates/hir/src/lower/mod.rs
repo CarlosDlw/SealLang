@@ -86,6 +86,10 @@ impl GlobSelection {
 /// `ROOT` lookup consults only the source table, so source code never sees a
 /// name an expansion imported.
 pub(super) struct ImportTables<'a> {
+    /// The imports of the generated unit the enclosing macro was declared in.
+    scope: Option<(SyntaxContextId, &'a ImportTable)>,
+    /// The source imports of the file that unit belongs to.
+    scope_root: Option<&'a ImportTable>,
     marked: Option<&'a ImportTable>,
     root: Option<&'a ImportTable>,
     ctx: SyntaxContextId,
@@ -100,17 +104,24 @@ impl<'a> Iterator for ImportTables<'a> {
             let step = self.index;
             self.index += 1;
             match step {
-                0 if self.ctx == SyntaxContextId::ROOT => {
-                    if let Some(table) = self.root {
+                0 => {
+                    if let Some(scope) = self.scope {
+                        return Some(scope);
+                    }
+                }
+                1 => {
+                    if let Some(table) = self.scope_root {
                         return Some((SyntaxContextId::ROOT, table));
                     }
                 }
-                0 => {
-                    if let Some(table) = self.marked {
+                2 => {
+                    if self.ctx != SyntaxContextId::ROOT
+                        && let Some(table) = self.marked
+                    {
                         return Some((self.ctx, table));
                     }
                 }
-                1 if self.ctx != SyntaxContextId::ROOT => {
+                3 => {
                     if let Some(table) = self.root {
                         return Some((SyntaxContextId::ROOT, table));
                     }
@@ -176,6 +187,31 @@ pub(crate) struct AstUnit<'a> {
     /// The call that produced the unit, as `(unit, item, index among the
     /// call's units)`. `None` for a source file.
     pub(crate) origin: Option<(usize, ItemId, usize)>,
+    /// The context every token of the unit carries: `ROOT` for a source file,
+    /// and the expansion's context for a unit an item call produced.
+    pub(crate) ctx: SyntaxContextId,
+    /// The definition site the expansion that produced the unit belongs to.
+    ///
+    /// The tokens of a generated unit name what the macro's template could
+    /// name, so this is the site their contexts resolve at; the unit's own
+    /// module is where its declarations land. A source unit has none.
+    pub(crate) def_site: Option<seal_expand::DefSiteId>,
+}
+
+/// The unit a generated macro was declared in, and the context it carries.
+///
+/// A macro an expansion produced shares a scope with the declarations of the
+/// same unit: its body resolves a sibling name before the template origin, and
+/// a sibling macro by spelling. The scope is only entered for tokens that carry
+/// the enclosing macro's definition site, so a captured caller token never sees
+/// it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FragmentScope {
+    pub(super) module: ModuleId,
+    pub(super) package: PackageId,
+    /// The position of the unit's file among the plan's files.
+    pub(super) file: usize,
+    pub(super) ctx: SyntaxContextId,
 }
 
 /// A top-level item together with the unit that declares it.
@@ -252,6 +288,8 @@ fn lower_plan(
                 package,
                 instance: graph.packages[package].instance,
                 origin: None,
+                ctx: SyntaxContextId::ROOT,
+                def_site: None,
             }
         })
         .collect();
@@ -297,6 +335,20 @@ pub(crate) struct Lowering<'a> {
     marked_imports: FxHashMap<SyntaxContextId, ImportTable>,
     /// Marked imports that resolved at least one name, per context.
     marked_used_imports: RefCell<FxHashMap<SyntaxContextId, FxHashSet<Symbol>>>,
+    /// Sibling macros of each generated unit, keyed by the unit and the name.
+    ///
+    /// Two macros an expansion produced can call each other by spelling, even
+    /// when their names are private and carry different contexts, because the
+    /// unit that declared them is the scope they share.
+    macro_group: FxHashMap<(usize, Symbol), DefId>,
+    /// The macro whose template is being lowered, when it was generated.
+    ///
+    /// A body token of such a macro resolves sibling declarations before the
+    /// template origin, and a call whose spelling equals the macro's own name is
+    /// a recursive call to it rather than a lookup that could be captured.
+    self_macro: Option<DefId>,
+    /// The unit the enclosing generated macro was declared in.
+    fragment_scope: Option<FragmentScope>,
     /// Re-exports the generated units declare, collected when each unit is
     /// appended and resolved again after the fixed point.
     generated_reexports: Vec<reexports::Pending>,
@@ -534,6 +586,9 @@ impl<'a> Lowering<'a> {
             imports,
             marked_imports: FxHashMap::default(),
             generated_reexports: Vec::new(),
+            macro_group: FxHashMap::default(),
+            self_macro: None,
+            fragment_scope: None,
             used_imports: RefCell::new(vec![FxHashSet::default(); import_count]),
             marked_used_imports: RefCell::new(FxHashMap::default()),
             used_globs: RefCell::new(vec![FxHashSet::default(); import_count]),
@@ -1051,7 +1106,7 @@ impl<'a> Lowering<'a> {
             }
             return Some(value);
         }
-        self.prelude_def(name, Namespace::Value)
+        self.prelude_def(name, Namespace::Value, ctx)
             .map(|definition| self.value_res_for(definition))
     }
 
@@ -1086,7 +1141,7 @@ impl<'a> Lowering<'a> {
             }
             return None;
         }
-        let value = self.value_res_for(self.prelude_def(name, Namespace::Value)?);
+        let value = self.value_res_for(self.prelude_def(name, Namespace::Value, ctx)?);
         matches!(value, ValueRes::Variant { .. }).then_some(value)
     }
 
@@ -1158,7 +1213,7 @@ impl<'a> Lowering<'a> {
             }
             return Some(definition);
         }
-        self.prelude_def(name, Namespace::Type)
+        self.prelude_def(name, Namespace::Type, ctx)
             .or_else(|| self.builtin_types.get(&name).copied())
     }
 
@@ -1194,7 +1249,7 @@ impl<'a> Lowering<'a> {
             }
             return Some(definition);
         }
-        self.prelude_def(name, Namespace::Trait)
+        self.prelude_def(name, Namespace::Trait, ctx)
             .or_else(|| self.builtin_traits.get(&name).copied())
     }
 
@@ -1205,7 +1260,22 @@ impl<'a> Lowering<'a> {
     /// definition-site import stays reachable; a name the expansion imported
     /// itself still wins over it.
     pub(super) fn import_tables(&self, ctx: SyntaxContextId) -> ImportTables<'_> {
+        // The unit a generated macro was declared in brings its own imports to
+        // the macro's body, before the origin file the token resolves at.
+        let body = self.body_scope(ctx);
+        let scope = body.and_then(|scope| {
+            self.marked_imports
+                .get(&scope.ctx)
+                .map(|table| (scope.ctx, table))
+        });
+        // A body also reads the source imports of the file its unit lives in,
+        // unless that is the file it already consults at the origin.
+        let scope_root = body
+            .filter(|scope| scope.file != self.current_file)
+            .and_then(|scope| self.imports.get(scope.file));
         ImportTables {
+            scope,
+            scope_root,
             marked: (ctx != SyntaxContextId::ROOT)
                 .then(|| self.marked_imports.get(&ctx))
                 .flatten(),
@@ -1477,11 +1547,16 @@ impl<'a> Lowering<'a> {
     }
 
     /// Resolves one unqualified name through the current package's prelude.
-    fn prelude_def(&self, name: Symbol, namespace: Namespace) -> Option<DefId> {
-        let binding = self
-            .hir
-            .prelude(self.current_package)?
-            .binding(name, namespace)?;
+    fn prelude_def(
+        &self,
+        name: Symbol,
+        namespace: Namespace,
+        ctx: SyntaxContextId,
+    ) -> Option<DefId> {
+        let package = self
+            .body_scope(ctx)
+            .map_or(self.current_package, |scope| scope.package);
+        let binding = self.hir.prelude(package)?.binding(name, namespace)?;
         match namespace {
             Namespace::Value => {
                 if let Some(variant_name) = binding.variant {
@@ -1611,14 +1686,104 @@ impl<'a> Lowering<'a> {
         name: Symbol,
         ctx: SyntaxContextId,
     ) -> Option<DefId> {
+        self.marked_name_in(self.current_module, namespace, name, ctx)
+    }
+
+    /// Returns the definition a marked name refers to in one module.
+    pub(super) fn marked_name_in(
+        &self,
+        module: ModuleId,
+        namespace: Namespace,
+        name: Symbol,
+        ctx: SyntaxContextId,
+    ) -> Option<DefId> {
         if ctx == SyntaxContextId::ROOT {
             return None;
         }
         self.marked_names
-            .get(&(self.current_module, name, namespace))?
+            .get(&(module, name, namespace))?
             .iter()
             .find(|(entry, _)| *entry == ctx)
             .map(|(_, definition)| *definition)
+    }
+
+    /// Returns the context-free declaration of `name` in one module.
+    fn module_name_in(
+        &self,
+        module: ModuleId,
+        namespace: Namespace,
+        name: Symbol,
+    ) -> Option<DefId> {
+        match namespace {
+            Namespace::Value => self.globals.get(&(module, name)).copied(),
+            Namespace::Type => self.types.get(&(module, name)).copied(),
+            Namespace::Trait => self.traits.get(&(module, name)).copied(),
+            Namespace::Macro => self.macros.get(&(module, name)).copied(),
+        }
+    }
+
+    /// Returns the sibling scope a token in `ctx` may enter.
+    ///
+    /// Only a token the enclosing generated macro's template emitted carries
+    /// that macro's definition site; a captured caller token keeps the caller's
+    /// site and resolves where it was written. A source macro has no sibling
+    /// scope, because its unit is the caller's own.
+    pub(super) fn body_scope(&self, ctx: SyntaxContextId) -> Option<FragmentScope> {
+        if self.self_macro.is_some() && self.template_origin(ctx) {
+            return self.fragment_scope;
+        }
+        self.current_unit_scope(ctx)
+    }
+
+    /// Returns the scope of the unit being lowered, when the token belongs to
+    /// it.
+    ///
+    /// The declarations of one generated unit share a scope: an item call the
+    /// unit contains names a macro the same unit declared, and an item of the
+    /// unit resolves its siblings. The context is the unit's own, so a token of
+    /// another expansion never enters it.
+    fn current_unit_scope(&self, ctx: SyntaxContextId) -> Option<FragmentScope> {
+        let unit = &self.files[self.current_unit];
+        (unit.origin.is_some() && unit.ctx == ctx).then_some(FragmentScope {
+            module: unit.module,
+            package: unit.package,
+            file: unit.file_index,
+            ctx: unit.ctx,
+        })
+    }
+
+    /// Returns whether a token in `ctx` was written by the enclosing macro's
+    /// template rather than captured from the caller.
+    pub(super) fn template_origin(&self, ctx: SyntaxContextId) -> bool {
+        if ctx == SyntaxContextId::ROOT {
+            return false;
+        }
+        let Some(definition) = self.enclosing_definition() else {
+            return false;
+        };
+        let Some(macro_def) = self.hir.macro_def(definition) else {
+            return false;
+        };
+        self.expander.hygiene().def_site_of(ctx) == macro_def.def_site
+    }
+
+    /// Returns the macro a token of the current unit was expanded from.
+    ///
+    /// The declarations of a unit an item call produced are the macro's
+    /// template, so a call among them resolves like a call in its body would.
+    fn unit_macro(&self) -> Option<DefId> {
+        let (parent, item, _) = self.files[self.current_unit].origin?;
+        self.item_call_expansions
+            .get(&(parent, item))
+            .map(|expansion| expansion.definition)
+    }
+
+    /// Returns the macro whose template is being lowered.
+    ///
+    /// A body expansion is the innermost one; otherwise the current unit's
+    /// declarations are the template of the call that produced it.
+    fn enclosing_definition(&self) -> Option<DefId> {
+        self.self_macro.or_else(|| self.unit_macro())
     }
 
     /// Returns the definition already declared for `name` in the same scope.
@@ -1684,6 +1849,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn reject_unspellable_name(
         &mut self,
         definition: DefId,
+        item_id: ItemId,
         name: Symbol,
         name_span: Span,
         ctx: SyntaxContextId,
@@ -1691,9 +1857,14 @@ impl<'a> Lowering<'a> {
         if ctx == SyntaxContextId::ROOT {
             return;
         }
-        if self.hir.definitions().visibility(definition) == seal_def::Visibility::Private {
+        // The declared visibility decides, not the semantic one: a `@test` or
+        // `@bench` entry point is made `internal` so the harness can call it,
+        // and that is the compiler's visibility, not the author's.
+        let declared = crate::module::visibility_from(self.ast.item(item_id).modifiers.visibility);
+        if declared == seal_def::Visibility::Private {
             return;
         }
+        let _ = definition;
         self.error(
             codes::E2242,
             name_span,
@@ -1722,6 +1893,9 @@ impl<'a> Lowering<'a> {
         report: bool,
         ctx: SyntaxContextId,
     ) -> Option<DefId> {
+        if let Some(definition) = self.enclosing_macro(name, ctx) {
+            return Some(definition);
+        }
         if let Some(definition) = self.module_def(Namespace::Macro, name, ctx) {
             return Some(definition);
         }
@@ -1737,7 +1911,39 @@ impl<'a> Lowering<'a> {
             }
             return Some(definition);
         }
-        self.prelude_def(name, Namespace::Macro)
+        self.prelude_def(name, Namespace::Macro, ctx)
+    }
+
+    /// Resolves a call a generated macro's body makes to that macro or a
+    /// sibling.
+    ///
+    /// A recursive call spells the macro's own name, and a call to a macro the
+    /// same unit declared spells that name; both are resolved before any lookup,
+    /// so a caller's macro with the same spelling cannot capture them. The
+    /// rules only apply to tokens carrying the enclosing macro's definition
+    /// site, because a captured caller token is written outside the template.
+    pub(super) fn enclosing_macro(&self, name: Symbol, ctx: SyntaxContextId) -> Option<DefId> {
+        if self.template_origin(ctx) {
+            let definition = self.enclosing_definition()?;
+            if name == self.hir.definitions().name(definition) {
+                return Some(definition);
+            }
+        }
+        let group = self.fragment_group(ctx)?;
+        let scope = self.body_scope(ctx)?;
+        self.macro_group
+            .get(&(group, name))
+            .copied()
+            .or_else(|| self.marked_name_in(scope.module, Namespace::Macro, name, scope.ctx))
+    }
+
+    /// Returns the generated unit whose scope a token in `ctx` may use.
+    fn fragment_group(&self, ctx: SyntaxContextId) -> Option<usize> {
+        if self.template_origin(ctx) {
+            let definition = self.enclosing_definition()?;
+            return self.hir.macro_def(definition)?.group;
+        }
+        self.current_unit_scope(ctx).map(|_| self.current_unit)
     }
 
     fn module_def(
@@ -1749,12 +1955,17 @@ impl<'a> Lowering<'a> {
         if let Some(definition) = self.marked_name(namespace, name, ctx) {
             return Some(definition);
         }
-        match namespace {
-            Namespace::Value => self.local_value(name),
-            Namespace::Type => self.local_type(name),
-            Namespace::Trait => self.local_trait(name),
-            Namespace::Macro => self.macros.get(&(self.current_module, name)).copied(),
+        // A body token of a generated macro shares the scope of the unit that
+        // declared it, so a sibling declaration is found before the template
+        // origin the token would otherwise resolve at.
+        if let Some(scope) = self.body_scope(ctx)
+            && let Some(definition) = self
+                .marked_name_in(scope.module, namespace, name, scope.ctx)
+                .or_else(|| self.module_name_in(scope.module, namespace, name))
+        {
+            return Some(definition);
         }
+        self.module_name_in(self.current_module, namespace, name)
     }
 
     /// Resolves an unqualified value through the imports visible to `ctx`.
@@ -2085,7 +2296,13 @@ impl<'a> Lowering<'a> {
         data.instance = self.current_instance;
         data.module = self.current_module;
         data.file = Some(self.files[self.current_unit].file);
-        self.hir.define(data)
+        let definition = self.hir.define(data);
+        // A declaration of a unit an item call produced is generated, and every
+        // tool that lists user code needs to know it.
+        if self.files[self.current_unit].origin.is_some() {
+            self.hir.mark_generated(definition);
+        }
+        definition
     }
 
     /// Creates a top-level item definition and records its declared visibility.

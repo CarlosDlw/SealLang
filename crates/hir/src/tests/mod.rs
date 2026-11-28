@@ -22,6 +22,7 @@ mod examples;
 mod fn_traits;
 mod for_loop;
 mod generated_imports;
+mod generated_macros;
 mod generics;
 mod glob_imports;
 mod globals;

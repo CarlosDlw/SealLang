@@ -32,6 +32,14 @@ pub struct MacroDef {
     pub module: ModuleId,
     /// The file that declares the macro, when it has one.
     pub file: Option<FileId>,
+    /// The generated unit that declared the macro, when an expansion produced
+    /// it.
+    ///
+    /// A macro and the other declarations of its unit share a scope, so this is
+    /// what lets two generated macros call each other by spelling even when
+    /// their names are private. `None` for a macro written in source, whose
+    /// unit is the caller's own.
+    pub(crate) group: Option<usize>,
 }
 
 impl MacroDef {

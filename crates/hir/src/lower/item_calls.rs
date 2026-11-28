@@ -193,7 +193,14 @@ impl Lowering<'_> {
             self.expanded_item_calls.insert((item.unit, item.id));
             return Outcome::Done;
         }
-        self.append_generated_unit(item, fragment.ast, definition, fingerprint, expansion.trace);
+        self.append_generated_unit(
+            item,
+            fragment.ast,
+            definition,
+            fingerprint,
+            expansion.ctx,
+            expansion.trace,
+        );
         Outcome::Done
     }
 
@@ -217,8 +224,10 @@ impl Lowering<'_> {
         ast: Ast,
         definition: DefId,
         arguments: Fingerprint,
+        ctx: seal_symbol::SyntaxContextId,
         trace: TraceId,
     ) {
+        let def_site = self.expander.hygiene().def_site_of(ctx);
         let invocation = &self.files[item.unit];
         let (file_index, file, module, package, instance) = (
             invocation.file_index,
@@ -244,6 +253,8 @@ impl Lowering<'_> {
             package,
             instance,
             origin: Some((item.unit, item.id, index)),
+            ctx,
+            def_site: Some(def_site),
         });
         self.item_call_expansions.insert(
             (item.unit, item.id),
