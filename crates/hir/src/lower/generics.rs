@@ -1284,8 +1284,21 @@ impl Lowering<'_> {
         }
     }
 
-    pub(super) fn generic_scope_param(&self, name: Symbol) -> Option<ParamTyId> {
-        self.generic_scopes.lookup(name)
+    /// Returns the generic parameter `name` when it was written in `ctx`.
+    pub(super) fn generic_scope_param(
+        &self,
+        name: Symbol,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Option<ParamTyId> {
+        self.generic_scopes.lookup(name, ctx)
+    }
+
+    /// Returns the enclosing trait's or impl's `Self` parameter.
+    ///
+    /// `Self` is not a path and is lexical to the expansion's context, so it is
+    /// looked up without a context (M5).
+    pub(super) fn generic_self_param(&self) -> Option<ParamTyId> {
+        self.generic_scopes.lookup_ignoring_ctx(self.self_symbol)
     }
 
     pub(super) fn generic_parameter_declared_somewhere(&self, name: Symbol) -> Option<Span> {

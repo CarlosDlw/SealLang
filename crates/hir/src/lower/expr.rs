@@ -17,7 +17,85 @@ use crate::id::HirExprId;
 use crate::pattern::MatchArm;
 use crate::primitives::primitive_kind;
 
+/// What the first segment of a `Type::name` path resolved to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QualifiedRoot {
+    /// A module the associated name is resolved in.
+    Module(ModuleId),
+    /// A type definition the associated name is looked up on.
+    Type(DefId),
+    /// Nothing resolvable; the diagnostics are already emitted.
+    Missing,
+}
+
 impl Lowering<'_> {
+    /// Resolves the first segment of a `Type::name` path.
+    ///
+    /// Runs with the resolving site current, so a path written in a template
+    /// consults the macro's module and file rather than the caller's.
+    fn resolve_qualified_root(&mut self, type_name: Symbol, type_span: Span) -> QualifiedRoot {
+        if self.type_def(type_name, type_span).is_none()
+            && let Some(module) = self.module_named(type_name, type_span)
+        {
+            return QualifiedRoot::Module(module);
+        }
+        let Some(type_def) = self.type_def(type_name, type_span) else {
+            if self.import_failed(type_name) {
+                return QualifiedRoot::Missing;
+            }
+            let missing = self.interner.resolve(type_name);
+            if self
+                .trait_def(type_name, type_span)
+                .is_some_and(|trait_def| self.hir.is_drop_trait(trait_def))
+            {
+                self.error(
+                    codes::E3065,
+                    type_span,
+                    "the destructor cannot be called directly",
+                )
+                .help("the compiler runs `drop` when the value goes out of scope; remove this call")
+                .emit();
+            } else if self
+                .trait_def(type_name, type_span)
+                .is_some_and(|trait_def| self.hir.is_copy_trait(trait_def))
+            {
+                self.error(
+                    codes::E2018,
+                    type_span,
+                    "the built-in `Copy` marker declares no associated functions",
+                )
+                .help("use `Copy` as a bound such as `T: Copy` instead of calling it")
+                .emit();
+            } else if self.trait_exists(type_name) {
+                self.error(
+                    codes::E2027,
+                    type_span,
+                    format!("`{missing}` is a trait, not a type"),
+                )
+                .help("call an associated function through the struct that implements it")
+                .emit();
+            } else if self.value_exists(type_name) {
+                self.error(
+                    codes::E2015,
+                    type_span,
+                    format!("`{missing}` is a value, not a type"),
+                )
+                .help("a qualified path starts with a struct name")
+                .emit();
+            } else {
+                self.error(
+                    codes::E2002,
+                    type_span,
+                    format!("cannot find type `{missing}` in this scope"),
+                )
+                .help("declare it with `struct`, or check the spelling")
+                .emit();
+            }
+            return QualifiedRoot::Missing;
+        };
+        QualifiedRoot::Type(type_def)
+    }
+
     /// Lowers one expression. `Paren` is removed: the tree already makes
     /// grouping explicit.
     pub(super) fn lower_expr(&mut self, expr: AstExprId) -> HirExprId {
@@ -74,6 +152,7 @@ impl Lowering<'_> {
                 type_args,
                 name,
                 name_span,
+                ctx,
             } => self.lower_qualified_path(
                 type_name,
                 type_span,
@@ -81,6 +160,7 @@ impl Lowering<'_> {
                 None,
                 name,
                 name_span,
+                ctx,
             ),
             AstExprKind::PathMulti {
                 root,
@@ -426,6 +506,7 @@ impl Lowering<'_> {
     /// arguments, and code generation share one symbolic path. Instance methods
     /// are rejected in both lookups: they need a receiver and are only reachable
     /// through `.`.
+    #[allow(clippy::too_many_arguments)]
     fn lower_qualified_path(
         &mut self,
         type_name: Symbol,
@@ -434,6 +515,7 @@ impl Lowering<'_> {
         function_args: Option<&seal_ast::GenericArgs>,
         name: Symbol,
         name_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
     ) -> ExprKind {
         if type_name == self.self_symbol {
             if let Some(resolved) = self.lower_trait_self_function(function_args, name, name_span) {
@@ -450,7 +532,7 @@ impl Lowering<'_> {
         }
         // A type parameter is not a type definition, but it can still name an
         // associated function through its bounds.
-        if let Some(param) = self.generic_scope_param(type_name) {
+        if let Some(param) = self.generic_scope_param(type_name, ctx) {
             return self.lower_bound_associated(
                 param,
                 type_name,
@@ -472,64 +554,16 @@ impl Lowering<'_> {
                 name_span,
             );
         }
-        if self.type_def(type_name, type_span).is_none()
-            && let Some(module) = self.module_named(type_name, type_span)
-        {
-            return self.lower_module_item_value(module, name, name_span, function_args, None);
-        }
-        let Some(type_def) = self.type_def(type_name, type_span) else {
-            if self.import_failed(type_name) {
-                return ExprKind::Error;
+        let site = self.resolve_site(ctx);
+        let resolved = self.with_resolve_site(site, |this| {
+            this.resolve_qualified_root(type_name, type_span)
+        });
+        let type_def = match resolved {
+            QualifiedRoot::Module(module) => {
+                return self.lower_module_item_value(module, name, name_span, function_args, None);
             }
-            let missing = self.interner.resolve(type_name);
-            if self
-                .trait_def(type_name, type_span)
-                .is_some_and(|trait_def| self.hir.is_drop_trait(trait_def))
-            {
-                self.error(
-                    codes::E3065,
-                    type_span,
-                    "the destructor cannot be called directly",
-                )
-                .help("the compiler runs `drop` when the value goes out of scope; remove this call")
-                .emit();
-            } else if self
-                .trait_def(type_name, type_span)
-                .is_some_and(|trait_def| self.hir.is_copy_trait(trait_def))
-            {
-                self.error(
-                    codes::E2018,
-                    type_span,
-                    "the built-in `Copy` marker declares no associated functions",
-                )
-                .help("use `Copy` as a bound such as `T: Copy` instead of calling it")
-                .emit();
-            } else if self.trait_exists(type_name) {
-                self.error(
-                    codes::E2027,
-                    type_span,
-                    format!("`{missing}` is a trait, not a type"),
-                )
-                .help("call an associated function through the struct that implements it")
-                .emit();
-            } else if self.value_exists(type_name) {
-                self.error(
-                    codes::E2015,
-                    type_span,
-                    format!("`{missing}` is a value, not a type"),
-                )
-                .help("a qualified path starts with a struct name")
-                .emit();
-            } else {
-                self.error(
-                    codes::E2002,
-                    type_span,
-                    format!("cannot find type `{missing}` in this scope"),
-                )
-                .help("declare it with `struct`, or check the spelling")
-                .emit();
-            }
-            return ExprKind::Error;
+            QualifiedRoot::Type(definition) => definition,
+            QualifiedRoot::Missing => return ExprKind::Error,
         };
         self.warn_deprecated(type_def, type_span);
         let Some((type_def, type_args)) =
@@ -1060,8 +1094,11 @@ impl Lowering<'_> {
                 type_args,
                 name,
                 name_span,
+                ctx,
             } => {
-                let definition = self.type_def(type_name, type_span)?;
+                let definition = self.with_resolve_site(self.resolve_site(ctx), |this| {
+                    this.type_def(type_name, type_span)
+                })?;
                 if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
                     self.warn_deprecated(definition, type_span);
                 }
@@ -2116,9 +2153,18 @@ impl Lowering<'_> {
         args: Option<&seal_ast::GenericArgs>,
         segments: &[seal_ast::PathSegment],
     ) -> ExprKind {
+        let ctx = segments
+            .last()
+            .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
+        let site = self.resolve_site(ctx);
         if let [last] = segments {
-            let module = self.module_named(root, root_span);
-            let is_type = self.type_def(root, root_span).is_some();
+            let (module, is_type, is_parameter) = self.with_resolve_site(site, |this| {
+                (
+                    this.module_named(root, root_span),
+                    this.type_def(root, root_span).is_some(),
+                    this.generic_scope_param(root, ctx).is_some(),
+                )
+            });
             if is_type && module.is_some() {
                 self.error(
                     codes::E2074,
@@ -2132,7 +2178,7 @@ impl Lowering<'_> {
                 .emit();
                 return ExprKind::Error;
             }
-            if is_type || self.generic_scope_param(root).is_some() {
+            if is_type || is_parameter {
                 return self.lower_qualified_path(
                     root,
                     root_span,
@@ -2140,11 +2186,14 @@ impl Lowering<'_> {
                     last.args.as_ref(),
                     last.name,
                     last.name_span,
+                    ctx,
                 );
             }
         }
 
-        let Some((module, Some(last))) = self.resolve_module_path(root, root_span, segments) else {
+        let Some((module, Some(last))) = self.with_resolve_site(site, |this| {
+            this.resolve_module_path(root, root_span, segments)
+        }) else {
             return ExprKind::Error;
         };
         self.lower_module_item_value(module, last.name, last.name_span, last.args.as_ref(), args)

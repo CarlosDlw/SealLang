@@ -262,6 +262,11 @@ pub enum ExprKind {
         name: Symbol,
         /// The span of the associated name.
         name_span: Span,
+        /// The syntax context the path was written in.
+        ///
+        /// A path a macro emitted resolves its first segment in the macro's
+        /// module rather than in the caller's.
+        ctx: SyntaxContextId,
     },
     /// A qualified path with two or more `::` segments.
     ///

@@ -605,6 +605,7 @@ impl Parser<'_> {
                 name,
                 name_span,
                 args,
+                ..
             }) => TraitPath {
                 name,
                 name_span,

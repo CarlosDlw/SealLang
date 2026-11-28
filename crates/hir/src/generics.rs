@@ -7,7 +7,7 @@
 
 use seal_def::DefId;
 use seal_hash::FxHashMap;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 use seal_ty::{GenericParamDef, Generics, ParamTyId, TyId};
 
 /// One implementation block with a nominal target.
@@ -30,15 +30,20 @@ pub struct InherentImpl {
 /// A stack of generic-parameter ribs, innermost last.
 #[derive(Debug, Default)]
 pub(crate) struct GenericScopes {
-    ribs: Vec<FxHashMap<Symbol, ParamTyId>>,
+    ribs: Vec<FxHashMap<(Symbol, SyntaxContextId), ParamTyId>>,
 }
 
 impl GenericScopes {
     /// Enters one owner's scope and records its parameters.
+    ///
+    /// A declaration is written in the root context; a generated declaration
+    /// will pass its own context once item expansion exists. The context in the
+    /// key is what keeps a template name from finding a caller's parameter of
+    /// the same spelling.
     pub(crate) fn push(&mut self, params: &[GenericParamDef]) {
         let mut rib = FxHashMap::default();
         for param in params {
-            rib.insert(param.name, param.param);
+            rib.insert((param.name, SyntaxContextId::ROOT), param.param);
         }
         self.ribs.push(rib);
     }
@@ -48,12 +53,25 @@ impl GenericScopes {
         self.ribs.pop();
     }
 
-    /// Returns the parameter named `name`, searching outward.
-    pub(crate) fn lookup(&self, name: Symbol) -> Option<ParamTyId> {
+    /// Returns the parameter named `name` and written in `ctx`, searching
+    /// outward.
+    pub(crate) fn lookup(&self, name: Symbol, ctx: SyntaxContextId) -> Option<ParamTyId> {
         self.ribs
             .iter()
             .rev()
-            .find_map(|rib| rib.get(&name).copied())
+            .find_map(|rib| rib.get(&(name, ctx)).copied())
+    }
+
+    /// Returns the parameter named `name` in any context.
+    ///
+    /// Only `Self` uses this: it is lexical to the enclosing trait or impl, not
+    /// a name a template can capture, so a generated body sees the invocation's
+    /// `Self` (M5).
+    pub(crate) fn lookup_ignoring_ctx(&self, name: Symbol) -> Option<ParamTyId> {
+        self.ribs.iter().rev().find_map(|rib| {
+            rib.iter()
+                .find_map(|((key, _), param)| (*key == name).then_some(*param))
+        })
     }
 }
 
@@ -61,7 +79,7 @@ impl GenericScopes {
 mod tests {
     use seal_def::{DefData, DefKind, Definitions};
     use seal_span::Span;
-    use seal_symbol::Interner;
+    use seal_symbol::{Interner, SyntaxContextId};
     use seal_ty::{GenericParamDef, ParamTyId};
 
     use super::GenericScopes;
@@ -106,11 +124,17 @@ mod tests {
         let mut scopes = GenericScopes::default();
         scopes.push(std::slice::from_ref(&outer));
         scopes.push(std::slice::from_ref(&inner));
-        assert_eq!(scopes.lookup(outer.name), Some(inner.param));
+        let root = SyntaxContextId::ROOT;
+        assert_eq!(scopes.lookup(outer.name, root), Some(inner.param));
+        assert_eq!(scopes.lookup_ignoring_ctx(outer.name), Some(inner.param));
+        assert_eq!(
+            scopes.lookup(outer.name, SyntaxContextId::from_index(1)),
+            None
+        );
 
         scopes.pop();
-        assert_eq!(scopes.lookup(outer.name), Some(outer.param));
+        assert_eq!(scopes.lookup(outer.name, root), Some(outer.param));
         scopes.pop();
-        assert_eq!(scopes.lookup(outer.name), None);
+        assert_eq!(scopes.lookup(outer.name, root), None);
     }
 }

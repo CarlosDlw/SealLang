@@ -107,15 +107,22 @@ pub struct TypePath {
     pub name_span: Span,
     /// Explicit type arguments, or `None` when the source omitted them.
     pub args: Option<GenericArgs>,
+    /// The syntax context the name was written in.
+    ///
+    /// A token a macro emitted carries the definition's context, so a type
+    /// written in a template resolves in the macro's module rather than in the
+    /// caller's.
+    pub ctx: SyntaxContextId,
 }
 
 impl TypePath {
-    /// Creates a path without arguments.
+    /// Creates a path without arguments in the root context.
     pub fn new(name: Symbol, name_span: Span) -> Self {
         Self {
             name,
             name_span,
             args: None,
+            ctx: SyntaxContextId::ROOT,
         }
     }
 }

@@ -734,6 +734,7 @@ impl Parser<'_> {
     /// node for the module phase. A struct literal after a multi-segment path
     /// has its own node, because its type is not a single name.
     fn parse_named_expr(&mut self, name: Symbol, name_span: seal_span::Span) -> ExprId {
+        let name_ctx = self.previous_ctx;
         if !self.eat(TokenKind::ColonColon) {
             return if self.struct_literal_allowed && self.at(TokenKind::LBrace) {
                 self.parse_struct_literal(name, name_span, None)
@@ -773,6 +774,7 @@ impl Parser<'_> {
                     type_args,
                     name: first,
                     name_span: first_span,
+                    ctx: name_ctx,
                 },
                 span,
             );
@@ -864,6 +866,7 @@ impl Parser<'_> {
                     type_args,
                     name: segment.name,
                     name_span: segment.name_span,
+                    ctx: name_ctx,
                 },
                 span,
             );

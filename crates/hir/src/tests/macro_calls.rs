@@ -9,8 +9,12 @@
 use crate::{ExprKind, PatternKind, Res, StmtKind};
 
 use seal_ast::MacroKind;
+use seal_def::DefKind;
 
-use super::support::{Fixture, PackageSpec, function, lower_clean, path_res, tail};
+use super::support::{
+    Fixture, PackageSpec, child_module, function, item_in_module, lower_clean, lower_package_clean,
+    path_res, root_module, tail,
+};
 
 fn first_let(hir: &crate::Hir, body: &crate::Body) -> crate::HirStmtId {
     *hir.block(body.root)
@@ -334,6 +338,366 @@ fn a_glob_imports_every_macro() {
 fn a_qualified_call_resolves_in_its_module() {
     let fixture = macro_package(&[("main.sl", "func main() -> i32 { maths::doubled!(2) }")]);
     let hir = fixture.lower_packages();
+    fixture.assert_clean();
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Binary { .. }
+    ));
+}
+
+#[test]
+fn a_body_path_resolves_beside_the_definition() {
+    // `helper` exists only in `tools`; the call is written by the template, so
+    // it must be resolved in the definition's module, not in `main`'s.
+    let (fixture, hir) = lower_package_clean(&[
+        ("main.sl", "func main() -> i32 { tools::doubled!(2) }"),
+        (
+            "tools.sl",
+            "module tools;\n\
+             internal func helper() -> i32 { 1 }\n\
+             internal macro doubled -> expr { ($value:expr) => $value + helper() }",
+        ),
+    ]);
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Binary { .. }
+    ));
+}
+
+#[test]
+fn a_body_path_uses_the_definition_files_imports() {
+    // `helper` is imported in `tools.sl` only. The template was written in that
+    // file, so its `use` must apply even when the call sits in `main.sl`.
+    let (fixture, hir) = lower_package_clean(&[
+        ("main.sl", "func main() -> i32 { tools::call!() }"),
+        (
+            "shared.sl",
+            "module shared;\ninternal func helper() -> i32 { 1 }",
+        ),
+        (
+            "tools.sl",
+            "module tools;\n\
+             use shared::helper;\n\
+             internal macro call -> expr { () => helper() }",
+        ),
+    ]);
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Call { .. }
+    ));
+}
+
+#[test]
+fn a_body_path_uses_the_definition_package_prelude() {
+    let fixture = Fixture::from_packages(&[
+        PackageSpec {
+            name: "stem",
+            files: &[
+                (
+                    "helpers.sl",
+                    "module helpers;\npublic func origin() -> i32 { 1 }",
+                ),
+                (
+                    "api.sl",
+                    "module api;\npublic macro value -> expr { () => origin() }",
+                ),
+            ],
+            exposed: &["helpers", "api"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files: &[(
+                "main.sl",
+                "use stem::api::value;\nfunc main() -> i32 { value!() }",
+            )],
+            exposed: &[],
+            dependencies: &[("stem", 0)],
+        },
+    ]);
+    let hir = fixture.lower_packages_with_prelude(0, 0, "helpers");
+    fixture.assert_clean();
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Call { .. }
+    ));
+}
+
+#[test]
+fn a_body_path_checks_visibility_at_the_definition() {
+    // Both modules declare a private `helper`. The template must bind the one
+    // it can see from `tools`, which is also visible there, not the caller's.
+    let (fixture, hir) = lower_package_clean(&[
+        (
+            "main.sl",
+            "private func helper() -> i32 { 2 }\n\
+             func main() -> i32 { tools::call!() }",
+        ),
+        (
+            "tools.sl",
+            "module tools;\n\
+             private func helper() -> i32 { 1 }\n\
+             internal macro call -> expr { () => helper() }",
+        ),
+    ]);
+
+    let tools = child_module(&hir, &fixture, root_module(&hir), "tools");
+    let tools_helper = item_in_module(&hir, &fixture, tools, DefKind::Function, "helper");
+    let (_, main) = function(&fixture, &hir, "main");
+    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, main)).kind else {
+        panic!("the template is a call");
+    };
+    assert!(matches!(
+        path_res(&hir, callee),
+        Res::Function(definition) if definition == tools_helper
+    ));
+}
+
+#[test]
+fn a_caller_path_does_not_see_definition_private_items() {
+    // The caller keeps its own site: a path it writes is still checked against
+    // the caller's module.
+    let fixture = Fixture::package(&[
+        ("main.sl", "func main() -> i32 { tools::hidden() }"),
+        (
+            "tools.sl",
+            "module tools;\nprivate func hidden() -> i32 { 1 }",
+        ),
+    ]);
+    let _ = fixture.lower_package();
+
+    fixture.expect("E2072", "not visible here");
+}
+
+#[test]
+fn a_nested_call_keeps_the_enclosing_context() {
+    // `middle` is private to `tools` and is called from `outer`'s template. Its
+    // own body must still resolve `helper` beside the definition.
+    let (fixture, hir) = lower_package_clean(&[
+        ("main.sl", "func main() -> i32 { tools::outer!() }"),
+        (
+            "tools.sl",
+            "module tools;\n\
+             func helper() -> i32 { 1 }\n\
+             macro middle -> expr { () => helper() }\n\
+             internal macro outer -> expr { () => middle!() }",
+        ),
+    ]);
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Call { .. }
+    ));
+    assert_eq!(
+        hir.expansions().len(),
+        2,
+        "the call expands `outer`, whose body expands `middle`"
+    );
+}
+
+#[test]
+fn a_generic_parameter_is_keyed_by_context() {
+    // A captured type keeps the caller's context and must name the caller's
+    // `T`; a `T` written by the template must not find it.
+    let source = "macro annotate -> expr { ($ty:ty, $value:expr) => { let local: $ty = $value; local } }\n\
+                  func identity<T>(value: T) -> T { annotate!(T, value) }";
+    let _ = lower_clean(source);
+
+    let fixture = Fixture::new(
+        "macro literal -> expr { ($value:expr) => { let local: T = $value; local } }\n\
+         func identity<T>(value: T) -> T { literal!(value) }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2055", "the type parameter `T` is not in scope here");
+}
+
+#[test]
+fn nested_calls_share_the_token_budget() {
+    let fixture = Fixture::new(
+        "macro grow -> expr { ($($token:tt)*) => { grow!($($token)* $($token)*) } }\n\
+         func main() -> i32 { grow!(a) }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2225", "");
+}
+
+#[test]
+fn nested_calls_share_the_depth_limit() {
+    let fixture = Fixture::new(
+        "macro count -> expr { ($($token:tt)*) => { count!($($token)* x) } }\n\
+         func main() -> i32 { count!() }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2224", "levels deep");
+}
+
+#[test]
+fn a_nested_cycle_is_e2226() {
+    let fixture = Fixture::new(
+        "macro a -> expr { ($($token:tt)*) => { b!($($token)*) } }\n\
+         macro b -> expr { ($($token:tt)*) => { a!($($token)*) } }\n\
+         func main() -> i32 { a!() }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2226", "does not terminate");
+}
+
+#[test]
+fn a_deprecated_macro_warns_at_the_call_site() {
+    let fixture = Fixture::new(
+        "@deprecated(since: \"0.2.0\")\n\
+         macro old -> expr { () => 1 }\n\
+         func main() -> i32 { old!() }",
+    );
+    let _ = fixture.lower();
+
+    assert!(
+        fixture.diagnostics().iter().any(|diagnostic| diagnostic
+            .message()
+            .contains("`old` is deprecated since 0.2.0")),
+        "the call site reports the deprecation: {:?}",
+        fixture.diagnostics()
+    );
+}
+
+#[test]
+fn a_cfg_disabled_macro_definition_is_absent() {
+    let fixture = Fixture::new(
+        "@cfg(feature(\"off\"))\n\
+         macro hidden -> expr { () => 1 }\n\
+         func main() -> i32 { hidden!() }",
+    );
+    let _ = fixture.lower();
+
+    fixture.expect("E2220", "unknown macro `hidden`");
+}
+
+#[test]
+fn a_stmt_macro_in_tail_position_leaves_unit() {
+    let (fixture, hir) = lower_clean(
+        "macro declare -> stmt { () => { let inner = 1; } }\n\
+         func main() { { declare!() } }",
+    );
+
+    let (_, main) = function(&fixture, &hir, "main");
+    let Some(expression) = hir.block(main.root).tail else {
+        panic!("the inner block is the tail");
+    };
+    let ExprKind::Block(block) = hir.expr(expression).kind else {
+        panic!("the tail is a block");
+    };
+    assert_eq!(hir.block(block).statements.len(), 1);
+    assert_eq!(
+        hir.block(block).tail,
+        None,
+        "the spliced statements leave no tail"
+    );
+}
+
+#[test]
+fn a_macro_and_a_module_may_share_a_name() {
+    let (_fixture, _hir) = lower_package_clean(&[
+        (
+            "main.sl",
+            "macro tools -> expr { () => 1 }\n\
+             func main() -> i32 { tools!() + tools::helper() }",
+        ),
+        (
+            "tools.sl",
+            "module tools;\ninternal func helper() -> i32 { 1 }",
+        ),
+    ]);
+}
+
+#[test]
+fn use_of_a_module_binds_module_and_macro() {
+    let (fixture, hir) = lower_package_clean(&[
+        (
+            "main.sl",
+            "use app::tools;\nfunc main() -> i32 { tools::doubled!(2) + tools::helper() }",
+        ),
+        (
+            "tools.sl",
+            "module app::tools;\n\
+             internal func helper() -> i32 { 1 }\n\
+             internal macro doubled -> expr { ($value:expr) => $value + $value }",
+        ),
+    ]);
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Binary { .. }
+    ));
+}
+
+#[test]
+fn a_public_reexport_chains_a_macro() {
+    let fixture = Fixture::from_packages(&[
+        PackageSpec {
+            name: "stem",
+            files: &[
+                ("api.sl", "module api;\npublic use inner::doubled;"),
+                (
+                    "inner.sl",
+                    "module inner;\npublic macro doubled -> expr { ($value:expr) => $value + $value }",
+                ),
+            ],
+            exposed: &["api", "inner"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files: &[(
+                "main.sl",
+                "use stem::api::doubled;\nfunc main() -> i32 { doubled!(2) }",
+            )],
+            exposed: &[],
+            dependencies: &[("stem", 0)],
+        },
+    ]);
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Binary { .. }
+    ));
+}
+
+#[test]
+fn a_prelude_macro_is_in_scope() {
+    let fixture = Fixture::from_packages(&[
+        PackageSpec {
+            name: "stem",
+            files: &[(
+                "prelude.sl",
+                "module prelude;\npublic macro doubled -> expr { ($value:expr) => $value + $value }",
+            )],
+            exposed: &["prelude"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files: &[("main.sl", "func main() -> i32 { doubled!(2) }")],
+            exposed: &[],
+            dependencies: &[("stem", 0)],
+        },
+    ]);
+    let hir = fixture.lower_packages_with_prelude(1, 0, "prelude");
     fixture.assert_clean();
 
     let (_, main) = function(&fixture, &hir, "main");

@@ -14,8 +14,9 @@
 use std::cell::RefCell;
 
 use seal_ast::{
-    Ast, BlockId as AstBlockId, ExprKind as AstExprKind, FieldDeclId, GenericParams, ItemId,
-    StmtId as AstStmtId, StmtKind as AstStmtKind, TypeId as AstTypeId, VariantDeclId,
+    Ast, BlockId as AstBlockId, ExprId as AstExprId, ExprKind as AstExprKind, FieldDeclId,
+    GenericParams, ItemId, StmtId as AstStmtId, StmtKind as AstStmtKind, TypeId as AstTypeId,
+    VariantDeclId,
 };
 use seal_attributes::{Attribute, AttributeKind};
 use seal_def::{DefData, DefId, DefKind, ModuleId, PackageId, PackageInstanceId};
@@ -24,7 +25,7 @@ use seal_error_codes as codes;
 use seal_error_codes::ErrorCode;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::{FileId, Span};
-use seal_symbol::{Interner, Symbol};
+use seal_symbol::{Interner, Symbol, SyntaxContextId};
 use seal_ty::{CAbiProperties, TraitRef, TyCtxt, TyId};
 
 use crate::closure::ClosureEnv;
@@ -128,6 +129,21 @@ pub(crate) struct ItemRef {
     pub(crate) id: ItemId,
 }
 
+/// The module, file, package, and instance one name resolves in.
+///
+/// A token written in source resolves where it stands. A token an expansion
+/// emitted carries its definition site in its syntax context, so resolution
+/// switches to the macro's module, file, package, and instance. Keeping the four
+/// values together lets the existing lookup helpers serve both cases without a
+/// second resolver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ResolveSite {
+    pub(super) file: usize,
+    pub(super) module: ModuleId,
+    pub(super) package: PackageId,
+    pub(super) instance: PackageInstanceId,
+}
+
 pub(crate) fn lower_ast(
     ast: &Ast,
     file: FileId,
@@ -207,6 +223,17 @@ pub(crate) struct Lowering<'a> {
     pub(super) macros: FxHashMap<(ModuleId, Symbol), DefId>,
     /// The expansion engine, which owns the hygiene and trace tables.
     pub(super) expander: seal_expand::Expander<'a>,
+    /// The trace of each expansion whose body is being lowered, outermost
+    /// first; the last one is the parent of the next nested call.
+    expansion_traces: Vec<seal_expand::TraceId>,
+    /// The macro and argument fingerprint of each active expansion, for cycle
+    /// detection on the parent chain.
+    expansion_stack: Vec<(DefId, seal_hash::Fingerprint)>,
+    /// The token and step budget shared by one top-level expansion.
+    ///
+    /// Nested calls reuse it, so a macro that calls an expanding macro cannot
+    /// multiply the cost. It is dropped when the outermost body finishes.
+    expansion_budget: Option<seal_expand::Budget>,
     pub(super) globals: FxHashMap<(ModuleId, Symbol), DefId>,
     pub(super) types: FxHashMap<(ModuleId, Symbol), DefId>,
     pub(super) traits: FxHashMap<(ModuleId, Symbol), DefId>,
@@ -390,6 +417,9 @@ impl<'a> Lowering<'a> {
             scopes: scope::Scopes::default(),
             macros: FxHashMap::default(),
             expander: seal_expand::Expander::new(interner),
+            expansion_traces: Vec::new(),
+            expansion_stack: Vec::new(),
+            expansion_budget: None,
             globals: FxHashMap::default(),
             types: FxHashMap::default(),
             traits: FxHashMap::default(),
@@ -483,18 +513,42 @@ impl<'a> Lowering<'a> {
 
     /// Returns the macro call a statement is, when it is a statement-position
     /// call rather than an ordinary expression statement.
-    pub(super) fn macro_statement_call(&self, statement: AstStmtId) -> Option<seal_ast::MacroCall> {
-        let AstStmtKind::Expr(expr) = &self.ast.stmt(statement).kind else {
-            return None;
+    pub(super) fn macro_statement_call(
+        &mut self,
+        statement: AstStmtId,
+    ) -> Option<seal_ast::MacroCall> {
+        let call = match &self.ast.stmt(statement).kind {
+            AstStmtKind::Expr(expr) => match &self.ast.expr(*expr).kind {
+                AstExprKind::MacroCall(call) => call.clone(),
+                _ => return None,
+            },
+            _ => return None,
         };
-        let AstExprKind::MacroCall(call) = &self.ast.expr(*expr).kind else {
-            return None;
+        self.as_statement_macro(call)
+    }
+
+    /// Returns the statement-macro call a tail expression is, when it can
+    /// expand to statements.
+    ///
+    /// A block tail has no statement list of its own, so such a call leaves the
+    /// block with no tail and therefore type `unit`.
+    pub(super) fn macro_tail_call(&mut self, expr: AstExprId) -> Option<seal_ast::MacroCall> {
+        let call = match &self.ast.expr(expr).kind {
+            AstExprKind::MacroCall(call) => call.clone(),
+            _ => return None,
         };
-        let definition = self
-            .macros
-            .get(&(self.current_module, call.path.root.name))?;
-        let macro_def = self.hir.macro_def(*definition)?;
-        macro_def.kind.is_list().then(|| call.clone())
+        self.as_statement_macro(call)
+    }
+
+    /// Returns `call` when it names a macro that expands to statements.
+    fn as_statement_macro(&mut self, call: seal_ast::MacroCall) -> Option<seal_ast::MacroCall> {
+        let ctx = call.path.segments.last().unwrap_or(&call.path.root).ctx;
+        let site = self.resolve_site(ctx);
+        let definition = self.with_resolve_site(site, |this| {
+            this.macro_def_lookup(call.path.root.name, call.path.root.name_span, false)
+        })?;
+        let macro_def = self.hir.macro_def(definition)?;
+        (macro_def.kind == seal_ast::MacroKind::Stmt).then_some(call)
     }
 
     /// Switches the pass to one file and its module.
@@ -505,6 +559,75 @@ impl<'a> Lowering<'a> {
         self.current_module = file.module;
         self.current_package = file.package;
         self.current_instance = file.instance;
+    }
+
+    /// Returns the site of the source currently being lowered.
+    fn current_site(&self) -> ResolveSite {
+        ResolveSite {
+            file: self.current_file,
+            module: self.current_module,
+            package: self.current_package,
+            instance: self.current_instance,
+        }
+    }
+
+    /// Returns the site a name written in `ctx` resolves in.
+    ///
+    /// A source token resolves where it stands. A token an expansion emitted
+    /// resolves in the module and file the expansion recorded as its definition
+    /// site, which is the macro's own module for a source macro.
+    pub(super) fn resolve_site(&self, ctx: SyntaxContextId) -> ResolveSite {
+        self.site_of(ctx).unwrap_or_else(|| self.current_site())
+    }
+
+    /// Maps a context back to the module, file, package, and instance its
+    /// expansion belongs to.
+    ///
+    /// Returns `None` for the root context and for a context the table does not
+    /// know, so a caller falls back to the source currently being lowered.
+    fn site_of(&self, ctx: SyntaxContextId) -> Option<ResolveSite> {
+        if ctx == SyntaxContextId::ROOT {
+            return None;
+        }
+        let hygiene = self.expander.hygiene();
+        let site = hygiene.site(hygiene.def_site_of(ctx))?;
+        let file = self
+            .files
+            .iter()
+            .position(|file| file.file.index() == site.file)?;
+        Some(ResolveSite {
+            file,
+            module: ModuleId::from_u32(site.module)?,
+            package: PackageId::from_u32(site.package)?,
+            instance: PackageInstanceId::from_u32(site.instance)?,
+        })
+    }
+
+    /// Runs `resolve` with `site` as the current module and file.
+    ///
+    /// The tree being lowered is not touched: a fragment keeps its own AST while
+    /// name resolution reads the macro's world. Every path through the closure
+    /// restores the previous site, including one that panics, because the
+    /// compiler keeps the previous values on its own stack frame.
+    pub(super) fn with_resolve_site<R>(
+        &mut self,
+        site: ResolveSite,
+        resolve: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.current_site();
+        if site == previous {
+            return resolve(self);
+        }
+        self.current_file = site.file;
+        self.current_module = site.module;
+        self.current_package = site.package;
+        self.current_instance = site.instance;
+        let result = resolve(self);
+        self.current_file = previous.file;
+        self.current_module = previous.module;
+        self.current_package = previous.package;
+        self.current_instance = previous.instance;
+        result
     }
 
     /// Returns one file's tree without changing the current file.
@@ -608,6 +731,21 @@ impl<'a> Lowering<'a> {
             };
             return Some(res);
         }
+        let site = self.resolve_site(ctx);
+        self.with_resolve_site(site, |this| this.resolve_module_name(name, ctx, span))
+    }
+
+    /// Resolves a name that is not a local binding in the module namespaces.
+    ///
+    /// The caller has already switched to the site the name resolves in, so the
+    /// module, file, and package the lookups read are the definition's own when
+    /// the name came from an expansion.
+    fn resolve_module_name(
+        &mut self,
+        name: Symbol,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) -> Option<Res> {
         if let Some(value) = self.value_res(name, span) {
             return Some(match value {
                 ValueRes::Item(definition) => {
@@ -635,7 +773,7 @@ impl<'a> Lowering<'a> {
             .emit();
             return None;
         }
-        if self.generic_scope_param(name).is_some() {
+        if self.generic_scope_param(name, ctx).is_some() {
             self.error(
                 codes::E2010,
                 span,
@@ -1605,7 +1743,19 @@ impl Lowering<'_> {
                 None => statements.push(self.lower_stmt(statement)),
             }
         }
-        let tail = self.ast.block(block).tail.map(|expr| self.lower_expr(expr));
+        let mut tail = None;
+        if let Some(expr) = self.ast.block(block).tail {
+            // A list macro in tail position splices its statements; the block
+            // keeps no tail expression and evaluates to unit.
+            match self.macro_tail_call(expr) {
+                Some(call) => {
+                    if let Some(expanded) = self.lower_macro_statements(&call) {
+                        statements.extend(expanded);
+                    }
+                }
+                None => tail = Some(self.lower_expr(expr)),
+            }
+        }
         let span = self.ast.block(block).span;
 
         self.scopes.pop();

@@ -151,14 +151,19 @@ impl Lowering<'_> {
                     self.reject_assoc_bindings(segment.args.as_ref(), "in a type path");
                 }
                 let span = self.ast.ty(ty).span;
+                let ctx = segments
+                    .last()
+                    .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
+                let site = self.resolve_site(ctx);
                 if segments.len() == 1 {
                     let segment = &segments[0];
                     let projection = if root == self.self_symbol {
                         Some(self.lower_self_projection(segment, span))
-                    } else if let Some(param) = self.generic_scope_param(root) {
+                    } else if let Some(param) = self.generic_scope_param(root, ctx) {
                         Some(self.lower_param_projection(param, segment, span))
-                    } else if self.type_exists(root) && self.module_named(root, root_span).is_none()
-                    {
+                    } else if self.with_resolve_site(site, |this| {
+                        this.type_exists(root) && this.module_named(root, root_span).is_none()
+                    }) {
                         Some(self.lower_type_base_projection(
                             root,
                             root_span,
@@ -173,62 +178,72 @@ impl Lowering<'_> {
                         return projection;
                     }
                 }
-                let Some((module, Some(last))) =
-                    self.resolve_module_path(root, root_span, &segments)
-                else {
+                enum Resolved {
+                    Type(DefId, Option<seal_ast::GenericArgs>, seal_span::Span),
+                    Missing,
+                }
+                let resolved = self.with_resolve_site(site, |this| {
+                    let Some((module, Some(last))) =
+                        this.resolve_module_path(root, root_span, &segments)
+                    else {
+                        return Resolved::Missing;
+                    };
+                    if let Some((definition, export)) =
+                        this.module_item(module, last.name, crate::module::Namespace::Type)
+                    {
+                        if !this.export_reachable(export, last.name_span) {
+                            return Resolved::Missing;
+                        }
+                        if !this.require_visible(definition, last.name_span) {
+                            return Resolved::Missing;
+                        }
+                        return Resolved::Type(definition, last.args, last.name_span);
+                    }
+                    let name = this.interner.resolve(last.name);
+                    if this
+                        .module_item(module, last.name, crate::module::Namespace::Trait)
+                        .is_some()
+                    {
+                        this.error(
+                            codes::E2027,
+                            span,
+                            format!("`{name}` is a trait, not a type"),
+                        )
+                        .help("name the struct that implements it, or call a method on a value")
+                        .emit();
+                    } else if this
+                        .module_item(module, last.name, crate::module::Namespace::Value)
+                        .is_some()
+                    {
+                        this.error(
+                            codes::E2011,
+                            span,
+                            format!("`{name}` is a value, not a type"),
+                        )
+                        .help("annotations accept primitive types, references, and struct names")
+                        .emit();
+                    } else {
+                        this.error(
+                            codes::E2002,
+                            span,
+                            format!("cannot find type `{name}` in this module"),
+                        )
+                        .help("declare it with `struct`, or check the path")
+                        .emit();
+                    }
+                    Resolved::Missing
+                });
+                let Resolved::Type(definition, last_args, name_span) = resolved else {
                     return self.hir.ty_ctxt_mut().error_ty();
                 };
-                if let Some((definition, export)) =
-                    self.module_item(module, last.name, crate::module::Namespace::Type)
-                {
-                    if !self.export_reachable(export, last.name_span) {
-                        return self.hir.ty_ctxt_mut().error_ty();
-                    }
-                    if !self.require_visible(definition, last.name_span) {
-                        return self.hir.ty_ctxt_mut().error_ty();
-                    }
-                    let generic_args = last.args.as_ref().or(args.as_ref());
-                    return self.lower_type_definition(
-                        definition,
-                        generic_args,
-                        last.name_span,
-                        span,
-                        opaque_allowed,
-                    );
-                }
-                let name = self.interner.resolve(last.name);
-                if self
-                    .module_item(module, last.name, crate::module::Namespace::Trait)
-                    .is_some()
-                {
-                    self.error(
-                        codes::E2027,
-                        span,
-                        format!("`{name}` is a trait, not a type"),
-                    )
-                    .help("name the struct that implements it, or call a method on a value")
-                    .emit();
-                } else if self
-                    .module_item(module, last.name, crate::module::Namespace::Value)
-                    .is_some()
-                {
-                    self.error(
-                        codes::E2011,
-                        span,
-                        format!("`{name}` is a value, not a type"),
-                    )
-                    .help("annotations accept primitive types, references, and struct names")
-                    .emit();
-                } else {
-                    self.error(
-                        codes::E2002,
-                        span,
-                        format!("cannot find type `{name}` in this module"),
-                    )
-                    .help("declare it with `struct`, or check the path")
-                    .emit();
-                }
-                self.hir.ty_ctxt_mut().error_ty()
+                let generic_args = last_args.as_ref().or(args.as_ref());
+                self.lower_type_definition(
+                    definition,
+                    generic_args,
+                    name_span,
+                    span,
+                    opaque_allowed,
+                )
             }
             TypeKind::Tuple(elements) => {
                 let mut lowered = Vec::with_capacity(elements.len());
@@ -336,7 +351,7 @@ impl Lowering<'_> {
                         let _ = self.lower_type(*argument);
                     }
                 }
-                if let Some(param) = self.generic_scope_param(path.name) {
+                if let Some(param) = self.generic_self_param() {
                     return self.hir.ty_ctxt().param_ty(param);
                 }
                 let span = self.ast.ty(ty).span;
@@ -356,7 +371,7 @@ impl Lowering<'_> {
             }
             TypeKind::Path(path) => {
                 let symbol = path.name;
-                if let Some(param) = self.generic_scope_param(symbol) {
+                if let Some(param) = self.generic_scope_param(symbol, path.ctx) {
                     if self.capture.is_some() {
                         let span = self.ast.ty(ty).span;
                         self.error(
@@ -389,7 +404,10 @@ impl Lowering<'_> {
                     return self.hir.ty_ctxt().param_ty(param);
                 }
 
-                if let Some(definition) = self.type_def(symbol, path.name_span) {
+                let site = self.resolve_site(path.ctx);
+                let definition =
+                    self.with_resolve_site(site, |this| this.type_def(symbol, path.name_span));
+                if let Some(definition) = definition {
                     let span = self.ast.ty(ty).span;
                     return self.lower_type_definition(
                         definition,
@@ -399,7 +417,7 @@ impl Lowering<'_> {
                         opaque_allowed,
                     );
                 }
-                if self.trait_exists(symbol) {
+                if self.with_resolve_site(site, |this| this.trait_exists(symbol)) {
                     if let Some(args) = &path.args {
                         for argument in &args.args {
                             let _ = self.lower_type(*argument);
@@ -417,12 +435,12 @@ impl Lowering<'_> {
                     return self.hir.ty_ctxt_mut().error_ty();
                 }
 
-                if self.import_failed(symbol) {
+                if self.with_resolve_site(site, |this| this.import_failed(symbol)) {
                     return self.hir.ty_ctxt_mut().error_ty();
                 }
                 let span = self.ast.ty(ty).span;
                 let name = self.interner.resolve(symbol);
-                if self.value_exists(symbol) {
+                if self.with_resolve_site(site, |this| this.value_exists(symbol)) {
                     self.error(
                         codes::E2011,
                         span,
@@ -599,7 +617,7 @@ impl Lowering<'_> {
             let candidates = self.trait_refs_with_supertraits(trait_ref);
             return self.lower_projection_from(candidates, segment, span);
         }
-        let Some(param) = self.generic_scope_param(self.self_symbol) else {
+        let Some(param) = self.generic_self_param() else {
             self.error(
                 codes::E2059,
                 span,
@@ -702,7 +720,14 @@ impl Lowering<'_> {
             } => {
                 let single_segment = segments.len() == 1 && args.is_none();
                 let base_is_type = *root == self.self_symbol
-                    || self.generic_scope_param(*root).is_some()
+                    || self
+                        .generic_scope_param(
+                            *root,
+                            segments
+                                .last()
+                                .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx),
+                        )
+                        .is_some()
                     || (self.type_exists(*root) && self.module_named(*root, *root_span).is_none());
                 (single_segment && base_is_type)
                     || segments.iter().any(|segment| {

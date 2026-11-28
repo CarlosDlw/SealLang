@@ -199,6 +199,7 @@ impl Parser<'_> {
                             name: symbol,
                             name_span: token.span,
                             args,
+                            ctx: token.ctx,
                         };
                         self.builder
                             .push_type(TypeKind::Path(path), token.span.cover(end))

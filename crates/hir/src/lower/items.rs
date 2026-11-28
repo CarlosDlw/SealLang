@@ -761,7 +761,9 @@ impl Lowering<'_> {
         if let Some((name, name_span)) = path {
             if !self.type_exists(name)
                 && !self.trait_exists(name)
-                && self.generic_scope_param(name).is_none()
+                && self
+                    .generic_scope_param(name, seal_symbol::SyntaxContextId::ROOT)
+                    .is_none()
             {
                 let display = self.interner.resolve(name);
                 let message = if self.value_exists(name) {

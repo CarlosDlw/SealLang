@@ -17,7 +17,6 @@ use crate::module::Namespace;
 use seal_error_codes::ErrorCode;
 use seal_parser::{FragmentKind, FragmentRoot, parse_fragment};
 use seal_span::Span;
-use seal_symbol::SyntaxContextId;
 
 use super::Lowering;
 use super::ast_ref::AstRef;
@@ -30,18 +29,6 @@ pub(super) const UNKNOWN_MACRO: ErrorCode = seal_error_codes::E2220;
 pub(super) const WRONG_POSITION: ErrorCode = seal_error_codes::E2221;
 
 impl<'a> Lowering<'a> {
-    /// Runs `lower` with `ast` as the tree of the current pass.
-    ///
-    /// An expansion replaces the file's tree with a fragment's tree only while
-    /// the fragment is lowered, so every span and id read inside `lower` names
-    /// the nodes the expansion produced.
-    pub(super) fn with_ast<R>(&mut self, ast: AstRef<'a>, lower: impl FnOnce(&mut Self) -> R) -> R {
-        let previous = std::mem::replace(&mut self.ast, ast);
-        let result = lower(self);
-        self.ast = previous;
-        result
-    }
-
     /// Reports that a macro call names no macro.
     ///
     /// The message spells the path as written, so the call site is identifiable
@@ -75,36 +62,41 @@ impl<'a> Lowering<'a> {
     /// including the module's public re-exports.
     fn resolve_macro(&mut self, call: &MacroCall) -> Option<DefId> {
         let path = &call.path;
-        let resolved = if path.segments.is_empty() {
-            self.macro_def_lookup(path.root.name, path.root.name_span, true)
-        } else {
-            let segments: Vec<_> = path.iter().collect();
-            // The prefix names modules; the last segment names the macro.
-            let (first, rest) = segments.split_first()?;
-            let (last, prefix) = rest.split_last()?;
-            // The first segment names a module, a package alias, or an imported
-            // module; the rest name child modules of it.
-            let mut module = self.resolve_root_module(first.name, first.name_span);
-            for segment in prefix {
-                module = module.and_then(|module| self.hir.child_module(module, segment.name));
+        let ctx = path.segments.last().unwrap_or(&path.root).ctx;
+        let site = self.resolve_site(ctx);
+        let resolved = self.with_resolve_site(site, |this| {
+            if path.segments.is_empty() {
+                this.macro_def_lookup(path.root.name, path.root.name_span, true)
+            } else {
+                let segments: Vec<_> = path.iter().collect();
+                // The prefix names modules; the last segment names the macro.
+                let (first, rest) = segments.split_first()?;
+                let (last, prefix) = rest.split_last()?;
+                // The first segment names a module, a package alias, or an
+                // imported module; the rest name child modules of it.
+                let mut module = this.resolve_root_module(first.name, first.name_span);
+                for segment in prefix {
+                    module = module.and_then(|module| this.hir.child_module(module, segment.name));
+                }
+                module.and_then(|module| {
+                    this.module_item(module, last.name, Namespace::Macro)
+                        .map(|(definition, _)| definition)
+                })
             }
-            module.and_then(|module| {
-                self.module_item(module, last.name, Namespace::Macro)
-                    .map(|(definition, _)| definition)
-            })
-        };
+        });
         if resolved.is_none() {
             self.report_unresolved_macro(call.bang_span, path);
         }
         resolved
     }
 
-    /// Expands `call` and returns the parsed fragment.
+    /// Expands `call` and returns the parsed fragment together with the trace
+    /// its body is lowered under.
     ///
     /// Every kind mismatch is reported here, before any token is parsed, so a
     /// type call cannot reach an expression lowering and a statement call can
     /// only be lowered where statements exist.
-    fn expand(&mut self, call: &MacroCall, expected: MacroKind) -> Option<seal_parser::Fragment> {
+    fn expand(&mut self, call: &MacroCall, expected: MacroKind) -> Option<ExpandedFragment> {
         let definition = self.resolve_macro(call)?;
         let macro_def = self.hir.macro_def(definition)?.clone();
         if macro_def.kind != expected {
@@ -129,15 +121,46 @@ impl<'a> Lowering<'a> {
             TokenTree::Group { tokens, .. } => tokens,
             single => std::slice::from_ref(single),
         };
-        let mut budget = seal_expand::Budget::new(seal_expand::Limits::LANGUAGE);
+        let caller_ctx = call.path.segments.last().unwrap_or(&call.path.root).ctx;
+        let fingerprint = argument_fingerprint(arguments);
+        if let Some(chain) = self.expansion_cycle(definition, fingerprint) {
+            self.report_expansion_cycle(&chain, call.path.span);
+            return None;
+        }
+        let limit = seal_expand::Limits::LANGUAGE.expansion_depth;
+        if self.expansion_stack.len() >= limit {
+            self.error(
+                seal_error_codes::E2224,
+                call.path.span,
+                format!("macro expansion is nested more than {limit} levels deep"),
+            )
+            .help("split the macro into smaller ones, or stop the recursion with another rule")
+            .emit();
+            return None;
+        }
+        self.warn_deprecated(definition, call.path.span);
+        let parent = self.expansion_traces.last().copied();
+        if self.expansion_stack.is_empty() {
+            // A failed top-level expansion can leave its budget behind; a new
+            // top-level expansion starts with a fresh one.
+            self.expansion_budget = None;
+        }
+        if self.expansion_budget.is_none() {
+            self.expansion_budget = Some(seal_expand::Budget::new(seal_expand::Limits::LANGUAGE));
+        }
+        let mut budget = self
+            .expansion_budget
+            .take()
+            .expect("the budget is installed just above");
         let expansion = self.expander.expand(
             &macro_def.definition,
             arguments,
-            SyntaxContextId::ROOT,
+            caller_ctx,
             call.span,
-            None,
+            parent,
             &mut budget,
         );
+        self.expansion_budget = Some(budget);
         let expansion = match expansion {
             Ok(expansion) => expansion,
             Err(error) => {
@@ -154,51 +177,123 @@ impl<'a> Lowering<'a> {
             trace: expansion.trace,
             kind: expected,
         });
-        Some(parse_fragment(
+        let fragment = parse_fragment(
             FragmentKind::of_macro(expected),
             &expansion.tokens,
             self.dcx,
             self.interner,
-        ))
+        );
+        self.expansion_stack.push((definition, fingerprint));
+        Some(ExpandedFragment {
+            fragment,
+            trace: expansion.trace,
+        })
+    }
+
+    /// Returns the active expansions that repeat `definition` with the same
+    /// arguments, ending with `definition`, when the call is a cycle.
+    fn expansion_cycle(
+        &self,
+        definition: DefId,
+        fingerprint: seal_hash::Fingerprint,
+    ) -> Option<Vec<DefId>> {
+        let start = self
+            .expansion_stack
+            .iter()
+            .position(|(def, arguments)| *def == definition && *arguments == fingerprint)?;
+        let mut chain: Vec<DefId> = self.expansion_stack[start..]
+            .iter()
+            .map(|(def, _)| *def)
+            .collect();
+        chain.push(definition);
+        Some(chain)
+    }
+
+    /// Reports `E2226` with the call order of the cycle.
+    fn report_expansion_cycle(&mut self, chain: &[DefId], span: Span) {
+        let names: Vec<String> = chain
+            .iter()
+            .map(|def| {
+                let name = self.hir.definitions().name(*def);
+                self.interner.resolve(name).to_owned()
+            })
+            .collect();
+        self.error(
+            seal_error_codes::E2226,
+            span,
+            format!(
+                "the macro expansion does not terminate: {}",
+                names.join(" -> ")
+            ),
+        )
+        .help("make the recursive call use different arguments, or stop it with another rule")
+        .emit();
+    }
+
+    /// Lowers one expansion's fragment as the current tree.
+    ///
+    /// The trace becomes the parent of every call the body makes, and the cycle
+    /// frame stays active until the body finishes. The budget is dropped when
+    /// the outermost expansion ends.
+    fn with_expansion_body<R>(
+        &mut self,
+        expansion: ExpandedFragment,
+        lower: impl FnOnce(&mut Self, FragmentRoot) -> R,
+    ) -> R {
+        let ExpandedFragment { fragment, trace } = expansion;
+        self.expansion_traces.push(trace);
+        let previous = std::mem::replace(&mut self.ast, AstRef::owned(fragment.ast));
+        let result = lower(self, fragment.root);
+        self.ast = previous;
+        self.expansion_traces.pop();
+        self.expansion_stack.pop();
+        if self.expansion_stack.is_empty() {
+            self.expansion_budget = None;
+        }
+        result
     }
 
     /// Lowers an expression-position call.
     pub(super) fn lower_macro_expr(&mut self, call: &MacroCall) -> crate::HirExprId {
-        let Some(fragment) = self.expand(call, MacroKind::Expr) else {
+        let Some(expansion) = self.expand(call, MacroKind::Expr) else {
             return self.hir.push_expr(Expr {
                 kind: crate::ExprKind::Error,
                 span: call.span,
             });
         };
-        let FragmentRoot::Expr(expr) = fragment.root else {
-            unreachable!("an expression macro expands to an expression fragment")
-        };
-        self.with_ast(AstRef::owned(fragment.ast), |this| this.lower_expr(expr))
+        self.with_expansion_body(expansion, |this, root| {
+            let FragmentRoot::Expr(expr) = root else {
+                unreachable!("an expression macro expands to an expression fragment")
+            };
+            this.lower_expr(expr)
+        })
     }
 
     /// Lowers a type-position call.
     pub(super) fn lower_macro_type(&mut self, call: &MacroCall) -> seal_ty::TyId {
-        let Some(fragment) = self.expand(call, MacroKind::Ty) else {
+        let Some(expansion) = self.expand(call, MacroKind::Ty) else {
             return self.hir.ty_ctxt_mut().error_ty();
         };
-        let FragmentRoot::Type(ty) = fragment.root else {
-            unreachable!("a type macro expands to a type fragment")
-        };
-        self.with_ast(AstRef::owned(fragment.ast), |this| this.lower_type(ty))
+        self.with_expansion_body(expansion, |this, root| {
+            let FragmentRoot::Type(ty) = root else {
+                unreachable!("a type macro expands to a type fragment")
+            };
+            this.lower_type(ty)
+        })
     }
 
     /// Lowers a pattern-position call.
     pub(super) fn lower_macro_pattern(&mut self, call: &MacroCall) -> super::patterns::RawPattern {
-        let Some(fragment) = self.expand(call, MacroKind::Pat) else {
+        let Some(expansion) = self.expand(call, MacroKind::Pat) else {
             return super::patterns::RawPattern {
                 kind: super::patterns::RawPatternKind::Error,
                 span: call.span,
             };
         };
-        let FragmentRoot::Pattern(pattern) = fragment.root else {
-            unreachable!("a pattern macro expands to a pattern fragment")
-        };
-        self.with_ast(AstRef::owned(fragment.ast), |this| {
+        self.with_expansion_body(expansion, |this, root| {
+            let FragmentRoot::Pattern(pattern) = root else {
+                unreachable!("a pattern macro expands to a pattern fragment")
+            };
             this.build_raw_pattern(pattern)
         })
     }
@@ -213,17 +308,34 @@ impl<'a> Lowering<'a> {
         &mut self,
         call: &MacroCall,
     ) -> Option<Vec<crate::HirStmtId>> {
-        let fragment = self.expand(call, MacroKind::Stmt)?;
-        let FragmentRoot::Stmts(statements) = fragment.root else {
-            unreachable!("a statement macro expands to a statement fragment")
-        };
-        Some(self.with_ast(AstRef::owned(fragment.ast), |this| {
+        let expansion = self.expand(call, MacroKind::Stmt)?;
+        Some(self.with_expansion_body(expansion, |this, root| {
+            let FragmentRoot::Stmts(statements) = root else {
+                unreachable!("a statement macro expands to a statement fragment")
+            };
             statements
                 .into_iter()
                 .map(|statement| this.lower_stmt(statement))
                 .collect()
         }))
     }
+}
+
+/// What one successful expansion hands to the body lowering.
+struct ExpandedFragment {
+    /// The parsed tokens, in the declared output grammar.
+    fragment: seal_parser::Fragment,
+    /// The trace every call inside the body names as its parent.
+    trace: seal_expand::TraceId,
+}
+
+/// Fingerprints the tokens a call passes, ignoring spans and contexts.
+///
+/// The engine records the same fingerprint on its trace, so cycle detection and
+/// the trace agree on what "the same arguments" means.
+fn argument_fingerprint(arguments: &[TokenTree]) -> seal_hash::Fingerprint {
+    let tokens = seal_expand::flatten(arguments);
+    seal_expand::argument_fingerprint(&seal_expand::Input::new(tokens))
 }
 
 /// Names the position a kind is used in, for the wrong-position diagnostic.
