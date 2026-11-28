@@ -74,6 +74,28 @@ constructors take an allocator and return `Vec<T, A>`.
 `Vec::<T>::default()` is implemented for the global `Vec<T>` and is equivalent
 to `new()`.
 
+The `vec!` macro is the usual short form and is exported by the std prelude:
+
+| Call | Expansion |
+|------|-----------|
+| `vec![]` | `Vec::new()`, typed by the place it is used |
+| `vec![a]` | a one-element vector; the element type comes from `a` |
+| `vec![a, b, c,]` | a vector of the values in order; the trailing comma is accepted |
+| `vec![vec![1], vec![2]]` | nested calls, because each value is an expression |
+
+Each value is evaluated once, in source order, before the vector is returned.
+The macro's private binding and its helper are invisible to the caller, so a
+local named `vector` in the caller's scope is unaffected. `vec![]` has no value
+to infer from, so the element type must come from an annotation, a parameter,
+or the return type:
+
+```seal
+let empty: Vec<i32> = vec![];
+```
+
+The definition lives in this module beside `Vec`, and its `Vec::new()` and
+`push` calls resolve here rather than at the call site.
+
 ## Accessors
 
 | Accessor | Behavior |

@@ -84,8 +84,10 @@ Import paths are absolute. The first segment is one of:
 There is no relative import and no `self` or `super`. Every segment before the
 final name must be a module, except that an enum item may be the penultimate
 segment when the final name is one of its variants. The final name may name a
-module, an item, or an enum variant. A group is expanded into one binding per
-name; `as` renames the local binding.
+module, an item, an enum variant, or a macro. A group is expanded into one
+binding per name; `as` renames the local binding. Macros live in their own
+namespace, so `use app::util::double;` may bind a function and a macro of that
+spelling at once, and a call `double!(…)` resolves only the macro.
 
 An import of a module binds the module, so it can start another path:
 
@@ -96,8 +98,8 @@ func main() -> i32 { util::double(21) }
 
 A glob is a single final segment. It imports the visible names of its target:
 
-- `use app::util::*;` imports every visible item, item alias, and reachable
-  child module of `app::util`;
+- `use app::util::*;` imports every visible item, item alias, macro, and
+  reachable child module of `app::util`;
 - `use app::shapes::Shape::*;` imports every variant of the enum `Shape`;
 - a glob over a struct, union, trait, function, constant, or type alias is
   `E2104`;
@@ -397,8 +399,10 @@ already exist are exposed before re-exports are resolved; the final alias is
 resolved afterwards, so `[package.api] expose = ["std::option"]` and the
 canonical target exposure can be configured together.
 
-`public` promises that an item is reachable from another package. That promise
-is checked against the exposed set:
+`public` promises that an item is reachable from another package. A public
+macro is a public item for this purpose: it must live in an exposed module and
+its public re-exports follow the same rules. That promise is checked against the
+exposed set:
 
 | Situation | Code |
 |-----------|------|

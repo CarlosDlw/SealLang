@@ -24,6 +24,13 @@ const DYNAMIC_SEMANTICS: &str = include_str!("../../../docs/spec/dynamic-semanti
 const CONFORMANCE: &str = include_str!("../../../docs/spec/conformance.md");
 const ACCEPTANCE: &str = include_str!("../../../docs/project/acceptance.md");
 const EXAMPLES_README: &str = include_str!("../../../examples/README.md");
+const MACROS: &str = include_str!("../../../docs/language/macros.md");
+const VEC_DOC: &str = include_str!("../../../docs/language/stdlib/vec.md");
+const STDLIB_README: &str = include_str!("../../../docs/language/stdlib/README.md");
+const LEXICAL: &str = include_str!("../../../docs/spec/lexical.md");
+const LEXER_TOKENS: &str = include_str!("../../../crates/lexer/src/token.rs");
+const EXPAND_LIMITS: &str = include_str!("../../../crates/expand/src/limits.rs");
+const MACRO_CALLS: &str = include_str!("../../../crates/hir/src/tests/macro_calls.rs");
 
 #[test]
 fn the_language_guide_does_not_describe_the_retired_surface() {
@@ -242,6 +249,247 @@ fn no_page_claims_that_the_entry_point_is_scalar_only() {
                 "{name} still contains the retired phrase {phrase:?}"
             );
         }
+    }
+}
+
+#[test]
+fn l23_exists_and_matches_the_lexer() {
+    assert!(LEXICAL.contains("**L23. Macro sigils and identifier templates.**"));
+    assert!(LEXICAL.contains("`Dollar`"));
+    assert!(LEXICAL.contains("`Hash`"));
+    assert!(LEXICAL.contains("`Backtick`"));
+    assert!(LEXER_TOKENS.contains("Dollar"));
+    assert!(LEXER_TOKENS.contains("Hash"));
+    assert!(LEXER_TOKENS.contains("Backtick"));
+}
+
+#[test]
+fn g57_to_g61_exist() {
+    for rule in ["**G57.", "**G58.", "**G59.", "**G60.", "**G61."] {
+        assert!(GRAMMAR.contains(rule), "grammar.md is missing {rule}");
+    }
+    assert!(GRAMMAR.contains("## Declarative macros"));
+}
+
+#[test]
+fn s95_to_s104_exist() {
+    for rule in [
+        "**S95.", "**S96.", "**S97.", "**S98.", "**S99.", "**S100.", "**S101.", "**S102.",
+        "**S103.", "**S104.",
+    ] {
+        assert!(
+            STATIC_SEMANTICS.contains(rule),
+            "static-semantics.md is missing {rule}"
+        );
+    }
+    assert!(STATIC_SEMANTICS.contains("## Declarative macros"));
+}
+
+#[test]
+fn d42_exists() {
+    assert!(DYNAMIC_SEMANTICS.contains("**D42. Expansion produces ordinary code.**"));
+    assert!(DYNAMIC_SEMANTICS.contains("## Declarative macros"));
+}
+
+#[test]
+fn every_capture_kind_is_documented_once() {
+    let start = MACROS
+        .find("### 2.2 Captures")
+        .expect("the capture section exists");
+    let end = MACROS[start..]
+        .find("### 2.3 Boundaries")
+        .map(|offset| start + offset)
+        .expect("the boundaries section follows");
+    let section = &MACROS[start..end];
+    for kind in [
+        "expr", "ty", "pat", "path", "ident", "literal", "block", "item", "stmt", "attr", "vis",
+        "tt",
+    ] {
+        assert!(
+            section.contains(&format!("`{kind}`")),
+            "the capture table is missing {kind}"
+        );
+    }
+    assert!(MACRO_CALLS.contains("$value:expr"));
+}
+
+#[test]
+fn the_repetition_table_matches_the_engine() {
+    for form in ["$( … )*", "$( … )+", "$( … )?"] {
+        assert!(
+            MACROS.contains(form),
+            "the repetition table is missing {form}"
+        );
+    }
+    let repeat = include_str!("../../../crates/expand/src/definition.rs");
+    assert!(repeat.contains("ZeroOrMore"));
+    assert!(repeat.contains("OneOrMore"));
+    assert!(repeat.contains("Optional"));
+}
+
+#[test]
+fn the_hygiene_example_matches_the_hir_test() {
+    let example = "macro with_tmp -> expr { ($value:expr) => { let tmp = 99; $value } }";
+    assert!(
+        MACROS.contains(example),
+        "the guide changed its hygiene example"
+    );
+    assert!(
+        MACRO_CALLS.contains(example),
+        "the HIR test no longer uses the guide's example"
+    );
+}
+
+#[test]
+fn the_limits_match_the_constants() {
+    for (documented, code) in [
+        ("256", "rules: 256"),
+        ("4 096", "matcher_tokens: 4_096"),
+        ("16", "repetition_depth: 16"),
+        ("128", "expansion_depth: 128"),
+        ("1 000 000", "emitted_tokens: 1_000_000"),
+        ("10 000 000", "matcher_steps: 10_000_000"),
+        ("64", "rounds: 64"),
+    ] {
+        assert!(
+            MACROS.contains(documented),
+            "the guide does not document the limit {documented}"
+        );
+        assert!(
+            EXPAND_LIMITS.contains(code),
+            "limits.rs no longer has {code}"
+        );
+    }
+}
+
+#[test]
+fn every_error_code_appears_in_the_guide() {
+    let codes = [
+        "E2200", "E2201", "E2202", "E2203", "E2204", "E2205", "E2206", "E2207", "E2208", "E2209",
+        "E2210", "E2220", "E2221", "E2222", "E2223", "E2224", "E2225", "E2226", "E2228", "E2240",
+        "E2241", "E2242", "E2243", "E1018", "E1019", "E1020", "E1006", "E2079", "E2120",
+    ];
+    for code in codes {
+        assert!(MACROS.contains(code), "macros.md does not name {code}");
+    }
+}
+
+#[test]
+fn every_lint_appears_in_the_guide() {
+    assert!(MACROS.contains("`unused_macro_capture`"));
+    assert!(MACROS.contains("`unreachable_macro_rule`"));
+}
+
+#[test]
+fn the_acceptance_rows_link_existing_tests() {
+    for row in ["A69", "A70", "A71", "A72"] {
+        assert!(ACCEPTANCE.contains(row), "acceptance.md is missing {row}");
+    }
+    assert!(ACCEPTANCE.contains("stdlib_macros"));
+    assert!(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/stdlib_macros.rs")
+            .exists()
+    );
+}
+
+#[test]
+fn conformance_has_macro_rows() {
+    assert!(CONFORMANCE.contains("Declarative macros"));
+    assert!(CONFORMANCE.contains("S95–S104"));
+    assert!(CONFORMANCE.contains("D42"));
+}
+
+#[test]
+fn the_examples_are_linked_from_the_guide() {
+    for file in [
+        "078_macros.sl",
+        "079_macro_items.sl",
+        "080_macro_hygiene.sl",
+        "081_macro_identifiers.sl",
+    ] {
+        assert!(
+            EXAMPLES_README.contains(file),
+            "the examples index is missing {file}"
+        );
+        assert!(
+            ACCEPTANCE.contains(file),
+            "the acceptance matrix is missing {file}"
+        );
+    }
+    assert!(LANGUAGE_README.contains("`vec!`"));
+}
+
+#[test]
+fn the_stdlib_macro_docs_link_the_prelude() {
+    assert!(STDLIB_README.contains("../../language/prelude.md"));
+    assert!(STDLIB_README.contains("`vec![…]`"));
+    assert!(STDLIB_README.contains("`matches!(value, pattern)`"));
+    assert!(VEC_DOC.contains("vec![a, b, c,]"));
+    assert!(PRELUDE.contains("`matches!`"));
+}
+
+#[test]
+fn the_architecture_table_lists_seal_expand() {
+    assert!(ARCHITECTURE.contains("`seal-expand`"));
+    assert!(ARCHITECTURE.contains("Declarative macro engine"));
+}
+
+#[test]
+fn no_doc_claims_a_formatter_or_lsp() {
+    for phrase in [
+        "a formatter is available",
+        "the formatter formats macros",
+        "a language server edits macros",
+        "the lsp resolves macros",
+    ] {
+        assert!(
+            !MACROS.to_lowercase().contains(phrase),
+            "macros.md claims {phrase:?}"
+        );
+    }
+}
+
+#[test]
+fn no_doc_claims_proc_macros() {
+    for phrase in [
+        "procedural macros are supported",
+        "proc macros are supported",
+        "procedural macro system",
+    ] {
+        assert!(
+            !MACROS.to_lowercase().contains(phrase),
+            "macros.md claims {phrase:?}"
+        );
+    }
+}
+
+#[test]
+fn the_guide_is_in_the_index() {
+    assert!(LANGUAGE_README.contains("[`macros.md`](macros.md)"));
+}
+
+#[test]
+fn all_internal_links_resolve() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/language");
+    let mut start = 0;
+    while let Some(offset) = MACROS[start..].find("](") {
+        let open = start + offset + 2;
+        let close = MACROS[open..]
+            .find(')')
+            .map(|end| open + end)
+            .expect("a link has a closing parenthesis");
+        let target = &MACROS[open..close];
+        start = close + 1;
+        let target = target.split('#').next().unwrap_or(target);
+        if target.is_empty() || target.starts_with("http") || target.starts_with("mailto") {
+            continue;
+        }
+        let resolved = base.join(target);
+        assert!(
+            resolved.exists(),
+            "macros.md links {target:?}, which does not exist"
+        );
     }
 }
 

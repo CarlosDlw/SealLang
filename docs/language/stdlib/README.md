@@ -4,7 +4,7 @@ The standard library is ordinary Seal source split into two packages:
 
 | Package | Contents | Availability |
 |---------|----------|--------------|
-| `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
+| `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
 | `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, and `std::vec` | hosted targets |
 
 A package chooses one mode in its manifest:
@@ -36,7 +36,30 @@ the compiler.
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
-| [`vec.md`](vec.md) | The growable `Vec<T, A = Global>`: construction, capacity, mutation, views, iteration, drops, zero-sized elements, allocators, raw parts, and failure behavior |
+| [`vec.md`](vec.md) | The growable `Vec<T, A = Global>`: construction (including `vec!`), capacity, mutation, views, iteration, drops, zero-sized elements, allocators, raw parts, and failure behavior |
+
+## Macros
+
+Two declarative macros are part of the library:
+
+| Macro | Module | Preludes | Behavior |
+|-------|--------|----------|----------|
+| `vec![…]` | `std::vec` | std | Builds `Vec<T>` from an empty list, one value, or a comma-separated list with an optional trailing comma; values are evaluated once, in order, and the type comes from the first value |
+| `matches!(value, pattern)` | `core::matches` | std and core | `true` when `value` matches `pattern`, optionally with `if guard`; the value is evaluated once and the pattern binds nothing in the caller's scope |
+
+Both are ordinary definitions beside the items they produce, so their
+templates resolve in their own module and a caller needs no import when the
+selected [prelude](../../language/prelude.md) exports them. `matches!` is
+available in a `core` package and `vec!` only where `std` is, because `Vec`
+needs an allocator; see [`macros.md`](../macros.md) for the definition and
+hygiene rules behind them.
+
+```seal
+func main() -> i32 {
+  let values: Vec<i32> = vec![1, 2, 3];
+  if matches!(values.len(), 3 | 4) { 0 } else { 1 }
+}
+```
 
 ## Paths and identity
 

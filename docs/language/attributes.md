@@ -96,9 +96,15 @@ The registry accepts these declaration targets:
 | Extern block | `E2120` | `E2120` | accepted | `E2120` | `E2120` |
 | Extern function or extern static at file scope | `E2120` | `E2120` | accepted | accepted | `E2120` |
 | Function or static inside an extern block | `E2120` | `E2120` | `E2120` | accepted | `E2120` |
+| Macro definition | `E2120` | `E2120` | accepted | accepted | `E2120` |
+| Macro call in item position | `E2079` | `E2079` | accepted | `E2079` | `E2079` |
 
 Positional tuple and tuple-variant fields have no attribute slot; attributes
-belong on named declarations. `@test` and `@bench` always mean a free function;
+belong on named declarations. A macro definition is an ordinary item for the
+prefix: `@cfg` removes it from the module and a call to it is then `E2220`, and
+`@deprecated` warns at every call site. A call may carry only `@cfg`; any other
+attribute or modifier on a call is `E2079`, because the call is not a
+declaration. Write the modifier on the declarations the call generates instead. `@test` and `@bench` always mean a free function;
 they do not make an impl method or an associated function callable by a harness.
 
 `@cfg` follows the existing `cfg` target rules. In particular, a variant, a

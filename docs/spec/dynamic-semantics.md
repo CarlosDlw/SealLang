@@ -435,3 +435,29 @@ the conversion then never returns to the wrapper. The conversion is not
 entry point still reports the synthetic `<entry>` position (S78). A wrapper
 whose entry result or conversion result has an unexpected shape is a compiler
 invariant failure, never a substituted status.
+
+## Declarative macros
+
+**D42. Expansion produces ordinary code.** A declarative macro has no run-time
+representation. A call is replaced before lowering by the tokens of the matching
+rule's template, with each hole replaced by the already-parsed tokens of its
+capture, and those tokens are then parsed and lowered where the call stands.
+The resulting item or expression is indistinguishable at run time from the same
+code written by hand: it has the same layout, symbol, drop order, evaluation
+order, and monomorphizations.
+
+Expansion itself performs no computation on user values: matching inspects
+tokens only, a template repetition repeats tokens, and a `tt` splice re-parses
+the tokens it was given. There is no hidden allocation, dynamic dispatch, trait
+lookup, closure, or hidden argument in an expansion. Every argument is
+represented exactly once in the emitted code in source order; a macro that
+evaluates an `expr` capture twice writes it twice in its template, and that
+repetition is visible in the emitted source. Parentheses inserted around `expr`
+and `pat` splices change no value and no order.
+
+An item expansion happens before any body of the invoking module is lowered, so
+the generated declarations are ordinary items for layout and code generation;
+the fixed-point rounds and marks are compile-time only. Debug information names
+the generated items by their emitted names, and the compiler may record the
+call site and expansion trace as metadata, but that metadata does not affect the
+program's behavior.

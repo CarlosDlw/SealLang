@@ -53,9 +53,11 @@ The standard library uses the `stdlib` form instead of a plan index:
 The driver resolves `"std"` against the injected standard-library packages, so
 the plan never stores an installation path. The shipped `core::prelude` and `std::prelude` re-export `Default`, `Option`,
 `Result`, `Some`, `None`, `Ok`, and `Err` from their canonical core
-declarations. `std::prelude` also re-exports `Vec` from `std::vec`; `core` has
-no growable vector because it has no allocator. See
-[`stdlib/`](stdlib/README.md) for the full library surface.
+declarations. `std::prelude` also re-exports `Vec` and the `vec!` macro from
+`std::vec`; `core` has no growable vector because it has no allocator. The
+`matches!` macro lives in `core::matches` and both preludes export it, so a
+`--core-only` or `--no-stdlib` program keeps the pattern test without the
+hosted library. See [`stdlib/`](stdlib/README.md) for the full library surface.
 
 A package without a `prelude` field compiles exactly as before. The field is
 optional in the versioned plan, so plans written before preludes existed remain
@@ -67,13 +69,14 @@ This keeps the bootstrap from making the prelude depend on itself.
 
 ## What is injected
 
-Only **public item exports** and **public variant aliases** of the source module
-enter the prelude:
+Only **public item exports**, **public macro exports**, and **public variant
+aliases** of the source module enter the prelude:
 
 - a public struct, enum, opaque type, trait, function, constant, static, or
   external declaration declared in the module;
 - a public `public use` alias declared in the module, under its alias name;
-- a public `public use` alias of one enum variant, under its alias name.
+- a public `public use` alias of one enum variant, under its alias name;
+- a public `public use` alias of a macro, which enters the macro namespace.
 
 Aliases keep canonical identity. A type exported as `Option` in the prelude is
 the same type as the declaration it aliases, and a variant alias such as `Some`

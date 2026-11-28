@@ -1178,3 +1178,144 @@ type, so a carrier entry accepts `?` and a scalar entry reports `E3112`. A
 `@test` or `@bench` harness is not a process entry: it keeps its unit-return
 rule (`E8107`) and never applies this contract. `!` is not a type in this
 version, so `func main() -> !` is `E1004` before any entry rule applies.
+
+## Declarative macros
+
+**S95. The macro namespace, imports, and visibility.** Macros occupy their own
+namespace. A macro, function, type, module, and value MAY share one spelling,
+and a macro call resolves only a macro. A macro definition is an ordinary item
+for item-existence, visibility, documentation, and API purposes: a duplicate
+name in one module is `E2001`, an access to a private macro is `E2002`, and a
+`public` macro is part of the package API.
+
+An unqualified call resolves in order: the current module's macros, the file's
+`use` imports (single and glob), and then the package prelude named by the plan.
+A qualified call resolves its module prefix like any other module path and
+looks the final segment up in that module, including its public re-exports. A
+`public use` re-exports a macro exactly like an item. A call that resolves to no
+macro is `E2220`, whose note lists the macro names in scope; a name that exists
+only in another namespace is still `E2220`.
+
+**S96. Definition validation and rule order.** Every check that needs only the
+definition is performed when the definition is compiled: the rule count, matcher
+token count, matcher shape, capture kinds and uniqueness, boundaries, repetition
+shapes and depth, template parse and hole placement, identifier templates,
+duplicate matchers, fingerprints, and lints. The corresponding diagnostics are
+`E2200`–`E2210`, `E2241`–`E2243`, and `E2228`; no call can fail for a reason
+visible at the definition.
+
+Rules are tried in source order and the first rule that consumes every argument
+token wins. A rule that matches only a prefix does not match. Two rules whose
+matchers normalize to the same tokens are `E2210`, because the second could
+never run. When no rule accepts the arguments the call is `E2222`, which labels
+up to three closest rules with how far each matched and what it expected.
+`unused_macro_capture` warns about a capture never used in its template (`_` is
+exempt), and `unreachable_macro_rule` warns about a rule after the catch-all
+`$( $t:tt )*`.
+
+**S97. Capture boundaries and fragment parsing.** A capture is parsed by the
+fragment parser for its kind. The engine selects the longest fragment that
+parses and stops before the token the matcher expects next, so a comma inside a
+nested generic argument does not split a `ty` capture. A multi-token capture
+with no following literal token or group has no boundary and is `E2202`; a
+self-delimiting kind needs none. A `tt` capture consumes exactly one token
+tree. Matching never types, resolves, or evaluates a captured fragment; the
+fragment is parsed only.
+
+**S98. Template typing and repetitions.** The template is parsed in the
+declared output grammar at the definition, with each hole standing for one value
+of its kind. A template that is not exactly one fragment of that kind is
+`E2206`; a hole in a position its kind cannot occupy is `E2207`. An `expr` or
+`pat` hole is parenthesized on emission, so the caller's precedence cannot
+change across the splice; every other kind is spliced as written. A `tt` hole
+is emitted verbatim and reparsed in the output grammar; tokens that do not parse
+there are `E2223` at the hole.
+
+A template repetition is legal only when it uses at least one capture bound at
+or above its own depth (`E2205`), and two drivers of one repetition MUST have
+the same element count (`E2228`). A capture bound shallower than the repetition
+repeats its single value unchanged; a capture bound deeper cannot drive it.
+Template nesting and matcher nesting share the sixteen-level limit.
+
+**S99. Hygiene and definition-site paths.** Every expansion allocates a fresh
+mark, and a token's syntax context is the pair (definition site, mark). Tokens
+the template writes carry that context; tokens a capture supplies keep the
+caller's context. Consequently:
+
+- a name the template introduces is private to the expansion and cannot be
+  named by the caller (`E2002`);
+- a captured name continues to name the caller's binding even when the template
+  introduces the same spelling;
+- each expansion has distinct private names, so two expansions of one macro do
+  not collide with each other or with a source item of the same name.
+
+Every literal name in a template resolves beside the definition: the
+definition's module, that file's imports, and that package's prelude, checked
+against visibility there. A captured path resolves at the call site. A generic
+parameter written literally in a template names the definition's parameter;
+a captured one names the caller's. A definition-site item that is not visible to
+the caller is still reachable from the template; the reverse is not true.
+`#name` and `#self` emit a name in the caller's context, and a backtick template
+builds one caller-visible identifier from fixed text and `ident` captures. A
+`public` or `internal` generated declaration whose name stays private is
+`E2242`. `#` not followed by an identifier or `self` is `E2241`.
+
+**S100. Generated items, imports, and macros.** An item macro's declarations
+belong to the module that made the call. They are lowered before any body in
+that module, so a function written earlier may use a name a later call
+generates. Item calls are expanded to a fixed point: a call naming a macro that
+does not exist yet is deferred, a round ends when no call makes progress, and
+the calls still pending are `E2220`. The round limit is 64 (`E2226`), and a
+non-repeating growth chain is `E2226`. A generated declaration is an ordinary
+declaration afterwards, with one exception: a `module` is `E2243`, because the
+module tree is built from source before expansion.
+
+An import inside a generated unit behaves like a source import, except that a
+non-public import binds only for that expansion's context. A public import is a
+re-export, joins the module's API, and MUST name a caller-reachable item
+(`E2242`). A generated glob re-export is `E2107`. A macro declared by a
+generated unit belongs to the invoking module and is callable from the next
+expansion onward; its body resolves the declarations of the unit that declared
+it before the context of the template it came from. Its matcher and template
+are fixed at that declaration, so they never capture caller tokens (`E2208` for
+an unbound `$name`). A private generated macro can recurse by spelling its own
+name and is otherwise private.
+
+**S101. Limits, cycles, and determinism.** The limits are language constants,
+identical in every mode, package graph, and optimization level: 256 rules per
+definition, 4 096 matcher tokens, 16 levels of repetition nesting, 128 nested
+expansions per call, 1 000 000 emitted tokens, 10 000 000 matcher steps, and 64
+item rounds. Each limit is charged before the work it bounds, so reaching it
+is a completed diagnostic (`E2225`, `E2224`, `E2205`, `E2226`), never a
+partial expansion, stack overflow, or panic. The emitted-token and matcher-step
+budgets are shared by every nested call of one top-level expansion.
+
+Expansion is deterministic: marks come from a counter, rules and captures are
+ordered, and no decision depends on hash iteration or thread count. Two clean
+builds of one source produce the same tokens, contexts, diagnostics, traces,
+and artifacts.
+
+**S102. API identity, fingerprints, and lints.** A public macro appears once in
+the API snapshot with its output kind, one fingerprint per rule template, and
+one fingerprint for the definition. The definition fingerprint covers the
+matcher and template tokens, not a generated body. Documentation renders the
+macro from the snapshot without expanding it. Compatibility classifies an
+appended rule as a minor change and any other rule, template, kind, or name
+change as major. The two definition lints are `unused_macro_capture` and
+`unreachable_macro_rule` (S96).
+
+**S103. `cfg`, `deprecated`, and attributes.** A definition accepts `@cfg`,
+`@deprecated`, and doc comments. A definition disabled by `@cfg` is absent from
+the module and a call to it is `E2220`. A deprecated macro warns at every call
+site; the warning is attached to the call, not to the expansion. A call accepts
+`@cfg` and no other attribute or modifier (`E2079`); a disabled item call
+produces nothing and is not resolved. A generated declaration may carry
+`@cfg`, `@deprecated`, `@test`, `@bench`, or `@track_caller`, and the ordinary
+rules of those attributes apply to it.
+
+**S104. No runtime representation.** A macro has no value, address, layout, or
+symbol. Expansion produces ordinary items and expressions before type checking
+and code generation; after expansion there is no macro in the HIR, MIR, object
+file, or debug information. A macro cannot be called at run time, overloaded by
+signature, or converted to a function pointer, and the expansion adds no
+indirection of its own.

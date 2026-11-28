@@ -649,6 +649,48 @@ each expansion — macro, rule index, call site, parent expansion, mark, and the
 captures that supplied it — as metadata next to the HIR; type checking and code
 generation only ever see ordinary HIR.
 
+### 7.1 Inspecting an expansion
+
+`seal expand` prints the record of every expansion in a package without
+building: the call site, the macro, the rule index, the expansion mark, the
+captures with their token text, the printed output, and the parent expansion.
+Use it when a call compiles but produces code you did not expect, or when a
+generated name is not visible to the caller.
+
+```text
+$ seal expand --project .
+src/main.sl:12:3: doubled! (rule 0, mark 3)
+  printed: func answer ( ) -> i32 { 42 }
+```
+
+The command is read-only and needs no artifact. The records are text: the
+`--message-format` switch applies to diagnostics, not to this listing. HIR and
+code generation only see the lowered result, so this record is the only place
+the expansion chain is visible.
+
+### 7.2 When not to use a macro
+
+A macro is the right tool when the caller's tokens must decide the shape of the
+result and no ordinary item can express that shape: a variadic list, a
+generated set of declarations, a pattern or type built from a caller's
+fragments. It is the wrong tool when:
+
+- a generic function expresses the same thing, because a generic is type
+  checked once and is read by every tool;
+- a constant or trait default body can hold the logic, because both are
+  ordinary language items;
+- the macro would only rename an item or forward its arguments, which an
+  import or a type alias does without a new surface;
+- the expansion is invisible from the call site and the caller has to read the
+definition to know what happens — prefer an explicit function or a builder;
+- the caller only needs an inline value: `vec![…]` and `matches!(…)` are in the
+  prelude for that case, and a local function is usually clearer than a new
+  expression macro.
+
+A macro that generates public names is part of the package API and follows the
+API and compatibility rules; a macro kept private to one module can change
+freely.
+
 ## 8. Diagnostics and warnings
 
 Definition errors are reported at the definition; call errors at the call. The
@@ -698,7 +740,35 @@ Warnings:
 | `unused_macro_capture`   | a capture is never used in the template; `$_` is exempt          |
 | `unreachable_macro_rule` | the catch-all `$( $t:tt )*` in an earlier rule accepts everything |
 
-## 9. Complete example
+## 9. The standard-library macros
+
+The preludes of the standard library export two macros, so a package needs no
+import for them:
+
+```seal
+func main() -> i32 {
+  let values: Vec<i32> = vec![1, 2, 3];
+  let empty: Vec<i32> = vec![];
+  let found = matches!(values[0], 1 | 2);
+  if found { values.len() as i32 + empty.len() as i32 } else { 0 }
+}
+```
+
+`vec!` is defined in `std::vec` beside `Vec`, accepts an empty list, one value, a
+list with a trailing comma, and nested `vec!` calls, and evaluates each value
+once in source order. Its element type comes from the first value, so
+`vec![]` needs an annotation from the place it is used. `matches!` is defined in
+`core::matches` and exported by both the std and core preludes; it accepts an
+expression, a pattern, and an optional `if` guard, evaluates the expression
+once, and returns `true` when the pattern matches and the guard succeeds. The
+pattern binds nothing in the caller's scope.
+
+Both expand exactly as if the rule were written at the call site, with the
+hygiene rules of §5: the `vector` binding inside `vec!` is private to each
+expansion, so a caller's own `vector` is unaffected. Neither macro has a
+run-time representation of its own.
+
+## 10. Complete example
 
 A macro that declares a record type from a field list, plus the constructor and
 one getter per field:

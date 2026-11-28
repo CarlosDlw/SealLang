@@ -121,13 +121,15 @@ position.
 is:
 
 ```text
-( ) { } [ ] , ; : :: . .. ..= ... @ -> =>
+( ) { } [ ] , ; : :: . .. ..= ... @ -> => $ #
 + - * / % ++ -- = == != < > <= >= && || ! & | ^ ~ << >>
 += -= *= /= %= &= |= ^= <<= >>=
 ```
 
 `...` is only valid in a C variadic signature. `..` and `..=` are only valid in
-ranges. A punctuation character with no matching token is `E0004`.
+ranges. `$`, `#`, and the backtick form in L23 are lexed unconditionally; the
+parser restricts where they may appear. A punctuation character with no
+matching token is `E0004`.
 
 ## Numeric literals
 
@@ -231,7 +233,8 @@ so it may initialize a `const` or `static`.
 
 **L21. Token kinds.** The lexer produces exactly these significant kinds:
 `Eof`; `Ident`; `Int`, `Float`, `Str`, `CStr`, `Char`; the reserved words in
-L9; the punctuation in L11; and `Error`. There is no separate boolean token:
+L9; the punctuation in L11, including the macro sigils `$` and `#`; a backtick
+identifier template (L23); and `Error`. There is no separate boolean token:
 `true` and `false` are reserved words and the parser converts them to boolean
 literals. There is no comment token.
 
@@ -239,6 +242,36 @@ literals. There is no comment token.
 byte per iteration. Every malformed lexeme becomes one `Error` token covering
 it, and lexing continues after it. An internal invariant failure is an ICE, not
 a loop or a silent truncation.
+
+## Macro sigils
+
+**L23. Macro sigils and identifier templates.** Three lexemes exist for the
+declarative macro surface and are produced unconditionally by the context-free
+lexer:
+
+- `$` is one `Dollar` token;
+- `#` is one `Hash` token;
+- a backtick-delimited run, `` `text` ``, is one `Backtick` token whose symbol
+  is `text`.
+
+```text
+backtick-template = "`" { not-line-break-or-backtick } "`"
+```
+
+A backtick template is lexed on one line. A line break or the end of the file
+before the closing backtick is `E1020`; the error covers the opening backtick
+through the end of the line, and lexing resumes on the following line. An empty
+template (`` `` ``) is a valid token; the parser rejects it where a name is
+required. Backtick text is interned exactly as written, with no escapes and no
+normalization, so `` `a\nb` `` is not a template at all.
+
+The grammar restricts the three tokens: `$` is matcher and template syntax
+only (`E1018` outside a rule), `#` is template syntax only (`E1019` outside a
+template), and a backtick template outside a macro template is `E1020` at the
+parser. Inside a rule, `$` and `#` never form larger tokens: `$x` is two
+tokens, and `#name` is two tokens. A `Dollar` or `Hash` therefore survives
+trivia between the sigil and its operand, and `$ x : expr` lexes the same as
+`$x:expr`.
 
 ## Lexical diagnostics
 
@@ -256,4 +289,7 @@ The stable codes for this chapter are:
 | `E0011` | unterminated block comment |
 | `E0012` | bidirectional formatting character |
 | `E0013` | raw control character in a literal |
+| `E1018` | `$` outside a macro rule |
+| `E1019` | `#` outside a macro template |
+| `E1020` | backtick template outside a macro template, or unterminated |
 | `E3090` | interior NUL in a C string literal |

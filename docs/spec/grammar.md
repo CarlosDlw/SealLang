@@ -625,6 +625,123 @@ projection parses and is rejected with `E3123` (`a generic associated type is
 not supported`). The syntax is reserved for a later language item, so the
 failure is one targeted diagnostic rather than a parse cascade.
 
+## Declarative macros
+
+**G57. Macro definition and rules.** A macro is an item:
+
+```text
+macro-item     = [ visibility ] "macro" IDENT "->" macro-kind "{" rule { rule } "}"
+macro-kind     = "expr" | "ty" | "pat" | "stmt" | "item"
+rule           = matcher "=>" template [ ";" ]
+matcher        = ( "(" nodes ")" ) | ( "[" nodes "]" ) | ( "{" nodes "}" )
+template       = tokens
+```
+
+`macro` is a contextual word: it introduces a definition only at item position,
+followed by a name and `->`. In any other position it is an ordinary
+identifier, so `func macro()` and `let macro = 3;` parse as before. A definition
+MUST carry at least one rule and a `-> macro-kind`; a missing rule, kind,
+matcher, or separator group is `E2200`, and a kind outside the five spellings is
+`E2201`. A definition accepts a visibility, `@cfg`, `@deprecated`, and doc
+comments; `unsafe`, `const`, `export`, `bench`, `@test`, and `@bench` are
+`E2079` or `E2120`. Generic parameters after the name are `E2200`.
+
+A rule's matcher is exactly one delimited group. The call's delimiter does not
+have to equal it: `name!(a)`, `name![a]`, and `name!{a}` hand the same nodes to
+the matcher. Rules are separated by `;`, which is optional after the last rule.
+A `;` inside a `stmt` or `item` template belongs to the template group, not to
+the rule separator.
+
+**G58. Macro calls and positions.** A call is a path, `!`, and exactly one
+delimited group:
+
+```text
+macro-call     = macro-path "!" ( "(" tokens ")" | "[" tokens "]" | "{" tokens "}" )
+macro-path     = IDENT { "::" IDENT }
+```
+
+`!` that is not followed by a delimiter is `E1006`. A call is an expression, a
+type, a pattern, a statement, or an item according to its declared kind:
+
+| Kind   | Call position                          | Expansion                            |
+| ------ | -------------------------------------- | ------------------------------------ |
+| `expr` | expression                             | one expression                       |
+| `ty`   | type annotation, cast, field type      | one type                             |
+| `pat`  | pattern, including a match arm         | one pattern                          |
+| `stmt` | statement position inside a block      | a list of statements                 |
+| `item` | item position of a module              | a list of declarations               |
+
+A call in any other position is `E2221`. A call is not a declaration: it
+accepts no visibility and no modifier other than `@cfg`; the others are
+`E2079`. A `@cfg` on an item call is evaluated before matching or resolution.
+An unqualified call resolves the current module, then the file's imports and
+globs, then the package prelude; a qualified call resolves its module prefix
+and looks the last segment up in the macro namespace, including public
+re-exports. A call that names no macro is `E2220`.
+
+**G59. Matcher nodes, captures, and repetitions.** A matcher is a sequence of
+nodes over token trees:
+
+```text
+nodes          = { node | literal-token | group }
+node           = capture | matcher-repetition
+capture        = "$" IDENT ":" capture-kind
+capture-kind   = "expr" | "ty" | "pat" | "path" | "ident" | "literal"
+               | "block" | "item" | "stmt" | "attr" | "vis" | "tt"
+matcher-repetition = "$" group ( "*" | "+" | "?" ) [ separator ]
+separator      = punct
+```
+
+A literal token in a matcher MUST match the same token in the call, and a group
+MUST match a group with the same delimiter and contents. A capture binds the
+tokens it matches for the rest of the rule. Capture names are unique across the
+whole rule (`E2204`). A kind outside the fixed set is `E2201`.
+
+A repetition matches zero or more (`*`), one or more (`+`), or zero or one
+(`?`) elements. `?` takes no separator. A separator is exactly one punctuation
+token; an identifier, a literal, a delimiter, or `*`/`+`/`?` as separator is
+`E2203`. A repetition whose body has more than one node requires a separator; a
+missing operator, an empty body, or a `?` with a separator is `E2203`. A
+separator written as the first token of the body is part of every element,
+including the first. Matching is greedy with backtracking, and it never
+recurses per element. Repetitions nest at most sixteen deep (`E2205`).
+
+**G60. Item calls and the fixed point.** An item call may appear wherever an
+item may appear in a module, in any order relative to the module's other
+items. Item calls are expanded to a fixed point of at most 64 rounds; a call
+whose macro is not yet known is deferred until the next round, and the calls
+still pending after a round with no progress are `E2220`. A chain that keeps
+producing new calls without repeating a state is `E2226`. The declarations a
+call generates belong to the invoking module, are ordinary declarations
+afterwards, and are available to the whole module regardless of source order. A
+generated `module` is `E2243`.
+
+**G61. Capture kinds, boundaries, and stop sets.** Seven kinds are
+self-delimiting: `ident`, `literal`, `vis`, `tt`, `block`, `item`, `stmt`. The
+remaining kinds (`expr`, `ty`, `pat`, `path`, `attr`) are bounded by the next
+literal token or group in the matcher; two adjacent unbounded captures are
+`E2202`. A fragment capture is parsed by the fragment parser, not by scanning
+for a token: the longest fragment that parses and stops before the token the
+matcher expects next wins. A `tt` capture is exactly one token tree, a `block`
+is exactly one braced group, and `vis` matches one explicit visibility word
+rather than its absence. An `item` or `stmt` capture is self-delimiting and
+consumes one whole item or statement. A capture directly before a repetition is
+bounded by that repetition only when the repeated body starts with a literal
+token or a group.
+
+A template is the token sequence after `=>` in the declared output grammar. `$name` is a hole for the capture `name` of
+the same rule; `$name:kind` in a template is `E2200`, and a name the rule does
+not bind is `E2208`. `#name` and `#self` name the call site (`E2241` when the
+sigil is not followed by an identifier or `self`). A backtick template splits
+fixed text and `$name` holes and MUST produce one legal non-keyword identifier
+(`E2209`). A template repetition repeats its body once per element of every
+capture it uses; a capture bound deeper than the repetition, or a repetition
+with no driver at all, is `E2205`; drivers with different lengths are `E2228`.
+A template that does not parse in the declared grammar, or has more than one
+fragment where one is required, is `E2206`; a hole where its kind is illegal is
+`E2207`. The template of a `stmt` or `item` macro is the contents of exactly one
+braced group; the braces are not emitted.
+
 ## Grammar diagnostics
 
 The stable syntax codes are:
