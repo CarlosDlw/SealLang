@@ -5,7 +5,7 @@
 //! resolution so cycles between modules are legal.
 
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::modifiers::Visibility;
 
@@ -31,6 +31,11 @@ pub struct UseDecl {
     pub path: UsePath,
     /// The re-export visibility, or `None` for a plain file-scoped import.
     pub visibility: Option<Visibility>,
+    /// The syntax context of the `use` token; `ROOT` for source syntax.
+    ///
+    /// Every name the declaration binds carries this context, so an import an
+    /// expansion emitted is visible only to that expansion's own tokens.
+    pub ctx: SyntaxContextId,
 }
 
 /// The first segment of an import path.
@@ -66,6 +71,8 @@ pub struct UsePath {
     pub alias: Option<Symbol>,
     /// The span of the whole-path alias.
     pub alias_span: Option<Span>,
+    /// The syntax context of the whole-path alias token.
+    pub alias_ctx: Option<SyntaxContextId>,
     /// The span from the root through the alias or last segment.
     pub span: Span,
 }
@@ -79,11 +86,15 @@ pub enum UseSegment {
         name: Symbol,
         /// The span of the name.
         span: Span,
+        /// The syntax context of the name token.
+        ctx: SyntaxContextId,
     },
     /// A trailing glob, such as `*` in `use module::*;`.
     Glob {
         /// The span of the `*`.
         span: Span,
+        /// The syntax context of the `*` token.
+        ctx: SyntaxContextId,
     },
     /// A braced group, such as `{Circle, Polygon as Poly}`.
     Group {
@@ -101,10 +112,14 @@ pub struct UseItem {
     pub name: Symbol,
     /// The span of the name.
     pub name_span: Span,
+    /// The syntax context of the name token.
+    pub name_ctx: SyntaxContextId,
     /// The local alias, when the source wrote `as`.
     pub alias: Option<Symbol>,
     /// The span of the alias.
     pub alias_span: Option<Span>,
+    /// The syntax context of the alias token, when the source wrote `as`.
+    pub alias_ctx: Option<SyntaxContextId>,
     /// The span from the name through the alias.
     pub span: Span,
 }

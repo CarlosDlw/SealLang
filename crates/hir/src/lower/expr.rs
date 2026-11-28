@@ -40,12 +40,12 @@ impl Lowering<'_> {
         ctx: seal_symbol::SyntaxContextId,
     ) -> QualifiedRoot {
         if self.type_def(type_name, type_span, ctx).is_none()
-            && let Some(module) = self.module_named(type_name, type_span)
+            && let Some(module) = self.module_named(type_name, type_span, ctx)
         {
             return QualifiedRoot::Module(module);
         }
         let Some(type_def) = self.type_def(type_name, type_span, ctx) else {
-            if self.import_failed(type_name) {
+            if self.import_failed(type_name, ctx) {
                 return QualifiedRoot::Missing;
             }
             let missing = self.interner.resolve(type_name);
@@ -1150,13 +1150,16 @@ impl Lowering<'_> {
                 // A multi-segment call may start at a type (`Layout::new`).
                 // Only a module root can name a variant re-export; anything
                 // else keeps the ordinary qualified-path resolution.
+                let ctx = segments
+                    .last()
+                    .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
                 if self.interner.resolve(root) != "root"
-                    && self.module_named(root, root_span).is_none()
+                    && self.module_named(root, root_span, ctx).is_none()
                 {
                     return None;
                 }
                 let Some((module, Some(last))) =
-                    self.resolve_module_path(root, root_span, &segments)
+                    self.resolve_module_path(root, root_span, &segments, ctx)
                 else {
                     return Some(ExprKind::Error);
                 };
@@ -2174,7 +2177,7 @@ impl Lowering<'_> {
         if let [last] = segments {
             let (module, is_type, is_parameter) = self.with_resolve_site(site, |this| {
                 (
-                    this.module_named(root, root_span),
+                    this.module_named(root, root_span, ctx),
                     this.type_def(root, root_span, ctx).is_some(),
                     this.generic_scope_param(root, ctx).is_some(),
                 )
@@ -2206,7 +2209,7 @@ impl Lowering<'_> {
         }
 
         let Some((module, Some(last))) = self.with_resolve_site(site, |this| {
-            this.resolve_module_path(root, root_span, segments)
+            this.resolve_module_path(root, root_span, segments, ctx)
         }) else {
             return ExprKind::Error;
         };
@@ -2359,7 +2362,11 @@ impl Lowering<'_> {
         fields: &[seal_ast::FieldInit],
     ) -> ExprKind {
         let initializers = self.lower_initializers(fields);
-        let Some((module, Some(last))) = self.resolve_module_path(root, root_span, segments) else {
+        let ctx = segments
+            .last()
+            .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
+        let Some((module, Some(last))) = self.resolve_module_path(root, root_span, segments, ctx)
+        else {
             return ExprKind::Error;
         };
         self.lower_module_struct_value(
@@ -2443,7 +2450,7 @@ impl Lowering<'_> {
         let initializers = self.lower_initializers(fields);
 
         let Some(definition) = self.type_def(name, name_span, ctx) else {
-            if self.import_failed(name) {
+            if self.import_failed(name, ctx) {
                 return ExprKind::Error;
             }
             let struct_name = self.interner.resolve(name);
@@ -2647,7 +2654,7 @@ impl Lowering<'_> {
         let initializers = self.lower_initializers(fields);
 
         if self.type_def(type_name, type_span, type_ctx).is_none()
-            && let Some(module) = self.module_named(type_name, type_span)
+            && let Some(module) = self.module_named(type_name, type_span, type_ctx)
         {
             return self.lower_module_struct_value(
                 module,
@@ -2658,7 +2665,7 @@ impl Lowering<'_> {
             );
         }
         let Some(definition) = self.type_def(type_name, type_span, type_ctx) else {
-            if self.import_failed(type_name) {
+            if self.import_failed(type_name, type_ctx) {
                 return ExprKind::Error;
             }
             let missing = self.interner.resolve(type_name);

@@ -20,13 +20,25 @@ use crate::module::{
 
 /// One leaf of one re-export declaration.
 #[derive(Clone)]
-struct Pending {
+pub(crate) struct Pending {
     package: PackageId,
     module: ModuleId,
     file: FileId,
     visibility: Visibility,
     leaf: Leaf,
     span: Span,
+}
+
+/// One tree whose re-exports are being resolved.
+///
+/// A source file and a generated unit are both described this way, so the same
+/// collection and resolution serve both. A unit's re-export exposes a name to
+/// every reader, so its name must be in the root context.
+pub(crate) struct ReexportUnit<'a> {
+    pub(crate) ast: &'a seal_ast::Ast,
+    pub(crate) file: FileId,
+    pub(crate) package: PackageId,
+    pub(crate) module: ModuleId,
 }
 
 /// What can stop a re-export target from resolving.
@@ -62,14 +74,42 @@ enum Failure {
     },
 }
 
-/// Resolves every re-export before imports are resolved.
+/// Resolves every source re-export before imports are resolved.
 pub(crate) fn resolve_reexports(
     graph: &mut ModuleGraph,
     asts: &[(FileId, &seal_ast::Ast)],
     dcx: &DiagCtxt,
     interner: &Interner,
 ) {
-    let pending = collect(graph, asts, dcx, interner);
+    let units: Vec<ReexportUnit<'_>> = asts
+        .iter()
+        .filter_map(|(file, ast)| {
+            Some(ReexportUnit {
+                ast,
+                file: *file,
+                package: *graph.file_package.get(file)?,
+                module: *graph.file_module.get(file)?,
+            })
+        })
+        .collect();
+    let pending = collect(graph, &units, dcx, interner);
+    resolve_pending(graph, pending, dcx, interner, true);
+}
+
+/// Runs the re-export fixed point, reporting the entries that never resolve
+/// when `report` is set.
+///
+/// Generated units collect their leaves once and attempt them after each
+/// append with `report` off, so a target a later round generates still
+/// resolves. The fixed point then calls this once more with `report` on, which
+/// is where an unresolved generated re-export is diagnosed exactly once.
+pub(crate) fn resolve_pending(
+    graph: &mut ModuleGraph,
+    pending: Vec<Pending>,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    report: bool,
+) {
     let declared: FxHashSet<(ModuleId, Symbol)> = pending
         .iter()
         .filter_map(|entry| local_name(&entry.leaf).map(|(name, _)| (entry.module, name)))
@@ -95,6 +135,9 @@ pub(crate) fn resolve_reexports(
         }
     }
 
+    if !report {
+        return;
+    }
     for entry in remaining {
         match resolve_target(graph, &entry, &declared) {
             Ok(target) => {
@@ -150,20 +193,15 @@ pub(crate) fn resolve_reexports(
     }
 }
 
-fn collect(
+pub(crate) fn collect(
     graph: &ModuleGraph,
-    asts: &[(FileId, &seal_ast::Ast)],
+    units: &[ReexportUnit<'_>],
     dcx: &DiagCtxt,
     interner: &Interner,
 ) -> Vec<Pending> {
     let mut pending = Vec::new();
-    for (file, ast) in asts {
-        let Some(&package) = graph.file_package.get(file) else {
-            continue;
-        };
-        let Some(&module) = graph.file_module.get(file) else {
-            continue;
-        };
+    for unit in units {
+        let (file, ast, package, module) = (unit.file, unit.ast, unit.package, unit.module);
         let cfg = &graph.packages[package].cfg;
         if !crate::cfg::module_enabled(ast, cfg, interner) {
             continue;
@@ -183,6 +221,7 @@ fn collect(
                 continue;
             }
             let visibility = visibility_from(visibility);
+            let mut reported_context = false;
             for leaf in expand(&declaration.path) {
                 if let Some(span) = leaf.glob {
                     dcx.error("a glob cannot be re-exported")
@@ -192,10 +231,30 @@ fn collect(
                         .emit();
                     continue;
                 }
+                // A re-export exposes a name to every reader, so its spelling
+                // must be one every reader can write.
+                if declaration.ctx != seal_symbol::SyntaxContextId::ROOT {
+                    if !reported_context {
+                        let name = local_name(&leaf).map_or(Symbol::EMPTY, |(name, _)| name);
+                        dcx.error(format!(
+                            "the generated re-export `{}` is not visible to the code around the call",
+                            interner.resolve(name)
+                        ))
+                        .code(codes::E2242.diag_code())
+                        .primary(
+                            declaration.path.span,
+                            "this name is written in an expansion context",
+                        )
+                        .help("write the name as `#name` or as a backtick template")
+                        .emit();
+                        reported_context = true;
+                    }
+                    continue;
+                }
                 pending.push(Pending {
                     package,
                     module,
-                    file: *file,
+                    file,
                     visibility,
                     span: leaf.span,
                     leaf,
@@ -391,7 +450,17 @@ fn insert(
         return false;
     };
 
-    if graph.exports.contains_key(&(entry.module, name)) {
+    if let Some(existing) = graph.exports.get(&(entry.module, name)) {
+        // The same declaration reaches this check more than once: a generated
+        // re-export is attempted after every append and again in the final
+        // pass, and re-attempting an entry that is already in place is not a
+        // second declaration.
+        if existing.target == target
+            && existing.visibility == entry.visibility
+            && existing.span == entry.span
+        {
+            return true;
+        }
         dcx.error(format!(
             "the re-export name `{}` is declared twice",
             interner.resolve(name)

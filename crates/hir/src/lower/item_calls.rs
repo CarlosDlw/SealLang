@@ -261,6 +261,11 @@ impl Lowering<'_> {
         let cfg = self.hir.package(package).cfg.clone();
         self.graph
             .collect_item_names(module, &generated, &cfg, self.interner);
+        // The unit's `use` declarations join the table of the expansion that
+        // wrote them, so the items collected next and the next round resolve
+        // them like any other name at that context.
+        self.bind_unit_imports(unit);
+        self.bind_unit_reexports(unit);
         let items = self.unit_items(unit);
         self.collect_items_of(&items);
     }
@@ -303,6 +308,89 @@ impl Lowering<'_> {
         };
         let call: MacroCall = call.clone();
         self.report_unresolved_macro(call.bang_span, &call.path);
+    }
+
+    /// Binds the imports one generated unit declares.
+    ///
+    /// Each `use` names its expansion's context, and the names it binds are
+    /// visible only to that context, so the table is created per context and
+    /// never merges with the file's source table. Re-export declarations are
+    /// handled with the generated re-exports, because they expose a name to
+    /// every reader instead of binding one for the expansion.
+    fn bind_unit_imports(&mut self, unit: usize) {
+        let (file_index, module, package, ast) = {
+            let entry = &self.files[unit];
+            (
+                entry.file_index,
+                entry.module,
+                entry.package,
+                entry.ast.clone(),
+            )
+        };
+        let _ = file_index;
+        let cfg = self.hir.package(package).cfg.clone();
+        let declarations: Vec<(seal_ast::UsePath, seal_symbol::SyntaxContextId)> = ast
+            .program()
+            .items()
+            .iter()
+            .filter(|item| {
+                ast.item_cfg(**item)
+                    .is_none_or(|condition| cfg.evaluate(&ast, condition, self.interner))
+            })
+            .filter_map(|item| match &ast.item(*item).kind {
+                ItemKind::Use(declaration) if declaration.visibility.is_none() => {
+                    Some((declaration.path.clone(), declaration.ctx))
+                }
+                _ => None,
+            })
+            .collect();
+        for (path, ctx) in declarations {
+            let table = self.marked_imports.entry(ctx).or_default();
+            super::imports::resolve_declaration(
+                &self.graph,
+                table,
+                package,
+                module,
+                &path,
+                self.dcx,
+                self.interner,
+            );
+        }
+    }
+
+    /// Collects and attempts the re-exports one generated unit declares.
+    ///
+    /// The leaves are collected once, because collection is where a malformed
+    /// declaration is reported, and then attempted quietly. A target that a
+    /// later round generates resolves in the final pass, which is also where a
+    /// re-export that never resolves is diagnosed.
+    fn bind_unit_reexports(&mut self, unit: usize) {
+        let (file, ast, package, module) = {
+            let entry = &self.files[unit];
+            (entry.file, entry.ast.clone(), entry.package, entry.module)
+        };
+        let pending = super::reexports::collect(
+            &self.graph,
+            &[super::reexports::ReexportUnit {
+                ast: &ast,
+                file,
+                package,
+                module,
+            }],
+            self.dcx,
+            self.interner,
+        );
+        if pending.is_empty() {
+            return;
+        }
+        super::reexports::resolve_pending(
+            &mut self.graph,
+            pending.clone(),
+            self.dcx,
+            self.interner,
+            false,
+        );
+        self.generated_reexports.extend(pending);
     }
 
     /// Reports that the fixed point did not settle within the round limit.

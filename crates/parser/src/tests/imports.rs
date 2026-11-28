@@ -18,7 +18,7 @@ fn root_imports_start_at_the_package_root() {
     let declaration = sole_use(&ast);
     assert_eq!(declaration.path.root, UseRoot::Root);
     assert_eq!(fixture.text(declaration.path.root_span), "root");
-    let UseSegment::Name { name, span } = &declaration.path.segments[0] else {
+    let UseSegment::Name { name, span, .. } = &declaration.path.segments[0] else {
         panic!("expected a named segment");
     };
     assert_eq!(fixture.symbol(*name), "C");
@@ -90,7 +90,7 @@ fn a_trailing_glob_is_its_own_segment() {
         panic!("expected a named prefix");
     };
     assert_eq!(fixture.symbol(*name), "shapes");
-    let UseSegment::Glob { span } = &declaration.path.segments[1] else {
+    let UseSegment::Glob { span, .. } = &declaration.path.segments[1] else {
         panic!("expected a trailing glob");
     };
     assert_eq!(fixture.text(*span), "*");

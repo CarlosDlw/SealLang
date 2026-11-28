@@ -69,11 +69,55 @@ enum GlobNamespace {
 struct GlobSelection {
     candidates: Vec<GlobCandidate>,
     targets: Vec<ImportTarget>,
+    /// The context of the table the candidates came from, which is what the
+    /// used-glob bookkeeping is keyed by.
+    ctx: SyntaxContextId,
 }
 
 impl GlobSelection {
     fn single(&self) -> Option<ImportTarget> {
         (self.targets.len() == 1).then(|| self.targets[0])
+    }
+}
+
+/// Walks the import tables a lookup for one context consults.
+///
+/// The expansion's own table comes first; the file's source table follows. A
+/// `ROOT` lookup consults only the source table, so source code never sees a
+/// name an expansion imported.
+pub(super) struct ImportTables<'a> {
+    marked: Option<&'a ImportTable>,
+    root: Option<&'a ImportTable>,
+    ctx: SyntaxContextId,
+    index: usize,
+}
+
+impl<'a> Iterator for ImportTables<'a> {
+    type Item = (SyntaxContextId, &'a ImportTable);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let step = self.index;
+            self.index += 1;
+            match step {
+                0 if self.ctx == SyntaxContextId::ROOT => {
+                    if let Some(table) = self.root {
+                        return Some((SyntaxContextId::ROOT, table));
+                    }
+                }
+                0 => {
+                    if let Some(table) = self.marked {
+                        return Some((self.ctx, table));
+                    }
+                }
+                1 if self.ctx != SyntaxContextId::ROOT => {
+                    if let Some(table) = self.root {
+                        return Some((SyntaxContextId::ROOT, table));
+                    }
+                }
+                _ => return None,
+            }
+        }
     }
 }
 
@@ -244,8 +288,27 @@ pub(crate) struct Lowering<'a> {
     pub(super) hir: Hir,
     pub(super) imports: Vec<ImportTable>,
     used_imports: RefCell<Vec<FxHashSet<Symbol>>>,
+    /// Imports a generated unit declared, one table per expansion context.
+    ///
+    /// A generated import is visible only to the tokens of the expansion that
+    /// wrote it, so the context is the key and no binding is shared with the
+    /// file's source table. The table is built when the unit is appended, which
+    /// is what lets a later round's generated code use it.
+    marked_imports: FxHashMap<SyntaxContextId, ImportTable>,
+    /// Marked imports that resolved at least one name, per context.
+    marked_used_imports: RefCell<FxHashMap<SyntaxContextId, FxHashSet<Symbol>>>,
+    /// Re-exports the generated units declare, collected when each unit is
+    /// appended and resolved again after the fixed point.
+    generated_reexports: Vec<reexports::Pending>,
     /// Glob indices that resolved at least one name, per file.
     used_globs: RefCell<Vec<FxHashSet<usize>>>,
+    /// Marked glob indices that resolved at least one name, per context.
+    marked_used_globs: RefCell<FxHashMap<SyntaxContextId, FxHashSet<usize>>>,
+    /// Names a marked glob lookup found ambiguous, per context.
+    marked_glob_ambiguous: RefCell<FxHashMap<SyntaxContextId, FxHashSet<Symbol>>>,
+    /// Marked glob ambiguities already reported, keyed by context, name, and
+    /// the span of the `use` declaration.
+    reported_marked_glob_ambiguities: RefCell<FxHashSet<(SyntaxContextId, Symbol, Span)>>,
     /// Names that a glob lookup found ambiguous, per file.
     glob_ambiguous: RefCell<Vec<FxHashSet<Symbol>>>,
     /// Ambiguities already reported, keyed by file, name, and use span.
@@ -469,8 +532,14 @@ impl<'a> Lowering<'a> {
             interner,
             hir,
             imports,
+            marked_imports: FxHashMap::default(),
+            generated_reexports: Vec::new(),
             used_imports: RefCell::new(vec![FxHashSet::default(); import_count]),
+            marked_used_imports: RefCell::new(FxHashMap::default()),
             used_globs: RefCell::new(vec![FxHashSet::default(); import_count]),
+            marked_used_globs: RefCell::new(FxHashMap::default()),
+            marked_glob_ambiguous: RefCell::new(FxHashMap::default()),
+            reported_marked_glob_ambiguities: RefCell::new(FxHashSet::default()),
             glob_ambiguous: RefCell::new(vec![FxHashSet::default(); import_count]),
             reported_glob_ambiguities: RefCell::new(FxHashSet::default()),
             scopes: scope::Scopes::default(),
@@ -536,6 +605,7 @@ impl<'a> Lowering<'a> {
         // Item calls append units before any body is lowered, so a generated
         // declaration is indistinguishable from a source one afterwards.
         self.expand_item_calls();
+        self.finish_generated_reexports();
         self.collect_extern_items();
         self.lower_pending_defaults();
         self.collect_impls();
@@ -896,7 +966,7 @@ impl<'a> Lowering<'a> {
             .emit();
             return None;
         }
-        if self.module_named(name, span).is_some() {
+        if self.module_named(name, span, ctx).is_some() {
             self.error(
                 codes::E2086,
                 span,
@@ -906,7 +976,7 @@ impl<'a> Lowering<'a> {
             .emit();
             return None;
         }
-        if self.import_failed(name) {
+        if self.import_failed(name, ctx) {
             return None;
         }
 
@@ -968,10 +1038,12 @@ impl<'a> Lowering<'a> {
         if let Some(definition) = self.module_def(Namespace::Value, name, ctx) {
             return Some(self.value_res_for(definition));
         }
-        if let Some(value) = self.imported_value(name, mark_used) {
+        if let Some(value) = self.imported_value(name, ctx, mark_used) {
             return Some(value);
         }
-        if let Some(selection) = self.glob_selection(name, GlobNamespace::Value, span, mark_used) {
+        if let Some(selection) =
+            self.glob_selection(name, GlobNamespace::Value, span, mark_used, ctx)
+        {
             let target = selection.single()?;
             let value = self.value_target(target)?;
             if mark_used {
@@ -998,14 +1070,14 @@ impl<'a> Lowering<'a> {
             let value = self.value_res_for(definition);
             return matches!(value, ValueRes::Variant { .. }).then_some(value);
         }
-        if let Some(value) = self.imported_value(name, false) {
+        if let Some((value, table_ctx)) = self.imported_value_with_context(name, ctx) {
             if matches!(value, ValueRes::Variant { .. }) {
-                self.mark_import_used(name);
+                self.mark_import_used(name, table_ctx);
                 return Some(value);
             }
             return None;
         }
-        if let Some(selection) = self.glob_selection(name, GlobNamespace::Value, span, true) {
+        if let Some(selection) = self.glob_selection(name, GlobNamespace::Value, span, true, ctx) {
             let target = selection.single()?;
             let value = self.value_target(target)?;
             if matches!(value, ValueRes::Variant { .. }) {
@@ -1075,10 +1147,10 @@ impl<'a> Lowering<'a> {
         if let Some(definition) = self.module_def(Namespace::Type, name, ctx) {
             return Some(definition);
         }
-        if let Some(definition) = self.imported(name, Namespace::Type) {
+        if let Some(definition) = self.imported(name, Namespace::Type, ctx) {
             return Some(definition);
         }
-        if let Some(selection) = self.glob_selection(name, GlobNamespace::Type, span, report) {
+        if let Some(selection) = self.glob_selection(name, GlobNamespace::Type, span, report, ctx) {
             let target = selection.single()?;
             let definition = self.item_target_def(target)?;
             if report {
@@ -1110,10 +1182,11 @@ impl<'a> Lowering<'a> {
         if let Some(definition) = self.module_def(Namespace::Trait, name, ctx) {
             return Some(definition);
         }
-        if let Some(definition) = self.imported(name, Namespace::Trait) {
+        if let Some(definition) = self.imported(name, Namespace::Trait, ctx) {
             return Some(definition);
         }
-        if let Some(selection) = self.glob_selection(name, GlobNamespace::Trait, span, report) {
+        if let Some(selection) = self.glob_selection(name, GlobNamespace::Trait, span, report, ctx)
+        {
             let target = selection.single()?;
             let definition = self.item_target_def(target)?;
             if report {
@@ -1125,40 +1198,70 @@ impl<'a> Lowering<'a> {
             .or_else(|| self.builtin_traits.get(&name).copied())
     }
 
-    /// Returns the glob candidates for `name` in one namespace.
+    /// Returns the import tables a lookup for `ctx` consults, in order.
+    ///
+    /// An expansion's own imports come first. The file's source imports follow,
+    /// because a generated body resolves at the macro's definition site, so a
+    /// definition-site import stays reachable; a name the expansion imported
+    /// itself still wins over it.
+    pub(super) fn import_tables(&self, ctx: SyntaxContextId) -> ImportTables<'_> {
+        ImportTables {
+            marked: (ctx != SyntaxContextId::ROOT)
+                .then(|| self.marked_imports.get(&ctx))
+                .flatten(),
+            root: self.imports.get(self.current_file),
+            ctx,
+            index: 0,
+        }
+    }
+
     fn glob_selection(
         &self,
         name: Symbol,
         namespace: GlobNamespace,
         span: Span,
         report: bool,
+        ctx: SyntaxContextId,
     ) -> Option<GlobSelection> {
-        let table = self.imports.get(self.current_file)?;
-        let candidates: Vec<GlobCandidate> = table
-            .glob_candidates(name)
-            .iter()
-            .copied()
-            .filter(|candidate| self.glob_candidate_in_namespace(candidate.target, namespace))
-            .collect();
-        if candidates.is_empty() {
-            return None;
-        }
-        let mut targets = Vec::new();
-        for candidate in &candidates {
-            if !targets.contains(&candidate.target) {
-                targets.push(candidate.target);
+        for (table_ctx, table) in self.import_tables(ctx) {
+            let candidates: Vec<GlobCandidate> = table
+                .glob_candidates(name)
+                .iter()
+                .copied()
+                .filter(|candidate| self.glob_candidate_in_namespace(candidate.target, namespace))
+                .collect();
+            if candidates.is_empty() {
+                continue;
             }
+            let mut targets = Vec::new();
+            for candidate in &candidates {
+                if !targets.contains(&candidate.target) {
+                    targets.push(candidate.target);
+                }
+            }
+            if targets.len() > 1 && report {
+                self.report_glob_ambiguity(name, span, table, &candidates, table_ctx);
+                self.mark_glob_ambiguous(name, table_ctx);
+            }
+            return Some(GlobSelection {
+                candidates,
+                targets,
+                ctx: table_ctx,
+            });
         }
-        if targets.len() > 1 && report {
-            self.report_glob_ambiguity(name, span, table, &candidates);
+        None
+    }
+
+    /// Records that a glob lookup for `name` was ambiguous in `table_ctx`.
+    fn mark_glob_ambiguous(&self, name: Symbol, table_ctx: SyntaxContextId) {
+        if table_ctx == SyntaxContextId::ROOT {
             if let Some(ambiguous) = self.glob_ambiguous.borrow_mut().get_mut(self.current_file) {
                 ambiguous.insert(name);
             }
+        } else if let Some(ambiguous) = self.marked_glob_ambiguous.borrow_mut().get_mut(&table_ctx)
+        {
+            ambiguous.insert(name);
         }
-        Some(GlobSelection {
-            candidates,
-            targets,
-        })
     }
 
     fn glob_candidate_in_namespace(&self, target: ImportTarget, namespace: GlobNamespace) -> bool {
@@ -1236,14 +1339,22 @@ impl<'a> Lowering<'a> {
 
     /// Marks every glob that contributed the selected canonical target used.
     fn mark_glob_target_used(&self, selection: &GlobSelection, target: ImportTarget) {
-        let mut used = self.used_globs.borrow_mut();
-        let Some(globs) = used.get_mut(self.current_file) else {
-            return;
-        };
-        for candidate in &selection.candidates {
-            if candidate.target == target {
-                globs.insert(candidate.glob);
-            }
+        let globs: Vec<usize> = selection
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.target == target)
+            .map(|candidate| candidate.glob)
+            .collect();
+        if selection.ctx == SyntaxContextId::ROOT {
+            let mut used = self.used_globs.borrow_mut();
+            let Some(entry) = used.get_mut(self.current_file) else {
+                return;
+            };
+            entry.extend(globs);
+        } else {
+            let mut used = self.marked_used_globs.borrow_mut();
+            let entry = used.entry(selection.ctx).or_default();
+            entry.extend(globs);
         }
     }
 
@@ -1253,12 +1364,18 @@ impl<'a> Lowering<'a> {
         span: Span,
         table: &ImportTable,
         candidates: &[GlobCandidate],
+        table_ctx: SyntaxContextId,
     ) {
-        if !self
-            .reported_glob_ambiguities
-            .borrow_mut()
-            .insert((self.current_file, name, span))
-        {
+        let first_report = if table_ctx == SyntaxContextId::ROOT {
+            self.reported_glob_ambiguities
+                .borrow_mut()
+                .insert((self.current_file, name, span))
+        } else {
+            self.reported_marked_glob_ambiguities
+                .borrow_mut()
+                .insert((table_ctx, name, span))
+        };
+        if !first_report {
             return;
         }
         let mut builder = self
@@ -1325,8 +1442,14 @@ impl<'a> Lowering<'a> {
             .join("::")
     }
 
-    fn glob_module(&self, name: Symbol, span: Span, report: bool) -> Option<ModuleId> {
-        let selection = self.glob_selection(name, GlobNamespace::Module, span, report)?;
+    fn glob_module(
+        &self,
+        name: Symbol,
+        span: Span,
+        report: bool,
+        ctx: SyntaxContextId,
+    ) -> Option<ModuleId> {
+        let selection = self.glob_selection(name, GlobNamespace::Module, span, report, ctx)?;
         let target = selection.single()?;
         let ImportTarget::Module { module } = target else {
             return None;
@@ -1337,7 +1460,16 @@ impl<'a> Lowering<'a> {
         Some(module)
     }
 
-    fn glob_ambiguous(&self, name: Symbol) -> bool {
+    fn glob_ambiguous(&self, name: Symbol, ctx: SyntaxContextId) -> bool {
+        if ctx != SyntaxContextId::ROOT
+            && self
+                .marked_glob_ambiguous
+                .borrow()
+                .get(&ctx)
+                .is_some_and(|ambiguous| ambiguous.contains(&name))
+        {
+            return true;
+        }
         self.glob_ambiguous
             .borrow()
             .get(self.current_file)
@@ -1593,10 +1725,11 @@ impl<'a> Lowering<'a> {
         if let Some(definition) = self.module_def(Namespace::Macro, name, ctx) {
             return Some(definition);
         }
-        if let Some(definition) = self.imported(name, Namespace::Macro) {
+        if let Some(definition) = self.imported(name, Namespace::Macro, ctx) {
             return Some(definition);
         }
-        if let Some(selection) = self.glob_selection(name, GlobNamespace::Macro, span, report) {
+        if let Some(selection) = self.glob_selection(name, GlobNamespace::Macro, span, report, ctx)
+        {
             let target = selection.single()?;
             let definition = self.item_target_def(target)?;
             if report {
@@ -1624,11 +1757,36 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Resolves an unqualified value through the current file's imports.
-    fn imported_value(&self, name: Symbol, mark_used: bool) -> Option<ValueRes> {
-        let table = self.imports.get(self.current_file)?;
+    /// Resolves an unqualified value through the imports visible to `ctx`.
+    fn imported_value(
+        &self,
+        name: Symbol,
+        ctx: SyntaxContextId,
+        mark_used: bool,
+    ) -> Option<ValueRes> {
+        let (value, table_ctx) = self.imported_value_with_context(name, ctx)?;
+        if mark_used {
+            self.mark_import_used(name, table_ctx);
+        }
+        Some(value)
+    }
+
+    /// Resolves an unqualified value, reporting which table matched.
+    fn imported_value_with_context(
+        &self,
+        name: Symbol,
+        ctx: SyntaxContextId,
+    ) -> Option<(ValueRes, SyntaxContextId)> {
+        self.import_tables(ctx).find_map(|(table_ctx, table)| {
+            self.value_from_import(table, name)
+                .map(|value| (value, table_ctx))
+        })
+    }
+
+    /// Resolves `name` as a value through one import table.
+    fn value_from_import(&self, table: &ImportTable, name: Symbol) -> Option<ValueRes> {
         let binding = table.get(name)?;
-        let value = match binding.target {
+        match binding.target {
             crate::module::ImportTarget::Item {
                 module,
                 name: target,
@@ -1644,17 +1802,21 @@ impl<'a> Lowering<'a> {
                 variant_name,
             } => self.imported_variant(module, enum_name, variant_name),
             _ => None,
-        };
-        if value.is_some() && mark_used {
-            self.mark_import_used(name);
         }
-        value
     }
 
-    /// Records that the current file used the import bound to `name`.
-    fn mark_import_used(&self, name: Symbol) {
-        if let Some(used) = self.used_imports.borrow_mut().get_mut(self.current_file) {
-            used.insert(name);
+    /// Records that the import of `name` in `table_ctx` was used.
+    fn mark_import_used(&self, name: Symbol, table_ctx: SyntaxContextId) {
+        if table_ctx == SyntaxContextId::ROOT {
+            if let Some(used) = self.used_imports.borrow_mut().get_mut(self.current_file) {
+                used.insert(name);
+            }
+        } else {
+            self.marked_used_imports
+                .borrow_mut()
+                .entry(table_ctx)
+                .or_default()
+                .insert(name);
         }
     }
 
@@ -1676,9 +1838,25 @@ impl<'a> Lowering<'a> {
         })
     }
 
-    /// Resolves an unqualified name through the current file's imports.
-    fn imported(&self, name: Symbol, namespace: Namespace) -> Option<DefId> {
-        let table = self.imports.get(self.current_file)?;
+    /// Resolves an unqualified name through the imports visible to `ctx`.
+    fn imported(&self, name: Symbol, namespace: Namespace, ctx: SyntaxContextId) -> Option<DefId> {
+        for (table_ctx, table) in self.import_tables(ctx) {
+            let Some(definition) = self.definition_from_import(table, name, namespace) else {
+                continue;
+            };
+            self.mark_import_used(name, table_ctx);
+            return Some(definition);
+        }
+        None
+    }
+
+    /// Resolves `name` as `namespace` through one import table.
+    fn definition_from_import(
+        &self,
+        table: &ImportTable,
+        name: Symbol,
+        namespace: Namespace,
+    ) -> Option<DefId> {
         let binding = table.get(name)?;
         let crate::module::ImportTarget::Item {
             module,
@@ -1691,41 +1869,38 @@ impl<'a> Lowering<'a> {
         if target_namespace != namespace {
             return None;
         }
-        let definition = match namespace {
+        match namespace {
             Namespace::Value => self.globals.get(&(module, target)).copied(),
             Namespace::Type => self.types.get(&(module, target)).copied(),
             Namespace::Trait => self.traits.get(&(module, target)).copied(),
             Namespace::Macro => self.macros.get(&(module, target)).copied(),
-        };
-        if definition.is_some() {
-            if let Some(used) = self.used_imports.borrow_mut().get_mut(self.current_file) {
-                used.insert(name);
-            }
         }
-        definition
     }
 
     /// Returns `true` when an import or glob of `name` failed to resolve.
-    pub(super) fn import_failed(&self, name: Symbol) -> bool {
-        self.imports
-            .get(self.current_file)
-            .is_some_and(|table| table.is_poisoned(name))
-            || self.glob_ambiguous(name)
+    pub(super) fn import_failed(&self, name: Symbol, ctx: SyntaxContextId) -> bool {
+        self.import_tables(ctx)
+            .any(|(_, table)| table.is_poisoned(name))
+            || self.glob_ambiguous(name, ctx)
     }
 
-    /// Resolves a module binding in the current file.
-    pub(super) fn imported_module(&self, name: Symbol, span: Span) -> Option<ModuleId> {
-        if let Some(table) = self.imports.get(self.current_file) {
-            if let Some(binding) = table.get(name) {
-                if let crate::module::ImportTarget::Module { module } = binding.target {
-                    if let Some(used) = self.used_imports.borrow_mut().get_mut(self.current_file) {
-                        used.insert(name);
-                    }
-                    return Some(module);
-                }
+    /// Resolves a module binding visible to `ctx`.
+    pub(super) fn imported_module(
+        &self,
+        name: Symbol,
+        span: Span,
+        ctx: SyntaxContextId,
+    ) -> Option<ModuleId> {
+        for (table_ctx, table) in self.import_tables(ctx) {
+            let Some(binding) = table.get(name) else {
+                continue;
+            };
+            if let crate::module::ImportTarget::Module { module } = binding.target {
+                self.mark_import_used(name, table_ctx);
+                return Some(module);
             }
         }
-        self.glob_module(name, span, true)
+        self.glob_module(name, span, true, ctx)
     }
 
     /// Emits use-site warnings for imports and re-exports.
@@ -1756,18 +1931,67 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Resolves the re-exports the generated units declare.
+    ///
+    /// Collection happens once per unit, when the unit is appended, so a
+    /// `public use` of a name a later round generates still resolves. This pass
+    /// reports the ones that never did.
+    fn finish_generated_reexports(&mut self) {
+        let pending = std::mem::take(&mut self.generated_reexports);
+        reexports::resolve_pending(&mut self.graph, pending, self.dcx, self.interner, true);
+        self.hir.refresh_exports(self.graph.exports.clone());
+    }
+
     /// Emits `unused_import` for every binding the file never resolved.
     fn finish_imports(&mut self) {
         self.warn_deprecated_imports();
-        for (file, table) in self.imports.clone().iter().enumerate() {
-            let used = self.used_imports.borrow();
-            let used = used.get(file);
-            let used_globs = self.used_globs.borrow();
+        let tables = self.imports.clone();
+        for (file, table) in tables.iter().enumerate() {
+            let used = self
+                .used_imports
+                .borrow()
+                .get(file)
+                .cloned()
+                .unwrap_or_default();
+            let used_globs = self
+                .used_globs
+                .borrow()
+                .get(file)
+                .cloned()
+                .unwrap_or_default();
+            self.report_unused_imports(table, &used, &used_globs);
+        }
+        // A generated import is private to its expansion, so its own tokens are
+        // the only ones that can use it.
+        let marked = std::mem::take(&mut self.marked_imports);
+        for (ctx, table) in &marked {
+            let used = self
+                .marked_used_imports
+                .borrow()
+                .get(ctx)
+                .cloned()
+                .unwrap_or_default();
+            let used_globs = self
+                .marked_used_globs
+                .borrow()
+                .get(ctx)
+                .cloned()
+                .unwrap_or_default();
+            self.report_unused_imports(table, &used, &used_globs);
+        }
+        self.marked_imports = marked;
+    }
+
+    /// Reports the unused globs and bindings of one import table.
+    fn report_unused_imports(
+        &mut self,
+        table: &ImportTable,
+        used: &FxHashSet<Symbol>,
+        used_globs: &FxHashSet<usize>,
+    ) {
+        {
             for (glob_index, glob) in table.globs() {
-                if used_globs
-                    .get(file)
-                    .is_some_and(|globs| globs.contains(&glob_index))
-                {
+                if used_globs.contains(&glob_index) {
                     continue;
                 }
                 self.dcx
@@ -1804,7 +2028,7 @@ impl<'a> Lowering<'a> {
                     }
                     crate::module::ImportTarget::Module { .. } => {}
                 }
-                if used.is_some_and(|used| used.contains(&name)) {
+                if used.contains(&name) {
                     continue;
                 }
                 self.dcx

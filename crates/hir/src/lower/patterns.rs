@@ -260,7 +260,7 @@ impl Lowering<'_> {
     ) -> RawPatternKind {
         let _ = name_ctx;
         let Some(definition) = self.type_def(type_name, type_span, type_ctx) else {
-            self.report_missing_pattern_type(type_name, type_span);
+            self.report_missing_pattern_type(type_name, type_span, type_ctx);
             self.discard_variant_fields(fields);
             return RawPatternKind::Error;
         };
@@ -592,7 +592,7 @@ impl Lowering<'_> {
         has_rest: bool,
     ) -> RawPatternKind {
         let Some(definition) = self.type_def(name, name_span, ctx) else {
-            self.report_missing_pattern_type(name, name_span);
+            self.report_missing_pattern_type(name, name_span, ctx);
             for field in fields {
                 self.build_raw_pattern(field.pattern);
             }
@@ -799,8 +799,13 @@ impl Lowering<'_> {
         }
     }
 
-    fn report_missing_pattern_type(&mut self, type_name: Symbol, type_span: Span) {
-        if self.import_failed(type_name) {
+    fn report_missing_pattern_type(
+        &mut self,
+        type_name: Symbol,
+        type_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
+    ) {
+        if self.import_failed(type_name, ctx) {
             return;
         }
         let missing = self.interner.resolve(type_name);

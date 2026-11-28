@@ -1253,6 +1253,18 @@ impl Hir {
         &mut self.definitions
     }
 
+    /// Replaces the re-export table with the one item expansion produced.
+    ///
+    /// The graph is installed before expansion starts, and a generated
+    /// `public use` joins it while the fixed point runs, so the resolver's copy
+    /// has to follow before any body or API check reads it.
+    pub(crate) fn refresh_exports(
+        &mut self,
+        module_exports: FxHashMap<(ModuleId, seal_symbol::Symbol), module::ExportBinding>,
+    ) {
+        self.module_exports = module_exports;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn install_graph(
         &mut self,

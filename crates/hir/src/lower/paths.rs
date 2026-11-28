@@ -221,8 +221,9 @@ impl Lowering<'_> {
         root: Symbol,
         root_span: Span,
         segments: &[PathSegment],
+        ctx: seal_symbol::SyntaxContextId,
     ) -> Option<(ModuleId, Option<ResolvedSegment>)> {
-        let mut current = self.resolve_root_module(root, root_span)?;
+        let mut current = self.resolve_root_module(root, root_span, ctx)?;
         let Some((last, prefix)) = segments.split_last() else {
             return Some((current, None));
         };
@@ -261,15 +262,20 @@ impl Lowering<'_> {
 
     /// Returns the module named by `name` in the current file, without
     /// reporting an error or marking an import used.
-    pub(super) fn module_named(&self, name: Symbol, span: Span) -> Option<ModuleId> {
+    pub(super) fn module_named(
+        &self,
+        name: Symbol,
+        span: Span,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Option<ModuleId> {
         let package = self.hir.package(self.current_package);
         if let Some(module) = self.hir.child_module(package.root, name) {
             return Some(module);
         }
-        if let Some(module) = self.imported_module(name, span) {
+        if let Some(module) = self.imported_module(name, span, ctx) {
             return Some(module);
         }
-        if self.glob_ambiguous(name) {
+        if self.glob_ambiguous(name, ctx) {
             return None;
         }
         package
@@ -280,7 +286,12 @@ impl Lowering<'_> {
     }
 
     /// Resolves the first segment of a path to a module.
-    pub(super) fn resolve_root_module(&mut self, root: Symbol, span: Span) -> Option<ModuleId> {
+    pub(super) fn resolve_root_module(
+        &mut self,
+        root: Symbol,
+        span: Span,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Option<ModuleId> {
         let package = self.current_package;
         let root_module = self.hir.package(package).root;
         if self.interner.resolve(root) == "root" {
@@ -293,10 +304,10 @@ impl Lowering<'_> {
             }
             return self.module_if_reachable(module, span);
         }
-        if let Some(module) = self.imported_module(root, span) {
+        if let Some(module) = self.imported_module(root, span, ctx) {
             return Some(module);
         }
-        if self.import_failed(root) {
+        if self.import_failed(root, ctx) {
             return None;
         }
         let dependency = self
@@ -329,7 +340,11 @@ impl Lowering<'_> {
     /// later round may generate the module binding. Only modules count here; a
     /// glob ambiguity and a visibility failure are left to the reporting
     /// resolution, which runs once the fixed point has settled.
-    pub(super) fn quiet_root_module(&mut self, root: Symbol) -> Option<ModuleId> {
+    pub(super) fn quiet_root_module(
+        &mut self,
+        root: Symbol,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Option<ModuleId> {
         let package = self.current_package;
         let root_module = self.hir.package(package).root;
         if self.interner.resolve(root) == "root" {
@@ -338,11 +353,11 @@ impl Lowering<'_> {
         if let Some(module) = self.hir.child_module(root_module, root) {
             return Some(module);
         }
-        if let Some(table) = self.imports.get(self.current_file) {
-            if let Some(binding) = table.get(root) {
-                if let crate::module::ImportTarget::Module { module } = binding.target {
-                    return Some(module);
-                }
+        for (_, table) in self.import_tables(ctx) {
+            if let Some(crate::module::ImportTarget::Module { module }) =
+                table.get(root).map(|binding| binding.target)
+            {
+                return Some(module);
             }
         }
         self.hir

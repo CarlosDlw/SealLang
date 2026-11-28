@@ -159,6 +159,7 @@ impl Parser<'_> {
             modifiers.deprecated = None;
         }
 
+        let mut name_ctx = self.current().ctx;
         let (root, root_span) = match self.current_kind() {
             TokenKind::Ident(name) => {
                 let span = self.bump().span;
@@ -184,6 +185,7 @@ impl Parser<'_> {
         let mut segments = Vec::new();
         let mut alias = None;
         let mut alias_span = None;
+        let mut alias_ctx = None;
         let mut aliased = false;
         let mut incomplete_group = false;
         let mut path_end = root_span;
@@ -193,7 +195,11 @@ impl Parser<'_> {
             if self.eat(TokenKind::Star) {
                 let span = self.previous_span();
                 path_end = span;
-                segments.push(UseSegment::Glob { span });
+                name_ctx = self.previous_ctx;
+                segments.push(UseSegment::Glob {
+                    span,
+                    ctx: self.previous_ctx,
+                });
                 if self.at(TokenKind::ColonColon) {
                     self.error(
                         codes::E1005,
@@ -221,26 +227,34 @@ impl Parser<'_> {
                 let (group, closed) = self.parse_use_group();
                 path_end = match &group {
                     UseSegment::Group { span, .. }
-                    | UseSegment::Glob { span }
+                    | UseSegment::Glob { span, .. }
                     | UseSegment::Name { span, .. } => *span,
                 };
+                if let UseSegment::Group { items, .. } = &group
+                    && let Some(item) = items.last()
+                {
+                    name_ctx = item.alias_ctx.unwrap_or(item.name_ctx);
+                }
                 segments.push(group);
                 incomplete_group = !closed;
                 break;
             }
-            let (name, name_span) = self.expect_ident("a name after `::`");
+            let (name, name_span, segment_ctx) = self.expect_name("a name after `::`");
             if name == Symbol::EMPTY {
                 break;
             }
             self.reject_reserved_import_name(name, name_span);
+            name_ctx = segment_ctx;
             let mut item_span = name_span;
             let mut item_alias = None;
             let mut item_alias_span = None;
+            let mut item_alias_ctx = None;
             if self.eat(TokenKind::As) {
-                let (name, span) = self.expect_ident("an alias after `as`");
+                let (name, span, alias_ctx) = self.expect_name("an alias after `as`");
                 if name != Symbol::EMPTY {
                     item_alias = Some(name);
                     item_alias_span = Some(span);
+                    item_alias_ctx = Some(alias_ctx);
                     item_span = item_span.cover(span);
                 }
                 aliased = true;
@@ -249,11 +263,13 @@ impl Parser<'_> {
             segments.push(UseSegment::Name {
                 name,
                 span: item_span,
+                ctx: segment_ctx,
             });
             if aliased {
                 if item_alias.is_some() {
                     alias = item_alias;
                     alias_span = item_alias_span;
+                    alias_ctx = item_alias_ctx;
                     path_end = item_alias_span.unwrap_or(item_span);
                 }
                 break;
@@ -261,11 +277,13 @@ impl Parser<'_> {
         }
 
         if !aliased && self.eat(TokenKind::As) {
-            let (name, span) = self.expect_ident("an alias after `as`");
+            let (name, span, ctx) = self.expect_name("an alias after `as`");
             if name != Symbol::EMPTY {
                 alias = Some(name);
                 alias_span = Some(span);
+                alias_ctx = Some(ctx);
                 path_end = span;
+                name_ctx = ctx;
             }
         }
 
@@ -293,9 +311,13 @@ impl Parser<'_> {
                     segments,
                     alias,
                     alias_span,
+                    alias_ctx,
                     span: path_span,
                 },
                 visibility,
+                // The declaration binds one name, so the context of the token
+                // that spells it decides which reader may use the binding.
+                ctx: alias_ctx.unwrap_or(name_ctx),
             },
             modifiers,
         );
@@ -338,24 +360,28 @@ impl Parser<'_> {
                 continue;
             }
 
-            let (name, name_span) = self.expect_ident("an imported name");
+            let (name, name_span, name_ctx) = self.expect_name("an imported name");
             self.reject_reserved_import_name(name, name_span);
             let mut alias = None;
             let mut alias_span = None;
+            let mut alias_ctx = None;
             let mut span = name_span;
             if self.eat(TokenKind::As) {
-                let (name, name_span) = self.expect_ident("an alias after `as`");
+                let (name, name_span, ctx) = self.expect_name("an alias after `as`");
                 if name != Symbol::EMPTY {
                     alias = Some(name);
                     alias_span = Some(name_span);
+                    alias_ctx = Some(ctx);
                     span = span.cover(name_span);
                 }
             }
             items.push(UseItem {
                 name,
                 name_span,
+                name_ctx,
                 alias,
                 alias_span,
+                alias_ctx,
                 span,
             });
 

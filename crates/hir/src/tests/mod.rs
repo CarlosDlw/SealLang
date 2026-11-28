@@ -21,6 +21,7 @@ mod enums;
 mod examples;
 mod fn_traits;
 mod for_loop;
+mod generated_imports;
 mod generics;
 mod glob_imports;
 mod globals;

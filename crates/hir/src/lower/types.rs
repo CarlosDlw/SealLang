@@ -162,7 +162,7 @@ impl Lowering<'_> {
                     } else if let Some(param) = self.generic_scope_param(root, ctx) {
                         Some(self.lower_param_projection(param, segment, span))
                     } else if self.with_resolve_site(site, |this| {
-                        this.type_exists(root) && this.module_named(root, root_span).is_none()
+                        this.type_exists(root) && this.module_named(root, root_span, ctx).is_none()
                     }) {
                         Some(self.lower_type_base_projection(
                             root,
@@ -184,7 +184,7 @@ impl Lowering<'_> {
                 }
                 let resolved = self.with_resolve_site(site, |this| {
                     let Some((module, Some(last))) =
-                        this.resolve_module_path(root, root_span, &segments)
+                        this.resolve_module_path(root, root_span, &segments, ctx)
                     else {
                         return Resolved::Missing;
                     };
@@ -436,7 +436,7 @@ impl Lowering<'_> {
                     return self.hir.ty_ctxt_mut().error_ty();
                 }
 
-                if self.with_resolve_site(site, |this| this.import_failed(symbol)) {
+                if self.with_resolve_site(site, |this| this.import_failed(symbol, path.ctx)) {
                     return self.hir.ty_ctxt_mut().error_ty();
                 }
                 let span = self.ast.ty(ty).span;
@@ -720,16 +720,13 @@ impl Lowering<'_> {
                 segments,
             } => {
                 let single_segment = segments.len() == 1 && args.is_none();
+                let ctx = segments
+                    .last()
+                    .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
                 let base_is_type = *root == self.self_symbol
-                    || self
-                        .generic_scope_param(
-                            *root,
-                            segments
-                                .last()
-                                .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx),
-                        )
-                        .is_some()
-                    || (self.type_exists(*root) && self.module_named(*root, *root_span).is_none());
+                    || self.generic_scope_param(*root, ctx).is_some()
+                    || (self.type_exists(*root)
+                        && self.module_named(*root, *root_span, ctx).is_none());
                 (single_segment && base_is_type)
                     || segments.iter().any(|segment| {
                         segment.args.as_ref().is_some_and(|args| {

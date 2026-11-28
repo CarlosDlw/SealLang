@@ -31,8 +31,8 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use seal_ast::{
-    Ast, Attribute, BlockId, CaptureKind, ExprId, ItemId, MacroKind, Modifiers, PathFragment,
-    PatternId, StmtId, TokenTree, TypeId, Visibility,
+    Ast, Attribute, BlockId, CaptureKind, ExprId, ItemId, MacroKind, PathFragment, PatternId,
+    StmtId, TokenTree, TypeId, Visibility,
 };
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_error_codes as codes;
@@ -694,7 +694,9 @@ impl Parser<'_> {
                 .push_item(seal_ast::ItemKind::Error, token.span);
         }
         if self.at_name("use") {
-            self.parse_use(Modifiers::none())
+            // The declaration prefix is already parsed, so a `public use` in a
+            // fragment stays a re-export instead of becoming a plain import.
+            self.parse_use(self.item_modifiers)
         } else if self.at_name("module") {
             self.parse_module_decl()
         } else {

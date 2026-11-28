@@ -88,9 +88,9 @@ impl<'a> Lowering<'a> {
             // The first segment names a module, a package alias, or an
             // imported module; the rest name child modules of it.
             let mut module = if report {
-                this.resolve_root_module(first.name, first.name_span)
+                this.resolve_root_module(first.name, first.name_span, ctx)
             } else {
-                this.quiet_root_module(first.name)
+                this.quiet_root_module(first.name, ctx)
             };
             for segment in prefix {
                 module = module.and_then(|module| this.hir.child_module(module, segment.name));

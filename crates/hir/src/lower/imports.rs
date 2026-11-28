@@ -79,7 +79,7 @@ pub(crate) fn resolve_imports(
     tables
 }
 
-fn resolve_declaration(
+pub(super) fn resolve_declaration(
     graph: &ModuleGraph,
     table: &mut ImportTable,
     package: PackageId,
@@ -128,12 +128,12 @@ pub(super) fn expand(path: &UsePath) -> Vec<Leaf> {
 
     for segment in &path.segments {
         match segment {
-            UseSegment::Name { name, span } => {
+            UseSegment::Name { name, span, .. } => {
                 for leaf in &mut leaves {
                     leaf.names.push((*name, *span));
                 }
             }
-            UseSegment::Glob { span } => {
+            UseSegment::Glob { span, .. } => {
                 for leaf in &mut leaves {
                     leaf.glob = Some(*span);
                 }
