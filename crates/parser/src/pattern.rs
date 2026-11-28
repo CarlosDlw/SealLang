@@ -201,6 +201,7 @@ impl Parser<'_> {
                     self.builder.push_pattern(
                         PatternKind::Binding {
                             name: symbol,
+                            ctx: token.ctx,
                             pattern: Some(subpattern),
                         },
                         span,
@@ -214,6 +215,7 @@ impl Parser<'_> {
                         PatternKind::Path {
                             name: symbol,
                             name_span: token.span,
+                            ctx: token.ctx,
                             fields,
                         },
                         span,
@@ -223,6 +225,7 @@ impl Parser<'_> {
                         PatternKind::Path {
                             name: symbol,
                             name_span: token.span,
+                            ctx: token.ctx,
                             fields: VariantPatternFields::Unit,
                         },
                         token.span,
@@ -567,9 +570,11 @@ impl Parser<'_> {
             let pattern = if self.eat(TokenKind::Colon) {
                 self.parse_match_pattern()
             } else {
+                let field_ctx = self.previous_ctx;
                 self.builder.push_pattern(
                     PatternKind::Binding {
                         name: field_name,
+                        ctx: field_ctx,
                         pattern: None,
                     },
                     field_name_span,

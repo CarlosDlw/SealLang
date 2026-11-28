@@ -167,6 +167,43 @@ fn a_capture_keeps_the_callers_binding_despite_a_template_binding() {
 }
 
 #[test]
+fn a_pattern_binding_from_a_template_is_private_to_it() {
+    // The arm binds `value` inside the template, in the definition's context.
+    // The arm's own `value` names that binding; the caller's `value` must keep
+    // naming the caller's binding.
+    let source = "macro pick -> expr { () => match 1 { value => value } }\n\
+                  func main() -> i32 { let value = 9; let pair = (pick!(), value); 0 }";
+    let (fixture, hir) = lower_clean(source);
+
+    let (_, main) = function(&fixture, &hir, "main");
+    let statement = hir
+        .block(main.root)
+        .statements
+        .get(1)
+        .copied()
+        .expect("the pair binding is the second statement");
+    let StmtKind::Let { init, .. } = &hir.stmt(statement).kind else {
+        panic!("the statement is a let");
+    };
+    let ExprKind::Tuple { elements } = &hir.expr(init.expect("an initializer")).kind else {
+        panic!("the initializer is a tuple");
+    };
+    let ExprKind::Match { arms, .. } = &hir.expr(elements[0]).kind else {
+        panic!("the first element is the expanded match");
+    };
+    let Res::Local(arm_binding) = path_res(&hir, arms[0].body) else {
+        panic!("the arm body references its binding");
+    };
+    let Res::Local(caller_binding) = path_res(&hir, elements[1]) else {
+        panic!("the caller reference is a local");
+    };
+    assert_ne!(
+        arm_binding, caller_binding,
+        "the template binding must not be the caller's binding"
+    );
+}
+
+#[test]
 fn an_unknown_macro_is_reported_and_lowers_to_an_error() {
     let fixture = Fixture::new("func main() -> i32 { missing!() }");
     let hir = fixture.lower();

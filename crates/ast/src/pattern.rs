@@ -5,7 +5,7 @@
 //! later phase can walk the pattern tree without re-reading expressions.
 
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::id::{ExprId, PatternId};
 
@@ -57,6 +57,8 @@ pub enum PatternKind {
     Binding {
         /// The bound name.
         name: Symbol,
+        /// The syntax context the name was written in.
+        ctx: SyntaxContextId,
         /// The subpattern after `@`, if any.
         pattern: Option<PatternId>,
     },
@@ -69,6 +71,8 @@ pub enum PatternKind {
         name: Symbol,
         /// The span of the name.
         name_span: Span,
+        /// The syntax context the name was written in.
+        ctx: SyntaxContextId,
         /// The fields matched by the path, if any.
         fields: VariantPatternFields,
     },

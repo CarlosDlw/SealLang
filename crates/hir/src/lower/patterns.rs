@@ -32,6 +32,7 @@ pub(super) enum RawPatternKind {
     Wildcard,
     Binding {
         name: Symbol,
+        ctx: seal_symbol::SyntaxContextId,
         span: Span,
         pattern: Option<Box<RawPattern>>,
     },
@@ -90,7 +91,7 @@ impl Lowering<'_> {
         self.collect_pattern_bindings(&raw, &mut bindings, &mut seen);
 
         let mut context = ArmBindings::default();
-        for (name, name_span) in bindings {
+        for (name, name_span, ctx) in bindings {
             let definition = self.define(DefData::new(
                 DefKind::Binding,
                 name,
@@ -100,7 +101,7 @@ impl Lowering<'_> {
                 false,
             ));
             context.visible.insert(name, definition);
-            self.scopes.insert(name, definition);
+            self.scopes.insert_in(name, ctx, definition);
         }
 
         self.instantiate_pattern(&raw, &mut context)
@@ -113,16 +114,18 @@ impl Lowering<'_> {
         };
         let kind = match kind {
             AstPatternKind::Wildcard => RawPatternKind::Wildcard,
-            AstPatternKind::Binding { name, pattern } => RawPatternKind::Binding {
+            AstPatternKind::Binding { name, ctx, pattern } => RawPatternKind::Binding {
                 name,
+                ctx,
                 span,
                 pattern: pattern.map(|pattern| Box::new(self.build_raw_pattern(pattern))),
             },
             AstPatternKind::Path {
                 name,
                 name_span,
+                ctx,
                 fields,
-            } => self.build_raw_path(name, name_span, fields),
+            } => self.build_raw_path(name, name_span, ctx, fields),
             AstPatternKind::Literal(literal) => RawPatternKind::Literal(literal),
             AstPatternKind::Range {
                 start,
@@ -184,12 +187,14 @@ impl Lowering<'_> {
         &mut self,
         name: Symbol,
         name_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
         fields: VariantPatternFields,
     ) -> RawPatternKind {
         let unit = matches!(&fields, VariantPatternFields::Unit);
-        if unit && self.scopes.lookup(name).is_some() {
+        if unit && self.scopes.lookup_in(name, ctx).is_some() {
             return RawPatternKind::Binding {
                 name,
+                ctx,
                 span: name_span,
                 pattern: None,
             };
@@ -216,6 +221,7 @@ impl Lowering<'_> {
         if unit {
             return RawPatternKind::Binding {
                 name,
+                ctx,
                 span: name_span,
                 pattern: None,
             };
@@ -837,7 +843,7 @@ impl Lowering<'_> {
     fn collect_pattern_bindings(
         &mut self,
         pattern: &RawPattern,
-        out: &mut Vec<(Symbol, Span)>,
+        out: &mut Vec<(Symbol, Span, seal_symbol::SyntaxContextId)>,
         seen: &mut FxHashSet<Symbol>,
     ) {
         match &pattern.kind {
@@ -845,11 +851,12 @@ impl Lowering<'_> {
             RawPatternKind::Range { .. } => {}
             RawPatternKind::Binding {
                 name,
+                ctx,
                 span,
                 pattern,
             } => {
                 if seen.insert(*name) {
-                    out.push((*name, *span));
+                    out.push((*name, *span, *ctx));
                 } else {
                     self.error(
                         codes::E2040,
@@ -893,9 +900,9 @@ impl Lowering<'_> {
                 let Some(first) = collected.first().cloned() else {
                     return;
                 };
-                let first_names: FxHashSet<Symbol> = first.iter().map(|(name, _)| *name).collect();
+                let first_names: FxHashSet<Symbol> = first.iter().map(|(name, ..)| *name).collect();
                 let consistent = collected.iter().skip(1).all(|names| {
-                    let names: FxHashSet<Symbol> = names.iter().map(|(name, _)| *name).collect();
+                    let names: FxHashSet<Symbol> = names.iter().map(|(name, ..)| *name).collect();
                     names == first_names
                 });
                 if !consistent {
@@ -910,9 +917,9 @@ impl Lowering<'_> {
                     .emit();
                 }
 
-                for (name, span) in first {
+                for (name, span, ctx) in first {
                     if seen.insert(name) {
-                        out.push((name, span));
+                        out.push((name, span, ctx));
                     } else {
                         self.error(
                             codes::E2040,
@@ -939,6 +946,7 @@ impl Lowering<'_> {
             RawPatternKind::Wildcard => PatternKind::Wildcard,
             RawPatternKind::Binding {
                 name,
+                ctx: _,
                 span,
                 pattern: subpattern,
             } => PatternKind::Binding {

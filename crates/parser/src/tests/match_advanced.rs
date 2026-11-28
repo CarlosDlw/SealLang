@@ -40,7 +40,12 @@ fn struct_patterns_ranges_bindings_and_blocks_parse() {
     ));
 
     assert_eq!(fixture.symbol(fields[1].name), "y");
-    let PatternKind::Binding { name, pattern } = &ast.pattern(fields[1].pattern).kind else {
+    let PatternKind::Binding {
+        name,
+        ctx: _,
+        pattern,
+    } = &ast.pattern(fields[1].pattern).kind
+    else {
         panic!("expected an @ binding");
     };
     assert_eq!(fixture.symbol(*name), "value");
