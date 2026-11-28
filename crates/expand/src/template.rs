@@ -812,6 +812,13 @@ pub struct EmitContext<'a> {
     pub values: &'a Captures,
     /// The expansion's context, assigned to body tokens.
     pub ctx: SyntaxContextId,
+    /// The definition's context, the context every body token starts with.
+    ///
+    /// A template token whose context differs came from an outer expansion: a
+    /// caller-visible `#name` or identifier template, or a token an outer
+    /// capture supplied. It keeps its own context, so a macro declared by an
+    /// expansion still writes the names its writer meant.
+    pub definition_ctx: SyntaxContextId,
     /// The caller's context, assigned to `#name` and identifier templates.
     pub caller_ctx: SyntaxContextId,
     /// The intern table, for identifier templates.
@@ -836,7 +843,14 @@ fn emit_parts(
 ) -> Result<(), ExpandError> {
     for part in parts {
         match part {
-            TemplatePart::Token(token) => push_token(out, context, token.with_ctx(context.ctx))?,
+            TemplatePart::Token(token) => {
+                let ctx = if token.ctx == context.definition_ctx {
+                    context.ctx
+                } else {
+                    token.ctx
+                };
+                push_token(out, context, token.with_ctx(ctx))?;
+            }
             TemplatePart::Hole {
                 capture,
                 kind,

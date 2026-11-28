@@ -320,6 +320,7 @@ impl Lowering<'_> {
             name,
             kind: declaration.kind,
             def_site,
+            def_ctx: self.files[unit].ctx,
             rules: declaration
                 .rules
                 .iter()

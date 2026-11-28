@@ -221,6 +221,7 @@ impl<'a> Expander<'a> {
             captures: &rule.captures,
             values: &captures,
             ctx,
+            definition_ctx: definition.def_ctx,
             caller_ctx,
             interner: self.interner,
             budget,

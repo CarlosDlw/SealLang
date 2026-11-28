@@ -150,6 +150,7 @@ impl Fixture {
             name: self.interner.intern("sample"),
             kind,
             def_site: DefSiteId::ROOT,
+            def_ctx: seal_symbol::SyntaxContextId::ROOT,
             rules: rules.iter().map(|text| self.rule(text)).collect(),
         };
         compile(&source, &limits, &self.interner)

@@ -74,16 +74,19 @@ fn a_generated_macro_with_a_hygienic_name_is_private() {
 fn a_generated_macro_generates_an_item() {
     let (fixture, hir) = lower_clean(
         "macro maker -> item { () => {\n\
-             public macro #declares -> item { () => { func made() -> i32 { 7 } } }\n\
+             public macro #declares -> item { () => { func #made() -> i32 { 7 } } }\n\
          } }\n\
          maker!();\n\
          declares!();\n\
-         func main() -> i32 { 0 }",
+         func main() -> i32 { made() }",
     );
 
-    assert!(
-        function_definition(&fixture, &hir, "made").index() > 0,
-        "the generated item exists"
+    let made = function_definition(&fixture, &hir, "made");
+    assert!(made.index() > 0, "the generated item exists");
+    assert_eq!(
+        called_definition(&fixture, &hir, "main"),
+        made,
+        "the module can call the item a generated macro made"
     );
 }
 

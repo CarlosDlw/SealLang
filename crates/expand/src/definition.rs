@@ -48,6 +48,13 @@ pub struct MacroSource {
     pub kind: MacroKind,
     /// The module and file the body belongs to.
     pub def_site: crate::hygiene::DefSiteId,
+    /// The syntax context the definition's own tokens carry.
+    ///
+    /// A source definition uses `ROOT`; a definition an expansion emitted uses
+    /// that expansion's context. Emission compares a template token with this
+    /// context to tell a body token from one an outer expansion made
+    /// caller-visible.
+    pub def_ctx: seal_symbol::SyntaxContextId,
     /// The rules in source order.
     pub rules: Vec<RuleSource>,
 }
@@ -236,6 +243,9 @@ pub struct MacroDefinition {
     pub kind: MacroKind,
     /// The definition site.
     pub def_site: crate::hygiene::DefSiteId,
+    /// The syntax context the definition's own tokens carry (see
+    /// [`MacroSource::def_ctx`]).
+    pub def_ctx: seal_symbol::SyntaxContextId,
     /// The rules in source order.
     pub rules: Vec<Rule>,
     /// A stable fingerprint over the name, kind, and every rule.
@@ -409,6 +419,7 @@ pub fn compile(source: &MacroSource, limits: &Limits, interner: &Interner) -> Co
             name: source.name,
             kind: source.kind,
             def_site: source.def_site,
+            def_ctx: source.def_ctx,
             rules,
             fingerprint: hasher.finish(),
         },
