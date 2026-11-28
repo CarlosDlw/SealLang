@@ -301,6 +301,25 @@ impl Lowering<'_> {
         frames
     }
 
+    /// Returns the expansion that produced the unit being lowered.
+    ///
+    /// A generated unit's declarations carry the call that wrote them, so a
+    /// diagnostic about one of them can point at that call.
+    pub(super) fn unit_expansion(&self) -> Option<seal_diagnostics::ExpansionInfo> {
+        let trace = self.item_call_trace(self.current_unit)?;
+        let record = self
+            .hir
+            .expansions()
+            .iter()
+            .find(|record| record.trace == trace)?;
+        Some(seal_diagnostics::ExpansionInfo {
+            rule: record.rule_index,
+            mark: record.mark.as_u32(),
+            parent: record.parent,
+            call_site: record.call_span,
+        })
+    }
+
     /// Returns the trace of the expansion that produced `unit`.
     fn item_call_trace(&self, unit: usize) -> Option<TraceId> {
         let (parent, item, _) = self.files[unit].origin?;

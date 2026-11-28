@@ -2278,7 +2278,9 @@ impl<'a> Lowering<'a> {
             .error(message)
             .code(code.diag_code())
             .primary(span, "");
-        match self.current_expansion() {
+        // A body error is inside the expansion that is running; a generated
+        // declaration is read later, so its expansion is the unit it came from.
+        match self.current_expansion().or_else(|| self.unit_expansion()) {
             Some(expansion) => builder.expansion(expansion),
             None => builder,
         }

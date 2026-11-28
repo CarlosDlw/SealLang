@@ -377,7 +377,9 @@ pub fn compile(source: &MacroSource, limits: &Limits, interner: &Interner) -> Co
     for (index, rule) in rules.iter().enumerate() {
         for capture in &rule.captures {
             let name = interner.resolve(capture.name);
-            if name != "_" && !rule.template.uses_capture(capture.name) {
+            // A leading underscore states the discard on purpose, so the lint
+            // exempts `_name` exactly like it exempts `_`.
+            if !name.starts_with('_') && !rule.template.uses_capture(capture.name) {
                 lints.push(Lint::UnusedCapture {
                     name: capture.name,
                     span: capture.span,

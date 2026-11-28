@@ -32,6 +32,7 @@ mod ident_template;
 mod if_let;
 mod imports;
 mod item_macros;
+mod lints;
 mod macro_calls;
 mod macros;
 mod match_advanced;

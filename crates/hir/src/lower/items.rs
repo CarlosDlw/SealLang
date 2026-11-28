@@ -362,11 +362,17 @@ impl Lowering<'_> {
                     previous + 1
                 ),
             };
-            self.dcx
+            let builder = self
+                .dcx
                 .warning(format!("{}: {detail}", lint.name()))
                 .lint(lint.name())
-                .primary(lint.span(), detail.clone())
-                .emit();
+                .primary(lint.span(), detail.clone());
+            // A lint on a macro a call generated names the call, so the reader
+            // can see why the definition they never wrote is being reported.
+            match self.unit_expansion() {
+                Some(expansion) => builder.expansion(expansion).emit(),
+                None => builder.emit(),
+            };
         }
         self.hir.insert_macro_def(
             definition,
