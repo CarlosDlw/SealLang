@@ -11,7 +11,7 @@ use seal_error_codes as codes;
 use seal_error_codes::ErrorCode;
 use seal_lexer::{Lexed, Token, TokenKind, Trivia, TriviaKind};
 use seal_span::Span;
-use seal_symbol::{Interner, Symbol};
+use seal_symbol::{Interner, Symbol, SyntaxContextId};
 
 /// Which item body an associated type belongs to.
 ///
@@ -51,6 +51,8 @@ pub(crate) struct Parser<'a> {
     /// order. Nothing else uses virtual tokens.
     pub(crate) pending: Option<Token>,
     pub(crate) previous: Span,
+    /// The syntax context of the most recently consumed token.
+    pub(crate) previous_ctx: SyntaxContextId,
     pub(crate) dcx: &'a DiagCtxt,
     pub(crate) interner: &'a Interner,
     pub(crate) builder: AstBuilder,
@@ -106,6 +108,7 @@ impl<'a> Parser<'a> {
             index: 0,
             pending: None,
             previous,
+            previous_ctx: SyntaxContextId::ROOT,
             dcx,
             interner,
             builder: AstBuilder::new(),
@@ -333,6 +336,9 @@ impl<'a> Parser<'a> {
         if self.reject_sigil() {
             let span = self.previous_span();
             return self.builder.push_item(ItemKind::Error, span);
+        }
+        if self.macro_definition_ahead() {
+            return self.parse_macro_item();
         }
         let docs = self.pending_docs.take();
         let attributes = std::mem::take(&mut self.item_attributes);
@@ -1685,6 +1691,65 @@ impl<'a> Parser<'a> {
         self.tokens.get(self.index + offset).map(|token| token.kind)
     }
 
+    /// Returns the kind `offset` tokens after the current one, if any.
+    ///
+    /// A pending split token shifts the whole window by one, exactly like
+    /// [`Parser::peek_kind`].
+    pub(crate) fn nth_kind(&self, offset: usize) -> Option<TokenKind> {
+        self.nth_token(offset).map(|token| token.kind)
+    }
+
+    /// Returns the token `offset` tokens after the current one, if any.
+    pub(crate) fn nth_token(&self, offset: usize) -> Option<Token> {
+        let start = if self.pending.is_some() { 0 } else { 1 };
+        if offset == 0 {
+            return self
+                .pending
+                .or_else(|| self.tokens.get(self.index).copied());
+        }
+        self.tokens.get(self.index + start + offset - 1).copied()
+    }
+
+    /// Returns `true` when the token `offset` places ahead is the name `name`.
+    pub(crate) fn nth_name(&self, offset: usize, name: &str) -> bool {
+        match self.nth_kind(offset) {
+            Some(TokenKind::Ident(symbol)) => self.interner.resolve(symbol) == name,
+            _ => false,
+        }
+    }
+
+    /// Consumes the current token when it has `kind`, without reporting.
+    #[inline]
+    pub(crate) fn accept(&mut self, kind: TokenKind) -> bool {
+        self.eat(kind)
+    }
+
+    /// Consumes tokens until `predicate` holds for the current position.
+    ///
+    /// A predicate that never holds stops at end of file, and the loop always
+    /// consumes at least one token per iteration, so a caller cannot spin.
+    pub(crate) fn skip_until(&mut self, mut predicate: impl FnMut(&Self) -> bool) {
+        while !self.is_eof() && !predicate(self) {
+            self.bump();
+        }
+    }
+
+    /// Requires an identifier and returns its name, span, and context.
+    pub(crate) fn expect_name(
+        &mut self,
+        context: &str,
+    ) -> (Symbol, Span, seal_symbol::SyntaxContextId) {
+        let ctx = self.current().ctx;
+        let (symbol, span) = self.expect_ident(context);
+        (symbol, span, ctx)
+    }
+
+    /// Returns the intern table this parse uses.
+    #[inline]
+    pub(crate) fn interner(&self) -> &seal_symbol::Interner {
+        self.interner
+    }
+
     #[inline]
     pub(crate) fn previous_span(&self) -> Span {
         self.previous
@@ -1717,6 +1782,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn bump(&mut self) -> Token {
         if let Some(token) = self.pending.take() {
             self.previous = token.span;
+            self.previous_ctx = token.ctx;
             return token;
         }
         let token = self.current();
@@ -1724,6 +1790,7 @@ impl<'a> Parser<'a> {
             self.index += 1;
         }
         self.previous = token.span;
+        self.previous_ctx = token.ctx;
         token
     }
 

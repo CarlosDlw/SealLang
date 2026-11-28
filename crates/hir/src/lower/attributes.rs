@@ -182,6 +182,7 @@ impl Lowering<'_> {
                     self.lower_item(ast, file, assoc, AttributeTarget::AssociatedType);
                 }
             }
+            ItemKind::Macro(_) => {}
             ItemKind::ExternBlock(declaration) => {
                 for member in declaration.items {
                     let target = match &ast.item(member).kind {
@@ -465,6 +466,7 @@ fn top_level_target(ast: &Ast, item_id: ItemId) -> Option<AttributeTarget> {
         ItemKind::ExternBlock(_) => AttributeTarget::ExternBlock,
         ItemKind::ExternFunc(_) => AttributeTarget::ExternFunction,
         ItemKind::ExternStatic(_) => AttributeTarget::ExternStatic,
+        ItemKind::Macro(_) => AttributeTarget::Macro,
         ItemKind::Error => return None,
     })
 }
@@ -492,6 +494,7 @@ fn target_name(target: AttributeTarget) -> &'static str {
         AttributeTarget::ExternFunction => "an extern function",
         AttributeTarget::ExternStatic => "an extern static",
         AttributeTarget::ExternBlockMember => "an extern block member",
+        AttributeTarget::Macro => "a macro definition",
     }
 }
 

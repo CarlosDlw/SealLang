@@ -12,6 +12,12 @@ impl Parser<'_> {
     /// or trait object such as `dyn Shape`.
     pub(crate) fn parse_type(&mut self) -> TypeId {
         let start = self.current_span();
+        if self.macro_call_ahead() {
+            return match self.parse_macro_call() {
+                Some(call) => self.builder.push_macro_call_type(call.span, call),
+                None => self.builder.push_type(TypeKind::Error, start),
+            };
+        }
         if self.stopped() {
             let found = self.describe(self.current_kind());
             self.error(

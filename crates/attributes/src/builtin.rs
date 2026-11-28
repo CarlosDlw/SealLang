@@ -31,6 +31,7 @@ const CFG_TARGETS: &[AttributeTarget] = &[
     AttributeTarget::ExternBlock,
     AttributeTarget::ExternFunction,
     AttributeTarget::ExternStatic,
+    AttributeTarget::Macro,
 ];
 const DEPRECATED_TARGETS: &[AttributeTarget] = &[
     AttributeTarget::FreeFunction,
@@ -50,6 +51,7 @@ const DEPRECATED_TARGETS: &[AttributeTarget] = &[
     AttributeTarget::ExternFunction,
     AttributeTarget::ExternStatic,
     AttributeTarget::ExternBlockMember,
+    AttributeTarget::Macro,
 ];
 const TRACK_CALLER_TARGETS: &[AttributeTarget] =
     &[AttributeTarget::FreeFunction, AttributeTarget::ImplFunction];

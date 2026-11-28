@@ -173,6 +173,10 @@ impl Lowering<'_> {
                     .map(|alternative| self.build_raw_pattern(alternative))
                     .collect(),
             ),
+            AstPatternKind::MacroCall(call) => {
+                self.report_unresolved_macro(call.span, &call.path);
+                RawPatternKind::Error
+            }
             AstPatternKind::Error => RawPatternKind::Error,
         };
         RawPattern { kind, span }

@@ -495,6 +495,10 @@ impl Lowering<'_> {
                     is_unsafe,
                 })
             }
+            TypeKind::MacroCall(call) => {
+                self.report_unresolved_macro(call.span, &call.path);
+                self.hir.ty_ctxt_mut().error_ty()
+            }
             TypeKind::Error => self.hir.ty_ctxt_mut().error_ty(),
         }
     }

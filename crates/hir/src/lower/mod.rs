@@ -90,6 +90,7 @@ mod externs;
 mod generics;
 mod imports;
 mod items;
+mod macros;
 mod object_safety;
 mod opaque;
 mod params;

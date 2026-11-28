@@ -71,6 +71,8 @@ pub enum ItemKind {
     ExternFunc(ExternFnDecl),
     /// An external static declaration.
     ExternStatic(ExternStaticDecl),
+    /// A declarative macro definition.
+    Macro(crate::macro_syntax::MacroDecl),
     /// Syntax the parser could not turn into an item.
     Error,
 }

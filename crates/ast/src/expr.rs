@@ -527,6 +527,8 @@ pub enum ExprKind {
         /// The block evaluated when the pattern does not match, if any.
         else_branch: Option<BlockId>,
     },
+    /// A macro call, written `name!(...)`, `name![...]`, or `name!{...}`.
+    MacroCall(crate::macro_syntax::MacroCall),
     /// Syntax the parser could not turn into an expression.
     Error,
 }

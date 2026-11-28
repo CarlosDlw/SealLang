@@ -335,6 +335,12 @@ impl Parser<'_> {
             TokenKind::Move => self.parse_closure(true, token.span),
             TokenKind::Pipe | TokenKind::OrOr => self.parse_closure(false, token.span),
             TokenKind::Ident(symbol) => {
+                if self.macro_call_ahead() {
+                    return match self.parse_macro_call() {
+                        Some(call) => self.builder.push_macro_call_expr(call.span, call),
+                        None => self.builder.push_expr(ExprKind::Error, token.span),
+                    };
+                }
                 let _ = self.check_hole(
                     symbol,
                     token.span,

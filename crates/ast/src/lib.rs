@@ -58,7 +58,10 @@ pub use item::{
     OpaqueTypeDecl, Param, StaticDecl, StructDecl, TraitDecl, TraitMethodDecl, TupleFieldDecl,
     TypeAliasDecl, UnionDecl, VariantDecl, VariantFieldList,
 };
-pub use macro_syntax::{CaptureKind, Delimiter, MacroKind, PathFragment, TokenTree};
+pub use macro_syntax::{
+    CaptureKind, Delimiter, MacroCall, MacroDecl, MacroKind, MacroPath, MacroPathSegment,
+    MacroRule, PathFragment, TokenTree,
+};
 pub use modifiers::{Modifiers, Visibility};
 pub use module::{ModuleDecl, UseDecl, UseItem, UsePath, UseRoot, UseSegment};
 pub use pattern::{

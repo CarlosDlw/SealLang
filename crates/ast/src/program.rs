@@ -356,6 +356,52 @@ impl AstBuilder {
         self.push_item_with_modifiers(ItemKind::Static(declaration), span, modifiers)
     }
 
+    /// Adds a declarative macro definition and returns its ID.
+    pub fn push_macro_item(
+        &mut self,
+        span: Span,
+        declaration: crate::macro_syntax::MacroDecl,
+    ) -> ItemId {
+        self.push_macro_item_with_modifiers(span, declaration, Modifiers::none())
+    }
+
+    /// Adds a declarative macro definition with modifiers and returns its ID.
+    pub fn push_macro_item_with_modifiers(
+        &mut self,
+        span: Span,
+        declaration: crate::macro_syntax::MacroDecl,
+        modifiers: Modifiers,
+    ) -> ItemId {
+        self.push_item_with_modifiers(ItemKind::Macro(declaration), span, modifiers)
+    }
+
+    /// Adds a macro call expression and returns its ID.
+    pub fn push_macro_call_expr(
+        &mut self,
+        span: Span,
+        call: crate::macro_syntax::MacroCall,
+    ) -> ExprId {
+        self.push_expr(ExprKind::MacroCall(call), span)
+    }
+
+    /// Adds a macro call type and returns its ID.
+    pub fn push_macro_call_type(
+        &mut self,
+        span: Span,
+        call: crate::macro_syntax::MacroCall,
+    ) -> TypeId {
+        self.push_type(TypeKind::MacroCall(call), span)
+    }
+
+    /// Adds a macro call pattern and returns its ID.
+    pub fn push_macro_call_pattern(
+        &mut self,
+        span: Span,
+        call: crate::macro_syntax::MacroCall,
+    ) -> PatternId {
+        self.push_pattern(crate::pattern::PatternKind::MacroCall(call), span)
+    }
+
     /// Adds a parsed `cfg(...)` expression and returns its ID.
     pub fn push_cfg_expr(&mut self, kind: CfgExprKind, span: Span) -> CfgExprId {
         self.ast.cfg_exprs.push(CfgExpr { kind, span })

@@ -156,6 +156,12 @@ impl Parser<'_> {
 
     fn parse_primary_pattern(&mut self) -> PatternId {
         let token = self.current();
+        if self.macro_call_ahead() {
+            return match self.parse_macro_call() {
+                Some(call) => self.builder.push_macro_call_pattern(call.span, call),
+                None => self.builder.push_pattern(PatternKind::Error, token.span),
+            };
+        }
         match token.kind {
             TokenKind::Ident(symbol) if self.interner.resolve(symbol) == "_" => {
                 self.bump();

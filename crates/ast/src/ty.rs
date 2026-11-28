@@ -371,6 +371,8 @@ pub enum TypeKind {
         /// The span of `...`, when present.
         variadic_span: Option<Span>,
     },
+    /// A macro call producing a type, written `name!(...)`.
+    MacroCall(crate::macro_syntax::MacroCall),
     /// Syntax the parser could not turn into a type.
     Error,
 }

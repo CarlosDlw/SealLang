@@ -86,6 +86,7 @@ mod expr;
 mod extern_item;
 mod fragments;
 mod generics;
+mod macros;
 mod modifiers;
 mod module;
 mod parser;

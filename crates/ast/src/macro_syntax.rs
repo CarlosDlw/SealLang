@@ -12,7 +12,7 @@
 //! change, not an implementation detail.
 
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::generics::PathSegment;
 
@@ -259,6 +259,98 @@ impl TokenTree {
     pub const fn is_group(&self) -> bool {
         matches!(self, Self::Group { .. })
     }
+}
+
+/// One segment of a macro call path.
+///
+/// The name carries the token's syntax context, so a path written inside a
+/// template resolves at its definition site while a captured path keeps the
+/// caller's context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacroPathSegment {
+    /// The interned segment name.
+    pub name: Symbol,
+    /// The span of the segment name.
+    pub name_span: Span,
+    /// The syntax context the segment was written in.
+    pub ctx: SyntaxContextId,
+}
+
+/// The path of a macro call, as in `pkg::macros::repeat!`.
+///
+/// The first segment is `root`, so a call always has at least one segment. Seal
+/// paths are absolute from a top-level module or a dependency alias, so there is
+/// no leading `::` form to record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroPath {
+    /// The first segment.
+    pub root: MacroPathSegment,
+    /// Every following segment, in source order.
+    pub segments: Vec<MacroPathSegment>,
+    /// The whole path, from the first segment to the last one.
+    pub span: Span,
+}
+
+impl MacroPath {
+    /// Returns every segment in source order, the root first.
+    pub fn iter(&self) -> impl Iterator<Item = &MacroPathSegment> {
+        std::iter::once(&self.root).chain(self.segments.iter())
+    }
+
+    /// Returns `true` when the path has exactly one segment, so it resolves as a
+    /// bare name in the caller's scopes.
+    #[inline]
+    pub fn is_single(&self) -> bool {
+        self.segments.is_empty()
+    }
+}
+
+/// One rule of a macro definition: a matcher group and a template.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroRule {
+    /// The matcher, which is exactly one delimited group.
+    pub matcher: TokenTree,
+    /// The template tokens, from after `=>` to before the rule `;`.
+    pub template: Vec<TokenTree>,
+    /// The source range of the whole rule.
+    pub span: Span,
+}
+
+/// A declarative macro definition.
+///
+/// The declaration owns its rules; matchers and templates stay as token trees
+/// because their meaning depends on capture kinds and repetition operators, not
+/// on the program grammar. Compilation into a matcher and a validated template
+/// belongs to `seal-expand`, driven by HIR.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroDecl {
+    /// The macro name.
+    pub name: Symbol,
+    /// The span of the macro name.
+    pub name_span: Span,
+    /// The syntax context the name was written in.
+    pub name_ctx: SyntaxContextId,
+    /// The position the macro produces.
+    pub kind: MacroKind,
+    /// The rules, in source order; the first matching rule wins.
+    pub rules: Vec<MacroRule>,
+}
+
+/// A macro call.
+///
+/// The outer delimiter is transparent: `name!(a)`, `name![a]`, and `name!{a}`
+/// pass the same argument tree to the rules. The argument tree therefore never
+/// includes the call's own delimiters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroCall {
+    /// The macro path.
+    pub path: MacroPath,
+    /// The argument tree.
+    pub args: TokenTree,
+    /// The source range of the whole call, path and delimiters included.
+    pub span: Span,
+    /// The span of the `!` token.
+    pub bang_span: Span,
 }
 
 /// A path parsed on its own, outside a larger expression or type.

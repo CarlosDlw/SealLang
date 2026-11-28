@@ -124,6 +124,8 @@ pub enum PatternKind {
     },
     /// A list of alternatives, written `left | right`.
     Or(Vec<PatternId>),
+    /// A macro call producing a pattern, written `name!(...)`.
+    MacroCall(crate::macro_syntax::MacroCall),
     /// Syntax the parser could not turn into a pattern.
     Error,
 }

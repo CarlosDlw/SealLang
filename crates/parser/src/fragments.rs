@@ -573,7 +573,7 @@ impl Parser<'_> {
     }
 
     /// Consumes one token tree from the current position.
-    fn take_token_tree(&mut self) -> TokenTree {
+    pub(crate) fn take_token_tree(&mut self) -> TokenTree {
         let token = self.current();
         let delimiter = match token.kind {
             TokenKind::LParen => Some(seal_ast::Delimiter::Paren),

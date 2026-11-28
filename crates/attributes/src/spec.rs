@@ -48,6 +48,12 @@ pub enum AttributeTarget {
     ExternStatic,
     /// A function or static declared inside an `extern` block.
     ExternBlockMember,
+    /// A declarative macro definition.
+    ///
+    /// A definition accepts `@cfg` and `@deprecated`; the function-only
+    /// attributes (`@test`, `@bench`, `@track_caller`) are rejected because a
+    /// macro is never called at run time.
+    Macro,
 }
 
 /// The value shape accepted by an attribute argument.

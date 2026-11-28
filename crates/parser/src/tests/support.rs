@@ -289,6 +289,49 @@ impl<'a> Reachability<'a> {
         }
     }
 
+    /// Checks a macro call: the path, the bang, and every token in the argument
+    /// tree are source spans; the tree owns its tokens, so nothing else is
+    /// reachable from a call.
+    fn check_macro_call(&mut self, call: &seal_ast::MacroCall) {
+        self.assert_span(call.span);
+        self.assert_span(call.bang_span);
+        self.assert_span(call.path.span);
+        for segment in call.path.iter() {
+            self.assert_span(segment.name_span);
+        }
+        self.check_macro_tree(&call.args);
+    }
+
+    /// Checks one rule of a macro definition.
+    fn check_macro_rules(&mut self, rules: &[seal_ast::MacroRule]) {
+        for rule in rules {
+            self.assert_span(rule.span);
+            self.check_macro_tree(&rule.matcher);
+            for tree in &rule.template {
+                self.check_macro_tree(tree);
+            }
+        }
+    }
+
+    /// Checks every span in a token tree.
+    fn check_macro_tree(&mut self, tree: &seal_ast::TokenTree) {
+        match tree {
+            seal_ast::TokenTree::Token(token) => self.assert_span(token.span),
+            seal_ast::TokenTree::Group {
+                open,
+                close,
+                tokens,
+                ..
+            } => {
+                self.assert_span(open.span);
+                self.assert_span(close.span);
+                for token in tokens {
+                    self.check_macro_tree(token);
+                }
+            }
+        }
+    }
+
     fn check_path_fragment(&mut self, path: &PathFragment) {
         if path.absolute {
             self.assert_span(path.absolute_span);
@@ -516,6 +559,10 @@ impl<'a> Reachability<'a> {
                 self.check_generics(&declaration.generics);
                 self.check_where(&declaration.where_clause);
                 self.check_type(declaration.ty);
+            }
+            ItemKind::Macro(declaration) => {
+                self.assert_span(declaration.name_span);
+                self.check_macro_rules(&declaration.rules);
             }
             ItemKind::Error => {}
         }
@@ -1114,6 +1161,7 @@ impl<'a> Reachability<'a> {
                     self.check_expr(field.value);
                 }
             }
+            ExprKind::MacroCall(call) => self.check_macro_call(&call),
             ExprKind::Lit(_) | ExprKind::Error => {}
         }
     }
@@ -1178,6 +1226,7 @@ impl<'a> Reachability<'a> {
             | PatternKind::Literal(_)
             | PatternKind::Range { .. }
             | PatternKind::Error => {}
+            PatternKind::MacroCall(call) => self.check_macro_call(&call),
         }
     }
 
@@ -1299,6 +1348,7 @@ impl<'a> Reachability<'a> {
                     self.check_type(ret);
                 }
             }
+            TypeKind::MacroCall(call) => self.check_macro_call(&call),
             _ => {}
         }
     }
