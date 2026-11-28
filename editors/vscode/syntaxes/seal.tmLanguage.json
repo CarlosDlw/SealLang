@@ -49,6 +49,27 @@
       "include": "#visibility"
     },
     {
+      "include": "#macro-declaration"
+    },
+    {
+      "include": "#macro-output-kind"
+    },
+    {
+      "include": "#macro-capture"
+    },
+    {
+      "include": "#macro-rule-arrow"
+    },
+    {
+      "include": "#macro-repetition"
+    },
+    {
+      "include": "#macro-template"
+    },
+    {
+      "include": "#macro-sigil"
+    },
+    {
       "include": "#function-declaration"
     },
     {
@@ -1104,6 +1125,83 @@
           "name": "entity.name.type.alias.seal"
         }
       }
+    },
+    "macro-declaration": {
+      "match": "\\b(macro)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.macro.seal"
+        },
+        "2": {
+          "name": "entity.name.function.macro.seal"
+        }
+      }
+    },
+    "macro-output-kind": {
+      "match": "(->)\\s*(expr|ty|pat|stmt|item)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.macro-output.seal"
+        },
+        "2": {
+          "name": "support.type.macro-output.seal"
+        }
+      }
+    },
+    "macro-capture": {
+      "match": "(\\$)([\\p{L}_][\\p{L}\\p{N}_]*)\\s*(:)\\s*(expr|ty|pat|stmt|item|ident|literal|block|path|vis|attr|tt)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.macro-sigil.seal"
+        },
+        "2": {
+          "name": "variable.parameter.macro-capture.seal"
+        },
+        "3": {
+          "name": "punctuation.separator.macro-capture.seal"
+        },
+        "4": {
+          "name": "support.type.capture-kind.seal"
+        }
+      }
+    },
+    "macro-rule-arrow": {
+      "match": "(\\))\\s*(=>)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.group.end.seal"
+        },
+        "2": {
+          "name": "keyword.operator.macro-rule.seal"
+        }
+      }
+    },
+    "macro-repetition": {
+      "patterns": [
+        {
+          "match": "([*+?])(?=\\s*\\))",
+          "name": "keyword.operator.repetition.seal"
+        },
+        {
+          "match": "(\\))\\s*([*+?])",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.group.end.seal"
+            },
+            "2": {
+              "name": "keyword.operator.repetition.seal"
+            }
+          }
+        }
+      ]
+    },
+    "macro-template": {
+      "match": "`[^`\\n]*`",
+      "name": "string.interpolated.macro-template.seal"
+    },
+    "macro-sigil": {
+      "match": "[\\$#]",
+      "name": "keyword.operator.macro-sigil.seal"
     },
     "const-declaration": {
       "match": "\\b(const)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",

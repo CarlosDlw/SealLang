@@ -313,5 +313,21 @@
       "$0"
     ],
     "description": "Gate the following item with a configuration condition."
+  },
+  "Macro definition": {
+    "prefix": [
+      "macro",
+      "macro-item"
+    ],
+    "body": [
+      "/// ${1:Document the macro.}",
+      "public macro ${2:name} -> item {",
+      "  (\\$body:tt) => {",
+      "    \\$body",
+      "  }",
+      "}",
+      "$0"
+    ],
+    "description": "Declare a macro that emits one item, capturing its body."
   }
 }
