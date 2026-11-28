@@ -8,7 +8,7 @@
 
 use crate::{ExprKind, PatternKind, Res, StmtKind};
 
-use super::support::{Fixture, function, lower_clean, path_res, tail};
+use super::support::{Fixture, PackageSpec, function, lower_clean, path_res, tail};
 
 fn first_let(hir: &crate::Hir, body: &crate::Body) -> crate::HirStmtId {
     *hir.block(body.root)
@@ -171,6 +171,72 @@ fn an_expansion_can_call_another_macro() {
                   macro two -> expr { () => one!() + one!() }\n\
                   func main() -> i32 { two!() }";
     let (fixture, hir) = lower_clean(source);
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Binary { .. }
+    ));
+}
+
+/// A package that exports one macro, plus one caller package.
+fn macro_package(files: &'static [(&'static str, &'static str)]) -> Fixture {
+    Fixture::from_packages(&[
+        PackageSpec {
+            name: "maths",
+            files: &[(
+                "maths.sl",
+                "public macro doubled -> expr { ($value:expr) => $value + $value }",
+            )],
+            exposed: &[],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files,
+            exposed: &[],
+            dependencies: &[("maths", 0)],
+        },
+    ])
+}
+
+#[test]
+fn a_macro_is_imported_with_use() {
+    let fixture = macro_package(&[(
+        "main.sl",
+        "use maths::doubled;\nfunc main() -> i32 { doubled!(2) }",
+    )]);
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Binary { .. }
+    ));
+}
+
+#[test]
+fn a_glob_imports_every_macro() {
+    let fixture = macro_package(&[(
+        "main.sl",
+        "use maths::*;\nfunc main() -> i32 { doubled!(2) }",
+    )]);
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(
+        hir.expr(tail(&hir, main)).kind,
+        ExprKind::Binary { .. }
+    ));
+}
+
+#[test]
+fn a_qualified_call_resolves_in_its_module() {
+    let fixture = macro_package(&[("main.sl", "func main() -> i32 { maths::doubled!(2) }")]);
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
 
     let (_, main) = function(&fixture, &hir, "main");
     assert!(matches!(

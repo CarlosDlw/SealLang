@@ -12,6 +12,8 @@
 
 use seal_ast::{MacroCall, MacroKind, MacroPath, TokenTree};
 use seal_def::DefId;
+
+use crate::module::Namespace;
 use seal_error_codes::ErrorCode;
 use seal_parser::{FragmentKind, FragmentRoot, parse_fragment};
 use seal_span::Span;
@@ -66,16 +68,30 @@ impl<'a> Lowering<'a> {
 
     /// Resolves the macro a call names, reporting an unknown name.
     ///
-    /// A qualified call names a macro in another module; that needs the module
-    /// path to resolve first, which is a separate pass in the namespace phase.
+    /// An unqualified call follows the ordinary name rules for the macro
+    /// namespace: the current module, then the file's imports, its globs, and the
+    /// package prelude. A qualified call resolves its module prefix the same way
+    /// a module path is resolved, then looks the last segment up in that module,
+    /// including the module's public re-exports.
     fn resolve_macro(&mut self, call: &MacroCall) -> Option<DefId> {
         let path = &call.path;
         let resolved = if path.segments.is_empty() {
-            self.macros
-                .get(&(self.current_module, path.root.name))
-                .copied()
+            self.macro_def_lookup(path.root.name, path.root.name_span, true)
         } else {
-            None
+            let segments: Vec<_> = path.iter().collect();
+            // The prefix names modules; the last segment names the macro.
+            let (first, rest) = segments.split_first()?;
+            let (last, prefix) = rest.split_last()?;
+            // The first segment names a module, a package alias, or an imported
+            // module; the rest name child modules of it.
+            let mut module = self.resolve_root_module(first.name, first.name_span);
+            for segment in prefix {
+                module = module.and_then(|module| self.hir.child_module(module, segment.name));
+            }
+            module.and_then(|module| {
+                self.module_item(module, last.name, Namespace::Macro)
+                    .map(|(definition, _)| definition)
+            })
         };
         if resolved.is_none() {
             self.report_unresolved_macro(call.bang_span, path);

@@ -60,6 +60,7 @@ enum GlobNamespace {
     Value,
     Type,
     Trait,
+    Macro,
     Module,
 }
 
@@ -902,6 +903,13 @@ impl<'a> Lowering<'a> {
                 },
                 GlobNamespace::Trait,
             ) => item_namespace == Namespace::Trait,
+            (
+                ImportTarget::Item {
+                    namespace: item_namespace,
+                    ..
+                },
+                GlobNamespace::Macro,
+            ) => item_namespace == Namespace::Macro,
             _ => false,
         }
     }
@@ -1179,6 +1187,26 @@ impl<'a> Lowering<'a> {
     /// Looks a trait up in the current module only, ignoring imports.
     pub(super) fn local_trait(&self, name: Symbol) -> Option<DefId> {
         self.traits.get(&(self.current_module, name)).copied()
+    }
+
+    /// Resolves a macro in the current module, its imports, its globs, or the
+    /// package prelude, in that order.
+    pub(super) fn macro_def_lookup(&self, name: Symbol, span: Span, report: bool) -> Option<DefId> {
+        if let Some(definition) = self.module_def(Namespace::Macro, name) {
+            return Some(definition);
+        }
+        if let Some(definition) = self.imported(name, Namespace::Macro) {
+            return Some(definition);
+        }
+        if let Some(selection) = self.glob_selection(name, GlobNamespace::Macro, span, report) {
+            let target = selection.single()?;
+            let definition = self.item_target_def(target)?;
+            if report {
+                self.mark_glob_target_used(&selection, target);
+            }
+            return Some(definition);
+        }
+        self.prelude_def(name, Namespace::Macro)
     }
 
     fn module_def(&self, namespace: Namespace, name: Symbol) -> Option<DefId> {
