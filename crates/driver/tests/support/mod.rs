@@ -27,6 +27,11 @@ impl SourceFile {
         Self(path)
     }
 
+    /// Returns the temporary path, for callers that build their own command.
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
     /// Type-checks the file and captures the compiler output.
     pub(crate) fn check(&self) -> Output {
         self.check_with(&[])

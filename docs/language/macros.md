@@ -622,7 +622,9 @@ expansion.
 
 The emitted tokens and matcher steps are one budget shared by every nested call
 of one top-level expansion, so a macro that calls an expanding macro cannot
-multiply the cost. Emission charges each token before it is produced, and
+multiply the cost. The deepest legal nesting is exercised by the test suite on
+a larger than default stack: run it with `RUST_MIN_STACK=8388608`, the same
+setting the conformance gate uses. Emission charges each token before it is produced, and
 matching charges each step before it is taken.
 
 ## 7. How one expansion runs

@@ -65,7 +65,7 @@ they establish.
 source
   -> lex          tokens
   -> parse        AST
-  -> lower        resolved HIR
+  -> lower        resolved HIR (declarative macros expanded in place)
   -> typeck       checked HIR and TypeckResults
   -> lower        MIR bodies
   -> elaborate    drop sites expanded, guarded, and pruned
@@ -79,7 +79,7 @@ source
 |-------|-------|----------|----------|-------------|
 | Lex | `seal-lexer` | source text | tokens and trivia | `E0xxx` |
 | Parse | `seal-parser` | tokens | `seal_ast::Ast` | `E1xxx` |
-| Lower | `seal-hir` | AST | resolved HIR and bodies | `E2xxx` |
+| Lower | `seal-hir` via `seal-expand` | AST | resolved HIR and bodies, including the item fixed point of declarative macros | `E2xxx`, `E22xx` |
 | Type check | `seal-typeck` | HIR | types, coercions, checked places | `E3xxx` |
 | Lower MIR | `seal-mir` | checked HIR | control-flow bodies | internal validation |
 | Drop elaboration | `seal-mir` | MIR | guarded and pruned drop sites | internal validation |

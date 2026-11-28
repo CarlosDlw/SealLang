@@ -105,3 +105,29 @@ fn the_printer_never_panics_on_arbitrary_trees() {
         }
     }
 }
+
+#[test]
+fn printing_a_large_tree_is_linear_in_tokens() {
+    let fixture = Fixture::new();
+    let elements = 2_000;
+    let small = fixture.tokens(&"a ".repeat(elements));
+    let large = fixture.tokens(&"a ".repeat(elements * 2));
+    let start = std::time::Instant::now();
+    let small_text = fixture.printed(&small);
+    let small_time = start.elapsed();
+    let start = std::time::Instant::now();
+    let large_text = fixture.printed(&large);
+    let large_time = start.elapsed();
+    assert!(
+        large_text.len() > small_text.len(),
+        "the larger tree prints more text"
+    );
+    assert!(
+        large_text.len() <= small_text.len() * 3,
+        "the printed text grows with the token count, not faster"
+    );
+    assert!(
+        large_time <= small_time * 20 + std::time::Duration::from_millis(50),
+        "printing stays linear in tokens: {small_time:?} vs {large_time:?}"
+    );
+}
