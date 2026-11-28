@@ -20,7 +20,7 @@ use seal_parser::{FragmentKind, StopSet, try_parse_fragment};
 use seal_span::Span;
 use seal_symbol::Interner;
 
-use crate::definition::{CaptureInfo, MatcherNode, NodeList, RepeatOp, Rule};
+use crate::definition::{MatcherNode, NodeList, RepeatOp, Rule};
 use crate::error::{ExpandError, RuleAttempt};
 use crate::limits::{Budget, LimitKind};
 use crate::token_tree;
