@@ -72,6 +72,15 @@ impl ApiDeprecation {
     }
 }
 
+/// One rule of a macro, as tools see it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ApiMacroRule {
+    /// The matcher, printed canonically with its delimiters.
+    pub matcher: String,
+    /// The fingerprint of the template and its captures.
+    pub template_fingerprint: String,
+}
+
 /// One public field.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApiField {
@@ -218,7 +227,7 @@ pub struct ApiImplementation {
 }
 
 /// One public item.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiItem {
     /// The item name.
     pub name: String,
@@ -238,6 +247,19 @@ pub struct ApiItem {
     /// The rendered signature for functions, methods, and globals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// The output position of a macro: `expr`, `ty`, `pat`, `stmt`, or `item`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_output: Option<String>,
+    /// The stable fingerprint of a macro definition.
+    ///
+    /// It covers the kind, the name, the visibility, and every rule in order,
+    /// so a doc-only change keeps it and any change a call could observe
+    /// changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_fingerprint: Option<String>,
+    /// The rules of a macro, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macro_rules: Vec<ApiMacroRule>,
     /// Declared generic parameters in declaration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generics: Vec<ApiGenericParam>,
@@ -347,6 +369,28 @@ impl ApiSnapshot {
                     "the API snapshot declares `{}` twice",
                     item.key()
                 )));
+            }
+            if item.kind == "macro" {
+                if item.macro_output.is_none() || item.macro_fingerprint.is_none() {
+                    return Err(ApiError::snapshot(format!(
+                        "the macro `{}` has no output kind or fingerprint",
+                        item.key()
+                    )));
+                }
+                if item.macro_rules.is_empty() {
+                    return Err(ApiError::snapshot(format!(
+                        "the macro `{}` has no rules",
+                        item.key()
+                    )));
+                }
+                for rule in &item.macro_rules {
+                    if rule.matcher.trim().is_empty() || rule.template_fingerprint.is_empty() {
+                        return Err(ApiError::snapshot(format!(
+                            "the macro `{}` has a rule with no matcher or fingerprint",
+                            item.key()
+                        )));
+                    }
+                }
             }
             if let Some(deprecated) = &item.deprecated {
                 deprecated.validate(&item.key())?;
@@ -501,6 +545,11 @@ impl ApiSnapshot {
             }
             item.fields.sort();
             item.variants.sort();
+            // Rules keep declaration order: the first match wins, so order is
+            // part of the meaning. Only the rendered matcher is normalized.
+            for rule in &mut item.macro_rules {
+                rule.matcher = rule.matcher.trim().to_owned();
+            }
             item.implementations.sort_by(|left, right| {
                 left.trait_name
                     .cmp(&right.trait_name)
@@ -558,6 +607,7 @@ fn known_kind(kind: &str) -> bool {
             | "extern-static"
             | "opaque-type"
             | "type-alias"
+            | "macro"
     )
 }
 
@@ -641,6 +691,9 @@ mod tests {
                 deprecated: None,
                 layout: None,
                 implementations: Vec::new(),
+                macro_output: None,
+                macro_fingerprint: None,
+                macro_rules: Vec::new(),
             }],
         }
     }
@@ -799,6 +852,9 @@ mod tests {
             deprecated: None,
             layout: None,
             implementations: Vec::new(),
+            macro_output: None,
+            macro_fingerprint: None,
+            macro_rules: Vec::new(),
         }
     }
 
@@ -911,9 +967,9 @@ mod tests {
     #[test]
     fn an_unknown_item_kind_is_rejected() {
         let mut snapshot = snapshot();
-        snapshot.items[0].kind = "macro".to_owned();
+        snapshot.items[0].kind = "typedef".to_owned();
         let error = snapshot.validate().unwrap_err();
-        assert!(error.message().contains("unknown kind `macro`"));
+        assert!(error.message().contains("unknown kind `typedef`"));
     }
 
     #[test]

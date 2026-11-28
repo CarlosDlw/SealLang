@@ -10,7 +10,7 @@ use std::path::Path;
 
 use seal_api::{
     ApiAssociatedType, ApiDeprecation, ApiField, ApiGenericParam, ApiImplementation, ApiItem,
-    ApiLayout, ApiModule, ApiSnapshot, ApiVariant,
+    ApiLayout, ApiMacroRule, ApiModule, ApiSnapshot, ApiVariant,
 };
 use seal_def::{DefId, DefKind, Visibility};
 use seal_hir::Hir;
@@ -135,6 +135,9 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
         visibility,
         cfg,
         signature: None,
+        macro_output: None,
+        macro_fingerprint: None,
+        macro_rules: Vec::new(),
         generics: generics(session, hir, def),
         associated_types: Vec::new(),
         fields: Vec::new(),
@@ -158,6 +161,33 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
             item.signature = hir
                 .type_alias_target(def)
                 .map(|ty| format!("= {}", display(session, hir, ty)));
+        }
+        DefKind::Macro => {
+            // A macro whose definition did not compile has no meaning to
+            // expose; the compiler already reported the reason.
+            let macro_def = hir.macro_def(def)?;
+            item.macro_output = Some(macro_def.kind.as_str().to_owned());
+            item.macro_rules = macro_def
+                .rules
+                .iter()
+                .map(|rule| ApiMacroRule {
+                    matcher: rule.matcher.clone(),
+                    // The template fingerprint covers the printed template, so
+                    // a span or a comment cannot change it.
+                    template_fingerprint: fingerprint(&[&rule.template]),
+                })
+                .collect();
+            item.macro_fingerprint = Some(fingerprint(&[
+                macro_def.kind.as_str(),
+                &item.name,
+                &item.visibility,
+                &item
+                    .macro_rules
+                    .iter()
+                    .map(|rule| format!("{} {}", rule.matcher, rule.template_fingerprint))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ]));
         }
         DefKind::Trait => {
             item.associated_types = associated_types(session, hir, def);
@@ -468,6 +498,20 @@ fn kind_name(kind: DefKind) -> Option<&'static str> {
         DefKind::OpaqueType => Some("opaque-type"),
         DefKind::TypeAlias => Some("type-alias"),
         DefKind::Variant => Some("variant"),
+        DefKind::Macro => Some("macro"),
         _ => None,
     }
+}
+
+/// Returns a stable hex fingerprint over the given parts.
+///
+/// Each part is length-prefixed, so two different splits of the same text never
+/// collide.
+fn fingerprint(parts: &[&str]) -> String {
+    let mut hasher = seal_hash::StableHasher::new();
+    for part in parts {
+        hasher.write_u32(part.len() as u32);
+        hasher.write(part.as_bytes());
+    }
+    format!("{:032x}", hasher.finish().as_u128())
 }

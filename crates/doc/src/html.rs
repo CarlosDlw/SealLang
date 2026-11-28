@@ -183,6 +183,32 @@ fn render_item(body: &mut String, item: &ItemDoc) {
             escape(signature)
         );
     }
+    if item.kind == "macro" {
+        let visibility = if item.visibility.is_empty() {
+            "public"
+        } else {
+            item.visibility.as_str()
+        };
+        let output = item.macro_output.as_deref().unwrap_or("unknown");
+        let _ = writeln!(
+            body,
+            "<p class=\"macro\">{} macro producing <code>{}</code></p>",
+            escape(visibility),
+            escape(output)
+        );
+        if !item.macro_rules.is_empty() {
+            body.push_str("<h3>Rules</h3><ol class=\"macro-rules\">");
+            for rule in &item.macro_rules {
+                let _ = write!(
+                    body,
+                    "<li><code>{}</code> <span class=\"fingerprint\">{}</span></li>",
+                    escape(&rule.matcher),
+                    escape(&rule.template_fingerprint)
+                );
+            }
+            body.push_str("</ol>");
+        }
+    }
     if let Some(docs) = &item.docs {
         let _ = writeln!(body, "<div class=\"docs\">{}</div>", markdown(docs));
     }

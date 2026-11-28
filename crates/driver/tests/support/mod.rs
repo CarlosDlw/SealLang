@@ -2,6 +2,10 @@
 //!
 //! Every helper runs the real compiler binary, so a test observes exactly what
 //! a user sees: the exit status and the rendered diagnostics.
+//!
+//! Each test binary uses a subset of these helpers, so an unused one in one
+//! binary is expected and not dead code.
+#![allow(dead_code)]
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -26,6 +30,26 @@ impl SourceFile {
     /// Type-checks the file and captures the compiler output.
     pub(crate) fn check(&self) -> Output {
         self.check_with(&[])
+    }
+
+    /// Writes the API snapshot of the file and returns it parsed.
+    pub(crate) fn api(&self) -> seal_api::ApiSnapshot {
+        let output_path = self.0.with_extension("api.json");
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .args(["build", "--emit=api", "-o"])
+            .arg(&output_path)
+            .arg(&self.0)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let snapshot =
+            seal_api::ApiSnapshot::read(&output_path).expect("the snapshot is valid JSON");
+        let _ = std::fs::remove_file(&output_path);
+        snapshot
     }
 
     /// Type-checks the file with extra compiler arguments.

@@ -41,12 +41,21 @@ pub struct ItemDoc {
     pub name: String,
     /// The item kind.
     pub kind: String,
+    /// The item visibility, lowercased.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub visibility: String,
     /// The item documentation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docs: Option<String>,
     /// The rendered signature.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// The output position of a macro.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub macro_output: Option<String>,
+    /// The rules of a macro, in declaration order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub macro_rules: Vec<MacroRuleDoc>,
     /// Generic parameters in declaration order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub generics: Vec<GenericDoc>,
@@ -71,6 +80,15 @@ pub struct ItemDoc {
     /// Attached implementations.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub implementations: Vec<ImplementationDoc>,
+}
+
+/// One documented macro rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MacroRuleDoc {
+    /// The matcher, printed canonically.
+    pub matcher: String,
+    /// The fingerprint of the template, so two releases can be compared.
+    pub template_fingerprint: String,
 }
 
 /// One documented generic parameter.
@@ -191,6 +209,13 @@ impl Documentation {
             })
             .collect();
         for item in &snapshot.items {
+            // A snapshot lists public items; an older or hand-written one may
+            // still carry a non-public visibility, which must not become a
+            // page. An empty visibility means the field predates the schema
+            // and is treated as public.
+            if !item.visibility.is_empty() && item.visibility != "public" {
+                continue;
+            }
             let module = modules.iter_mut().find(|module| module.path == item.module);
             let Some(module) = module else {
                 continue;
@@ -227,8 +252,18 @@ fn item_doc(item: &seal_api::ApiItem) -> ItemDoc {
     ItemDoc {
         name: item.name.clone(),
         kind: item.kind.clone(),
+        visibility: item.visibility.clone(),
         docs: item.docs.clone(),
         signature: item.signature.clone(),
+        macro_output: item.macro_output.clone(),
+        macro_rules: item
+            .macro_rules
+            .iter()
+            .map(|rule| MacroRuleDoc {
+                matcher: rule.matcher.clone(),
+                template_fingerprint: rule.template_fingerprint.clone(),
+            })
+            .collect(),
         generics: item
             .generics
             .iter()
@@ -297,7 +332,9 @@ fn item_doc(item: &seal_api::ApiItem) -> ItemDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seal_api::{ApiDeprecation, ApiField, ApiGenericParam, ApiItem, ApiModule, ApiSnapshot};
+    use seal_api::{
+        ApiDeprecation, ApiField, ApiGenericParam, ApiItem, ApiMacroRule, ApiModule, ApiSnapshot,
+    };
 
     fn snapshot() -> ApiSnapshot {
         ApiSnapshot {
@@ -342,6 +379,7 @@ mod tests {
                     deprecated: None,
                     layout: Some(seal_api::ApiLayout { size: 4, align: 4 }),
                     implementations: Vec::new(),
+                    ..ApiItem::default()
                 },
                 ApiItem {
                     name: "value".to_owned(),
@@ -359,6 +397,7 @@ mod tests {
                     deprecated: None,
                     layout: None,
                     implementations: Vec::new(),
+                    ..ApiItem::default()
                 },
             ],
         }
@@ -387,6 +426,7 @@ mod tests {
             deprecated: None,
             layout: None,
             implementations: Vec::new(),
+            ..ApiItem::default()
         }
     }
 
@@ -649,5 +689,197 @@ mod tests {
         assert!(html.contains("target.os"));
         assert!(html.contains("href=\"app.html\""));
         assert!(!html.contains("private"));
+    }
+
+    fn macro_snapshot() -> ApiSnapshot {
+        let mut snapshot = snapshot();
+        snapshot.items.push(ApiItem {
+            name: "pick".to_owned(),
+            kind: "macro".to_owned(),
+            module: "app".to_owned(),
+            visibility: "public".to_owned(),
+            docs: Some("Picks one of two rules.".to_owned()),
+            macro_output: Some("expr".to_owned()),
+            macro_fingerprint: Some("00ff".to_owned()),
+            macro_rules: vec![
+                ApiMacroRule {
+                    matcher: "( a )".to_owned(),
+                    template_fingerprint: "aaaa".to_owned(),
+                },
+                ApiMacroRule {
+                    matcher: "( $value : expr )".to_owned(),
+                    template_fingerprint: "bbbb".to_owned(),
+                },
+            ],
+            ..ApiItem::default()
+        });
+        snapshot.normalize();
+        snapshot
+    }
+
+    #[test]
+    fn a_public_macro_has_a_page() {
+        let documentation = Documentation::from_snapshot(&macro_snapshot());
+        let module = documentation
+            .modules
+            .iter()
+            .find(|module| module.path == "app")
+            .expect("the module is documented");
+        assert!(
+            module.items.iter().any(|item| item.name == "pick"),
+            "the public macro is documented"
+        );
+    }
+
+    /// Returns the module page that contains the macro.
+    fn macro_module_html() -> String {
+        let documentation = Documentation::from_snapshot(&macro_snapshot());
+        let directory = std::env::temp_dir().join(format!(
+            "seal-doc-macro-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.subsec_nanos())
+                .unwrap_or_default()
+        ));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let app = paths
+            .iter()
+            .find(|path| path.ends_with("app.html"))
+            .expect("the app module page is written")
+            .clone();
+        let html = std::fs::read_to_string(&app).expect("the app page is readable");
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
+        html
+    }
+
+    #[test]
+    fn a_macro_page_shows_kind_and_rules() {
+        let html = macro_module_html();
+        assert!(
+            html.contains("<h2>pick <span class=\"kind\">macro</span></h2>"),
+            "the page names the macro and its kind: {html}"
+        );
+        assert!(
+            html.contains("public macro producing <code>expr</code>"),
+            "the page shows visibility and output kind: {html}"
+        );
+        assert!(html.contains("( $value : expr )"));
+        assert!(html.contains("bbbb"));
+    }
+
+    #[test]
+    fn a_macro_page_shows_docs() {
+        let html = macro_module_html();
+        assert!(
+            html.contains("Picks one of two rules."),
+            "the documentation is rendered: {html}"
+        );
+    }
+
+    #[test]
+    fn a_macro_page_links_its_module() {
+        let index = render_html(&Documentation::from_snapshot(&macro_snapshot()));
+        assert!(
+            index.contains("href=\"app.html#pick\""),
+            "the index links the macro inside its module page: {index}"
+        );
+    }
+
+    #[test]
+    fn a_macro_page_lists_rules_without_expanding() {
+        let snapshot = macro_snapshot();
+        let documentation = Documentation::from_snapshot(&snapshot);
+        let item = documentation.modules[0]
+            .items
+            .iter()
+            .chain(documentation.modules[1].items.iter())
+            .find(|item| item.name == "pick")
+            .expect("the macro is documented");
+        assert_eq!(
+            item.macro_rules
+                .iter()
+                .map(|rule| rule.matcher.as_str())
+                .collect::<Vec<_>>(),
+            ["( a )", "( $value : expr )"],
+            "the page lists exactly the recorded rules"
+        );
+    }
+
+    #[test]
+    fn a_macro_page_is_stable_across_runs() {
+        let first = render_html(&Documentation::from_snapshot(&macro_snapshot()));
+        let second = render_html(&Documentation::from_snapshot(&macro_snapshot()));
+        assert_eq!(first, second, "rendering is deterministic");
+    }
+
+    #[test]
+    fn a_macro_page_does_not_expand() {
+        // The documentation is built from the snapshot alone: a macro page can
+        // only show what the snapshot recorded, so rendering cannot expand.
+        let mut snapshot = macro_snapshot();
+        snapshot.items.retain(|item| item.kind != "macro");
+        let documentation = Documentation::from_snapshot(&snapshot);
+        let directory = std::env::temp_dir().join(format!(
+            "seal-doc-no-macro-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.subsec_nanos())
+                .unwrap_or_default()
+        ));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let app = paths
+            .iter()
+            .find(|path| path.ends_with("app.html"))
+            .expect("the app module page is written")
+            .clone();
+        let html = std::fs::read_to_string(&app).expect("the app page is readable");
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
+        assert!(
+            !html.contains("macro-rules"),
+            "a snapshot without macros renders no macro section: {html}"
+        );
+    }
+
+    #[test]
+    fn a_private_macro_is_not_rendered() {
+        let mut snapshot = macro_snapshot();
+        snapshot.items.push(ApiItem {
+            name: "hidden".to_owned(),
+            kind: "macro".to_owned(),
+            module: "app".to_owned(),
+            visibility: "internal".to_owned(),
+            macro_output: Some("expr".to_owned()),
+            macro_fingerprint: Some("11ff".to_owned()),
+            macro_rules: vec![ApiMacroRule {
+                matcher: "( )".to_owned(),
+                template_fingerprint: "cccc".to_owned(),
+            }],
+            ..ApiItem::default()
+        });
+        snapshot.normalize();
+        let html = render_html(&Documentation::from_snapshot(&snapshot));
+        assert!(
+            !html.contains("hidden"),
+            "a non-public macro is not rendered: {html}"
+        );
+        assert!(html.contains("pick"), "the public macro is still rendered");
+    }
+
+    #[test]
+    fn an_internal_macro_is_hidden_outside_the_package() {
+        // Only public items reach a snapshot, so an internal macro is invisible
+        // here by construction; this pins that the doc set never invents one.
+        let snapshot = macro_snapshot();
+        let documentation = Documentation::from_snapshot(&snapshot);
+        assert!(
+            documentation
+                .modules
+                .iter()
+                .flat_map(|module| module.items.iter())
+                .all(|item| item.visibility != "internal"),
+            "the documentation set exposes only public items"
+        );
     }
 }

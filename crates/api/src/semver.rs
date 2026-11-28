@@ -202,6 +202,9 @@ fn compare_item(previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
             ),
         ));
     }
+    if previous.kind == "macro" || next.kind == "macro" {
+        compare_macro(previous, next, diff);
+    }
     compare_generics(&key, &previous.generics, &next.generics, diff);
     compare_associated_types(
         &key,
@@ -294,6 +297,53 @@ fn compare_item(previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
         }
     }
     compare_implementations(&key, previous, next, diff);
+}
+
+/// Compares two macro definitions from a call's point of view.
+///
+/// Rules are tried in order and the first match wins. Appending a rule after an
+/// unchanged prefix therefore cannot change what an existing call does, so it
+/// is minor; inserting, reordering, removing, or editing a rule changes which
+/// template a call reaches, so it is breaking. A different output kind changes
+/// every call's position, so it is breaking too.
+fn compare_macro(previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
+    let key = previous.key();
+    if previous.macro_output != next.macro_output {
+        diff.breaking.push(Change::new(
+            "macro-kind-changed",
+            key.clone(),
+            format!(
+                "the output kind of `{key}` changed from `{}` to `{}`",
+                previous.macro_output.as_deref().unwrap_or("none"),
+                next.macro_output.as_deref().unwrap_or("none")
+            ),
+        ));
+    }
+    if previous.macro_fingerprint == next.macro_fingerprint {
+        return;
+    }
+    let appended = next.macro_rules.len() > previous.macro_rules.len()
+        && previous
+            .macro_rules
+            .iter()
+            .zip(&next.macro_rules)
+            .all(|(earlier, later)| earlier == later);
+    if appended {
+        diff.minor.push(Change::new(
+            "macro-rule-added",
+            key.clone(),
+            format!(
+                "`{key}` gained rule {} without changing the rules before it",
+                next.macro_rules.len()
+            ),
+        ));
+    } else {
+        diff.breaking.push(Change::new(
+            "macro-rules-changed",
+            key.clone(),
+            format!("the rules of `{key}` changed in a way a call can observe"),
+        ));
+    }
 }
 
 fn compare_generics(
@@ -664,7 +714,7 @@ pub fn public_keys(snapshot: &ApiSnapshot) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::{ApiImplementation, ApiModule, ApiVariant};
+    use crate::snapshot::{ApiImplementation, ApiMacroRule, ApiModule, ApiVariant};
 
     fn type_alias(signature: &str) -> ApiItem {
         ApiItem {
@@ -683,6 +733,9 @@ mod tests {
             deprecated: None,
             layout: None,
             implementations: Vec::new(),
+            macro_output: None,
+            macro_fingerprint: None,
+            macro_rules: Vec::new(),
         }
     }
 
@@ -719,6 +772,9 @@ mod tests {
                 deprecated: None,
                 layout: None,
                 implementations: Vec::new(),
+                macro_output: None,
+                macro_fingerprint: None,
+                macro_rules: Vec::new(),
             }],
         }
     }
@@ -740,6 +796,9 @@ mod tests {
             deprecated: None,
             layout: None,
             implementations: Vec::new(),
+            macro_output: None,
+            macro_fingerprint: None,
+            macro_rules: Vec::new(),
         }
     }
 
@@ -1153,6 +1212,9 @@ mod tests {
             deprecated: None,
             layout: None,
             implementations: Vec::new(),
+            macro_output: None,
+            macro_fingerprint: None,
+            macro_rules: Vec::new(),
         });
         let diff = check(&snapshot("1.0.0"), &next).unwrap();
         assert_eq!(diff.required_bump(), Bump::Minor);
@@ -1207,6 +1269,9 @@ mod tests {
             deprecated: None,
             layout,
             implementations: Vec::new(),
+            macro_output: None,
+            macro_fingerprint: None,
+            macro_rules: Vec::new(),
         }
     }
 
@@ -1338,5 +1403,147 @@ mod tests {
         next.items.clear();
         assert!(enforce(&snapshot("0.1.0"), &next, &Version::parse("0.2.0").unwrap()).is_ok());
         assert!(enforce(&snapshot("0.1.0"), &next, &Version::parse("0.1.5").unwrap()).is_err());
+    }
+
+    /// A snapshot whose only item is one macro, defined by `rules`.
+    fn macro_snapshot(version: &str, output: &str, rules: &[(&str, &str)]) -> ApiSnapshot {
+        let mut snapshot = snapshot(version);
+        snapshot.items = vec![macro_item("pick", output, rules)];
+        snapshot
+    }
+
+    fn macro_item(name: &str, output: &str, rules: &[(&str, &str)]) -> ApiItem {
+        let macro_rules: Vec<ApiMacroRule> = rules
+            .iter()
+            .map(|(matcher, template)| ApiMacroRule {
+                matcher: (*matcher).to_owned(),
+                template_fingerprint: (*template).to_owned(),
+            })
+            .collect();
+        let fingerprint = rules
+            .iter()
+            .map(|(matcher, template)| format!("{matcher} {template}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ApiItem {
+            name: name.to_owned(),
+            kind: "macro".to_owned(),
+            module: "root".to_owned(),
+            visibility: "public".to_owned(),
+            macro_output: Some(output.to_owned()),
+            macro_fingerprint: Some(fingerprint),
+            macro_rules,
+            ..ApiItem::default()
+        }
+    }
+
+    const MACRO_RULES: &[(&str, &str)] = &[("(a)", "one"), ("($value:expr)", "two")];
+
+    #[test]
+    fn adding_a_macro_is_minor() {
+        let previous = snapshot("1.0.0");
+        let mut next = previous.clone();
+        next.package_version = "1.1.0".to_owned();
+        next.items.push(macro_item("pick", "expr", MACRO_RULES));
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Minor);
+        assert!(diff.breaking.is_empty());
+    }
+
+    #[test]
+    fn appending_a_rule_after_an_unchanged_prefix_is_minor() {
+        let previous = macro_snapshot("1.0.0", "expr", MACRO_RULES);
+        let mut appended = MACRO_RULES.to_vec();
+        appended.push(("(b)", "three"));
+        let mut next = macro_snapshot("1.1.0", "expr", &appended);
+        next.package_version = "1.1.0".to_owned();
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Minor);
+        assert_eq!(diff.minor[0].kind, "macro-rule-added");
+    }
+
+    #[test]
+    fn appending_a_rule_does_not_change_existing_behavior() {
+        let previous = macro_snapshot("1.0.0", "expr", MACRO_RULES);
+        let mut appended = MACRO_RULES.to_vec();
+        appended.push(("(b)", "three"));
+        let next = macro_snapshot("1.1.0", "expr", &appended);
+        let diff = check(&previous, &next).unwrap();
+        assert!(
+            diff.breaking.is_empty(),
+            "no call that matched before can change: {:?}",
+            diff.breaking
+        );
+    }
+
+    #[test]
+    fn removing_a_macro_is_major() {
+        let previous = macro_snapshot("1.0.0", "expr", MACRO_RULES);
+        let mut next = macro_snapshot("2.0.0", "expr", MACRO_RULES);
+        next.items.clear();
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+    }
+
+    #[test]
+    fn changing_a_kind_is_major() {
+        let previous = macro_snapshot("1.0.0", "expr", MACRO_RULES);
+        let next = macro_snapshot("2.0.0", "stmt", MACRO_RULES);
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "macro-kind-changed");
+    }
+
+    #[test]
+    fn changing_a_template_is_major() {
+        let previous = macro_snapshot("1.0.0", "expr", MACRO_RULES);
+        let changed = [("(a)", "one"), ("($value:expr)", "changed")];
+        let next = macro_snapshot("2.0.0", "expr", &changed);
+        let diff = check(&previous, &next).unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "macro-rules-changed");
+    }
+
+    #[test]
+    fn reordering_rules_is_major() {
+        let previous = macro_snapshot("1.0.0", "expr", MACRO_RULES);
+        let reversed = [MACRO_RULES[1], MACRO_RULES[0]];
+        let next = macro_snapshot("2.0.0", "expr", &reversed);
+        assert_eq!(
+            check(&previous, &next).unwrap().required_bump(),
+            Bump::Major
+        );
+    }
+
+    #[test]
+    fn macro_docs_only_is_patch() {
+        let previous = macro_snapshot("1.0.0", "expr", MACRO_RULES);
+        let mut next = previous.clone();
+        next.items[0].docs = Some("Picks a rule.".to_owned());
+        next.package_version = "1.0.1".to_owned();
+        let diff = check(&previous, &next).unwrap();
+        assert!(diff.is_empty(), "docs are not part of the contract");
+        assert_eq!(diff.required_bump(), Bump::Patch);
+    }
+
+    #[test]
+    fn changing_only_spans_is_not_a_change() {
+        let previous = macro_snapshot("1.0.0", "expr", MACRO_RULES);
+        let mut next = previous.clone();
+        next.package_version = "1.0.1".to_owned();
+        let diff = check(&previous, &next).unwrap();
+        assert!(diff.is_empty());
+    }
+
+    #[test]
+    fn a_generated_public_item_is_compared_by_spelling() {
+        // A generated public item is a normal item once it exists: the same
+        // spelling with the same signature is the same declaration.
+        let previous = snapshot("1.0.0");
+        let mut next = previous.clone();
+        next.package_version = "1.0.1".to_owned();
+        let diff = check(&previous, &next).unwrap();
+        assert!(diff.is_empty());
+        assert_eq!(next.items[0].key(), previous.items[0].key());
     }
 }

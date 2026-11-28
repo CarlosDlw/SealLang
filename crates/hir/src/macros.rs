@@ -40,6 +40,21 @@ pub struct MacroDef {
     /// their names are private. `None` for a macro written in source, whose
     /// unit is the caller's own.
     pub(crate) group: Option<usize>,
+    /// The rules as the source spells them, printed canonically.
+    ///
+    /// A tool that documents or compares a definition needs the matcher and
+    /// template text, not the compiled nodes: the text is what a reader can
+    /// reproduce, and it carries no spans or comments.
+    pub rules: Vec<MacroRuleText>,
+}
+
+/// One macro rule rendered for tools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacroRuleText {
+    /// The matcher, printed with its delimiters.
+    pub matcher: String,
+    /// The template, printed with its delimiters and semicolons.
+    pub template: String,
 }
 
 impl MacroDef {

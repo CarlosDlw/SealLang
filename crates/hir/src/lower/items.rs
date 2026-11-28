@@ -383,6 +383,17 @@ impl Lowering<'_> {
                 module: self.current_module,
                 file: Some(file),
                 group,
+                rules: declaration
+                    .rules
+                    .iter()
+                    .map(|rule| crate::MacroRuleText {
+                        matcher: seal_expand::print_tree(
+                            std::slice::from_ref(&rule.matcher),
+                            self.interner,
+                        ),
+                        template: seal_expand::print_tree(&rule.template, self.interner),
+                    })
+                    .collect(),
             },
         );
         if let Some(group) = group {
