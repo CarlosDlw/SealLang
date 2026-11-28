@@ -566,6 +566,55 @@ fn mark_template(
     while index < template.len() {
         match &template[index] {
             TokenTree::Token(token) if token.kind == TokenKind::Dollar => {
+                // A repetition in the template repeats its body, so the output
+                // grammar sees one value of the body's kind where the repetition
+                // is written. Validating the repetition syntax itself would
+                // report every repetition as a parse error.
+                if let Some(TokenTree::Group { tokens, .. }) = template.get(index + 1) {
+                    let mut inner = Vec::new();
+                    mark_template(tokens, holes, interner, &mut inner);
+                    if let Some(marker) = inner.iter().find(|tree| {
+                        matches!(
+                            tree,
+                            TokenTree::Token(token)
+                                if matches!(token.kind, TokenKind::Ident(symbol)
+                                    if holes.iter().any(|hole| hole.marker == symbol))
+                        )
+                    }) {
+                        out.push(marker.clone());
+                    }
+                    index += 2;
+                    // The repetition may carry a separator before its operator,
+                    // as in `$($item),*`; both belong to the repetition syntax
+                    // and produce no syntax of their own.
+                    if matches!(
+                        template.get(index),
+                        Some(TokenTree::Token(separator))
+                            if matches!(separator.kind, TokenKind::Comma | TokenKind::Semicolon)
+                                && matches!(
+                                    template.get(index + 1),
+                                    Some(TokenTree::Token(operator))
+                                        if matches!(
+                                            operator.kind,
+                                            TokenKind::Star
+                                                | TokenKind::Plus
+                                                | TokenKind::Question
+                                        )
+                                )
+                    ) {
+                        index += 2;
+                    } else if matches!(
+                        template.get(index),
+                        Some(TokenTree::Token(operator))
+                            if matches!(
+                                operator.kind,
+                                TokenKind::Star | TokenKind::Plus | TokenKind::Question
+                            )
+                    ) {
+                        index += 1;
+                    }
+                    continue;
+                }
                 let Some(TokenTree::Token(name_token)) = template.get(index + 1) else {
                     index += 1;
                     continue;

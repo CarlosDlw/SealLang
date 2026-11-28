@@ -14,8 +14,8 @@
 use std::cell::RefCell;
 
 use seal_ast::{
-    Ast, BlockId as AstBlockId, FieldDeclId, GenericParams, ItemId, TypeId as AstTypeId,
-    VariantDeclId,
+    Ast, BlockId as AstBlockId, ExprKind as AstExprKind, FieldDeclId, GenericParams, ItemId,
+    StmtId as AstStmtId, StmtKind as AstStmtKind, TypeId as AstTypeId, VariantDeclId,
 };
 use seal_attributes::{Attribute, AttributeKind};
 use seal_def::{DefData, DefId, DefKind, ModuleId, PackageId, PackageInstanceId};
@@ -78,6 +78,7 @@ impl GlobSelection {
 mod aggregates;
 mod aliases;
 mod api;
+mod ast_ref;
 mod attributes;
 mod bodies;
 mod closure;
@@ -184,7 +185,7 @@ fn lower_plan(
 /// One lowering pass over every file of a package plan.
 pub(crate) struct Lowering<'a> {
     pub(super) files: &'a [AstFile<'a>],
-    pub(super) ast: &'a Ast,
+    pub(super) ast: ast_ref::AstRef<'a>,
     pub(super) current_file: usize,
     pub(super) current_module: ModuleId,
     pub(super) current_package: PackageId,
@@ -201,6 +202,10 @@ pub(crate) struct Lowering<'a> {
     /// Ambiguities already reported, keyed by file, name, and use span.
     reported_glob_ambiguities: RefCell<FxHashSet<(usize, Symbol, Span)>>,
     scopes: scope::Scopes,
+    /// Declarative macros in scope by module, in definition order.
+    pub(super) macros: FxHashMap<(ModuleId, Symbol), DefId>,
+    /// The expansion engine, which owns the hygiene and trace tables.
+    pub(super) expander: seal_expand::Expander<'a>,
     pub(super) globals: FxHashMap<(ModuleId, Symbol), DefId>,
     pub(super) types: FxHashMap<(ModuleId, Symbol), DefId>,
     pub(super) traits: FxHashMap<(ModuleId, Symbol), DefId>,
@@ -368,7 +373,7 @@ impl<'a> Lowering<'a> {
         let import_count = imports.len();
         Self {
             files,
-            ast: files[0].ast,
+            ast: ast_ref::AstRef::borrowed(files[0].ast),
             current_file: 0,
             current_module: module,
             current_package: package,
@@ -382,6 +387,8 @@ impl<'a> Lowering<'a> {
             glob_ambiguous: RefCell::new(vec![FxHashSet::default(); import_count]),
             reported_glob_ambiguities: RefCell::new(FxHashSet::default()),
             scopes: scope::Scopes::default(),
+            macros: FxHashMap::default(),
+            expander: seal_expand::Expander::new(interner),
             globals: FxHashMap::default(),
             types: FxHashMap::default(),
             traits: FxHashMap::default(),
@@ -473,10 +480,26 @@ impl<'a> Lowering<'a> {
         self.hir
     }
 
+    /// Returns the macro call a statement is, when it is a statement-position
+    /// call rather than an ordinary expression statement.
+    pub(super) fn macro_statement_call(&self, statement: AstStmtId) -> Option<seal_ast::MacroCall> {
+        let AstStmtKind::Expr(expr) = &self.ast.stmt(statement).kind else {
+            return None;
+        };
+        let AstExprKind::MacroCall(call) = &self.ast.expr(*expr).kind else {
+            return None;
+        };
+        let definition = self
+            .macros
+            .get(&(self.current_module, call.path.root.name))?;
+        let macro_def = self.hir.macro_def(*definition)?;
+        macro_def.kind.is_list().then(|| call.clone())
+    }
+
     /// Switches the pass to one file and its module.
     pub(super) fn enter_file(&mut self, index: usize) {
         self.current_file = index;
-        self.ast = self.files[index].ast;
+        self.ast = ast_ref::AstRef::borrowed(self.files[index].ast);
         let file = &self.files[index];
         self.current_module = file.module;
         self.current_package = file.package;
@@ -506,7 +529,7 @@ impl<'a> Lowering<'a> {
         let Some(condition) = condition else {
             return true;
         };
-        cfg.evaluate(self.ast, condition, self.interner)
+        cfg.evaluate(&self.ast, condition, self.interner)
     }
 
     /// Returns every top-level item of every file, in file order.
@@ -916,6 +939,7 @@ impl<'a> Lowering<'a> {
             Namespace::Value => self.globals.get(&(module, name)).copied(),
             Namespace::Type => self.types.get(&(module, name)).copied(),
             Namespace::Trait => self.traits.get(&(module, name)).copied(),
+            Namespace::Macro => self.macros.get(&(module, name)).copied(),
         }
     }
 
@@ -1052,6 +1076,7 @@ impl<'a> Lowering<'a> {
             }
             Namespace::Type => self.types.get(&(binding.module, binding.name)).copied(),
             Namespace::Trait => self.traits.get(&(binding.module, binding.name)).copied(),
+            Namespace::Macro => self.macros.get(&(binding.module, binding.name)).copied(),
         }
     }
 
@@ -1066,6 +1091,7 @@ impl<'a> Lowering<'a> {
             Namespace::Value => self.globals.get(&(module, name)).copied(),
             Namespace::Type => self.types.get(&(module, name)).copied(),
             Namespace::Trait => self.traits.get(&(module, name)).copied(),
+            Namespace::Macro => self.macros.get(&(module, name)).copied(),
         };
         if let Some(definition) = direct {
             return Some((definition, None));
@@ -1086,6 +1112,7 @@ impl<'a> Lowering<'a> {
             Namespace::Value => self.globals.get(&(target_module, target_name)).copied(),
             Namespace::Type => self.types.get(&(target_module, target_name)).copied(),
             Namespace::Trait => self.traits.get(&(target_module, target_name)).copied(),
+            Namespace::Macro => self.macros.get(&(target_module, target_name)).copied(),
         }?;
         Some((definition, Some(export)))
     }
@@ -1159,6 +1186,7 @@ impl<'a> Lowering<'a> {
             Namespace::Value => self.local_value(name),
             Namespace::Type => self.local_type(name),
             Namespace::Trait => self.local_trait(name),
+            Namespace::Macro => self.macros.get(&(self.current_module, name)).copied(),
         }
     }
 
@@ -1233,6 +1261,7 @@ impl<'a> Lowering<'a> {
             Namespace::Value => self.globals.get(&(module, target)).copied(),
             Namespace::Type => self.types.get(&(module, target)).copied(),
             Namespace::Trait => self.traits.get(&(module, target)).copied(),
+            Namespace::Macro => self.macros.get(&(module, target)).copied(),
         };
         if definition.is_some() {
             if let Some(used) = self.used_imports.borrow_mut().get_mut(self.current_file) {
@@ -1285,6 +1314,7 @@ impl<'a> Lowering<'a> {
                 Namespace::Value => self.globals.get(&(module, name)).copied(),
                 Namespace::Type => self.types.get(&(module, name)).copied(),
                 Namespace::Trait => self.traits.get(&(module, name)).copied(),
+                Namespace::Macro => self.macros.get(&(module, name)).copied(),
             };
             if let Some(definition) = definition {
                 self.warn_deprecated(definition, binding.span);
@@ -1452,7 +1482,7 @@ impl<'a> Lowering<'a> {
             .definitions_mut()
             .set_doc_span(definition, self.ast.item(item_id).docs);
         if let Some(condition) = typed_cfg.or(modifiers.cfg) {
-            let text = crate::cfg::format(self.ast, condition, self.interner);
+            let text = crate::cfg::format(&self.ast, condition, self.interner);
             let symbol = self.interner.intern(&text);
             self.hir.definitions_mut().set_cfg(definition, Some(symbol));
         }
@@ -1523,7 +1553,17 @@ impl Lowering<'_> {
         let mut statements = Vec::with_capacity(statement_count);
         for index in 0..statement_count {
             let statement = self.ast.block(block).statements[index];
-            statements.push(self.lower_stmt(statement));
+            // A statement-position macro call expands to a statement list, so
+            // the block splices whatever the call produces instead of lowering
+            // one statement for it.
+            match self.macro_statement_call(statement) {
+                Some(call) => {
+                    if let Some(expanded) = self.lower_macro_statements(&call) {
+                        statements.extend(expanded);
+                    }
+                }
+                None => statements.push(self.lower_stmt(statement)),
+            }
         }
         let tail = self.ast.block(block).tail.map(|expr| self.lower_expr(expr));
         let span = self.ast.block(block).span;

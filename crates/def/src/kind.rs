@@ -45,6 +45,8 @@ pub enum DefKind {
     Param,
     /// A `let` binding.
     Binding,
+    /// A declarative macro definition.
+    Macro,
 }
 
 impl DefKind {
@@ -79,6 +81,7 @@ impl DefKind {
             Self::Field => "field",
             Self::Param => "parameter",
             Self::Binding => "binding",
+            Self::Macro => "macro",
         }
     }
 }
@@ -102,6 +105,7 @@ mod tests {
         assert!(!DefKind::ExternStatic.is_local());
         assert!(!DefKind::Closure.is_local());
         assert!(!DefKind::Capture.is_local());
+        assert!(!DefKind::Macro.is_local());
         assert!(DefKind::Param.is_local());
         assert!(DefKind::Binding.is_local());
     }
@@ -130,6 +134,7 @@ mod tests {
             DefKind::Field.description(),
             DefKind::Param.description(),
             DefKind::Binding.description(),
+            DefKind::Macro.description(),
         ];
         let mut sorted = descriptions.to_vec();
         sorted.sort_unstable();

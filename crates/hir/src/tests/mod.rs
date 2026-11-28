@@ -26,6 +26,8 @@ mod glob_imports;
 mod globals;
 mod if_let;
 mod imports;
+mod macro_calls;
+mod macros;
 mod match_advanced;
 mod match_expr;
 mod methods;

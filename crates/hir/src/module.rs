@@ -332,6 +332,8 @@ pub enum Namespace {
     Type,
     /// Traits.
     Trait,
+    /// Declarative macro definitions.
+    Macro,
 }
 
 /// What one import brings into scope.
@@ -689,6 +691,8 @@ pub(crate) enum ItemClass {
     Trait,
     /// A function, constant, static, or external declaration.
     Value,
+    /// A declarative macro definition.
+    Macro,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1073,6 +1077,9 @@ impl ModuleGraph {
                 }
                 ItemKind::ExternStatic(declaration) => {
                     (declaration.name, Namespace::Value, ItemClass::Value)
+                }
+                ItemKind::Macro(declaration) => {
+                    (declaration.name, Namespace::Macro, ItemClass::Macro)
                 }
                 ItemKind::Module(_) | ItemKind::Use(_) | ItemKind::Impl(_) => continue,
                 _ => continue,

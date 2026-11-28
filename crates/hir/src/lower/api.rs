@@ -85,6 +85,7 @@ impl Lowering<'_> {
                         crate::module::Namespace::Value => self.globals.get(&(module, target_name)),
                         crate::module::Namespace::Type => self.types.get(&(module, target_name)),
                         crate::module::Namespace::Trait => self.traits.get(&(module, target_name)),
+                        crate::module::Namespace::Macro => self.macros.get(&(module, target_name)),
                     }
                     .copied();
                     if let Some(def) = target

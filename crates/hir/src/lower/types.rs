@@ -495,10 +495,7 @@ impl Lowering<'_> {
                     is_unsafe,
                 })
             }
-            TypeKind::MacroCall(call) => {
-                self.report_unresolved_macro(call.span, &call.path);
-                self.hir.ty_ctxt_mut().error_ty()
-            }
+            TypeKind::MacroCall(call) => self.lower_macro_type(&call),
             TypeKind::Error => self.hir.ty_ctxt_mut().error_ty(),
         }
     }
@@ -677,7 +674,7 @@ impl Lowering<'_> {
     /// what lets the header report the placement error with the argument's own
     /// span instead of a resolution error caused by the ordering.
     pub(super) fn syntax_contains_projection(&self, ty: TypeId) -> bool {
-        let ast = self.ast;
+        let ast = self.ast.clone();
         match &ast.ty(ty).kind {
             TypeKind::QualifiedPath {
                 self_ty,

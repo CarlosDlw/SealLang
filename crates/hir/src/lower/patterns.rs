@@ -22,13 +22,13 @@ use crate::id::HirPatternId;
 use crate::pattern::{Pattern, PatternKind};
 
 /// A pattern whose binding names are not resolved yet.
-struct RawPattern {
-    kind: RawPatternKind,
-    span: Span,
+pub(super) struct RawPattern {
+    pub(super) kind: RawPatternKind,
+    pub(super) span: Span,
 }
 
 /// The unresolved shape of a pattern.
-enum RawPatternKind {
+pub(super) enum RawPatternKind {
     Wildcard,
     Binding {
         name: Symbol,
@@ -106,7 +106,7 @@ impl Lowering<'_> {
         self.instantiate_pattern(&raw, &mut context)
     }
 
-    fn build_raw_pattern(&mut self, pattern: AstPatternId) -> RawPattern {
+    pub(super) fn build_raw_pattern(&mut self, pattern: AstPatternId) -> RawPattern {
         let (span, kind) = {
             let pattern = self.ast.pattern(pattern);
             (pattern.span, pattern.kind.clone())
@@ -173,10 +173,7 @@ impl Lowering<'_> {
                     .map(|alternative| self.build_raw_pattern(alternative))
                     .collect(),
             ),
-            AstPatternKind::MacroCall(call) => {
-                self.report_unresolved_macro(call.span, &call.path);
-                RawPatternKind::Error
-            }
+            AstPatternKind::MacroCall(call) => return self.lower_macro_pattern(&call),
             AstPatternKind::Error => RawPatternKind::Error,
         };
         RawPattern { kind, span }

@@ -409,10 +409,7 @@ impl Lowering<'_> {
                 ret,
                 body,
             } => self.lower_closure(span, is_move, &params, ret, body),
-            AstExprKind::MacroCall(call) => {
-                self.report_unresolved_macro(call.span, &call.path);
-                ExprKind::Error
-            }
+            AstExprKind::MacroCall(call) => return self.lower_macro_expr(&call),
             AstExprKind::Error => ExprKind::Error,
         };
 

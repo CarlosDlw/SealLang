@@ -41,6 +41,7 @@ mod extern_decl;
 mod generics;
 mod id;
 mod lower;
+mod macros;
 mod module;
 mod pattern;
 mod primitives;
@@ -63,6 +64,7 @@ pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
 pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
 pub use generics::InherentImpl;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
+pub use macros::MacroDef;
 pub use module::{
     ApiTable, ImportBinding, ImportTable, ImportTarget, ModuleData, ModuleFragment, ModulePath,
     Namespace, PackageData, PackageDependency, PackagePlan, PackagePlanDependency,
@@ -172,6 +174,8 @@ pub struct Hir {
     extern_static_order: Vec<DefId>,
     link_directives: Vec<extern_decl::LinkDirective>,
     extern_structs: Vec<AdtId>,
+    /// Compiled declarative macros, keyed by definition.
+    macro_defs: macros::MacroTable,
     closures: FxHashMap<DefId, ClosureDef>,
     closure_adt: FxHashMap<AdtId, DefId>,
     packages: IndexVec<PackageId, module::PackageData>,
@@ -935,6 +939,16 @@ impl Hir {
         &self.fn_sigs
     }
 
+    /// Returns the compiled declaration for `def`, if it is a macro.
+    pub fn macro_def(&self, def: DefId) -> Option<&macros::MacroDef> {
+        self.macro_defs.get(&def)
+    }
+
+    /// Stores a compiled macro definition.
+    pub(crate) fn insert_macro_def(&mut self, def: DefId, macro_def: macros::MacroDef) {
+        self.macro_defs.insert(def, macro_def);
+    }
+
     /// Returns the external declaration for `def`, if it is an external function.
     pub fn extern_function(&self, def: DefId) -> Option<&extern_decl::ExternFunction> {
         self.extern_functions.get(&def)
@@ -1184,6 +1198,7 @@ impl Hir {
             extern_static_order: Vec::new(),
             link_directives: Vec::new(),
             extern_structs: Vec::new(),
+            macro_defs: FxHashMap::default(),
             closures: FxHashMap::default(),
             closure_adt: FxHashMap::default(),
             packages: IndexVec::new(),

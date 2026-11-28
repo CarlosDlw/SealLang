@@ -2,7 +2,7 @@
 
 use seal_ast::{
     BlockId as AstBlockId, GenericParams, ImplDecl, ItemId, ItemKind, ParamId, PrimitiveType,
-    TypeId as AstTypeId, TypeKind, WhereClause,
+    TokenTree, TypeId as AstTypeId, TypeKind, WhereClause,
 };
 use seal_attributes::AttributeKind;
 use seal_def::{DefData, DefId, DefKind};
@@ -205,6 +205,116 @@ impl Lowering<'_> {
             };
             self.collect_value(item_id, kind, name, name_span, mutable, span);
         }
+
+        for item in &items {
+            self.enter_file(item.file);
+            let item_id = item.id;
+            let ItemKind::Macro(declaration) = &self.ast.item(item_id).kind else {
+                continue;
+            };
+            let span = self.ast.item(item_id).span;
+            let declaration = declaration.clone();
+            self.collect_macro(item_id, &declaration, span);
+        }
+    }
+
+    /// Registers a macro definition and compiles its rules.
+    ///
+    /// The rules are compiled once, here, because a definition is validated
+    /// against its own output grammar rather than per call site. A definition
+    /// that fails to compile still exists as a definition, so duplicate checks
+    /// and name resolution keep working; only expansion is rejected.
+    fn collect_macro(&mut self, item_id: ItemId, declaration: &seal_ast::MacroDecl, span: Span) {
+        let name = declaration.name;
+        let name_span = declaration.name_span;
+        let key = (self.current_module, name);
+        if let Some(first) = self.macros.get(&key).copied() {
+            self.duplicate(
+                first,
+                name_span,
+                format!(
+                    "the macro `{}` is defined twice",
+                    self.interner.resolve(name)
+                ),
+                codes::E2001,
+            );
+            return;
+        }
+        let definition = self.define_item(
+            item_id,
+            DefData::new(DefKind::Macro, name, name_span, span, None, false),
+        );
+        self.macros.insert(key, definition);
+        let file = self.files[self.current_file].file;
+        let def_site = self.expander.intern_def_site(seal_expand::DefSite::new(
+            self.current_package.index(),
+            self.current_instance.index(),
+            self.current_module.index(),
+            file.index(),
+        ));
+        let source = seal_expand::MacroSource {
+            name,
+            kind: declaration.kind,
+            def_site,
+            rules: declaration
+                .rules
+                .iter()
+                .map(|rule| seal_expand::RuleSource {
+                    matcher: rule.matcher.clone(),
+                    // A list template is written as one braced group, and the
+                    // list grammar validates its contents, so the group is not
+                    // part of the tokens the expander compiles.
+                    template: if declaration.kind.is_list() {
+                        match rule.template.as_slice() {
+                            [TokenTree::Group { tokens, .. }] => tokens.clone(),
+                            other => other.to_vec(),
+                        }
+                    } else {
+                        rule.template.clone()
+                    },
+                    span: rule.span,
+                })
+                .collect(),
+        };
+        let compilation =
+            match seal_expand::compile(&source, &seal_expand::Limits::LANGUAGE, self.interner) {
+                Ok(compilation) => compilation,
+                Err(errors) => {
+                    for error in errors {
+                        self.error(error.code(), error.span(), error.message())
+                            .emit();
+                    }
+                    return;
+                }
+            };
+        for lint in &compilation.lints {
+            let detail = match lint {
+                seal_expand::Lint::UnusedCapture { name, .. } => format!(
+                    "the capture `${}` is never used in the template",
+                    self.interner.resolve(*name)
+                ),
+                seal_expand::Lint::UnreachableRule { rule, previous, .. } => format!(
+                    "rule {} can never match: rule {} already accepts every input it can",
+                    rule + 1,
+                    previous + 1
+                ),
+            };
+            self.dcx
+                .warning(format!("{}: {detail}", lint.name()))
+                .lint(lint.name())
+                .primary(lint.span(), detail.clone())
+                .emit();
+        }
+        self.hir.insert_macro_def(
+            definition,
+            crate::MacroDef {
+                kind: declaration.kind,
+                definition: compilation.definition,
+                def_site,
+                module: self.current_module,
+                file: Some(file),
+            },
+        );
     }
 
     /// Registers impl blocks after every declaration default is lowered.
@@ -380,7 +490,8 @@ impl Lowering<'_> {
             if !self.item_enabled(assoc_item) {
                 continue;
             }
-            let ItemKind::AssocTypeDecl(declaration) = &self.ast.item(assoc_item).kind else {
+            let item = self.ast.item(assoc_item).clone();
+            let ItemKind::AssocTypeDecl(declaration) = &item.kind else {
                 continue;
             };
             let (name, name_span) = (declaration.name, declaration.name_span);
@@ -451,7 +562,8 @@ impl Lowering<'_> {
         seen: &mut FxHashMap<Symbol, Span>,
         order: &mut Vec<Symbol>,
     ) {
-        let ItemKind::TraitMethod(declaration) = &self.ast.item(item_id).kind else {
+        let item = self.ast.item(item_id).clone();
+        let ItemKind::TraitMethod(declaration) = &item.kind else {
             return;
         };
         let (name, name_span) = (declaration.name, declaration.name_span);
@@ -1410,7 +1522,8 @@ impl Lowering<'_> {
         if !self.item_enabled(item_id) {
             return None;
         }
-        let ItemKind::Func(declaration) = &self.ast.item(item_id).kind else {
+        let item = self.ast.item(item_id).clone();
+        let ItemKind::Func(declaration) = &item.kind else {
             return None;
         };
         let (name, name_span) = (declaration.name, declaration.name_span);
@@ -2464,7 +2577,8 @@ impl Lowering<'_> {
             self.hir.push_extern_struct(adt);
         }
         self.struct_items.push((self.item_ref(item_id), definition));
-        if let ItemKind::Struct(declaration) = &self.ast.item(item_id).kind {
+        let item = self.ast.item(item_id).clone();
+        if let ItemKind::Struct(declaration) = &item.kind {
             self.register_generics(definition, &declaration.generics, None, false);
             let count = self.own_generic_count(definition) as u32;
             self.hir.ty_ctxt().set_generic_count(adt, count);
@@ -2591,7 +2705,8 @@ impl Lowering<'_> {
             .push_adt(definition, name, AdtKind::Union);
         self.hir.insert_adt(definition, adt);
         self.union_items.push((self.item_ref(item_id), definition));
-        if let ItemKind::Union(declaration) = &self.ast.item(item_id).kind {
+        let item = self.ast.item(item_id).clone();
+        if let ItemKind::Union(declaration) = &item.kind {
             self.register_generics(definition, &declaration.generics, None, false);
             let count = self.own_generic_count(definition) as u32;
             self.hir.ty_ctxt().set_generic_count(adt, count);
@@ -2630,7 +2745,8 @@ impl Lowering<'_> {
         let adt = self.hir.ty_ctxt().push_adt(definition, name, AdtKind::Enum);
         self.hir.insert_adt(definition, adt);
         self.enum_items.push((self.item_ref(item_id), definition));
-        if let ItemKind::Enum(declaration) = &self.ast.item(item_id).kind {
+        let item = self.ast.item(item_id).clone();
+        if let ItemKind::Enum(declaration) = &item.kind {
             self.register_generics(definition, &declaration.generics, None, false);
             let count = self.own_generic_count(definition) as u32;
             self.hir.ty_ctxt().set_generic_count(adt, count);

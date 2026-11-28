@@ -706,6 +706,7 @@ fn non_enum_variant_prefix(
         }
         crate::module::ItemClass::NominalType
         | crate::module::ItemClass::Trait
+        | crate::module::ItemClass::Macro
         | crate::module::ItemClass::Value => {
             dcx.error(format!(
                 "`{}` is not an enum, so it has no variants",
