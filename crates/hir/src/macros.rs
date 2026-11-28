@@ -8,7 +8,7 @@
 
 use seal_ast::MacroKind;
 use seal_def::DefId;
-use seal_expand::{DefSiteId, MacroDefinition};
+use seal_expand::{DefSiteId, MacroDefinition, MarkId, TraceId};
 use seal_hash::FxHashMap;
 use seal_span::FileId;
 
@@ -44,3 +44,24 @@ impl MacroDef {
 
 /// Every compiled macro definition, keyed by definition.
 pub(crate) type MacroTable = FxHashMap<DefId, MacroDef>;
+
+/// One completed expansion, in the order it ran.
+///
+/// The record is what lets a tool answer "where did this come from": the call
+/// site, the definition, the mark and syntax context the body carries, and the
+/// trace identifier the engine allocated for it.
+#[derive(Clone, Copy, Debug)]
+pub struct ExpansionRecord {
+    /// The macro that produced the tokens.
+    pub definition: DefId,
+    /// The span of the call that triggered it.
+    pub call_span: seal_span::Span,
+    /// The context every template token carries.
+    pub ctx: seal_symbol::SyntaxContextId,
+    /// The mark allocated for this expansion.
+    pub mark: MarkId,
+    /// The trace identifier of this expansion.
+    pub trace: TraceId,
+    /// What the call produced.
+    pub kind: MacroKind,
+}

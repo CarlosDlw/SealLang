@@ -146,6 +146,14 @@ impl<'a> Lowering<'a> {
                 return None;
             }
         };
+        self.hir.push_expansion(crate::ExpansionRecord {
+            definition,
+            call_span: call.span,
+            ctx: expansion.ctx,
+            mark: expansion.mark,
+            trace: expansion.trace,
+            kind: expected,
+        });
         Some(parse_fragment(
             FragmentKind::of_macro(expected),
             &expansion.tokens,

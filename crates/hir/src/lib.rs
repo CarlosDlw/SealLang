@@ -64,7 +64,7 @@ pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
 pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
 pub use generics::InherentImpl;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
-pub use macros::MacroDef;
+pub use macros::{ExpansionRecord, MacroDef};
 pub use module::{
     ApiTable, ImportBinding, ImportTable, ImportTarget, ModuleData, ModuleFragment, ModulePath,
     Namespace, PackageData, PackageDependency, PackagePlan, PackagePlanDependency,
@@ -176,6 +176,8 @@ pub struct Hir {
     extern_structs: Vec<AdtId>,
     /// Compiled declarative macros, keyed by definition.
     macro_defs: macros::MacroTable,
+    /// Completed expansions, in call order.
+    expansions: Vec<macros::ExpansionRecord>,
     closures: FxHashMap<DefId, ClosureDef>,
     closure_adt: FxHashMap<AdtId, DefId>,
     packages: IndexVec<PackageId, module::PackageData>,
@@ -949,6 +951,26 @@ impl Hir {
         self.macro_defs.insert(def, macro_def);
     }
 
+    /// Records one completed expansion.
+    pub(crate) fn push_expansion(&mut self, record: macros::ExpansionRecord) {
+        self.expansions.push(record);
+    }
+
+    /// Returns every expansion that ran, in call order.
+    pub fn expansions(&self) -> &[macros::ExpansionRecord] {
+        &self.expansions
+    }
+
+    /// Returns the expansions a definition produced.
+    pub fn expansions_of(
+        &self,
+        definition: DefId,
+    ) -> impl Iterator<Item = &macros::ExpansionRecord> {
+        self.expansions
+            .iter()
+            .filter(move |record| record.definition == definition)
+    }
+
     /// Returns the external declaration for `def`, if it is an external function.
     pub fn extern_function(&self, def: DefId) -> Option<&extern_decl::ExternFunction> {
         self.extern_functions.get(&def)
@@ -1199,6 +1221,7 @@ impl Hir {
             link_directives: Vec::new(),
             extern_structs: Vec::new(),
             macro_defs: FxHashMap::default(),
+            expansions: Vec::new(),
             closures: FxHashMap::default(),
             closure_adt: FxHashMap::default(),
             packages: IndexVec::new(),

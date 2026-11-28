@@ -8,6 +8,8 @@
 
 use crate::{ExprKind, PatternKind, Res, StmtKind};
 
+use seal_ast::MacroKind;
+
 use super::support::{Fixture, PackageSpec, function, lower_clean, path_res, tail};
 
 fn first_let(hir: &crate::Hir, body: &crate::Body) -> crate::HirStmtId {
@@ -201,6 +203,24 @@ fn a_pattern_binding_from_a_template_is_private_to_it() {
         arm_binding, caller_binding,
         "the template binding must not be the caller's binding"
     );
+}
+
+#[test]
+fn an_expansion_is_recorded_with_its_context_and_trace() {
+    let (fixture, hir) =
+        lower_clean("macro one -> expr { () => 1 }\nfunc main() -> i32 { one!() }");
+
+    assert_eq!(hir.expansions().len(), 1, "one call, one expansion");
+    let record = hir.expansions()[0];
+    assert_eq!(record.kind, MacroKind::Expr);
+    assert_ne!(
+        record.ctx,
+        seal_symbol::SyntaxContextId::ROOT,
+        "template tokens carry the definition's context"
+    );
+    assert_eq!(hir.expansions_of(record.definition).count(), 1);
+    let (_, main) = function(&fixture, &hir, "main");
+    assert!(matches!(hir.expr(tail(&hir, main)).kind, ExprKind::Lit(_)));
 }
 
 #[test]
