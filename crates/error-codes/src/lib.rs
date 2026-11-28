@@ -1941,7 +1941,8 @@ pub const E2210: ErrorCode = ErrorCode {
     explanation: "\
 Rules are tried in order and the first match wins, so two rules with the same
 matcher make the second unreachable: every call that reaches it would already
-have been accepted by the first. Capture names do not make rules different.\n\nRemove the duplicate, or change one matcher so the rules accept different input.",
+have been accepted by the first. Capture names do not make rules different, so
+`($a:expr) => 1; ($b:expr) => 2;` declares the same matcher twice.\n\nRemove the duplicate, or change one matcher so the rules accept different input.",
 };
 
 /// No rule of a macro matched the call.
@@ -1977,7 +1978,9 @@ pub const E2222: ErrorCode = ErrorCode {
 The call's argument tokens must match one rule's matcher exactly, including
 delimiters and trailing tokens. When no rule matches, the diagnostic reports the
 rules that made the most progress and the token where each stopped, because a
-generic \"did not match\" would hide which literal or capture shape is wrong.\n\nCompare the argument against the matcher: a missing comma, an extra token, or a
+generic \"did not match\" would hide which literal or capture shape is wrong. For
+example, `($a:expr, $b:expr) => ...` rejects `add(1)`, because the comma and the
+second expression are missing.\n\nCompare the argument against the matcher: a missing comma, an extra token, or a
 fragment that does not parse as the declared capture kind is the usual cause.",
 };
 
@@ -2001,7 +2004,8 @@ pub const E2224: ErrorCode = ErrorCode {
 Macro calls may expand other macros, but the compiler bounds the nesting so a
 recursive macro cannot exhaust the process stack. The limit is 128 nested
 expansions per top-level call. A macro that recurses on a shrinking token list
-reaches its base case long before the limit.\n\nSimplify the macro, or add a rule for the smallest input so recursion stops.",
+reaches its base case long before the limit; `count!($($token)* x)` grows the
+argument on every call and reaches it instead.\n\nSimplify the macro, or add a rule for the smallest input so recursion stops.",
 };
 
 /// Expansion exceeded a budget.
@@ -2012,7 +2016,8 @@ pub const E2225: ErrorCode = ErrorCode {
 Expansion is bounded by the number of emitted tokens and the number of matcher
 steps, so a macro cannot make the compiler do unbounded work. The budget is
 shared by nested calls of one top-level expansion and is far larger than any
-reasonable rule needs.\n\nReduce the amount of generated code, or replace a pattern that backtracks
+reasonable rule needs. A rule that duplicates its input, such as
+`grow!($($token)* $($token)*)`, doubles the emitted tokens on every call.\n\nReduce the amount of generated code, or replace a pattern that backtracks
 exponentially with one that consumes tokens deterministically.",
 };
 
@@ -2024,7 +2029,9 @@ pub const E2226: ErrorCode = ErrorCode {
 An item macro that generates a call to itself with the same arguments, directly
 or through other macros, expands forever. The compiler detects a repeated macro
 and argument pair on the expansion stack and reports the chain. It also bounds
-the number of generation rounds.\n\nAdd a rule that consumes part of the input, or generate a different macro whose
+the number of generation rounds. For example, `first!()` expanding to `second!()`
+which expands back to `first!()` with the same arguments never reaches a base
+case.\n\nAdd a rule that consumes part of the input, or generate a different macro whose
 call has different arguments.",
 };
 
@@ -2103,7 +2110,8 @@ pub const E2243: ErrorCode = ErrorCode {
     explanation: "\
 The module tree is built from source before any item call expands. A module
 produced by a call would have no module identifier, and every path that names it
-would resolve against a tree that does not contain it.\n\nDeclare the module in source and let the call generate its items, or generate
+would resolve against a tree that does not contain it, so a call cannot spell
+`module child;` in its template.\n\nDeclare the module in source and let the call generate its items, or generate
 the items in the invoking module.",
 };
 
@@ -6410,5 +6418,89 @@ mod tests {
                 "E0010", "E0011", "E0012", "E0013",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod explain {
+    use crate::{ALL, explain};
+
+    /// Every code the declarative macro surface can emit.
+    const MACRO_CODES: &[&str] = &[
+        "E1018", "E1019", "E1020", "E2200", "E2201", "E2202", "E2203", "E2204", "E2205", "E2206",
+        "E2207", "E2208", "E2209", "E2210", "E2220", "E2221", "E2222", "E2223", "E2224", "E2225",
+        "E2226", "E2228", "E2240", "E2241", "E2242", "E2243",
+    ];
+
+    #[test]
+    fn every_macro_code_has_an_entry() {
+        for code in MACRO_CODES {
+            let text = explain(code).unwrap_or_else(|| panic!("{code} has no entry"));
+            assert!(
+                text.len() > 120,
+                "{code} needs a real explanation, got {text}"
+            );
+            assert!(text.contains('`'), "{code} shows no example");
+            let paragraphs: Vec<&str> = text.trim_end().split("\n\n").collect();
+            assert!(
+                paragraphs.len() >= 3,
+                "{code} separates the title, the cause, and the fix: {text}"
+            );
+            let fix = paragraphs.last().copied().unwrap_or_default();
+            assert!(
+                fix.split_whitespace().count() >= 6,
+                "{code} states a fix in a whole sentence: {fix}"
+            );
+        }
+    }
+
+    #[test]
+    fn e2222_entry_has_an_example() {
+        let text = explain("E2222").expect("the code is registered");
+        assert!(
+            text.contains("`($a:expr, $b:expr) => ...`"),
+            "the entry shows a matcher and a call: {text}"
+        );
+        assert!(
+            text.contains("`add(1)`"),
+            "the entry shows the rejected call: {text}"
+        );
+    }
+
+    #[test]
+    fn e2243_entry_explains_the_workaround() {
+        let text = explain("E2243").expect("the code is registered");
+        assert!(
+            text.contains("Declare the module in source"),
+            "the entry names the fix: {text}"
+        );
+        assert!(
+            text.contains("the items in the invoking module"),
+            "the entry offers the alternative: {text}"
+        );
+        assert!(
+            text.contains("`module child;`"),
+            "the entry shows what a template cannot spell: {text}"
+        );
+    }
+
+    #[test]
+    fn the_e2_range_is_allocated_in_order() {
+        let codes: Vec<&str> = ALL.iter().map(|entry| entry.code()).collect();
+        let mut sorted = codes.clone();
+        sorted.sort_unstable();
+        assert_eq!(codes, sorted, "`ALL` stays sorted by code");
+
+        let e2: Vec<&str> = codes
+            .iter()
+            .copied()
+            .filter(|code| code.starts_with("E2"))
+            .collect();
+        for code in MACRO_CODES.iter().filter(|code| code.starts_with("E2")) {
+            assert!(
+                e2.contains(code),
+                "{code} is registered inside the E2 range"
+            );
+        }
     }
 }

@@ -124,6 +124,46 @@ impl<W: Write + Send> Emitter for JsonEmitter<W> {
             write_json_string(&mut line, help);
         }
         line.push(']');
+        line.push_str(",\"expansion\":");
+        match diagnostic.expansion() {
+            Some(expansion) => {
+                let _ = write!(
+                    line,
+                    "{{\"rule\":{},\"mark\":{},\"parent\":",
+                    expansion.rule, expansion.mark
+                );
+                match expansion.parent {
+                    Some(parent) => {
+                        let _ = write!(line, "{parent}");
+                    }
+                    None => line.push_str("null"),
+                }
+                line.push_str(",\"call_site\":{");
+                match source_map.snippet(expansion.call_site) {
+                    Some(snippet) => {
+                        let range = snippet.range();
+                        line.push_str("\"file\":");
+                        write_json_string(
+                            &mut line,
+                            &source_map
+                                .file_of(expansion.call_site)
+                                .and_then(|id| source_map.display_name(id))
+                                .unwrap_or_default(),
+                        );
+                        let _ = write!(
+                            line,
+                            ",\"byte_start\":{},\"byte_end\":{}",
+                            range.start, range.end
+                        );
+                    }
+                    None => {
+                        line.push_str("\"file\":null,\"byte_start\":null,\"byte_end\":null");
+                    }
+                }
+                line.push_str("}}");
+            }
+            None => line.push_str("null"),
+        }
         line.push_str(",\"suggestions\":[");
         for (index, suggestion) in diagnostic.suggestions().iter().enumerate() {
             if index > 0 {
@@ -171,46 +211,6 @@ impl<W: Write + Send> Emitter for JsonEmitter<W> {
             line.push_str("]}");
         }
         line.push(']');
-        line.push_str(",\"expansion\":");
-        match diagnostic.expansion() {
-            Some(expansion) => {
-                let _ = write!(
-                    line,
-                    "{{\"rule\":{},\"mark\":{},\"parent\":",
-                    expansion.rule, expansion.mark
-                );
-                match expansion.parent {
-                    Some(parent) => {
-                        let _ = write!(line, "{parent}");
-                    }
-                    None => line.push_str("null"),
-                }
-                line.push_str(",\"call_site\":{");
-                match source_map.snippet(expansion.call_site) {
-                    Some(snippet) => {
-                        let range = snippet.range();
-                        line.push_str("\"file\":");
-                        write_json_string(
-                            &mut line,
-                            &source_map
-                                .file_of(expansion.call_site)
-                                .and_then(|id| source_map.display_name(id))
-                                .unwrap_or_default(),
-                        );
-                        let _ = write!(
-                            line,
-                            ",\"byte_start\":{},\"byte_end\":{}",
-                            range.start, range.end
-                        );
-                    }
-                    None => {
-                        line.push_str("\"file\":null,\"byte_start\":null,\"byte_end\":null");
-                    }
-                }
-                line.push_str("}}");
-            }
-            None => line.push_str("null"),
-        }
         line.push_str("}\n");
         self.writer.write_all(line.as_bytes())?;
         self.writer.flush()

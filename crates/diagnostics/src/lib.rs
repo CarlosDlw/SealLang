@@ -34,4 +34,7 @@ pub use emitter::{
     ColorChoice, Emitter, JsonEmitter, RichEmitter, SCHEMA_VERSION, SilentEmitter, should_use_color,
 };
 pub use level::Level;
-pub use lint::{ALL_WARNINGS, DEPRECATED, KNOWN_LINTS, LintLevel, UNUSED_IMPORT, known_lint};
+pub use lint::{
+    ALL_LINTS, ALL_WARNINGS, DEPRECATED, KNOWN_LINTS, LintDocs, LintLevel, UNREACHABLE_MACRO_RULE,
+    UNUSED_IMPORT, UNUSED_MACRO_CAPTURE, explain_lint, known_lint,
+};

@@ -8,12 +8,18 @@ use seal_version::LanguageVersion;
 
 /// Prints the explanation for `code` and reports success.
 pub(crate) fn explain(code: &str) -> Result<ExitCode, String> {
-    match seal_error_codes::explain(code) {
+    if let Some(explanation) = seal_error_codes::explain(code) {
+        print!("{explanation}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    // A lint is a named policy rather than a code, so it lives in the
+    // diagnostics registry; one command explains both.
+    match seal_diagnostics::explain_lint(code) {
         Some(explanation) => {
             print!("{explanation}");
             Ok(ExitCode::SUCCESS)
         }
-        None => Err(format!("unknown error code `{code}`")),
+        None => Err(format!("unknown error code or lint `{code}`")),
     }
 }
 

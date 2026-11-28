@@ -285,3 +285,22 @@ fn usage_errors_exit_with_status_two() {
         );
     }
 }
+
+#[test]
+fn explain_covers_macro_codes_and_lints() {
+    for (name, fragment) in [
+        ("E2243", "Declare the module in source"),
+        ("unused_macro_capture", "never splices"),
+        ("unreachable_macro_rule", "first match wins"),
+    ] {
+        let output = sealc(&["explain", name]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let text = stdout(&output);
+        assert!(
+            text.contains(fragment),
+            "explain {name} is missing {fragment:?}: {text}"
+        );
+    }
+    let unknown = sealc(&["explain", "E7777"]);
+    assert!(!unknown.status.success(), "an unknown name fails");
+}
