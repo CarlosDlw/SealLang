@@ -21,6 +21,7 @@ mod drop_impls;
 mod dyn_types;
 mod enums;
 mod examples;
+mod facade;
 mod fixed_point;
 mod fn_traits;
 mod for_loop;

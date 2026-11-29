@@ -11,9 +11,10 @@
 //! them.
 
 use seal_def::DefId;
+use seal_hash::FxHashMap;
 
 use super::{ItemRef, Lowering};
-use crate::Hir;
+use crate::{BodyId, Hir};
 
 /// One body the header phase found and the body phase lowers.
 ///
@@ -43,20 +44,69 @@ pub(super) enum BodyRequestKind {
 
 /// One lowering pass after its header phase.
 ///
-/// The value borrows every tree and context the pass lowers against, so a body
-/// cannot be lowered after its source is dropped.
-pub(super) struct PackageHeaders<'a> {
+/// The value holds every declaration, signature, and module table of the
+/// package, plus one request per body it found. [`lower_body`](Self::lower_body)
+/// lowers a body on demand, [`hir`](Self::hir) reads the tree built so far, and
+/// [`finish`](Self::finish) lowers the rest and runs the checks that read them.
+///
+/// It borrows the trees and the contexts the pass lowers against, so the source
+/// has to outlive it: a body cannot be lowered after its file is dropped.
+pub struct PackageHeaders<'a> {
     lowering: Lowering<'a>,
     requests: Vec<BodyRequest>,
+    /// Where each owner's request sits in `requests`.
+    request_index: FxHashMap<DefId, usize>,
 }
 
 impl<'a> PackageHeaders<'a> {
     pub(super) fn new(lowering: Lowering<'a>, requests: Vec<BodyRequest>) -> Self {
-        Self { lowering, requests }
+        let request_index = requests
+            .iter()
+            .enumerate()
+            .map(|(index, request)| (request.owner, index))
+            .collect();
+        Self {
+            lowering,
+            requests,
+            request_index,
+        }
     }
 
-    /// Lowers every body and then the passes that read them.
-    pub(super) fn finish(mut self) -> Hir {
+    /// Returns the tree built so far.
+    ///
+    /// After the header phase it holds every declaration, signature, type, and
+    /// module table of the package, and no body. A body appears only when it has
+    /// been lowered, and the public API table stays empty until
+    /// [`finish`](Self::finish), because validating a public const or static
+    /// reads its declared type from its body.
+    pub fn hir(&self) -> &Hir {
+        &self.lowering.hir
+    }
+
+    /// Lowers the body owned by `owner` and returns its id.
+    ///
+    /// Returns `None` when the owner has no independently lowerable body: a
+    /// closure, a local static, an extern function, a trait method without a
+    /// default body, or a definition the pass did not lower. A closure and a
+    /// local static belong to the body that creates them, because their capture
+    /// context is that body's frame.
+    ///
+    /// A second call for the same owner returns the existing body instead of
+    /// lowering it again.
+    pub fn lower_body(&mut self, owner: DefId) -> Option<BodyId> {
+        let index = *self.request_index.get(&owner)?;
+        let request = self.requests[index];
+        self.lowering.lower_owner(request);
+        self.lowering.hir.body_id_of(owner)
+    }
+
+    /// Lowers every body that is not lowered yet, then the passes that read
+    /// them, and returns the finished tree.
+    ///
+    /// This is the whole-package path: `lower_package` is exactly this call.
+    /// Lowering bodies on demand first is allowed, but the ids of those bodies
+    /// then follow the order they were requested in.
+    pub fn finish(mut self) -> Hir {
         for request in self.requests.iter().copied() {
             self.lowering.lower_owner(request);
         }

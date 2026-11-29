@@ -65,6 +65,7 @@ pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
 pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
 pub use generics::InherentImpl;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
+pub use lower::PackageHeaders;
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
 pub use module::{
     ApiTable, ImportBinding, ImportTable, ImportTarget, ModuleData, ModuleFragment, ModulePath,
@@ -1288,7 +1289,41 @@ pub fn lower_package(
     interner: &Interner,
     c_abi: CAbiProperties,
 ) -> Hir {
-    lower::lower_package(plan, asts, dcx, interner, TyCtxt::with_c_abi(c_abi))
+    lower_package_headers(plan, asts, dcx, interner, c_abi).finish()
+}
+
+/// Lowers every file of a package plan into the header phase of one HIR.
+///
+/// The returned value holds every declaration, signature, type, and module table
+/// of the package, plus one request per body it found, and it borrows the trees
+/// and contexts it lowers against. [`PackageHeaders::lower_body`] lowers a body
+/// on demand, [`PackageHeaders::hir`] reads the tree built so far, and
+/// [`PackageHeaders::finish`] lowers the rest, runs the checks that need them,
+/// and returns the tree. [`lower_package`] is that last call.
+pub fn lower_package_headers<'a>(
+    plan: &PackagePlan,
+    asts: &'a [(FileId, Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    c_abi: CAbiProperties,
+) -> PackageHeaders<'a> {
+    lower::lower_package_headers(plan, asts, dcx, interner, TyCtxt::with_c_abi(c_abi))
+}
+
+/// Lowers a package plan into the header phase of an existing type arena.
+///
+/// The arena contract is the one [`lower_package_in_arena`] documents: a caller
+/// may reuse a `TyCtxt` only for a recomputation of the same unit, and only when
+/// the declarations permit reusing the cached bodies.
+pub fn lower_package_headers_in_arena<'a>(
+    plan: &PackagePlan,
+    asts: &'a [(FileId, Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    ty_ctxt: TyCtxt,
+) -> PackageHeaders<'a> {
+    ty_ctxt.reset_hir_registries();
+    lower::lower_package_headers(plan, asts, dcx, interner, ty_ctxt)
 }
 
 /// Lowers a package plan into an existing type arena.

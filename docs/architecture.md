@@ -198,6 +198,21 @@ the finished frame is handed to `Hir` once its root block exists, and the body
 takes the id it is stored under so a consumer can key its own tables the same
 way.
 
+Lowering is published in two phases. `lower_package_headers` runs every pass
+that does not read a body (item collection, item-call expansion, signatures,
+aggregates, and the validation that only needs declarations) and returns
+`PackageHeaders`, which holds the tree and one request per body.
+`PackageHeaders::lower_body(owner)` lowers a single body into that tree,
+`PackageHeaders::hir` reads what exists, and `PackageHeaders::finish` lowers the
+remaining bodies and the passes that read them (`validate_api`,
+`validate_dyn_types`, `finish_imports`) in the order the compiler has always
+used. `lower_package` is `lower_package_headers(...).finish()`, so both paths
+run one lowering and the batch tree keeps its body order. An owner is lowerable
+alone only when nothing outside it defines its context: a closure and a local
+static belong to the body that creates them. The public API table is produced by
+`finish` because validating a public const or static reads its declared type
+from its body.
+
 Imports resolve before lowering bodies. A `use` path is absolute: it starts at
 the package root (`root`), at a top-level module, or at a dependency alias,
 followed by module segments and one item, module, or enum variant. Groups

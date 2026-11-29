@@ -204,6 +204,25 @@ impl Fixture {
     }
 
     fn lower_package_exposing_with_cfg(&self, exposed: &[&str], cfg: crate::CfgEnvironment) -> Hir {
+        let (mut plan, asts) = self.package_plan(exposed);
+        plan.packages[0].cfg = cfg;
+        crate::lower_package(
+            &plan,
+            &asts,
+            &self.dcx,
+            &self.interner,
+            seal_ty::CAbiProperties::default(),
+        )
+    }
+
+    /// Builds the fixture's single-package plan and parses every file.
+    ///
+    /// The header facade borrows both, so a test that lowers bodies one at a
+    /// time keeps them alive instead of letting the fixture lower every body.
+    pub(crate) fn package_plan(
+        &self,
+        exposed: &[&str],
+    ) -> (crate::PackagePlan, Vec<(seal_span::FileId, Ast)>) {
         let mut asts = Vec::with_capacity(self.files.len());
         for id in &self.files {
             let file = self.map.file(*id).expect("registered file exists");
@@ -226,14 +245,7 @@ impl Fixture {
                 primary: index == 0,
             })
             .collect();
-        plan.packages[0].cfg = cfg;
-        crate::lower_package(
-            &plan,
-            &asts,
-            &self.dcx,
-            &self.interner,
-            seal_ty::CAbiProperties::default(),
-        )
+        (plan, asts)
     }
 
     /// Lowers every package in plan order.

@@ -177,6 +177,8 @@ mod unions;
 mod values;
 mod wrappers;
 
+pub use headers::PackageHeaders;
+
 pub(crate) use closure::CaptureContext;
 pub(crate) use types::intern_primitives;
 
@@ -257,7 +259,7 @@ pub(crate) fn lower_ast(
     let name = interner.intern("main");
     let plan = crate::module::PackagePlan::single(name, file);
     let asts = [(file, ast)];
-    lower_plan(&plan, &asts, dcx, interner, TyCtxt::with_c_abi(c_abi))
+    lower_plan(&plan, &asts, dcx, interner, TyCtxt::with_c_abi(c_abi)).finish()
 }
 
 /// Lowers every file of a package plan into one HIR.
@@ -268,17 +270,28 @@ pub(crate) fn lower_package(
     interner: &Interner,
     ty_ctxt: TyCtxt,
 ) -> Hir {
-    let views: Vec<(FileId, &Ast)> = asts.iter().map(|(file, ast)| (*file, ast)).collect();
+    lower_package_headers(plan, asts, dcx, interner, ty_ctxt).finish()
+}
+
+/// Lowers every file of a package plan into its header phase.
+pub(crate) fn lower_package_headers<'a>(
+    plan: &crate::module::PackagePlan,
+    asts: &'a [(FileId, Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    ty_ctxt: TyCtxt,
+) -> headers::PackageHeaders<'a> {
+    let views: Vec<(FileId, &'a Ast)> = asts.iter().map(|(file, ast)| (*file, ast)).collect();
     lower_plan(plan, &views, dcx, interner, ty_ctxt)
 }
 
-fn lower_plan(
+fn lower_plan<'a>(
     plan: &crate::module::PackagePlan,
-    asts: &[(FileId, &Ast)],
-    dcx: &DiagCtxt,
-    interner: &Interner,
+    asts: &[(FileId, &'a Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
     ty_ctxt: TyCtxt,
-) -> Hir {
+) -> headers::PackageHeaders<'a> {
     crate::cfg::validate_env(plan, asts, dcx, interner);
     let mut graph = crate::module::ModuleGraph::build(plan, asts, dcx, interner);
     reexports::resolve_reexports(&mut graph, asts, dcx, interner);
@@ -304,9 +317,7 @@ fn lower_plan(
             }
         })
         .collect();
-    Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt)
-        .lower_headers()
-        .finish()
+    Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt).lower_headers()
 }
 
 /// One lowering pass over every file of a package plan.
