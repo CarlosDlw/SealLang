@@ -52,12 +52,14 @@ pub struct Body {
     /// placeholder: its real type comes from the expected signature, which only
     /// type checking knows.
     pub params: Vec<ParamData>,
-    /// The root block.
+    /// The root block, which is one of this body's blocks.
     pub root: HirBlockId,
-    /// The patterns this body owns.
+    /// The blocks this body owns.
     ///
     /// A body owns its nodes: the ids are indices into this body's arena, so
     /// another body neither renumbers them nor can reach them.
+    blocks: IndexVec<HirBlockId, Block>,
+    /// The patterns this body owns.
     patterns: IndexVec<HirPatternId, Pattern>,
     /// The statements this body owns.
     stmts: IndexVec<HirStmtId, Stmt>,
@@ -79,9 +81,29 @@ impl Body {
             is_unsafe: false,
             params: Vec::new(),
             root: HirBlockId::from_usize(0),
+            blocks: IndexVec::new(),
             patterns: IndexVec::new(),
             stmts: IndexVec::new(),
         }
+    }
+
+    /// Returns one of this body's blocks.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` belongs to another body.
+    pub fn block(&self, id: HirBlockId) -> &Block {
+        &self.blocks[id]
+    }
+
+    /// Returns every block this body owns.
+    pub fn blocks(&self) -> &IndexVec<HirBlockId, Block> {
+        &self.blocks
+    }
+
+    /// Appends one block to this body and returns its id.
+    pub(crate) fn push_block(&mut self, block: Block) -> HirBlockId {
+        self.blocks.push(block)
     }
 
     /// Returns one of this body's patterns.

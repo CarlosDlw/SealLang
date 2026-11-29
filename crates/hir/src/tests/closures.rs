@@ -11,7 +11,7 @@ use super::support::{
 
 /// Returns the first closure stored by a `let` in `body`.
 fn closure_binding(hir: &Hir, body: &crate::Body) -> (DefId, Vec<CaptureDef>) {
-    let statements = hir.block(body.root).statements.clone();
+    let statements = body.block(body.root).statements.clone();
     for statement in statements {
         let StmtKind::Let {
             init: Some(init), ..
@@ -55,7 +55,7 @@ fn a_closure_without_captures_has_an_empty_environment() {
     assert!(closure_body.params.is_empty());
     assert_eq!(closure_body.ret, None);
     assert!(matches!(
-        &hir.expr(tail(&hir, closure_body)).kind,
+        &hir.expr(tail(closure_body)).kind,
         ExprKind::Lit(_)
     ));
 
@@ -80,7 +80,7 @@ fn a_captured_local_becomes_one_environment_field() {
     let (fixture, hir) = lower_clean("func main() -> i32 { let x = 1; let f = |y: i32| x + y; x }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let x = let_binding(body, hir.block(body.root).statements[0]);
+    let x = let_binding(body, body.block(body.root).statements[0]);
     let (closure, captures) = closure_binding(&hir, body);
 
     assert_eq!(captures.len(), 1);
@@ -109,7 +109,7 @@ fn a_captured_local_becomes_one_environment_field() {
         DefKind::Param
     );
 
-    let ExprKind::Binary { lhs, .. } = hir.expr(tail(&hir, closure_body)).kind.clone() else {
+    let ExprKind::Binary { lhs, .. } = hir.expr(tail(closure_body)).kind.clone() else {
         panic!("expected a binary body");
     };
     let ExprKind::Capture {
@@ -132,7 +132,7 @@ fn captures_follow_first_mention_and_deduplicate() {
     let (fixture, hir) = lower_clean("func main() { let a = 1; let b = 2; let f = || b + a + b; }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let statements = &hir.block(body.root).statements;
+    let statements = &body.block(body.root).statements;
     let a = let_binding(body, statements[0]);
     let b = let_binding(body, statements[1]);
 
@@ -148,7 +148,7 @@ fn an_enclosing_closure_capture_uses_the_outer_source() {
         lower_clean("func main() { let x = 1; let f = |p: i32| |q: i32| x + p + q; }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let x = let_binding(body, hir.block(body.root).statements[0]);
+    let x = let_binding(body, body.block(body.root).statements[0]);
     let (outer, outer_captures) = closure_binding(&hir, body);
 
     // The outer closure carries the value its nested closure needs, even though
@@ -159,7 +159,7 @@ fn an_enclosing_closure_capture_uses_the_outer_source() {
 
     let outer_body = hir.body_of(outer).expect("the outer closure owns a body");
     let p = outer_body.params[0].def;
-    let (inner, inner_captures) = closure_expr(&hir, tail(&hir, outer_body));
+    let (inner, inner_captures) = closure_expr(&hir, tail(outer_body));
     assert_eq!(inner_captures.len(), 2);
     assert_eq!(inner_captures[0].origin, x);
     assert_eq!(inner_captures[0].source, CaptureSource::Outer(0));
@@ -179,13 +179,13 @@ fn a_nested_closure_propagates_through_each_environment() {
     let (fixture, hir) = lower_clean("func main() { let x = 1; let f = |p: i32| |q: i32| x + q; }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let x = let_binding(body, hir.block(body.root).statements[0]);
+    let x = let_binding(body, body.block(body.root).statements[0]);
     let (outer, outer_captures) = closure_binding(&hir, body);
     assert_eq!(outer_captures.len(), 1);
     assert_eq!(outer_captures[0].origin, x);
 
     let outer_body = hir.body_of(outer).expect("the outer closure owns a body");
-    let inner_captures = captures_of(&hir, tail(&hir, outer_body));
+    let inner_captures = captures_of(&hir, tail(outer_body));
     assert_eq!(inner_captures.len(), 1);
     assert_eq!(inner_captures[0].origin, x);
     assert_eq!(inner_captures[0].source, CaptureSource::Outer(0));
@@ -201,12 +201,12 @@ fn shadowing_inside_the_body_is_not_a_capture() {
     assert!(captures.is_empty());
 
     let closure_body = hir.body_of(closure).expect("the closure owns a body");
-    let ExprKind::Block(block) = hir.expr(tail(&hir, closure_body)).kind.clone() else {
+    let ExprKind::Block(block) = hir.expr(tail(closure_body)).kind.clone() else {
         panic!("expected a block body");
     };
-    let inner = let_binding(closure_body, hir.block(block).statements[0]);
+    let inner = let_binding(closure_body, closure_body.block(block).statements[0]);
     let ExprKind::Binary { lhs, .. } = hir
-        .expr(hir.block(block).tail.expect("block value"))
+        .expr(closure_body.block(block).tail.expect("block value"))
         .kind
         .clone()
     else {
@@ -247,7 +247,7 @@ fn constants_and_statics_are_not_captured() {
     );
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let x = let_binding(body, hir.block(body.root).statements[0]);
+    let x = let_binding(body, body.block(body.root).statements[0]);
     let (_, captures) = closure_binding(&hir, body);
     assert_eq!(captures.len(), 1);
     assert_eq!(captures[0].origin, x);
@@ -273,7 +273,7 @@ fn a_capture_supports_field_and_index_places() {
     );
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let statements = &hir.block(body.root).statements;
+    let statements = &body.block(body.root).statements;
 
     let ExprKind::Closure {
         closure: field_closure,
@@ -283,7 +283,7 @@ fn a_capture_supports_field_and_index_places() {
         panic!("expected a closure");
     };
     let field_body = hir.body_of(field_closure).expect("the closure owns a body");
-    let field_expr = tail(&hir, field_body);
+    let field_expr = tail(field_body);
     let place = hir.place(field_expr).expect("the field access is a place");
     assert_eq!(
         fixture.symbol(match place.projections()[0] {
@@ -310,7 +310,7 @@ fn a_capture_supports_field_and_index_places() {
         panic!("expected a closure");
     };
     let index_body = hir.body_of(index_closure).expect("the closure owns a body");
-    let index_expr = tail(&hir, index_body);
+    let index_expr = tail(index_body);
     let place = hir.place(index_expr).expect("the index is a place");
     assert!(matches!(place.projections(), [Projection::Index(_)]));
 }
@@ -324,7 +324,7 @@ fn a_capture_supports_tuple_field_places() {
     assert_eq!(captures.len(), 1);
 
     let closure_body = hir.body_of(closure).expect("the closure owns a body");
-    let tuple = tail(&hir, closure_body);
+    let tuple = tail(closure_body);
     let place = hir.place(tuple).expect("the tuple field is a place");
     assert!(matches!(place.projections(), [Projection::TupleField(0)]));
     assert_eq!(place.local_def(), captures[0].binding);
@@ -398,6 +398,6 @@ fn an_unused_expression_statement_of_a_closure_lowers() {
     let (fixture, hir) = lower_clean("func main() { || 1; }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = expr_statement(body, hir.block(body.root).statements[0]);
+    let expr = expr_statement(body, body.block(body.root).statements[0]);
     assert!(matches!(&hir.expr(expr).kind, ExprKind::Closure { .. }));
 }

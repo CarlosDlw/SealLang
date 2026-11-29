@@ -8,7 +8,7 @@ use super::support::{Fixture, check_clean, check_errors, function, tail};
 fn offset_of(source: &str) -> u64 {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "offset");
-    let query = tail(&hir, body);
+    let query = tail(body);
     let ExprKind::OffsetOf { ty, .. } = hir.expr(query).kind else {
         panic!("expected an offset query");
     };
@@ -63,7 +63,7 @@ fn a_generic_query_records_a_path_without_requiring_a_concrete_layout() {
          func offset<T>() -> usize { offset_of::<Pair<T>>(tail) }",
     );
     let (_, body) = function(&fixture, &hir, "offset");
-    assert_eq!(results.offset_path(tail(&hir, body)), Some(&[1][..]));
+    assert_eq!(results.offset_path(tail(body)), Some(&[1][..]));
 }
 
 #[test]

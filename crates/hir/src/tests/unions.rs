@@ -64,7 +64,7 @@ fn a_generic_union_substitutes_its_field_types() {
         adt: literal,
         fields,
         ..
-    } = hir.expr(tail(&hir, body)).kind.clone()
+    } = hir.expr(tail(body)).kind.clone()
     else {
         panic!("expected a union literal");
     };
@@ -80,7 +80,7 @@ fn a_union_literal_resolves_its_one_field() {
          func main() -> Value { Value { float: 1.5 } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Struct { fields, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+    let ExprKind::Struct { fields, .. } = hir.expr(tail(body)).kind.clone() else {
         panic!("expected a union literal");
     };
     assert_eq!(fields.len(), 1);
@@ -198,7 +198,7 @@ fn a_union_alias_constructs_the_underlying_union() {
          func main() -> Alias { Alias { integer: 1u32 } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Struct { adt, fields, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+    let ExprKind::Struct { adt, fields, .. } = hir.expr(tail(body)).kind.clone() else {
         panic!("expected a union literal through the alias");
     };
     assert_eq!(fixture.symbol(hir.definitions().name(adt)), "Value");

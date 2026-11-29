@@ -31,7 +31,7 @@ fn a_function_pointer_binding_calls_through_its_signature() {
          func main() -> i32 { let f: func(i32, i32) -> i32 = add; f(2, 3) }",
     );
     let (_, main) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, main)), "i32");
+    expect_ty(&hir, expr_ty(&results, tail(main)), "i32");
 
     let (_, ty) = function_value(&hir, &results);
     expect_ty(&hir, ty, "func(i32, i32) -> i32");
@@ -70,7 +70,7 @@ fn function_pointer_types_are_structural_across_positions() {
     }
 
     let (_, main) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, main)), "i32");
+    expect_ty(&hir, expr_ty(&results, tail(main)), "i32");
 }
 
 #[test]

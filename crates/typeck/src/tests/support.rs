@@ -362,12 +362,12 @@ pub(crate) fn function<'a>(fixture: &Fixture, hir: &'a Hir, name: &str) -> (DefI
     (definition, body)
 }
 
-pub(crate) fn statements<'a>(hir: &'a Hir, body: &Body) -> &'a [HirStmtId] {
-    &hir.block(body.root).statements
+pub(crate) fn statements(body: &Body) -> &[HirStmtId] {
+    &body.block(body.root).statements
 }
 
-pub(crate) fn tail(hir: &Hir, body: &Body) -> HirExprId {
-    hir.block(body.root)
+pub(crate) fn tail(body: &Body) -> HirExprId {
+    body.block(body.root)
         .tail
         .expect("block has a tail expression")
 }
@@ -388,7 +388,7 @@ pub(crate) fn let_binding(body: &Body, statement: HirStmtId) -> DefId {
 
 /// Returns the arms of the `match` expression in a function's tail position.
 pub(crate) fn match_arms<'a>(hir: &'a Hir, body: &Body) -> &'a [MatchArm] {
-    let expression = tail(hir, body);
+    let expression = tail(body);
     match &hir.expr(expression).kind {
         ExprKind::Match { arms, .. } => arms,
         other => panic!("expected a match expression, got {other:?}"),

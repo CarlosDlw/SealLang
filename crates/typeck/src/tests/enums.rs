@@ -11,11 +11,11 @@ fn a_variant_has_the_enum_type() {
          func main() -> Shape { let empty = Shape::Empty; Shape::Circle { radius: 1 } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(body, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "Shape");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Shape"
     );
 }
@@ -49,7 +49,7 @@ fn associated_functions_on_enums_return_the_enum_type() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Mode"
     );
 }
@@ -62,7 +62,7 @@ fn a_tuple_variant_has_the_enum_type() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Option"
     );
 }

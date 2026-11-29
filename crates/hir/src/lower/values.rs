@@ -143,7 +143,7 @@ impl Lowering<'_> {
         let ret = self.lower_type(ty);
         let value = self.lower_expr(init);
         let span = self.ast.expr(init).span;
-        let root = self.hir.push_block(Block {
+        let root = self.push_block(Block {
             statements: Vec::new(),
             tail: Some(value),
             span,

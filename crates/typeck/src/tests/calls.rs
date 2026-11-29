@@ -9,7 +9,7 @@ fn calls_use_the_declared_signature() {
          func main() -> i32 { add(1, 2) }",
     );
     let (_, main) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, main)), "i32");
+    expect_ty(&hir, expr_ty(&results, tail(main)), "i32");
 
     let (add, body) = function(&fixture, &hir, "add");
     let signature = results.signature(add).expect("add has a signature");

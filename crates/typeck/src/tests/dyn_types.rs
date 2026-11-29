@@ -1,6 +1,6 @@
 //! Trait-object coercions, reborrows, and dynamic method lookup.
 
-use seal_hir::{ExprKind, Hir, HirExprId, HirStmtId, StmtKind};
+use seal_hir::{ExprKind, HirExprId, HirStmtId, StmtKind};
 use seal_layout::VtableLayout;
 use seal_ty::RefKind;
 
@@ -21,8 +21,8 @@ struct Counter { value: i32 } \
 trait Bump { func bump(self: *mut Self); } \
 impl Bump for Counter { func bump(self: *mut Counter) { (*self).value += 1; } }";
 
-fn only_statement_expr(hir: &Hir, body: &seal_hir::Body) -> HirExprId {
-    expr_statement(body, statements(hir, body)[0])
+fn only_statement_expr(body: &seal_hir::Body) -> HirExprId {
+    expr_statement(body, statements(body)[0])
 }
 
 fn let_init(body: &seal_hir::Body, statement: HirStmtId) -> HirExprId {
@@ -39,7 +39,7 @@ fn shared_pointer_coerces_to_shared_dyn() {
     let source = format!("{SHAPE} func upcast(circle: *Circle) -> *dyn Shape {{ circle }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "upcast");
-    let value = tail(&hir, body);
+    let value = tail(body);
     let coercion = results.coercion(value).expect("the return coerces");
     let Coercion::TraitObject { source, target } = coercion else {
         panic!("expected a trait-object coercion");
@@ -55,7 +55,7 @@ fn exclusive_pointer_coerces_to_exclusive_dyn() {
         format!("{BUMP} func upcast(counter: *mut Counter) -> *mut dyn Bump {{ counter }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "upcast");
-    let value = tail(&hir, body);
+    let value = tail(body);
     let Some(Coercion::TraitObject { target, .. }) = results.coercion(value) else {
         panic!("expected a trait-object coercion");
     };
@@ -72,7 +72,7 @@ fn repeated_coercions_use_the_same_target_type() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "upcast");
-    let statements = statements(&hir, body);
+    let statements = statements(body);
     let first = let_init(body, statements[0]);
     let second = let_init(body, statements[1]);
     let Some(Coercion::TraitObject { target: a, .. }) = results.coercion(first) else {
@@ -132,12 +132,12 @@ fn coercion_works_in_if_and_match_arms() {
         then_branch,
         else_branch,
         ..
-    } = hir.expr(tail(&hir, body)).kind.clone()
+    } = hir.expr(tail(body)).kind.clone()
     else {
         panic!("expected an if");
     };
     for branch in [then_branch, else_branch.expect("the if has an else")] {
-        let value = hir.block(branch).tail.expect("the branch has a tail");
+        let value = body.block(branch).tail.expect("the branch has a tail");
         assert!(matches!(
             results.coercion(value),
             Some(Coercion::TraitObject { .. })
@@ -145,7 +145,7 @@ fn coercion_works_in_if_and_match_arms() {
     }
 
     let (_, body) = function(&fixture, &hir, "choose_match");
-    let ExprKind::Match { arms, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+    let ExprKind::Match { arms, .. } = hir.expr(tail(body)).kind.clone() else {
         panic!("expected a match");
     };
     for arm in arms {
@@ -161,7 +161,7 @@ fn generic_bound_coerces_to_a_trait_object() {
     let source = format!("{SHAPE} func upcast<T: Shape>(value: *T) -> *dyn Shape {{ value }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "upcast");
-    let value = tail(&hir, body);
+    let value = tail(body);
     assert!(matches!(
         results.coercion(value),
         Some(Coercion::TraitObject { .. })
@@ -174,7 +174,7 @@ fn mutability_is_preserved_by_coercion() {
         format!("{BUMP} func upcast(counter: *mut Counter) -> *mut dyn Bump {{ counter }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "upcast");
-    let Some(Coercion::TraitObject { target, .. }) = results.coercion(tail(&hir, body)) else {
+    let Some(Coercion::TraitObject { target, .. }) = results.coercion(tail(body)) else {
         panic!("the return coerces");
     };
     let (kind, pointee) = hir.ty_ctxt().ref_parts(target).expect("a pointer target");
@@ -234,7 +234,7 @@ fn a_method_call_through_an_object_binding_returns_the_bound_type() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "read");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "u8"
     );
 }
@@ -260,7 +260,7 @@ fn an_object_method_with_an_exclusive_receiver_and_a_projection_dispatches() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "read");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "u8"
     );
 }
@@ -280,7 +280,7 @@ fn a_supertrait_method_returning_a_self_projection_dispatches_through_dyn() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "read");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "u8"
     );
 }
@@ -447,7 +447,7 @@ fn inference_does_not_invent_a_trait_object() {
     let source = format!("{SHAPE} func f(circle: *Circle) {{ let value = circle; }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "f");
-    let statement = statements(&hir, body)[0];
+    let statement = statements(body)[0];
     assert_eq!(
         ty_text_with(
             &fixture,
@@ -463,7 +463,7 @@ fn shared_method_call_on_dyn() {
     let source = format!("{SHAPE} func area(object: *dyn Shape) -> i32 {{ object.area() }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "area");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let resolved = results.method(call).expect("the dynamic call is resolved");
     assert!(matches!(
         resolved.kind,
@@ -481,7 +481,7 @@ fn exclusive_method_call_on_mut_dyn() {
     let source = format!("{BUMP} func bump(object: *mut dyn Bump) {{ object.bump(); }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "bump");
-    let call = only_statement_expr(&hir, body);
+    let call = only_statement_expr(body);
     let resolved = results.method(call).expect("the dynamic call is resolved");
     assert!(matches!(
         resolved.kind,
@@ -508,7 +508,7 @@ fn supertrait_method_call_on_dyn() {
         func read(value: *dyn Leaf) -> i32 { value.root() }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "read");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let resolved = results
         .method(call)
         .expect("the supertrait method resolves");
@@ -556,7 +556,7 @@ fn principal_method_wins_over_a_supertrait_method() {
         .expect("Root::name exists");
     let (_, body) = function(&fixture, &hir, "read");
     let resolved = results
-        .method(tail(&hir, body))
+        .method(tail(body))
         .expect("the dynamic call resolves");
     let MethodKind::Dynamic {
         method,
@@ -604,7 +604,7 @@ fn mut_dyn_reborrows_shared_for_a_shared_method() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "area");
     let resolved = results
-        .method(tail(&hir, body))
+        .method(tail(body))
         .expect("the dynamic call resolves");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::SharedReborrow);
 }
@@ -617,7 +617,7 @@ fn shared_reborrow_of_mut_dyn_is_allowed() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
-    let statement = statements(&hir, body)[0];
+    let statement = statements(body)[0];
     let borrow = let_init(body, statement);
     assert_eq!(results.coercion(borrow), None);
     assert_eq!(
@@ -641,7 +641,7 @@ fn shared_reborrow_works_in_let_and_argument_position() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let ExprKind::Call { args, .. } = hir.expr(call).kind.clone() else {
         panic!("expected a call");
     };
@@ -658,7 +658,7 @@ fn method_call_through_explicit_deref() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "area");
     let resolved = results
-        .method(tail(&hir, body))
+        .method(tail(body))
         .expect("the dynamic call resolves");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::SharedBorrow);
 }
@@ -669,7 +669,7 @@ fn exclusive_method_call_through_explicit_deref() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "bump");
     let resolved = results
-        .method(only_statement_expr(&hir, body))
+        .method(only_statement_expr(body))
         .expect("the dynamic call resolves");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::ExclusiveBorrow);
 }
@@ -679,7 +679,7 @@ fn method_slot_matches_vtable_layout() {
     let source = format!("{SHAPE} func area(object: *dyn Shape) -> i32 {{ object.area() }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "area");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let ExprKind::MethodCall { receiver, .. } = hir.expr(call).kind.clone() else {
         panic!("expected a method call");
     };
@@ -709,14 +709,14 @@ fn a_default_method_stays_dispatchable_through_a_trait_object() {
         func twice(object: *dyn Shape) -> i32 { object.twice() }";
     let (fixture, hir, results) = check_clean(source);
     let (_, upcast) = function(&fixture, &hir, "upcast");
-    let value = tail(&hir, upcast);
+    let value = tail(upcast);
     assert!(matches!(
         results.coercion(value),
         Some(Coercion::TraitObject { .. })
     ));
     let (_, body) = function(&fixture, &hir, "twice");
     let resolved = results
-        .method(tail(&hir, body))
+        .method(tail(body))
         .expect("the default method dispatches dynamically");
     assert!(matches!(resolved.kind, MethodKind::Dynamic { .. }));
 }
@@ -726,7 +726,7 @@ fn dynamic_call_records_no_concrete_instance() {
     let source = format!("{SHAPE} func area(object: *dyn Shape) -> i32 {{ object.area() }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "area");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert!(results.method(call).is_some());
     assert!(results.instantiation(call).is_none());
 }

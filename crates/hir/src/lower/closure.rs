@@ -92,7 +92,7 @@ impl Lowering<'_> {
         let ret = ret.map(|ty| self.lower_type(ty));
         let value = self.lower_expr(body);
         let value_span = self.hir.expr(value).span;
-        let root = self.hir.push_block(Block {
+        let root = self.push_block(Block {
             statements: Vec::new(),
             tail: Some(value),
             span: value_span,

@@ -14,11 +14,11 @@ fn a_struct_literal_has_the_nominal_type_and_its_fields_are_checked() {
          func main() -> i32 { let p = Point { x: 1, y: 2 }; p.x }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(body, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "Point");
 
-    let field = tail(&hir, body);
+    let field = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, field)),
         "i32"
@@ -70,7 +70,7 @@ fn field_access_through_a_reference_autodereferences() {
     let (fixture, hir, results) =
         check_clean("struct Point { x: i32 } func f(p: *Point) -> i32 { p.x }");
     let (_, body) = function(&fixture, &hir, "f");
-    let field = tail(&hir, body);
+    let field = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, field)),
         "i32"
@@ -88,7 +88,7 @@ fn an_explicit_deref_allows_field_access() {
     let (fixture, hir, results) =
         check_clean("struct Point { x: i32 } func f(p: *Point) -> i32 { (*p).x }");
     let (_, body) = function(&fixture, &hir, "f");
-    let field = tail(&hir, body);
+    let field = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, field)),
         "i32"
@@ -116,7 +116,7 @@ fn a_partially_initialized_struct_can_read_initialized_fields() {
          func main() -> i32 { let mut p: Point; p.x = 1; p.x }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let field = tail(&hir, body);
+    let field = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, field)),
         "i32"
@@ -159,7 +159,7 @@ fn writing_a_field_of_a_mutable_binding_is_allowed() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "i32"
     );
 }
@@ -226,7 +226,7 @@ fn assignment_results_are_unit_typed() {
          func main() { let mut p = Point { x: 1 }; p.x = 2; }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let statement = statements(&hir, body)[1];
+    let statement = statements(body)[1];
     let expr = expr_statement(body, statement);
     assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, expr)), "()");
 }

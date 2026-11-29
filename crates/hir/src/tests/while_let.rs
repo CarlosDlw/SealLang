@@ -16,7 +16,7 @@ fn a_while_let_pattern_binds_inside_the_body() {
          }",
     );
     let (owner, body) = function(&fixture, &hir, "main");
-    let statement = hir.block(body.root).statements[1];
+    let statement = body.block(body.root).statements[1];
     let StmtKind::WhileLet {
         pattern,
         body: loop_body,
@@ -33,7 +33,7 @@ fn a_while_let_pattern_binds_inside_the_body() {
         panic!("expected a binding field pattern");
     };
     assert_eq!(hir.definitions().get(def).parent, Some(owner));
-    assert_eq!(hir.block(loop_body).statements.len(), 1);
+    assert_eq!(body.block(loop_body).statements.len(), 1);
 }
 
 #[test]

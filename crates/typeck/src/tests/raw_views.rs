@@ -10,7 +10,7 @@ fn a_thin_raw_view_returns_a_checked_reference() {
     );
     for (name, expected) in [("shared", "*i32"), ("exclusive", "*mut i32")] {
         let (_, body) = function(&fixture, &hir, name);
-        expect_ty(&hir, expr_ty(&results, tail(&hir, body)), expected);
+        expect_ty(&hir, expr_ty(&results, tail(body)), expected);
     }
 }
 
@@ -35,7 +35,7 @@ fn a_str_raw_view_returns_a_checked_string() {
     );
     for (name, expected) in [("shared", "*str"), ("exclusive", "*mut str")] {
         let (_, body) = function(&fixture, &hir, name);
-        expect_ty(&hir, expr_ty(&results, tail(&hir, body)), expected);
+        expect_ty(&hir, expr_ty(&results, tail(body)), expected);
     }
 }
 
@@ -47,7 +47,7 @@ fn a_slice_raw_view_returns_a_checked_slice() {
     );
     for (name, expected) in [("shared", "*[i32]"), ("exclusive", "*mut [i32]")] {
         let (_, body) = function(&fixture, &hir, name);
-        expect_ty(&hir, expr_ty(&results, tail(&hir, body)), expected);
+        expect_ty(&hir, expr_ty(&results, tail(body)), expected);
     }
 }
 
@@ -65,7 +65,7 @@ fn a_trait_object_raw_view_returns_a_checked_object() {
         ("exclusive", RefKind::Exclusive),
     ] {
         let (_, body) = function(&fixture, &hir, name);
-        let ty = expr_ty(&results, tail(&hir, body));
+        let ty = expr_ty(&results, tail(body));
         let (kind, pointee) = hir.ty_ctxt().ref_parts(ty).expect("a reference result");
         assert_eq!(kind, expected);
         assert!(matches!(hir.ty_ctxt().kind(pointee), TyKind::Dyn { .. }));
@@ -82,7 +82,7 @@ fn a_relaxed_pointer_raw_view_is_accepted() {
     );
     for (name, expected) in [("relaxed", RefKind::Shared), ("sized", RefKind::Exclusive)] {
         let (_, body) = function(&fixture, &hir, name);
-        let ty = expr_ty(&results, tail(&hir, body));
+        let ty = expr_ty(&results, tail(body));
         let (kind, pointee) = hir.ty_ctxt().ref_parts(ty).expect("a reference result");
         assert_eq!(kind, expected);
         assert!(matches!(hir.ty_ctxt().kind(pointee), TyKind::Param(_)));

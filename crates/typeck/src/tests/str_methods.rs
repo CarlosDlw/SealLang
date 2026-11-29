@@ -12,7 +12,7 @@ use super::support::{
 fn len_resolves_through_the_string_catalog() {
     let (fixture, hir, results) = check_clean("func length(text: *str) -> usize { text.len() }");
     let (_, body) = function(&fixture, &hir, "length");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let resolved = results.method(call).expect("str length is resolved");
     assert!(matches!(
         resolved.kind,
@@ -34,7 +34,7 @@ fn is_empty_resolves_through_the_inherent_registry() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let resolved = results.method(call).expect("is_empty is resolved");
     let MethodKind::User { function, receiver } = resolved.kind else {
         panic!("expected an inherent str method, got {:?}", resolved.kind);
@@ -65,7 +65,7 @@ fn catalog_string_methods_have_their_documented_result_types() {
         ("boundary", "bool"),
     ] {
         let (_, body) = function(&fixture, &hir, name);
-        assert_eq!(ty_text(&hir, expr_ty(&results, tail(&hir, body))), expected);
+        assert_eq!(ty_text(&hir, expr_ty(&results, tail(body))), expected);
     }
 }
 

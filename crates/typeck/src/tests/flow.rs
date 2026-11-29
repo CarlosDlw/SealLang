@@ -30,7 +30,7 @@ fn an_if_expression_takes_the_expected_type() {
     let (fixture, hir, results) =
         check_clean("func main() -> i64 { let value: i64 = if true { 1 } else { 2 }; value }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = crate::tests::support::let_binding(body, statements(&hir, body)[0]);
+    let binding = crate::tests::support::let_binding(body, statements(body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "i64");
 }
 
@@ -53,7 +53,7 @@ fn returns_must_match_the_declared_type() {
 fn a_diverging_branch_does_not_restrict_the_other_branch() {
     let (fixture, hir, results) = check_clean("func main() -> i32 { if true { return 1; } 2 }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "i32");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn a_diverging_else_branch_is_compatible_with_a_value() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let value = if true { 1 } else { return 0; }; value }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = crate::tests::support::let_binding(body, statements(&hir, body)[0]);
+    let binding = crate::tests::support::let_binding(body, statements(body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "i32");
 }
 

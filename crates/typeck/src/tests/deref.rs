@@ -92,7 +92,7 @@ fn a_shared_dereference_records_one_protocol_call_and_place() {
         format!("{WRAPPER} func main() -> i32 {{ let value = Wrapper {{ value: 42 }}; *value }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = tail(&hir, body);
+    let expr = tail(body);
     assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, expr)), "i32");
     let chain = results
         .deref_chain(expr)
@@ -129,7 +129,7 @@ fn a_mutable_dereference_uses_deref_mut_and_requires_a_mutable_binding() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = tail(&hir, body);
+    let expr = tail(body);
     let chain = results
         .deref_chain(expr)
         .expect("the read uses the protocol");
@@ -159,7 +159,7 @@ fn an_exclusive_dereference_records_the_exclusive_adjustment() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
     let mut found = None;
-    for statement in &hir.block(body.root).statements {
+    for statement in &body.block(body.root).statements {
         if let seal_hir::StmtKind::Expr(expr) = body.stmt(*statement).kind
             && let seal_hir::ExprKind::Assign { target, .. } = hir.expr(expr).kind
         {
@@ -236,7 +236,7 @@ fn plain_reference_and_raw_dereferences_record_no_protocol_chain() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = tail(&hir, body);
+    let expr = tail(body);
     assert!(results.deref_chain(expr).is_none());
 }
 
@@ -250,7 +250,7 @@ fn autoderef_resolves_an_inherent_method_on_the_target() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let resolved = results.method(call).expect("read is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::SharedBorrow);
     assert_eq!(resolved.receiver_derefs, 0);
@@ -281,7 +281,7 @@ fn autoderef_prefers_a_method_on_the_original_receiver() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("read is resolved");
+    let resolved = results.method(tail(body)).expect("read is resolved");
     assert!(resolved.receiver_chain.is_empty());
     assert_eq!(
         ty_text_with(&fixture, &hir, resolved.receiver_ty),
@@ -300,7 +300,7 @@ fn autoderef_uses_deref_mut_for_an_exclusive_target_method() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let bump = statements(&hir, body)[1];
+    let bump = statements(body)[1];
     let bump = super::support::expr_statement(body, bump);
     let resolved = results.method(bump).expect("bump is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::ExclusiveBorrow);
@@ -324,7 +324,7 @@ fn autoderef_walks_several_protocol_steps_in_order() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("read is resolved");
+    let resolved = results.method(tail(body)).expect("read is resolved");
     assert_eq!(resolved.receiver_chain.len(), 2);
     let [DerefStep::Protocol(first), DerefStep::Protocol(second)] =
         resolved.receiver_chain.as_slice()
@@ -369,7 +369,7 @@ fn autoderef_dispatches_a_method_on_a_trait_object_target() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("read is resolved");
+    let resolved = results.method(tail(body)).expect("read is resolved");
     assert!(matches!(resolved.kind, MethodKind::Dynamic { .. }));
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::SharedBorrow);
     let [DerefStep::Protocol(step)] = resolved.receiver_chain.as_slice() else {
@@ -397,7 +397,7 @@ fn autoderef_uses_the_target_of_a_generic_deref_bound() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "call");
-    let resolved = results.method(tail(&hir, body)).expect("read is resolved");
+    let resolved = results.method(tail(body)).expect("read is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::SharedBorrow);
     assert_eq!(
         ty_text_with(&fixture, &hir, resolved.receiver_ty),
@@ -431,9 +431,7 @@ fn autoderef_finds_a_trait_method_on_the_target() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results
-        .method(tail(&hir, body))
-        .expect("describe is resolved");
+    let resolved = results.method(tail(body)).expect("describe is resolved");
     assert!(matches!(resolved.kind, MethodKind::Trait { .. }));
     assert_eq!(resolved.receiver_chain.len(), 1);
 }
@@ -450,7 +448,7 @@ fn autoderef_shadowing_continues_at_each_target_layer() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("read is resolved");
+    let resolved = results.method(tail(body)).expect("read is resolved");
     assert_eq!(resolved.receiver_chain.len(), 1);
     assert_eq!(ty_text_with(&fixture, &hir, resolved.receiver_ty), "Middle");
 }
@@ -474,9 +472,7 @@ fn autoderef_allows_a_by_value_method_for_a_copy_target() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results
-        .method(tail(&hir, body))
-        .expect("consume is resolved");
+    let resolved = results.method(tail(body)).expect("consume is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::None);
     assert_eq!(resolved.receiver_chain.len(), 1);
 }
@@ -586,7 +582,7 @@ fn autoderef_is_rejected_in_a_constant_initializer() {
 
 /// Returns the target of the first assignment in `body`.
 fn first_write_target(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir::HirExprId {
-    for statement in &hir.block(body.root).statements {
+    for statement in &body.block(body.root).statements {
         if let seal_hir::StmtKind::Expr(expr) = body.stmt(*statement).kind
             && let seal_hir::ExprKind::Assign { target, .. } = hir.expr(expr).kind
         {
@@ -606,7 +602,7 @@ fn autoderef_reads_a_field_on_the_target() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let field = tail(&hir, body);
+    let field = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, field)),
         "i32"
@@ -644,7 +640,7 @@ fn autoderef_prefers_a_field_on_the_base_type() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let field = tail(&hir, body);
+    let field = tail(body);
     assert!(results.deref_chain(field).is_none());
     let place = results.place(field).expect("the field is a place");
     assert!(matches!(
@@ -673,7 +669,7 @@ fn autoderef_walks_several_steps_for_a_field() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let field = tail(&hir, body);
+    let field = tail(body);
     let place = results.place(field).expect("the field is a place");
     assert!(matches!(
         place.projections.as_slice(),
@@ -766,7 +762,7 @@ fn a_field_through_a_reference_records_a_reference_step() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let field = tail(&hir, body);
+    let field = tail(body);
     let place = results.place(field).expect("the field is a place");
     assert!(matches!(
         place.projections.as_slice(),
@@ -930,7 +926,7 @@ fn a_union_write_through_deref_clears_the_active_field_proof() {
 
 /// Returns the first argument of the call in a function's tail position.
 fn call_argument(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir::HirExprId {
-    match hir.expr(tail(hir, body)).kind {
+    match hir.expr(tail(body)).kind {
         seal_hir::ExprKind::Call { ref args, .. } => args[0],
         ref other => panic!("the tail is a call, got {other:?}"),
     }
@@ -1170,7 +1166,7 @@ fn a_generic_bound_target_coerces() {
         func convert<T: Deref<Target = i32>>(value: *T) -> *i32 { value }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "convert");
-    let value = tail(&hir, body);
+    let value = tail(body);
     let coercion = results
         .deref_coercion(value)
         .expect("the bound supplies the target");
@@ -1189,7 +1185,7 @@ fn an_associated_type_target_normalizes_before_the_coercion() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "convert");
     let coercion = results
-        .deref_coercion(tail(&hir, body))
+        .deref_coercion(tail(body))
         .expect("the associated type normalizes to i32");
     assert_eq!(coercion.steps.len(), 1);
 }
@@ -1262,7 +1258,7 @@ fn a_coercion_at_a_let_annotation_records_the_target_type() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let statement = statements(&hir, body)[2];
+    let statement = statements(body)[2];
     let seal_hir::StmtKind::Let {
         init: Some(init), ..
     } = body.stmt(statement).kind

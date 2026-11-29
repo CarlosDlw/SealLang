@@ -21,10 +21,7 @@ fn a_pointer_unsizes_structurally_at_a_return_boundary() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "convert");
     assert!(
-        matches!(
-            results.coercion(tail(&hir, body)),
-            Some(Coercion::Unsized { .. })
-        ),
+        matches!(results.coercion(tail(body)), Some(Coercion::Unsized { .. })),
         "the structural coercion is recorded"
     );
 
@@ -84,7 +81,7 @@ fn explicit_reference_to_raw_and_raw_to_raw_unsize() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "from_reference");
-    let expr = tail(&hir, body);
+    let expr = tail(body);
     assert_eq!(
         results.cast_kind(expr),
         Some(CastKind::RefToRaw { mutable: false })
@@ -99,7 +96,7 @@ fn explicit_reference_to_raw_and_raw_to_raw_unsize() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "from_raw");
-    let expr = tail(&hir, body);
+    let expr = tail(body);
     assert_eq!(results.cast_kind(expr), Some(CastKind::RawToRaw));
     assert!(results.coercion(expr).is_some());
 }
@@ -113,10 +110,7 @@ struct ByteBox<T: ?Sized> { tag: u8, tail: T }\n\
                    }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "as_text");
-    assert_eq!(
-        results.cast_kind(tail(&hir, body)),
-        Some(CastKind::RawToRaw)
-    );
+    assert_eq!(results.cast_kind(tail(body)), Some(CastKind::RawToRaw));
 
     let source = "\
 trait First { func first(self: *Self) -> i32; }\n\
@@ -141,7 +135,7 @@ trait Area { func area(self: *Self) -> i32; }\n\
                    }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "convert");
-    let expr = tail(&hir, body);
+    let expr = tail(body);
     assert_eq!(
         results.cast_kind(expr),
         Some(CastKind::RefToRaw { mutable: false })
@@ -170,7 +164,7 @@ fn offset_of_accepts_a_sized_prefix_and_rejects_the_tail() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "prefix");
-    assert_eq!(results.offset_path(tail(&hir, body)), Some(&[0][..]));
+    assert_eq!(results.offset_path(tail(body)), Some(&[0][..]));
 
     let source = format!(
         "{SLICE_BOX}\
@@ -214,7 +208,7 @@ fn raw_len_and_data_recognize_the_custom_dst_metadata() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "data");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "*raw mut ()"
     );
 
@@ -335,10 +329,7 @@ fn a_projection_tail_unsizes_and_carries_length_metadata() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "convert");
     assert!(
-        matches!(
-            results.coercion(tail(&hir, body)),
-            Some(Coercion::Unsized { .. })
-        ),
+        matches!(results.coercion(tail(body)), Some(Coercion::Unsized { .. })),
         "the projection tail unsizes structurally"
     );
 

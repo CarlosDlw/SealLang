@@ -10,7 +10,7 @@ use super::support::{check_clean, check_errors, expect_ty, expr_ty, function, ta
 fn scalar_methods_keep_their_type_and_chain() {
     let (fixture, hir, results) = check_clean("func main() -> i32 { (-5).abs().min(10) }");
     let (_, body) = function(&fixture, &hir, "main");
-    let outer = tail(&hir, body);
+    let outer = tail(body);
     expect_ty(&hir, expr_ty(&results, outer), "i32");
     let resolved = results.method(outer).expect("the outer call is resolved");
     assert_eq!(resolved.arg_tys.len(), 1);
@@ -25,7 +25,7 @@ fn a_slice_receiver_is_a_fat_pointer_value() {
     let (fixture, hir, results) =
         check_clean("func length(values: *[i32]) -> usize { values.len() }");
     let (_, body) = function(&fixture, &hir, "length");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let resolved = results.method(call).expect("slice length is resolved");
     assert_eq!(resolved.receiver_form, ReceiverForm::Value);
     expect_ty(&hir, resolved.ret_ty, "usize");
@@ -101,7 +101,7 @@ fn a_generic_mutable_receiver_reborrows_shared_for_a_read_only_method() {
          func main() -> i32 { let mut boxed = Box { value: 1 }; boxed.read_through_mut() }",
     );
     let (_, body) = function(&fixture, &hir, "read_through_mut");
-    let resolved = results.method(tail(&hir, body)).expect("read is resolved");
+    let resolved = results.method(tail(body)).expect("read is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::SharedReborrow);
     assert!(matches!(resolved.kind, MethodKind::User { .. }));
 }
@@ -113,6 +113,6 @@ fn method_result_types_are_the_documented_ones() {
     );
     for (name, expected) in [("f", "u32"), ("g", "i32"), ("h", "u32")] {
         let (_, body) = function(&fixture, &hir, name);
-        assert_eq!(ty_text(&hir, expr_ty(&results, tail(&hir, body))), expected);
+        assert_eq!(ty_text(&hir, expr_ty(&results, tail(body))), expected);
     }
 }

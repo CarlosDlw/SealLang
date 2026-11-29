@@ -1703,7 +1703,7 @@ impl Checker<'_> {
     fn report_if_without_else(&self, construct: &str, then_branch: HirBlockId, found: TyId) {
         self.error(
             seal_error_codes::E3001,
-            self.hir.block(then_branch).span,
+            self.body().block(then_branch).span,
             format!(
                 "`{construct}` without `else` requires the branch to have type `()`, found `{}`",
                 self.ty_text(found)

@@ -248,7 +248,7 @@ fn the_hir_try_node_keeps_its_operand_and_question_span() {
     let hir = fixture.lower();
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let id = tail(&hir, body);
+    let id = tail(body);
     let ExprKind::Try {
         operand,
         question_span,

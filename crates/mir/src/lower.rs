@@ -388,14 +388,13 @@ impl<'a> BodyLowering<'a> {
         // A tail expression is the returned value, so the implicit return
         // belongs to that expression. The block span covers the braces and
         // would point at the whole function body in diagnostics.
-        let return_span = self
-            .hir
+        let return_span = body
             .block(body.root)
             .tail
             .map(|tail| self.hir.expr(tail).span);
         self.lower_block(body.root, Some(self.return_place()));
         if self.current.is_some() {
-            let span = return_span.unwrap_or_else(|| self.hir.block(body.root).span);
+            let span = return_span.unwrap_or_else(|| body.block(body.root).span);
             // The body's own scope ended with its block; the parameters are the
             // last values this frame owns.
             self.drop_scopes_down_to(0, span);
@@ -637,13 +636,13 @@ impl<'a> BodyLowering<'a> {
     /// `for` pass their bindings here.
     fn lower_block_with(&mut self, block: HirBlockId, dest: Option<Place>, bindings: Vec<LocalId>) {
         self.push_scope(bindings);
-        let statement_count = self.hir.block(block).statements.len();
+        let statement_count = self.body.block(block).statements.len();
         for index in 0..statement_count {
-            let statement = self.hir.block(block).statements[index];
+            let statement = self.body.block(block).statements[index];
             self.lower_stmt(statement);
         }
 
-        if let Some(tail) = self.hir.block(block).tail {
+        if let Some(tail) = self.body.block(block).tail {
             // The tail is the block's last expression, so the temporaries it
             // builds live until the block ends. They are dropped here, after the
             // value the expression produces has been stored.
@@ -657,10 +656,10 @@ impl<'a> BodyLowering<'a> {
         } else if let Some(dest) = dest
             && self.current.is_some()
         {
-            let span = self.hir.block(block).span;
+            let span = self.body.block(block).span;
             self.assign_constant(dest, Constant::Unit, span);
         }
-        self.pop_scope(self.hir.block(block).span);
+        self.pop_scope(self.body.block(block).span);
     }
 
     /// Lowers one statement and drops the temporaries it created.

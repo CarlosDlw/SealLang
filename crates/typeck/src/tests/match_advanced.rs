@@ -101,7 +101,7 @@ fn a_binding_at_pattern_keeps_the_scrutinee_type() {
     let (fixture, hir, results) =
         check_clean("func main(value: i32) -> i32 { match value { n @ 1..=9 => n, _ => 0 } }");
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Match { arms, .. } = &hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Match { arms, .. } = &hir.expr(tail(body)).kind else {
         panic!("expected a match expression");
     };
     let PatternKind::Binding { def, .. } = &body.pattern(arms[0].pattern).kind else {

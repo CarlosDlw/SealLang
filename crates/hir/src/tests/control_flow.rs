@@ -8,7 +8,7 @@ use super::support::{Fixture, function, lower_clean, path_res, tail};
 fn if_conditions_resolve_locals() {
     let (fixture, hir) = lower_clean("func main() { let flag = true; if flag { } }");
     let (_, body) = function(&fixture, &hir, "main");
-    let condition = match hir.expr(tail(&hir, body)).kind.clone() {
+    let condition = match hir.expr(tail(body)).kind.clone() {
         ExprKind::If { condition, .. } => condition,
         other => panic!("expected an if, got {other:?}"),
     };
@@ -21,11 +21,11 @@ fn else_if_is_a_block_whose_tail_is_another_if() {
         "func classify(n: i32) -> i32 { if n > 0 { 1 } else if n < 0 { -1 } else { 0 } }",
     );
     let (_, body) = function(&fixture, &hir, "classify");
-    let else_branch = match hir.expr(tail(&hir, body)).kind.clone() {
+    let else_branch = match hir.expr(tail(body)).kind.clone() {
         ExprKind::If { else_branch, .. } => else_branch.expect("the chain has an else"),
         other => panic!("expected an if, got {other:?}"),
     };
-    let nested = hir
+    let nested = body
         .block(else_branch)
         .tail
         .expect("the else-if block has a tail");
@@ -39,7 +39,7 @@ fn if_branches_have_their_own_scope() {
 
     fixture.expect("E2002", "cannot find `inner`");
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = tail(&hir, body);
+    let expr = tail(body);
     assert!(matches!(hir.expr(expr).kind.clone(), ExprKind::Error));
 }
 
@@ -50,7 +50,7 @@ fn while_bodies_have_their_own_scope() {
 
     fixture.expect("E2002", "cannot find `inside`");
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = tail(&hir, body);
+    let expr = tail(body);
     assert!(matches!(hir.expr(expr).kind.clone(), ExprKind::Error));
 }
 
@@ -59,17 +59,17 @@ fn break_belongs_to_the_innermost_loop() {
     let (fixture, hir) =
         lower_clean("func main() { while true { while true { break; } continue; } }");
     let (_, body) = function(&fixture, &hir, "main");
-    let outer = match body.stmt(hir.block(body.root).statements[0]).kind.clone() {
+    let outer = match body.stmt(body.block(body.root).statements[0]).kind.clone() {
         StmtKind::While { body, .. } => body,
         other => panic!("expected an outer while, got {other:?}"),
     };
-    let outer_statements = &hir.block(outer).statements;
+    let outer_statements = &body.block(outer).statements;
     let inner = match body.stmt(outer_statements[0]).kind.clone() {
         StmtKind::While { body, .. } => body,
         other => panic!("expected an inner while, got {other:?}"),
     };
     assert!(matches!(
-        body.stmt(hir.block(inner).statements[0]).kind.clone(),
+        body.stmt(body.block(inner).statements[0]).kind.clone(),
         StmtKind::Break
     ));
     assert!(matches!(

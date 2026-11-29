@@ -54,7 +54,7 @@ fn a_positional_variant_call_lowers_in_argument_order() {
         variant,
         fields,
         ..
-    } = hir.expr(tail(&hir, body)).kind.clone()
+    } = hir.expr(tail(body)).kind.clone()
     else {
         panic!("expected a variant value");
     };

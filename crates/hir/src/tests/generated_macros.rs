@@ -16,13 +16,13 @@ use crate::tests::support::{
 /// Returns the definition the tail expression of `main` calls.
 fn called_definition(fixture: &Fixture, hir: &crate::Hir, name: &str) -> seal_def::DefId {
     let (_, body) = function(fixture, hir, name);
-    let mut expr = tail(hir, body);
+    let mut expr = tail(body);
     loop {
         match hir.expr(expr).kind.clone() {
             ExprKind::Call { callee, .. } => expr = callee,
             ExprKind::Path { res, .. } => return res.def(),
             ExprKind::Block(block) => {
-                expr = hir
+                expr = body
                     .block(block)
                     .tail
                     .unwrap_or_else(|| panic!("the block has no tail"));

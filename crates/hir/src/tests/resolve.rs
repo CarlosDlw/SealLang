@@ -10,7 +10,7 @@ use super::support::{Fixture, expr_statement, function, let_binding, lower_clean
 fn functions_are_visible_before_declaration() {
     let (fixture, hir) = lower_clean("func main() { helper(); } func helper() {}");
     let (_, main) = function(&fixture, &hir, "main");
-    let statement = hir.block(main.root).statements[0];
+    let statement = main.block(main.root).statements[0];
     let expr = expr_statement(main, statement);
     let callee = match hir.expr(expr).kind.clone() {
         ExprKind::Call { callee, .. } => callee,
@@ -29,7 +29,7 @@ fn functions_are_visible_before_declaration() {
 fn parameters_resolve_and_are_immutable() {
     let (fixture, hir) = lower_clean("func add(a: i32, b: i32) -> i32 { a + b }");
     let (function, body) = function(&fixture, &hir, "add");
-    let ExprKind::Binary { lhs, rhs, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+    let ExprKind::Binary { lhs, rhs, .. } = hir.expr(tail(body)).kind.clone() else {
         panic!("expected a binary expression");
     };
 
@@ -48,11 +48,11 @@ fn parameters_resolve_and_are_immutable() {
 fn lets_shadow_previous_bindings_in_the_same_scope() {
     let (fixture, hir) = lower_clean("func main() -> i32 { let x = 1; let x = 2; x }");
     let (_, body) = function(&fixture, &hir, "main");
-    let statements = &hir.block(body.root).statements;
+    let statements = &body.block(body.root).statements;
     let first = let_binding(body, statements[0]);
     let second = let_binding(body, statements[1]);
 
-    let Res::Local(resolved) = path_res(&hir, tail(&hir, body)) else {
+    let Res::Local(resolved) = path_res(&hir, tail(body)) else {
         panic!("tail must resolve to a local");
     };
     assert_eq!(resolved, second);
@@ -64,10 +64,10 @@ fn lets_shadow_parameters() {
     let (fixture, hir) = lower_clean("func f(x: i32) -> i32 { let x = 2; x }");
     let (_, body) = function(&fixture, &hir, "f");
     let parameter = body.params[0].def;
-    let statement = hir.block(body.root).statements[0];
+    let statement = body.block(body.root).statements[0];
     let local = let_binding(body, statement);
 
-    let Res::Local(resolved) = path_res(&hir, tail(&hir, body)) else {
+    let Res::Local(resolved) = path_res(&hir, tail(body)) else {
         panic!("tail must resolve to a local");
     };
     assert_eq!(resolved, local);
@@ -83,7 +83,7 @@ fn a_binding_is_not_visible_in_its_own_initializer() {
 
     fixture.expect("E2002", "cannot find `x`");
     let (_, body) = function(&fixture, &hir, "main");
-    let statement = hir.block(body.root).statements[0];
+    let statement = body.block(body.root).statements[0];
     let init = match body.stmt(statement).kind.clone() {
         StmtKind::Let { init, .. } => init.expect("binding has an initializer"),
         other => panic!("expected a let, got {other:?}"),
@@ -98,7 +98,7 @@ fn use_before_declaration_is_unresolved() {
 
     fixture.expect("E2002", "cannot find `value`");
     let (_, body) = function(&fixture, &hir, "main");
-    let statement = hir.block(body.root).statements[0];
+    let statement = body.block(body.root).statements[0];
     let expr = expr_statement(body, statement);
     assert!(matches!(hir.expr(expr).kind.clone(), ExprKind::Error));
 }
@@ -133,7 +133,7 @@ fn duplicate_parameters_are_reported_but_both_are_lowered() {
 fn assignment_targets_resolve_to_mutable_locals() {
     let (fixture, hir) = lower_clean("func main() { let mut x = 0; x = 1; x += 2; x++; }");
     let (_, body) = function(&fixture, &hir, "main");
-    let statements = &hir.block(body.root).statements;
+    let statements = &body.block(body.root).statements;
     let binding = let_binding(body, statements[0]);
     assert!(hir.definitions().is_mutable(binding));
 
@@ -161,7 +161,7 @@ fn assigning_to_a_function_is_left_to_the_type_checker() {
     fixture.assert_clean();
 
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = expr_statement(body, hir.block(body.root).statements[0]);
+    let expr = expr_statement(body, body.block(body.root).statements[0]);
     let ExprKind::Assign { target, .. } = hir.expr(expr).kind.clone() else {
         panic!("expected an assignment");
     };
@@ -183,7 +183,7 @@ fn break_and_continue_outside_a_loop_are_errors() {
     fixture.expect("E2003", "`break` outside of a loop");
     fixture.expect("E2004", "`continue` outside of a loop");
     let (_, body) = function(&fixture, &hir, "main");
-    let statements = &hir.block(body.root).statements;
+    let statements = &body.block(body.root).statements;
     assert!(matches!(
         body.stmt(statements[0]).kind.clone(),
         StmtKind::Break
@@ -198,12 +198,12 @@ fn break_and_continue_outside_a_loop_are_errors() {
 fn loop_control_inside_a_loop_is_clean() {
     let (fixture, hir) = lower_clean("func main() { while true { break; continue; } }");
     let (_, body) = function(&fixture, &hir, "main");
-    let statement = hir.block(body.root).statements[0];
+    let statement = body.block(body.root).statements[0];
     let loop_body = match body.stmt(statement).kind.clone() {
         StmtKind::While { body, .. } => body,
         other => panic!("expected a while, got {other:?}"),
     };
-    let statements = &hir.block(loop_body).statements;
+    let statements = &body.block(loop_body).statements;
     assert!(matches!(
         body.stmt(statements[0]).kind.clone(),
         StmtKind::Break
@@ -221,7 +221,7 @@ fn unresolved_call_callee_becomes_an_error_node() {
 
     fixture.expect("E2002", "cannot find `missing`");
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = expr_statement(body, hir.block(body.root).statements[0]);
+    let expr = expr_statement(body, body.block(body.root).statements[0]);
     let callee = match hir.expr(expr).kind.clone() {
         ExprKind::Call { callee, .. } => callee,
         other => panic!("expected a call, got {other:?}"),

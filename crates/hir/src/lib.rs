@@ -142,7 +142,6 @@ pub struct FnSigUse {
 pub struct Hir {
     definitions: Definitions,
     bodies: IndexVec<BodyId, Body>,
-    blocks: IndexVec<HirBlockId, Block>,
     exprs: IndexVec<HirExprId, Expr>,
     ty_ctxt: TyCtxt,
     body_of: FxHashMap<DefId, BodyId>,
@@ -501,12 +500,6 @@ impl Hir {
         &self.bodies[id]
     }
 
-    /// Returns every lowered block, for structural fingerprints.
-    #[inline]
-    pub fn blocks(&self) -> &IndexVec<HirBlockId, Block> {
-        &self.blocks
-    }
-
     /// Returns every lowered expression, for structural fingerprints.
     #[inline]
     pub fn exprs(&self) -> &IndexVec<HirExprId, Expr> {
@@ -548,15 +541,6 @@ impl Hir {
                 .iter()
                 .any(|method| method.def == function && method.is_unsafe)
         })
-    }
-
-    /// Returns a block.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `id` did not come from this tree.
-    pub fn block(&self, id: HirBlockId) -> &Block {
-        &self.blocks[id]
     }
 
     /// Returns an expression.
@@ -1187,11 +1171,6 @@ impl Hir {
         index
     }
 
-    /// Returns all blocks, indexable by [`HirBlockId`].
-    pub fn block_arena(&self) -> &IndexVec<HirBlockId, Block> {
-        &self.blocks
-    }
-
     /// Returns all expressions, indexable by [`HirExprId`].
     pub fn expr_arena(&self) -> &IndexVec<HirExprId, Expr> {
         &self.exprs
@@ -1202,7 +1181,6 @@ impl Hir {
         let mut hir = Self {
             definitions: Definitions::new(),
             bodies: IndexVec::new(),
-            blocks: IndexVec::new(),
             exprs: IndexVec::new(),
             ty_ctxt,
             body_of: FxHashMap::default(),
@@ -1311,10 +1289,6 @@ impl Hir {
 
     pub(crate) fn set_body_of(&mut self, owner: DefId, body: BodyId) {
         self.body_of.insert(owner, body);
-    }
-
-    pub(crate) fn push_block(&mut self, block: Block) -> HirBlockId {
-        self.blocks.push(block)
     }
 
     pub(crate) fn push_expr(&mut self, expr: Expr) -> HirExprId {

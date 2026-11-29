@@ -40,7 +40,7 @@ fn a_custom_index_read_records_the_trait_call() {
         format!("{GRID} func main() -> i32 {{ let grid = Grid {{ value: 42 }}; grid[0] }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let index = tail(&hir, body);
+    let index = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, index)),
         "i32"
@@ -85,7 +85,7 @@ fn a_generic_bound_supplies_a_symbolic_index_call() {
         format!("{GRID} func read<G: Index<usize, Output = i32>>(grid: *G) -> i32 {{ grid[0] }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
-    let index = tail(&hir, body);
+    let index = tail(body);
     let call = custom(&results, index);
     assert!(matches!(call.method.kind, MethodKind::TraitBound { .. }));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::None);
@@ -103,7 +103,7 @@ fn the_index_expression_selects_a_non_usize_key_type() {
          func main() -> i32 { let grid = Grid { value: 7 }; grid[true] }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = custom(&results, tail(&hir, body));
+    let call = custom(&results, tail(body));
     assert_eq!(call.method.arg_tys.len(), 1);
     assert_eq!(ty_text_with(&fixture, &hir, call.method.arg_tys[0]), "bool");
 }
@@ -118,7 +118,7 @@ fn the_index_expression_selects_among_several_implementations() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = custom(&results, tail(&hir, body));
+    let call = custom(&results, tail(body));
     assert_eq!(ty_text_with(&fixture, &hir, call.method.arg_tys[0]), "bool");
 }
 
@@ -212,7 +212,7 @@ fn an_outer_reference_impl_wins_over_the_value_impl() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = custom(&results, tail(&hir, body));
+    let call = custom(&results, tail(body));
     assert_eq!(
         ty_text_with(&fixture, &hir, call.method.receiver_ty),
         "*Grid"
@@ -226,7 +226,7 @@ fn a_dyn_index_receiver_uses_vtable_dispatch() {
         format!("{GRID} func read(grid: *dyn Index<usize, Output = i32>) -> i32 {{ grid[0] }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
-    let index = tail(&hir, body);
+    let index = tail(body);
     let call = custom(&results, index);
     assert!(matches!(call.method.kind, MethodKind::Dynamic { .. }));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::None);
@@ -306,7 +306,7 @@ fn a_custom_index_base_must_be_a_place() {
 fn built_in_array_indexing_keeps_its_resolved_place() {
     let (fixture, hir, results) = check_clean("func main() -> i32 { let a = [1, 2]; a[0] }");
     let (_, body) = function(&fixture, &hir, "main");
-    let index = tail(&hir, body);
+    let index = tail(body);
     assert!(results.index_protocol(index).is_none());
     assert!(results.place(index).is_some());
 }
@@ -316,7 +316,7 @@ fn a_mut_exclusive_receiver_is_reborrowed_for_a_read() {
     let source = format!("{GRID} func read(grid: *mut Grid) -> i32 {{ grid[0] }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
-    let call = custom(&results, tail(&hir, body));
+    let call = custom(&results, tail(body));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::SharedReborrow);
     assert_eq!(
         ty_text_with(&fixture, &hir, call.method.receiver_ty),
@@ -426,7 +426,7 @@ fn index_mut_provides_reads_through_its_index_supertrait() {
         func main() -> i32 { let mut grid = Grid { value: 1 }; grid[0] }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = custom(&results, tail(&hir, body));
+    let call = custom(&results, tail(body));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::SharedBorrow);
 }
 
@@ -479,7 +479,7 @@ fn a_field_after_a_custom_index_keeps_the_custom_projection() {
         func main() -> i32 { let grid = Grid { item: Item { value: 7 } }; grid[0].value }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let field = tail(&hir, body);
+    let field = tail(body);
     let place = results.place(field).expect("the field resolves a place");
     assert!(
         place.contains_custom_index(),
@@ -581,10 +581,10 @@ fn a_dyn_index_mut_receiver_uses_vtable_dispatch() {
 
 fn body_exprs(hir: &seal_hir::Hir, body: &seal_hir::Body) -> Vec<seal_hir::HirExprId> {
     let mut exprs = Vec::new();
-    for statement in &hir.block(body.root).statements {
+    for statement in &body.block(body.root).statements {
         collect_statement(hir, body.stmt(*statement), &mut exprs);
     }
-    if let Some(tail) = hir.block(body.root).tail {
+    if let Some(tail) = body.block(body.root).tail {
         collect_expr(hir, tail, &mut exprs);
     }
     exprs
@@ -654,7 +654,7 @@ fn index_exprs(hir: &seal_hir::Hir, body: &seal_hir::Body) -> Vec<seal_hir::HirE
 
 fn body_statement_target(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir::HirExprId {
     use seal_hir::StmtKind;
-    hir.block(body.root)
+    body.block(body.root)
         .statements
         .iter()
         .find_map(|statement| match &body.stmt(*statement).kind {

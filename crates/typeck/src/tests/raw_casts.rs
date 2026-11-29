@@ -17,7 +17,7 @@ fn expect_cast(source: &str, expected: CastKind, target: &str) {
 }
 
 fn cast_expr(hir: &seal_hir::Hir, body: &seal_hir::Body) -> HirExprId {
-    let expr = tail(hir, body);
+    let expr = tail(body);
     assert!(
         matches!(hir.expr(expr).kind, seal_hir::ExprKind::Cast { .. }),
         "expected a cast, got {:?}",

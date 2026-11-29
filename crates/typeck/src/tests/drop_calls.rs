@@ -22,7 +22,7 @@ impl Meter { func drop(self: *Meter) -> i32 { (*self).value } } \
 func main() -> i32 { let meter = Meter { value: 7 }; meter.drop() }";
     let (fixture, hir, _) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert!(matches!(
         hir.expr(call).kind,
         seal_hir::ExprKind::MethodCall { .. }

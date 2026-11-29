@@ -21,7 +21,7 @@ fn the_shipped_prelude_constructs_some_without_an_import() {
     ]);
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Option"
     );
 }
@@ -103,7 +103,7 @@ fn a_module_glob_imports_functions_and_types_into_their_namespaces() {
     ]);
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "i32"
     );
 }
@@ -140,7 +140,7 @@ fn a_glob_import_infers_the_enum_arguments_from_its_payload() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Option<i32>"
     );
 }
@@ -154,7 +154,7 @@ fn a_glob_imported_unit_variant_uses_the_expected_arguments() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Option<i32>"
     );
 }
@@ -168,7 +168,7 @@ fn a_constructor_infers_the_enum_arguments_from_its_payload() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Option<i32>"
     );
 }
@@ -181,7 +181,7 @@ fn a_constructor_follows_the_expected_enum_arguments() {
          func main() { let value: Option<bool> = Some(true); }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(body, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "Option<bool>");
 }
@@ -195,7 +195,7 @@ fn a_unit_constructor_uses_the_expected_enum_arguments() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Option<i32>"
     );
 }
@@ -290,7 +290,7 @@ fn the_constructor_and_the_qualified_form_have_the_same_type() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Option<i32>"
     );
 }

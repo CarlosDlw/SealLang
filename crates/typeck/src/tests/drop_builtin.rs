@@ -12,7 +12,7 @@ struct Point { x: i32 } \
 func release(point: Point) { let leftover = drop(point); }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "release");
-    let statement = statements(&hir, body)[0];
+    let statement = statements(body)[0];
     let init = match body.stmt(statement).kind.clone() {
         StmtKind::Let {
             init: Some(init), ..

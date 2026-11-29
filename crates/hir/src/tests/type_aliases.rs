@@ -105,7 +105,7 @@ fn an_alias_can_name_a_struct_constructor() {
          func main() -> i32 { let point = P { x: 1, y: 2 }; point.x }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let StmtKind::Let { init, .. } = &body.stmt(hir.block(body.root).statements[0]).kind else {
+    let StmtKind::Let { init, .. } = &body.stmt(body.block(body.root).statements[0]).kind else {
         panic!("expected a let");
     };
     let ExprKind::Struct { adt, .. } = &hir.expr(init.expect("initializer")).kind else {
@@ -131,7 +131,7 @@ fn an_alias_can_name_a_struct_pattern() {
          func main(point: P) -> i32 { match point { P { x, y } => x + y } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Match { arms, .. } = &hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Match { arms, .. } = &hir.expr(tail(body)).kind else {
         panic!("expected a match expression");
     };
     let PatternKind::Struct { adt, .. } = &body.pattern(arms[0].pattern).kind else {
@@ -148,7 +148,7 @@ fn an_alias_can_name_an_enum_variant_and_method_path() {
          func main() -> i32 { let value = M::Some(1); match value { M::Some(x) => x, M::None => 0 } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let StmtKind::Let { init, .. } = &body.stmt(hir.block(body.root).statements[0]).kind else {
+    let StmtKind::Let { init, .. } = &body.stmt(body.block(body.root).statements[0]).kind else {
         panic!("expected a let");
     };
     let ExprKind::Variant { adt, .. } = &hir.expr(init.expect("initializer")).kind else {
@@ -166,7 +166,7 @@ fn an_alias_can_be_the_target_of_an_inherent_impl() {
          func main() -> i32 { let point = P::origin(); point.x }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let _ = tail(&hir, body);
+    let _ = tail(body);
     assert!(fixture.diagnostics().is_empty());
 }
 
@@ -229,7 +229,7 @@ fn a_generic_alias_names_a_generic_constructor_through_the_alias_chain() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let _ = tail(&hir, body);
+    let _ = tail(body);
     assert!(
         fixture.diagnostics().is_empty(),
         "{:?}",
@@ -247,7 +247,7 @@ fn an_alias_can_name_the_target_of_a_trait_impl() {
          func main() -> i32 { let point = P { x: 1 }; point.show() }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let _ = tail(&hir, body);
+    let _ = tail(body);
     assert!(
         fixture.diagnostics().is_empty(),
         "{:?}",

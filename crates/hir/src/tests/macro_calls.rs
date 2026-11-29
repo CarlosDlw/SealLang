@@ -16,8 +16,9 @@ use super::support::{
     path_res, root_module, tail,
 };
 
-fn first_let(hir: &crate::Hir, body: &crate::Body) -> crate::HirStmtId {
-    *hir.block(body.root)
+fn first_let(body: &crate::Body) -> crate::HirStmtId {
+    *body
+        .block(body.root)
         .statements
         .first()
         .expect("the body starts with a statement")
@@ -30,10 +31,7 @@ fn an_expression_macro_expands_to_its_template() {
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }
 
 #[test]
@@ -43,12 +41,12 @@ fn a_captured_expression_is_lowered_at_the_call() {
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
-    let statement = first_let(&hir, main);
+    let statement = first_let(main);
     let StmtKind::Let { local, .. } = main.stmt(statement).kind else {
         panic!("the statement is a let");
     };
     assert!(matches!(
-        path_res(&hir, tail(&hir, main)),
+        path_res(&hir, tail(main)),
         Res::Local(resolved) if resolved == local
     ));
 }
@@ -60,7 +58,7 @@ fn a_repetition_expands_once_per_captured_element() {
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
-    let statement = first_let(&hir, main);
+    let statement = first_let(main);
     let StmtKind::Let { init, .. } = &main.stmt(statement).kind else {
         panic!("the statement is a let");
     };
@@ -77,7 +75,7 @@ fn a_type_macro_expands_in_an_annotation() {
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
-    let statement = first_let(&hir, main);
+    let statement = first_let(main);
     let StmtKind::Let { ty, .. } = &main.stmt(statement).kind else {
         panic!("the statement is a let");
     };
@@ -91,7 +89,7 @@ fn a_pattern_macro_expands_in_a_match_arm() {
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
-    let ExprKind::Match { arms, .. } = &hir.expr(tail(&hir, main)).kind else {
+    let ExprKind::Match { arms, .. } = &hir.expr(tail(main)).kind else {
         panic!("the tail is a match");
     };
     assert!(matches!(
@@ -108,11 +106,11 @@ fn a_statement_macro_splices_its_statements_into_the_block() {
 
     let (_, main) = function(&fixture, &hir, "main");
     assert_eq!(
-        hir.block(main.root).statements.len(),
+        main.block(main.root).statements.len(),
         2,
         "both declarations are spliced into the block"
     );
-    assert!(matches!(hir.expr(tail(&hir, main)).kind, ExprKind::Lit(_)));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Lit(_)));
 }
 
 #[test]
@@ -126,10 +124,10 @@ fn a_statement_macro_binding_is_private_to_the_template() {
     // so a caller's `inner` does not see it.
     fixture.expect("E2002", "cannot find `inner` in this scope");
     let (_, main) = function(&fixture, &hir, "main");
-    let ExprKind::Block(block) = &hir.expr(tail(&hir, main)).kind else {
+    let ExprKind::Block(block) = &hir.expr(tail(main)).kind else {
         panic!("the tail is a block");
     };
-    assert_eq!(hir.block(*block).statements.len(), 1);
+    assert_eq!(main.block(*block).statements.len(), 1);
 }
 
 #[test]
@@ -142,7 +140,7 @@ fn a_capture_keeps_the_callers_binding_despite_a_template_binding() {
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
-    let statement = hir
+    let statement = main
         .block(main.root)
         .statements
         .get(1)
@@ -159,7 +157,7 @@ fn a_capture_keeps_the_callers_binding_despite_a_template_binding() {
     };
     let Res::Local(from_expansion) = path_res(
         &hir,
-        hir.block(*block).tail.expect("the capture is the tail"),
+        main.block(*block).tail.expect("the capture is the tail"),
     ) else {
         panic!("the captured reference is a local");
     };
@@ -182,7 +180,7 @@ fn a_pattern_binding_from_a_template_is_private_to_it() {
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
-    let statement = hir
+    let statement = main
         .block(main.root)
         .statements
         .get(1)
@@ -224,7 +222,7 @@ fn an_expansion_is_recorded_with_its_context_and_trace() {
     );
     assert_eq!(hir.expansions_of(record.definition).count(), 1);
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(hir.expr(tail(&hir, main)).kind, ExprKind::Lit(_)));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Lit(_)));
 }
 
 #[test]
@@ -234,7 +232,7 @@ fn an_unknown_macro_is_reported_and_lowers_to_an_error() {
 
     fixture.expect("E2220", "unknown macro `missing`");
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(hir.expr(tail(&hir, main)).kind, ExprKind::Error));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Error));
 }
 
 #[test]
@@ -275,10 +273,7 @@ fn an_expansion_can_call_another_macro() {
     let (fixture, hir) = lower_clean(source);
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }
 
 /// A package that exports one macro, plus one caller package.
@@ -312,10 +307,7 @@ fn a_macro_is_imported_with_use() {
     fixture.assert_clean();
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }
 
 #[test]
@@ -328,10 +320,7 @@ fn a_glob_imports_every_macro() {
     fixture.assert_clean();
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }
 
 #[test]
@@ -341,10 +330,7 @@ fn a_qualified_call_resolves_in_its_module() {
     fixture.assert_clean();
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }
 
 #[test]
@@ -362,10 +348,7 @@ fn a_body_path_resolves_beside_the_definition() {
     ]);
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }
 
 #[test]
@@ -387,10 +370,7 @@ fn a_body_path_uses_the_definition_files_imports() {
     ]);
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Call { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Call { .. }));
 }
 
 #[test]
@@ -425,10 +405,7 @@ fn a_body_path_uses_the_definition_package_prelude() {
     fixture.assert_clean();
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Call { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Call { .. }));
 }
 
 #[test]
@@ -452,7 +429,7 @@ fn a_body_path_checks_visibility_at_the_definition() {
     let tools = child_module(&hir, &fixture, root_module(&hir), "tools");
     let tools_helper = item_in_module(&hir, &fixture, tools, DefKind::Function, "helper");
     let (_, main) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, main)).kind else {
+    let ExprKind::Call { callee, .. } = hir.expr(tail(main)).kind else {
         panic!("the template is a call");
     };
     assert!(matches!(
@@ -493,10 +470,7 @@ fn a_nested_call_keeps_the_enclosing_context() {
     ]);
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Call { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Call { .. }));
     assert_eq!(
         hir.expansions().len(),
         2,
@@ -592,15 +566,15 @@ fn a_stmt_macro_in_tail_position_leaves_unit() {
     );
 
     let (_, main) = function(&fixture, &hir, "main");
-    let Some(expression) = hir.block(main.root).tail else {
+    let Some(expression) = main.block(main.root).tail else {
         panic!("the inner block is the tail");
     };
     let ExprKind::Block(block) = hir.expr(expression).kind else {
         panic!("the tail is a block");
     };
-    assert_eq!(hir.block(block).statements.len(), 1);
+    assert_eq!(main.block(block).statements.len(), 1);
     assert_eq!(
-        hir.block(block).tail,
+        main.block(block).tail,
         None,
         "the spliced statements leave no tail"
     );
@@ -637,10 +611,7 @@ fn use_of_a_module_binds_module_and_macro() {
     ]);
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }
 
 #[test]
@@ -672,10 +643,7 @@ fn a_public_reexport_chains_a_macro() {
     fixture.assert_clean();
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }
 
 #[test]
@@ -701,8 +669,5 @@ fn a_prelude_macro_is_in_scope() {
     fixture.assert_clean();
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, main)).kind,
-        ExprKind::Binary { .. }
-    ));
+    assert!(matches!(hir.expr(tail(main)).kind, ExprKind::Binary { .. }));
 }

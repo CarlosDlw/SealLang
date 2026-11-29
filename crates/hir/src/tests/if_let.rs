@@ -13,7 +13,7 @@ fn an_if_let_pattern_binds_inside_the_then_branch() {
          }",
     );
     let (owner, body) = function(&fixture, &hir, "main");
-    let tail = hir
+    let tail = body
         .block(body.root)
         .tail
         .expect("main has a tail expression");
@@ -25,7 +25,7 @@ fn an_if_let_pattern_binds_inside_the_then_branch() {
     else {
         panic!("expected a lowered if let");
     };
-    assert!(hir.block(then_branch).tail.is_some());
+    assert!(body.block(then_branch).tail.is_some());
 
     let PatternKind::Variant { fields, .. } = &body.pattern(pattern).kind else {
         panic!("expected a variant pattern");

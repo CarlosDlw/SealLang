@@ -25,12 +25,12 @@ func call_bound<T: Add>(first: *T, second: T) -> T { first.add(second) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "call_impl");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "Point"
     );
     let (_, body) = function(&fixture, &hir, "call_bound");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "T"
     );
 }
@@ -49,12 +49,12 @@ fn a_bound_projection_is_concrete_at_the_call_site_and_rigid_in_the_body() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "read");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "<T as Container>::Item"
     );
     let (_, body) = function(&fixture, &hir, "call");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "u8"
     );
 }
@@ -234,7 +234,7 @@ fn an_associated_type_for_a_primitive_provides_a_callable_method() {
         func main() -> i32 { 7.show() }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("show is resolved");
+    let resolved = results.method(tail(body)).expect("show is resolved");
     assert!(matches!(
         resolved.kind,
         MethodKind::Trait {
@@ -337,7 +337,7 @@ fn a_generic_trait_impl_matches_the_self_arguments() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("key is resolved");
+    let resolved = results.method(tail(body)).expect("key is resolved");
     assert!(matches!(resolved.kind, MethodKind::Trait { .. }));
     assert_eq!(resolved.arg_tys.len(), 0);
 }
@@ -363,7 +363,7 @@ fn a_bound_associated_function_records_its_symbolic_instantiation() {
         func build<T: Factory>() -> i32 { T::make() }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "build");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let ExprKind::Call { callee, .. } = hir.expr(call).kind.clone() else {
         panic!("expected a call");
     };
@@ -426,7 +426,7 @@ fn a_generic_trait_impl_respects_value_and_exclusive_receivers() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let take = tail(&hir, body);
+    let take = tail(body);
     assert!(matches!(
         results.method(take).expect("take is resolved").kind,
         MethodKind::Trait { .. }
@@ -503,7 +503,7 @@ fn trait_methods_resolve_statically_to_the_implementation() {
         "{SHAPE} func main() -> i32 {{ let circle = Circle {{ radius: 3 }}; circle.area() }}"
     ));
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("area is resolved");
+    let resolved = results.method(tail(body)).expect("area is resolved");
     assert!(matches!(resolved.kind, MethodKind::Trait { .. }));
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::SharedBorrow);
 }
@@ -517,7 +517,7 @@ fn a_trait_associated_function_has_a_signature() {
          func main() -> i32 { Circle::unit() }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
     let ExprKind::Path {
@@ -547,7 +547,7 @@ fn a_qualified_default_function_is_checked_and_recorded() {
     let (fixture, hir, results) = check_clean(source);
     let make = trait_method_named(&fixture, &hir, "make");
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let ExprKind::Call { callee, .. } = hir.expr(call).kind.clone() else {
         panic!("expected a call");
     };
@@ -577,7 +577,7 @@ fn a_generic_qualified_default_uses_the_written_type_arguments() {
         func main() -> i32 { Wrapper::<i32>::make(7) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let instance = results
         .instantiation(call)
         .expect("the generic default is instantiated");
@@ -608,12 +608,12 @@ fn self_as_an_associated_function_is_symbolic_in_a_default_body() {
     let twice = trait_method_named(&fixture, &hir, "twice");
     let body = hir.body_of(twice).expect("twice has a default body");
     let inner = results
-        .instantiation(tail(&hir, body))
+        .instantiation(tail(body))
         .expect("Self::make is instantiated symbolically");
     assert_eq!(inner.def, make);
     let (_, main) = function(&fixture, &hir, "main");
     let outer = results
-        .instantiation(tail(&hir, main))
+        .instantiation(tail(main))
         .expect("twice is instantiated on Circle");
     assert_eq!(outer.def, twice);
 }
@@ -627,7 +627,7 @@ fn an_override_of_an_associated_default_is_used() {
         func main() -> i32 { Circle::make() }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let instance = results.instantiation(call).expect("make is instantiated");
     assert_eq!(hir.definitions().kind(instance.def), DefKind::Function);
 }
@@ -642,7 +642,7 @@ impl Circle { func size(self: *Circle) -> i32 { 2 } } \
 func main() -> i32 { let circle = Circle { radius: 1 }; circle.size() }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("size is resolved");
+    let resolved = results.method(tail(body)).expect("size is resolved");
     assert!(matches!(resolved.kind, MethodKind::User { .. }));
 }
 
@@ -685,7 +685,7 @@ func main() -> i32 { \
 }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("peak is resolved");
+    let resolved = results.method(tail(body)).expect("peak is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::SharedReborrow);
     assert!(matches!(
         resolved.kind,
@@ -721,7 +721,7 @@ impl Circle { func unit() -> i32 { 2 } } \
 func main() -> i32 { Circle::unit() }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
     let ExprKind::Path {
@@ -928,7 +928,7 @@ fn a_default_body_calls_its_own_trait_method_symbolically() {
     let area = trait_method_named(&fixture, &hir, "area");
     let body = hir.body_of(twice).expect("twice has a default body");
     let resolved = results
-        .method(tail(&hir, body))
+        .method(tail(body))
         .expect("the inner area call is resolved");
     assert!(matches!(
         resolved.kind,
@@ -937,7 +937,7 @@ fn a_default_body_calls_its_own_trait_method_symbolically() {
 
     let (_, main) = function(&fixture, &hir, "main");
     let outer = results
-        .method(tail(&hir, main))
+        .method(tail(main))
         .expect("twice is resolved on Square");
     assert!(matches!(
         outer.kind,
@@ -958,7 +958,7 @@ fn a_concrete_call_uses_an_omitted_default_method() {
     let (fixture, hir, results) = check_clean(source);
     let area = trait_method_named(&fixture, &hir, "area");
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let resolved = results.method(call).expect("area is resolved");
     assert!(matches!(
         resolved.kind,
@@ -1001,7 +1001,7 @@ fn an_override_of_a_default_method_stays_concrete() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("area is resolved");
+    let resolved = results.method(tail(body)).expect("area is resolved");
     assert!(matches!(resolved.kind, MethodKind::Trait { .. }));
 }
 
@@ -1018,7 +1018,7 @@ fn an_inherent_method_shadows_a_default_method() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("area is resolved");
+    let resolved = results.method(tail(body)).expect("area is resolved");
     assert!(matches!(resolved.kind, MethodKind::User { .. }));
 }
 
@@ -1052,7 +1052,7 @@ fn a_default_method_from_a_supertrait_is_visible() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let resolved = results.method(tail(&hir, body)).expect("area is resolved");
+    let resolved = results.method(tail(body)).expect("area is resolved");
     assert!(matches!(resolved.kind, MethodKind::TraitBound { .. }));
 }
 
@@ -1073,7 +1073,7 @@ fn a_generic_default_method_substitutes_the_trait_arguments() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let resolved = results.method(call).expect("twice is resolved");
     assert!(matches!(resolved.kind, MethodKind::TraitBound { .. }));
     let instance = results.instantiation(call).expect("instance is recorded");
@@ -1279,7 +1279,7 @@ fn a_default_method_can_return_self() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let tail = tail(&hir, body);
+    let tail = tail(body);
     let call = match &hir.expr(tail).kind {
         ExprKind::Field { base, .. } => *base,
         other => panic!("expected a field access, got {other:?}"),
@@ -1302,7 +1302,7 @@ fn a_default_method_from_a_supertrait_is_visible_through_a_bound() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "measure");
     let resolved = results
-        .method(tail(&hir, body))
+        .method(tail(body))
         .expect("area is resolved through the bound");
     assert!(matches!(resolved.kind, MethodKind::TraitBound { .. }));
 }

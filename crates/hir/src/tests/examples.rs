@@ -75,10 +75,10 @@ fn collect_block(
     stmts: &mut Vec<StmtKind>,
     exprs: &mut Vec<ExprKind>,
 ) {
-    for statement in &hir.block(block).statements {
+    for statement in &owner.block(block).statements {
         collect_stmt(owner, hir, *statement, stmts, exprs);
     }
-    if let Some(tail) = hir.block(block).tail {
+    if let Some(tail) = owner.block(block).tail {
         collect_expr(owner, hir, tail, stmts, exprs);
     }
 }

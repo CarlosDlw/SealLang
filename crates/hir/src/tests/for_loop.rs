@@ -14,7 +14,7 @@ fn a_for_pattern_binds_inside_the_body_scope() {
          }",
     );
     let (owner, body) = function(&fixture, &hir, "main");
-    let statement = hir.block(body.root).statements[1];
+    let statement = body.block(body.root).statements[1];
     let StmtKind::For {
         pattern,
         source: ForSource::Expr(_),
@@ -27,7 +27,7 @@ fn a_for_pattern_binds_inside_the_body_scope() {
         panic!("expected a binding pattern");
     };
     assert_eq!(hir.definitions().get(def).parent, Some(owner));
-    assert_eq!(hir.block(loop_body).statements.len(), 1);
+    assert_eq!(body.block(loop_body).statements.len(), 1);
 }
 
 #[test]

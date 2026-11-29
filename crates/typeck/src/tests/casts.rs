@@ -6,7 +6,7 @@ use seal_ty::{CastKind, FloatTy, IntTy, NumericCastKind, TyKind, UintTy};
 use super::support::{check_clean, check_errors, expr_ty, function, tail, ty_text_with};
 
 fn tail_cast(hir: &seal_hir::Hir, body: &seal_hir::Body) -> HirExprId {
-    let expr = tail(hir, body);
+    let expr = tail(body);
     assert!(
         matches!(hir.expr(expr).kind, ExprKind::Cast { .. }),
         "expected a cast, got {:?}",
@@ -197,7 +197,7 @@ fn a_diverging_expression_flows_into_an_expected_type_without_a_cast() {
         check_clean("func f() -> i32 { let value: i32 = { return 0; }; value }");
     assert!(fixture.diagnostics().is_empty());
     let (_, body) = function(&fixture, &hir, "f");
-    let _ = tail(&hir, body);
+    let _ = tail(body);
     let _ = results;
 }
 
@@ -262,7 +262,7 @@ fn a_cast_in_a_local_initializer_records_its_kind() {
     let (fixture, hir, results) =
         check_clean("func f(value: u64) -> f64 { let converted = value as f64; converted }");
     let (_, body) = function(&fixture, &hir, "f");
-    let statement = super::support::statements(&hir, body)[0];
+    let statement = super::support::statements(body)[0];
     let seal_hir::StmtKind::Let {
         init: Some(expr), ..
     } = body.stmt(statement).kind
@@ -285,7 +285,7 @@ fn a_cast_inside_a_call_argument_is_typed_as_its_target() {
         "func take(value: i32) -> i32 { value } func f(value: u8) -> i32 { take(value as i32) }",
     );
     let (_, body) = function(&fixture, &hir, "f");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert!(matches!(hir.expr(call).kind, ExprKind::Call { .. }));
     assert_eq!(
         hir.ty_ctxt().kind(expr_ty(&results, call)),

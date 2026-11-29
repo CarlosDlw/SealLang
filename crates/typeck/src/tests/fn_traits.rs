@@ -18,7 +18,7 @@ fn a_generic_fn_bound_is_called_with_its_declared_signature() {
     let source = format!("{APPLY} func main() -> i32 {{ apply(|x| x + 1, 41) }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "apply");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert!(matches!(
         results.call(call),
         Some(ResolvedCall::FnTrait {
@@ -40,10 +40,7 @@ fn each_requires_a_mutable_binding_and_calls_fn_mut() {
         format!("{APPLY} func main() {{ let mut total = 0; each(|x| total = total + x); }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "each");
-    let call = expr_statement(
-        body,
-        *statements(&hir, body).last().expect("each has a call"),
-    );
+    let call = expr_statement(body, *statements(body).last().expect("each has a call"));
     assert!(matches!(
         results.call(call),
         Some(ResolvedCall::FnTrait {
@@ -328,7 +325,7 @@ fn an_unannotated_closure_infers_from_the_bound() {
     let source = format!("{APPLY} func main() -> i32 {{ apply(|x| x + 1, 41) }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "apply");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert!(matches!(
         results.call(call),
         Some(ResolvedCall::FnTrait {

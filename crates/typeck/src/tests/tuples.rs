@@ -11,7 +11,7 @@ use super::support::{
 fn a_tuple_literal_has_a_structural_type_in_source_order() {
     let (fixture, hir, results) = check_clean("func main() -> (i32, bool) { (1, true) }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
         "(i32, bool)"
@@ -23,7 +23,7 @@ fn a_tuple_field_access_is_a_place_with_the_element_type() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let pair = (1, true); pair.0 }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
         "i32"
@@ -40,7 +40,7 @@ fn nested_field_access_keeps_each_projection() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let nested = ((1, 2), 3); nested.0.1 }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
         "i32"
@@ -60,7 +60,7 @@ fn an_annotation_guides_inference_for_each_element() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let pair: (i32, bool) = (1, true); pair.0 }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
         "i32"
@@ -89,7 +89,7 @@ fn positional_access_on_a_non_tuple_reports_e3015() {
 fn a_reference_autodereferences_before_a_tuple_field() {
     let (fixture, hir, results) = check_clean("func main(pair: *(i32, i32)) -> i32 { pair.0 }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
         "i32"
@@ -102,7 +102,7 @@ fn a_reference_autodereferences_before_a_tuple_field() {
 
     let (fixture, hir, results) = check_clean("func main(pair: *(i32, i32)) -> i32 { (*pair).0 }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
         "i32"
@@ -193,7 +193,7 @@ fn tuple_copy_and_sized_queries_agree_with_every_element() {
          func main() -> i32 { let pair = (Point { x: 1 }, 2); pair.1 }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(body, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert!(!hir.ty_ctxt().is_copy(local_ty));
     assert!(hir.ty_ctxt().is_sized(local_ty));
@@ -201,7 +201,7 @@ fn tuple_copy_and_sized_queries_agree_with_every_element() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let pair = (1, true); pair.0 }");
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(body, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert!(hir.ty_ctxt().is_copy(local_ty));
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "(i32, bool)");
@@ -233,7 +233,7 @@ fn tuple_elements_initialize_and_track_independently() {
 fn the_unit_tuple_is_the_unit_type() {
     let (fixture, hir, results) = check_clean("func main() -> () { () }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     let ty = expr_ty(&results, expression);
     assert!(matches!(hir.ty_ctxt().kind(ty), seal_ty::TyKind::Unit));
     assert_eq!(ty_text_with(&fixture, &hir, ty), "()");

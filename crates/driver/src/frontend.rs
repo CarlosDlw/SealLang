@@ -230,7 +230,7 @@ where
 pub(crate) fn declaration_source_fingerprint(session: &Session, hir: &Hir) -> Fingerprint {
     let mut ranges: Vec<(FileId, Range<u32>)> = Vec::new();
     for body in hir.bodies() {
-        let span = hir.block(body.root).span;
+        let span = body.block(body.root).span;
         let Some(snippet) = session.source_map().snippet(span) else {
             continue;
         };

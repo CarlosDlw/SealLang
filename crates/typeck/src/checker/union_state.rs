@@ -88,12 +88,12 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Block(block) => {
-                if let Some(tail) = self.hir.block(*block).tail {
+                if let Some(tail) = self.body().block(*block).tail {
                     facts = self.active_facts(tail, flow);
                 }
             }
             ExprKind::Unsafe { block } => {
-                if let Some(tail) = self.hir.block(*block).tail {
+                if let Some(tail) = self.body().block(*block).tail {
                     facts = self.active_facts(tail, flow);
                 }
             }
@@ -130,7 +130,7 @@ impl Checker<'_> {
     }
 
     fn active_facts_block_tail(&self, block: seal_hir::HirBlockId, flow: &Flow) -> ActiveFacts {
-        match self.hir.block(block).tail {
+        match self.body().block(block).tail {
             Some(tail) => self.active_facts(tail, flow),
             None => ActiveFacts::default(),
         }

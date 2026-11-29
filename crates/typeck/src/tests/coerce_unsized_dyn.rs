@@ -39,8 +39,8 @@ fn assert_owning_coercion(results: &crate::TypeckResults, expr: HirExprId) {
     );
 }
 
-fn let_init(hir: &Hir, body: &seal_hir::Body, index: usize) -> HirExprId {
-    let statement = hir.block(body.root).statements[index];
+fn let_init(body: &seal_hir::Body, index: usize) -> HirExprId {
+    let statement = body.block(body.root).statements[index];
     match &body.stmt(statement).kind {
         StmtKind::Let {
             init: Some(init), ..
@@ -50,14 +50,14 @@ fn let_init(hir: &Hir, body: &seal_hir::Body, index: usize) -> HirExprId {
 }
 
 fn call_arg(hir: &Hir, body: &seal_hir::Body, argument: usize) -> HirExprId {
-    match &hir.expr(tail(hir, body)).kind {
+    match &hir.expr(tail(body)).kind {
         ExprKind::Call { args, .. } => args[argument],
         other => panic!("expected a call, got {other:?}"),
     }
 }
 
 fn field_value(hir: &Hir, body: &seal_hir::Body, field: usize) -> HirExprId {
-    match &hir.expr(tail(hir, body)).kind {
+    match &hir.expr(tail(body)).kind {
         ExprKind::Struct { fields, .. } => fields[field].1,
         other => panic!("expected a struct literal, got {other:?}"),
     }
@@ -104,10 +104,10 @@ fn a_trait_object_terminal_unsizes_at_every_expected_type_boundary() {
     assert_owning_coercion(&results, call_arg(&hir, by_argument_body, 0));
 
     let (_, by_return_body) = function(&fixture, &hir, "by_return");
-    assert_owning_coercion(&results, tail(&hir, by_return_body));
+    assert_owning_coercion(&results, tail(by_return_body));
 
     let (_, by_let_body) = function(&fixture, &hir, "by_let");
-    assert_owning_coercion(&results, let_init(&hir, by_let_body, 1));
+    assert_owning_coercion(&results, let_init(by_let_body, 1));
 
     let (_, by_field_body) = function(&fixture, &hir, "by_field");
     assert_owning_coercion(&results, field_value(&hir, by_field_body, 0));

@@ -5,7 +5,7 @@ use seal_ty::{FloatTy, IntTy, RefKind, TyKind, UintTy};
 use super::support::{Fixture, assert_invariants, function, lower_clean, tail};
 
 fn tail_cast(hir: &crate::Hir, body: &crate::Body) -> (crate::HirExprId, seal_ty::TyId) {
-    let expr = tail(hir, body);
+    let expr = tail(body);
     let crate::ExprKind::Cast { operand, ty, .. } = hir.expr(expr).kind else {
         panic!("expected a cast, got {:?}", hir.expr(expr).kind);
     };

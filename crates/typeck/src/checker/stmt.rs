@@ -17,13 +17,13 @@ pub(super) fn check_block(
     expected: Option<TyId>,
     mut flow: Flow,
 ) -> BlockOutcome {
-    let statement_count = checker.hir.block(block).statements.len();
+    let statement_count = checker.body().block(block).statements.len();
     for index in 0..statement_count {
-        let statement = checker.hir.block(block).statements[index];
+        let statement = checker.body().block(block).statements[index];
         flow = check_stmt(checker, statement, flow);
     }
 
-    let tail = checker.hir.block(block).tail;
+    let tail = checker.body().block(block).tail;
     let ty = match tail {
         Some(tail) => {
             if let Some(expected) = expected {
@@ -51,7 +51,7 @@ pub(super) fn check_block(
         && let Some(expected) = expected
         && ty != expected
     {
-        checker.mismatch(checker.hir.block(block).span, expected, ty);
+        checker.mismatch(checker.body().block(block).span, expected, ty);
         let ty = if checker.is_compatible(expected, ty) {
             ty
         } else {

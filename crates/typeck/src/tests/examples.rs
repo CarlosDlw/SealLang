@@ -69,7 +69,7 @@ fn all_examples_type_check() {
 fn variables_example_keeps_its_annotations() {
     let (fixture, hir, results) = check_clean(&source("0002_variables.sl"));
     let (_, main) = function(&fixture, &hir, "main");
-    let binding = let_binding(main, statements(&hir, main)[3]);
+    let binding = let_binding(main, statements(main)[3]);
     expect_ty(&hir, local_ty(&results, binding), "f32");
 }
 

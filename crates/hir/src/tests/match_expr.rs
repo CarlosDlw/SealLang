@@ -8,7 +8,7 @@ use crate::pattern::{MatchArm, PatternKind};
 use crate::{Body, ExprKind, Hir, Res};
 
 fn match_arms<'a>(hir: &'a Hir, body: &Body) -> &'a [MatchArm] {
-    match &hir.expr(tail(hir, body)).kind {
+    match &hir.expr(tail(body)).kind {
         ExprKind::Match { arms, .. } => arms,
         other => panic!("expected a match expression, got {other:?}"),
     }

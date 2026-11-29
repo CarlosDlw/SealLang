@@ -81,7 +81,7 @@ fn the_core_drop_in_place_wrapper_uses_the_private_builtin() {
         .map(|(id, _)| id)
         .expect("the core wrapper exists");
     let body = hir.body_of(wrapper).expect("the wrapper has a body");
-    let call = expr_statement(body, hir.block(body.root).statements[0]);
+    let call = expr_statement(body, body.block(body.root).statements[0]);
     assert!(matches!(hir.expr(call).kind, ExprKind::DropInPlace { .. }));
 }
 
@@ -102,7 +102,7 @@ fn a_direct_core_mem_forget_call_lowers_to_a_dedicated_node() {
     let hir = fixture.lower_packages();
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let call = expr_statement(body, hir.block(body.root).statements[1]);
+    let call = expr_statement(body, body.block(body.root).statements[1]);
     assert!(matches!(hir.expr(call).kind, ExprKind::Forget { .. }));
 }
 
@@ -116,7 +116,7 @@ fn an_imported_alias_lowers_to_the_same_node() {
     let hir = fixture.lower_packages();
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let call = expr_statement(body, hir.block(body.root).statements[1]);
+    let call = expr_statement(body, body.block(body.root).statements[1]);
     assert!(matches!(hir.expr(call).kind, ExprKind::Forget { .. }));
 }
 
@@ -130,7 +130,7 @@ fn a_forget_call_with_explicit_type_arguments_stays_a_call() {
     let hir = fixture.lower_packages();
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let call = expr_statement(body, hir.block(body.root).statements[1]);
+    let call = expr_statement(body, body.block(body.root).statements[1]);
     assert!(matches!(hir.expr(call).kind, ExprKind::Call { .. }));
 }
 
@@ -143,14 +143,14 @@ fn forget_used_as_a_value_stays_a_function_item() {
     let hir = fixture.lower_packages();
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let value = match body.stmt(hir.block(body.root).statements[0]).kind {
+    let value = match body.stmt(body.block(body.root).statements[0]).kind {
         StmtKind::Let {
             init: Some(value), ..
         } => value,
         ref other => panic!("expected a let with an initializer, got {other:?}"),
     };
     assert!(matches!(hir.expr(value).kind, ExprKind::Path { .. }));
-    let call = expr_statement(body, hir.block(body.root).statements[1]);
+    let call = expr_statement(body, body.block(body.root).statements[1]);
     assert!(matches!(hir.expr(call).kind, ExprKind::Call { .. }));
 }
 
@@ -168,7 +168,7 @@ fn the_core_wrapper_body_uses_the_private_builtin() {
         .map(|(id, _)| id)
         .expect("the core wrapper exists");
     let body = hir.body_of(wrapper).expect("the wrapper has a body");
-    let call = expr_statement(body, hir.block(body.root).statements[0]);
+    let call = expr_statement(body, body.block(body.root).statements[0]);
     assert!(matches!(hir.expr(call).kind, ExprKind::Forget { .. }));
 }
 

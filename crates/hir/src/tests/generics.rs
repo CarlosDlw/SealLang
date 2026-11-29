@@ -198,7 +198,7 @@ fn omitted_expression_arguments_stay_available_for_inference() {
                        let omitted = Pair { first: 1, second: true }; }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let statements = hir.block(body.root).statements.clone();
+    let statements = body.block(body.root).statements.clone();
     let explicit = match body.stmt(statements[0]).kind.clone() {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         _ => panic!("expected let"),
@@ -484,7 +484,7 @@ fn expression_paths_carry_explicit_function_arguments_and_none_when_omitted() {
          func main() -> i32 { let explicit = identity::<i32>(1); identity(explicit) }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let statements = hir.block(body.root).statements.clone();
+    let statements = body.block(body.root).statements.clone();
     let init = match body.stmt(statements[0]).kind.clone() {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         _ => panic!("expected let"),
@@ -497,7 +497,7 @@ fn expression_paths_carry_explicit_function_arguments_and_none_when_omitted() {
             .substs_len(hir.expr_args(callee).expect("explicit arguments")),
         1
     );
-    let call = tail(&hir, body);
+    let call = tail(body);
     let ExprKind::Call { callee, .. } = hir.expr(call).kind.clone() else {
         panic!("expected tail call");
     };
@@ -514,7 +514,7 @@ fn an_associated_function_keeps_its_own_arguments_separate_from_the_type() {
          func main() -> i32 { Marker::make::<i32>(1) }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let ExprKind::Call { callee, .. } = hir.expr(call).kind.clone() else {
         panic!("expected call");
     };
@@ -1004,7 +1004,7 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     );
 
     let (_, body) = function(&fixture, &hir, "literal");
-    let ExprKind::Struct { args, .. } = hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Struct { args, .. } = hir.expr(tail(body)).kind else {
         panic!("expected a struct literal");
     };
     let args = hir
@@ -1014,7 +1014,7 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
 
     let (_, body) = function(&fixture, &hir, "associated");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind else {
         panic!("expected a call");
     };
     let ExprKind::Path { args, .. } = hir.expr(callee).kind else {
@@ -1027,7 +1027,7 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
 
     let (_, body) = function(&fixture, &hir, "variant");
-    let ExprKind::Variant { args, .. } = hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Variant { args, .. } = hir.expr(tail(body)).kind else {
         panic!("expected a variant value");
     };
     let args = hir
@@ -1037,7 +1037,7 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Unit));
 
     let (_, body) = function(&fixture, &hir, "alias");
-    let ExprKind::Struct { args, .. } = hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Struct { args, .. } = hir.expr(tail(body)).kind else {
         panic!("expected an alias constructor");
     };
     let args = hir
@@ -1048,13 +1048,13 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
 
     let (_, body) = function(&fixture, &hir, "bare_literal");
-    let ExprKind::Struct { args, .. } = hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Struct { args, .. } = hir.expr(tail(body)).kind else {
         panic!("expected a struct literal");
     };
     assert_eq!(args, None);
 
     let (_, body) = function(&fixture, &hir, "bare_associated");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind else {
         panic!("expected a call");
     };
     let ExprKind::Path { args, .. } = hir.expr(callee).kind else {

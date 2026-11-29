@@ -12,7 +12,7 @@ fn an_array_reference_coerces_when_a_slice_is_expected() {
     let (fixture, hir, results) =
         check_clean("func f() { let values = [1, 2]; let slice: *[i32] = &values; }");
     let (_, body) = function(&fixture, &hir, "f");
-    let binding = let_binding(body, statements(&hir, body)[1]);
+    let binding = let_binding(body, statements(body)[1]);
     expect_ty(&hir, local_ty(&results, binding), "*[i32]");
 }
 
@@ -21,7 +21,7 @@ fn an_unconstrained_array_reference_keeps_the_array_type() {
     let (fixture, hir, results) =
         check_clean("func f() { let values = [1, 2]; let reference = &values; }");
     let (_, body) = function(&fixture, &hir, "f");
-    let binding = let_binding(body, statements(&hir, body)[1]);
+    let binding = let_binding(body, statements(body)[1]);
     expect_ty(&hir, local_ty(&results, binding), "*[i32; 2]");
 }
 
@@ -32,10 +32,10 @@ fn ranges_produce_shared_and_exclusive_slice_references() {
          func exclusive() -> *mut [i32] { let mut values = [1, 2, 3]; &mut values[..2] }",
     );
     let (_, body) = function(&fixture, &hir, "shared");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*[i32]");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*[i32]");
 
     let (_, body) = function(&fixture, &hir, "exclusive");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*mut [i32]");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*mut [i32]");
 }
 
 #[test]
@@ -45,10 +45,10 @@ fn a_slice_can_be_sub_sliced_and_measured() {
          func length(values: *[i32]) -> usize { len(values) }",
     );
     let (_, body) = function(&fixture, &hir, "subslice");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*[i32]");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*[i32]");
 
     let (_, body) = function(&fixture, &hir, "length");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "usize");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "usize");
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn slice_indexing_auto_dereferences_and_keeps_a_runtime_length() {
     let (fixture, hir, results) =
         check_clean("func f(values: *[i32], index: usize) -> i32 { values[index] }");
     let (_, body) = function(&fixture, &hir, "f");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     expect_ty(&hir, expr_ty(&results, expression), "i32");
     let place = results.place(expression).expect("a slice index is a place");
     assert!(matches!(
@@ -133,5 +133,5 @@ fn slices_of_structs_keep_their_element_type() {
          func f(points: *[Point]) -> i32 { points[0].x }",
     );
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "i32");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
 }

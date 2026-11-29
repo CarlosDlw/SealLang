@@ -6,28 +6,28 @@ use super::support::{check_clean, check_errors, expect_ty, expr_ty, function, ta
 fn borrowing_a_local_produces_a_reference() {
     let (fixture, hir, results) = check_clean("func f() -> *i32 { let x = 1; &x }");
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*i32");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*i32");
 }
 
 #[test]
 fn dereferencing_reads_the_pointee() {
     let (fixture, hir, results) = check_clean("func f(p: *i32) -> i32 { *p }");
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "i32");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
 }
 
 #[test]
 fn nested_references_lose_one_level_per_deref() {
     let (fixture, hir, results) = check_clean("func f(p: **i32) -> *i32 { *p }");
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*i32");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*i32");
 }
 
 #[test]
 fn borrowing_string_data_keeps_the_reference() {
     let (fixture, hir, results) = check_clean("func f(s: *str) -> *str { &*s }");
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*str");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*str");
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn borrowing_through_a_reference_value_keeps_the_pointee_type() {
         "func identity(p: *i32) -> *i32 { p }\nfunc f(p: *i32) -> *i32 { &*identity(p) }",
     );
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*i32");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*i32");
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn borrowing_a_dereference_of_a_non_reference_is_rejected() {
 fn exclusive_borrows_produce_exclusive_references() {
     let (fixture, hir, results) = check_clean("func f(p: *mut i32) -> *mut i32 { &mut *p }");
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*mut i32");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*mut i32");
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn mutably_borrowing_through_a_shared_reference_is_rejected() {
 fn mutably_borrowing_a_mutable_binding_produces_an_exclusive_reference() {
     let (fixture, hir, results) = check_clean("func f() -> *mut i32 { let mut x = 1; &mut x }");
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*mut i32");
+    expect_ty(&hir, expr_ty(&results, tail(body)), "*mut i32");
 }
 
 #[test]

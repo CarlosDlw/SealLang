@@ -1,6 +1,6 @@
 //! Custom iteration through the `IntoIterator` and `Iterator` protocols.
 
-use seal_hir::{ForSource, Hir, HirExprId, StmtKind};
+use seal_hir::{ForSource, HirExprId, StmtKind};
 
 use crate::{MethodKind, ReceiverAdjust};
 
@@ -24,8 +24,8 @@ impl IntoIterator for Source { \
     func iter(self: Source) -> Cursor { Cursor { value: self.value } } \
 }";
 
-fn for_source(hir: &Hir, body: &seal_hir::Body) -> HirExprId {
-    statements(hir, body)
+fn for_source(body: &seal_hir::Body) -> HirExprId {
+    statements(body)
         .iter()
         .find_map(|statement| match body.stmt(*statement).kind.clone() {
             StmtKind::For {
@@ -49,7 +49,7 @@ fn a_custom_source_records_the_into_iterator_and_iterator_calls() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let iterable = for_source(&hir, body);
+    let iterable = for_source(body);
     let protocol = results
         .iteration(iterable)
         .expect("the custom source records a protocol");
@@ -111,7 +111,7 @@ fn a_borrowed_source_keeps_the_collection_available() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let iterable = for_source(&hir, body);
+    let iterable = for_source(body);
     let protocol = results
         .iteration(iterable)
         .expect("the borrowed source records a protocol");
@@ -150,7 +150,7 @@ fn a_direct_iterator_source_uses_the_fallback_without_iter() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let iterable = for_source(&hir, body);
+    let iterable = for_source(body);
     let protocol = results
         .iteration(iterable)
         .expect("the direct iterator records a protocol");
@@ -178,7 +178,7 @@ fn generic_bounds_resolve_into_iterator_and_direct_iterator() {
     let (fixture, hir, results) = check_clean(&source);
 
     let (_, body) = function(&fixture, &hir, "chained");
-    let iterable = for_source(&hir, body);
+    let iterable = for_source(body);
     let protocol = results
         .iteration(iterable)
         .expect("the bound records a protocol");
@@ -191,7 +191,7 @@ fn generic_bounds_resolve_into_iterator_and_direct_iterator() {
     ));
 
     let (_, body) = function(&fixture, &hir, "direct");
-    let iterable = for_source(&hir, body);
+    let iterable = for_source(body);
     let protocol = results
         .iteration(iterable)
         .expect("the direct bound records a protocol");
@@ -372,7 +372,7 @@ fn the_body_can_infer_the_item_type() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let iterable = for_source(&hir, body);
+    let iterable = for_source(body);
     let protocol = results.iteration(iterable).expect("protocol is recorded");
     assert_eq!(ty_text_with(&fixture, &hir, protocol.item_ty), "i32");
 }
@@ -451,7 +451,7 @@ fn builtin_ranges_and_arrays_do_not_record_a_protocol() {
         }";
     let (_, hir, results) = check_clean(source);
     for body in hir.bodies().iter() {
-        for statement in &hir.block(body.root).statements {
+        for statement in &body.block(body.root).statements {
             if let StmtKind::For {
                 source: ForSource::Expr(source),
                 ..
@@ -494,7 +494,7 @@ fn a_reference_layer_supplies_the_iterator_implementation() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let iterable = for_source(&hir, body);
+    let iterable = for_source(body);
     let protocol = results.iteration(iterable).expect("protocol is recorded");
     assert_eq!(
         ty_text_with(&fixture, &hir, protocol.iterator_ty),

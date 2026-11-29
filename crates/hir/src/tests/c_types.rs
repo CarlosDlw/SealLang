@@ -15,7 +15,7 @@ fn c_abi(triple: &str) -> CAbiProperties {
 
 fn annotation(fixture: &Fixture, hir: &Hir, name: &str) -> TyId {
     let (_, body) = function(fixture, hir, "main");
-    let statements = hir.block(body.root).statements.clone();
+    let statements = body.block(body.root).statements.clone();
     for statement in statements {
         let kind = body.stmt(statement).kind.clone();
         let StmtKind::Let {

@@ -43,7 +43,7 @@ fn file_scope_values_resolve_from_later_items() {
     assert_eq!(body.kind, BodyKind::Const);
     assert!(body.params.is_empty(), "a constant has no parameters");
     assert_eq!(body.ret, Some(hir.ty_ctxt().int_ty(IntTy::I32)));
-    assert!(matches!(hir.expr(tail(&hir, body)).kind, ExprKind::Lit(_)));
+    assert!(matches!(hir.expr(tail(body)).kind, ExprKind::Lit(_)));
 
     let greeting = definition(&fixture, &hir, DefKind::Static, "GREETING");
     assert!(!hir.definitions().get(greeting).mutable);
@@ -53,7 +53,7 @@ fn file_scope_values_resolve_from_later_items() {
 
     let (_, main) = function(&fixture, &hir, "main");
     assert!(matches!(
-        path_res(&hir, tail(&hir, main)),
+        path_res(&hir, tail(main)),
         Res::Const(def) if def == answer
     ));
 }
@@ -65,7 +65,7 @@ fn a_constant_can_name_a_static_declared_later() {
     let b = definition(&fixture, &hir, DefKind::Static, "B");
     let body = hir.body_of(a).expect("constant body");
     assert!(matches!(
-        path_res(&hir, tail(&hir, body)),
+        path_res(&hir, tail(body)),
         Res::Static(def) if def == b
     ));
 }
@@ -115,7 +115,7 @@ fn a_local_constant_owns_its_initializer_body() {
     let (fixture, hir) = lower_clean(source);
     let (main, body) = function(&fixture, &hir, "main");
     let statement = body.root;
-    let declaration = hir.block(statement).statements[0];
+    let declaration = body.block(statement).statements[0];
     let (def, initializer) = declaration_body(&hir, body, declaration);
 
     let data = hir.definitions().get(def);
@@ -127,7 +127,7 @@ fn a_local_constant_owns_its_initializer_body() {
     assert_eq!(initializer.ret, Some(hir.ty_ctxt().int_ty(IntTy::I32)));
 
     assert!(matches!(
-        path_res(&hir, tail(&hir, body)),
+        path_res(&hir, tail(body)),
         Res::Const(resolved) if resolved == def
     ));
 }
@@ -142,15 +142,15 @@ fn a_local_declaration_is_not_visible_in_its_own_initializer() {
     let (fixture, hir) = lower_clean(source);
     let global = definition(&fixture, &hir, DefKind::Const, "X");
     let (_, body) = function(&fixture, &hir, "main");
-    let declaration = hir.block(body.root).statements[0];
+    let declaration = body.block(body.root).statements[0];
     let (local, initializer) = declaration_body(&hir, body, declaration);
 
     assert!(matches!(
-        path_res(&hir, tail(&hir, initializer)),
+        path_res(&hir, tail(initializer)),
         Res::Const(resolved) if resolved == global
     ));
     assert!(matches!(
-        path_res(&hir, tail(&hir, body)),
+        path_res(&hir, tail(body)),
         Res::Const(resolved) if resolved == local
     ));
     assert_ne!(local, global);
@@ -162,11 +162,11 @@ fn a_local_constant_may_shadow_an_outer_value() {
     let (fixture, hir) = lower_clean(source);
     let global = definition(&fixture, &hir, DefKind::Const, "X");
     let (_, body) = function(&fixture, &hir, "main");
-    let declaration = hir.block(body.root).statements[0];
+    let declaration = body.block(body.root).statements[0];
     let (local, _) = declaration_body(&hir, body, declaration);
 
     assert!(matches!(
-        path_res(&hir, tail(&hir, body)),
+        path_res(&hir, tail(body)),
         Res::Const(resolved) if resolved == local
     ));
     assert_ne!(local, global);
@@ -185,7 +185,7 @@ fn a_local_static_owns_one_initializer_body() {
     let source = "func main() -> i32 { static mut CALLS: i32 = 0; 0 }";
     let (fixture, hir) = lower_clean(source);
     let (main, body) = function(&fixture, &hir, "main");
-    let declaration = hir.block(body.root).statements[0];
+    let declaration = body.block(body.root).statements[0];
     let (def, initializer) = declaration_body(&hir, body, declaration);
 
     let data = hir.definitions().get(def);
@@ -260,10 +260,10 @@ fn a_const_function_body_records_its_flag() {
 fn an_unsafe_expression_keeps_its_block() {
     let (fixture, hir) = lower_clean("func main() -> i32 { unsafe { 1 } }");
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Unsafe { block } = hir.expr(tail(&hir, body)).kind else {
+    let ExprKind::Unsafe { block } = hir.expr(tail(body)).kind else {
         panic!("the unsafe expression keeps its own kind");
     };
-    assert!(hir.block(block).tail.is_some(), "the block keeps its tail");
+    assert!(body.block(block).tail.is_some(), "the block keeps its tail");
 }
 
 #[test]
@@ -299,10 +299,10 @@ fn a_local_static_may_read_a_file_scope_constant() {
     let (fixture, hir) = lower_clean(source);
     let base = definition(&fixture, &hir, DefKind::Const, "BASE");
     let (_, body) = function(&fixture, &hir, "f");
-    let declaration = hir.block(body.root).statements[0];
+    let declaration = body.block(body.root).statements[0];
     let (_, initializer) = declaration_body(&hir, body, declaration);
     assert!(matches!(
-        path_res(&hir, tail(&hir, initializer)),
+        path_res(&hir, tail(initializer)),
         Res::Const(resolved) if resolved == base
     ));
 }

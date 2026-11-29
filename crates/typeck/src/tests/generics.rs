@@ -35,7 +35,7 @@ fn a_generic_function_infers_its_argument_from_the_parameter() {
                   func main() -> i32 { identity(1) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, call)), "i32");
     assert_eq!(instantiation_args(&hir, &results, call).len(), 1);
 }
@@ -50,7 +50,7 @@ fn a_generic_raw_pointer_parameter_infers_its_pointee() {
                   }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, call)),
         "*raw i32"
@@ -72,7 +72,7 @@ fn the_expected_raw_pointer_return_type_infers_the_pointee() {
                   func main() -> i32 { 0 }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "caller");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, call)),
         "*raw bool"
@@ -93,7 +93,7 @@ fn the_expected_return_type_guides_argument_inference() {
                   func main() -> i64 { identity(1) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, call)), "i64");
     assert_eq!(
         instantiation_args(&hir, &results, call)[0],
@@ -110,7 +110,7 @@ fn explicit_type_arguments_are_exact() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "u8"
     );
 }
@@ -138,7 +138,7 @@ fn an_unconstrained_return_parameter_is_inferred_from_the_expected_type() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(&hir, body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
         "i32"
     );
 }
@@ -156,7 +156,7 @@ fn a_struct_literal_infers_every_argument() {
                   func main() { let pair = Pair { first: 1, second: true }; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(body, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(body)[0]);
     assert_eq!(
         ty_text_with(&fixture, &hir, local_ty(&results, local)),
         "Pair<i32, bool>"
@@ -171,7 +171,7 @@ fn an_unsafe_cast_in_an_inferred_generic_literal_keeps_its_concrete_type() {
                   }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let statement = statements(&hir, body)[0];
+    let statement = statements(body)[0];
     let local = let_binding(body, statement);
     assert_eq!(
         ty_text_with(&fixture, &hir, local_ty(&results, local)),
@@ -201,7 +201,7 @@ fn repeated_parameters_share_one_inferred_argument() {
                   func main() { let pair = Pair { first: 1, second: 2 }; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(body, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(body)[0]);
     assert_eq!(
         ty_text_with(&fixture, &hir, local_ty(&results, local)),
         "Pair<i32>"
@@ -330,7 +330,7 @@ fn explicit_arguments_instantiate_an_associated_function_own_parameters() {
         func main() -> i32 { Marker::make::<i32>(1) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let args = instantiation_args(&hir, &results, call);
     assert_eq!(args.len(), 1);
     assert_eq!(
@@ -348,7 +348,7 @@ fn aggregate_and_function_type_arguments_are_kept_apart() {
         func main() -> u8 { Marker::<i32>::keep::<u8>(7u8) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let args = instantiation_args(&hir, &results, call);
     assert_eq!(args.len(), 2);
     assert_eq!(ty_text_with(&fixture, &hir, args[0]), "i32");
@@ -365,7 +365,7 @@ fn a_bound_method_resolves_symbolically() {
         func main() -> i32 { let point = Point { x: 1 }; display(&point) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "display");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert!(matches!(
         results.method(call).expect("method resolved").kind,
         MethodKind::TraitBound { .. }
@@ -543,7 +543,7 @@ fn independent_parameters_infer_separately() {
                   func main() -> (i32, bool) { zip(1, true) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, call)),
         "(i32, bool)"
@@ -577,7 +577,7 @@ fn an_inherent_method_wins_over_a_matching_trait_impl() {
         func read<T>(pair: *Pair<T>) -> i32 { pair.show() }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "read");
-    let call = tail(&hir, body);
+    let call = tail(body);
     assert!(matches!(
         results.method(call).expect("method resolved").kind,
         MethodKind::User { .. }
@@ -676,7 +676,7 @@ func make() -> i32 { \
 }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "make");
-    let binding = let_binding(body, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(body)[0]);
     let local = local_ty(&results, binding);
     assert_eq!(ty_text_with(&fixture, &hir, local), "Pair<bool, i32>");
 }
@@ -740,9 +740,9 @@ func partial() -> Pair<bool> { Pair::<bool> { first: true, second: 1 } } \
 func full() -> Pair<bool> { Pair::<bool, i32> { first: true, second: 1 } }";
     let (fixture, hir, results) = check_clean(source);
     let (_, partial_body) = function(&fixture, &hir, "partial");
-    let partial = tail(&hir, partial_body);
+    let partial = tail(partial_body);
     let (_, full_body) = function(&fixture, &hir, "full");
-    let full = tail(&hir, full_body);
+    let full = tail(full_body);
 
     assert_eq!(expr_ty(&results, partial), expr_ty(&results, full));
     assert_eq!(
@@ -777,7 +777,7 @@ fn every_inferred_call_records_a_complete_instantiation() {
                   func main() -> i32 { identity(1) }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = tail(&hir, body);
+    let call = tail(body);
     let instance = results.instantiation(call).expect("complete instance");
     assert_eq!(hir.ty_ctxt().substs_args(instance.args).len(), 1);
     assert!(matches!(hir.expr(call).kind, ExprKind::Call { .. }));

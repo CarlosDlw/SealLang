@@ -392,6 +392,6 @@ fn a_closure_body_is_typed_although_it_is_not_a_function_body() {
     let (_, hir, results) = check_clean(source);
     let (_, closure) = first_closure(&hir);
     let body = hir.body_of(closure).expect("the closure has a body");
-    let tail = tail(&hir, body);
+    let tail = tail(body);
     expect_ty(&hir, results.expr_ty(tail).unwrap(), "i32");
 }

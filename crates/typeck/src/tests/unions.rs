@@ -18,7 +18,7 @@ fn a_constructed_field_is_read_safely() {
         super::support::ty_text_with(
             &fixture,
             &hir,
-            super::support::expr_ty(&results, tail(&hir, body))
+            super::support::expr_ty(&results, tail(body))
         ),
         "u32"
     );
@@ -80,7 +80,7 @@ fn an_unsafe_read_of_an_inactive_field_is_accepted() {
     );
     let function = function(&fixture, &hir, "main").1;
     assert!(matches!(
-        function.stmt(statements(&hir, function)[0]).kind,
+        function.stmt(statements(function)[0]).kind,
         StmtKind::Let { .. }
     ));
 }
@@ -98,7 +98,7 @@ fn writing_a_field_selects_it_and_makes_later_reads_safe() {
     );
     assert!(fixture.diagnostics().is_empty());
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(statements(&hir, body).len(), 3);
+    assert_eq!(statements(body).len(), 3);
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn a_returned_union_field_keeps_its_type() {
         super::support::ty_text_with(
             &fixture,
             &hir,
-            super::support::expr_ty(&results, tail(&hir, body))
+            super::support::expr_ty(&results, tail(body))
         ),
         "f32"
     );

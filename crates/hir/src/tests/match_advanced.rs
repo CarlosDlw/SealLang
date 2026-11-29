@@ -7,7 +7,7 @@ use crate::pattern::PatternKind;
 use crate::{Body, ExprKind, Hir};
 
 fn match_arms<'a>(hir: &'a Hir, body: &'a Body) -> &'a [crate::pattern::MatchArm] {
-    match &hir.expr(tail(hir, body)).kind {
+    match &hir.expr(tail(body)).kind {
         ExprKind::Match { arms, .. } => arms,
         other => panic!("expected a match expression, got {other:?}"),
     }
@@ -54,7 +54,7 @@ fn struct_fields_are_resolved_into_declaration_order() {
     let ExprKind::Block(block) = arm_body.kind else {
         panic!("expected a block arm body");
     };
-    let inner = hir
+    let inner = body
         .block(block)
         .tail
         .expect("the block has a tail expression");

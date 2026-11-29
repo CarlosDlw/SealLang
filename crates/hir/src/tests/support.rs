@@ -472,8 +472,8 @@ pub(crate) fn function<'a>(fixture: &Fixture, hir: &'a Hir, name: &str) -> (DefI
     (definition, body)
 }
 
-pub(crate) fn tail(hir: &Hir, body: &Body) -> HirExprId {
-    hir.block(body.root)
+pub(crate) fn tail(body: &Body) -> HirExprId {
+    body.block(body.root)
         .tail
         .expect("block has a tail expression")
 }
@@ -577,10 +577,17 @@ impl Reachability<'_> {
                 self.check_type(param.ty);
             }
             self.body = Some(body);
-            // Statements are numbered per body, so the reachable set restarts
-            // with each body and is compared against that body's arena.
+            // Blocks and statements are numbered per body, so the reachable
+            // sets restart with each body and are compared against that body's
+            // arenas.
+            self.blocks.clear();
             self.stmts.clear();
             self.check_block(body.root);
+            assert_eq!(
+                self.blocks.len(),
+                body.blocks().len(),
+                "every block of body {body_id:?} is reached"
+            );
             assert_eq!(
                 self.stmts.len(),
                 body.stmts().len(),
@@ -589,7 +596,6 @@ impl Reachability<'_> {
         }
 
         assert_eq!(self.bodies.len(), self.hir.bodies().len());
-        assert_eq!(self.blocks.len(), self.hir.block_arena().len());
         assert_eq!(self.exprs.len(), self.hir.expr_arena().len());
     }
 
@@ -643,12 +649,19 @@ impl Reachability<'_> {
             return;
         }
         let (span, statement_count, tail) = {
-            let block = self.hir.block(id);
+            let block = self
+                .body
+                .expect("blocks are reached from their body")
+                .block(id);
             (block.span, block.statements.len(), block.tail)
         };
         self.assert_span(span);
         for index in 0..statement_count {
-            let statement = self.hir.block(id).statements[index];
+            let statement = self
+                .body
+                .expect("blocks are reached from their body")
+                .block(id)
+                .statements[index];
             self.check_stmt(statement);
         }
         if let Some(tail) = tail {

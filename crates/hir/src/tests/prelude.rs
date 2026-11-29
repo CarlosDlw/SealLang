@@ -111,10 +111,7 @@ fn a_prelude_reexports_variants_in_the_value_namespace() {
         );
     }
     let (_, body) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, body)).kind,
-        ExprKind::Match { .. }
-    ));
+    assert!(matches!(hir.expr(tail(body)).kind, ExprKind::Match { .. }));
 }
 
 #[test]
@@ -145,7 +142,7 @@ fn an_explicit_import_wins_over_the_prelude() {
     let hir = fixture.lower_packages_with_prelude(2, 0, "root");
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let target = callee(&hir, tail(&hir, body));
+    let target = callee(&hir, tail(body));
     assert_eq!(hir.package_of_def(target), PackageId::from_usize(1));
 }
 
@@ -172,7 +169,7 @@ fn a_local_item_wins_over_the_prelude() {
     let hir = fixture.lower_packages_with_prelude(1, 0, "root");
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let target = callee(&hir, tail(&hir, body));
+    let target = callee(&hir, tail(body));
     assert_eq!(hir.package_of_def(target), hir.primary_package());
 }
 

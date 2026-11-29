@@ -21,7 +21,7 @@ fn tuple_types_lower_to_structural_types() {
 fn tuple_literals_keep_elements_in_source_order() {
     let (fixture, hir) = lower_clean("func main() { (1, true, 3u8) }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     let ExprKind::Tuple { elements } = &hir.expr(expression).kind else {
         panic!("expected a tuple literal");
     };
@@ -32,7 +32,7 @@ fn tuple_literals_keep_elements_in_source_order() {
 fn tuple_access_lowers_to_a_positional_place() {
     let (fixture, hir) = lower_clean("func main() -> i32 { let pair = (1, 2); pair.1 }");
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     assert!(matches!(
         hir.expr(expression).kind,
         ExprKind::TupleField { index: 1, .. }
@@ -49,7 +49,7 @@ fn tuple_patterns_nest_in_hir() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let expression = tail(&hir, body);
+    let expression = tail(body);
     let ExprKind::Match { arms, .. } = &hir.expr(expression).kind else {
         panic!("expected a match");
     };

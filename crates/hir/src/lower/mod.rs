@@ -1683,6 +1683,11 @@ impl<'a> Lowering<'a> {
         self.body_frame().push_pattern(pattern)
     }
 
+    /// Appends one block to the body being lowered.
+    pub(super) fn push_block(&mut self, block: Block) -> HirBlockId {
+        self.body_frame().push_block(block)
+    }
+
     /// Appends one statement to the body being lowered.
     pub(super) fn push_stmt(&mut self, stmt: Stmt) -> HirStmtId {
         self.body_frame().push_stmt(stmt)
@@ -2583,7 +2588,7 @@ impl Lowering<'_> {
         let span = self.ast.block(block).span;
 
         self.scopes.pop();
-        self.hir.push_block(Block {
+        self.push_block(Block {
             statements,
             tail,
             span,

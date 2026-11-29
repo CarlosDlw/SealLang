@@ -54,7 +54,7 @@ fn const_and_static_paths_resolve_in_value_and_place_modes() {
     let (fixture, hir, results) = check_clean(&source);
     let origin = definition(&fixture, &hir, DefKind::Const, "ORIGIN");
     let (_, body) = function(&fixture, &hir, "main");
-    let field = tail(&hir, body);
+    let field = tail(body);
 
     let place = results.place(field).expect("a field access is a place");
     assert_eq!(place.root, PlaceRoot::Const(origin));
@@ -68,7 +68,7 @@ fn borrowing_and_indexing_a_const_are_places() {
     let (fixture, hir, results) = check_clean(source);
     let values = definition(&fixture, &hir, DefKind::Const, "VALUES");
     let (_, body) = function(&fixture, &hir, "main");
-    let index = tail(&hir, body);
+    let index = tail(body);
     assert_eq!(
         results.place(index).expect("an index is a place").root,
         PlaceRoot::Const(values)
@@ -150,10 +150,7 @@ fn an_unsafe_block_permits_mutable_static_access() {
                   func main() -> i32 { unsafe { COUNTER = COUNTER + 1; COUNTER } }";
     let (fixture, hir, _) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    assert!(matches!(
-        hir.expr(tail(&hir, body)).kind,
-        ExprKind::Unsafe { .. }
-    ));
+    assert!(matches!(hir.expr(tail(body)).kind, ExprKind::Unsafe { .. }));
 }
 
 #[test]
@@ -162,7 +159,7 @@ fn an_unsafe_block_has_the_type_of_its_block() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let ty = results
-        .expr_ty(tail(&hir, body))
+        .expr_ty(tail(body))
         .expect("the unsafe block is typed");
     assert_eq!(ty_text_with(&fixture, &hir, ty), "i32");
 }
