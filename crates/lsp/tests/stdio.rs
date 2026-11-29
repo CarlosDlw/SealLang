@@ -1547,6 +1547,50 @@ fn a_checker_timeout_is_reported_without_clearing_frontend_diagnostics() {
 
 #[cfg(unix)]
 #[test]
+fn a_missing_checker_binary_is_reported_without_stopping_the_server() {
+    let scratch = project_scratch("checker-missing");
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+    let missing = scratch.path("does-not-exist/seal");
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"check": {"onSave": "analysis", "path": missing.display().to_string()}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let status = client.request(2, "seal/status", json!({}));
+    assert!(
+        status["result"]["checker"]["lastError"]
+            .as_str()
+            .is_some_and(|error| error.contains("could not start the checker")),
+        "{status}"
+    );
+    assert_eq!(status["result"]["checker"]["running"], false);
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
 fn shutdown_kills_the_running_checker() {
     let scratch = project_scratch("checker-shutdown");
     let script = write_checker(
