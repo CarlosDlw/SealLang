@@ -9,4 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+seal-fs.workspace = true
+seal-manifest.workspace = true
+seal-project.workspace = true
+seal-stdlib.workspace = true
+seal-version.workspace = true
 seal-vfs.workspace = true

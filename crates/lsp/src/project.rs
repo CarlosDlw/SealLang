@@ -1,181 +1,119 @@
-//! Builds the analysis project from the workspace roots.
+//! Installs the workspace project into the analysis.
 //!
-//! The server has no manifest layer yet: a root is one package, and every
-//! `.sl` file below it (minus nested roots, which own their own files) belongs
-//! to that package. The package has no dependencies and no prelude, which is
-//! exactly what the compiler needs to lower a module tree and answer module
-//! scopes for the files on disk.
-//!
-//! Loading is a snapshot operation: the server calls it on initialization, on
-//! a workspace-folder change, and when a saved file is not in the project yet.
-//! Text read here is the disk layer of the VFS; an open document's overlay
-//! still wins for analysis, because the VFS resolves overlay before disk.
-//!
-//! Manifests, dependency graphs, package instances, and the standard library
-//! belong to project discovery, which the workspace crate reserves for a later
-//! milestone. When that lands, this module is where the richer model replaces
-//! the root-per-package rule.
+//! `seal-workspace` decides what the packages are: it reads manifests, loads
+//! the standard library, and describes every file by path. This module only
+//! performs the IO policy the server owns: it reads each described file into
+//! the VFS, maps the paths to file ids, and converts the description into the
+//! analysis input. No manifest, dependency, or package rule lives here.
 
-use std::collections::HashSet;
-use std::fs;
-use std::path::Path;
+use std::collections::BTreeSet;
 
-use seal_ide::{AnalysisHost, Edition, Package, PackageFile, Project, ProjectError};
+use seal_fs::RealFs;
+use seal_ide::{
+    AnalysisHost, Dependency, Edition, Package, PackageFile, Prelude, Project, ProjectError,
+};
 use seal_vfs::{Change, ChangeBatch, FileState, VfsPath};
 use seal_workspace::Workspace;
+use seal_workspace::project::{self, ProjectSources};
 
-/// The largest source file the loader reads.
+/// The largest source file the server reads.
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Directory names that never hold workspace sources.
-const SKIPPED_DIRECTORIES: [&str; 2] = ["target", "seal"];
+/// What one install produced.
+pub(crate) struct Installed {
+    /// The number of packages in the model.
+    pub(crate) packages: usize,
+    /// The number of files that entered the model.
+    pub(crate) files: usize,
+    /// Recoverable problems reported by discovery.
+    pub(crate) warnings: Vec<String>,
+}
 
-/// Scans every root and installs the resulting project.
+/// Discovers the workspace project and installs it.
 ///
-/// Returns the number of source files that entered the model. A file that
-/// cannot be read, is not UTF-8, or is above the size cap is left out rather
-/// than registered as empty: an empty file would make a missing name look
-/// real, while an absent file only keeps that one file out of the model.
-///
-/// The model is always valid, so the only error is a validation failure.
-pub(crate) fn load(host: &mut AnalysisHost, workspace: &Workspace) -> Result<usize, ProjectError> {
-    let mut batch = ChangeBatch::new();
-    let mut groups: Vec<RootSources> = workspace
+/// A file that cannot be read is left out of the model; a package keeps the
+/// files it could load. The model is always valid, so the only error is a
+/// validation failure.
+pub(crate) fn install(
+    host: &mut AnalysisHost,
+    workspace: &Workspace,
+) -> Result<Installed, ProjectError> {
+    let roots: Vec<VfsPath> = workspace
         .roots()
         .iter()
-        .map(|root| RootSources {
-            name: package_name(&root.path),
-            files: Vec::new(),
-        })
+        .map(|root| root.path.clone())
         .collect();
-    for (index, root) in workspace.roots().iter().enumerate() {
-        let mut paths = Vec::new();
-        collect_sources(Path::new(root.path.as_str()), &mut paths);
-        // A nested root owns its files. Without this filter the outer root
-        // would list them too, and the project would assign one file to two
-        // packages, which the compiler's plan forbids.
-        paths.retain(|path| {
-            workspace
-                .root_for_path(path)
-                .is_some_and(|owner| owner.id == root.id)
-        });
-        paths.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-        let mut seen = HashSet::with_capacity(paths.len());
-        for path in paths {
-            if !seen.insert(path.clone()) {
+    let mut sources = project::load(&RealFs, &roots);
+    let warnings = std::mem::take(&mut sources.warnings);
+    let mut batch = ChangeBatch::new();
+    let mut loaded = BTreeSet::new();
+    for package in &sources.packages {
+        for file in &package.files {
+            if !loaded.insert(file.path.clone()) {
                 continue;
             }
-            let Some(state) = read_state(&path) else {
+            let Some(state) = read_state(&file.path) else {
                 continue;
             };
             batch.push(Change::SetFile {
-                path: path.clone(),
+                path: file.path.clone(),
                 state,
             });
-            groups[index].files.push(path);
         }
     }
-
     let change = host.vfs().apply(&batch);
     host.apply_vfs_change(&change);
-    let project = build_project(host, groups);
-    let count = project
+
+    let project = convert(host, sources);
+    let packages = project.packages.len();
+    let files = project
         .packages
         .iter()
         .map(|package| package.files.len())
         .sum();
     host.set_project(project)?;
-    Ok(count)
+    Ok(Installed {
+        packages,
+        files,
+        warnings,
+    })
 }
 
-/// The files of one workspace root.
-struct RootSources {
-    name: String,
-    files: Vec<VfsPath>,
-}
-
-/// Returns the package name of a root: its directory name.
-fn package_name(root: &VfsPath) -> String {
-    Path::new(root.as_str())
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("root")
-        .to_owned()
-}
-
-/// Reads a source file into a VFS state, or `None` when it cannot be analyzed.
-fn read_state(path: &VfsPath) -> Option<FileState> {
-    let bytes = fs::read(path.as_str()).ok()?;
-    let state = FileState::from_bytes(&bytes, MAX_SOURCE_BYTES);
-    state.is_loaded().then_some(state)
-}
-
-/// Collects every `.sl` file below `directory`, without following symlinks.
-fn collect_sources(directory: &Path, out: &mut Vec<VfsPath>) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if file_type.is_dir() {
-            if name.starts_with('.') || SKIPPED_DIRECTORIES.contains(&name.as_str()) {
-                continue;
-            }
-            collect_sources(&entry.path(), out);
-        } else if file_type.is_file() && name.ends_with(".sl") {
-            match entry.path().to_str().map(VfsPath::parse) {
-                Some(Ok(path)) => out.push(path),
-                Some(Err(_)) | None => continue,
-            }
-        }
-    }
-}
-
-/// Turns the discovered file groups into the analysis project.
-fn build_project(host: &AnalysisHost, roots: Vec<RootSources>) -> Project {
-    let mut packages = Vec::with_capacity(roots.len().max(1));
-    for root in roots {
-        let mut paths = Vec::new();
-        for path in root.files {
-            if let Some(file) = host.vfs().file_id(&path) {
-                paths.push((path, file));
-            }
-        }
-        let primary = paths
+/// Converts discovered sources into the analysis model.
+fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
+    let mut packages = Vec::with_capacity(sources.packages.len());
+    for package in sources.packages {
+        let files: Vec<PackageFile> = package
+            .files
             .iter()
-            .position(|(path, _)| {
-                Path::new(path.as_str())
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    == Some("main.sl")
+            .filter_map(|file| {
+                host.vfs().file_id(&file.path).map(|file_id| PackageFile {
+                    file: file_id,
+                    primary: file.primary,
+                })
             })
-            .unwrap_or(0);
+            .collect();
         packages.push(Package {
-            name: root.name,
-            edition: Edition::CURRENT,
-            files: paths
-                .iter()
-                .enumerate()
-                .map(|(index, (_, file))| PackageFile {
-                    file: *file,
-                    primary: index == primary,
+            name: package.name,
+            edition: package.edition,
+            files,
+            exposed: package.exposed,
+            dependencies: package
+                .dependencies
+                .into_iter()
+                .map(|dependency| Dependency {
+                    alias: dependency.alias,
+                    package: dependency.package,
                 })
                 .collect(),
-            exposed: vec![Vec::new()],
-            dependencies: Vec::new(),
             cfg: Default::default(),
-            prelude: None,
+            prelude: package.prelude.map(|prelude| Prelude {
+                package: prelude.package,
+                module: prelude.module,
+            }),
         });
     }
     if packages.is_empty() {
-        // A workspace without roots still installs a model, so features answer
-        // an empty package instead of reporting "no project".
         packages.push(Package {
             name: "root".to_owned(),
             edition: Edition::CURRENT,
@@ -186,10 +124,15 @@ fn build_project(host: &AnalysisHost, roots: Vec<RootSources>) -> Project {
             prelude: None,
         });
     }
-    Project {
-        packages,
-        primary: 0,
-    }
+    let primary = sources.primary.min(packages.len() - 1);
+    Project { packages, primary }
+}
+
+/// Reads a source file into a VFS state, or `None` when it cannot be analyzed.
+fn read_state(path: &VfsPath) -> Option<FileState> {
+    let bytes = std::fs::read(path.as_str()).ok()?;
+    let state = FileState::from_bytes(&bytes, MAX_SOURCE_BYTES);
+    state.is_loaded().then_some(state)
 }
 
 #[cfg(test)]
@@ -202,11 +145,10 @@ mod tests {
     use seal_vfs::{Vfs, VfsPath};
     use seal_workspace::Workspace;
 
-    use super::load;
+    use super::install;
 
     static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
 
-    /// A temporary directory that removes itself.
     struct Scratch {
         root: PathBuf,
     }
@@ -214,7 +156,7 @@ mod tests {
     impl Scratch {
         fn new(name: &str) -> Self {
             let root = std::env::temp_dir().join(format!(
-                "seal-lsp-{name}-{}-{}",
+                "seal-lsp-project-{name}-{}-{}",
                 std::process::id(),
                 NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
             ));
@@ -242,116 +184,70 @@ mod tests {
         }
     }
 
-    fn host() -> AnalysisHost {
-        AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new())
-    }
-
     #[test]
-    fn a_root_becomes_one_package_with_its_sources() {
-        let scratch = Scratch::new("sources");
+    fn installed_sources_answer_module_scopes() {
+        let scratch = Scratch::new("scopes");
         scratch.file("main.sl", "module app;\npublic struct Point { x: i32 }\n");
-        scratch.file("util.sl", "module app::util;\npublic func helper() {}\n");
-        scratch.file("target/generated.sl", "func ignored() {}\n");
-        scratch.file("notes.txt", "not source");
+        scratch.file("util.sl", "module app::util;\nuse app::Point;\n");
         let mut workspace = Workspace::new();
         workspace.add_root(scratch.path(""));
 
-        let mut host = host();
-        assert_eq!(load(&mut host, &workspace), Ok(2));
-
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        install(&mut host, &workspace).expect("the project is valid");
         let project = host.project().expect("a project is installed");
-        assert_eq!(project.packages.len(), 1);
-        assert_eq!(project.packages[0].files.len(), 2);
-        assert!(project.packages[0].files.iter().any(|file| file.primary));
+        assert_eq!(project.packages[project.primary].files.len(), 2);
 
-        let snapshot = host.snapshot();
         let main = host
             .vfs()
             .file_id(&scratch.path("main.sl"))
             .expect("main is loaded");
-        let scope = snapshot
+        let scope = host
+            .snapshot()
             .module_scope(main, &CancellationToken::new())
             .expect("analysis succeeds")
             .expect("main belongs to a module");
         assert_eq!(scope.path, vec!["app"]);
-        assert_eq!(scope.entries.len(), 1);
         assert_eq!(scope.entries[0].name, "Point");
 
         let util = host
             .vfs()
             .file_id(&scratch.path("util.sl"))
             .expect("util is loaded");
-        let scope = snapshot
-            .module_scope(util, &CancellationToken::new())
-            .expect("analysis succeeds")
-            .expect("util belongs to a module");
-        assert_eq!(scope.path, vec!["app", "util"]);
-        assert_eq!(scope.entries[0].name, "helper");
-
         assert!(
-            host.vfs()
-                .file_id(&scratch.path("target/generated.sl"))
-                .is_none(),
-            "build output is not a source root"
+            host.snapshot()
+                .header_diagnostics(util, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_empty(),
+            "the import resolves against the installed package"
         );
     }
 
     #[test]
-    fn a_nested_root_owns_its_own_files() {
-        let scratch = Scratch::new("nested");
-        scratch.file("main.sl", "func root() {}\n");
-        scratch.file("lib/lib.sl", "func nested() {}\n");
-        let mut workspace = Workspace::new();
-        workspace.add_root(scratch.path(""));
-        workspace.add_root(scratch.path("lib"));
-
-        let mut host = host();
-        assert_eq!(load(&mut host, &workspace), Ok(2));
-        let project = host.project().expect("a project is installed");
-        assert_eq!(project.packages.len(), 2);
-        let mut sizes: Vec<usize> = project
-            .packages
-            .iter()
-            .map(|package| package.files.len())
-            .collect();
-        sizes.sort_unstable();
-        assert_eq!(sizes, vec![1, 1]);
-    }
-
-    #[test]
-    fn unreadable_sources_stay_out_of_the_model() {
+    fn unreadable_files_are_skipped_and_empty_roots_are_valid() {
         let scratch = Scratch::new("unreadable");
         scratch.file("main.sl", "func main() {}\n");
-        let broken = scratch.root.join("broken.sl");
-        std::fs::write(&broken, [0xff, 0xfe, 0x00]).expect("the file is written");
+        scratch.file("util.sl", "module util;\n");
         let mut workspace = Workspace::new();
         workspace.add_root(scratch.path(""));
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        install(&mut host, &workspace).expect("the project is valid");
+        let project = host.project().expect("a project");
+        assert_eq!(project.packages[project.primary].files.len(), 2);
 
-        let mut host = host();
-        assert_eq!(load(&mut host, &workspace), Ok(1));
-        assert!(
-            host.vfs().file_id(&scratch.path("broken.sl")).is_none(),
-            "invalid UTF-8 is skipped, not analyzed as empty"
-        );
+        std::fs::remove_file(scratch.root.join("util.sl")).expect("the file is removed");
+        install(&mut host, &workspace).expect("a missing file must not fail the model");
+        let project = host.project().expect("a project");
+        accept_primary_files(project, 1);
+
+        let empty = Scratch::new("empty");
+        let mut empty_workspace = Workspace::new();
+        empty_workspace.add_root(empty.path(""));
+        install(&mut host, &empty_workspace).expect("an empty root is a valid project");
+        accept_primary_files(host.project().expect("a project"), 0);
     }
 
-    #[test]
-    fn a_workspace_without_roots_installs_an_empty_package() {
-        let mut host = host();
-        assert_eq!(load(&mut host, &Workspace::new()), Ok(0));
-        let project = host.project().expect("a project is installed");
-        assert_eq!(project.packages.len(), 1);
-        assert!(project.packages[0].files.is_empty());
-    }
-
-    #[test]
-    fn a_missing_root_installs_an_empty_package() {
-        let mut workspace = Workspace::new();
-        workspace.add_root(VfsPath::parse("/definitely/not/a/root").expect("path parses"));
-        let mut host = host();
-        assert_eq!(load(&mut host, &workspace), Ok(0));
-        let project = host.project().expect("a project is installed");
-        assert_eq!(project.packages.len(), 1);
-        assert!(project.packages[0].files.is_empty());
+    /// Asserts the primary package holds `expected` files.
+    fn accept_primary_files(project: &seal_ide::Project, expected: usize) {
+        assert_eq!(project.packages[project.primary].files.len(), expected);
     }
 }

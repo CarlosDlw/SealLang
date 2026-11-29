@@ -2081,6 +2081,7 @@ name = "seal-lsp"
 version = "0.1.0"
 dependencies = [
  "lsp-types",
+ "seal-fs",
  "seal-ide",
  "seal-lsp-rpc",
  "seal-vfs",
@@ -2466,6 +2467,11 @@ dependencies = [
 name = "seal-workspace"
 version = "0.1.0"
 dependencies = [
+ "seal-fs",
+ "seal-manifest",
+ "seal-project",
+ "seal-stdlib",
+ "seal-version",
  "seal-vfs",
 ]
 

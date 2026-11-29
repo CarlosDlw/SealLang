@@ -294,6 +294,11 @@ fn initialization_loads_the_workspace_sources() {
     scratch.file("util.sl", "module app::util;\npublic func helper() {}\n");
     scratch.file("notes.txt", "not a source");
 
+    let package_name = scratch
+        .root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("the scratch directory has a name");
     let mut client = Client::start();
     let initialize = client.initialize_at(1, &scratch.uri());
     assert!(initialize["result"]["capabilities"].is_object());
@@ -301,7 +306,8 @@ fn initialization_loads_the_workspace_sources() {
 
     let status = client.request(2, "seal/status", json!({}));
     let status = &status["result"];
-    assert_eq!(status["files"], 2, "{status}");
+    assert_eq!(status["primaryPackage"], package_name, "{status}");
+    assert_eq!(status["primaryFiles"], 2, "{status}");
     assert_eq!(
         status["roots"][0]["path"],
         scratch.root.to_str().expect("UTF-8 path")
@@ -328,7 +334,7 @@ fn initialization_loads_the_workspace_sources() {
         json!({"textDocument": {"uri": later_uri}}),
     );
     let status = client.request(3, "seal/status", json!({}));
-    assert_eq!(status["result"]["files"], 3, "{status}");
+    assert_eq!(status["result"]["primaryFiles"], 3, "{status}");
 
     let shutdown = client.request(4, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());

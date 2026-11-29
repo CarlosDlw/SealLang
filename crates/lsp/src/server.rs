@@ -571,12 +571,32 @@ impl Server {
                 })
             })
             .collect();
+        let (project_packages, project_files, primary_package, primary_files) = self
+            .host
+            .project()
+            .map_or((0, 0, String::new(), 0), |project| {
+                let primary = project.packages.get(project.primary);
+                (
+                    project.packages.len(),
+                    project
+                        .packages
+                        .iter()
+                        .map(|package| package.files.len())
+                        .sum(),
+                    primary.map_or_else(String::new, |package| package.name.clone()),
+                    primary.map_or(0, |package| package.files.len()),
+                )
+            });
         let payload = serde_json::json!({
             "server": "seal-lsp",
             "version": env!("CARGO_PKG_VERSION"),
             "encoding": self.encoding.as_str(),
             "revision": self.host.revision(),
             "files": self.host.vfs().file_count(),
+            "projectPackages": project_packages,
+            "projectFiles": project_files,
+            "primaryPackage": primary_package,
+            "primaryFiles": primary_files,
             "openDocuments": self.host.vfs().open_document_count(),
             "roots": roots,
             "pendingDiagnostics": self.pending_diagnostics.len(),
@@ -723,15 +743,23 @@ impl Server {
 
     /// Loads the project model from the workspace roots.
     ///
-    /// The loader reads the disk layer of every source file under a root and
-    /// installs one package per root. An open document's overlay still wins for
-    /// analysis; the VFS resolves it before the disk text.
+    /// Discovery decides the packages, their files, dependencies, and prelude;
+    /// this reads every described file into the VFS and installs the model. An
+    /// open document's overlay still wins for analysis; the VFS resolves it
+    /// before the disk text.
     fn load_project(&mut self, workspace: &Workspace) {
-        match project::load(&mut self.host, workspace) {
-            Ok(files) => self.logger.info(format!(
-                "loaded {files} source file(s) from {} root(s)",
-                workspace.len()
-            )),
+        match project::install(&mut self.host, workspace) {
+            Ok(installed) => {
+                for warning in &installed.warnings {
+                    self.logger.warn(warning.clone());
+                }
+                self.logger.info(format!(
+                    "installed {} package(s) with {} source file(s) from {} root(s)",
+                    installed.packages,
+                    installed.files,
+                    workspace.len()
+                ));
+            }
             Err(error) => self.logger.warn(format!("project model rejected: {error}")),
         }
     }

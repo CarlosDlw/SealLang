@@ -10,15 +10,18 @@
 //!    +-> Failed ---------+
 //! ```
 //!
-//! The workspace never reads the file system. It receives paths and states from
-//! the server, which owns IO policy; project discovery, manifests, package
-//! instances, and the standard library attach here in later milestones without
-//! changing the shape of [`Workspace`].
+//! The workspace never opens a source file: the server reads bytes into the
+//! VFS and owns IO policy. [`project`] maps roots and manifests to
+//! [`project::ProjectSources`], the editor-neutral description the analysis
+//! installs. Package instances by cfg and overlay-aware manifests are the
+//! remaining project work and attach here without changing [`Workspace`].
 //!
 //! Every lookup is by [`VfsPath`] and every containment check is on a path
 //! component boundary, so `/a/bc` never resolves into the root `/a/b`.
 
 #![warn(missing_docs)]
+
+pub mod project;
 
 use std::fmt;
 
