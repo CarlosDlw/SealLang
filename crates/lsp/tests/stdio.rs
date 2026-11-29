@@ -86,15 +86,36 @@ impl Client {
     }
 
     fn initialize_at(&mut self, id: i64, root: &str) -> Value {
+        self.initialize_with_options(id, root, json!(null))
+    }
+
+    fn initialize_with_options(&mut self, id: i64, root: &str, options: Value) -> Value {
         self.request(
             id,
             "initialize",
             json!({
                 "processId": null,
                 "capabilities": {"general": {"positionEncodings": ["utf-8"]}},
+                "initializationOptions": options,
                 "workspaceFolders": [{"uri": root, "name": "workspace"}],
             }),
         )
+    }
+
+    /// Fails if a matching message arrives within `window`.
+    fn assert_no_match(&mut self, window: Duration, predicate: impl Fn(&Value) -> bool) {
+        for message in &self.buffered {
+            assert!(!predicate(message), "unexpected message: {message}");
+        }
+        let deadline = Instant::now() + window;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(remaining) {
+                Ok(message) => assert!(!predicate(&message), "unexpected message: {message}"),
+                Err(mpsc::RecvTimeoutError::Timeout) => return,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
     }
 
     fn wait_exit(&mut self) -> Option<i32> {
@@ -412,6 +433,356 @@ fn initialization_loads_the_workspace_sources() {
     assert_eq!(status["result"]["primaryFiles"], 3, "{status}");
 
     let shutdown = client.request(4, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn the_initial_sweep_publishes_closed_file_header_diagnostics() {
+    let scratch = Scratch::new("sweep");
+    scratch.file("app.sl", "module app;\npublic struct Point { x: i32 }\n");
+    scratch.file("main.sl", "module main;\nuse app::Missing;\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+    assert_eq!(published["params"]["version"], Value::Null);
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_header_change_publishes_for_another_file() {
+    let scratch = Scratch::new("header");
+    scratch.file("app.sl", "module app;\npublic struct Point { x: i32 }\n");
+    scratch.file(
+        "main.sl",
+        "module main;\nuse app::Point;\nfunc keep(p: Point) {}\n",
+    );
+    let app_uri = format!("file://{}", scratch.path("app.sl").display());
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": app_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "module app;\npublic struct Point { x: i32 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": app_uri, "version": 2},
+            "contentChanges": [{"text": "module app;\n"}],
+        }),
+    );
+
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+    assert_eq!(published["params"]["version"], Value::Null);
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn closing_a_document_clears_its_published_list() {
+    let scratch = Scratch::new("close");
+    scratch.file("main.sl", "func disk() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func broken(\n",
+            }
+        }),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+
+    client.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let cleared = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+    assert_eq!(cleared["params"]["diagnostics"], json!([]));
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn the_configuration_can_disable_diagnostics() {
+    let scratch = Scratch::new("disabled");
+    scratch.file("main.sl", "func broken(\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"diagnostics": {"enable": false}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func broken(\n",
+            }
+        }),
+    );
+    client.assert_no_match(Duration::from_millis(600), |message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+    });
+
+    let status = client.request(2, "seal/status", json!({}));
+    assert_eq!(status["result"]["diagnostics"]["enable"], false);
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_superseded_version_is_never_published() {
+    let scratch = Scratch::new("stale");
+    scratch.file("main.sl", "func disk() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func broken(\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main_uri, "version": 2},
+            "contentChanges": [{"text": "func still_broken(\n"}],
+        }),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 2
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+    client.assert_no_match(Duration::from_millis(400), |message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+    });
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn disabling_diagnostics_at_runtime_clears_published_lists() {
+    let scratch = Scratch::new("runtime-disable");
+    scratch.file("main.sl", "module main;\nfunc disk() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "module main;\nuse app::Missing;\nfunc first() {}\n",
+            }
+        }),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"seal": {"diagnostics": {"enable": false}}}}),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+    let status = client.request(2, "seal/status", json!({}));
+    assert_eq!(status["result"]["diagnostics"]["enable"], false);
+    assert_eq!(status["result"]["publishedFiles"], 0);
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn reloading_the_workspace_clears_the_old_lists() {
+    let scratch = Scratch::new("reload");
+    scratch.file("main.sl", "module main;\nuse app::Missing;\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+
+    client.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({
+            "event": {
+                "added": [],
+                "removed": [{"uri": scratch.uri(), "name": "workspace"}],
+            }
+        }),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+    let status = client.request(2, "seal/status", json!({}));
+    assert_eq!(status["result"]["roots"], json!([]));
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn an_identical_list_is_not_published_again() {
+    let scratch = Scratch::new("duplicate");
+    scratch.file("main.sl", "module main;\nfunc disk() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "module main;\nuse app::Missing;\nfunc first() {}\n",
+            }
+        }),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main_uri, "version": 2},
+            "contentChanges": [{
+                "text": "module main;\nuse app::Missing;\nfunc second() {}\n"
+            }],
+        }),
+    );
+    client.assert_no_match(Duration::from_millis(700), |message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 2
+    });
+
+    let shutdown = client.request(2, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));

@@ -18,11 +18,20 @@ This extension provides:
 
 ## Language server
 
-The extension starts `seal-lsp --stdio` for `.sl` files. The server currently
-publishes syntax diagnostics, and answers document symbols, hover, definition,
-declaration, and type definition for names the header phase binds: declarations,
-imports, and module declarations. Name-resolution, type-checking, completion,
-rename, and names inside function bodies are not implemented yet.
+The extension starts `seal-lsp --stdio` for `.sl` files. The server publishes
+syntax and header diagnostics (module graph, duplicate names, imports, and
+re-exports) for every project file, including files that are not open, and
+answers document symbols, hover, definition, declaration, and type definition
+for names the header phase binds: declarations, imports, and module
+declarations. Body diagnostics, name resolution inside bodies, completion,
+rename, and type checking are not implemented yet.
+
+Diagnostics are configurable:
+
+- `seal.diagnostics.enable` turns publishing on or off.
+- `seal.diagnostics.initialSweep` diagnoses every project file on startup; when
+  disabled, only open documents are diagnosed.
+- `seal.diagnostics.maxPerFile` caps the list published for one file.
 
 The server binary is resolved in this order:
 

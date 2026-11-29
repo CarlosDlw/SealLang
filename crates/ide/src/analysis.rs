@@ -99,6 +99,35 @@ impl Analysis {
         })
     }
 
+    /// Returns the syntax and header diagnostics of `file`.
+    ///
+    /// The header phase may attribute diagnostics to another file; only the
+    /// entries located in `file` are returned. Syntax and header diagnostics
+    /// are deduplicated and ordered by range, code, message, and severity, so
+    /// the editor receives one deterministic list.
+    pub fn syntax_header_diagnostics(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Vec<Diagnostic>> {
+        let mut diagnostics = self.syntax_diagnostics(file, cancel)?;
+        diagnostics.extend(self.header_diagnostics(file, cancel)?);
+        Ok(merge_diagnostics(diagnostics))
+    }
+
+    /// Returns every frontend diagnostic of `file`.
+    ///
+    /// This is the complete set the editor should display: syntax, header,
+    /// bodies, and type checking. Bodies are added in the next milestone; until
+    /// then this method is exactly [`Analysis::syntax_header_diagnostics`].
+    pub fn file_diagnostics(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Vec<Diagnostic>> {
+        self.syntax_header_diagnostics(file, cancel)
+    }
+
     /// Returns the declarations of the module `file` belongs to.
     ///
     /// Returns `None` when the file is not part of the project or when the file
@@ -231,5 +260,63 @@ impl Analysis {
             body()
         }))
         .map_err(|_| Cancelled::Stale)?
+    }
+}
+
+/// Sorts and deduplicates a merged diagnostic list.
+///
+/// The order is total and independent of the order the phases emitted their
+/// values: range, code, message, then severity. Two diagnostics that agree on
+/// those fields are the same editor-visible diagnostic and are collapsed.
+fn merge_diagnostics(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    diagnostics.sort_by(|left, right| {
+        left.range
+            .start
+            .cmp(&right.range.start)
+            .then_with(|| left.range.end.cmp(&right.range.end))
+            .then_with(|| left.code.cmp(&right.code))
+            .then_with(|| left.message.cmp(&right.message))
+            .then_with(|| left.severity.cmp(&right.severity))
+    });
+    diagnostics.dedup_by(|left, right| {
+        left.range == right.range
+            && left.severity == right.severity
+            && left.code == right.code
+            && left.message == right.message
+    });
+    diagnostics
+}
+
+#[cfg(test)]
+mod tests {
+    use seal_ide_db::Severity;
+    use seal_vfs::TextRange;
+
+    use super::{Diagnostic, merge_diagnostics};
+
+    fn diagnostic(start: u32, end: u32, code: Option<&str>, message: &str) -> Diagnostic {
+        Diagnostic {
+            severity: Severity::Error,
+            code: code.map(str::to_owned),
+            message: message.to_owned(),
+            range: TextRange::new(start, end),
+        }
+    }
+
+    #[test]
+    fn merged_diagnostics_are_ordered_and_deduplicated() {
+        let first = diagnostic(0, 2, Some("E1"), "first");
+        let later = diagnostic(5, 6, Some("E2"), "later");
+        let merged = merge_diagnostics(vec![later.clone(), first.clone(), first.clone()]);
+        assert_eq!(merged, vec![first, later]);
+    }
+
+    #[test]
+    fn different_messages_at_the_same_range_are_kept() {
+        let merged = merge_diagnostics(vec![
+            diagnostic(1, 2, Some("E1"), "one"),
+            diagnostic(1, 2, Some("E1"), "two"),
+        ]);
+        assert_eq!(merged.len(), 2);
     }
 }

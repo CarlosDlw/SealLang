@@ -66,6 +66,8 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     documentSelector: [{ scheme: 'file', language: 'seal' }],
     outputChannel: output,
     traceOutputChannel: traceOutput,
+    initializationOptions: diagnosticsOptions(),
+    synchronize: { configurationSection: ['seal.diagnostics'] },
   };
   const next = new LanguageClient(
     CLIENT_ID,
@@ -103,6 +105,20 @@ async function showStatus(): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     void vscode.window.showErrorMessage(`Seal status failed: ${message}`);
   }
+}
+
+/// Returns the diagnostics settings sent with `initialize`.
+function diagnosticsOptions(): unknown {
+  const config = vscode.workspace.getConfiguration('seal.diagnostics');
+  return {
+    seal: {
+      diagnostics: {
+        enable: config.get<boolean>('enable', true),
+        initialSweep: config.get<boolean>('initialSweep', true),
+        maxPerFile: config.get<number>('maxPerFile', 500),
+      },
+    },
+  };
 }
 
 /// Returns the server executable to launch.

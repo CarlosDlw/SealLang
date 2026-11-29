@@ -5,7 +5,9 @@
 //! expensive work on the pool, routes results back, and never blocks on a
 //! worker. Every request is answered exactly once, including a cancelled one.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
@@ -15,12 +17,13 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use lsp_types::Diagnostic as LspDiagnostic;
 use lsp_types::{
-    CancelParams, DidChangeTextDocumentParams, DidChangeWorkspaceFoldersParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    DocumentSymbolParams, DocumentSymbolResponse, GotoDefinitionParams, Hover as LspHover,
-    HoverContents, HoverParams, InitializeParams, InitializeResult, Location, MarkupContent,
-    MarkupKind, NumberOrString, PublishDiagnosticsParams, ServerInfo, Uri,
+    CancelParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
+    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams, DocumentSymbolParams, DocumentSymbolResponse, GotoDefinitionParams,
+    Hover as LspHover, HoverContents, HoverParams, InitializeParams, InitializeResult, Location,
+    MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams, ServerInfo, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol, Hover,
@@ -38,6 +41,7 @@ use serde_json::value::RawValue;
 
 use crate::args::Args;
 use crate::capabilities::{negotiate, server_capabilities};
+use crate::config::Config;
 use crate::convert;
 use crate::logging::Logger;
 use crate::project;
@@ -47,6 +51,8 @@ use crate::sync;
 const DIAGNOSTIC_DEBOUNCE: Duration = Duration::from_millis(250);
 /// The budget of one diagnostics pass.
 const DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(30);
+/// How many diagnostics tasks may run at once during the initial sweep.
+const MAX_DIAGNOSTIC_TASKS: usize = 4;
 /// The budget of one document-symbols request.
 const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one navigation or hover request.
@@ -123,10 +129,25 @@ pub(crate) enum TaskOutcome {
     Diagnostics {
         /// The document.
         file: FileId,
-        /// The version the diagnostics describe.
-        version: i32,
+        /// The version the diagnostics describe; `None` for a closed file.
+        version: Option<i32>,
+        /// The analysis revision the task started from.
+        revision: u64,
+        /// The delivery generation the task belongs to.
+        generation: u64,
+        /// The header diagnostics of the file, when the task computed them.
+        header: Option<Vec<Diagnostic>>,
         /// The feature result.
         result: Cancellable<Vec<Diagnostic>>,
+    },
+    /// The header diagnostics of every project file, for the affected-file diff.
+    HeaderPass {
+        /// The analysis revision the task started from.
+        revision: u64,
+        /// The delivery generation the task belongs to.
+        generation: u64,
+        /// The feature result.
+        result: Cancellable<Vec<(FileId, Vec<Diagnostic>)>>,
     },
     /// A task panicked.
     Panicked {
@@ -149,7 +170,24 @@ struct InFlight {
 
 struct PendingDiagnostics {
     due: Instant,
-    version: i32,
+    version: Option<i32>,
+    full: bool,
+}
+
+/// One list the server already sent for a file.
+struct PublishedList {
+    digest: u64,
+    version: Option<i32>,
+}
+
+/// The delivery state of one file.
+///
+/// The header snapshot is kept even after the frontend list is cleared so a
+/// later header change can still be detected for a closed file.
+struct PublishedFile {
+    uri: Uri,
+    frontend: Option<PublishedList>,
+    header: Vec<Diagnostic>,
 }
 
 struct Server {
@@ -162,7 +200,16 @@ struct Server {
     logger: Logger,
     in_flight: HashMap<RequestId, InFlight>,
     pending_diagnostics: BTreeMap<FileId, PendingDiagnostics>,
-    running_diagnostics: HashSet<FileId>,
+    running_diagnostics: HashMap<FileId, u64>,
+    published: BTreeMap<FileId, PublishedFile>,
+    sweep: Option<VecDeque<(FileId, bool)>>,
+    header_pass_due: Option<Instant>,
+    header_pass_running: bool,
+    generation: u64,
+    initialized: bool,
+    config: Config,
+    diagnostics_failures: u64,
+    last_diagnostic_error: Option<String>,
     shutdown_received: bool,
     exit_requested: bool,
     started: Instant,
@@ -262,7 +309,16 @@ impl Server {
             logger,
             in_flight: HashMap::new(),
             pending_diagnostics: BTreeMap::new(),
-            running_diagnostics: HashSet::new(),
+            running_diagnostics: HashMap::new(),
+            published: BTreeMap::new(),
+            sweep: None,
+            header_pass_due: None,
+            header_pass_running: false,
+            generation: 0,
+            initialized: false,
+            config: Config::default(),
+            diagnostics_failures: 0,
+            last_diagnostic_error: None,
             shutdown_received: false,
             exit_requested: false,
             started: Instant::now(),
@@ -279,7 +335,7 @@ impl Server {
                     Ok(Event::Incoming(message)) => self.dispatch(message),
                     Ok(Event::TaskFinished(outcome)) => self.finish(outcome),
                     Ok(Event::ReaderClosed) => break,
-                    Err(RecvTimeoutError::Timeout) => self.schedule_due_diagnostics(),
+                    Err(RecvTimeoutError::Timeout) => self.run_due_work(),
                     Err(RecvTimeoutError::Disconnected) => break,
                 },
                 None => match events.recv() {
@@ -302,11 +358,30 @@ impl Server {
 
     fn next_wakeup(&self) -> Option<Duration> {
         let now = Instant::now();
-        self.pending_diagnostics
+        let diagnostics = self
+            .pending_diagnostics
             .iter()
-            .filter(|(file, _)| !self.running_diagnostics.contains(file))
+            .filter(|(file, _)| !self.running_diagnostics.contains_key(file))
             .map(|(_, pending)| pending.due.saturating_duration_since(now))
-            .min()
+            .min();
+        let header = self
+            .header_pass_due
+            .filter(|_| !self.header_pass_running)
+            .map(|due| due.saturating_duration_since(now));
+        let sweep = self
+            .sweep
+            .as_ref()
+            .filter(|queue| !queue.is_empty())
+            .filter(|_| self.running_diagnostics.len() < MAX_DIAGNOSTIC_TASKS)
+            .map(|_| Duration::ZERO);
+        [diagnostics, header, sweep].into_iter().flatten().min()
+    }
+
+    /// Runs the work whose deadline elapsed.
+    fn run_due_work(&mut self) {
+        self.schedule_due_diagnostics();
+        self.maybe_spawn_header_pass();
+        self.pump_sweep();
     }
 
     fn dispatch(&mut self, message: Incoming) {
@@ -402,7 +477,11 @@ impl Server {
             return;
         }
         match method {
-            "initialized" => self.logger.debug("client initialized"),
+            "initialized" => {
+                self.initialized = true;
+                self.restart_diagnostics();
+            }
+            "workspace/didChangeConfiguration" => self.change_configuration(params),
             "$/cancelRequest" => self.cancel_request(params),
             "textDocument/didOpen" => self.did_open(params),
             "textDocument/didChange" => self.did_change(params),
@@ -422,6 +501,12 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
+        let (config, warnings) =
+            Config::from_initialization(params.initialization_options.as_ref());
+        for warning in warnings {
+            self.logger.warn(warning);
+        }
+        self.config = config;
         self.encoding = negotiate(&params.capabilities);
         let mut workspace = Workspace::new();
         if let Some(folders) = &params.workspace_folders {
@@ -623,15 +708,49 @@ impl Server {
             TaskOutcome::Diagnostics {
                 file,
                 version,
+                revision,
+                generation,
+                header,
                 result,
             } => {
-                self.running_diagnostics.remove(&file);
-                if let Ok(diagnostics) = result {
-                    if self.version_matches(file, version) {
-                        self.publish_diagnostics(file, version, &diagnostics);
+                if self.running_diagnostics.get(&file) == Some(&generation) {
+                    self.running_diagnostics.remove(&file);
+                }
+                let current = generation == self.generation && revision == self.host.revision();
+                if current {
+                    if let Some(header) = header {
+                        self.remember_header(file, header);
+                    }
+                    match result {
+                        Ok(diagnostics) if self.version_matches(file, version) => {
+                            self.publish_diagnostics(file, version, &diagnostics);
+                        }
+                        Ok(_) => {}
+                        Err(reason) => {
+                            self.diagnostics_failures += 1;
+                            self.last_diagnostic_error = Some(format!("{reason:?}"));
+                        }
                     }
                 }
                 self.maybe_spawn_pending(file);
+                self.pump_sweep();
+            }
+            TaskOutcome::HeaderPass {
+                revision,
+                generation,
+                result,
+            } => {
+                self.header_pass_running = false;
+                if generation == self.generation && revision == self.host.revision() {
+                    match result {
+                        Ok(entries) => self.apply_header_pass(entries),
+                        Err(reason) => {
+                            self.diagnostics_failures += 1;
+                            self.last_diagnostic_error = Some(format!("{reason:?}"));
+                        }
+                    }
+                }
+                self.pump_sweep();
             }
             TaskOutcome::Panicked { id } => {
                 if let Some(id) = id {
@@ -886,6 +1005,19 @@ impl Server {
             "openDocuments": self.host.vfs().open_document_count(),
             "roots": roots,
             "pendingDiagnostics": self.pending_diagnostics.len(),
+            "publishedFiles": self
+                .published
+                .values()
+                .filter(|published| published.frontend.is_some())
+                .count(),
+            "sweepRemaining": self.sweep.as_ref().map_or(0, VecDeque::len),
+            "diagnostics": {
+                "enable": self.config.diagnostics.enable,
+                "initialSweep": self.config.diagnostics.initial_sweep,
+                "maxPerFile": self.config.diagnostics.max_per_file,
+            },
+            "diagnosticFailures": self.diagnostics_failures,
+            "lastDiagnosticError": self.last_diagnostic_error,
             "inFlight": self.in_flight.len(),
             "workers": self.pool.worker_count(),
             "uptimeMs": self.started.elapsed().as_millis() as u64,
@@ -968,7 +1100,7 @@ impl Server {
         self.host.apply_vfs_change(&change);
         for changed in &change.changed {
             self.pending_diagnostics.remove(&changed.id);
-            self.clear_diagnostics(changed.id);
+            self.clear_diagnostics(changed.id, None);
         }
         self.logger.debug(format!("closed {path}"));
     }
@@ -1025,6 +1157,9 @@ impl Server {
         }
         self.load_project(&workspace);
         self.host.set_workspace(workspace);
+        if self.initialized {
+            self.restart_diagnostics();
+        }
     }
 
     /// Loads the project model from the workspace roots.
@@ -1074,6 +1209,9 @@ impl Server {
     }
 
     fn schedule_diagnostics(&mut self, change: &VfsChange) {
+        if !self.config.diagnostics.enable {
+            return;
+        }
         let now = Instant::now();
         for changed in &change.changed {
             if !changed.text_changed {
@@ -1081,19 +1219,33 @@ impl Server {
             }
             match &changed.text {
                 Some(_) => {
-                    let version = self.host.vfs().overlay_version(changed.id).unwrap_or(0);
-                    self.pending_diagnostics.insert(
-                        changed.id,
-                        PendingDiagnostics {
-                            due: now + DIAGNOSTIC_DEBOUNCE,
-                            version,
-                        },
-                    );
+                    let version = self.host.vfs().overlay_version(changed.id);
+                    self.schedule_file(changed.id, version, true, now + DIAGNOSTIC_DEBOUNCE);
+                    self.header_pass_due = Some(now + DIAGNOSTIC_DEBOUNCE);
                 }
                 None => {
                     self.pending_diagnostics.remove(&changed.id);
-                    self.clear_diagnostics(changed.id);
+                    self.clear_diagnostics(changed.id, None);
+                    self.published.remove(&changed.id);
                 }
+            }
+        }
+    }
+
+    /// Schedules or merges a diagnostics request for one file.
+    fn schedule_file(&mut self, file: FileId, version: Option<i32>, full: bool, due: Instant) {
+        if !self.config.diagnostics.enable {
+            return;
+        }
+        match self.pending_diagnostics.get_mut(&file) {
+            Some(pending) => {
+                pending.due = pending.due.min(due);
+                pending.version = version;
+                pending.full |= full;
+            }
+            None => {
+                self.pending_diagnostics
+                    .insert(file, PendingDiagnostics { due, version, full });
             }
         }
     }
@@ -1104,7 +1256,7 @@ impl Server {
             .pending_diagnostics
             .iter()
             .filter(|(file, pending)| {
-                pending.due <= now && !self.running_diagnostics.contains(file)
+                pending.due <= now && !self.running_diagnostics.contains_key(file)
             })
             .map(|(file, _)| *file)
             .collect();
@@ -1112,12 +1264,12 @@ impl Server {
             let Some(pending) = self.pending_diagnostics.remove(&file) else {
                 continue;
             };
-            self.spawn_diagnostics(file, pending.version);
+            self.spawn_diagnostics(file, pending.version, pending.full);
         }
     }
 
     fn maybe_spawn_pending(&mut self, file: FileId) {
-        if self.running_diagnostics.contains(&file) {
+        if self.running_diagnostics.contains_key(&file) {
             return;
         }
         let due = match self.pending_diagnostics.get(&file) {
@@ -1128,48 +1280,300 @@ impl Server {
             return;
         }
         if let Some(pending) = self.pending_diagnostics.remove(&file) {
-            self.spawn_diagnostics(file, pending.version);
+            self.spawn_diagnostics(file, pending.version, pending.full);
         }
     }
 
-    fn spawn_diagnostics(&mut self, file: FileId, version: i32) {
+    /// Spawns a diagnostics task and reports whether the pool accepted it.
+    fn spawn_diagnostics(&mut self, file: FileId, version: Option<i32>, full: bool) -> bool {
         let snapshot = self.host.snapshot();
+        let revision = snapshot.revision();
+        let generation = self.generation;
         let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
         let events = self.events.clone();
-        self.running_diagnostics.insert(file);
+        self.running_diagnostics.insert(file, generation);
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.syntax_diagnostics(file, &token)
-            })) {
-                Ok(result) => TaskOutcome::Diagnostics {
+                let result = if full {
+                    snapshot.file_diagnostics(file, &token)
+                } else {
+                    snapshot.syntax_header_diagnostics(file, &token)
+                };
+                let header = snapshot.header_diagnostics(file, &token).ok();
+                TaskOutcome::Diagnostics {
                     file,
                     version,
+                    revision,
+                    generation,
+                    header,
                     result,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Diagnostics {
                     file,
                     version,
+                    revision,
+                    generation,
+                    header: None,
                     result: Err(Cancelled::Requested),
                 },
             };
             let _ = events.send(Event::TaskFinished(outcome));
         });
-        if !self.pool.spawn(Lane::Background, task) {
-            self.running_diagnostics.remove(&file);
-            self.pending_diagnostics
-                .entry(file)
-                .or_insert(PendingDiagnostics {
-                    due: Instant::now() + Duration::from_millis(50),
-                    version,
-                });
+        if self.pool.spawn(Lane::Background, task) {
+            return true;
+        }
+        self.running_diagnostics.remove(&file);
+        self.schedule_file(
+            file,
+            version,
+            full,
+            Instant::now() + Duration::from_millis(50),
+        );
+        false
+    }
+
+    /// Applies a settings change without restarting if nothing changed.
+    fn change_configuration(&mut self, params: Option<Box<RawValue>>) {
+        let params: DidChangeConfigurationParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => {
+                return self
+                    .logger
+                    .warn(format!("invalid didChangeConfiguration: {error}"));
+            }
+        };
+        let previous = self.config;
+        for warning in self.config.apply_settings(&params.settings) {
+            self.logger.warn(warning);
+        }
+        if previous == self.config {
+            return;
+        }
+        if !self.config.diagnostics.enable {
+            self.generation = self.generation.wrapping_add(1);
+            self.pending_diagnostics.clear();
+            self.sweep = None;
+            self.header_pass_due = None;
+            self.header_pass_running = false;
+            self.clear_published();
+        } else if self.initialized {
+            self.restart_diagnostics();
         }
     }
 
-    fn version_matches(&self, file: FileId, version: i32) -> bool {
-        self.host.vfs().overlay_version(file) == Some(version)
+    /// Clears every published list and rebuilds the diagnostics work queue.
+    fn restart_diagnostics(&mut self) {
+        if !self.initialized || !self.config.diagnostics.enable {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.pending_diagnostics.clear();
+        self.running_diagnostics.clear();
+        self.sweep = None;
+        self.header_pass_due = None;
+        self.header_pass_running = false;
+        self.clear_published();
+        self.start_sweep();
     }
 
-    fn publish_diagnostics(&self, file: FileId, version: i32, diagnostics: &[Diagnostic]) {
+    /// Queues the initial syntax/header pass.
+    ///
+    /// Open documents go first and run the full phase-1 aggregate. Closed
+    /// project files run the syntax/header-only pass, which does not need the
+    /// bodies. Without the initial sweep, only open documents are processed.
+    fn start_sweep(&mut self) {
+        let mut open = Vec::new();
+        let mut closed = Vec::new();
+        for file in self.project_files() {
+            let version = self.host.vfs().overlay_version(file);
+            if version.is_some() {
+                open.push(file);
+            } else {
+                closed.push(file);
+            }
+        }
+        if !self.config.diagnostics.initial_sweep {
+            let now = Instant::now();
+            for file in &open {
+                let version = self.host.vfs().overlay_version(*file);
+                self.schedule_file(*file, version, true, now);
+            }
+            self.sweep = None;
+            return;
+        }
+        let mut queue = VecDeque::new();
+        for file in open {
+            queue.push_back((file, true));
+        }
+        for file in closed {
+            queue.push_back((file, false));
+        }
+        self.sweep = Some(queue);
+        self.pump_sweep();
+    }
+
+    /// Spawns sweep work while the background lane has room.
+    fn pump_sweep(&mut self) {
+        if !self.config.diagnostics.enable {
+            self.sweep = None;
+            return;
+        }
+        loop {
+            if self.running_diagnostics.len() >= MAX_DIAGNOSTIC_TASKS {
+                return;
+            }
+            let Some(queue) = self.sweep.as_mut() else {
+                return;
+            };
+            let Some((file, full)) = queue.pop_front() else {
+                self.sweep = None;
+                return;
+            };
+            if self.running_diagnostics.contains_key(&file)
+                || self.pending_diagnostics.contains_key(&file)
+            {
+                continue;
+            }
+            let version = self.host.vfs().overlay_version(file);
+            if !self.spawn_diagnostics(file, version, full) {
+                return;
+            }
+        }
+    }
+
+    /// Every project file that belongs to the workspace, de-duplicated.
+    fn project_files(&self) -> Vec<FileId> {
+        let Some(project) = self.host.project() else {
+            return Vec::new();
+        };
+        let vfs = self.host.vfs();
+        let workspace = self.host.workspace();
+        let mut files = BTreeSet::new();
+        for package in &project.packages {
+            for file in &package.files {
+                if vfs
+                    .path(file.file)
+                    .is_some_and(|path| workspace.contains(path))
+                {
+                    files.insert(file.file);
+                }
+            }
+        }
+        files.into_iter().collect()
+    }
+
+    /// Runs the header pass when its debounce elapsed.
+    fn maybe_spawn_header_pass(&mut self) {
+        if !self.config.diagnostics.enable || !self.initialized || self.header_pass_running {
+            return;
+        }
+        let Some(due) = self.header_pass_due else {
+            return;
+        };
+        if due > Instant::now() {
+            return;
+        }
+        self.header_pass_due = None;
+        self.spawn_header_pass();
+    }
+
+    /// Computes the header diagnostics of every project file in one task.
+    fn spawn_header_pass(&mut self) {
+        let files = self.project_files();
+        if files.is_empty() {
+            return;
+        }
+        let snapshot = self.host.snapshot();
+        let revision = snapshot.revision();
+        let generation = self.generation;
+        let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
+        let events = self.events.clone();
+        self.header_pass_running = true;
+        let task = Task::new(move || {
+            let result = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut headers = Vec::with_capacity(files.len());
+                for file in files {
+                    headers.push((file, snapshot.header_diagnostics(file, &token)?));
+                }
+                Ok::<_, Cancelled>(headers)
+            })) {
+                Ok(result) => result,
+                Err(_) => Err(Cancelled::Requested),
+            };
+            let _ = events.send(Event::TaskFinished(TaskOutcome::HeaderPass {
+                revision,
+                generation,
+                result,
+            }));
+        });
+        if !self.pool.spawn(Lane::Background, task) {
+            self.header_pass_running = false;
+            self.header_pass_due = Some(Instant::now() + Duration::from_millis(50));
+        }
+    }
+
+    /// Stores a header snapshot without touching the frontend list.
+    fn remember_header(&mut self, file: FileId, header: Vec<Diagnostic>) {
+        let Some(path) = self.host.vfs().path(file) else {
+            return;
+        };
+        let Some(uri) = uri_of(path) else {
+            return;
+        };
+        self.published
+            .entry(file)
+            .or_insert_with(|| PublishedFile {
+                uri,
+                frontend: None,
+                header: Vec::new(),
+            })
+            .header = header;
+    }
+
+    /// Schedules a full aggregate for every file whose header changed.
+    fn apply_header_pass(&mut self, entries: Vec<(FileId, Vec<Diagnostic>)>) {
+        let now = Instant::now();
+        for (file, header) in entries {
+            let Some(path) = self.host.vfs().path(file) else {
+                continue;
+            };
+            let Some(uri) = uri_of(path) else {
+                continue;
+            };
+            let changed = {
+                let entry = self.published.entry(file).or_insert_with(|| PublishedFile {
+                    uri,
+                    frontend: None,
+                    header: Vec::new(),
+                });
+                let changed = entry.header != header;
+                entry.header = header;
+                changed
+            };
+            if changed {
+                let version = self.host.vfs().overlay_version(file);
+                self.schedule_file(file, version, true, now);
+            }
+        }
+    }
+
+    fn version_matches(&self, file: FileId, version: Option<i32>) -> bool {
+        self.host.vfs().overlay_version(file) == version
+    }
+
+    /// Publishes a converted list, or clears the file when the list is empty.
+    ///
+    /// A list whose converted digest matches the previous one is not sent
+    /// again; only the stored version advances. A cleared list is not held in
+    /// the frontend cache, so a later clear does not repeat itself.
+    fn publish_diagnostics(
+        &mut self,
+        file: FileId,
+        version: Option<i32>,
+        diagnostics: &[Diagnostic],
+    ) {
         let vfs = self.host.vfs();
         let Some(path) = vfs.path(file) else {
             return;
@@ -1180,35 +1584,105 @@ impl Server {
         let Some(index) = vfs.line_index(file) else {
             return;
         };
-        let diagnostics = diagnostics
-            .iter()
-            .map(|diagnostic| convert::diagnostic(&index, self.encoding, diagnostic))
-            .collect();
+        let converted = cap_diagnostics(
+            diagnostics
+                .iter()
+                .map(|diagnostic| convert::diagnostic(&index, self.encoding, diagnostic))
+                .collect(),
+            self.config.diagnostics.max_per_file,
+        );
+        let digest = diagnostics_digest(&converted);
+        let previous = self
+            .published
+            .get(&file)
+            .and_then(|published| published.frontend.as_ref())
+            .map(|list| list.digest);
+        if previous == Some(digest) {
+            if let Some(list) = self
+                .published
+                .get_mut(&file)
+                .and_then(|published| published.frontend.as_mut())
+            {
+                list.version = version;
+            }
+            return;
+        }
+        let entry = self.published.entry(file).or_insert_with(|| PublishedFile {
+            uri: uri.clone(),
+            frontend: None,
+            header: Vec::new(),
+        });
+        entry.uri = uri.clone();
+        if converted.is_empty() {
+            if previous.is_some() {
+                entry.frontend = None;
+                self.notify(
+                    "textDocument/publishDiagnostics",
+                    PublishDiagnosticsParams {
+                        uri,
+                        diagnostics: Vec::new(),
+                        version,
+                    },
+                );
+            } else {
+                entry.frontend = None;
+            }
+            return;
+        }
+        entry.frontend = Some(PublishedList { digest, version });
         self.notify(
             "textDocument/publishDiagnostics",
             PublishDiagnosticsParams {
                 uri,
-                diagnostics,
-                version: Some(version),
+                diagnostics: converted,
+                version,
             },
         );
     }
 
-    fn clear_diagnostics(&self, file: FileId) {
-        let Some(path) = self.host.vfs().path(file) else {
+    /// Clears the frontend list of one file, optionally with a known version.
+    fn clear_diagnostics(&mut self, file: FileId, version: Option<i32>) {
+        let Some(entry) = self.published.get_mut(&file) else {
             return;
         };
-        let Some(uri) = uri_of(path) else {
+        let Some(list) = entry.frontend.take() else {
             return;
         };
+        let uri = entry.uri.clone();
+        let version = version.or(list.version);
         self.notify(
             "textDocument/publishDiagnostics",
             PublishDiagnosticsParams {
                 uri,
                 diagnostics: Vec::new(),
-                version: None,
+                version,
             },
         );
+    }
+
+    /// Sends an empty list for every file that currently has a published list.
+    fn clear_published(&mut self) {
+        let clears: Vec<(Uri, Option<i32>)> = self
+            .published
+            .values()
+            .filter_map(|published| {
+                published
+                    .frontend
+                    .as_ref()
+                    .map(|list| (published.uri.clone(), list.version))
+            })
+            .collect();
+        for (uri, version) in clears {
+            self.notify(
+                "textDocument/publishDiagnostics",
+                PublishDiagnosticsParams {
+                    uri,
+                    diagnostics: Vec::new(),
+                    version,
+                },
+            );
+        }
+        self.published.clear();
     }
 
     fn respond_cancelled(&self, id: &RequestId, reason: Cancelled) {
@@ -1253,6 +1727,32 @@ impl Server {
     }
 }
 
+/// Caps a converted list at the configured limit.
+fn cap_diagnostics(mut diagnostics: Vec<LspDiagnostic>, max_per_file: usize) -> Vec<LspDiagnostic> {
+    diagnostics.truncate(max_per_file);
+    diagnostics
+}
+
+/// Hashes the editor-visible fields of a converted list.
+fn diagnostics_digest(diagnostics: &[LspDiagnostic]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for diagnostic in diagnostics {
+        diagnostic.range.start.line.hash(&mut hasher);
+        diagnostic.range.start.character.hash(&mut hasher);
+        diagnostic.range.end.line.hash(&mut hasher);
+        diagnostic.range.end.character.hash(&mut hasher);
+        format!("{:?}", diagnostic.severity).hash(&mut hasher);
+        match &diagnostic.code {
+            Some(NumberOrString::Number(code)) => code.hash(&mut hasher),
+            Some(NumberOrString::String(code)) => code.hash(&mut hasher),
+            None => 0u8.hash(&mut hasher),
+        }
+        diagnostic.message.hash(&mut hasher);
+        diagnostic.source.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 fn uri_of(path: &VfsPath) -> Option<Uri> {
     let uri = path.to_uri()?;
     Uri::from_str(&uri).ok()
@@ -1275,4 +1775,50 @@ fn parse_params<T: DeserializeOwned>(params: Option<Box<RawValue>>) -> Result<T,
             format!("invalid params: {error}"),
         )
     })
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
+
+    use super::{cap_diagnostics, diagnostics_digest};
+
+    fn diagnostic(line: u32, message: &str) -> Diagnostic {
+        Diagnostic {
+            range: Range::new(Position::new(line, 0), Position::new(line, 1)),
+            severity: Some(DiagnosticSeverity::ERROR),
+            code: Some(NumberOrString::String("E1".to_owned())),
+            code_description: None,
+            source: Some("seal".to_owned()),
+            message: message.to_owned(),
+            related_information: None,
+            tags: None,
+            data: None,
+        }
+    }
+
+    #[test]
+    fn the_digest_is_stable_and_covers_the_visible_fields() {
+        let first = diagnostic(1, "same");
+        let second = diagnostic(1, "same");
+        assert_eq!(
+            diagnostics_digest(std::slice::from_ref(&first)),
+            diagnostics_digest(&[second])
+        );
+        assert_ne!(
+            diagnostics_digest(std::slice::from_ref(&first)),
+            diagnostics_digest(&[diagnostic(1, "different")])
+        );
+        assert_ne!(
+            diagnostics_digest(&[first]),
+            diagnostics_digest(&[diagnostic(2, "same")])
+        );
+    }
+
+    #[test]
+    fn the_cap_keeps_the_first_diagnostics() {
+        let diagnostics = vec![diagnostic(1, "one"), diagnostic(2, "two")];
+        assert_eq!(cap_diagnostics(diagnostics, 1).len(), 1);
+        assert!(cap_diagnostics(vec![diagnostic(1, "one")], 0).is_empty());
+    }
 }

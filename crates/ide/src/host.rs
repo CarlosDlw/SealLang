@@ -658,6 +658,66 @@ mod tests {
     }
 
     #[test]
+    fn syntax_and_header_diagnostics_are_one_ordered_list() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let main = open(
+            &mut host,
+            &path("/ws/main.sl"),
+            "module main;\nuse app::Point;\nfunc use_point(p: Point) {}\n",
+            1,
+        );
+        let app = open(
+            &mut host,
+            &path("/ws/app.sl"),
+            "module app;\npublic struct Point { x: i32 }\n",
+            1,
+        );
+        host.set_project(project(&[main, app]))
+            .expect("the project is valid");
+        let snapshot = host.snapshot();
+        assert!(
+            snapshot
+                .syntax_header_diagnostics(main, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_empty()
+        );
+        drop(snapshot);
+
+        open(&mut host, &path("/ws/app.sl"), "module app;\n", 2);
+        let snapshot = host.snapshot();
+        let diagnostics = snapshot
+            .syntax_header_diagnostics(main, &CancellationToken::new())
+            .expect("analysis succeeds");
+        assert!(!diagnostics.is_empty());
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.range.end <= 60)
+        );
+        assert!(diagnostics.windows(2).all(|pair| {
+            let left = (
+                pair[0].range.start,
+                pair[0].range.end,
+                pair[0].code.as_deref(),
+                pair[0].message.as_str(),
+                pair[0].severity,
+            );
+            let right = (
+                pair[1].range.start,
+                pair[1].range.end,
+                pair[1].code.as_deref(),
+                pair[1].message.as_str(),
+                pair[1].severity,
+            );
+            left < right
+        }));
+        assert_eq!(
+            snapshot.file_diagnostics(main, &CancellationToken::new()),
+            Ok(diagnostics)
+        );
+    }
+
+    #[test]
     fn workspace_changes_create_a_revision() {
         let (mut host, _, _) = host_with("func a() {}\n");
         let before = host.revision();
