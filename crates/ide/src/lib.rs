@@ -51,9 +51,11 @@ mod cancel;
 mod diagnostics;
 mod host;
 mod navigation;
+mod resolve;
 mod scopes;
 mod symbol_kind;
 mod symbols;
+mod tokens;
 
 pub use analysis::Analysis;
 pub use cancel::{Cancellable, CancellationToken, Cancelled};
@@ -69,3 +71,4 @@ pub use seal_ide_db::{
 };
 pub use symbol_kind::SymbolKind;
 pub use symbols::DocumentSymbol;
+pub use tokens::{SemanticToken, SemanticTokenKind, TokenModifiers};

@@ -8,6 +8,7 @@ use seal_workspace::Workspace;
 use crate::navigation::{self, Hover, NavigationTarget};
 use crate::scopes::module_scope;
 use crate::symbols::document_symbols;
+use crate::tokens::{self, SemanticToken};
 use crate::{Cancellable, CancellationToken, Cancelled, DocumentSymbol, ModuleScope};
 
 /// An immutable view of the world at one revision.
@@ -76,6 +77,30 @@ impl Analysis {
                 symbols.push(symbol);
             }
             Ok(symbols)
+        })
+    }
+
+    /// Returns the semantic tokens of a file.
+    ///
+    /// Every keyword, literal, comment, operator, declaration, and resolvable
+    /// name of the header phase receives a type. A name the header phase cannot
+    /// bind stays unclassified, so the editor's grammar keeps its color instead
+    /// of receiving a guess. Returns `None` when the file has no text.
+    pub fn semantic_tokens(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<Vec<SemanticToken>>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            let Some(parse) = self.parse(file) else {
+                return Ok(None);
+            };
+            let Some(text) = self.db.text(file) else {
+                return Ok(None);
+            };
+            self.check(cancel)?;
+            tokens::semantic_tokens(&self.db, file, text, &parse, cancel)
         })
     }
 

@@ -163,6 +163,7 @@ mod tests {
                 dependencies: Vec::new(),
                 cfg: Default::default(),
                 prelude: None,
+                stdlib: false,
             }],
             primary: 0,
         }

@@ -5,7 +5,8 @@ Declarative language support for the Seal programming language (`.sl`).
 This extension provides:
 
 - Language server integration: diagnostics, document symbols, hover,
-  go-to-definition, go-to-declaration, and go-to-type-definition.
+  go-to-definition, go-to-declaration, go-to-type-definition, and semantic
+  highlighting.
 - TextMate syntax highlighting for the complete lexical and syntactic surface:
   modules and imports, visibility and configuration modifiers, functions,
   structs, enums, traits, implementations, type aliases, constants, statics,
@@ -23,8 +24,8 @@ syntax, header, HIR, and type-checking diagnostics for open documents and for
 every project file during the initial sweep. A diagnostic carries its related
 labels, notes, helps, tags, and quick fixes when the compiler provides them.
 The server answers document symbols, hover, definition, declaration, type
-definition, code actions, and both push and pull diagnostic reports. Completion
-and rename are not implemented yet.
+definition, code actions, semantic tokens, and both push and pull diagnostic
+reports. Completion and rename are not implemented yet.
 
 Diagnostics are configurable:
 
@@ -32,6 +33,21 @@ Diagnostics are configurable:
 - `seal.diagnostics.initialSweep` diagnoses every project file on startup; when
   disabled, only open documents are diagnosed.
 - `seal.diagnostics.maxPerFile` caps the list published for one file.
+
+### Semantic highlighting
+
+The server classifies every token it can prove: keywords and contextual
+modifiers (`public`, `internal`, `test`, `cfg`, `deprecated`), declarations and
+their kinds, generic parameters, parameters, fields, variants, imports and their
+aliases, types, attributes, literals, operators, and comments including doc
+comments. A name imported from another file is colored by its resolved target,
+and a name from the standard library carries the `defaultLibrary` modifier.
+
+The grammar still supplies the base color. A name the header phase cannot bind
+stays unclassified, so an unsaved or broken file never receives a wrong color;
+names inside function bodies stay with the grammar until local scope resolution
+lands. The server sends full token arrays; incremental deltas are the next
+milestone.
 
 ### On-save checks
 

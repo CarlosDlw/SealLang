@@ -111,6 +111,7 @@ fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
                 package: prelude.package,
                 module: prelude.module,
             }),
+            stdlib: package.stdlib,
         });
     }
     if packages.is_empty() {
@@ -122,6 +123,7 @@ fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
             dependencies: Vec::new(),
             cfg: Default::default(),
             prelude: None,
+            stdlib: false,
         });
     }
     let primary = sources.primary.min(packages.len() - 1);

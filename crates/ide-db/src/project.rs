@@ -60,6 +60,12 @@ pub struct Package {
     pub cfg: CfgEnvironment,
     /// The module whose public names are implicitly in scope.
     pub prelude: Option<Prelude>,
+    /// Whether the package comes from the standard library.
+    ///
+    /// Semantic highlighting marks a name from such a package as
+    /// `defaultLibrary`. The flag travels from discovery, which is the only
+    /// layer that knows the origin; it is never inferred from an index.
+    pub stdlib: bool,
 }
 
 /// One source file of a package.
@@ -167,6 +173,7 @@ impl Project {
                 dependencies: Vec::new(),
                 cfg: CfgEnvironment::default(),
                 prelude: None,
+                stdlib: false,
             }],
             primary: 0,
         }
@@ -334,6 +341,7 @@ mod tests {
             dependencies: Vec::new(),
             cfg: CfgEnvironment::default(),
             prelude: None,
+            stdlib: false,
         }
     }
 

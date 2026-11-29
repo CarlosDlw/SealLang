@@ -69,6 +69,7 @@ fn project(files: &[FileId]) -> Project {
             dependencies: Vec::new(),
             cfg: seal_hir::CfgEnvironment::default(),
             prelude: None,
+            stdlib: false,
         }],
         primary: 0,
     }

@@ -27,11 +27,12 @@ use lsp_types::{
     DocumentSymbolResponse, FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover,
     HoverContents, HoverParams, InitializeParams, InitializeResult, Location, MarkupContent,
     MarkupKind, NumberOrString, PublishDiagnosticsParams, RelatedFullDocumentDiagnosticReport,
-    RelatedUnchangedDocumentDiagnosticReport, ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
+    RelatedUnchangedDocumentDiagnosticReport, SemanticTokens, SemanticTokensParams, ServerInfo,
+    UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol, Hover,
-    NavigationTarget,
+    NavigationTarget, SemanticToken,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -62,6 +63,8 @@ const MAX_DIAGNOSTIC_TASKS: usize = 4;
 const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one navigation or hover request.
 const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
+/// The budget of one full semantic-tokens request.
+const TOKEN_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of a code-action or pull-diagnostics request.
 const INTERACTIVE_DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -164,6 +167,21 @@ pub(crate) enum TaskOutcome {
         revision: u64,
         /// How many attempts the request has had.
         attempts: u32,
+    },
+    /// Semantic tokens for a file.
+    Tokens {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the tokens describe.
+        file: FileId,
+        /// The feature result.
+        result: Cancellable<Option<Vec<SemanticToken>>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+        /// When the request arrived, for the status duration.
+        started: Instant,
     },
     /// A hover request for one position.
     Hover {
@@ -307,6 +325,10 @@ struct Server {
     pull_diagnostics: bool,
     /// Whether the client answers `workspace/diagnostic/refresh`.
     refresh_support: bool,
+    /// How many full semantic-token requests arrived.
+    token_requests: u64,
+    /// How long the last full semantic-token request took, in milliseconds.
+    last_token_ms: u64,
     /// The next identifier used for a server-originated request.
     next_server_request: u64,
     config: Config,
@@ -428,6 +450,8 @@ impl Server {
             initialized: false,
             pull_diagnostics: false,
             refresh_support: false,
+            token_requests: 0,
+            last_token_ms: 0,
             next_server_request: 0,
             config: Config::default(),
             diagnostics_failures: 0,
@@ -602,6 +626,7 @@ impl Server {
                 self.respond(id.clone(), serde_json::Value::Null);
             }
             "textDocument/documentSymbol" => self.document_symbols(id, params),
+            "textDocument/semanticTokens/full" => self.semantic_tokens_full(id, params),
             "textDocument/definition" => {
                 self.navigation_request(id, params, NavigationFeature::Definition)
             }
@@ -906,6 +931,37 @@ impl Server {
                     }
                 }
             }
+            TaskOutcome::Tokens {
+                id,
+                file,
+                result,
+                revision,
+                attempts,
+                started,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                match result {
+                    Ok(Some(tokens)) => {
+                        self.last_token_ms = started.elapsed().as_millis() as u64;
+                        self.respond_tokens(&id, file, &tokens);
+                    }
+                    Ok(None) => self.respond_empty_tokens(&id),
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token = CancellationToken::new().with_deadline(TOKEN_DEADLINE);
+                            self.in_flight.insert(
+                                id.clone(),
+                                InFlight {
+                                    token: token.clone(),
+                                },
+                            );
+                            self.spawn_tokens(id, file, token, attempts + 1, started);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
+                }
+            }
             TaskOutcome::PullDiagnostics {
                 id,
                 file,
@@ -1047,6 +1103,103 @@ impl Server {
 
     fn respond_empty_symbols(&self, id: &RequestId) {
         self.respond(id.clone(), DocumentSymbolResponse::Nested(Vec::new()));
+    }
+
+    fn semantic_tokens_full(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: SemanticTokensParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
+            Ok(path) => path,
+            Err(error) => {
+                return self.respond_error(
+                    id,
+                    error_codes::REQUEST_FAILED,
+                    format!("unsupported document URI: {error}"),
+                );
+            }
+        };
+        let Some(file) = self.host.vfs().file_id(&path) else {
+            return self.respond_empty_tokens(id);
+        };
+        if self.host.vfs().text(file).is_none() || self.host.vfs().line_index(file).is_none() {
+            return self.respond_empty_tokens(id);
+        }
+        self.token_requests += 1;
+        let token = CancellationToken::new().with_deadline(TOKEN_DEADLINE);
+        self.in_flight.insert(
+            id.clone(),
+            InFlight {
+                token: token.clone(),
+            },
+        );
+        self.spawn_tokens(id.clone(), file, token, 0, Instant::now());
+    }
+
+    fn spawn_tokens(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        token: CancellationToken,
+        attempts: u32,
+        started: Instant,
+    ) {
+        let snapshot = self.host.snapshot();
+        let revision = snapshot.revision();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                snapshot.semantic_tokens(file, &token)
+            })) {
+                Ok(result) => TaskOutcome::Tokens {
+                    id: task_id,
+                    file,
+                    result,
+                    revision,
+                    attempts,
+                    started,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    fn respond_tokens(&self, id: &RequestId, file: FileId, tokens: &[SemanticToken]) {
+        let data = self
+            .host
+            .vfs()
+            .line_index(file)
+            .map(|index| convert::semantic_tokens(&index, self.encoding, tokens))
+            .unwrap_or_default();
+        self.respond(
+            id.clone(),
+            SemanticTokens {
+                result_id: None,
+                data,
+            },
+        );
+    }
+
+    fn respond_empty_tokens(&self, id: &RequestId) {
+        self.respond(
+            id.clone(),
+            SemanticTokens {
+                result_id: None,
+                data: Vec::new(),
+            },
+        );
     }
 
     /// Returns whether a stale request should run again on the current revision.
@@ -1523,6 +1676,10 @@ impl Server {
             "diagnosticFailures": self.diagnostics_failures,
             "bodyQueries": self.body_queries,
             "bodyDiagnostics": self.body_diagnostics,
+            "semanticTokens": {
+                "requests": self.token_requests,
+                "lastMs": self.last_token_ms,
+            },
             "openDocumentsReevaluated": self.open_documents_reevaluated,
             "lastDiagnosticError": self.last_diagnostic_error,
             "inFlight": self.in_flight.len(),

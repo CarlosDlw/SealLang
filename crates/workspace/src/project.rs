@@ -54,6 +54,11 @@ pub struct PackageSources {
     pub dependencies: Vec<DependencySources>,
     /// The module whose public names are implicitly in scope, when there is one.
     pub prelude: Option<PreludeSources>,
+    /// Whether the package comes from the installed standard library.
+    ///
+    /// Discovery is the only place that knows a package's origin, so the model
+    /// records it instead of making a consumer infer it from an index.
+    pub stdlib: bool,
 }
 
 /// One source file and whether it is the package entry point.
@@ -197,6 +202,7 @@ fn load_stdlib(warnings: &mut Vec<String>) -> Option<StdlibSources> {
                 .collect(),
             dependencies,
             prelude: None,
+            stdlib: true,
         });
     }
 
@@ -367,6 +373,7 @@ fn manifest_root(
             exposed,
             dependencies,
             prelude,
+            stdlib: false,
         });
     }
     let primary = project.default_package().unwrap_or(0);
@@ -431,6 +438,7 @@ fn loose_package(name: &str, files: Vec<SourceFile>) -> PackageSources {
         exposed: vec![Vec::new()],
         dependencies: Vec::new(),
         prelude: None,
+        stdlib: false,
     }
 }
 

@@ -1,7 +1,8 @@
 use lsp_types::{
     ClientCapabilities, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
     DeclarationCapability, DiagnosticOptions, DiagnosticServerCapabilities,
-    HoverProviderCapability, OneOf, PositionEncodingKind, SaveOptions, ServerCapabilities,
+    HoverProviderCapability, OneOf, PositionEncodingKind, SaveOptions, SemanticTokensFullOptions,
+    SemanticTokensOptions, SemanticTokensServerCapabilities, ServerCapabilities,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
     TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability, WorkDoneProgressOptions,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
@@ -88,6 +89,14 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
             work_done_progress_options: WorkDoneProgressOptions::default(),
             resolve_provider: Some(false),
         })),
+        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
+            SemanticTokensOptions {
+                work_done_progress_options: WorkDoneProgressOptions::default(),
+                legend: crate::semantic::legend(),
+                range: None,
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+            },
+        )),
         diagnostic_provider: Some(DiagnosticServerCapabilities::Options(DiagnosticOptions {
             identifier: None,
             inter_file_dependencies: true,
@@ -109,7 +118,7 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
 mod tests {
     use lsp_types::{
         ClientCapabilities, DiagnosticServerCapabilities, GeneralClientCapabilities,
-        PositionEncodingKind,
+        PositionEncodingKind, SemanticTokensFullOptions, SemanticTokensServerCapabilities,
     };
     use seal_vfs::PositionEncoding;
 
@@ -176,6 +185,25 @@ mod tests {
         assert!(capabilities.document_symbol_provider.is_some());
         assert!(capabilities.text_document_sync.is_some());
         assert!(capabilities.code_action_provider.is_some());
+        let Some(SemanticTokensServerCapabilities::SemanticTokensOptions(tokens)) =
+            capabilities.semantic_tokens_provider
+        else {
+            panic!("semantic tokens are advertised");
+        };
+        assert_eq!(tokens.legend.token_types.len(), 17);
+        assert_eq!(
+            tokens.legend.token_types[0],
+            lsp_types::SemanticTokenType::new("namespace")
+        );
+        assert_eq!(
+            tokens.legend.token_modifiers[0],
+            lsp_types::SemanticTokenModifier::new("declaration")
+        );
+        assert_eq!(tokens.range, None);
+        assert!(matches!(
+            tokens.full,
+            Some(SemanticTokensFullOptions::Bool(true))
+        ));
         let Some(DiagnosticServerCapabilities::Options(options)) = capabilities.diagnostic_provider
         else {
             panic!("pull diagnostics are advertised");

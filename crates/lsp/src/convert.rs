@@ -8,7 +8,9 @@ use lsp_types::{
     OptionalVersionedTextDocumentIdentifier, Position, Range, SymbolKind as LspSymbolKind,
     TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
-use seal_ide::{Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, Severity, SymbolKind};
+use seal_ide::{
+    Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, SemanticToken, Severity, SymbolKind,
+};
 use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange, Vfs};
 
 /// Converts a byte offset into a protocol position.
@@ -52,6 +54,77 @@ pub(crate) fn document_symbol(
             )
         },
     }
+}
+
+/// Converts semantic tokens into the protocol's relative encoding.
+///
+/// A token that crosses a line is split at every line boundary with the same
+/// type and modifiers, because the protocol cannot express a multi-line token.
+/// Lengths are measured in the negotiated encoding, so a client using UTF-16
+/// receives code-unit columns even when the text contains astral characters.
+pub(crate) fn semantic_tokens(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    tokens: &[SemanticToken],
+) -> Vec<lsp_types::SemanticToken> {
+    let mut data = Vec::with_capacity(tokens.len());
+    let mut previous_line = 0u32;
+    let mut previous_start = 0u32;
+    for token in tokens {
+        for (line, start, length) in line_segments(index, encoding, token.range) {
+            if length == 0 {
+                continue;
+            }
+            let delta_line = line.saturating_sub(previous_line);
+            let delta_start = if delta_line == 0 {
+                start.saturating_sub(previous_start)
+            } else {
+                start
+            };
+            data.push(lsp_types::SemanticToken {
+                delta_line,
+                delta_start,
+                length,
+                token_type: crate::semantic::token_type(token.kind),
+                token_modifiers_bitset: token.modifiers.bits(),
+            });
+            previous_line = line;
+            previous_start = start;
+        }
+    }
+    data
+}
+
+/// Splits a byte range into one `(line, start, length)` per line.
+fn line_segments(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    range: TextRange,
+) -> Vec<(u32, u32, u32)> {
+    let (start_line, start_column) = index.position(range.start, encoding);
+    let (end_line, end_column) = index.position(range.end, encoding);
+    if start_line == end_line {
+        return vec![(
+            start_line,
+            start_column,
+            end_column.saturating_sub(start_column),
+        )];
+    }
+    let mut segments = Vec::new();
+    let first_width = index.position(index.line_end(start_line), encoding).1;
+    if first_width > start_column {
+        segments.push((start_line, start_column, first_width - start_column));
+    }
+    for line in start_line.saturating_add(1)..end_line {
+        let width = index.position(index.line_end(line), encoding).1;
+        if width > 0 {
+            segments.push((line, 0, width));
+        }
+    }
+    if end_column > 0 {
+        segments.push((end_line, 0, end_column));
+    }
+    segments
 }
 
 /// Converts a diagnostic and every location it carries.
@@ -232,14 +305,14 @@ mod tests {
 
     use lsp_types::{DiagnosticSeverity, DocumentChanges, OneOf, SymbolKind as LspSymbolKind};
     use seal_ide::{
-        Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, RelatedDiagnostic, Severity,
-        Suggestion, SuggestionEdit, SymbolKind,
+        Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, RelatedDiagnostic, SemanticToken,
+        Severity, Suggestion, SuggestionEdit, SymbolKind,
     };
     use seal_vfs::{
         Change, ChangeBatch, FileId, LineIndex, PositionEncoding, TextRange, Vfs, VfsPath,
     };
 
-    use super::{code_actions, diagnostic, document_symbol, symbol_kind};
+    use super::{code_actions, diagnostic, document_symbol, semantic_tokens, symbol_kind};
 
     fn index(text: &str) -> LineIndex {
         LineIndex::new(Arc::from(text)).expect("index")
@@ -277,6 +350,50 @@ mod tests {
             converted.selection_range.start,
             lsp_types::Position::new(0, 3)
         );
+    }
+
+    #[test]
+    fn semantic_tokens_measure_lengths_in_the_negotiated_encoding() {
+        let text = "a\u{1f600}b\nnext";
+        let index = index(text);
+        let token = |start, end| SemanticToken {
+            range: TextRange::new(start, end),
+            kind: seal_ide::SemanticTokenKind::String,
+            modifiers: seal_ide::TokenModifiers::NONE,
+        };
+        let utf16 = semantic_tokens(&index, PositionEncoding::Utf16, &[token(1, 6)]);
+        assert_eq!(fields(&utf16), vec![(0, 1, 3, 13, 0)]);
+        let utf8 = semantic_tokens(&index, PositionEncoding::Utf8, &[token(1, 6)]);
+        assert_eq!(fields(&utf8), vec![(0, 1, 5, 13, 0)]);
+    }
+
+    #[test]
+    fn a_multi_line_token_is_split_at_each_line() {
+        let text = "/* a\nb */\n";
+        let index = index(text);
+        let token = SemanticToken {
+            range: TextRange::new(0, 9),
+            kind: seal_ide::SemanticTokenKind::Comment,
+            modifiers: seal_ide::TokenModifiers::DOCUMENTATION,
+        };
+        let data = semantic_tokens(&index, PositionEncoding::Utf8, &[token]);
+        assert_eq!(fields(&data), vec![(0, 0, 4, 12, 128), (1, 0, 4, 12, 128)]);
+    }
+
+    /// Flattens protocol tokens for readable assertions.
+    fn fields(tokens: &[lsp_types::SemanticToken]) -> Vec<(u32, u32, u32, u32, u32)> {
+        tokens
+            .iter()
+            .map(|token| {
+                (
+                    token.delta_line,
+                    token.delta_start,
+                    token.length,
+                    token.token_type,
+                    token.token_modifiers_bitset,
+                )
+            })
+            .collect()
     }
 
     #[test]

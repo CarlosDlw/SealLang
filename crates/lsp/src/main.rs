@@ -20,6 +20,7 @@ mod config;
 mod convert;
 mod logging;
 mod project;
+mod semantic;
 mod server;
 mod sync;
 

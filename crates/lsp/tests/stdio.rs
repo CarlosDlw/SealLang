@@ -1860,3 +1860,155 @@ fn protocol_errors_and_bad_input_do_not_kill_the_server() {
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(1));
 }
+
+/// Decodes the protocol's relative token encoding into absolute positions.
+fn decode_tokens(data: &[Value]) -> Vec<(u32, u32, u32, u32, u32)> {
+    let numbers: Vec<u32> = data
+        .iter()
+        .map(|field| u32::try_from(field.as_u64().expect("a number")).expect("fits"))
+        .collect();
+    assert_eq!(numbers.len() % 5, 0, "a token has five fields");
+    let mut line = 0u32;
+    let mut start = 0u32;
+    let mut tokens = Vec::with_capacity(numbers.len() / 5);
+    for fields in numbers.chunks_exact(5) {
+        line += fields[0];
+        start = if fields[0] == 0 {
+            start + fields[1]
+        } else {
+            fields[1]
+        };
+        tokens.push((line, start, fields[2], fields[3], fields[4]));
+    }
+    tokens
+}
+
+#[test]
+fn semantic_tokens_answer_full_requests() {
+    let mut client = Client::start();
+    let initialize = client.initialize(1);
+    let provider = &initialize["result"]["capabilities"]["semanticTokensProvider"];
+    assert_eq!(provider["full"], json!(true));
+    assert!(provider.get("range").is_none() || provider["range"].is_null());
+    assert_eq!(
+        provider["legend"]["tokenTypes"]
+            .as_array()
+            .expect("token types")
+            .len(),
+        17
+    );
+    assert_eq!(
+        provider["legend"]["tokenModifiers"]
+            .as_array()
+            .expect("token modifiers")
+            .len(),
+        9
+    );
+    client.notify("initialized", json!({}));
+
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": "struct Point { x: i32 }\n",
+            }
+        }),
+    );
+    let first = client.request(
+        2,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    let data = first["result"]["data"].as_array().expect("token data");
+    assert!(!data.is_empty());
+    let tokens = decode_tokens(data);
+    assert!(
+        tokens
+            .windows(2)
+            .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1)),
+        "{tokens:?}"
+    );
+    assert!(tokens.contains(&(0, 0, 6, 10, 0)), "{tokens:?}");
+    assert!(tokens.contains(&(0, 7, 5, 1, 2)), "{tokens:?}");
+    assert!(tokens.contains(&(0, 15, 1, 5, 2)), "{tokens:?}");
+
+    let again = client.request(
+        3,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    assert_eq!(first["result"]["data"], again["result"]["data"]);
+
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": "file:///ws/empty.sl",
+                "languageId": "seal",
+                "version": 1,
+                "text": "",
+            }
+        }),
+    );
+    let empty = client.request(
+        4,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": "file:///ws/empty.sl"}}),
+    );
+    assert_eq!(empty["result"]["data"], json!([]));
+
+    let unopened = client.request(
+        5,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": "file:///ws/missing.sl"}}),
+    );
+    assert_eq!(unopened["result"]["data"], json!([]));
+
+    let status = client.request(6, "seal/status", json!({}));
+    let status = &status["result"];
+    assert!(
+        status["semanticTokens"]["requests"]
+            .as_u64()
+            .expect("count")
+            >= 2
+    );
+    assert!(status["semanticTokens"]["lastMs"].is_number());
+
+    let shutdown = client.request(7, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn semantic_tokens_resolve_imported_names() {
+    let scratch = Scratch::new("tokens");
+    scratch.file("app.sl", "module app;\npublic struct Point { x: i32 }\n");
+    scratch.file(
+        "main.sl",
+        "module app::main;\nuse app::Point;\nfunc main(value: Point) {}\n",
+    );
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+
+    let response = client.request(
+        2,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let tokens = decode_tokens(response["result"]["data"].as_array().expect("token data"));
+    assert!(tokens.contains(&(1, 4, 3, 0, 0)), "{tokens:?}");
+    assert!(tokens.contains(&(1, 9, 5, 1, 0)), "{tokens:?}");
+    assert!(tokens.contains(&(2, 17, 5, 1, 0)), "{tokens:?}");
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
