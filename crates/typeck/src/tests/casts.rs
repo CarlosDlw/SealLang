@@ -265,7 +265,7 @@ fn a_cast_in_a_local_initializer_records_its_kind() {
     let statement = super::support::statements(&hir, body)[0];
     let seal_hir::StmtKind::Let {
         init: Some(expr), ..
-    } = hir.stmt(statement).kind
+    } = body.stmt(statement).kind
     else {
         panic!("expected an initialized local");
     };

@@ -199,11 +199,11 @@ fn omitted_expression_arguments_stay_available_for_inference() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     let statements = hir.block(body.root).statements.clone();
-    let explicit = match hir.stmt(statements[0]).kind.clone() {
+    let explicit = match body.stmt(statements[0]).kind.clone() {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         _ => panic!("expected let"),
     };
-    let omitted = match hir.stmt(statements[1]).kind.clone() {
+    let omitted = match body.stmt(statements[1]).kind.clone() {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         _ => panic!("expected let"),
     };
@@ -485,7 +485,7 @@ fn expression_paths_carry_explicit_function_arguments_and_none_when_omitted() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     let statements = hir.block(body.root).statements.clone();
-    let init = match hir.stmt(statements[0]).kind.clone() {
+    let init = match body.stmt(statements[0]).kind.clone() {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         _ => panic!("expected let"),
     };

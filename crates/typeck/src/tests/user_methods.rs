@@ -26,7 +26,7 @@ fn user_methods_resolve_with_the_declared_receiver() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let shift = method_expr(&hir, statements(&hir, body)[1]);
+    let shift = method_expr(&hir, body, statements(&hir, body)[1]);
     let resolved = results.method(shift).expect("shift is resolved");
     assert!(matches!(
         resolved.kind,
@@ -174,8 +174,12 @@ fn value_receivers_move_non_copy_structs() {
     ));
 }
 
-fn method_expr(hir: &seal_hir::Hir, statement: seal_hir::HirStmtId) -> seal_hir::HirExprId {
-    let expr = super::support::expr_statement(hir, statement);
+fn method_expr(
+    hir: &seal_hir::Hir,
+    body: &seal_hir::Body,
+    statement: seal_hir::HirStmtId,
+) -> seal_hir::HirExprId {
+    let expr = super::support::expr_statement(body, statement);
     assert!(matches!(hir.expr(expr).kind, ExprKind::MethodCall { .. }));
     expr
 }

@@ -11,7 +11,7 @@ fn a_variant_has_the_enum_type() {
          func main() -> Shape { let empty = Shape::Empty; Shape::Circle { radius: 1 } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(&hir, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(&hir, body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "Shape");
     assert_eq!(

@@ -10,7 +10,7 @@ fn array_literals_and_repeats_lower_in_source_order() {
     let (fixture, hir) =
         lower_clean("func main() -> i32 { let a = [1, 2, 3]; let b = [4; 2]; a[1] + b[0] }");
     let (_, body) = function(&fixture, &hir, "main");
-    let first = match &hir.stmt(hir.block(body.root).statements[0]).kind {
+    let first = match &body.stmt(hir.block(body.root).statements[0]).kind {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         other => panic!("expected a let, got {other:?}"),
     };
@@ -18,7 +18,7 @@ fn array_literals_and_repeats_lower_in_source_order() {
         panic!("expected an array literal");
     };
     assert_eq!(elements.len(), 3);
-    let second = match &hir.stmt(hir.block(body.root).statements[1]).kind {
+    let second = match &body.stmt(hir.block(body.root).statements[1]).kind {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         other => panic!("expected a let, got {other:?}"),
     };

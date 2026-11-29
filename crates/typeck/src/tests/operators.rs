@@ -207,7 +207,7 @@ fn compound_assignment_checks_the_operator_family() {
 fn assignments_and_updates_have_unit_type() {
     let (fixture, hir, results) = check_clean("func main() { let mut x = 0; x = 1; }");
     let (_, body) = function(&fixture, &hir, "main");
-    let assignment = expr_statement(&hir, statements(&hir, body)[1]);
+    let assignment = expr_statement(body, statements(&hir, body)[1]);
     expect_ty(&hir, expr_ty(&results, assignment), "()");
 }
 

@@ -16,8 +16,12 @@ fn definition(fixture: &Fixture, hir: &Hir, kind: DefKind, name: &str) -> DefId 
         .unwrap_or_else(|| panic!("no {kind:?} named `{name}`"))
 }
 
-fn declaration_body(hir: &Hir, statement: crate::HirStmtId) -> (DefId, &crate::Body) {
-    let def = match hir.stmt(statement).kind.clone() {
+fn declaration_body<'a>(
+    hir: &'a Hir,
+    owner: &crate::Body,
+    statement: crate::HirStmtId,
+) -> (DefId, &'a crate::Body) {
+    let def = match owner.stmt(statement).kind.clone() {
         StmtKind::Const { def } | StmtKind::Static { def } => def,
         other => panic!("statement is not a value declaration: {other:?}"),
     };
@@ -112,7 +116,7 @@ fn a_local_constant_owns_its_initializer_body() {
     let (main, body) = function(&fixture, &hir, "main");
     let statement = body.root;
     let declaration = hir.block(statement).statements[0];
-    let (def, initializer) = declaration_body(&hir, declaration);
+    let (def, initializer) = declaration_body(&hir, body, declaration);
 
     let data = hir.definitions().get(def);
     assert_eq!(data.kind, DefKind::Const);
@@ -139,7 +143,7 @@ fn a_local_declaration_is_not_visible_in_its_own_initializer() {
     let global = definition(&fixture, &hir, DefKind::Const, "X");
     let (_, body) = function(&fixture, &hir, "main");
     let declaration = hir.block(body.root).statements[0];
-    let (local, initializer) = declaration_body(&hir, declaration);
+    let (local, initializer) = declaration_body(&hir, body, declaration);
 
     assert!(matches!(
         path_res(&hir, tail(&hir, initializer)),
@@ -159,7 +163,7 @@ fn a_local_constant_may_shadow_an_outer_value() {
     let global = definition(&fixture, &hir, DefKind::Const, "X");
     let (_, body) = function(&fixture, &hir, "main");
     let declaration = hir.block(body.root).statements[0];
-    let (local, _) = declaration_body(&hir, declaration);
+    let (local, _) = declaration_body(&hir, body, declaration);
 
     assert!(matches!(
         path_res(&hir, tail(&hir, body)),
@@ -182,7 +186,7 @@ fn a_local_static_owns_one_initializer_body() {
     let (fixture, hir) = lower_clean(source);
     let (main, body) = function(&fixture, &hir, "main");
     let declaration = hir.block(body.root).statements[0];
-    let (def, initializer) = declaration_body(&hir, declaration);
+    let (def, initializer) = declaration_body(&hir, body, declaration);
 
     let data = hir.definitions().get(def);
     assert_eq!(data.kind, DefKind::Static);
@@ -296,7 +300,7 @@ fn a_local_static_may_read_a_file_scope_constant() {
     let base = definition(&fixture, &hir, DefKind::Const, "BASE");
     let (_, body) = function(&fixture, &hir, "f");
     let declaration = hir.block(body.root).statements[0];
-    let (_, initializer) = declaration_body(&hir, declaration);
+    let (_, initializer) = declaration_body(&hir, body, declaration);
     assert!(matches!(
         path_res(&hir, tail(&hir, initializer)),
         Res::Const(resolved) if resolved == base

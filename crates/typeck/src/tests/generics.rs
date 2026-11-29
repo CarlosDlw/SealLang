@@ -156,7 +156,7 @@ fn a_struct_literal_infers_every_argument() {
                   func main() { let pair = Pair { first: 1, second: true }; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(&hir, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(&hir, body)[0]);
     assert_eq!(
         ty_text_with(&fixture, &hir, local_ty(&results, local)),
         "Pair<i32, bool>"
@@ -172,13 +172,13 @@ fn an_unsafe_cast_in_an_inferred_generic_literal_keeps_its_concrete_type() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let statement = statements(&hir, body)[0];
-    let local = let_binding(&hir, statement);
+    let local = let_binding(body, statement);
     assert_eq!(
         ty_text_with(&fixture, &hir, local_ty(&results, local)),
         "Holder<i32>"
     );
 
-    let init = match hir.stmt(statement).kind.clone() {
+    let init = match body.stmt(statement).kind.clone() {
         StmtKind::Let {
             init: Some(init), ..
         } => init,
@@ -201,7 +201,7 @@ fn repeated_parameters_share_one_inferred_argument() {
                   func main() { let pair = Pair { first: 1, second: 2 }; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(&hir, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(&hir, body)[0]);
     assert_eq!(
         ty_text_with(&fixture, &hir, local_ty(&results, local)),
         "Pair<i32>"
@@ -676,7 +676,7 @@ func make() -> i32 { \
 }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "make");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     let local = local_ty(&results, binding);
     assert_eq!(ty_text_with(&fixture, &hir, local), "Pair<bool, i32>");
 }

@@ -40,10 +40,11 @@ impl Checker<'_> {
         if self.checked_closures.contains(&closure) {
             return self.closure_ty(closure);
         }
-        let Some(definition) = self.hir.closure(closure).cloned() else {
+        let hir = self.hir;
+        let Some(definition) = hir.closure(closure).cloned() else {
             panic!("closure {closure:?} has no closure data; this is an internal compiler error");
         };
-        let Some(body) = self.hir.body_of(closure).cloned() else {
+        let Some(body) = hir.body_of(closure).cloned() else {
             panic!("closure {closure:?} has no body; this is an internal compiler error");
         };
         self.checked_closures.insert(closure);
@@ -106,7 +107,11 @@ impl Checker<'_> {
             self.mut_ref_reported,
             self.guard_moves.take(),
             self.checking_place_base,
+            self.body,
         );
+        // The closure's own arenas hold its patterns and statements, so every
+        // body node read below goes through this body.
+        self.body = hir.body_of(closure);
         self.owner = Some(closure);
         self.current_closure = Some(closure);
         self.ret = ret;
@@ -140,7 +145,9 @@ impl Checker<'_> {
             mut_ref_reported,
             guard_moves,
             checking_place_base,
+            enclosing_body,
         ) = saved;
+        self.body = enclosing_body;
         self.owner = owner;
         self.current_closure = current_closure;
         self.ret = ret;

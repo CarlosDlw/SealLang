@@ -17,7 +17,7 @@ func consume(pair: Pair) { let result = __forget(pair); }";
     let (fixture, hir, results) = check_core_clean(source);
     let (_, body) = function(&fixture, &hir, "consume");
     let statement = statements(&hir, body)[0];
-    let init = match hir.stmt(statement).kind.clone() {
+    let init = match body.stmt(statement).kind.clone() {
         StmtKind::Let {
             init: Some(init), ..
         } => init,

@@ -485,15 +485,15 @@ pub(crate) fn path_res(hir: &Hir, expr: HirExprId) -> Res {
     }
 }
 
-pub(crate) fn expr_statement(hir: &Hir, statement: HirStmtId) -> HirExprId {
-    match hir.stmt(statement).kind.clone() {
+pub(crate) fn expr_statement(body: &Body, statement: HirStmtId) -> HirExprId {
+    match body.stmt(statement).kind.clone() {
         StmtKind::Expr(expr) => expr,
         other => panic!("expected an expression statement, got {other:?}"),
     }
 }
 
-pub(crate) fn let_binding(hir: &Hir, statement: HirStmtId) -> DefId {
-    match hir.stmt(statement).kind.clone() {
+pub(crate) fn let_binding(body: &Body, statement: HirStmtId) -> DefId {
+    match body.stmt(statement).kind.clone() {
         StmtKind::Let { local, .. } => local,
         other => panic!("expected a let, got {other:?}"),
     }
@@ -577,12 +577,19 @@ impl Reachability<'_> {
                 self.check_type(param.ty);
             }
             self.body = Some(body);
+            // Statements are numbered per body, so the reachable set restarts
+            // with each body and is compared against that body's arena.
+            self.stmts.clear();
             self.check_block(body.root);
+            assert_eq!(
+                self.stmts.len(),
+                body.stmts().len(),
+                "every statement of body {body_id:?} is reached"
+            );
         }
 
         assert_eq!(self.bodies.len(), self.hir.bodies().len());
         assert_eq!(self.blocks.len(), self.hir.block_arena().len());
-        assert_eq!(self.stmts.len(), self.hir.stmt_arena().len());
         assert_eq!(self.exprs.len(), self.hir.expr_arena().len());
     }
 
@@ -654,7 +661,10 @@ impl Reachability<'_> {
             return;
         }
         let (span, kind) = {
-            let statement = self.hir.stmt(id);
+            let statement = self
+                .body
+                .expect("statements are reached from their body")
+                .stmt(id);
             (statement.span, statement.kind.clone())
         };
         self.assert_span(span);

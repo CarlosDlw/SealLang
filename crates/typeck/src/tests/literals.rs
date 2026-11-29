@@ -30,7 +30,7 @@ fn float_literals_default_to_f64() {
 fn annotations_hint_integer_literals() {
     let (fixture, hir, results) = check_clean("func main() -> i64 { let x: i64 = 1; x }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "i64");
     expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "i64");
 }
@@ -39,7 +39,7 @@ fn annotations_hint_integer_literals() {
 fn float_literals_adopt_f32_annotations() {
     let (fixture, hir, results) = check_clean("func main() -> f32 { let x: f32 = 3.43; x }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "f32");
     expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "f32");
 }
@@ -48,7 +48,7 @@ fn float_literals_adopt_f32_annotations() {
 fn string_literals_have_reference_to_str_type() {
     let (fixture, hir, results) = check_clean("func main() -> *str { let text = \"hi\"; text }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "*str");
     expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "*str");
 }

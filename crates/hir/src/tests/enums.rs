@@ -56,7 +56,7 @@ fn unit_and_payload_variants_lower_to_variant_nodes() {
     );
     let (_, body) = function(&fixture, &hir, "main");
 
-    let StmtKind::Let { init, .. } = hir.stmt(hir.block(body.root).statements[0]).kind.clone()
+    let StmtKind::Let { init, .. } = body.stmt(hir.block(body.root).statements[0]).kind.clone()
     else {
         panic!("expected a let statement");
     };

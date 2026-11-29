@@ -19,7 +19,7 @@ fn annotations_lower_to_interned_types() {
         TyKind::Float(FloatTy::F64)
     );
 
-    let StmtKind::Let { ty, .. } = &hir.stmt(hir.block(body.root).statements[0]).kind else {
+    let StmtKind::Let { ty, .. } = &body.stmt(hir.block(body.root).statements[0]).kind else {
         panic!("expected a let");
     };
     assert_eq!(
@@ -55,7 +55,7 @@ fn missing_annotations_stay_absent() {
     let (_, body) = function(&fixture, &hir, "f");
 
     assert!(body.ret.is_none());
-    let StmtKind::Let { ty, init, .. } = &hir.stmt(hir.block(body.root).statements[0]).kind else {
+    let StmtKind::Let { ty, init, .. } = &body.stmt(hir.block(body.root).statements[0]).kind else {
         panic!("expected a let");
     };
     assert!(ty.is_none());

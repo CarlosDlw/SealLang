@@ -65,7 +65,7 @@ pub(super) fn check_block(
 
 fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -> Flow {
     let (span, kind) = {
-        let statement = checker.hir.stmt(statement);
+        let statement = checker.body().stmt(statement);
         (statement.span, statement.kind.clone())
     };
 

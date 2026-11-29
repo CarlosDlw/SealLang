@@ -59,6 +59,8 @@ pub struct Body {
     /// A body owns its nodes: the ids are indices into this body's arena, so
     /// another body neither renumbers them nor can reach them.
     patterns: IndexVec<HirPatternId, Pattern>,
+    /// The statements this body owns.
+    stmts: IndexVec<HirStmtId, Stmt>,
 }
 
 impl Body {
@@ -78,6 +80,7 @@ impl Body {
             params: Vec::new(),
             root: HirBlockId::from_usize(0),
             patterns: IndexVec::new(),
+            stmts: IndexVec::new(),
         }
     }
 
@@ -98,6 +101,25 @@ impl Body {
     /// Appends one pattern to this body and returns its id.
     pub(crate) fn push_pattern(&mut self, pattern: Pattern) -> HirPatternId {
         self.patterns.push(pattern)
+    }
+
+    /// Returns one of this body's statements.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` belongs to another body.
+    pub fn stmt(&self, id: HirStmtId) -> &Stmt {
+        &self.stmts[id]
+    }
+
+    /// Returns every statement this body owns.
+    pub fn stmts(&self) -> &IndexVec<HirStmtId, Stmt> {
+        &self.stmts
+    }
+
+    /// Appends one statement to this body and returns its id.
+    pub(crate) fn push_stmt(&mut self, stmt: Stmt) -> HirStmtId {
+        self.stmts.push(stmt)
     }
 }
 

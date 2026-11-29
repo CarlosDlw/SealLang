@@ -9,7 +9,7 @@ use super::support::{
 fn assignment_initializes_a_binding() {
     let (fixture, hir, results) = check_clean("func main() -> i32 { let x: i32; x = 1; x }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "i32");
     expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "i32");
 }

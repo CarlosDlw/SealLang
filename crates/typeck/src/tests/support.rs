@@ -372,15 +372,15 @@ pub(crate) fn tail(hir: &Hir, body: &Body) -> HirExprId {
         .expect("block has a tail expression")
 }
 
-pub(crate) fn expr_statement(hir: &Hir, statement: HirStmtId) -> HirExprId {
-    match hir.stmt(statement).kind.clone() {
+pub(crate) fn expr_statement(body: &Body, statement: HirStmtId) -> HirExprId {
+    match body.stmt(statement).kind.clone() {
         StmtKind::Expr(expr) => expr,
         other => panic!("expected an expression statement, got {other:?}"),
     }
 }
 
-pub(crate) fn let_binding(hir: &Hir, statement: HirStmtId) -> DefId {
-    match hir.stmt(statement).kind.clone() {
+pub(crate) fn let_binding(body: &Body, statement: HirStmtId) -> DefId {
+    match body.stmt(statement).kind.clone() {
         StmtKind::Let { local, .. } => local,
         other => panic!("expected a let, got {other:?}"),
     }

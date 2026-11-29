@@ -41,7 +41,7 @@ fn each_requires_a_mutable_binding_and_calls_fn_mut() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "each");
     let call = expr_statement(
-        &hir,
+        body,
         *statements(&hir, body).last().expect("each has a call"),
     );
     assert!(matches!(

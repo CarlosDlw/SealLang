@@ -57,7 +57,7 @@ fn borrow_lowers_to_its_operand_and_is_not_a_place() {
     assert!(hir.place(operand).expect("place").is_whole());
 
     let statement = hir.block(body.root).statements[0];
-    let StmtKind::Let { init, .. } = hir.stmt(statement).kind.clone() else {
+    let StmtKind::Let { init, .. } = body.stmt(statement).kind.clone() else {
         panic!("expected a let statement");
     };
     let init = init.expect("the binding has an initializer");

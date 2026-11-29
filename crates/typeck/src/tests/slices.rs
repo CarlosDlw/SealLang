@@ -12,7 +12,7 @@ fn an_array_reference_coerces_when_a_slice_is_expected() {
     let (fixture, hir, results) =
         check_clean("func f() { let values = [1, 2]; let slice: *[i32] = &values; }");
     let (_, body) = function(&fixture, &hir, "f");
-    let binding = let_binding(&hir, statements(&hir, body)[1]);
+    let binding = let_binding(body, statements(&hir, body)[1]);
     expect_ty(&hir, local_ty(&results, binding), "*[i32]");
 }
 
@@ -21,7 +21,7 @@ fn an_unconstrained_array_reference_keeps_the_array_type() {
     let (fixture, hir, results) =
         check_clean("func f() { let values = [1, 2]; let reference = &values; }");
     let (_, body) = function(&fixture, &hir, "f");
-    let binding = let_binding(&hir, statements(&hir, body)[1]);
+    let binding = let_binding(body, statements(&hir, body)[1]);
     expect_ty(&hir, local_ty(&results, binding), "*[i32; 2]");
 }
 

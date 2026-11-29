@@ -44,7 +44,7 @@ fn a_captured_expression_is_lowered_at_the_call() {
 
     let (_, main) = function(&fixture, &hir, "main");
     let statement = first_let(&hir, main);
-    let StmtKind::Let { local, .. } = hir.stmt(statement).kind else {
+    let StmtKind::Let { local, .. } = main.stmt(statement).kind else {
         panic!("the statement is a let");
     };
     assert!(matches!(
@@ -61,7 +61,7 @@ fn a_repetition_expands_once_per_captured_element() {
 
     let (_, main) = function(&fixture, &hir, "main");
     let statement = first_let(&hir, main);
-    let StmtKind::Let { init, .. } = &hir.stmt(statement).kind else {
+    let StmtKind::Let { init, .. } = &main.stmt(statement).kind else {
         panic!("the statement is a let");
     };
     let ExprKind::Array { elements } = &hir.expr(init.expect("an initializer")).kind else {
@@ -78,7 +78,7 @@ fn a_type_macro_expands_in_an_annotation() {
 
     let (_, main) = function(&fixture, &hir, "main");
     let statement = first_let(&hir, main);
-    let StmtKind::Let { ty, .. } = &hir.stmt(statement).kind else {
+    let StmtKind::Let { ty, .. } = &main.stmt(statement).kind else {
         panic!("the statement is a let");
     };
     assert_eq!(*ty, Some(hir.ty_ctxt().int_ty(seal_ty::IntTy::I32)));
@@ -148,7 +148,7 @@ fn a_capture_keeps_the_callers_binding_despite_a_template_binding() {
         .get(1)
         .copied()
         .expect("the pair binding is the second statement");
-    let StmtKind::Let { init, .. } = &hir.stmt(statement).kind else {
+    let StmtKind::Let { init, .. } = &main.stmt(statement).kind else {
         panic!("the statement is a let");
     };
     let ExprKind::Tuple { elements } = &hir.expr(init.expect("an initializer")).kind else {
@@ -188,7 +188,7 @@ fn a_pattern_binding_from_a_template_is_private_to_it() {
         .get(1)
         .copied()
         .expect("the pair binding is the second statement");
-    let StmtKind::Let { init, .. } = &hir.stmt(statement).kind else {
+    let StmtKind::Let { init, .. } = &main.stmt(statement).kind else {
         panic!("the statement is a let");
     };
     let ExprKind::Tuple { elements } = &hir.expr(init.expect("an initializer")).kind else {

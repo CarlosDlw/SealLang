@@ -181,7 +181,7 @@ fn a_constructor_follows_the_expected_enum_arguments() {
          func main() { let value: Option<bool> = Some(true); }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(&hir, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(&hir, body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "Option<bool>");
 }

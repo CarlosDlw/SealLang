@@ -666,7 +666,7 @@ impl<'a> BodyLowering<'a> {
     /// Lowers one statement and drops the temporaries it created.
     fn lower_stmt(&mut self, statement: HirStmtId) {
         let (span, kind) = {
-            let statement = self.hir.stmt(statement);
+            let statement = self.body.stmt(statement);
             (statement.span, statement.kind.clone())
         };
 

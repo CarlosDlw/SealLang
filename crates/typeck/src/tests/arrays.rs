@@ -11,7 +11,7 @@ fn array_literals_have_the_annotation_and_constant_indices_are_places() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let a: [i32; 3] = [1, 2, 3]; a[1] }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "[i32; 3]");
     let index = tail(&hir, body);
     expect_ty(&hir, expr_ty(&results, index), "i32");
@@ -70,7 +70,7 @@ fn repeated_scalars_and_copy_arrays_are_accepted() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let a = [7; 4]; let b = [a; 2]; b[1][3] }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "[i32; 4]");
     expect_ty(&hir, expr_ty(&results, tail(&hir, body)), "i32");
 }
@@ -149,7 +149,7 @@ fn arrays_of_structs_keep_the_element_type() {
          func main() -> i32 { let a = [Point { x: 1 }, Point { x: 2 }]; a[1].x }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     assert_eq!(
         ty_text_with(&fixture, &hir, local_ty(&results, binding)),
         "[Point; 2]"

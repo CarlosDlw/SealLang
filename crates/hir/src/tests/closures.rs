@@ -15,7 +15,7 @@ fn closure_binding(hir: &Hir, body: &crate::Body) -> (DefId, Vec<CaptureDef>) {
     for statement in statements {
         let StmtKind::Let {
             init: Some(init), ..
-        } = hir.stmt(statement).kind.clone()
+        } = body.stmt(statement).kind.clone()
         else {
             continue;
         };
@@ -80,7 +80,7 @@ fn a_captured_local_becomes_one_environment_field() {
     let (fixture, hir) = lower_clean("func main() -> i32 { let x = 1; let f = |y: i32| x + y; x }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let x = let_binding(&hir, hir.block(body.root).statements[0]);
+    let x = let_binding(body, hir.block(body.root).statements[0]);
     let (closure, captures) = closure_binding(&hir, body);
 
     assert_eq!(captures.len(), 1);
@@ -133,10 +133,10 @@ fn captures_follow_first_mention_and_deduplicate() {
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
     let statements = &hir.block(body.root).statements;
-    let a = let_binding(&hir, statements[0]);
-    let b = let_binding(&hir, statements[1]);
+    let a = let_binding(body, statements[0]);
+    let b = let_binding(body, statements[1]);
 
-    let captures = captures_of(&hir, init_of(&hir, statements[2]));
+    let captures = captures_of(&hir, init_of(body, statements[2]));
     assert_eq!(captures.len(), 2);
     assert_eq!(captures[0].origin, b);
     assert_eq!(captures[1].origin, a);
@@ -148,7 +148,7 @@ fn an_enclosing_closure_capture_uses_the_outer_source() {
         lower_clean("func main() { let x = 1; let f = |p: i32| |q: i32| x + p + q; }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let x = let_binding(&hir, hir.block(body.root).statements[0]);
+    let x = let_binding(body, hir.block(body.root).statements[0]);
     let (outer, outer_captures) = closure_binding(&hir, body);
 
     // The outer closure carries the value its nested closure needs, even though
@@ -179,7 +179,7 @@ fn a_nested_closure_propagates_through_each_environment() {
     let (fixture, hir) = lower_clean("func main() { let x = 1; let f = |p: i32| |q: i32| x + q; }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let x = let_binding(&hir, hir.block(body.root).statements[0]);
+    let x = let_binding(body, hir.block(body.root).statements[0]);
     let (outer, outer_captures) = closure_binding(&hir, body);
     assert_eq!(outer_captures.len(), 1);
     assert_eq!(outer_captures[0].origin, x);
@@ -204,7 +204,7 @@ fn shadowing_inside_the_body_is_not_a_capture() {
     let ExprKind::Block(block) = hir.expr(tail(&hir, closure_body)).kind.clone() else {
         panic!("expected a block body");
     };
-    let inner = let_binding(&hir, hir.block(block).statements[0]);
+    let inner = let_binding(closure_body, hir.block(block).statements[0]);
     let ExprKind::Binary { lhs, .. } = hir
         .expr(hir.block(block).tail.expect("block value"))
         .kind
@@ -247,7 +247,7 @@ fn constants_and_statics_are_not_captured() {
     );
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let x = let_binding(&hir, hir.block(body.root).statements[0]);
+    let x = let_binding(body, hir.block(body.root).statements[0]);
     let (_, captures) = closure_binding(&hir, body);
     assert_eq!(captures.len(), 1);
     assert_eq!(captures[0].origin, x);
@@ -278,7 +278,7 @@ fn a_capture_supports_field_and_index_places() {
     let ExprKind::Closure {
         closure: field_closure,
         ..
-    } = hir.expr(init_of(&hir, statements[2])).kind.clone()
+    } = hir.expr(init_of(body, statements[2])).kind.clone()
     else {
         panic!("expected a closure");
     };
@@ -305,7 +305,7 @@ fn a_capture_supports_field_and_index_places() {
     let ExprKind::Closure {
         closure: index_closure,
         ..
-    } = hir.expr(init_of(&hir, statements[3])).kind.clone()
+    } = hir.expr(init_of(body, statements[3])).kind.clone()
     else {
         panic!("expected a closure");
     };
@@ -374,8 +374,8 @@ fn every_closure_body_is_owned_once() {
 }
 
 /// Returns the initializer of a `let` statement.
-fn init_of(hir: &Hir, statement: crate::HirStmtId) -> crate::HirExprId {
-    match hir.stmt(statement).kind.clone() {
+fn init_of(body: &crate::Body, statement: crate::HirStmtId) -> crate::HirExprId {
+    match body.stmt(statement).kind.clone() {
         StmtKind::Let { init, .. } => init.expect("binding has an initializer"),
         other => panic!("expected a let, got {other:?}"),
     }
@@ -398,6 +398,6 @@ fn an_unused_expression_statement_of_a_closure_lowers() {
     let (fixture, hir) = lower_clean("func main() { || 1; }");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    let expr = expr_statement(&hir, hir.block(body.root).statements[0]);
+    let expr = expr_statement(body, hir.block(body.root).statements[0]);
     assert!(matches!(&hir.expr(expr).kind, ExprKind::Closure { .. }));
 }

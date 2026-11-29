@@ -19,7 +19,7 @@ fn a_for_pattern_binds_inside_the_body_scope() {
         pattern,
         source: ForSource::Expr(_),
         body: loop_body,
-    } = hir.stmt(statement).kind.clone()
+    } = body.stmt(statement).kind.clone()
     else {
         panic!("expected a lowered for loop");
     };

@@ -14,7 +14,7 @@ fn a_struct_literal_has_the_nominal_type_and_its_fields_are_checked() {
          func main() -> i32 { let p = Point { x: 1, y: 2 }; p.x }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(&hir, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(&hir, body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "Point");
 
@@ -227,7 +227,7 @@ fn assignment_results_are_unit_typed() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     let statement = statements(&hir, body)[1];
-    let expr = expr_statement(&hir, statement);
+    let expr = expr_statement(body, statement);
     assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, expr)), "()");
 }
 

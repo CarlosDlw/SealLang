@@ -80,7 +80,7 @@ fn an_unsafe_read_of_an_inactive_field_is_accepted() {
     );
     let function = function(&fixture, &hir, "main").1;
     assert!(matches!(
-        hir.stmt(statements(&hir, function)[0]).kind,
+        function.stmt(statements(&hir, function)[0]).kind,
         StmtKind::Let { .. }
     ));
 }

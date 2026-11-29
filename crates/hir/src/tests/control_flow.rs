@@ -59,21 +59,21 @@ fn break_belongs_to_the_innermost_loop() {
     let (fixture, hir) =
         lower_clean("func main() { while true { while true { break; } continue; } }");
     let (_, body) = function(&fixture, &hir, "main");
-    let outer = match hir.stmt(hir.block(body.root).statements[0]).kind.clone() {
+    let outer = match body.stmt(hir.block(body.root).statements[0]).kind.clone() {
         StmtKind::While { body, .. } => body,
         other => panic!("expected an outer while, got {other:?}"),
     };
     let outer_statements = &hir.block(outer).statements;
-    let inner = match hir.stmt(outer_statements[0]).kind.clone() {
+    let inner = match body.stmt(outer_statements[0]).kind.clone() {
         StmtKind::While { body, .. } => body,
         other => panic!("expected an inner while, got {other:?}"),
     };
     assert!(matches!(
-        hir.stmt(hir.block(inner).statements[0]).kind.clone(),
+        body.stmt(hir.block(inner).statements[0]).kind.clone(),
         StmtKind::Break
     ));
     assert!(matches!(
-        hir.stmt(outer_statements[1]).kind.clone(),
+        body.stmt(outer_statements[1]).kind.clone(),
         StmtKind::Continue
     ));
 }

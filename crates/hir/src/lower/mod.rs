@@ -34,7 +34,7 @@ use crate::generics::GenericScopes;
 use crate::module::{GlobCandidate, ImportTable, ImportTarget, Namespace};
 use crate::pattern::Pattern;
 use crate::res::Res;
-use crate::{Block, Hir, HirBlockId, HirPatternId, ModuleScope, Protocol};
+use crate::{Block, Hir, HirBlockId, HirPatternId, HirStmtId, ModuleScope, Protocol, Stmt};
 
 /// What an unqualified value name resolves to before it is lowered.
 ///
@@ -1681,6 +1681,11 @@ impl<'a> Lowering<'a> {
     /// Appends one pattern to the body being lowered.
     pub(super) fn push_pattern(&mut self, pattern: Pattern) -> HirPatternId {
         self.body_frame().push_pattern(pattern)
+    }
+
+    /// Appends one statement to the body being lowered.
+    pub(super) fn push_stmt(&mut self, stmt: Stmt) -> HirStmtId {
+        self.body_frame().push_stmt(stmt)
     }
 
     /// Looks a name up in the current module only, ignoring imports.

@@ -582,7 +582,7 @@ fn a_dyn_index_mut_receiver_uses_vtable_dispatch() {
 fn body_exprs(hir: &seal_hir::Hir, body: &seal_hir::Body) -> Vec<seal_hir::HirExprId> {
     let mut exprs = Vec::new();
     for statement in &hir.block(body.root).statements {
-        collect_statement(hir, hir.stmt(*statement), &mut exprs);
+        collect_statement(hir, body.stmt(*statement), &mut exprs);
     }
     if let Some(tail) = hir.block(body.root).tail {
         collect_expr(hir, tail, &mut exprs);
@@ -657,7 +657,7 @@ fn body_statement_target(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir
     hir.block(body.root)
         .statements
         .iter()
-        .find_map(|statement| match &hir.stmt(*statement).kind {
+        .find_map(|statement| match &body.stmt(*statement).kind {
             StmtKind::Expr(expr) => match &hir.expr(*expr).kind {
                 seal_hir::ExprKind::Assign { target, .. } => Some(*target),
                 _ => None,

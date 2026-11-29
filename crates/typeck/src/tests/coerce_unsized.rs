@@ -29,7 +29,7 @@ fn assert_owning_coercion(results: &crate::TypeckResults, expr: HirExprId) {
 
 fn let_init(hir: &Hir, body: &seal_hir::Body, index: usize) -> HirExprId {
     let statement = hir.block(body.root).statements[index];
-    match &hir.stmt(statement).kind {
+    match &body.stmt(statement).kind {
         StmtKind::Let {
             init: Some(init), ..
         } => *init,

@@ -193,7 +193,7 @@ fn tuple_copy_and_sized_queries_agree_with_every_element() {
          func main() -> i32 { let pair = (Point { x: 1 }, 2); pair.1 }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(&hir, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(&hir, body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert!(!hir.ty_ctxt().is_copy(local_ty));
     assert!(hir.ty_ctxt().is_sized(local_ty));
@@ -201,7 +201,7 @@ fn tuple_copy_and_sized_queries_agree_with_every_element() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let pair = (1, true); pair.0 }");
     let (_, body) = function(&fixture, &hir, "main");
-    let local = let_binding(&hir, statements(&hir, body)[0]);
+    let local = let_binding(body, statements(&hir, body)[0]);
     let local_ty = results.local_ty(local).expect("binding type");
     assert!(hir.ty_ctxt().is_copy(local_ty));
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "(i32, bool)");

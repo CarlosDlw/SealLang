@@ -22,11 +22,11 @@ trait Bump { func bump(self: *mut Self); } \
 impl Bump for Counter { func bump(self: *mut Counter) { (*self).value += 1; } }";
 
 fn only_statement_expr(hir: &Hir, body: &seal_hir::Body) -> HirExprId {
-    expr_statement(hir, statements(hir, body)[0])
+    expr_statement(body, statements(hir, body)[0])
 }
 
-fn let_init(hir: &Hir, statement: HirStmtId) -> HirExprId {
-    match hir.stmt(statement).kind.clone() {
+fn let_init(body: &seal_hir::Body, statement: HirStmtId) -> HirExprId {
+    match body.stmt(statement).kind.clone() {
         StmtKind::Let {
             init: Some(init), ..
         } => init,
@@ -73,8 +73,8 @@ fn repeated_coercions_use_the_same_target_type() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "upcast");
     let statements = statements(&hir, body);
-    let first = let_init(&hir, statements[0]);
-    let second = let_init(&hir, statements[1]);
+    let first = let_init(body, statements[0]);
+    let second = let_init(body, statements[1]);
     let Some(Coercion::TraitObject { target: a, .. }) = results.coercion(first) else {
         panic!("the first let coerces");
     };
@@ -452,7 +452,7 @@ fn inference_does_not_invent_a_trait_object() {
         ty_text_with(
             &fixture,
             &hir,
-            local_ty(&results, let_binding(&hir, statement)),
+            local_ty(&results, let_binding(body, statement)),
         ),
         "*Circle"
     );
@@ -618,7 +618,7 @@ fn shared_reborrow_of_mut_dyn_is_allowed() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
     let statement = statements(&hir, body)[0];
-    let borrow = let_init(&hir, statement);
+    let borrow = let_init(body, statement);
     assert_eq!(results.coercion(borrow), None);
     assert_eq!(
         ty_text_with(&fixture, &hir, expr_ty(&results, borrow)),

@@ -143,7 +143,6 @@ pub struct Hir {
     definitions: Definitions,
     bodies: IndexVec<BodyId, Body>,
     blocks: IndexVec<HirBlockId, Block>,
-    stmts: IndexVec<HirStmtId, Stmt>,
     exprs: IndexVec<HirExprId, Expr>,
     ty_ctxt: TyCtxt,
     body_of: FxHashMap<DefId, BodyId>,
@@ -508,12 +507,6 @@ impl Hir {
         &self.blocks
     }
 
-    /// Returns every lowered statement, for structural fingerprints.
-    #[inline]
-    pub fn stmts(&self) -> &IndexVec<HirStmtId, Stmt> {
-        &self.stmts
-    }
-
     /// Returns every lowered expression, for structural fingerprints.
     #[inline]
     pub fn exprs(&self) -> &IndexVec<HirExprId, Expr> {
@@ -564,15 +557,6 @@ impl Hir {
     /// Panics if `id` did not come from this tree.
     pub fn block(&self, id: HirBlockId) -> &Block {
         &self.blocks[id]
-    }
-
-    /// Returns a statement.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `id` did not come from this tree.
-    pub fn stmt(&self, id: HirStmtId) -> &Stmt {
-        &self.stmts[id]
     }
 
     /// Returns an expression.
@@ -1208,11 +1192,6 @@ impl Hir {
         &self.blocks
     }
 
-    /// Returns all statements, indexable by [`HirStmtId`].
-    pub fn stmt_arena(&self) -> &IndexVec<HirStmtId, Stmt> {
-        &self.stmts
-    }
-
     /// Returns all expressions, indexable by [`HirExprId`].
     pub fn expr_arena(&self) -> &IndexVec<HirExprId, Expr> {
         &self.exprs
@@ -1224,7 +1203,6 @@ impl Hir {
             definitions: Definitions::new(),
             bodies: IndexVec::new(),
             blocks: IndexVec::new(),
-            stmts: IndexVec::new(),
             exprs: IndexVec::new(),
             ty_ctxt,
             body_of: FxHashMap::default(),
@@ -1337,10 +1315,6 @@ impl Hir {
 
     pub(crate) fn push_block(&mut self, block: Block) -> HirBlockId {
         self.blocks.push(block)
-    }
-
-    pub(crate) fn push_stmt(&mut self, stmt: Stmt) -> HirStmtId {
-        self.stmts.push(stmt)
     }
 
     pub(crate) fn push_expr(&mut self, expr: Expr) -> HirExprId {

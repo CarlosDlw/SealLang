@@ -63,162 +63,175 @@ fn inspect(hir: &Hir) -> (Vec<StmtKind>, Vec<ExprKind>) {
     let mut stmts = Vec::new();
     let mut exprs = Vec::new();
     for body in hir.bodies().iter() {
-        collect_block(hir, body.root, &mut stmts, &mut exprs);
+        collect_block(body, hir, body.root, &mut stmts, &mut exprs);
     }
     (stmts, exprs)
 }
 
 fn collect_block(
+    owner: &crate::Body,
     hir: &Hir,
     block: HirBlockId,
     stmts: &mut Vec<StmtKind>,
     exprs: &mut Vec<ExprKind>,
 ) {
     for statement in &hir.block(block).statements {
-        collect_stmt(hir, *statement, stmts, exprs);
+        collect_stmt(owner, hir, *statement, stmts, exprs);
     }
     if let Some(tail) = hir.block(block).tail {
-        collect_expr(hir, tail, stmts, exprs);
+        collect_expr(owner, hir, tail, stmts, exprs);
     }
 }
 
 fn collect_stmt(
+    owner: &crate::Body,
     hir: &Hir,
     statement: HirStmtId,
     stmts: &mut Vec<StmtKind>,
     exprs: &mut Vec<ExprKind>,
 ) {
-    let kind = hir.stmt(statement).kind.clone();
+    let kind = owner.stmt(statement).kind.clone();
     match &kind {
         StmtKind::Let { init, .. } => {
             if let Some(init) = init {
-                collect_expr(hir, *init, stmts, exprs);
+                collect_expr(owner, hir, *init, stmts, exprs);
             }
         }
-        StmtKind::Return(Some(value)) => collect_expr(hir, *value, stmts, exprs),
+        StmtKind::Return(Some(value)) => collect_expr(owner, hir, *value, stmts, exprs),
         StmtKind::While { condition, body } => {
-            collect_expr(hir, *condition, stmts, exprs);
-            collect_block(hir, *body, stmts, exprs);
+            collect_expr(owner, hir, *condition, stmts, exprs);
+            collect_block(owner, hir, *body, stmts, exprs);
         }
         StmtKind::WhileLet {
             scrutinee, body, ..
         } => {
-            collect_expr(hir, *scrutinee, stmts, exprs);
-            collect_block(hir, *body, stmts, exprs);
+            collect_expr(owner, hir, *scrutinee, stmts, exprs);
+            collect_block(owner, hir, *body, stmts, exprs);
         }
         StmtKind::For { source, body, .. } => {
             match source {
                 crate::ForSource::Range { start, end, .. } => {
-                    collect_expr(hir, *start, stmts, exprs);
-                    collect_expr(hir, *end, stmts, exprs);
+                    collect_expr(owner, hir, *start, stmts, exprs);
+                    collect_expr(owner, hir, *end, stmts, exprs);
                 }
-                crate::ForSource::Expr(expr) => collect_expr(hir, *expr, stmts, exprs),
+                crate::ForSource::Expr(expr) => collect_expr(owner, hir, *expr, stmts, exprs),
             }
-            collect_block(hir, *body, stmts, exprs);
+            collect_block(owner, hir, *body, stmts, exprs);
         }
-        StmtKind::Expr(expr) => collect_expr(hir, *expr, stmts, exprs),
+        StmtKind::Expr(expr) => collect_expr(owner, hir, *expr, stmts, exprs),
         StmtKind::Const { .. } | StmtKind::Static { .. } => {}
         StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Error => {}
     }
     stmts.push(kind);
 }
 
-fn collect_expr(hir: &Hir, expr: HirExprId, stmts: &mut Vec<StmtKind>, exprs: &mut Vec<ExprKind>) {
+fn collect_expr(
+    owner: &crate::Body,
+    hir: &Hir,
+    expr: HirExprId,
+    stmts: &mut Vec<StmtKind>,
+    exprs: &mut Vec<ExprKind>,
+) {
     let kind = hir.expr(expr).kind.clone();
     match &kind {
         ExprKind::Unary { operand, .. }
         | ExprKind::Borrow { operand, .. }
-        | ExprKind::Deref { operand } => collect_expr(hir, *operand, stmts, exprs),
-        ExprKind::Try { operand, .. } => collect_expr(hir, *operand, stmts, exprs),
-        ExprKind::OwnedView { owner, source } => {
-            collect_expr(hir, *owner, stmts, exprs);
-            collect_expr(hir, *source, stmts, exprs);
+        | ExprKind::Deref { operand } => collect_expr(owner, hir, *operand, stmts, exprs),
+        ExprKind::Try { operand, .. } => collect_expr(owner, hir, *operand, stmts, exprs),
+        ExprKind::OwnedView {
+            owner: view,
+            source,
+        } => {
+            collect_expr(owner, hir, *view, stmts, exprs);
+            collect_expr(owner, hir, *source, stmts, exprs);
         }
-        ExprKind::RawView { source } => collect_expr(hir, *source, stmts, exprs),
+        ExprKind::RawView { source } => collect_expr(owner, hir, *source, stmts, exprs),
         ExprKind::Field { base, .. } | ExprKind::TupleField { base, .. } => {
-            collect_expr(hir, *base, stmts, exprs)
+            collect_expr(owner, hir, *base, stmts, exprs)
         }
         ExprKind::Tuple { elements } => {
             for element in elements {
-                collect_expr(hir, *element, stmts, exprs);
+                collect_expr(owner, hir, *element, stmts, exprs);
             }
         }
         ExprKind::Array { elements } => {
             for element in elements {
-                collect_expr(hir, *element, stmts, exprs);
+                collect_expr(owner, hir, *element, stmts, exprs);
             }
         }
-        ExprKind::ArrayRepeat { value, .. } => collect_expr(hir, *value, stmts, exprs),
+        ExprKind::ArrayRepeat { value, .. } => collect_expr(owner, hir, *value, stmts, exprs),
         ExprKind::Index { base, index } => {
-            collect_expr(hir, *base, stmts, exprs);
-            collect_expr(hir, *index, stmts, exprs);
+            collect_expr(owner, hir, *base, stmts, exprs);
+            collect_expr(owner, hir, *index, stmts, exprs);
         }
         ExprKind::Slice { base, start, end } => {
-            collect_expr(hir, *base, stmts, exprs);
+            collect_expr(owner, hir, *base, stmts, exprs);
             for bound in start.iter().chain(end.iter()) {
-                collect_expr(hir, *bound, stmts, exprs);
+                collect_expr(owner, hir, *bound, stmts, exprs);
             }
         }
         ExprKind::SliceRef {
             base, start, end, ..
         } => {
-            collect_expr(hir, *base, stmts, exprs);
+            collect_expr(owner, hir, *base, stmts, exprs);
             for bound in start.iter().chain(end.iter()) {
-                collect_expr(hir, *bound, stmts, exprs);
+                collect_expr(owner, hir, *bound, stmts, exprs);
             }
         }
         ExprKind::Len { operand }
         | ExprKind::Drop { operand }
         | ExprKind::Forget { operand }
-        | ExprKind::DropInPlace { pointer: operand } => collect_expr(hir, *operand, stmts, exprs),
+        | ExprKind::DropInPlace { pointer: operand } => {
+            collect_expr(owner, hir, *operand, stmts, exprs)
+        }
         ExprKind::Struct { fields, .. } | ExprKind::Variant { fields, .. } => {
             for (_, value) in fields {
-                collect_expr(hir, *value, stmts, exprs);
+                collect_expr(owner, hir, *value, stmts, exprs);
             }
         }
         ExprKind::Binary { lhs, rhs, .. } => {
-            collect_expr(hir, *lhs, stmts, exprs);
-            collect_expr(hir, *rhs, stmts, exprs);
+            collect_expr(owner, hir, *lhs, stmts, exprs);
+            collect_expr(owner, hir, *rhs, stmts, exprs);
         }
-        ExprKind::Cast { operand, .. } => collect_expr(hir, *operand, stmts, exprs),
+        ExprKind::Cast { operand, .. } => collect_expr(owner, hir, *operand, stmts, exprs),
         ExprKind::Assign { target, value, .. } => {
-            collect_expr(hir, *target, stmts, exprs);
-            collect_expr(hir, *value, stmts, exprs);
+            collect_expr(owner, hir, *target, stmts, exprs);
+            collect_expr(owner, hir, *value, stmts, exprs);
         }
-        ExprKind::Update { target, .. } => collect_expr(hir, *target, stmts, exprs),
+        ExprKind::Update { target, .. } => collect_expr(owner, hir, *target, stmts, exprs),
         ExprKind::Call { callee, args } => {
-            collect_expr(hir, *callee, stmts, exprs);
+            collect_expr(owner, hir, *callee, stmts, exprs);
             for arg in args {
-                collect_expr(hir, *arg, stmts, exprs);
+                collect_expr(owner, hir, *arg, stmts, exprs);
             }
         }
         ExprKind::MethodCall { receiver, args, .. } => {
-            collect_expr(hir, *receiver, stmts, exprs);
+            collect_expr(owner, hir, *receiver, stmts, exprs);
             for arg in args {
-                collect_expr(hir, *arg, stmts, exprs);
+                collect_expr(owner, hir, *arg, stmts, exprs);
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            collect_expr(hir, *scrutinee, stmts, exprs);
+            collect_expr(owner, hir, *scrutinee, stmts, exprs);
             for arm in arms {
                 if let Some(guard) = arm.guard {
-                    collect_expr(hir, guard, stmts, exprs);
+                    collect_expr(owner, hir, guard, stmts, exprs);
                 }
-                collect_expr(hir, arm.body, stmts, exprs);
+                collect_expr(owner, hir, arm.body, stmts, exprs);
             }
         }
         ExprKind::Block(block) | ExprKind::Unsafe { block } => {
-            collect_block(hir, *block, stmts, exprs)
+            collect_block(owner, hir, *block, stmts, exprs)
         }
         ExprKind::If {
             condition,
             then_branch,
             else_branch,
         } => {
-            collect_expr(hir, *condition, stmts, exprs);
-            collect_block(hir, *then_branch, stmts, exprs);
+            collect_expr(owner, hir, *condition, stmts, exprs);
+            collect_block(owner, hir, *then_branch, stmts, exprs);
             if let Some(else_branch) = else_branch {
-                collect_block(hir, *else_branch, stmts, exprs);
+                collect_block(owner, hir, *else_branch, stmts, exprs);
             }
         }
         ExprKind::IfLet {
@@ -227,22 +240,22 @@ fn collect_expr(hir: &Hir, expr: HirExprId, stmts: &mut Vec<StmtKind>, exprs: &m
             else_branch,
             ..
         } => {
-            collect_expr(hir, *scrutinee, stmts, exprs);
-            collect_block(hir, *then_branch, stmts, exprs);
+            collect_expr(owner, hir, *scrutinee, stmts, exprs);
+            collect_block(owner, hir, *then_branch, stmts, exprs);
             if let Some(else_branch) = else_branch {
-                collect_block(hir, *else_branch, stmts, exprs);
+                collect_block(owner, hir, *else_branch, stmts, exprs);
             }
         }
-        ExprKind::Assert { condition, .. } => collect_expr(hir, *condition, stmts, exprs),
+        ExprKind::Assert { condition, .. } => collect_expr(owner, hir, *condition, stmts, exprs),
         ExprKind::AssertEq { lhs, rhs, .. } => {
-            collect_expr(hir, *lhs, stmts, exprs);
-            collect_expr(hir, *rhs, stmts, exprs);
+            collect_expr(owner, hir, *lhs, stmts, exprs);
+            collect_expr(owner, hir, *rhs, stmts, exprs);
         }
-        ExprKind::Panic { message } => collect_expr(hir, *message, stmts, exprs),
-        ExprKind::Exit { code } => collect_expr(hir, *code, stmts, exprs),
+        ExprKind::Panic { message } => collect_expr(owner, hir, *message, stmts, exprs),
+        ExprKind::Exit { code } => collect_expr(owner, hir, *code, stmts, exprs),
         ExprKind::TypeOf { operand }
         | ExprKind::SizeOfVal { operand }
-        | ExprKind::AlignOfVal { operand } => collect_expr(hir, *operand, stmts, exprs),
+        | ExprKind::AlignOfVal { operand } => collect_expr(owner, hir, *operand, stmts, exprs),
         ExprKind::Lit(_)
         | ExprKind::Path { .. }
         | ExprKind::Closure { .. }

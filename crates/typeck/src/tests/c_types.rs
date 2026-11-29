@@ -9,7 +9,7 @@ fn c_int_is_i32() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let value: c_int = 1; let same: i32 = value; same }");
     let (_, body) = function(&fixture, &hir, "main");
-    let binding = let_binding(&hir, statements(&hir, body)[0]);
+    let binding = let_binding(body, statements(&hir, body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "i32");
 }
 

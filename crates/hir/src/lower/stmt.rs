@@ -154,6 +154,6 @@ impl Lowering<'_> {
             AstStmtKind::Error => StmtKind::Error,
         };
 
-        self.hir.push_stmt(Stmt { kind, span })
+        self.push_stmt(Stmt { kind, span })
     }
 }

@@ -17,7 +17,7 @@ fn annotation(fixture: &Fixture, hir: &Hir, name: &str) -> TyId {
     let (_, body) = function(fixture, hir, "main");
     let statements = hir.block(body.root).statements.clone();
     for statement in statements {
-        let kind = hir.stmt(statement).kind.clone();
+        let kind = body.stmt(statement).kind.clone();
         let StmtKind::Let {
             local,
             ty: Some(ty),

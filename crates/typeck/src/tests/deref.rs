@@ -160,7 +160,7 @@ fn an_exclusive_dereference_records_the_exclusive_adjustment() {
     let (_, body) = function(&fixture, &hir, "main");
     let mut found = None;
     for statement in &hir.block(body.root).statements {
-        if let seal_hir::StmtKind::Expr(expr) = hir.stmt(*statement).kind
+        if let seal_hir::StmtKind::Expr(expr) = body.stmt(*statement).kind
             && let seal_hir::ExprKind::Assign { target, .. } = hir.expr(expr).kind
         {
             found = Some(target);
@@ -301,7 +301,7 @@ fn autoderef_uses_deref_mut_for_an_exclusive_target_method() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
     let bump = statements(&hir, body)[1];
-    let bump = super::support::expr_statement(&hir, bump);
+    let bump = super::support::expr_statement(body, bump);
     let resolved = results.method(bump).expect("bump is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::ExclusiveBorrow);
     let [DerefStep::Protocol(step)] = resolved.receiver_chain.as_slice() else {
@@ -587,7 +587,7 @@ fn autoderef_is_rejected_in_a_constant_initializer() {
 /// Returns the target of the first assignment in `body`.
 fn first_write_target(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir::HirExprId {
     for statement in &hir.block(body.root).statements {
-        if let seal_hir::StmtKind::Expr(expr) = hir.stmt(*statement).kind
+        if let seal_hir::StmtKind::Expr(expr) = body.stmt(*statement).kind
             && let seal_hir::ExprKind::Assign { target, .. } = hir.expr(expr).kind
         {
             return target;
@@ -1265,7 +1265,7 @@ fn a_coercion_at_a_let_annotation_records_the_target_type() {
     let statement = statements(&hir, body)[2];
     let seal_hir::StmtKind::Let {
         init: Some(init), ..
-    } = hir.stmt(statement).kind
+    } = body.stmt(statement).kind
     else {
         panic!("expected an initialized local");
     };

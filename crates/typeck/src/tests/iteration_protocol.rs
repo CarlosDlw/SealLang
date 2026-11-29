@@ -27,7 +27,7 @@ impl IntoIterator for Source { \
 fn for_source(hir: &Hir, body: &seal_hir::Body) -> HirExprId {
     statements(hir, body)
         .iter()
-        .find_map(|statement| match hir.stmt(*statement).kind.clone() {
+        .find_map(|statement| match body.stmt(*statement).kind.clone() {
             StmtKind::For {
                 source: ForSource::Expr(source),
                 ..
@@ -455,7 +455,7 @@ fn builtin_ranges_and_arrays_do_not_record_a_protocol() {
             if let StmtKind::For {
                 source: ForSource::Expr(source),
                 ..
-            } = hir.stmt(*statement).kind
+            } = body.stmt(*statement).kind
             {
                 assert!(
                     results.iteration(source).is_none(),

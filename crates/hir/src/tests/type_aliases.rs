@@ -105,7 +105,7 @@ fn an_alias_can_name_a_struct_constructor() {
          func main() -> i32 { let point = P { x: 1, y: 2 }; point.x }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let StmtKind::Let { init, .. } = &hir.stmt(hir.block(body.root).statements[0]).kind else {
+    let StmtKind::Let { init, .. } = &body.stmt(hir.block(body.root).statements[0]).kind else {
         panic!("expected a let");
     };
     let ExprKind::Struct { adt, .. } = &hir.expr(init.expect("initializer")).kind else {
@@ -148,7 +148,7 @@ fn an_alias_can_name_an_enum_variant_and_method_path() {
          func main() -> i32 { let value = M::Some(1); match value { M::Some(x) => x, M::None => 0 } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let StmtKind::Let { init, .. } = &hir.stmt(hir.block(body.root).statements[0]).kind else {
+    let StmtKind::Let { init, .. } = &body.stmt(hir.block(body.root).statements[0]).kind else {
         panic!("expected a let");
     };
     let ExprKind::Variant { adt, .. } = &hir.expr(init.expect("initializer")).kind else {

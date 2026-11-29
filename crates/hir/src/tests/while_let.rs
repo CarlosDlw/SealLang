@@ -21,7 +21,7 @@ fn a_while_let_pattern_binds_inside_the_body() {
         pattern,
         body: loop_body,
         ..
-    } = hir.stmt(statement).kind.clone()
+    } = body.stmt(statement).kind.clone()
     else {
         panic!("expected a lowered while let");
     };
