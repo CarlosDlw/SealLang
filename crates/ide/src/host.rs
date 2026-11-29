@@ -1306,6 +1306,7 @@ mod tests {
             public x: i32,\n\
         }\n\
         public struct Generic<T> { public value: T }\n\
+        public struct Pair<A, B> { public left: A, public right: B }\n\
         public enum Kind { A, B(i32) }\n\
         public func x() -> i32 { 0 }\n\
         public trait Draw {\n\
@@ -1332,7 +1333,9 @@ mod tests {
         public func length(text: *str) -> usize { text.len() }\n\
         public func identity<T>(value: T) -> T { value }\n\
         public func call() -> i32 { identity(1) }\n\
-        public func kind() -> Kind { Kind::A }\n";
+        public func kind() -> Kind { Kind::A }\n\
+        public func generic_field(value: *Generic<i32>) -> i32 { value.value }\n\
+        public func generic_pair(value: *Pair<i32, bool>) -> i32 { value.left }\n";
 
     fn semantic_host() -> (AnalysisHost, FileId) {
         let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
@@ -1542,6 +1545,39 @@ mod tests {
                 .iter()
                 .any(|entry| entry.label.contains("echo")),
             "{methods:?}"
+        );
+    }
+
+    #[test]
+    fn a_field_of_a_generic_aggregate_uses_the_concrete_type() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "value.value") + 6);
+        assert_eq!(hover.kind, HoverKind::Field);
+        assert!(hover.headline.contains("Generic<i32>::value"), "{hover:?}");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "i32")),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn a_field_of_a_two_argument_generic_aggregate_uses_the_concrete_type() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "value.left") + 6);
+        assert_eq!(hover.kind, HoverKind::Field);
+        assert!(
+            hover.headline.contains("Pair<i32, bool>::left"),
+            "{hover:?}"
+        );
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "i32")),
+            "{hover:?}"
         );
     }
 

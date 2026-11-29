@@ -629,10 +629,10 @@ fn member_facts(
 fn item_type(hir: &Hir, def: DefId, interner: &Interner, ctxt: &TyCtxt) -> Option<String> {
     let data = hir.definitions().get(def);
     if let Some(adt) = hir.adt(def) {
-        if ctxt
-            .generics(def)
-            .is_some_and(|generics| !generics.params.is_empty())
-        {
+        // `adt_ty` requires exactly the aggregate's declared arguments.
+        // A generic declaration has no concrete argument list at the
+        // declaration site, so it gets no `Type` fact instead of a panic.
+        if ctxt.adt(adt).generic_count != 0 {
             return None;
         }
         return Some(display(interner, ctxt, ctxt.adt_ty(adt)));
@@ -1044,24 +1044,21 @@ fn field_target(
     let ctxt = hir.ty_ctxt();
     loop {
         match ctxt.kind(ty) {
-            TyKind::Adt { adt, .. } => {
-                let adt_id = adt;
-                let adt = ctxt.adt(adt_id);
-                if let Some(field) = adt.field_by_name(name) {
-                    return Some((
-                        field.def,
-                        field.ty,
-                        display(interner, ctxt, ctxt.adt_ty(adt_id)),
-                    ));
+            TyKind::Adt { adt, args } => {
+                let definition = ctxt.adt(adt);
+                if let Some(field) = definition.field_by_name(name) {
+                    let field_ty = ctxt.substitute(field.ty, args);
+                    return Some((field.def, field_ty, display(interner, ctxt, ty)));
                 }
-                for variant in &adt.variants {
+                for variant in &definition.variants {
                     if let Some(field) = variant.field_by_name(name) {
+                        let field_ty = ctxt.substitute(field.ty, args);
                         return Some((
                             field.def,
-                            field.ty,
+                            field_ty,
                             format!(
                                 "{}::{}",
-                                display(interner, ctxt, ctxt.adt_ty(adt_id)),
+                                display(interner, ctxt, ty),
                                 hir_display_name(interner, variant.name)
                             ),
                         ));

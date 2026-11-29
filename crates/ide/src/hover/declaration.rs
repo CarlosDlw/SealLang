@@ -641,7 +641,11 @@ pub(crate) fn semantic_member_hover(
         return Some(hover);
     }
     if let Some(field) = snapshot.file.field_at(offset) {
-        return hover_at_key(db, workspace, vfs, field.target, field.range);
+        let mut hover = hover_at_key(db, workspace, vfs, field.target, field.range)?;
+        set_fact(&mut hover, HoverFact::Type(field.ty.clone()));
+        hover.headline = format!("{}::{}", field.owner, field.name);
+        hover.facts.sort_by_key(fact_rank);
+        return Some(hover);
     }
     if let Some(variant) = snapshot.file.variant_at(offset) {
         return hover_at_key(db, workspace, vfs, variant.target, variant.range);
