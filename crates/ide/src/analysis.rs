@@ -5,8 +5,9 @@ use seal_ide_db::{Diagnostic, Parse, RootDatabase};
 use seal_vfs::{FileId, Vfs};
 use seal_workspace::Workspace;
 
+use crate::scopes::module_scope;
 use crate::symbols::document_symbols;
-use crate::{Cancellable, CancellationToken, Cancelled, DocumentSymbol};
+use crate::{Cancellable, CancellationToken, Cancelled, DocumentSymbol, ModuleScope};
 
 /// An immutable view of the world at one revision.
 ///
@@ -94,6 +95,51 @@ impl Analysis {
             };
             self.check(cancel)?;
             Ok(parse.diagnostics.clone())
+        })
+    }
+
+    /// Returns the declarations of the module `file` belongs to.
+    ///
+    /// Returns `None` when the file is not part of the project or when the file
+    /// itself has no module (a file with no items). A file whose package is
+    /// missing an input answers `None` too, instead of describing a program the
+    /// project did not name.
+    pub fn module_scope(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<ModuleScope>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            self.check(cancel)?;
+            Ok(module_scope(&self.db, file))
+        })
+    }
+
+    /// Returns the header diagnostics of `file`.
+    ///
+    /// Module-graph, duplicate-name, import, and re-export diagnostics are
+    /// filtered to the requested file. Syntax diagnostics are not included:
+    /// [`Analysis::syntax_diagnostics`] reports those. A file outside the
+    /// project, or a package with a missing input, has no header diagnostics.
+    pub fn header_diagnostics(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Vec<Diagnostic>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            let Some(project) = self.db.project() else {
+                return Ok(Vec::new());
+            };
+            let Some(package) = project.package_of_file(file) else {
+                return Ok(Vec::new());
+            };
+            let Some(diagnostics) = self.db.header_diagnostics(package) else {
+                return Ok(Vec::new());
+            };
+            self.check(cancel)?;
+            Ok(diagnostics.for_file(file).cloned().collect())
         })
     }
 

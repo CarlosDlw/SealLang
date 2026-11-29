@@ -26,6 +26,27 @@ pub enum SymbolKind {
     Other,
 }
 
+impl From<seal_ide_db::DefKind> for SymbolKind {
+    fn from(kind: seal_ide_db::DefKind) -> Self {
+        match kind {
+            seal_ide_db::DefKind::Function
+            | seal_ide_db::DefKind::ExternFunction
+            | seal_ide_db::DefKind::TraitMethod => Self::Function,
+            seal_ide_db::DefKind::Const
+            | seal_ide_db::DefKind::Static
+            | seal_ide_db::DefKind::ExternStatic => Self::Constant,
+            seal_ide_db::DefKind::Struct | seal_ide_db::DefKind::Union => Self::Struct,
+            seal_ide_db::DefKind::Enum | seal_ide_db::DefKind::Variant => Self::Enum,
+            seal_ide_db::DefKind::Trait => Self::Interface,
+            seal_ide_db::DefKind::TypeAlias
+            | seal_ide_db::DefKind::OpaqueType
+            | seal_ide_db::DefKind::AssocType => Self::TypeAlias,
+            seal_ide_db::DefKind::Macro => Self::Macro,
+            _ => Self::Other,
+        }
+    }
+}
+
 impl SymbolKind {
     /// Returns the lowercase name used in tests and logs.
     pub const fn as_str(self) -> &'static str {

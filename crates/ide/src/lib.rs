@@ -24,6 +24,23 @@
 //!
 //! A request computes only the files it needs. Editing one file does not
 //! reparse another: the database memoizes each file's parse independently.
+//!
+//! # Project and semantics
+//!
+//! [`AnalysisHost::set_project`] installs the package model the server owns.
+//! From it the database answers two features: [`Analysis::module_scope`] gives
+//! the declarations of the module a file belongs to, and
+//! [`Analysis::header_diagnostics`] gives the module-graph, duplicate-name,
+//! import, and re-export diagnostics of that file. Both are plain values with
+//! resolved names, so no interner or compiler type crosses into the protocol
+//! layer.
+//!
+//! A file's identity is its VFS [`FileId`](seal_vfs::FileId), shared with the
+//! compiler's span space. Module scopes carry no positions: a body edit that
+//! moves text produces equal scopes and reuses the memo. Header diagnostics do
+//! carry ranges, so they are their own query over the revision's text. Bodies
+//! keep absolute spans and are recomputed when an edit moves them; there is no
+//! span remapping and no position-free body fingerprint.
 
 #![warn(missing_docs)]
 
@@ -31,6 +48,7 @@ mod analysis;
 mod cancel;
 mod diagnostics;
 mod host;
+mod scopes;
 mod symbol_kind;
 mod symbols;
 
@@ -38,5 +56,9 @@ pub use analysis::Analysis;
 pub use cancel::{Cancellable, CancellationToken, Cancelled};
 pub use diagnostics::{Diagnostic, Severity};
 pub use host::AnalysisHost;
+pub use scopes::{ModuleScope, Namespace, ScopeEntry};
+pub use seal_ide_db::{
+    Dependency, Edition, Package, PackageFile, Prelude, Project, ProjectError, Visibility,
+};
 pub use symbol_kind::SymbolKind;
 pub use symbols::DocumentSymbol;

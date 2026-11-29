@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use seal_ide_db::RootDatabase;
+use seal_ide_db::{Project, ProjectError, RootDatabase};
 use seal_vfs::{Vfs, VfsChange};
 use seal_workspace::Workspace;
 
@@ -77,6 +77,20 @@ impl AnalysisHost {
         }
     }
 
+    /// Replaces the semantic project model.
+    ///
+    /// The model is validated before it is installed: an invalid project is
+    /// rejected and the previous model, if any, stays in place. Installing an
+    /// equal model is a no-op and does not create a revision; installing a
+    /// different one does, because it can change every package fact.
+    pub fn set_project(&mut self, project: Project) -> Result<bool, ProjectError> {
+        let changed = self.db.set_project(project)?;
+        if changed {
+            self.revision += 1;
+        }
+        Ok(changed)
+    }
+
     /// Replaces the workspace model.
     pub fn set_workspace(&mut self, workspace: Workspace) {
         self.workspace = Arc::new(workspace);
@@ -101,7 +115,10 @@ mod tests {
     use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
     use seal_workspace::Workspace;
 
-    use crate::{AnalysisHost, CancellationToken, Cancelled, SymbolKind};
+    use crate::{
+        AnalysisHost, CancellationToken, Cancelled, Edition, Namespace, Package, PackageFile,
+        Project, SymbolKind, Visibility,
+    };
 
     fn path(value: &str) -> VfsPath {
         VfsPath::parse(value).expect("path parses")
@@ -118,6 +135,28 @@ mod tests {
         let id = change.vfs.file_id(path).expect("path was just registered");
         host.apply_vfs_change(&change);
         id
+    }
+
+    fn project(files: &[FileId]) -> Project {
+        Project {
+            packages: vec![Package {
+                name: "main".to_owned(),
+                edition: Edition::CURRENT,
+                files: files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, file)| PackageFile {
+                        file: *file,
+                        primary: index == 0,
+                    })
+                    .collect(),
+                exposed: vec![Vec::new()],
+                dependencies: Vec::new(),
+                cfg: Default::default(),
+                prelude: None,
+            }],
+            primary: 0,
+        }
     }
 
     fn host_with(text: &str) -> (AnalysisHost, FileId, VfsPath) {
@@ -227,6 +266,168 @@ mod tests {
         assert_eq!(
             host.snapshot().document_symbols(file, &token),
             Err(Cancelled::Requested)
+        );
+    }
+
+    #[test]
+    fn a_package_scope_lists_its_declarations() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let main = open(
+            &mut host,
+            &path("/ws/main.sl"),
+            "module app;\npublic struct Point { x: i32 }\n",
+            1,
+        );
+        let util = open(
+            &mut host,
+            &path("/ws/util.sl"),
+            "module util;\nuse app::Point;\ninternal func helper() {}\n",
+            1,
+        );
+        host.set_project(project(&[main, util]))
+            .expect("the project is valid");
+        let snapshot = host.snapshot();
+
+        let scope = snapshot
+            .module_scope(main, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the file belongs to a module");
+        assert_eq!(scope.path, vec!["app"]);
+        assert_eq!(scope.entries.len(), 1);
+        assert_eq!(scope.entries[0].name, "Point");
+        assert_eq!(scope.entries[0].kind, SymbolKind::Struct);
+        assert_eq!(scope.entries[0].namespace, Namespace::Type);
+        assert_eq!(scope.entries[0].visibility, Visibility::Public);
+
+        let scope = snapshot
+            .module_scope(util, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the file belongs to a module");
+        assert_eq!(scope.path, vec!["util"]);
+        assert_eq!(scope.entries[0].name, "helper");
+        assert_eq!(scope.entries[0].visibility, Visibility::Internal);
+    }
+
+    #[test]
+    fn a_body_edit_keeps_the_scope_and_a_rename_changes_it() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let main_path = path("/ws/main.sl");
+        let main = open(&mut host, &main_path, "func calculate() -> i32 { 1 }\n", 1);
+        host.set_project(project(&[main]))
+            .expect("the project is valid");
+        let before = host
+            .snapshot()
+            .module_scope(main, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the file belongs to the root");
+        assert!(before.path.is_empty());
+
+        open(&mut host, &main_path, "func calculate() -> i32 { 2 }\n", 2);
+        let after = host
+            .snapshot()
+            .module_scope(main, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the file belongs to the root");
+        assert_eq!(before, after);
+
+        open(&mut host, &main_path, "func renamed() -> i32 { 2 }\n", 3);
+        let renamed = host
+            .snapshot()
+            .module_scope(main, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the file belongs to the root");
+        assert_ne!(before, renamed);
+        assert_eq!(renamed.entries[0].name, "renamed");
+    }
+
+    #[test]
+    fn a_header_diagnostic_is_filtered_to_its_file() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let app = open(
+            &mut host,
+            &path("/ws/app.sl"),
+            "module app;\ninternal func present() {}\n",
+            1,
+        );
+        let util = open(
+            &mut host,
+            &path("/ws/util.sl"),
+            "module util;\nuse app::missing;\n",
+            1,
+        );
+        host.set_project(project(&[app, util]))
+            .expect("the project is valid");
+        let snapshot = host.snapshot();
+        let diagnostics = snapshot
+            .header_diagnostics(util, &CancellationToken::new())
+            .expect("analysis succeeds");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code.as_deref() == Some("E2073")),
+            "{diagnostics:?}"
+        );
+        assert!(
+            snapshot
+                .header_diagnostics(app, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_cancelled_scope_request_is_an_answer() {
+        let (host, file, _) = host_with("func calculate() {}\n");
+        let token = CancellationToken::new();
+        token.cancel();
+        assert_eq!(
+            host.snapshot().module_scope(file, &token),
+            Err(Cancelled::Requested)
+        );
+        assert_eq!(
+            host.snapshot().header_diagnostics(file, &token),
+            Err(Cancelled::Requested)
+        );
+    }
+
+    #[test]
+    fn set_project_changes_the_revision_only_when_the_model_changes() {
+        let (mut host, file, _) = host_with("func main() {}\n");
+        let model = project(&[file]);
+        assert_eq!(host.set_project(model.clone()), Ok(true));
+        let before = host.revision();
+        assert_eq!(host.set_project(model.clone()), Ok(false));
+        assert_eq!(host.revision(), before);
+        let mut changed = project(&[file]);
+        changed.packages[0].name = "other".to_owned();
+        assert_eq!(host.set_project(changed), Ok(true));
+        assert_eq!(host.revision(), before + 1);
+        let mut invalid = project(&[file]);
+        invalid.packages.clear();
+        assert!(host.set_project(invalid).is_err());
+        assert_eq!(host.revision(), before + 1);
+        assert!(
+            host.snapshot()
+                .module_scope(file, &CancellationToken::new())
+                .expect("the previous model stays installed")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_file_outside_the_project_has_no_scope_or_header_diagnostics() {
+        let (host, file, _) = host_with("func main() {}\n");
+        assert!(
+            host.snapshot()
+                .module_scope(file, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_none()
+        );
+        assert!(
+            host.snapshot()
+                .header_diagnostics(file, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_empty()
         );
     }
 
