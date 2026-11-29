@@ -81,13 +81,7 @@ impl Lowering<'_> {
                     name: target_name,
                     namespace,
                 } => {
-                    let target = match namespace {
-                        crate::module::Namespace::Value => self.globals.get(&(module, target_name)),
-                        crate::module::Namespace::Type => self.types.get(&(module, target_name)),
-                        crate::module::Namespace::Trait => self.traits.get(&(module, target_name)),
-                        crate::module::Namespace::Macro => self.macros.get(&(module, target_name)),
-                    }
-                    .copied();
+                    let target = self.module_name(module, namespace, target_name);
                     if let Some(def) = target
                         && (self.hir.definitions().kind(def) != DefKind::TypeAlias
                             || self.type_alias_is_public(def))
@@ -105,7 +99,9 @@ impl Lowering<'_> {
                     enum_name,
                     variant_name,
                 } => {
-                    let Some(enum_def) = self.types.get(&(module, enum_name)).copied() else {
+                    let Some(enum_def) =
+                        self.module_name(module, crate::module::Namespace::Type, enum_name)
+                    else {
                         continue;
                     };
                     let Some((variant, _)) = self.variant_definition(enum_def, variant_name) else {

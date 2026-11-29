@@ -32,7 +32,7 @@ use crate::closure::ClosureEnv;
 use crate::generics::GenericScopes;
 use crate::module::{GlobCandidate, ImportTable, ImportTarget, Namespace};
 use crate::res::Res;
-use crate::{Block, Hir, HirBlockId, Protocol};
+use crate::{Block, Hir, HirBlockId, ModuleScope, Protocol};
 
 /// What an unqualified value name resolves to before it is lowered.
 ///
@@ -366,8 +366,6 @@ pub(crate) struct Lowering<'a> {
     /// Ambiguities already reported, keyed by file, name, and use span.
     reported_glob_ambiguities: RefCell<FxHashSet<(usize, Symbol, Span)>>,
     scopes: scope::Scopes,
-    /// Declarative macros in scope by module, in definition order.
-    pub(super) macros: FxHashMap<(ModuleId, Symbol), DefId>,
     /// The expansion engine, which owns the hygiene and trace tables.
     pub(super) expander: seal_expand::Expander<'a>,
     /// The trace of each expansion whose body is being lowered, outermost
@@ -387,9 +385,12 @@ pub(crate) struct Lowering<'a> {
     /// Nested calls reuse it, so a macro that calls an expanding macro cannot
     /// multiply the cost. It is dropped when the outermost body finishes.
     expansion_budget: Option<seal_expand::Budget>,
-    pub(super) globals: FxHashMap<(ModuleId, Symbol), DefId>,
-    pub(super) types: FxHashMap<(ModuleId, Symbol), DefId>,
-    pub(super) traits: FxHashMap<(ModuleId, Symbol), DefId>,
+    /// The declarations of each module, by namespace.
+    ///
+    /// One map of scopes instead of one flat table per namespace: a module's
+    /// declarations are the value consumers read, and grouping them by module
+    /// is what makes a lookup unable to see another module's names.
+    pub(super) module_scopes: FxHashMap<ModuleId, ModuleScope>,
     /// Module names whose token carries an expansion context.
     ///
     /// A name a template wrote is invisible outside the expansion that wrote
@@ -604,15 +605,12 @@ impl<'a> Lowering<'a> {
             glob_ambiguous: RefCell::new(vec![FxHashSet::default(); import_count]),
             reported_glob_ambiguities: RefCell::new(FxHashSet::default()),
             scopes: scope::Scopes::default(),
-            macros: FxHashMap::default(),
             expander: seal_expand::Expander::new(interner),
             expansion_traces: Vec::new(),
             expansion_callers: Vec::new(),
             expansion_stack: Vec::new(),
             expansion_budget: None,
-            globals: FxHashMap::default(),
-            types: FxHashMap::default(),
-            traits: FxHashMap::default(),
+            module_scopes: FxHashMap::default(),
             marked_names: FxHashMap::default(),
             builtin_types,
             builtin_traits,
@@ -703,6 +701,7 @@ impl<'a> Lowering<'a> {
         self.validate_api();
         self.validate_dyn_types();
         self.finish_imports();
+        self.hir.install_module_scopes(self.module_scopes);
         self.hir
     }
 
@@ -1393,9 +1392,7 @@ impl<'a> Lowering<'a> {
                 name,
                 namespace: Namespace::Value,
             } => self
-                .globals
-                .get(&(module, name))
-                .copied()
+                .module_name(module, Namespace::Value, name)
                 .map(|definition| self.value_res_for(definition)),
             _ => None,
         }
@@ -1410,12 +1407,7 @@ impl<'a> Lowering<'a> {
         else {
             return None;
         };
-        match namespace {
-            Namespace::Value => self.globals.get(&(module, name)).copied(),
-            Namespace::Type => self.types.get(&(module, name)).copied(),
-            Namespace::Trait => self.traits.get(&(module, name)).copied(),
-            Namespace::Macro => self.macros.get(&(module, name)).copied(),
-        }
+        self.module_name(module, namespace, name)
     }
 
     /// Marks every glob that contributed the selected canonical target used.
@@ -1571,7 +1563,8 @@ impl<'a> Lowering<'a> {
         match namespace {
             Namespace::Value => {
                 if let Some(variant_name) = binding.variant {
-                    let enum_def = self.types.get(&(binding.module, binding.name)).copied()?;
+                    let enum_def =
+                        self.module_name(binding.module, Namespace::Type, binding.name)?;
                     let (variant, _) = self.variant_definition(enum_def, variant_name)?;
                     let adt = self.hir.adt(enum_def)?;
                     return self
@@ -1581,11 +1574,9 @@ impl<'a> Lowering<'a> {
                         .variant(variant)
                         .map(|variant| variant.def);
                 }
-                self.globals.get(&(binding.module, binding.name)).copied()
+                self.module_name(binding.module, Namespace::Value, binding.name)
             }
-            Namespace::Type => self.types.get(&(binding.module, binding.name)).copied(),
-            Namespace::Trait => self.traits.get(&(binding.module, binding.name)).copied(),
-            Namespace::Macro => self.macros.get(&(binding.module, binding.name)).copied(),
+            _ => self.module_name(binding.module, namespace, binding.name),
         }
     }
 
@@ -1596,12 +1587,7 @@ impl<'a> Lowering<'a> {
         name: Symbol,
         namespace: Namespace,
     ) -> Option<(DefId, Option<crate::module::ExportBinding>)> {
-        let direct = match namespace {
-            Namespace::Value => self.globals.get(&(module, name)).copied(),
-            Namespace::Type => self.types.get(&(module, name)).copied(),
-            Namespace::Trait => self.traits.get(&(module, name)).copied(),
-            Namespace::Macro => self.macros.get(&(module, name)).copied(),
-        };
+        let direct = self.module_name(module, namespace, name);
         if let Some(definition) = direct {
             return Some((definition, None));
         }
@@ -1617,12 +1603,7 @@ impl<'a> Lowering<'a> {
         if target_namespace != namespace {
             return None;
         }
-        let definition = match namespace {
-            Namespace::Value => self.globals.get(&(target_module, target_name)).copied(),
-            Namespace::Type => self.types.get(&(target_module, target_name)).copied(),
-            Namespace::Trait => self.traits.get(&(target_module, target_name)).copied(),
-            Namespace::Macro => self.macros.get(&(target_module, target_name)).copied(),
-        }?;
+        let definition = self.module_name(target_module, namespace, target_name)?;
         Some((definition, Some(export)))
     }
 
@@ -1678,12 +1659,21 @@ impl<'a> Lowering<'a> {
 
     /// Looks a name up in the current module only, ignoring imports.
     pub(super) fn local_value(&self, name: Symbol) -> Option<DefId> {
-        self.globals.get(&(self.current_module, name)).copied()
+        self.module_name(self.current_module, Namespace::Value, name)
     }
 
-    /// Looks a type up in the current module only, ignoring imports.
-    pub(super) fn local_type(&self, name: Symbol) -> Option<DefId> {
-        self.types.get(&(self.current_module, name)).copied()
+    /// Returns the declaration `name` names in `module`, ignoring imports.
+    ///
+    /// The scope of a module holds only the names it declares, so a name that
+    /// arrives through an import, a glob, a re-export, or the prelude is not
+    /// found here.
+    pub(super) fn module_name(
+        &self,
+        module: ModuleId,
+        namespace: Namespace,
+        name: Symbol,
+    ) -> Option<DefId> {
+        self.module_scopes.get(&module)?.get(namespace, name)
     }
 
     /// Returns the definition a marked name refers to from a token in `ctx`.
@@ -1716,21 +1706,6 @@ impl<'a> Lowering<'a> {
             .iter()
             .find(|(entry, _)| *entry == ctx)
             .map(|(_, definition)| *definition)
-    }
-
-    /// Returns the context-free declaration of `name` in one module.
-    fn module_name_in(
-        &self,
-        module: ModuleId,
-        namespace: Namespace,
-        name: Symbol,
-    ) -> Option<DefId> {
-        match namespace {
-            Namespace::Value => self.globals.get(&(module, name)).copied(),
-            Namespace::Type => self.types.get(&(module, name)).copied(),
-            Namespace::Trait => self.traits.get(&(module, name)).copied(),
-            Namespace::Macro => self.macros.get(&(module, name)).copied(),
-        }
     }
 
     /// Returns the sibling scope a token in `ctx` may enter.
@@ -1807,12 +1782,7 @@ impl<'a> Lowering<'a> {
         if ctx != SyntaxContextId::ROOT {
             return self.marked_name(namespace, name, ctx);
         }
-        match namespace {
-            Namespace::Value => self.local_value(name),
-            Namespace::Type => self.local_type(name),
-            Namespace::Trait => self.local_trait(name),
-            Namespace::Macro => self.macros.get(&(self.current_module, name)).copied(),
-        }
+        self.module_name(self.current_module, namespace, name)
     }
 
     /// Records a module-level name in the scope of its name token.
@@ -1834,20 +1804,10 @@ impl<'a> Lowering<'a> {
                 .push((ctx, definition));
             return;
         }
-        match namespace {
-            Namespace::Value => {
-                self.globals.insert((self.current_module, name), definition);
-            }
-            Namespace::Type => {
-                self.types.insert((self.current_module, name), definition);
-            }
-            Namespace::Trait => {
-                self.traits.insert((self.current_module, name), definition);
-            }
-            Namespace::Macro => {
-                self.macros.insert((self.current_module, name), definition);
-            }
-        }
+        self.module_scopes
+            .entry(self.current_module)
+            .or_default()
+            .insert(namespace, name, definition);
     }
 
     /// Rejects a generated name that code outside the expansion cannot spell.
@@ -1888,11 +1848,6 @@ impl<'a> Lowering<'a> {
             "write the name as `#name` or as a backtick template, or make the declaration private",
         )
         .emit();
-    }
-
-    /// Looks a trait up in the current module only, ignoring imports.
-    pub(super) fn local_trait(&self, name: Symbol) -> Option<DefId> {
-        self.traits.get(&(self.current_module, name)).copied()
     }
 
     /// Resolves a macro in the current module, its imports, its globs, or the
@@ -1972,11 +1927,11 @@ impl<'a> Lowering<'a> {
         if let Some(scope) = self.body_scope(ctx)
             && let Some(definition) = self
                 .marked_name_in(scope.module, namespace, name, scope.ctx)
-                .or_else(|| self.module_name_in(scope.module, namespace, name))
+                .or_else(|| self.module_name(scope.module, namespace, name))
         {
             return Some(definition);
         }
-        self.module_name_in(self.current_module, namespace, name)
+        self.module_name(self.current_module, namespace, name)
     }
 
     /// Resolves an unqualified value through the imports visible to `ctx`.
@@ -2014,9 +1969,7 @@ impl<'a> Lowering<'a> {
                 name: target,
                 namespace: Namespace::Value,
             } => self
-                .globals
-                .get(&(module, target))
-                .copied()
+                .module_name(module, Namespace::Value, target)
                 .map(|definition| self.value_res_for(definition)),
             crate::module::ImportTarget::Variant {
                 module,
@@ -2049,7 +2002,7 @@ impl<'a> Lowering<'a> {
         enum_name: Symbol,
         variant_name: Symbol,
     ) -> Option<ValueRes> {
-        let enum_def = self.types.get(&(module, enum_name)).copied()?;
+        let enum_def = self.module_name(module, Namespace::Type, enum_name)?;
         let variant = self.hir.variant(enum_def, variant_name)?;
         let adt = self.hir.adt(enum_def)?;
         let def = self.hir.ty_ctxt().adt(adt).variant(variant)?.def;
@@ -2091,12 +2044,7 @@ impl<'a> Lowering<'a> {
         if target_namespace != namespace {
             return None;
         }
-        match namespace {
-            Namespace::Value => self.globals.get(&(module, target)).copied(),
-            Namespace::Type => self.types.get(&(module, target)).copied(),
-            Namespace::Trait => self.traits.get(&(module, target)).copied(),
-            Namespace::Macro => self.macros.get(&(module, target)).copied(),
-        }
+        self.module_name(module, namespace, target)
     }
 
     /// Returns `true` when an import or glob of `name` failed to resolve.
@@ -2141,12 +2089,7 @@ impl<'a> Lowering<'a> {
             else {
                 continue;
             };
-            let definition = match namespace {
-                Namespace::Value => self.globals.get(&(module, name)).copied(),
-                Namespace::Type => self.types.get(&(module, name)).copied(),
-                Namespace::Trait => self.traits.get(&(module, name)).copied(),
-                Namespace::Macro => self.macros.get(&(module, name)).copied(),
-            };
+            let definition = self.module_name(module, namespace, name);
             if let Some(definition) = definition {
                 self.warn_deprecated(definition, binding.span);
             }
@@ -2239,7 +2182,8 @@ impl<'a> Lowering<'a> {
                         enum_name,
                         variant_name,
                     } => {
-                        if let Some(enum_def) = self.types.get(&(module, enum_name)).copied() {
+                        if let Some(enum_def) = self.module_name(module, Namespace::Type, enum_name)
+                        {
                             self.warn_deprecated(enum_def, binding.span);
                             if let Some((_, definition)) =
                                 self.variant_definition(enum_def, variant_name)

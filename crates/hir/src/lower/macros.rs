@@ -80,11 +80,15 @@ impl<'a> Lowering<'a> {
     /// in name order.
     fn macros_in_scope(&self, ctx: SyntaxContextId) -> Vec<String> {
         let mut names: Vec<String> = self
-            .macros
-            .keys()
-            .filter(|(module, _)| *module == self.current_module)
-            .map(|(_, name)| self.interner.resolve(*name).to_owned())
-            .collect();
+            .module_scopes
+            .get(&self.current_module)
+            .map(|scope| {
+                scope
+                    .names(Namespace::Macro)
+                    .map(|(name, _)| self.interner.resolve(name).to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
         for (_, table) in self.import_tables(ctx) {
             for (name, binding) in table.iter() {
                 if matches!(

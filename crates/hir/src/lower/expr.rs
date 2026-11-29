@@ -2231,7 +2231,7 @@ impl Lowering<'_> {
         if !self.export_reachable(export, name_span) {
             return None;
         }
-        let enum_def = self.types.get(&(enum_module, enum_name)).copied()?;
+        let enum_def = self.module_name(enum_module, crate::module::Namespace::Type, enum_name)?;
         if !self.require_visible(enum_def, name_span) {
             return None;
         }

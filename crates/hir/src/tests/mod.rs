@@ -48,6 +48,7 @@ mod protocols;
 mod raw_views;
 mod reexports;
 mod resolve;
+mod scopes;
 mod slices;
 mod str_methods;
 mod structs;

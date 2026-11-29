@@ -177,6 +177,15 @@ declare the same module and their items share its namespace; a duplicate name
 across fragments is `E2083` with both spans, and a late, repeated, or empty
 declaration is `E2069`.
 
+Each module's declarations are published as one `ModuleScope`, read through
+`Hir::module_scope`. The value is keyed by module and split by namespace
+(`Value`, `Type`, `Trait`, `Macro`), so resolution and every consumer ask one
+module what it declares instead of searching a package-wide table. A scope
+holds declarations only: imports, globs, re-exports, the prelude, and names an
+expansion emitted live in their own tables and are composed by the consumer. A
+module that declares nothing has no scope, which keeps "no scope" distinct from
+"empty scope".
+
 Imports resolve before lowering bodies. A `use` path is absolute: it starts at
 the package root (`root`), at a top-level module, or at a dependency alias,
 followed by module segments and one item, module, or enum variant. Groups

@@ -273,8 +273,12 @@ impl Lowering<'_> {
                 codes::E2001,
             );
         } else {
-            self.globals
-                .insert((self.current_module, declaration.name), definition);
+            self.insert_module_name(
+                crate::module::Namespace::Value,
+                declaration.name,
+                seal_symbol::SyntaxContextId::ROOT,
+                definition,
+            );
         }
     }
 
@@ -311,8 +315,12 @@ impl Lowering<'_> {
                 codes::E2068,
             );
         } else {
-            self.globals
-                .insert((self.current_module, declaration.name), definition);
+            self.insert_module_name(
+                crate::module::Namespace::Value,
+                declaration.name,
+                seal_symbol::SyntaxContextId::ROOT,
+                definition,
+            );
         }
     }
 

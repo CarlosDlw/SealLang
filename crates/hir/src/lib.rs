@@ -43,6 +43,7 @@ mod id;
 mod lower;
 mod macros;
 mod module;
+mod module_scope;
 mod pattern;
 mod primitives;
 mod res;
@@ -70,6 +71,7 @@ pub use module::{
     Namespace, PackageData, PackageDependency, PackagePlan, PackagePlanDependency,
     PackagePlanEntry, PackagePlanFile, PreludeBinding, PreludeSource, PreludeTable,
 };
+pub use module_scope::ModuleScope;
 pub use pattern::{MatchArm, Pattern, PatternKind};
 pub use primitives::primitive_kind;
 pub use res::Res;
@@ -182,6 +184,11 @@ pub struct Hir {
     closure_adt: FxHashMap<AdtId, DefId>,
     packages: IndexVec<PackageId, module::PackageData>,
     modules: IndexVec<ModuleId, module::ModuleData>,
+    /// The declarations of each module, by namespace.
+    ///
+    /// A module with no declarations has no entry, so a consumer can tell "no
+    /// scope" from "empty scope".
+    module_scopes: FxHashMap<ModuleId, module_scope::ModuleScope>,
     file_modules: FxHashMap<FileId, ModuleId>,
     module_children: FxHashMap<(ModuleId, seal_symbol::Symbol), ModuleId>,
     module_exports: FxHashMap<(ModuleId, seal_symbol::Symbol), module::ExportBinding>,
@@ -326,6 +333,25 @@ impl Hir {
     /// Returns the module of the file `file`, if it is part of the compilation.
     pub fn module_of_file(&self, file: FileId) -> Option<ModuleId> {
         self.file_modules.get(&file).copied()
+    }
+
+    /// Returns the declarations of `module`, when it declares anything.
+    ///
+    /// The scope holds only the names declared in the module itself: imports,
+    /// re-exports, the prelude, and names an expansion emitted live in their
+    /// own tables. A consumer resolving a path composes those tables with this
+    /// one.
+    pub fn module_scope(&self, module: ModuleId) -> Option<&module_scope::ModuleScope> {
+        self.module_scopes.get(&module)
+    }
+
+    /// Returns every module that declares at least one name, in module order.
+    pub fn module_scopes(
+        &self,
+    ) -> impl Iterator<Item = (ModuleId, &module_scope::ModuleScope)> + '_ {
+        self.module_scopes
+            .iter()
+            .map(|(module, scope)| (*module, scope))
     }
 
     /// Returns the module that declares `def`.
@@ -1250,6 +1276,7 @@ impl Hir {
             closure_adt: FxHashMap::default(),
             packages: IndexVec::new(),
             modules: IndexVec::new(),
+            module_scopes: FxHashMap::default(),
             file_modules: FxHashMap::default(),
             module_children: FxHashMap::default(),
             module_exports: FxHashMap::default(),
@@ -1312,6 +1339,14 @@ impl Hir {
         self.module_exports = module_exports;
         self.preludes = preludes;
         self.imports = imports;
+    }
+
+    /// Installs the per-module declaration tables this compilation produced.
+    pub(crate) fn install_module_scopes(
+        &mut self,
+        module_scopes: FxHashMap<ModuleId, module_scope::ModuleScope>,
+    ) {
+        self.module_scopes = module_scopes;
     }
 
     pub(crate) fn push_body(&mut self, body: Body) -> BodyId {

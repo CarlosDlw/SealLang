@@ -969,7 +969,15 @@ impl Lowering<'_> {
     /// The list is ordered by trait name so a diagnostic is deterministic.
     fn traits_declaring(&self, name: Symbol) -> Vec<DefId> {
         let mut found: Vec<(String, DefId)> = Vec::new();
-        let mut definitions: Vec<DefId> = self.traits.values().copied().collect();
+        let mut definitions: Vec<DefId> = self
+            .module_scopes
+            .values()
+            .flat_map(|scope| {
+                scope
+                    .names(crate::module::Namespace::Trait)
+                    .map(|(_, def)| def)
+            })
+            .collect();
         definitions.extend(self.builtin_traits.values().copied());
         for definition in definitions {
             if self.assoc_def_of(definition, name).is_none() {
