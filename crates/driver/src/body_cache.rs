@@ -2,9 +2,12 @@
 //!
 //! Declarations are checked once per HIR unit. Each non-closure body then has
 //! its own query with three dependencies: the HIR unit, the declarations table,
-//! and an input containing that body's source text. A body edit changes only its
-//! own input; the HIR value is recomputed (and backdated), while every other
-//! body keeps its checked tree and MIR.
+//! and an input containing that body's HIR fingerprint. A body edit changes its
+//! own input; the HIR value is recomputed (and backdated), while a body whose
+//! nodes and spans are unchanged keeps its checked tree and MIR. The fingerprint
+//! covers spans, so an edit that moves a later body invalidates it too: replaying
+//! a result whose spans belong to another source generation would report its
+//! diagnostics at stale offsets.
 //!
 //! The fingerprints are semantic identities, not timestamps: a body result is
 //! identified by its source text and the declarations fingerprint, and MIR by
@@ -216,15 +219,16 @@ pub(crate) fn mir_body(
 
 /// Hashes the HIR nodes that belong to one body, including their arena IDs.
 ///
-/// Source text alone is not enough: HIR arena indices are assigned in lowering
-/// order, so editing an earlier body can shift this body's expression IDs even
-/// though its text is unchanged. Including the IDs makes a shifted body miss,
-/// while an unrelated body edit leaves this fingerprint untouched.
+/// Source text alone is not enough: the fingerprint must change when the body's
+/// own nodes or their wiring change, even if the text around them does not. A
+/// body owns its arenas, so this walks only that body's nodes and the cost is
+/// linear in them. The spans it hashes make an edit that moves the body miss
+/// too, which keeps replayed diagnostics on the current source generation.
 fn body_hir_fingerprint(hir: &Hir, body: BodyId) -> Fingerprint {
     let body_data = &hir.bodies()[body];
     // Spans are file-local, so an unchanged body in a new source generation
-    // renders identically: `Span`'s debug form leaves the file id out. A
-    // changed body or a shifted arena index still misses.
+    // renders identically when it did not move: `Span`'s debug form leaves the
+    // file id out. A changed node, or a body the edit moved, still misses.
     let mut hasher = StableHasher::new();
     hasher.write_u32(body.index());
     hasher.write_u32(body_data.owner.index());
@@ -256,4 +260,145 @@ fn report(session: &Session, error: &QueryError, phase: &str) {
     session
         .diag()
         .bug(format!("the {phase} query failed: {error}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use seal_diagnostics::SilentEmitter;
+    use seal_hir::BodyKind;
+    use seal_query::QueryKind;
+    use seal_session::{Options, Session};
+    use seal_span::FileName;
+
+    use crate::frontend::{Lowered, ast_dependency, lex, lower_package, parse};
+
+    use super::{BodyUnit, declarations, typeck_body};
+
+    /// Only the `edited` body changes between the two generations, and it is the
+    /// last body in the file so the edit does not move `stable`.
+    const FIRST: &str = "func stable() -> i32 { 2 }\nfunc edited() -> i32 { 1 }\n";
+    const SECOND: &str = "func stable() -> i32 { 2 }\nfunc edited() -> i32 { 1 + 1 }\n";
+
+    /// Whether the file is new to the session or a new generation of one it
+    /// already knows.
+    #[derive(Clone, Copy)]
+    enum Generation {
+        First,
+        Next,
+    }
+
+    fn lower(session: &Session, unit_key: &str, text: &str, generation: Generation) -> Lowered {
+        let name = FileName::virtual_name("bodies.sl");
+        let file_id = match generation {
+            Generation::First => session.add_file(name, text.to_owned()),
+            Generation::Next => session.add_file_distinct(name, text.to_owned()),
+        }
+        .expect("source");
+        let file = session.source_map().file(file_id).expect("source file");
+        let tokens = lex(session, file_id, &file).expect("lex");
+        let ast = parse(session, file_id, &file, &tokens).expect("parse");
+        let plan = seal_hir::PackagePlan::single(session.interner().intern("main"), file_id);
+        let dependency = ast_dependency(session, file_id, &file).expect("parse dependency");
+        lower_package(
+            session,
+            unit_key,
+            &plan,
+            &[(file_id, Arc::unwrap_or_clone(ast))],
+            [dependency],
+        )
+        .expect("hir")
+    }
+
+    /// Type-checks every non-closure body of one HIR and returns how many ran.
+    fn check_bodies(session: &Session, unit_key: &str, lowered: &Lowered) -> usize {
+        let hir = lowered
+            .hir
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let declarations = declarations(session, unit_key, &hir, lowered.dependency.clone())
+            .expect("declarations");
+        let unit = BodyUnit {
+            session,
+            unit_key,
+            hir: &hir,
+            hir_dependency: lowered.dependency.clone(),
+            declarations: &declarations,
+        };
+        let mut checked = 0;
+        for body in hir.bodies() {
+            if body.kind == BodyKind::Closure {
+                continue;
+            }
+            typeck_body(&unit, body.id()).expect("the body is type-checked");
+            checked += 1;
+        }
+        checked
+    }
+
+    #[test]
+    fn a_body_edit_type_checks_only_that_body() {
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let unit_key = "incremental-bodies";
+
+        let first = lower(&session, unit_key, FIRST, Generation::First);
+        assert_eq!(check_bodies(&session, unit_key, &first), 2);
+
+        session.queries().reset_stats();
+        let second = lower(&session, unit_key, SECOND, Generation::Next);
+        assert_eq!(check_bodies(&session, unit_key, &second), 2);
+
+        let stats = session.queries().stats();
+        let typeck = &stats.by_kind[&QueryKind::TypeckBody];
+        assert_eq!(
+            typeck.misses, 1,
+            "only the edited body is type-checked again: {stats:?}"
+        );
+        assert_eq!(
+            typeck.hits, 1,
+            "the untouched body keeps its result: {stats:?}"
+        );
+        let hir = &stats.by_kind[&QueryKind::ModuleItems];
+        assert_eq!(
+            hir.backdated, 1,
+            "the HIR is recomputed but its declaration fingerprint is unchanged: {stats:?}"
+        );
+        let declarations = &stats.by_kind[&QueryKind::Signature];
+        assert_eq!(
+            (declarations.misses, declarations.hits),
+            (0, 1),
+            "the declarations table is reused: {stats:?}"
+        );
+    }
+
+    /// Source where the edit is above another body: the edited body grows and
+    /// moves the next one.
+    const MOVING_FIRST: &str = "func edited() -> i32 { 1 }\nfunc moved() -> i32 { 2 }\n";
+    const MOVING_SECOND: &str = "func edited() -> i32 { 1 + 1 }\nfunc moved() -> i32 { 2 }\n";
+
+    #[test]
+    fn an_edit_that_moves_a_body_rechecks_it_too() {
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let unit_key = "moving-bodies";
+
+        let first = lower(&session, unit_key, MOVING_FIRST, Generation::First);
+        assert_eq!(check_bodies(&session, unit_key, &first), 2);
+
+        session.queries().reset_stats();
+        let second = lower(&session, unit_key, MOVING_SECOND, Generation::Next);
+        assert_eq!(check_bodies(&session, unit_key, &second), 2);
+
+        let stats = session.queries().stats();
+        let typeck = &stats.by_kind[&QueryKind::TypeckBody];
+        assert_eq!(
+            (typeck.misses, typeck.hits),
+            (2, 0),
+            "a body the edit moved is re-checked, so a replayed diagnostic keeps the current spans: {stats:?}"
+        );
+    }
 }
