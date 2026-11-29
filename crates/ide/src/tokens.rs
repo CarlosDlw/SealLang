@@ -348,6 +348,8 @@ fn contextual(
         .then_some((SemanticTokenKind::Modifier, TokenModifiers::NONE)),
         "use" | "module" => path_statement(tokens, index)
             .then_some((SemanticTokenKind::Keyword, TokenModifiers::NONE)),
+        "type" | "union" => matches!(next_kind(tokens, index), Some(TokenKind::Ident(_)))
+            .then_some((SemanticTokenKind::Keyword, TokenModifiers::NONE)),
         "extern" => matches!(
             next_kind(tokens, index),
             Some(TokenKind::Str(_))
@@ -619,6 +621,20 @@ mod tests {
         );
         none_at(SOURCE, &tokens, "<");
         none_at(SOURCE, &tokens, ">");
+    }
+
+    #[test]
+    fn type_and_union_are_keywords_in_declarations() {
+        const SOURCE: &str = "type Alias = i32;\nunion Bits { value: u32 }\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        assert_eq!(at(SOURCE, &tokens, "type").kind, SemanticTokenKind::Keyword);
+        assert_eq!(
+            at(SOURCE, &tokens, "union").kind,
+            SemanticTokenKind::Keyword
+        );
+        assert_eq!(at(SOURCE, &tokens, "Alias").kind, SemanticTokenKind::Type);
+        assert_eq!(at(SOURCE, &tokens, "Bits").kind, SemanticTokenKind::Type);
     }
 
     #[test]

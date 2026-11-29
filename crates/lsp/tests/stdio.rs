@@ -2780,3 +2780,107 @@ fn the_reload_request_reports_the_new_counts() {
     assert_eq!(status["result"]["projectFiles"], reload["result"]["files"]);
     finish(&mut client, 5);
 }
+
+#[test]
+fn the_status_reports_the_syntax_family_and_watched_counters() {
+    let scratch = Scratch::new("status-counters");
+    scratch.file("main.sl", "func main() {\n  let value = 1;\n}\n");
+    let main = file_uri(&scratch, "main.sl");
+    let extra = file_uri(&scratch, "extra.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() {\n  let value = 1;\n}\n",
+            }
+        }),
+    );
+    let folding = client.request(
+        2,
+        "textDocument/foldingRange",
+        json!({"textDocument": {"uri": main}}),
+    );
+    assert!(!folding["result"].as_array().expect("ranges").is_empty());
+    let selection = client.request(
+        3,
+        "textDocument/selectionRange",
+        json!({
+            "textDocument": {"uri": main},
+            "positions": [{"line": 1, "character": 6}],
+        }),
+    );
+    assert!(!selection["result"].as_array().expect("chains").is_empty());
+
+    scratch.file("extra.sl", "func extra() {}\n");
+    client.notify("workspace/didChangeWatchedFiles", watched(&extra, 1));
+    let status = client.request(4, "seal/status", json!(null));
+    let status = &status["result"];
+    assert_eq!(status["folding"]["requests"], 1, "{status}");
+    assert!(status["folding"]["lastMs"].is_u64(), "{status}");
+    assert_eq!(status["selection"]["requests"], 1, "{status}");
+    assert!(status["selection"]["lastMs"].is_u64(), "{status}");
+    assert_eq!(status["watchedFiles"]["batches"], 1, "{status}");
+    assert_eq!(status["watchedFiles"]["changes"], 1, "{status}");
+    assert_eq!(status["watchedFiles"]["reloads"], 1, "{status}");
+    finish(&mut client, 5);
+}
+
+fn performance_stats(label: &str, samples: &mut [Duration], budget: Option<Duration>) {
+    samples.sort_unstable();
+    let p50 = samples[samples.len() / 2];
+    let p95 = samples[samples.len() * 95 / 100];
+    let p99 = samples[samples.len() * 99 / 100];
+    eprintln!("{label}: p50 {p50:?}, p95 {p95:?}, p99 {p99:?}");
+    if let Some(budget) = budget {
+        assert!(p95 <= budget, "{label} p95 {p95:?} exceeds {budget:?}");
+    }
+}
+
+#[test]
+#[ignore = "performance evidence, run in release"]
+fn watched_batches_of_one_hundred_files_are_measured() {
+    let scratch = Scratch::new("perf-watch");
+    scratch.file("main.sl", "func main() {}\n");
+    for index in 0..100 {
+        scratch.file(&format!("gen/f{index}.sl"), "func generated() {}\n");
+    }
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+
+    let changes: Vec<Value> = (0..100)
+        .map(|index| {
+            json!({
+                "uri": file_uri(&scratch, &format!("gen/f{index}.sl")),
+                "type": 1,
+            })
+        })
+        .collect();
+    let mut samples = Vec::with_capacity(100);
+    let mut next = 2;
+    for _ in 0..100 {
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": changes}),
+        );
+        let started = Instant::now();
+        let status = client.request(next, "seal/status", json!(null));
+        samples.push(started.elapsed());
+        assert!(
+            status["result"]["projectFiles"]
+                .as_u64()
+                .is_some_and(|files| files >= 101),
+            "{status}"
+        );
+        next += 1;
+    }
+    performance_stats("watched batch, 100 files", &mut samples, None);
+    finish(&mut client, next);
+}

@@ -371,7 +371,105 @@ mod tests {
     }
 
     use super::{TOKEN_MODIFIERS, TOKEN_TYPES, legend, token_type};
-    use seal_ide::{SemanticTokenKind, TokenModifiers};
+    use seal_ide::{
+        AnalysisHost, CancellationToken, Edition, Package, PackageFile, Project, SemanticTokenKind,
+        TokenModifiers,
+    };
+    use seal_vfs::PositionEncoding;
+    use seal_workspace::Workspace;
+
+    fn performance_source(lines: usize) -> String {
+        let mut text = String::with_capacity(lines * 48);
+        let mut written = 0;
+        let mut index = 0;
+        while written < lines {
+            text.push_str(&format!(
+                "func f{index}(value: i32) -> i32 {{\n  let next = value + 1;\n  next\n}}\n"
+            ));
+            written += 4;
+            index += 1;
+        }
+        let mut trimmed = text.lines().take(lines).collect::<Vec<_>>().join("\n");
+        trimmed.push('\n');
+        trimmed
+    }
+
+    #[test]
+    #[ignore = "performance evidence, run in release"]
+    fn delta_after_a_one_character_edit_meets_the_budget() {
+        let mut text = performance_source(5_000);
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let path = VfsPath::parse("/ws/main.sl").expect("path parses");
+        let mut batch = ChangeBatch::new();
+        batch.push(Change::SetOverlay {
+            path: path.clone(),
+            text: Arc::from(text.as_str()),
+            version: 1,
+        });
+        let change = host.vfs().apply(&batch);
+        let file = change.vfs.file_id(&path).expect("the path is registered");
+        host.apply_vfs_change(&change);
+        host.set_project(Project {
+            packages: vec![Package {
+                name: "perf".to_owned(),
+                edition: Edition::CURRENT,
+                files: vec![PackageFile {
+                    file,
+                    primary: true,
+                }],
+                exposed: vec![Vec::new()],
+                dependencies: Vec::new(),
+                cfg: Default::default(),
+                prelude: None,
+                stdlib: false,
+            }],
+            primary: 0,
+        })
+        .expect("the project is valid");
+
+        let cancel = CancellationToken::new();
+        let snapshot = host.snapshot();
+        let index = snapshot.vfs().line_index(file).expect("a line index");
+        let tokens = snapshot
+            .semantic_tokens(file, &cancel)
+            .expect("the warmup succeeds")
+            .expect("the file has text");
+        let mut old = crate::convert::semantic_token_data(&index, PositionEncoding::Utf8, &tokens);
+        drop(snapshot);
+
+        let mut samples = Vec::with_capacity(100);
+        for edit in 0..100 {
+            let position = text.find("value").expect("a parameter") + "value".len();
+            text.insert(position, ' ');
+            let mut batch = ChangeBatch::new();
+            batch.push(Change::SetOverlay {
+                path: path.clone(),
+                text: Arc::from(text.as_str()),
+                version: edit + 2,
+            });
+            let change = host.vfs().apply(&batch);
+            host.apply_vfs_change(&change);
+
+            let started = std::time::Instant::now();
+            let snapshot = host.snapshot();
+            let index = snapshot.vfs().line_index(file).expect("a line index");
+            let tokens = snapshot
+                .semantic_tokens(file, &cancel)
+                .expect("analysis succeeds")
+                .expect("the file has text");
+            let new = crate::convert::semantic_token_data(&index, PositionEncoding::Utf8, &tokens);
+            let edits = delta(&old, &new).expect("a one-character edit is a small delta");
+            assert_eq!(edits.len(), 1);
+            samples.push(started.elapsed());
+            old = new;
+        }
+        samples.sort_unstable();
+        let p50 = samples[50];
+        let p95 = samples[95];
+        let p99 = samples[99];
+        eprintln!("delta, 5k lines: p50 {p50:?}, p95 {p95:?}, p99 {p99:?}");
+        assert!(p95 <= std::time::Duration::from_millis(20), "{p95:?}");
+    }
 
     #[test]
     fn the_legend_has_one_name_per_kind() {

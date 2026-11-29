@@ -210,6 +210,8 @@ pub(crate) enum TaskOutcome {
         revision: u64,
         /// How many attempts the request has had.
         attempts: u32,
+        /// When the request arrived, for the status duration.
+        started: Instant,
     },
     /// Selection chains for a set of offsets.
     Selection {
@@ -227,6 +229,8 @@ pub(crate) enum TaskOutcome {
         revision: u64,
         /// How many attempts the request has had.
         attempts: u32,
+        /// When the request arrived, for the status duration.
+        started: Instant,
     },
     /// A hover request for one position.
     Hover {
@@ -386,6 +390,20 @@ struct Server {
     last_token_ms: u64,
     /// How many semantic-token delta requests arrived.
     token_deltas: u64,
+    /// How many folding requests arrived.
+    folding_requests: u64,
+    /// How long the last folding request took, in milliseconds.
+    last_folding_ms: u64,
+    /// How many selection requests arrived.
+    selection_requests: u64,
+    /// How long the last selection request took, in milliseconds.
+    last_selection_ms: u64,
+    /// How many watched-file notifications arrived.
+    watched_batches: u64,
+    /// How many watched paths were accepted as Seal sources or manifests.
+    watched_changes: u64,
+    /// How many watched notifications reloaded the model.
+    watched_reloads: u64,
     /// The last emitted array per file.
     tokens: HashMap<FileId, semantic::TokenCache>,
     /// Insertion order of `tokens`, for eviction.
@@ -517,6 +535,13 @@ impl Server {
             token_requests: 0,
             last_token_ms: 0,
             token_deltas: 0,
+            folding_requests: 0,
+            last_folding_ms: 0,
+            selection_requests: 0,
+            last_selection_ms: 0,
+            watched_batches: 0,
+            watched_changes: 0,
+            watched_reloads: 0,
             tokens: HashMap::new(),
             token_order: VecDeque::new(),
             token_bytes: 0,
@@ -844,7 +869,8 @@ impl Server {
         let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
-        self.spawn_folding(id.clone(), file, token, 0);
+        self.folding_requests += 1;
+        self.spawn_folding(id.clone(), file, token, 0, Instant::now());
     }
 
     fn spawn_folding(
@@ -853,6 +879,7 @@ impl Server {
         file: FileId,
         token: CancellationToken,
         attempts: u32,
+        started: Instant,
     ) {
         let snapshot = self.host.snapshot();
         let vfs = Arc::clone(snapshot.vfs());
@@ -871,6 +898,7 @@ impl Server {
                     result,
                     revision,
                     attempts,
+                    started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
@@ -918,7 +946,8 @@ impl Server {
         let token = CancellationToken::new().with_deadline(SELECTION_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
-        self.spawn_selection(id.clone(), file, offsets, token, 0);
+        self.selection_requests += 1;
+        self.spawn_selection(id.clone(), file, offsets, token, 0, Instant::now());
     }
 
     fn spawn_selection(
@@ -928,6 +957,7 @@ impl Server {
         offsets: Vec<u32>,
         token: CancellationToken,
         attempts: u32,
+        started: Instant,
     ) {
         let snapshot = self.host.snapshot();
         let vfs = Arc::clone(snapshot.vfs());
@@ -959,6 +989,7 @@ impl Server {
                     result,
                     revision,
                     attempts,
+                    started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
@@ -1076,7 +1107,9 @@ impl Server {
                 result,
                 revision,
                 attempts,
+                started,
             } => {
+                self.last_folding_ms = started.elapsed().as_millis() as u64;
                 let entry = self.in_flight.remove(&id);
                 match result {
                     Ok(ranges) => self.respond_folding(id, file, &vfs, ranges),
@@ -1085,7 +1118,7 @@ impl Server {
                             let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_folding(id, file, token, attempts + 1);
+                            self.spawn_folding(id, file, token, attempts + 1, started);
                         } else {
                             self.respond_cancelled(&id, reason);
                         }
@@ -1100,7 +1133,9 @@ impl Server {
                 result,
                 revision,
                 attempts,
+                started,
             } => {
+                self.last_selection_ms = started.elapsed().as_millis() as u64;
                 let entry = self.in_flight.remove(&id);
                 match result {
                     Ok(chains) => self.respond_selection(id, file, &vfs, chains),
@@ -1109,7 +1144,7 @@ impl Server {
                             let token = CancellationToken::new().with_deadline(SELECTION_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_selection(id, file, offsets, token, attempts + 1);
+                            self.spawn_selection(id, file, offsets, token, attempts + 1, started);
                         } else {
                             self.respond_cancelled(&id, reason);
                         }
@@ -2089,6 +2124,19 @@ impl Server {
                 "cachedFiles": self.tokens.len(),
                 "cachedBytes": self.token_bytes,
             },
+            "folding": {
+                "requests": self.folding_requests,
+                "lastMs": self.last_folding_ms,
+            },
+            "selection": {
+                "requests": self.selection_requests,
+                "lastMs": self.last_selection_ms,
+            },
+            "watchedFiles": {
+                "batches": self.watched_batches,
+                "changes": self.watched_changes,
+                "reloads": self.watched_reloads,
+            },
             "openDocumentsReevaluated": self.open_documents_reevaluated,
             "lastDiagnosticError": self.last_diagnostic_error,
             "inFlight": self.in_flight.len(),
@@ -2508,6 +2556,7 @@ impl Server {
                     .warn(format!("invalid didChangeWatchedFiles: {error}"));
             }
         };
+        self.watched_batches += 1;
         let workspace = self.host.workspace().clone();
         let mut batch = ChangeBatch::new();
         let mut reload = false;
@@ -2526,12 +2575,14 @@ impl Server {
                 continue;
             };
             if name == "seal.toml" {
+                self.watched_changes += 1;
                 reload = true;
                 continue;
             }
             if !name.ends_with(".sl") {
                 continue;
             }
+            self.watched_changes += 1;
             let state = if event.typ == FileChangeType::DELETED {
                 FileState::Absent
             } else {
@@ -2546,6 +2597,7 @@ impl Server {
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
         if reload {
+            self.watched_reloads += 1;
             let _ = self.load_project(&workspace);
             if self.initialized {
                 self.restart_diagnostics();

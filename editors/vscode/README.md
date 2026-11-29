@@ -115,7 +115,9 @@ The **Seal** item in the status bar reports the on-save checker: `Seal: check
 off` when it is disabled, a spinner with the mode while `seal check` runs after
 a save, and the mode, diagnostic count, and duration when the run finishes. A
 run that fails or times out shows a warning with the reason in the tooltip.
-Clicking the item runs **Seal: Show Server Status**.
+Clicking the item runs **Seal: Show Server Status**. The printed payload also
+reports semantic-token, folding, selection, and watched-file counters, so a slow
+editor session can be separated from a protocol or reload problem.
 
 The server binary is resolved in this order:
 

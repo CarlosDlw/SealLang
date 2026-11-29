@@ -139,11 +139,16 @@ pub(crate) fn read_state(path: &VfsPath) -> Option<FileState> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use seal_diagnostics::{DiagCtxt, SilentEmitter};
     use seal_ide::{AnalysisHost, CancellationToken};
+    use seal_ide_db::{Db, RootDatabase, span_file};
+    use seal_lexer::{Lexed, Token, TokenKind};
+    use seal_span::{FileName, SourceFile, SourceMap};
     use seal_vfs::{Vfs, VfsPath};
     use seal_workspace::Workspace;
 
@@ -251,5 +256,225 @@ mod tests {
     /// Asserts the primary package holds `expected` files.
     fn accept_primary_files(project: &seal_ide::Project, expected: usize) {
         assert_eq!(project.packages[project.primary].files.len(), expected);
+    }
+
+    fn example_roots() -> (PathBuf, Vec<VfsPath>) {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let examples = std::fs::canonicalize(&examples).expect("the examples directory exists");
+        let mut roots = vec![
+            VfsPath::parse(examples.to_str().expect("UTF-8 path"))
+                .expect("the examples path parses"),
+        ];
+        fn collect(directory: &Path, roots: &mut Vec<VfsPath>) {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !path.is_dir() || matches!(name, "target" | "seal" | ".git") {
+                    continue;
+                }
+                if path.join("seal.toml").is_file() {
+                    roots.push(
+                        VfsPath::parse(path.to_str().expect("UTF-8 path"))
+                            .expect("the project path parses"),
+                    );
+                }
+                collect(&path, roots);
+            }
+        }
+        collect(&examples, &mut roots);
+        (examples, roots)
+    }
+
+    fn lexed(text: &str, file: seal_vfs::FileId) -> Lexed {
+        let source = SourceFile::with_id(
+            FileName::virtual_name("coverage.sl"),
+            text.to_owned(),
+            span_file(file),
+        )
+        .expect("the file is addressable");
+        let db = RootDatabase::new();
+        let dcx = DiagCtxt::new(Box::new(SilentEmitter::new()), Arc::new(SourceMap::new()));
+        seal_lexer::lex(&source, &dcx, db.symbols())
+    }
+
+    fn is_delimiter(kind: TokenKind) -> bool {
+        matches!(
+            kind,
+            TokenKind::LParen
+                | TokenKind::RParen
+                | TokenKind::LBrace
+                | TokenKind::RBrace
+                | TokenKind::LBracket
+                | TokenKind::RBracket
+                | TokenKind::Comma
+                | TokenKind::Semicolon
+                | TokenKind::Colon
+                | TokenKind::ColonColon
+                | TokenKind::Dot
+                | TokenKind::DotDotDot
+                | TokenKind::Arrow
+                | TokenKind::FatArrow
+                | TokenKind::Dollar
+                | TokenKind::Hash
+                | TokenKind::Backtick(_)
+                | TokenKind::Lt
+                | TokenKind::Gt
+                | TokenKind::Shl
+                | TokenKind::Shr
+        )
+    }
+
+    /// Marks the tokens that belong to a macro definition, call, or attribute.
+    fn macro_tokens(tokens: &[Token], text: &str) -> Vec<bool> {
+        let mut flags = vec![false; tokens.len()];
+        let mut groups: Vec<bool> = Vec::new();
+        let mut definition = false;
+        let mut definition_depth = 0usize;
+        for (index, token) in tokens.iter().enumerate() {
+            let inside = groups.last().copied().unwrap_or(false);
+            let span = token.span;
+            let spelling = text
+                .get(span.lo().to_u32() as usize..span.hi().to_u32() as usize)
+                .unwrap_or_default();
+            if spelling == "macro" && !definition {
+                definition = true;
+                definition_depth = 0;
+            }
+            if definition {
+                flags[index] = true;
+                match token.kind {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                        if token.kind == TokenKind::LBrace {
+                            definition_depth += 1;
+                        }
+                        groups.push(true);
+                    }
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                        groups.pop();
+                        if token.kind == TokenKind::RBrace {
+                            definition_depth = definition_depth.saturating_sub(1);
+                            if definition_depth == 0 {
+                                definition = false;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            flags[index] = inside;
+            let call = index >= 2
+                && tokens[index - 1].kind == TokenKind::Bang
+                && matches!(tokens[index - 2].kind, TokenKind::Ident(_) | TokenKind::Gt);
+            let previous = index.checked_sub(1).map(|previous| &tokens[previous]);
+            let attribute = previous.is_some_and(|token| {
+                if token.kind == TokenKind::At {
+                    return true;
+                }
+                let span = token.span;
+                text.get(span.lo().to_u32() as usize..span.hi().to_u32() as usize)
+                    .is_some_and(|spelling| matches!(spelling, "deprecated" | "cfg"))
+            });
+            if call {
+                flags[index - 2] = true;
+                flags[index - 1] = true;
+            }
+            match token.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                    groups.push(inside || call || attribute);
+                }
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    groups.pop();
+                }
+                _ => {}
+            }
+        }
+        flags
+    }
+
+    #[test]
+    fn every_example_token_is_classified_or_explicitly_skipped() {
+        let (examples, roots) = example_roots();
+        assert!(roots.len() > 1, "the examples have project roots");
+        let mut workspace = Workspace::new();
+        for root in &roots {
+            workspace.add_root(root.clone());
+        }
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        install(&mut host, &workspace).expect("the examples install");
+        let project = host.project().expect("a project");
+        let prefix = examples.to_str().expect("UTF-8 path");
+        let cancel = CancellationToken::new();
+        let mut files = 0usize;
+        let mut checked = 0usize;
+        for package in &project.packages {
+            for file in &package.files {
+                let Some(path) = host.vfs().path(file.file) else {
+                    continue;
+                };
+                if !path.as_str().starts_with(prefix) {
+                    continue;
+                }
+                let Some(text) = host.vfs().text(file.file) else {
+                    continue;
+                };
+                let snapshot = host.snapshot();
+                let tokens = snapshot
+                    .semantic_tokens(file.file, &cancel)
+                    .expect("analysis succeeds")
+                    .expect("the file has text");
+                let lexed = lexed(text, file.file);
+                let mut covered = BTreeSet::new();
+                for token in &tokens {
+                    covered.insert((token.range.start, token.range.end));
+                }
+                let macro_tokens = macro_tokens(&lexed.tokens, text);
+                for (index, token) in lexed.tokens.iter().enumerate() {
+                    checked += 1;
+                    if token.kind == TokenKind::Eof {
+                        continue;
+                    }
+                    let range = (token.span.lo().to_u32(), token.span.hi().to_u32());
+                    let ident = matches!(token.kind, TokenKind::Ident(_));
+                    // The classifier never guesses: an identifier that the
+                    // resolver cannot prove stays with the TextMate grammar.
+                    // Navigation returning nothing is the explicit test that
+                    // the name has no declaration to classify.
+                    let unresolved = ident
+                        && !macro_tokens[index]
+                        && snapshot
+                            .definition(file.file, range.0, &cancel)
+                            .expect("analysis succeeds")
+                            .is_none();
+                    let skipped = is_delimiter(token.kind)
+                        || token.kind == TokenKind::Error
+                        || (ident && macro_tokens[index])
+                        || unresolved;
+                    assert!(
+                        covered.contains(&range) || skipped,
+                        "{}: {:?} at {range:?} is neither classified nor skipped",
+                        path,
+                        token.kind
+                    );
+                }
+                for trivia in &lexed.trivia {
+                    checked += 1;
+                    let range = (trivia.span.lo().to_u32(), trivia.span.hi().to_u32());
+                    assert!(
+                        covered.contains(&range),
+                        "{}: comment at {range:?} is not classified",
+                        path
+                    );
+                }
+                files += 1;
+            }
+        }
+        assert!(files >= 100, "only {files} example files were checked");
+        eprintln!("coverage: {checked} tokens in {files} example files");
     }
 }

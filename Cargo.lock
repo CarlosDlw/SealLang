@@ -2090,9 +2090,13 @@ name = "seal-lsp"
 version = "0.1.0"
 dependencies = [
  "lsp-types",
+ "seal-diagnostics",
  "seal-fs",
  "seal-ide",
+ "seal-ide-db",
+ "seal-lexer",
  "seal-lsp-rpc",
+ "seal-span",
  "seal-vfs",
  "seal-workspace",
  "serde",
