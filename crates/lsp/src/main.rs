@@ -15,6 +15,7 @@
 
 mod args;
 mod capabilities;
+mod checker;
 mod config;
 mod convert;
 mod logging;

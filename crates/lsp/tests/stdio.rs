@@ -1224,6 +1224,378 @@ fn a_pull_capable_client_gets_no_pushes() {
     assert_eq!(client.wait_exit(), Some(0));
 }
 
+#[cfg(unix)]
+fn write_checker(scratch: &Scratch, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = scratch.path("checker.sh");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("checker script");
+    let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).expect("executable checker");
+    path.display().to_string()
+}
+
+#[cfg(unix)]
+fn project_scratch(name: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", "func main() -> i32 { 0 }\n");
+    scratch
+}
+
+#[cfg(unix)]
+fn wait_until(mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !predicate() {
+        assert!(Instant::now() < deadline, "condition was not reached");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_checker_publishes_replaces_and_clears_on_save() {
+    let scratch = project_scratch("checker-publish");
+    let script = write_checker(
+        &scratch,
+        r#"root=$(dirname "$0")
+code=$(cat "$root/code" 2>/dev/null)
+if [ -n "$code" ]; then
+  printf '{"schema_version":1,"level":"error","code":"%s","message":"check failed","labels":[{"file":"%s/src/main.sl","byte_start":0,"byte_end":6,"is_primary":true,"label":"here"}]}\n' "$code" "$root"
+fi
+"#,
+    );
+    scratch.file("code", "E9001");
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"check": {"onSave": "analysis", "path": script}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["code"] == "E9001"))
+    });
+    assert_eq!(published["params"]["diagnostics"][0]["source"], "seal");
+
+    scratch.file("code", "E9002");
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["code"] == "E9002"))
+    });
+
+    let _ = std::fs::remove_file(scratch.path("code"));
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn editing_drops_the_check_source_and_keeps_frontend_diagnostics() {
+    let scratch = project_scratch("checker-edit");
+    let script = write_checker(
+        &scratch,
+        r#"root=$(dirname "$0")
+printf '{"schema_version":1,"level":"error","code":"E9001","message":"check failed","labels":[{"file":"%s/src/main.sl","byte_start":0,"byte_end":6,"is_primary":true,"label":"here"}]}\n' "$root"
+"#,
+    );
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"check": {"onSave": "analysis", "path": script}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["code"] == "E9001"))
+    });
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main_uri, "version": 2},
+            "contentChanges": [{"text": "func main(\n"}],
+        }),
+    );
+    let frontend = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|items| {
+                    !items.is_empty() && items.iter().all(|item| item["code"] != "E9001")
+                })
+    });
+    assert!(
+        frontend["params"]["diagnostics"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["code"]
+                .as_str()
+                .is_some_and(|code| code.starts_with('E')))),
+        "{frontend}"
+    );
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn pull_diagnostics_include_the_check_source() {
+    let scratch = project_scratch("checker-pull");
+    let script = write_checker(
+        &scratch,
+        r#"root=$(dirname "$0")
+printf '{"schema_version":1,"level":"error","code":"E9001","message":"check failed","labels":[{"file":"%s/src/main.sl","byte_start":0,"byte_end":6,"is_primary":true,"label":"here"}]}\n' "$root"
+"#,
+    );
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "capabilities": {
+                "general": {"positionEncodings": ["utf-8"]},
+                "textDocument": {"diagnostic": {"dynamicRegistration": false}},
+            },
+            "initializationOptions": {"seal": {"check": {"onSave": "analysis", "path": script}}},
+            "workspaceFolders": [{"uri": scratch.uri(), "name": "workspace"}],
+        }),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = client.request(2, "seal/status", json!({}));
+        if status["result"]["checker"]["files"] == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the checker result was not stored: {status}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let report = client.request(
+        3,
+        "textDocument/diagnostic",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    assert!(
+        report["result"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["code"] == "E9001")),
+        "{report}"
+    );
+    client.assert_no_match(Duration::from_millis(200), |message| {
+        message["method"] == "textDocument/publishDiagnostics"
+    });
+
+    let shutdown = client.request(4, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checker_timeout_is_reported_without_clearing_frontend_diagnostics() {
+    let scratch = project_scratch("checker-timeout");
+    let script = write_checker(&scratch, "exec sleep 30\n");
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"check": {"onSave": "analysis", "path": script, "timeoutSeconds": 1}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main(\n",
+            }
+        }),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+    });
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = client.request(2, "seal/status", json!({}));
+        let error = status["result"]["checker"]["lastError"]
+            .as_str()
+            .unwrap_or_default();
+        if error.contains("timed out") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the timeout was not reported: {status}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    client.assert_no_match(Duration::from_millis(300), |message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn shutdown_kills_the_running_checker() {
+    let scratch = project_scratch("checker-shutdown");
+    let script = write_checker(
+        &scratch,
+        "echo $$ > \"$(dirname \"$0\")/pid\"\nexec sleep 30\n",
+    );
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"check": {"onSave": "analysis", "path": script}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    wait_until(|| scratch.path("pid").is_file());
+    let pid = std::fs::read_to_string(scratch.path("pid")).expect("pid file");
+    let pid = pid.trim().to_owned();
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    let alive = Command::new("kill")
+        .arg("-0")
+        .arg(&pid)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("kill runs")
+        .success();
+    assert!(!alive, "the checker child {pid} is still alive");
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
 #[test]
 fn protocol_errors_and_bad_input_do_not_kill_the_server() {
     let mut client = Client::start();

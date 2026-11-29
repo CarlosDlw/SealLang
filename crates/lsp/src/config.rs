@@ -8,12 +8,17 @@
 //! The wire shape is the VS Code section for this extension:
 //!
 //! ```json
-//! {"seal": {"diagnostics": {"enable": true, "initialSweep": true, "maxPerFile": 500}}}
+//! {"seal": {
+//!   "diagnostics": {"enable": true, "initialSweep": true, "maxPerFile": 500},
+//!   "check": {"onSave": "analysis", "path": "", "timeoutSeconds": 30, "offline": false}
+//! }}
 //! ```
 //!
 //! `initializationOptions` and `workspace/didChangeConfiguration` use the same
 //! shape. A top-level object without `seal` is accepted as the section itself,
 //! which keeps other clients usable without a wrapper.
+
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -21,6 +26,10 @@ use serde_json::Value;
 pub(crate) const DEFAULT_MAX_PER_FILE: usize = 500;
 /// The largest accepted per-file cap.
 pub(crate) const MAX_MAX_PER_FILE: usize = 10_000;
+/// The default budget of one checker process.
+pub(crate) const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest accepted checker budget.
+pub(crate) const MAX_CHECK_TIMEOUT_SECONDS: u64 = 300;
 
 /// The diagnostics section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,11 +52,60 @@ impl Default for DiagnosticsConfig {
     }
 }
 
-/// The complete server configuration.
+/// How the on-save checker runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CheckMode {
+    /// No compiler process runs on save.
+    #[default]
+    Off,
+    /// The frontend and borrow checker run; no code is generated.
+    Analysis,
+    /// The frontend, borrow checker, and code generation run.
+    Codegen,
+}
+
+impl CheckMode {
+    /// Returns the wire name of the mode.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Analysis => "analysis",
+            Self::Codegen => "codegen",
+        }
+    }
+}
+
+/// The on-save checker section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CheckConfig {
+    /// Whether and how deeply the compiler runs on save.
+    pub(crate) mode: CheckMode,
+    /// An explicit `seal` executable; empty resolves automatically.
+    pub(crate) path: String,
+    /// The budget after which the child is killed.
+    pub(crate) timeout: Duration,
+    /// Whether the checker resolves dependencies from the lockfile only.
+    pub(crate) offline: bool,
+}
+
+impl Default for CheckConfig {
+    fn default() -> Self {
+        Self {
+            mode: CheckMode::Off,
+            path: String::new(),
+            timeout: DEFAULT_CHECK_TIMEOUT,
+            offline: false,
+        }
+    }
+}
+
+/// The complete server configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Config {
     /// The diagnostics configuration.
     pub(crate) diagnostics: DiagnosticsConfig,
+    /// The on-save checker configuration.
+    pub(crate) check: CheckConfig,
 }
 
 impl Config {
@@ -75,22 +133,24 @@ impl Config {
         let Some(section) = section(value, "settings", warnings) else {
             return;
         };
-        let Some(diagnostics) = diagnostics_section(section, warnings) else {
-            return;
-        };
-        apply_bool(
-            diagnostics,
-            "enable",
-            &mut self.diagnostics.enable,
-            warnings,
-        );
-        apply_bool(
-            diagnostics,
-            "initialSweep",
-            &mut self.diagnostics.initial_sweep,
-            warnings,
-        );
-        apply_max_per_file(diagnostics, &mut self.diagnostics.max_per_file, warnings);
+        if let Some(diagnostics) = diagnostics_section(section, warnings) {
+            apply_bool(
+                diagnostics,
+                "enable",
+                &mut self.diagnostics.enable,
+                warnings,
+            );
+            apply_bool(
+                diagnostics,
+                "initialSweep",
+                &mut self.diagnostics.initial_sweep,
+                warnings,
+            );
+            apply_max_per_file(diagnostics, &mut self.diagnostics.max_per_file, warnings);
+        }
+        if let Some(check) = check_section(section, warnings) {
+            apply_check(check, &mut self.check, warnings);
+        }
     }
 }
 
@@ -134,6 +194,71 @@ fn diagnostics_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Op
     }
 }
 
+/// Returns the `check` section.
+fn check_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Option<&'a Value> {
+    let object = section.as_object()?;
+    match object.get("check") {
+        Some(check) => {
+            if check.is_object() {
+                Some(check)
+            } else {
+                warnings.push("seal.check must be an object; keeping the defaults".to_owned());
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+fn apply_check(section: &Value, target: &mut CheckConfig, warnings: &mut Vec<String>) {
+    if let Some(value) = section.get("onSave") {
+        match value.as_str() {
+            Some("off") => target.mode = CheckMode::Off,
+            Some("analysis") => target.mode = CheckMode::Analysis,
+            Some("codegen") => target.mode = CheckMode::Codegen,
+            Some(other) => warnings.push(format!(
+                "seal.check.onSave must be `off`, `analysis`, or `codegen`; keeping `{}` (got `{other}`)",
+                target.mode.as_str()
+            )),
+            None => warnings.push(format!(
+                "seal.check.onSave must be a string; keeping `{}`",
+                target.mode.as_str()
+            )),
+        }
+    }
+    if let Some(value) = section.get("path") {
+        match value.as_str() {
+            Some(path) => target.path = path.to_owned(),
+            None => warnings
+                .push("seal.check.path must be a string; keeping the previous path".to_owned()),
+        }
+    }
+    if let Some(value) = section.get("timeoutSeconds") {
+        match value.as_u64() {
+            Some(seconds) if (1..=MAX_CHECK_TIMEOUT_SECONDS).contains(&seconds) => {
+                target.timeout = Duration::from_secs(seconds);
+            }
+            Some(_) => warnings.push(format!(
+                "seal.check.timeoutSeconds must be between 1 and {MAX_CHECK_TIMEOUT_SECONDS}; keeping {}",
+                target.timeout.as_secs()
+            )),
+            None => warnings.push(format!(
+                "seal.check.timeoutSeconds must be an integer; keeping {}",
+                target.timeout.as_secs()
+            )),
+        }
+    }
+    if let Some(value) = section.get("offline") {
+        match value.as_bool() {
+            Some(offline) => target.offline = offline,
+            None => warnings.push(format!(
+                "seal.check.offline must be a boolean; keeping {}",
+                target.offline
+            )),
+        }
+    }
+}
+
 fn apply_bool(section: &Value, key: &str, target: &mut bool, warnings: &mut Vec<String>) {
     let Some(value) = section.get(key) else {
         return;
@@ -170,7 +295,12 @@ fn apply_max_per_file(section: &Value, target: &mut usize, warnings: &mut Vec<St
 mod tests {
     use serde_json::json;
 
-    use super::{Config, DEFAULT_MAX_PER_FILE, DiagnosticsConfig};
+    use std::time::Duration;
+
+    use super::{
+        CheckConfig, CheckMode, Config, DEFAULT_CHECK_TIMEOUT, DEFAULT_MAX_PER_FILE,
+        DiagnosticsConfig,
+    };
 
     #[test]
     fn defaults_are_stable_and_complete() {
@@ -178,6 +308,10 @@ mod tests {
         assert!(config.diagnostics.enable);
         assert!(config.diagnostics.initial_sweep);
         assert_eq!(config.diagnostics.max_per_file, DEFAULT_MAX_PER_FILE);
+        assert_eq!(config.check.mode, CheckMode::Off);
+        assert!(config.check.path.is_empty());
+        assert_eq!(config.check.timeout, DEFAULT_CHECK_TIMEOUT);
+        assert!(!config.check.offline);
     }
 
     #[test]
@@ -245,6 +379,63 @@ mod tests {
     }
 
     #[test]
+    fn the_check_section_is_parsed_without_a_diagnostics_section() {
+        let options = json!({
+            "seal": {
+                "check": {
+                    "onSave": "codegen",
+                    "path": "/opt/seal/bin/seal",
+                    "timeoutSeconds": 12,
+                    "offline": true,
+                }
+            }
+        });
+        let (config, warnings) = Config::from_initialization(Some(&options));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.check,
+            CheckConfig {
+                mode: CheckMode::Codegen,
+                path: "/opt/seal/bin/seal".to_owned(),
+                timeout: Duration::from_secs(12),
+                offline: true,
+            }
+        );
+        assert_eq!(config.diagnostics, DiagnosticsConfig::default());
+    }
+
+    #[test]
+    fn an_invalid_check_section_keeps_every_previous_value() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({
+            "seal": {
+                "check": {
+                    "onSave": "always",
+                    "path": 7,
+                    "timeoutSeconds": 0,
+                    "offline": "yes",
+                }
+            }
+        }));
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn changing_the_check_mode_starts_from_the_previous_configuration() {
+        let mut config = Config::from_initialization(Some(&json!({
+            "seal": {"check": {"onSave": "analysis", "offline": true}}
+        })))
+        .0;
+        let warnings = config.apply_settings(&json!({
+            "seal": {"check": {"onSave": "codegen"}}
+        }));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.check.mode, CheckMode::Codegen);
+        assert!(config.check.offline);
+    }
+
+    #[test]
     fn a_changed_setting_replaces_only_its_field() {
         let mut config = Config::default();
         let warnings = config.apply_settings(&json!({
@@ -254,5 +445,6 @@ mod tests {
         assert!(config.diagnostics.enable);
         assert!(config.diagnostics.initial_sweep);
         assert_eq!(config.diagnostics.max_per_file, 12);
+        assert_eq!(config.check, CheckConfig::default());
     }
 }

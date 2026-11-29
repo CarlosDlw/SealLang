@@ -8,9 +8,10 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::io;
+use std::io::{self, Read};
 use std::panic::{self, AssertUnwindSafe};
-use std::process::ExitCode;
+use std::path::Path;
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -44,7 +45,8 @@ use serde_json::value::RawValue;
 
 use crate::args::Args;
 use crate::capabilities::{negotiate, server_capabilities};
-use crate::config::Config;
+use crate::checker;
+use crate::config::{CheckMode, Config};
 use crate::convert;
 use crate::logging::Logger;
 use crate::project;
@@ -69,6 +71,22 @@ pub(crate) enum Event {
     Incoming(Incoming),
     /// A task finished.
     TaskFinished(TaskOutcome),
+    /// The checker wrote its standard output.
+    CheckerStdout {
+        /// The checker generation that produced the output.
+        generation: u64,
+        /// The accepted lines.
+        lines: Vec<String>,
+        /// Whether a line or the total output exceeded the cap.
+        truncated: bool,
+    },
+    /// The checker wrote its standard error.
+    CheckerStderr {
+        /// The checker generation that produced the output.
+        generation: u64,
+        /// The bounded error text.
+        text: String,
+    },
     /// The client closed the stream.
     ReaderClosed,
 }
@@ -220,9 +238,23 @@ pub(crate) struct PullReport {
 }
 
 /// One list the server already sent for a file.
+#[derive(Clone)]
 struct PublishedList {
     digest: u64,
     version: Option<i32>,
+    diagnostics: Vec<LspDiagnostic>,
+}
+
+/// The checker process of one generation.
+struct CheckerRun {
+    generation: u64,
+    root: VfsPath,
+    child: Child,
+    deadline: Instant,
+    status: Option<ExitStatus>,
+    stdout: Option<(Vec<String>, bool)>,
+    stderr: String,
+    started: Instant,
 }
 
 /// The delivery state of one file.
@@ -232,6 +264,7 @@ struct PublishedList {
 struct PublishedFile {
     uri: Uri,
     frontend: Option<PublishedList>,
+    union: Option<PublishedList>,
     header: Vec<Diagnostic>,
 }
 
@@ -247,6 +280,11 @@ struct Server {
     pending_diagnostics: BTreeMap<FileId, PendingDiagnostics>,
     running_diagnostics: HashMap<FileId, u64>,
     published: BTreeMap<FileId, PublishedFile>,
+    check_lists: BTreeMap<FileId, Vec<LspDiagnostic>>,
+    checker: Option<CheckerRun>,
+    check_generation: u64,
+    last_check_duration_ms: u64,
+    last_check_error: Option<String>,
     sweep: Option<VecDeque<(FileId, bool)>>,
     header_pass_due: Option<Instant>,
     header_pass_running: bool,
@@ -361,6 +399,11 @@ impl Server {
             pending_diagnostics: BTreeMap::new(),
             running_diagnostics: HashMap::new(),
             published: BTreeMap::new(),
+            check_lists: BTreeMap::new(),
+            checker: None,
+            check_generation: 0,
+            last_check_duration_ms: 0,
+            last_check_error: None,
             sweep: None,
             header_pass_due: None,
             header_pass_running: false,
@@ -386,20 +429,46 @@ impl Server {
             }
             match self.next_wakeup() {
                 Some(delay) => match events.recv_timeout(delay) {
-                    Ok(Event::Incoming(message)) => self.dispatch(message),
-                    Ok(Event::TaskFinished(outcome)) => self.finish(outcome),
-                    Ok(Event::ReaderClosed) => break,
+                    Ok(event) => self.handle_event(event),
                     Err(RecvTimeoutError::Timeout) => self.run_due_work(),
                     Err(RecvTimeoutError::Disconnected) => break,
                 },
                 None => match events.recv() {
-                    Ok(Event::Incoming(message)) => self.dispatch(message),
-                    Ok(Event::TaskFinished(outcome)) => self.finish(outcome),
-                    Ok(Event::ReaderClosed) | Err(_) => break,
+                    Ok(event) => self.handle_event(event),
+                    Err(_) => break,
                 },
             }
         }
+        self.stop_checker();
         self.exit_code()
+    }
+
+    fn handle_event(&mut self, event: Event) {
+        match event {
+            Event::Incoming(message) => self.dispatch(message),
+            Event::TaskFinished(outcome) => self.finish(outcome),
+            Event::CheckerStdout {
+                generation,
+                lines,
+                truncated,
+            } => {
+                if let Some(run) = self.checker.as_mut() {
+                    if run.generation == generation {
+                        run.stdout = Some((lines, truncated));
+                    }
+                }
+                self.finish_checker_if_ready();
+            }
+            Event::CheckerStderr { generation, text } => {
+                if let Some(run) = self.checker.as_mut() {
+                    if run.generation == generation {
+                        run.stderr = text;
+                    }
+                }
+                self.finish_checker_if_ready();
+            }
+            Event::ReaderClosed => self.exit_requested = true,
+        }
     }
 
     fn exit_code(&self) -> ExitCode {
@@ -428,7 +497,18 @@ impl Server {
             .filter(|queue| !queue.is_empty())
             .filter(|_| self.running_diagnostics.len() < MAX_DIAGNOSTIC_TASKS)
             .map(|_| Duration::ZERO);
-        [diagnostics, header, sweep].into_iter().flatten().min()
+        let checker = self.checker.as_ref().map(|run| {
+            let deadline = run.deadline.saturating_duration_since(now);
+            if run.status.is_none() {
+                deadline.min(Duration::from_millis(20))
+            } else {
+                deadline
+            }
+        });
+        [diagnostics, header, sweep, checker]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Runs the work whose deadline elapsed.
@@ -436,6 +516,7 @@ impl Server {
         self.schedule_due_diagnostics();
         self.maybe_spawn_header_pass();
         self.pump_sweep();
+        self.poll_checker();
     }
 
     fn dispatch(&mut self, message: Incoming) {
@@ -498,6 +579,7 @@ impl Server {
                 self.lifecycle = Lifecycle::ShuttingDown;
                 self.shutdown_received = true;
                 self.cancel_all();
+                self.stop_checker();
                 self.respond(id.clone(), serde_json::Value::Null);
             }
             "textDocument/documentSymbol" => self.document_symbols(id, params),
@@ -524,6 +606,7 @@ impl Server {
 
     fn handle_notification(&mut self, method: &str, params: Option<Box<RawValue>>) {
         if method == "exit" {
+            self.stop_checker();
             self.exit_requested = true;
             return;
         }
@@ -1222,17 +1305,20 @@ impl Server {
         let revision = snapshot.revision();
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
+        let check = self.check_lists.get(&file).cloned().unwrap_or_default();
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let result = (|| {
-                let mut diagnostics = snapshot.file_diagnostics(file, &token)?;
-                diagnostics.truncate(max_per_file);
-                let converted: Vec<LspDiagnostic> = diagnostics
+                let diagnostics = snapshot.file_diagnostics(file, &token)?;
+                let mut converted: Vec<LspDiagnostic> = diagnostics
                     .iter()
                     .filter_map(|diagnostic| convert::diagnostic(&vfs, file, encoding, diagnostic))
                     .collect();
+                converted.extend(check);
+                deduplicate_diagnostics(&mut converted);
+                converted.truncate(max_per_file);
                 let digest = diagnostics_digest(&converted);
                 Ok(PullReport {
                     diagnostics: converted,
@@ -1397,6 +1483,14 @@ impl Server {
                 "initialSweep": self.config.diagnostics.initial_sweep,
                 "maxPerFile": self.config.diagnostics.max_per_file,
             },
+            "checker": {
+                "mode": self.config.check.mode.as_str(),
+                "generation": self.check_generation,
+                "running": self.checker.is_some(),
+                "files": self.check_lists.len(),
+                "lastDurationMs": self.last_check_duration_ms,
+                "lastError": self.last_check_error,
+            },
             "diagnosticFailures": self.diagnostics_failures,
             "bodyQueries": self.body_queries,
             "bodyDiagnostics": self.body_diagnostics,
@@ -1468,6 +1562,14 @@ impl Server {
         };
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
+        if change.changed.iter().any(|changed| changed.text_changed) {
+            self.stop_checker();
+            for changed in &change.changed {
+                if self.check_lists.remove(&changed.id).is_some() {
+                    self.publish_union(changed.id);
+                }
+            }
+        }
         self.schedule_diagnostics(&change);
     }
 
@@ -1499,10 +1601,246 @@ impl Server {
                 .debug(format!("saved {}", params.text_document.uri.as_str()));
         }
         match VfsPath::from_uri(params.text_document.uri.as_str()) {
-            Ok(path) => self.refresh_project(&path),
+            Ok(path) => {
+                self.refresh_project(&path);
+                self.check_saved(&path);
+            }
             Err(error) => self
                 .logger
                 .warn(format!("ignoring saved document URI: {error}")),
+        }
+    }
+
+    /// Starts the checker for the root that owns a saved source.
+    fn check_saved(&mut self, path: &VfsPath) {
+        if !self.config.diagnostics.enable || self.config.check.mode == CheckMode::Off {
+            return;
+        }
+        let Some(root) = self.checker_root(path) else {
+            return;
+        };
+        if let Err(error) = self.start_checker(root) {
+            self.last_check_error = Some(error.clone());
+            self.logger.warn(error);
+        }
+    }
+
+    /// Returns the manifest-backed root that owns `path`.
+    fn checker_root(&self, path: &VfsPath) -> Option<VfsPath> {
+        let workspace = self.host.workspace();
+        let root = workspace.root_for_path(path)?;
+        let manifest = root.path.join("seal.toml").ok()?;
+        if !Path::new(manifest.as_str()).is_file() {
+            return None;
+        }
+        let file = self.host.vfs().file_id(path)?;
+        self.host.project()?.package_of_file(file)?;
+        Some(root.path.clone())
+    }
+
+    fn start_checker(&mut self, root: VfsPath) -> Result<(), String> {
+        self.stop_checker();
+        let executable = checker::resolve_executable(
+            &self.config.check.path,
+            std::env::var_os("SEAL").as_deref(),
+            &std::env::current_exe().unwrap_or_default(),
+            &std::env::current_dir().unwrap_or_default(),
+            std::env::var_os("PATH").as_deref(),
+        )
+        .ok_or_else(|| "no checker executable found; set seal.check.path or SEAL".to_owned())?;
+        let mut command = Command::new(&executable);
+        command
+            .arg("check")
+            .arg("--project")
+            .arg(root.as_str())
+            .arg("--message-format=json")
+            .arg("--color=never")
+            .arg("--quiet")
+            .current_dir(root.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if self.config.check.offline {
+            command.arg("--offline");
+        }
+        if self.config.check.mode == CheckMode::Codegen {
+            command.arg("--check-codegen");
+        }
+        let mut child = command.spawn().map_err(|error| {
+            format!(
+                "could not start the checker `{}`: {error}",
+                executable.display()
+            )
+        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "the checker has no standard output".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "the checker has no standard error".to_owned())?;
+        let generation = self.check_generation;
+        let events = self.events.clone();
+        spawn_checker_stdout(stdout, generation, events.clone());
+        spawn_checker_stderr(stderr, generation, events);
+        self.last_check_error = None;
+        self.checker = Some(CheckerRun {
+            generation,
+            root,
+            child,
+            deadline: Instant::now() + self.config.check.timeout,
+            status: None,
+            stdout: None,
+            stderr: String::new(),
+            started: Instant::now(),
+        });
+        self.logger.debug(format!(
+            "started checker generation {generation} with `{}`",
+            executable.display()
+        ));
+        Ok(())
+    }
+
+    /// Kills the current child and invalidates its output.
+    fn stop_checker(&mut self) {
+        if let Some(mut run) = self.checker.take() {
+            let _ = run.child.kill();
+            let _ = run.child.wait();
+        }
+        self.check_generation = self.check_generation.wrapping_add(1);
+    }
+
+    fn poll_checker(&mut self) {
+        let Some(run) = self.checker.as_mut() else {
+            return;
+        };
+        if run.status.is_none() {
+            if let Ok(Some(status)) = run.child.try_wait() {
+                run.status = Some(status);
+            }
+        }
+        self.finish_checker_if_ready();
+        let expired = self
+            .checker
+            .as_ref()
+            .is_some_and(|run| Instant::now() >= run.deadline);
+        if expired {
+            let Some(mut run) = self.checker.take() else {
+                return;
+            };
+            let _ = run.child.kill();
+            let _ = run.child.wait();
+            let message = format!(
+                "checker timed out after {}s",
+                self.config.check.timeout.as_secs()
+            );
+            self.last_check_error = Some(message.clone());
+            self.logger.warn(message);
+            self.clear_check_lists();
+        }
+    }
+
+    fn finish_checker_if_ready(&mut self) {
+        let ready = self
+            .checker
+            .as_ref()
+            .is_some_and(|run| run.status.is_some() && run.stdout.is_some());
+        if !ready {
+            return;
+        }
+        let Some(run) = self.checker.take() else {
+            return;
+        };
+        if run.generation != self.check_generation {
+            return;
+        }
+        let (lines, truncated) = run.stdout.unwrap_or_default();
+        let parsed = checker::parse(&lines);
+        let vfs = self.host.vfs();
+        let primary = self.host.project().and_then(|project| {
+            project
+                .packages
+                .get(project.primary)
+                .and_then(|package| package.files.first())
+                .map(|file| file.file)
+        });
+        let mut lists: BTreeMap<FileId, Vec<LspDiagnostic>> = BTreeMap::new();
+        for diagnostic in parsed.diagnostics {
+            let file = if diagnostic.file.is_empty() {
+                let Some(primary) = primary else {
+                    continue;
+                };
+                primary
+            } else {
+                if !checker::is_within_root(&diagnostic.file, run.root.as_str()) {
+                    continue;
+                }
+                let Ok(path) = VfsPath::parse(&diagnostic.file) else {
+                    continue;
+                };
+                let Some(file) = vfs.file_id(&path) else {
+                    continue;
+                };
+                file
+            };
+            if self
+                .host
+                .project()
+                .is_none_or(|project| project.package_of_file(file).is_none())
+            {
+                continue;
+            }
+            if let Some(converted) = diagnostic.to_lsp(vfs, file, self.encoding) {
+                lists.entry(file).or_default().push(converted);
+            }
+        }
+        for diagnostics in lists.values_mut() {
+            deduplicate_diagnostics(diagnostics);
+        }
+        let previous: BTreeSet<FileId> = self.check_lists.keys().copied().collect();
+        self.check_lists.clear();
+        self.check_lists.extend(lists);
+        let affected: BTreeSet<FileId> = previous
+            .into_iter()
+            .chain(self.check_lists.keys().copied())
+            .collect();
+        for file in affected {
+            self.publish_union(file);
+        }
+        self.last_check_duration_ms = run.started.elapsed().as_millis() as u64;
+        let warnings = parsed.warnings.len();
+        for warning in parsed.warnings.into_iter().take(8) {
+            self.logger.warn(warning);
+        }
+        if warnings > 8 {
+            self.logger.warn(format!(
+                "suppressed {} additional checker parser warnings",
+                warnings - 8
+            ));
+        }
+        if truncated {
+            self.last_check_error = Some("checker output exceeded the line or byte cap".to_owned());
+        }
+        if !run.status.is_some_and(|status| status.success()) {
+            let detail = one_line(&run.stderr);
+            let status = run.status.map_or_else(
+                || "an unknown status".to_owned(),
+                |status| status.to_string(),
+            );
+            self.last_check_error = Some(if detail.is_empty() {
+                format!("checker exited with {status}")
+            } else {
+                format!("checker exited with {status}: {detail}")
+            });
+        }
+    }
+
+    fn clear_check_lists(&mut self) {
+        let files: Vec<FileId> = self.check_lists.keys().copied().collect();
+        self.check_lists.clear();
+        for file in files {
+            self.publish_union(file);
         }
     }
 
@@ -1759,7 +2097,7 @@ impl Server {
                     .warn(format!("invalid didChangeConfiguration: {error}"));
             }
         };
-        let previous = self.config;
+        let previous = self.config.clone();
         for warning in self.config.apply_settings(&params.settings) {
             self.logger.warn(warning);
         }
@@ -1946,6 +2284,7 @@ impl Server {
             .or_insert_with(|| PublishedFile {
                 uri,
                 frontend: None,
+                union: None,
                 header: Vec::new(),
             })
             .header = header;
@@ -1965,6 +2304,7 @@ impl Server {
                 let entry = self.published.entry(file).or_insert_with(|| PublishedFile {
                     uri,
                     frontend: None,
+                    union: None,
                     header: Vec::new(),
                 });
                 let changed = entry.header != header;
@@ -1982,11 +2322,7 @@ impl Server {
         self.host.vfs().overlay_version(file) == version
     }
 
-    /// Publishes a converted list, or clears the file when the list is empty.
-    ///
-    /// A list whose converted digest matches the previous one is not sent
-    /// again; only the stored version advances. A cleared list is not held in
-    /// the frontend cache, so a later clear does not repeat itself.
+    /// Stores the frontend list of one file and publishes the union.
     fn publish_diagnostics(
         &mut self,
         file: FileId,
@@ -2003,90 +2339,127 @@ impl Server {
         let Some(uri) = uri_of(path) else {
             return;
         };
-        let converted = cap_diagnostics(
-            diagnostics
-                .iter()
-                .filter_map(|diagnostic| convert::diagnostic(vfs, file, self.encoding, diagnostic))
-                .collect(),
-            self.config.diagnostics.max_per_file,
-        );
+        let converted = diagnostics
+            .iter()
+            .filter_map(|diagnostic| convert::diagnostic(vfs, file, self.encoding, diagnostic))
+            .collect::<Vec<_>>();
         let digest = diagnostics_digest(&converted);
-        let previous = self
-            .published
-            .get(&file)
-            .and_then(|published| published.frontend.as_ref())
-            .map(|list| list.digest);
+        let entry = self.published.entry(file).or_insert_with(|| PublishedFile {
+            uri,
+            frontend: None,
+            union: None,
+            header: Vec::new(),
+        });
+        entry.frontend = (!converted.is_empty()).then_some(PublishedList {
+            digest,
+            version,
+            diagnostics: converted,
+        });
+        self.publish_union(file);
+    }
+
+    /// Publishes the de-duplicated and capped union of both sources.
+    fn publish_union(&mut self, file: FileId) {
+        if self.pull_diagnostics {
+            return;
+        }
+        if !self.published.contains_key(&file) {
+            let Some(path) = self.host.vfs().path(file) else {
+                return;
+            };
+            let Some(uri) = uri_of(path) else {
+                return;
+            };
+            self.published.insert(
+                file,
+                PublishedFile {
+                    uri,
+                    frontend: None,
+                    union: None,
+                    header: Vec::new(),
+                },
+            );
+        }
+        let Some(entry) = self.published.get(&file) else {
+            return;
+        };
+        let uri = entry.uri.clone();
+        let mut diagnostics = entry
+            .frontend
+            .as_ref()
+            .map_or_else(Vec::new, |list| list.diagnostics.clone());
+        if let Some(check) = self.check_lists.get(&file) {
+            diagnostics.extend(check.iter().cloned());
+        }
+        deduplicate_diagnostics(&mut diagnostics);
+        let diagnostics = cap_diagnostics(diagnostics, self.config.diagnostics.max_per_file);
+        let digest = diagnostics_digest(&diagnostics);
+        let version = self.host.vfs().overlay_version(file).or_else(|| {
+            entry
+                .union
+                .as_ref()
+                .and_then(|list| list.version)
+                .or_else(|| entry.frontend.as_ref().and_then(|list| list.version))
+        });
+        let previous = entry.union.as_ref().map(|list| list.digest);
+        let Some(entry) = self.published.get_mut(&file) else {
+            return;
+        };
         if previous == Some(digest) {
-            if let Some(list) = self
-                .published
-                .get_mut(&file)
-                .and_then(|published| published.frontend.as_mut())
-            {
+            if let Some(list) = entry.union.as_mut() {
                 list.version = version;
             }
             return;
         }
-        let entry = self.published.entry(file).or_insert_with(|| PublishedFile {
-            uri: uri.clone(),
-            frontend: None,
-            header: Vec::new(),
-        });
-        entry.uri = uri.clone();
-        if converted.is_empty() {
-            if previous.is_some() {
-                entry.frontend = None;
+        if diagnostics.is_empty() {
+            let had_list = entry.union.take().is_some();
+            if had_list {
                 self.notify(
                     "textDocument/publishDiagnostics",
                     PublishDiagnosticsParams {
                         uri,
-                        diagnostics: Vec::new(),
+                        diagnostics,
                         version,
                     },
                 );
-            } else {
-                entry.frontend = None;
             }
             return;
         }
-        entry.frontend = Some(PublishedList { digest, version });
+        entry.union = Some(PublishedList {
+            digest,
+            version,
+            diagnostics: diagnostics.clone(),
+        });
         self.notify(
             "textDocument/publishDiagnostics",
             PublishDiagnosticsParams {
                 uri,
-                diagnostics: converted,
+                diagnostics,
                 version,
             },
         );
     }
 
-    /// Clears the frontend list of one file, optionally with a known version.
-    fn clear_diagnostics(&mut self, file: FileId, version: Option<i32>) {
+    /// Drops both sources of one file and publishes the resulting clear.
+    fn clear_diagnostics(&mut self, file: FileId, _version: Option<i32>) {
+        self.check_lists.remove(&file);
         let Some(entry) = self.published.get_mut(&file) else {
             return;
         };
-        let Some(list) = entry.frontend.take() else {
-            return;
-        };
-        let uri = entry.uri.clone();
-        let version = version.or(list.version);
-        self.notify(
-            "textDocument/publishDiagnostics",
-            PublishDiagnosticsParams {
-                uri,
-                diagnostics: Vec::new(),
-                version,
-            },
-        );
+        entry.frontend = None;
+        self.publish_union(file);
     }
 
-    /// Sends an empty list for every file that currently has a published list.
+    /// Sends an empty list for every file with a published union.
     fn clear_published(&mut self) {
+        self.stop_checker();
+        self.check_lists.clear();
         let clears: Vec<(Uri, Option<i32>)> = self
             .published
             .values()
             .filter_map(|published| {
                 published
-                    .frontend
+                    .union
                     .as_ref()
                     .map(|list| (published.uri.clone(), list.version))
             })
@@ -2144,6 +2517,112 @@ impl Server {
             self.logger.debug("the client channel is closed");
         }
     }
+}
+
+/// The largest output accepted from one checker run.
+const MAX_CHECK_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+/// The largest standard-error text kept for the status line.
+const MAX_CHECK_STDERR_BYTES: u64 = 64 * 1024;
+
+fn spawn_checker_stdout(
+    reader: impl Read + Send + 'static,
+    generation: u64,
+    events: Sender<Event>,
+) {
+    let _ = thread::Builder::new()
+        .name("seal-lsp-checker-stdout".to_owned())
+        .spawn(move || {
+            use std::io::BufRead;
+
+            let mut reader = io::BufReader::new(reader);
+            let mut lines = Vec::new();
+            let mut pending = Vec::new();
+            let mut total = 0usize;
+            let mut truncated = false;
+            while let Ok(buffer) = reader.fill_buf() {
+                if buffer.is_empty() {
+                    break;
+                }
+                let mut consumed = 0usize;
+                for &byte in buffer {
+                    consumed += 1;
+                    total += 1;
+                    if total > MAX_CHECK_OUTPUT_BYTES {
+                        truncated = true;
+                        pending.clear();
+                        continue;
+                    }
+                    if byte == b'\n' {
+                        if pending.len() > checker::MAX_LINE_BYTES
+                            || lines.len() >= checker::MAX_RECORDS
+                        {
+                            truncated = true;
+                        } else {
+                            lines.push(String::from_utf8_lossy(&pending).into_owned());
+                        }
+                        pending.clear();
+                    } else if pending.len() <= checker::MAX_LINE_BYTES {
+                        pending.push(byte);
+                    } else {
+                        truncated = true;
+                    }
+                }
+                reader.consume(consumed);
+            }
+            if !pending.is_empty() {
+                if pending.len() > checker::MAX_LINE_BYTES || lines.len() >= checker::MAX_RECORDS {
+                    truncated = true;
+                } else {
+                    lines.push(String::from_utf8_lossy(&pending).into_owned());
+                }
+            }
+            let _ = events.send(Event::CheckerStdout {
+                generation,
+                lines,
+                truncated,
+            });
+        });
+}
+
+fn spawn_checker_stderr(
+    reader: impl Read + Send + 'static,
+    generation: u64,
+    events: Sender<Event>,
+) {
+    let _ = thread::Builder::new()
+        .name("seal-lsp-checker-stderr".to_owned())
+        .spawn(move || {
+            let mut text = String::new();
+            let _ = reader
+                .take(MAX_CHECK_STDERR_BYTES)
+                .read_to_string(&mut text);
+            let _ = events.send(Event::CheckerStderr { generation, text });
+        });
+}
+
+fn one_line(text: &str) -> String {
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    compact.chars().take(400).collect()
+}
+
+/// Removes diagnostics with the same range, code, and message.
+fn deduplicate_diagnostics(diagnostics: &mut Vec<LspDiagnostic>) {
+    let mut seen = std::collections::HashSet::new();
+    diagnostics.retain(|diagnostic| {
+        let code = match &diagnostic.code {
+            Some(NumberOrString::Number(code)) => format!("n:{code}"),
+            Some(NumberOrString::String(code)) => format!("s:{code}"),
+            None => String::new(),
+        };
+        seen.insert((
+            diagnostic.range.start.line,
+            diagnostic.range.start.character,
+            diagnostic.range.end.line,
+            diagnostic.range.end.character,
+            code,
+            diagnostic.message.clone(),
+        ))
+    });
 }
 
 /// Caps a converted list at the configured limit.
