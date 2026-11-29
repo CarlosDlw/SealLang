@@ -16,8 +16,8 @@ Rust.
 
 ## Install on Linux
 
-The repository includes an installer for `seal`, `sealc`, and the standard
-library. It builds from the checkout, stages the complete prefix, verifies the
+The repository includes an installer for `seal`, `sealc`, `seal-lsp`, and the
+standard library. It builds from the checkout, stages the complete prefix, verifies the
 installed toolchain, and does not modify `PATH` or shell profiles:
 
 ```console
@@ -27,13 +27,13 @@ $ ./install.sh --prefix "$HOME/.local"
 For a system-wide installation, build as your user and install with `sudo`:
 
 ```console
-$ cargo build --release --locked --bin seal --bin sealc
+$ cargo build --release --locked --bin seal --bin sealc --bin seal-lsp
 $ sudo ./install.sh --no-build
 ```
 
 The default prefix is `/usr/local`; `--prefix`, `PREFIX`, and `DESTDIR` are
-supported. The layout is `<prefix>/bin/seal`, `<prefix>/bin/sealc`, and
-`<prefix>/lib/seal/stdlib/<language>/`. See [`docs/install.md`](docs/install.md)
+supported. The layout is `<prefix>/bin/seal`, `<prefix>/bin/sealc`,
+`<prefix>/bin/seal-lsp`, and `<prefix>/lib/seal/stdlib/<language>/`. See [`docs/install.md`](docs/install.md)
 for upgrades, verification, manual uninstall, and limitations.
 
 ## Quick start

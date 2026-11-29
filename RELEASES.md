@@ -4,10 +4,11 @@
 
 ### Installation
 
-- `install.sh` installs `seal`, `sealc`, and the standard library into one Linux
-  prefix without root. It builds with `cargo build --release --locked`, stages
-  every file, verifies the staged standard library, and replaces the previous
-  binaries and standard-library language directory with rollback on failure.
+- `install.sh` installs `seal`, `sealc`, `seal-lsp`, and the standard library
+  into one Linux prefix without root. It builds with
+  `cargo build --release --locked`, stages every file, verifies the staged
+  standard library, and replaces the previous binaries and standard-library
+  language directory with rollback on failure.
 - `--prefix`, `PREFIX`, `DESTDIR`, `--no-build`, and `--dry-run` cover user
   installs, system prefixes, packaging staging, and inspection. The installer
   does not edit `PATH` or shell profiles.

@@ -1,7 +1,7 @@
 # Installing Seal
 
-`install.sh` installs `seal`, `sealc`, and the standard library from this
-checkout. It is a Linux installer that builds from source, stages the complete
+`install.sh` installs `seal`, `sealc`, `seal-lsp`, and the standard library from
+this checkout. It is a Linux installer that builds from source, stages the complete
 installation, verifies it, and only then replaces the selected prefix.
 
 The installer does not download a compiler, does not use root unless the
@@ -16,7 +16,7 @@ prefix requires it, and never edits `PATH` or a shell profile.
   `/usr/local` usually needs `sudo`; a prefix under `$HOME` does not.
 
 When `--no-build` is used, the release binaries must already exist at
-`target/release/seal` and `target/release/sealc`.
+`target/release/seal`, `target/release/sealc`, and `target/release/seal-lsp`.
 
 ## Install
 
@@ -30,7 +30,7 @@ For `/usr/local`, build as your user first and let `sudo` perform only the
 installation:
 
 ```console
-$ cargo build --release --locked --bin seal --bin sealc
+$ cargo build --release --locked --bin seal --bin sealc --bin seal-lsp
 $ sudo ./install.sh --no-build
 ```
 
@@ -53,7 +53,7 @@ environment.
 | Option | Effect |
 |--------|--------|
 | `--prefix PATH` | Install prefix. Overrides `PREFIX`; defaults to `/usr/local`. |
-| `--no-build` | Use existing `target/release/seal` and `target/release/sealc`. |
+| `--no-build` | Use the existing `target/release` binaries instead of building. |
 | `--dry-run` | Print the build, paths, and verification steps without writing anything. |
 | `-h`, `--help` | Print usage. |
 
@@ -64,6 +64,7 @@ The installer writes:
 ```text
 <prefix>/bin/seal
 <prefix>/bin/sealc
+<prefix>/bin/seal-lsp
 <prefix>/lib/seal/stdlib/<language>/stdlib.toml
 <prefix>/lib/seal/stdlib/<language>/core/
 <prefix>/lib/seal/stdlib/<language>/std/
@@ -74,7 +75,10 @@ as a path component. The current value is `0.1`.
 
 The installed `seal` and `sealc` find the standard library relative to their own
 location through `<prefix>/lib/seal/stdlib/<language>`. No environment variable
-is required for a normal installation. Files outside `<prefix>/lib/seal/stdlib`
+is required for a normal installation. `seal-lsp` speaks the Language Server
+Protocol over stdio and analyzes a project without needing a standard-library
+root of its own; an editor starts it as `seal-lsp --stdio`, which resolves
+through `PATH` like the other binaries. Files outside `<prefix>/lib/seal/stdlib`
 are not touched.
 
 ## Verification
@@ -85,6 +89,7 @@ standard library. After installation it runs, with `SEAL_STDLIB` removed:
 ```console
 $ <prefix>/bin/seal --version
 $ <prefix>/bin/seal stdlib verify
+$ <prefix>/bin/seal-lsp --version
 ```
 
 It also creates a temporary project that uses `Option` and `Result` without
@@ -112,7 +117,8 @@ The installer prints the hint but does not modify shell profiles or any other
 Run the installer again. It stages the new files, verifies them, backs up the
 current binaries and the current `<language>` standard library, and replaces
 them. A repeated install with the same version is idempotent: the prefix keeps
-one `seal`, one `sealc`, and one directory for the current language.
+one `seal`, one `sealc`, one `seal-lsp`, and one directory for the current
+language.
 
 Standard libraries for other language versions are preserved. Existing files
 outside the standard-library language directory are preserved as well.
@@ -133,12 +139,12 @@ the staging path is the path you want the binaries to use.
 
 ## Manual uninstall
 
-There is no uninstall command. Inspect the prefix, then remove the two binaries
-and the current standard-library language directory:
+There is no uninstall command. Inspect the prefix, then remove the three
+binaries and the current standard-library language directory:
 
 ```console
-$ ls "$PREFIX/bin/seal" "$PREFIX/bin/sealc"
-$ rm -f "$PREFIX/bin/seal" "$PREFIX/bin/sealc"
+$ ls "$PREFIX/bin/seal" "$PREFIX/bin/sealc" "$PREFIX/bin/seal-lsp"
+$ rm -f "$PREFIX/bin/seal" "$PREFIX/bin/sealc" "$PREFIX/bin/seal-lsp"
 $ rm -rf "$PREFIX/lib/seal/stdlib/0.1"
 ```
 
@@ -169,5 +175,5 @@ the release binaries.
   bootstrap Rust.
 - It does not create distribution packages, package-manager metadata, shell
   completions, or an uninstall command.
-- It installs only the `seal` and `sealc` binaries; it does not install a
-  linker, LLVM, or the Rust toolchain.
+- It installs only the `seal`, `sealc`, and `seal-lsp` binaries; it does not
+  install a linker, LLVM, the Rust toolchain, or an editor extension.

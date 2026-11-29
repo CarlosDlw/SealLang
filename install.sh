@@ -19,6 +19,15 @@ DESTDIR=${DESTDIR:-}
 BUILD=1
 DRY_RUN=0
 
+# The binaries installed into <prefix>/bin, in this order.
+BINARIES=(seal sealc seal-lsp)
+# The same list as cargo selectors, so the build command has one source.
+BIN_SELECT=()
+for name in "${BINARIES[@]}"; do
+    BIN_SELECT+=(--bin "$name")
+done
+unset name
+
 STAGING=
 PROJECT=
 INSTALL_ROOT=
@@ -27,8 +36,7 @@ STDLIB_DIR=
 LANGUAGE=
 STDLIB_BACKUP=
 BIN_BACKUP=
-BIN_TMP_SEAL=
-BIN_TMP_SEALC=
+BIN_TMP=()
 STDLIB_INSTALLED=0
 COMMITTING=0
 
@@ -36,8 +44,9 @@ usage() {
     cat <<'EOF'
 usage: install.sh [options]
 
-Install `seal`, `sealc`, and the standard library for one Linux prefix.
-The default build is `cargo build --release --locked --bin seal --bin sealc`.
+Install `seal`, `sealc`, `seal-lsp`, and the standard library for one Linux
+prefix. The default build is
+`cargo build --release --locked --bin seal --bin sealc --bin seal-lsp`.
 
 options:
   --prefix PATH   Install prefix (default: /usr/local, or $PREFIX)
@@ -76,7 +85,7 @@ remove_stdlib_tree() {
 restore_binaries() {
     local name
     [[ -n $BIN_BACKUP && -d $BIN_BACKUP ]] || return 0
-    for name in seal sealc; do
+    for name in "${BINARIES[@]}"; do
         if [[ -e $BIN_BACKUP/$name ]]; then
             cp -p -- "$BIN_BACKUP/$name" "$INSTALL_ROOT/bin/$name" || return 1
         else
@@ -87,6 +96,7 @@ restore_binaries() {
 }
 
 cleanup() {
+    local name
     if (( COMMITTING )); then
         if ! restore_binaries; then
             printf 'warning: could not restore the previous binaries; backup: %s\n' \
@@ -108,8 +118,10 @@ cleanup() {
         fi
         COMMITTING=0
     fi
-    [[ -z $BIN_TMP_SEAL ]] || rm -f -- "$BIN_TMP_SEAL" || true
-    [[ -z $BIN_TMP_SEALC ]] || rm -f -- "$BIN_TMP_SEALC" || true
+    for name in ${BIN_TMP[@]+"${BIN_TMP[@]}"}; do
+        [[ -z $name ]] || rm -f -- "$name" || true
+    done
+    BIN_TMP=()
     [[ -z $PROJECT ]] || rm -rf -- "$PROJECT" || true
     [[ -z $STAGING ]] || rm -rf -- "$STAGING" || true
     return 0
@@ -200,16 +212,19 @@ require_linux() {
 print_dry_run() {
     info "dry run: no files were written"
     info ""
+    local name
     if (( BUILD )); then
-        info "  build:    cargo build --release --locked --bin seal --bin sealc"
+        info "  build:    cargo build --release --locked ${BIN_SELECT[*]}"
     else
         info "  build:    skipped by --no-build"
     fi
-    info "  install:  $REPO_ROOT/target/release/seal -> $INSTALL_ROOT/bin/seal"
-    info "  install:  $REPO_ROOT/target/release/sealc -> $INSTALL_ROOT/bin/sealc"
+    for name in "${BINARIES[@]}"; do
+        info "  install:  $REPO_ROOT/target/release/$name -> $INSTALL_ROOT/bin/$name"
+    done
     info "  stdlib:   $STDLIB_SOURCE -> $STDLIB_DIR"
     info "  verify:   $INSTALL_ROOT/bin/seal --version"
     info "  verify:   $INSTALL_ROOT/bin/seal stdlib verify"
+    info "  verify:   $INSTALL_ROOT/bin/seal-lsp --version"
     info "  verify:   temporary project with Option/Result"
     info "  profile:  no PATH or shell profile changes"
 }
@@ -221,15 +236,16 @@ build_toolchain() {
         info "Building release binaries..."
         (
             cd -- "$REPO_ROOT"
-            cargo build --release --locked --bin seal --bin sealc
+            cargo build --release --locked "${BIN_SELECT[@]}"
         )
     else
-        local missing=0
-        [[ -x $REPO_ROOT/target/release/seal ]] || missing=1
-        [[ -x $REPO_ROOT/target/release/sealc ]] || missing=1
-        if (( missing )); then
-            die "--no-build requires target/release/seal and target/release/sealc; run: cargo build --release --locked --bin seal --bin sealc"
-        fi
+        local name
+        for name in "${BINARIES[@]}"; do
+            if [[ -x $REPO_ROOT/target/release/$name ]]; then
+                continue
+            fi
+            die "--no-build requires target/release/$name; run: cargo build --release --locked ${BIN_SELECT[*]}"
+        done
     fi
 }
 
@@ -263,8 +279,10 @@ stage_installation() {
         || die "cannot create a staging directory in $INSTALL_ROOT"
     mkdir -p -- "$STAGING/bin" "$STAGING/lib/seal/stdlib"
 
-    install -m 0755 -- "$REPO_ROOT/target/release/seal" "$STAGING/bin/seal"
-    install -m 0755 -- "$REPO_ROOT/target/release/sealc" "$STAGING/bin/sealc"
+    local name
+    for name in "${BINARIES[@]}"; do
+        install -m 0755 -- "$REPO_ROOT/target/release/$name" "$STAGING/bin/$name"
+    done
     cp -R -- "$STDLIB_SOURCE" "$STAGING/lib/seal/stdlib/$LANGUAGE"
 
     [[ -f $STAGING/lib/seal/stdlib/$LANGUAGE/stdlib.toml ]] \
@@ -284,7 +302,7 @@ commit_installation() {
     mkdir -p -- "$bin_dir" "$STDLIB_ROOT"
     BIN_BACKUP="$INSTALL_ROOT/.seal-previous-bin.$$"
     mkdir -p -- "$BIN_BACKUP"
-    for name in seal sealc; do
+    for name in "${BINARIES[@]}"; do
         if [[ -e $bin_dir/$name || -L $bin_dir/$name ]]; then
             cp -p -- "$bin_dir/$name" "$BIN_BACKUP/$name"
         fi
@@ -295,14 +313,14 @@ commit_installation() {
         mv -- "$STDLIB_DIR" "$STDLIB_BACKUP"
     fi
 
-    BIN_TMP_SEAL="$bin_dir/.seal.new.$$"
-    BIN_TMP_SEALC="$bin_dir/.sealc.new.$$"
-    install -m 0755 -- "$STAGING/bin/seal" "$BIN_TMP_SEAL"
-    install -m 0755 -- "$STAGING/bin/sealc" "$BIN_TMP_SEALC"
-    mv -f -- "$BIN_TMP_SEAL" "$bin_dir/seal"
-    BIN_TMP_SEAL=
-    mv -f -- "$BIN_TMP_SEALC" "$bin_dir/sealc"
-    BIN_TMP_SEALC=
+    local temp
+    for name in "${BINARIES[@]}"; do
+        temp="$bin_dir/.$name.new.$$"
+        BIN_TMP+=("$temp")
+        install -m 0755 -- "$STAGING/bin/$name" "$temp"
+        mv -f -- "$temp" "$bin_dir/$name"
+    done
+    BIN_TMP=()
 
     mv -- "$STAGING/lib/seal/stdlib/$LANGUAGE" "$STDLIB_DIR"
     STDLIB_INSTALLED=1
@@ -366,6 +384,7 @@ verify_installed() {
     info "Verifying the installed toolchain..."
     run_installed "$binary" --version >/dev/null
     run_installed "$binary" stdlib verify >/dev/null
+    run_installed "$INSTALL_ROOT/bin/seal-lsp" --version >/dev/null
     verify_project "$binary"
 }
 
@@ -389,6 +408,7 @@ main() {
     info ""
     info "Installed Seal into $INSTALL_ROOT"
     info "  binary:  $INSTALL_ROOT/bin/seal"
+    info "  server:  $INSTALL_ROOT/bin/seal-lsp"
     info "  stdlib:  $STDLIB_DIR"
     if [[ -z $DESTDIR ]]; then
         info ""

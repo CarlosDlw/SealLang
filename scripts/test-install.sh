@@ -52,6 +52,7 @@ assert_layout() {
     local prefix=$1
     assert_exec "$prefix/bin/seal"
     assert_exec "$prefix/bin/sealc"
+    assert_exec "$prefix/bin/seal-lsp"
     assert_file "$prefix/lib/seal/stdlib/$LANGUAGE/stdlib.toml"
     assert_file "$prefix/lib/seal/stdlib/$LANGUAGE/core/src/option.sl"
     assert_file "$prefix/lib/seal/stdlib/$LANGUAGE/core/src/result.sl"
@@ -103,6 +104,10 @@ run_without_stdlib() {
 verify_installed_project() {
     local prefix=$1
     local project=$2
+    if ! run_without_stdlib "$prefix/bin/seal-lsp" --version >"$WORK/server.log" 2>&1; then
+        cat "$WORK/server.log" >&2
+        fail "the installed language server does not start"
+    fi
     if ! run_without_stdlib "$prefix/bin/seal" stdlib verify >"$WORK/verify.log" 2>&1; then
         cat "$WORK/verify.log" >&2
         fail "the installed binary cannot verify its standard library"
@@ -132,7 +137,7 @@ pass "bash syntax and executable bits"
 info "building the release binaries once"
 (
     cd -- "$ROOT"
-    cargo build --release --locked --bin seal --bin sealc
+    cargo build --release --locked --bin seal --bin sealc --bin seal-lsp
 )
 
 info "checking --dry-run"
@@ -143,6 +148,8 @@ dry_output=$("$INSTALLER" --prefix "$dry_prefix" --dry-run)
     || fail "--dry-run did not report that it wrote nothing"
 [[ $dry_output == *"$dry_prefix/bin/seal"* ]] \
     || fail "--dry-run did not list the binary destination"
+[[ $dry_output == *"$dry_prefix/bin/seal-lsp"* ]] \
+    || fail "--dry-run did not list the language-server destination"
 [[ $dry_output == *"$dry_prefix/lib/seal/stdlib/$LANGUAGE"* ]] \
     || fail "--dry-run did not list the standard-library destination"
 pass "--dry-run writes nothing and lists the plan"
@@ -186,7 +193,7 @@ after=$(find "$prefix" -mindepth 1 -printf '%P\n' | sort)
 stdlib_dirs=$(find "$prefix/lib/seal/stdlib" -mindepth 1 -maxdepth 1 -type d | wc -l)
 [[ $stdlib_dirs -eq 1 ]] || fail "the prefix contains more than one stdlib version"
 bin_count=$(find "$prefix/bin" -mindepth 1 -maxdepth 1 | wc -l)
-[[ $bin_count -eq 2 ]] || fail "the prefix bin directory has unexpected entries"
+[[ $bin_count -eq 3 ]] || fail "the prefix bin directory has unexpected entries"
 pass "a repeated install is idempotent"
 
 info "installing into a prefix with spaces"
