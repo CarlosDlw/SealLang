@@ -17,28 +17,32 @@ use seal_vfs::TextRange;
 use crate::{Diagnostic, Parse, Severity};
 
 /// Parses `text`, using `symbols` as the process-wide symbol table.
-pub(crate) fn parse_text(text: &Arc<str>, symbols: Arc<Interner>) -> Arc<Parse> {
+///
+/// The tree is built under `span_file`, which is the file's VFS id in the span
+/// space. Every span the parser produces carries it, so a later package
+/// lowering can tell the files apart and a diagnostic resolves back to the file
+/// the editor knows.
+pub(crate) fn parse_text(
+    span_file: seal_span::FileId,
+    text: &Arc<str>,
+    symbols: Arc<Interner>,
+) -> Arc<Parse> {
     let text_len = text.len() as u32;
-    let map = Arc::new(SourceMap::new());
-    let name = FileName::virtual_name("input.sl");
-    let Ok(file) = map.add_file(name, text.as_ref().to_owned()) else {
+    let Ok(source) = seal_span::SourceFile::with_id(
+        FileName::virtual_name("input.sl"),
+        text.as_ref().to_owned(),
+        span_file,
+    ) else {
         return Arc::new(Parse {
             ast: seal_ast::Ast::default(),
             diagnostics: Vec::new(),
             symbols,
             text_len,
-        });
-    };
-    let Some(source) = map.file(file) else {
-        return Arc::new(Parse {
-            ast: seal_ast::Ast::default(),
-            diagnostics: Vec::new(),
-            symbols,
-            text_len,
+            span_file,
         });
     };
     let recorder = Recording::default();
-    let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::clone(&map));
+    let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
     let lexed = seal_lexer::lex(&source, &dcx, &symbols);
     let ast = seal_parser::parse(&lexed, &dcx, &symbols);
     let diagnostics = recorder
@@ -51,14 +55,21 @@ pub(crate) fn parse_text(text: &Arc<str>, symbols: Arc<Interner>) -> Arc<Parse> 
         diagnostics,
         symbols,
         text_len,
+        span_file,
     })
 }
 
+/// Collects the diagnostics a computation emits.
+///
+/// Each computation builds its own recorder and drains it at the end, so
+/// diagnostics never leak from one query into another and a cached value owns
+/// exactly the diagnostics of the phase that produced it.
 #[derive(Clone, Default)]
-struct Recording(Arc<Mutex<Vec<CompilerDiagnostic>>>);
+pub(crate) struct Recording(Arc<Mutex<Vec<CompilerDiagnostic>>>);
 
 impl Recording {
-    fn take(&self) -> Vec<CompilerDiagnostic> {
+    /// Removes and returns every recorded diagnostic.
+    pub(crate) fn take(&self) -> Vec<CompilerDiagnostic> {
         let mut guard = self
             .0
             .lock()
@@ -77,7 +88,8 @@ impl Emitter for Recording {
     }
 }
 
-fn convert(diagnostic: &CompilerDiagnostic, text_len: u32) -> Diagnostic {
+/// Converts a compiler diagnostic into the editor-neutral value.
+pub(crate) fn convert(diagnostic: &CompilerDiagnostic, text_len: u32) -> Diagnostic {
     let severity = match diagnostic.level() {
         Level::Bug | Level::Fatal | Level::Error => Severity::Error,
         Level::Warning => Severity::Warning,
@@ -93,16 +105,24 @@ fn convert(diagnostic: &CompilerDiagnostic, text_len: u32) -> Diagnostic {
     }
 }
 
-fn primary_range(diagnostic: &CompilerDiagnostic, text_len: u32) -> TextRange {
+/// Returns the span of the diagnostic's primary label.
+///
+/// A diagnostic without a primary label still has a file: the first label is
+/// the best location it carries. A diagnostic with no labels at all has no
+/// location, and the caller picks the file it belongs to.
+pub(crate) fn primary_span(diagnostic: &CompilerDiagnostic) -> Option<seal_span::Span> {
     let labels = diagnostic.labels();
-    let label = labels
+    labels
         .iter()
         .find(|label| label.style == seal_diagnostics::LabelStyle::Primary)
-        .or_else(|| labels.first());
-    match label {
-        Some(label) => {
-            TextRange::new(label.span.lo().to_u32(), label.span.hi().to_u32()).clamp(text_len)
-        }
+        .or_else(|| labels.first())
+        .map(|label| label.span)
+}
+
+/// Returns the range of the diagnostic's primary label, clamped to the file.
+pub(crate) fn primary_range(diagnostic: &CompilerDiagnostic, text_len: u32) -> TextRange {
+    match primary_span(diagnostic) {
+        Some(span) => TextRange::new(span.lo().to_u32(), span.hi().to_u32()).clamp(text_len),
         None => TextRange::empty(0),
     }
 }

@@ -21,6 +21,12 @@ pub struct Parse {
     pub symbols: Arc<Interner>,
     /// The length of the parsed text in bytes.
     pub text_len: u32,
+    /// The span-space identity of the parsed file.
+    ///
+    /// It equals the file's VFS id, so every span in [`Parse::ast`] names the
+    /// file the editor knows. A package lowering uses it to separate the
+    /// files' diagnostics.
+    pub span_file: seal_span::FileId,
 }
 
 impl Parse {
@@ -44,6 +50,7 @@ impl std::fmt::Debug for Parse {
             .field("items", &self.ast.program().items().len())
             .field("diagnostics", &self.diagnostics.len())
             .field("text_len", &self.text_len)
+            .field("span_file", &self.span_file)
             .finish()
     }
 }

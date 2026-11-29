@@ -1,0 +1,197 @@
+//! The package semantic layer: header facts and located diagnostics.
+//!
+//! The compiler's header phase produces both a position-free value (module
+//! tree, scopes, imports) and a position-bearing one (diagnostics). The two are
+//! translated here and memoized together: one lowering of the whole plan feeds
+//! every package of the project, so asking for a second package never lowers
+//! the plan again.
+//!
+//! The facts are keyed by [`ModulePath`](seal_hir::ModulePath) and
+//! [`ItemKey`], never by `DefId` or `ModuleId`, so a body edit produces an
+//! equal value and salsa backdates it. Diagnostics keep the compiler's ranges,
+//! which belong to one revision's text; they are a separate public value, and
+//! no position-free query depends on them. Bodies are not part of this graph:
+//! a body keeps absolute spans and is recomputed when an edit moves it; see
+//! the crate documentation for the decision (D-G2.7).
+
+mod declaration;
+mod diagnostics;
+mod facts;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use seal_ast::Ast;
+use seal_diagnostics::DiagCtxt;
+use seal_span::SourceMap;
+use seal_ty::CAbiProperties;
+use seal_vfs::FileId;
+
+use crate::compiler::Recording;
+use crate::db::{Db, ProjectModel, parse_file, span_file};
+
+pub use declaration::{Declaration, ItemKey, ModuleScope, Namespace};
+pub use diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
+pub use facts::{FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
+
+use facts::SpanFiles;
+
+/// The header results of every package of one project.
+///
+/// A project's packages are lowered once, because the compiler lowers the whole
+/// plan to answer any of them. Each package keeps its own shared value, so a
+/// caller that asks for one package does not clone its facts or diagnostics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProjectFacts {
+    packages: Vec<PackageFacts>,
+}
+
+impl ProjectFacts {
+    /// Returns the results of `package`, when the project names it.
+    pub(crate) fn get(&self, package: usize) -> Option<&PackageFacts> {
+        self.packages.get(package)
+    }
+
+    /// Returns the number of packages with results.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.packages.len()
+    }
+}
+
+/// The header results of one package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PackageFacts {
+    pub(crate) facts: Arc<HeaderFacts>,
+    pub(crate) diagnostics: Arc<HeaderDiagnostics>,
+}
+
+impl PackageFacts {
+    fn empty(complete: bool) -> Self {
+        Self {
+            facts: Arc::new(HeaderFacts::empty(complete)),
+            diagnostics: Arc::new(HeaderDiagnostics::empty(complete)),
+        }
+    }
+}
+
+/// The header phase of one project, memoized per revision.
+///
+/// This is the only tracked query over the compiler. It reads the project model
+/// and every file's parse; a text edit re-runs it, and it backdates when the
+/// resulting values compare equal (a body edit does).
+#[salsa::tracked]
+pub(crate) fn project_facts(db: &dyn Db, project: ProjectModel) -> Arc<ProjectFacts> {
+    Arc::new(lower(db, project))
+}
+
+/// Lowers the header phase and translates both results for every package.
+fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
+    let model = project.model(db);
+    if model.packages.is_empty() {
+        return ProjectFacts::default();
+    }
+    // `Lowering` needs at least one unit. A project whose packages declare no
+    // file has no scope to answer, and skipping the compiler keeps it from
+    // panicking on an empty plan.
+    if model
+        .packages
+        .iter()
+        .all(|package| package.files.is_empty())
+    {
+        return ProjectFacts {
+            packages: model
+                .packages
+                .iter()
+                .map(|_| PackageFacts::empty(true))
+                .collect(),
+        };
+    }
+
+    let plan = model.to_plan(db.symbols());
+    let mut asts: Vec<(seal_span::FileId, Ast)> = Vec::new();
+    let mut span_files = Vec::new();
+    let mut lengths: BTreeMap<FileId, u32> = BTreeMap::new();
+    let mut owners: BTreeMap<FileId, usize> = BTreeMap::new();
+    for (index, package) in model.packages.iter().enumerate() {
+        for file in &package.files {
+            let span = span_file(file.file);
+            span_files.push((span, file.file));
+            let Some(input) = db.file(file.file) else {
+                // The project names a file the database does not have. Lowering
+                // a subset would describe a program the project never named, so
+                // every package degrades to `None` instead.
+                return ProjectFacts {
+                    packages: model
+                        .packages
+                        .iter()
+                        .map(|_| PackageFacts::empty(false))
+                        .collect(),
+                };
+            };
+            let parse = parse_file(db, input);
+            lengths.insert(file.file, parse.text_len);
+            owners.insert(file.file, index);
+            asts.push((span, parse.ast.clone()));
+        }
+    }
+
+    // A diagnostic without a location belongs to the primary package's entry
+    // point. A permissive model may not mark one, so fall back to the first file
+    // of the primary package and then to the first file of the project; the
+    // all-empty check above guarantees that at least one file exists.
+    let primary = model
+        .packages
+        .get(model.primary)
+        .and_then(|package| {
+            package
+                .files
+                .iter()
+                .find(|file| file.primary)
+                .or_else(|| package.files.first())
+        })
+        .or_else(|| {
+            model
+                .packages
+                .iter()
+                .flat_map(|package| package.files.iter())
+                .find(|file| file.primary)
+        })
+        .or_else(|| {
+            model
+                .packages
+                .iter()
+                .flat_map(|package| package.files.iter())
+                .next()
+        })
+        .map(|file| file.file)
+        .expect("at least one package has a file");
+    let files = SpanFiles::new(span_files, primary);
+
+    let recorder = Recording::default();
+    let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
+    let headers = seal_hir::lower_package_headers(
+        &plan,
+        &asts,
+        &dcx,
+        db.symbols().as_ref(),
+        CAbiProperties::default(),
+    );
+    let entries = diagnostics::locate(recorder.take(), &files, &lengths);
+    let diagnostics = diagnostics::group(entries, &owners, model.packages.len(), true);
+    let packages = model
+        .packages
+        .iter()
+        .enumerate()
+        .map(|(index, _)| PackageFacts {
+            facts: Arc::new(facts::build(headers.hir(), &files, index, true)),
+            diagnostics: Arc::new(diagnostics[index].clone()),
+        })
+        .collect();
+    drop(headers);
+
+    ProjectFacts { packages }
+}
+
+#[cfg(test)]
+mod tests;

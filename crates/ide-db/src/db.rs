@@ -2,10 +2,24 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use salsa::{Durability, Setter};
-use seal_symbol::Interner;
+use seal_index::Idx;
+use seal_symbol::{Interner, Symbol};
 use seal_vfs::FileId;
 
+use crate::project::{Project, ProjectError};
+use crate::semantic::{HeaderDiagnostics, HeaderFacts};
 use crate::{Parse, compiler};
+
+/// Returns the span-space id of a VFS file.
+///
+/// The analysis uses one file identity everywhere: the VFS id, which is stable
+/// for the process, is also the id the compiler's spans carry. Parsing a file
+/// with this id is what makes a diagnostic's span resolve back to the file the
+/// editor knows, without a side table that could desynchronize.
+#[inline]
+pub fn span_file(file: FileId) -> seal_span::FileId {
+    seal_span::FileId::from_usize(file.as_usize())
+}
 
 #[allow(missing_docs)]
 pub(crate) mod input {
@@ -19,6 +33,13 @@ pub(crate) mod input {
     /// writes when [`seal_vfs::ChangedFile::text_changed`] is set.
     #[salsa::input]
     pub struct FileText {
+        /// The span-space identity of the file, fixed at creation.
+        ///
+        /// It equals the file's VFS id (see [`span_file`]). Changing it would
+        /// move every span the file ever produced, so the input exposes a
+        /// setter only because salsa generates one; the database never calls
+        /// it.
+        pub span_file: seal_span::FileId,
         /// The effective text of the file.
         #[returns(ref)]
         pub text: Arc<str>,
@@ -26,6 +47,14 @@ pub(crate) mod input {
 }
 
 pub use input::FileText;
+
+/// The project model, as a salsa input.
+#[salsa::input]
+pub(crate) struct ProjectModel {
+    /// The packages, files, and configuration the analysis lowers.
+    #[returns(ref)]
+    pub(crate) model: Arc<Project>,
+}
 
 /// The analysis database interface shared by every query.
 ///
@@ -40,6 +69,13 @@ pub trait Db: salsa::Database {
     /// identifier equality cheap and does not weaken incrementality, because
     /// the table is only appended to.
     fn symbols(&self) -> &Arc<Interner>;
+
+    /// Returns the input of a file, when the database has one.
+    ///
+    /// Queries that span a package need the input of every file the project
+    /// model names. A file the database does not know is not an error: the
+    /// project model may be newer than the loaded files, so callers degrade.
+    fn file(&self, file: FileId) -> Option<FileText>;
 }
 
 /// The language server's analysis database.
@@ -51,6 +87,7 @@ pub trait Db: salsa::Database {
 pub struct RootDatabase {
     storage: salsa::Storage<Self>,
     files: HashMap<FileId, FileText>,
+    project: Option<ProjectModel>,
     symbols: Arc<Interner>,
 }
 
@@ -62,6 +99,10 @@ impl Db for RootDatabase {
     fn symbols(&self) -> &Arc<Interner> {
         &self.symbols
     }
+
+    fn file(&self, file: FileId) -> Option<FileText> {
+        self.files.get(&file).copied()
+    }
 }
 
 /// Parses one file.
@@ -72,7 +113,7 @@ impl Db for RootDatabase {
 #[salsa::tracked(no_eq, returns(clone))]
 pub(crate) fn parse_file(db: &dyn Db, file: FileText) -> Arc<Parse> {
     salsa::Database::unwind_if_revision_cancelled(db);
-    compiler::parse_text(file.text(db), Arc::clone(db.symbols()))
+    compiler::parse_text(*file.span_file(db), file.text(db), Arc::clone(db.symbols()))
 }
 
 impl RootDatabase {
@@ -94,7 +135,7 @@ impl RootDatabase {
                 false
             }
             None => {
-                let input = FileText::builder(text)
+                let input = FileText::builder(span_file(file), text)
                     .durability(Durability::LOW)
                     .new(self);
                 self.files.insert(file, input);
@@ -132,6 +173,86 @@ impl RootDatabase {
     /// Returns the number of files with an input.
     pub fn file_count(&self) -> usize {
         self.files.len()
+    }
+
+    /// Returns the project model the analysis lowers.
+    pub fn project(&self) -> Option<&Project> {
+        self.project.map(|input| input.model(self).as_ref())
+    }
+
+    /// Returns the input handle of the project model.
+    ///
+    /// Queries take the input, not the value: reading it inside the query is
+    /// what records the dependency on the model.
+    pub(crate) fn project_input(&self) -> Option<ProjectModel> {
+        self.project
+    }
+
+    /// Installs a project model.
+    ///
+    /// Returns `true` when the model changed and a revision started. The model
+    /// is validated first: an invalid one leaves the previous model in place
+    /// and returns the reason, so a broken workspace configuration cannot make
+    /// later queries lower an impossible plan.
+    pub fn set_project(&mut self, project: Project) -> Result<bool, ProjectError> {
+        project.validate()?;
+        match self.project {
+            Some(input) => {
+                if input.model(self).as_ref() == &project {
+                    return Ok(false);
+                }
+                input
+                    .set_model(self)
+                    .with_durability(Durability::MEDIUM)
+                    .to(Arc::new(project));
+                Ok(true)
+            }
+            None => {
+                let input = ProjectModel::builder(Arc::new(project))
+                    .durability(Durability::MEDIUM)
+                    .new(self);
+                self.project = Some(input);
+                Ok(true)
+            }
+        }
+    }
+
+    /// Returns the position-free facts of a package's header phase.
+    ///
+    /// Returns `None` when the database has no project, the index is out of
+    /// range, or the project names a file the database does not have. A caller
+    /// then degrades to an empty answer instead of lowering a partial package.
+    pub fn package_facts(&self, package: usize) -> Option<Arc<HeaderFacts>> {
+        let project = self.project_input()?;
+        if package >= project.model(self).packages.len() {
+            return None;
+        }
+        let results = crate::semantic::project_facts(self, project);
+        let facts = results.get(package)?;
+        facts.facts.is_complete().then(|| Arc::clone(&facts.facts))
+    }
+
+    /// Returns the header diagnostics of a package.
+    ///
+    /// The value is recomputed when the package's text changes and backdates
+    /// when the recomputation produces the same diagnostics. `None` has the
+    /// same meaning as in [`RootDatabase::package_facts`].
+    pub fn header_diagnostics(&self, package: usize) -> Option<Arc<HeaderDiagnostics>> {
+        let project = self.project_input()?;
+        if package >= project.model(self).packages.len() {
+            return None;
+        }
+        let results = crate::semantic::project_facts(self, project);
+        let package = results.get(package)?;
+        package
+            .diagnostics
+            .is_complete()
+            .then(|| Arc::clone(&package.diagnostics))
+    }
+
+    /// Returns the text of an interned symbol.
+    pub fn symbol_name(&self, symbol: Symbol) -> &'static str {
+        self.symbols.resolve(symbol)
     }
 
     /// Unwinds with [`salsa::Cancelled`] when a newer revision started.

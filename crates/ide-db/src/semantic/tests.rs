@@ -1,0 +1,528 @@
+//! Tests for the package semantic layer.
+
+use std::cell::Cell;
+use std::sync::Arc;
+
+use seal_def::{DefKind, Visibility};
+use seal_hir::ModulePath;
+use seal_vfs::{Change, ChangeBatch, FileId, FileState, Vfs, VfsPath};
+
+use crate::db::ProjectModel;
+use crate::project::{Dependency, Package, PackageFile, Project};
+use crate::{Db, Namespace, RootDatabase};
+
+thread_local! {
+    static DEPENDENT_RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A query that only observes the shape of the package facts.
+///
+/// Salsa re-executes it only when `package_facts` produces a different value,
+/// which is exactly the backdating property the position-free value must have.
+#[salsa::tracked]
+fn dependent_module_count(db: &dyn Db, project: ProjectModel, package: usize) -> usize {
+    DEPENDENT_RUNS.with(|runs| runs.set(runs.get() + 1));
+    super::project_facts(db, project)
+        .get(package)
+        .map_or(0, |facts| facts.facts.modules().len())
+}
+
+/// Runs the dependent query for the installed project.
+fn dependent_modules(db: &RootDatabase) -> usize {
+    let input = db.project_input().expect("the project is installed");
+    *dependent_module_count(db, input, 0)
+}
+
+/// Allocates `count` VFS files and returns their ids.
+fn allocate(count: usize) -> Vec<FileId> {
+    let mut batch = ChangeBatch::new();
+    for index in 0..count {
+        let path = VfsPath::parse(format!("/ws/file{index}.sl")).expect("path parses");
+        batch.push(Change::SetFile {
+            path,
+            state: FileState::Absent,
+        });
+    }
+    Vfs::new()
+        .apply(&batch)
+        .changed
+        .into_iter()
+        .map(|file| file.id)
+        .collect()
+}
+
+/// Builds a one-package project over `files`.
+fn project(files: &[FileId]) -> Project {
+    Project {
+        packages: vec![Package {
+            name: "main".to_owned(),
+            edition: seal_version::Edition::CURRENT,
+            files: files
+                .iter()
+                .enumerate()
+                .map(|(index, file)| PackageFile {
+                    file: *file,
+                    primary: index == 0,
+                })
+                .collect(),
+            exposed: vec![Vec::new()],
+            dependencies: Vec::new(),
+            cfg: seal_hir::CfgEnvironment::default(),
+            prelude: None,
+        }],
+        primary: 0,
+    }
+}
+
+/// Creates a database with one file per text and the matching project.
+fn setup(texts: &[&str]) -> (RootDatabase, Vec<FileId>) {
+    let files = allocate(texts.len());
+    let mut db = RootDatabase::new();
+    for (file, text) in files.iter().zip(texts) {
+        db.set_file_text(*file, Arc::from(*text));
+    }
+    db.set_project(project(&files))
+        .expect("the project is valid");
+    (db, files)
+}
+
+/// Returns the module path named by `segments`.
+fn path(db: &RootDatabase, segments: &[&str]) -> ModulePath {
+    ModulePath::new(
+        segments
+            .iter()
+            .map(|segment| db.symbols().intern(segment))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_single_file_package_has_a_root_scope() {
+    let (db, files) = setup(&["public func answer() -> i32 { 42 }\n"]);
+    let facts = db.package_facts(0).expect("the package lowers");
+    let root = ModulePath::root();
+    assert_eq!(facts.file_module(files[0]), Some(&root));
+    let scope = facts.scope(&root).expect("the root declares a function");
+    let answer = db.symbols().intern("answer");
+    let declaration = scope
+        .get(Namespace::Value, answer)
+        .expect("answer is a value");
+    assert_eq!(declaration.kind, DefKind::Function);
+    assert_eq!(declaration.visibility, Visibility::Public);
+    assert_eq!(declaration.key.file, files[0]);
+    assert_eq!(declaration.key.ordinal, 0);
+    assert_eq!(declaration.key.name, answer);
+}
+
+#[test]
+fn two_files_declare_modules_under_one_parent() {
+    let (db, files) = setup(&[
+        "module geometry::shapes;\n\
+         public struct Point { x: i32 }\n\
+         public func area(point: Point) -> i32 { 1 }\n",
+        "module geometry::sizes;\npublic const SIZE: i32 = 1;\n",
+    ]);
+    let facts = db.package_facts(0).expect("the package lowers");
+    let shapes = path(&db, &["geometry", "shapes"]);
+    let sizes = path(&db, &["geometry", "sizes"]);
+    let geometry = path(&db, &["geometry"]);
+
+    assert_eq!(facts.file_module(files[0]), Some(&shapes));
+    assert_eq!(facts.file_module(files[1]), Some(&sizes));
+
+    let scope = facts.scope(&shapes).expect("shapes declares items");
+    let point = db.symbols().intern("Point");
+    let area = db.symbols().intern("area");
+    assert_eq!(scope.len(), 2);
+    assert_eq!(
+        scope.get(Namespace::Type, point).map(|item| item.kind),
+        Some(DefKind::Struct)
+    );
+    assert_eq!(
+        scope.get(Namespace::Value, area).map(|item| item.kind),
+        Some(DefKind::Function)
+    );
+
+    let sizes_scope = facts.scope(&sizes).expect("sizes declares a constant");
+    let size = db.symbols().intern("SIZE");
+    assert_eq!(
+        sizes_scope
+            .get(Namespace::Value, size)
+            .map(|item| item.kind),
+        Some(DefKind::Const)
+    );
+
+    assert!(
+        facts.scope(&geometry).is_none(),
+        "the parent declares nothing"
+    );
+    let modules: Vec<&ModulePath> = facts.modules().iter().map(|module| &module.path).collect();
+    assert_eq!(modules.len(), 4, "root, geometry, and two leaves");
+    assert!(modules.contains(&&ModulePath::root()));
+    assert!(modules.contains(&&geometry));
+    let shapes_facts = facts
+        .modules()
+        .iter()
+        .find(|module| module.path == shapes)
+        .expect("shapes is a module");
+    assert_eq!(shapes_facts.files, vec![files[0]]);
+}
+
+#[test]
+fn a_file_without_a_module_declaration_belongs_to_the_root() {
+    let (db, files) = setup(&["func main() {}\n"]);
+    let facts = db.package_facts(0).expect("the package lowers");
+    assert_eq!(facts.file_module(files[0]), Some(&ModulePath::root()));
+    assert!(facts.scope(&ModulePath::root()).is_some());
+}
+
+#[test]
+fn an_empty_package_has_no_facts_and_is_complete() {
+    let mut db = RootDatabase::new();
+    let mut project = project(&[]);
+    project.packages[0].files.clear();
+    db.set_project(project).expect("the project is valid");
+    let facts = db.package_facts(0).expect("an empty package is answerable");
+    assert!(facts.is_complete());
+    assert!(facts.modules().is_empty());
+    assert!(facts.scopes().next().is_none());
+}
+
+#[test]
+fn a_project_without_a_primary_file_still_answers() {
+    let (mut db, files) = setup(&["func main() {}\n"]);
+    let mut model = project(&files);
+    model.packages[0].files[0].primary = false;
+    db.set_project(model).expect("the project is valid");
+    assert!(db.package_facts(0).is_some());
+    assert!(db.header_diagnostics(0).is_some());
+}
+
+#[test]
+fn a_missing_file_degrades_to_none() {
+    let files = allocate(2);
+    let mut db = RootDatabase::new();
+    db.set_file_text(files[0], Arc::from("func main() {}\n"));
+    db.set_project(project(&files))
+        .expect("the project is valid");
+    assert!(db.package_facts(0).is_none());
+    assert!(db.header_diagnostics(0).is_none());
+}
+
+#[test]
+fn a_database_without_a_project_answers_nothing() {
+    let db = RootDatabase::new();
+    assert!(db.package_facts(0).is_none());
+    assert!(db.header_diagnostics(0).is_none());
+    assert!(db.project().is_none());
+}
+
+#[test]
+fn an_invalid_project_keeps_the_previous_model() {
+    let (mut db, files) = setup(&["func main() {}\n"]);
+    let before = db.project().cloned().expect("a project is installed");
+    let invalid = Project {
+        packages: Vec::new(),
+        primary: 0,
+    };
+    assert_eq!(db.set_project(invalid), Err(crate::ProjectError::Empty));
+    assert_eq!(db.project(), Some(&before));
+    assert!(db.package_facts(0).is_some());
+
+    let mut out_of_range = project(&files);
+    out_of_range.primary = 4;
+    assert!(db.set_project(out_of_range).is_err());
+    assert_eq!(db.project(), Some(&before));
+}
+
+#[test]
+fn an_equal_project_starts_no_revision() {
+    let (mut db, files) = setup(&["func main() {}\n"]);
+    let model = project(&files);
+    assert_eq!(db.set_project(model.clone()), Ok(false));
+    let mut changed = model;
+    changed.packages[0].name = "other".to_owned();
+    assert_eq!(db.set_project(changed), Ok(true));
+}
+
+#[test]
+fn a_body_edit_keeps_the_facts_equal() {
+    let (mut db, files) = setup(&["public func answer() -> i32 { 42 }\n"]);
+    DEPENDENT_RUNS.with(|runs| runs.set(0));
+    let before = db.package_facts(0).expect("the package lowers");
+    let count = dependent_modules(&db);
+    assert_eq!(DEPENDENT_RUNS.with(Cell::get), 1);
+    db.set_file_text(
+        files[0],
+        Arc::from("public func answer() -> i32 { 1 + 2 }\n"),
+    );
+    let after = db.package_facts(0).expect("the package lowers");
+    assert_eq!(before, after);
+    assert_eq!(dependent_modules(&db), count);
+    assert_eq!(DEPENDENT_RUNS.with(Cell::get), 1);
+}
+
+#[test]
+fn a_rename_changes_the_facts() {
+    let (mut db, files) = setup(&["func answer() -> i32 { 42 }\n"]);
+    let before = db.package_facts(0).expect("the package lowers");
+    db.set_file_text(files[0], Arc::from("func renamed() -> i32 { 42 }\n"));
+    let after = db.package_facts(0).expect("the package lowers");
+    assert_ne!(before, after);
+}
+
+#[test]
+fn a_visibility_change_changes_the_facts() {
+    let (mut db, files) = setup(&["func answer() -> i32 { 42 }\n"]);
+    let before = db.package_facts(0).expect("the package lowers");
+    db.set_file_text(files[0], Arc::from("public func answer() -> i32 { 42 }\n"));
+    let after = db.package_facts(0).expect("the package lowers");
+    assert_ne!(before, after);
+}
+
+#[test]
+fn an_item_insertion_changes_the_facts() {
+    let (mut db, files) = setup(&["func first() {}\n"]);
+    let before = db.package_facts(0).expect("the package lowers");
+    db.set_file_text(files[0], Arc::from("func first() {}\nfunc second() {}\n"));
+    let after = db.package_facts(0).expect("the package lowers");
+    assert_ne!(before, after);
+    let root = ModulePath::root();
+    let second = db.symbols().intern("second");
+    assert!(
+        after
+            .scope(&root)
+            .and_then(|scope| scope.get(Namespace::Value, second))
+            .is_some()
+    );
+}
+
+#[test]
+fn imports_are_resolved_and_position_free() {
+    let (db, files) = setup(&[
+        "module app;\ninternal func present() {}\n",
+        "module util;\nuse app::present;\n",
+    ]);
+    let facts = db.package_facts(0).expect("the package lowers");
+    let imports = facts.imports(files[1]).expect("util imports present");
+    let present = db.symbols().intern("present");
+    let binding = imports.get(present).expect("the binding exists");
+    let crate::Imported::Item { namespace, key } = &binding.target else {
+        panic!("a function import names an item");
+    };
+    assert_eq!(*namespace, Namespace::Value);
+    assert_eq!(key.file, files[0]);
+    assert_eq!(key.name, present);
+    assert_eq!(binding.visibility, Visibility::Internal);
+
+    // The import table is part of the facts: removing it changes the value.
+    let mut db = db;
+    db.set_file_text(files[1], Arc::from("module util;\n"));
+    let after = db.package_facts(0).expect("the package lowers");
+    assert!(
+        after
+            .imports(files[1])
+            .is_none_or(|imports| imports.is_empty())
+    );
+    assert_ne!(facts, after);
+}
+
+#[test]
+fn the_analysis_agrees_with_the_compiler_module_scopes() {
+    let (db, files) = setup(&[
+        "module geometry::shapes;\n\
+         public struct Point { x: i32 }\n\
+         public func area(point: Point) -> i32 { 1 }\n",
+        "module geometry::sizes;\npublic const SIZE: i32 = 1;\n",
+    ]);
+    let facts = db.package_facts(0).expect("the package lowers");
+    let interner = db.symbols();
+    let plan = db.project().expect("a project").to_plan(interner);
+    let asts: Vec<(seal_span::FileId, seal_ast::Ast)> = files
+        .iter()
+        .map(|file| {
+            let parse = db.parse(*file).expect("the file has an input");
+            (crate::span_file(*file), parse.ast.clone())
+        })
+        .collect();
+    let recorder = crate::compiler::Recording::default();
+    let dcx = seal_diagnostics::DiagCtxt::new(
+        Box::new(recorder.clone()),
+        Arc::new(seal_span::SourceMap::new()),
+    );
+    let hir = seal_hir::lower_package(
+        &plan,
+        &asts,
+        &dcx,
+        interner,
+        seal_ty::CAbiProperties::default(),
+    );
+
+    for module in hir.modules().iter() {
+        if module.package != hir.primary_package() {
+            continue;
+        }
+        let Some(compiler_scope) = hir.module_scope(module.id) else {
+            assert!(
+                facts.scope(&module.path).is_none(),
+                "a module without a compiler scope has no facts"
+            );
+            continue;
+        };
+        let scope = facts
+            .scope(&module.path)
+            .expect("every module with declarations is in the facts");
+        for namespace in [
+            Namespace::Value,
+            Namespace::Type,
+            Namespace::Trait,
+            Namespace::Macro,
+        ] {
+            for (name, def) in compiler_scope.names(namespace) {
+                let declaration = scope
+                    .get(namespace, name)
+                    .unwrap_or_else(|| panic!("the facts mirror {name:?}"));
+                let data = hir.definitions().get(def);
+                assert_eq!(declaration.kind, data.kind);
+                assert_eq!(declaration.visibility, data.visibility);
+                assert_eq!(declaration.key.name, data.name);
+            }
+            assert_eq!(
+                scope.names(namespace).len(),
+                compiler_scope.names(namespace).count()
+            );
+        }
+    }
+}
+
+#[test]
+fn every_package_of_the_project_answers_separately() {
+    let files = allocate(2);
+    let mut db = RootDatabase::new();
+    db.set_file_text(
+        files[0],
+        Arc::from("public func dep_value() -> i32 { 1 }\n"),
+    );
+    db.set_file_text(
+        files[1],
+        Arc::from("module app;\nuse dep::dep_value;\npublic func call() -> i32 { dep_value() }\n"),
+    );
+
+    let mut model = project(&files[..1]);
+    model.packages[0].name = "dep".to_owned();
+    model.packages[0].exposed = vec![Vec::new()];
+    let mut main = project(&files[1..]).packages.remove(0);
+    main.name = "main".to_owned();
+    main.exposed = Vec::new();
+    main.dependencies = vec![Dependency {
+        alias: "dep".to_owned(),
+        package: 0,
+    }];
+    model.packages.push(main);
+    model.primary = 1;
+    db.set_project(model).expect("the project is valid");
+
+    let dep = db.package_facts(0).expect("the dependency lowers");
+    let dep_value = db.symbols().intern("dep_value");
+    assert!(
+        dep.scope(&ModulePath::root())
+            .and_then(|scope| scope.get(Namespace::Value, dep_value))
+            .is_some()
+    );
+
+    let main = db.package_facts(1).expect("the main package lowers");
+    let app = path(&db, &["app"]);
+    let call = db.symbols().intern("call");
+    assert!(
+        main.scope(&app)
+            .and_then(|scope| scope.get(Namespace::Value, call))
+            .is_some()
+    );
+    let imports = main.imports(files[1]).expect("main imports the dependency");
+    let binding = imports.get(dep_value).expect("the binding exists");
+    let crate::Imported::Item { key, .. } = &binding.target else {
+        panic!("the binding names an item");
+    };
+    assert_eq!(key.file, files[0], "the target lives in the dependency");
+
+    let input = db.project_input().expect("the project is installed");
+    assert_eq!(super::project_facts(&db, input).len(), 2);
+    assert!(
+        db.header_diagnostics(0)
+            .expect("the dependency lowers")
+            .is_empty()
+    );
+    assert!(
+        db.header_diagnostics(1)
+            .expect("the main package lowers")
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_import_error_is_located_in_the_importing_file() {
+    let (db, files) = setup(&[
+        "module app;\ninternal func present() {}\n",
+        "module util;\nuse app::missing;\n",
+    ]);
+    let diagnostics = db.header_diagnostics(0).expect("the package lowers");
+    let error = diagnostics
+        .for_file(files[1])
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("E2073"))
+        .expect("the missing item is reported in the importing file");
+    assert!(error.message.contains("missing"));
+    assert!(error.range.start < error.range.end);
+    let text_len = db.text(files[1]).expect("text").len() as u32;
+    assert!(error.range.end <= text_len);
+    assert!(diagnostics.for_file(files[0]).next().is_none());
+}
+
+#[test]
+fn a_duplicate_item_is_located_in_the_declaring_file() {
+    let (db, files) = setup(&["func same() {}\nfunc same() {}\n"]);
+    let diagnostics = db.header_diagnostics(0).expect("the package lowers");
+    let error = diagnostics
+        .for_file(files[0])
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("E2001"))
+        .expect("the duplicate is reported");
+    assert!(error.message.contains("same"));
+}
+
+#[test]
+fn a_clean_package_has_no_header_diagnostics() {
+    let (db, _) = setup(&[
+        "module app;\npublic func present() {}\n",
+        "module util;\nuse app::present;\n",
+    ]);
+    let diagnostics = db.header_diagnostics(0).expect("the package lowers");
+    assert!(diagnostics.is_empty(), "{:?}", diagnostics.entries());
+}
+
+#[test]
+fn broken_source_does_not_panic_the_header_phase() {
+    let (mut db, files) = setup(&["func main() {}\n"]);
+    db.set_file_text(files[0], Arc::from("func calculate("));
+    // The parse already reports the syntax errors; the header phase must still
+    // answer, with whatever the parser recovered.
+    assert!(
+        db.parse(files[0])
+            .is_some_and(|parse| !parse.diagnostics.is_empty())
+    );
+    let _ = db.package_facts(0).expect("the package lowers");
+    let _ = db.header_diagnostics(0).expect("the package lowers");
+}
+
+#[test]
+fn a_body_edit_keeps_the_diagnostics_equal() {
+    let (mut db, files) = setup(&[
+        "module app;\ninternal func present() {}\n",
+        "module util;\nuse app::missing;\n",
+    ]);
+    let before = db.header_diagnostics(0).expect("the package lowers");
+    db.set_file_text(
+        files[0],
+        Arc::from("module app;\ninternal func present() { let x = 1; }\n"),
+    );
+    let after = db.header_diagnostics(0).expect("the package lowers");
+    assert_eq!(before, after);
+}

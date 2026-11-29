@@ -2031,11 +2031,16 @@ version = "0.1.0"
 dependencies = [
  "salsa",
  "seal-ast",
+ "seal-def",
  "seal-diagnostics",
+ "seal-hir",
+ "seal-index",
  "seal-lexer",
  "seal-parser",
  "seal-span",
  "seal-symbol",
+ "seal-ty",
+ "seal-version",
  "seal-vfs",
 ]
 

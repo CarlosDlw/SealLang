@@ -1,0 +1,426 @@
+//! The position-free facts of a package's header phase.
+//!
+//! The header phase of `seal-hir` produces the module tree, the imports, the
+//! signatures, and one `ModuleScope` per module. The analysis consumes that
+//! value and translates it into data that survives a revision: module paths,
+//! file membership, declarations keyed by [`ItemKey`], and resolved imports.
+//! No span, `DefId`, `ModuleId`, or `TyId` crosses the boundary, because all of
+//! them are tied to the lowering that produced them.
+//!
+//! Equality is the invalidation contract. If an edit changes only a body, the
+//! facts compare equal and salsa backdates them, so every consumer of the module
+//! scopes stays valid. If an edit changes a name, a kind, a visibility, a module
+//! declaration, or an import, the facts differ and the consumers re-run.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use seal_def::{DefId, DefKind, PackageId};
+use seal_hir::{Hir, ImportTarget, ModulePath, Namespace};
+use seal_index::Idx;
+use seal_symbol::Symbol;
+use seal_vfs::FileId;
+
+use super::{Declaration, ItemKey, ModuleScope};
+
+/// The module each file belongs to and the declarations of every module of
+/// one package.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeaderFacts {
+    modules: Vec<ModuleFacts>,
+    file_modules: BTreeMap<FileId, ModulePath>,
+    scopes: BTreeMap<ModulePath, ModuleScope>,
+    imports: BTreeMap<FileId, FileImports>,
+    complete: bool,
+}
+
+/// One module of the package tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleFacts {
+    /// The absolute path of the module inside its package.
+    pub path: ModulePath,
+    /// Whether the module is part of the package's public API.
+    pub exposed: bool,
+    /// The files that contribute items to the module, sorted by file id.
+    pub files: Vec<FileId>,
+}
+
+/// A module named across package boundaries.
+///
+/// Module paths are package-relative, so an import of a dependency's module
+/// needs both values to name one module.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ModuleRef {
+    /// The index of the package that declares the module.
+    pub package: usize,
+    /// The path inside that package.
+    pub path: ModulePath,
+}
+
+/// What one import brings into a file's scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Imported {
+    /// A module, usable as the first segment of a path.
+    Module(ModuleRef),
+    /// One item of a module.
+    Item {
+        /// The namespace the name occupies.
+        namespace: Namespace,
+        /// The stable identity of the item.
+        key: ItemKey,
+    },
+    /// One enum variant, imported as a value.
+    Variant {
+        /// The stable identity of the enum.
+        enum_key: ItemKey,
+        /// The variant's declared name.
+        variant: Symbol,
+    },
+}
+
+/// One resolved import binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    /// The local name the binding introduces.
+    pub name: Symbol,
+    /// What the name denotes.
+    pub target: Imported,
+    /// The visibility written on the import.
+    pub visibility: seal_def::Visibility,
+}
+
+/// The imports of one file, in name order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileImports {
+    bindings: Vec<Import>,
+}
+
+impl FileImports {
+    /// Returns every binding in name order.
+    pub fn bindings(&self) -> &[Import] {
+        &self.bindings
+    }
+
+    /// Returns the binding for `name`, when the file imports it.
+    pub fn get(&self, name: Symbol) -> Option<&Import> {
+        self.bindings
+            .binary_search_by_key(&name, |binding| binding.name)
+            .ok()
+            .map(|index| &self.bindings[index])
+    }
+
+    /// Returns the number of bindings.
+    pub fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
+    /// Returns whether the file imports nothing.
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+}
+
+impl HeaderFacts {
+    /// Creates facts with no modules, used when a package cannot be lowered.
+    pub(crate) fn empty(complete: bool) -> Self {
+        Self {
+            modules: Vec::new(),
+            file_modules: BTreeMap::new(),
+            scopes: BTreeMap::new(),
+            imports: BTreeMap::new(),
+            complete,
+        }
+    }
+
+    /// Returns whether every file the project names had an input.
+    ///
+    /// A partial package is not lowered: the facts of a package that is missing
+    /// a file would describe a program the project never named. The database
+    /// method returns `None` instead of these facts.
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Returns every module, in path order.
+    pub fn modules(&self) -> &[ModuleFacts] {
+        &self.modules
+    }
+
+    /// Returns the module `file` contributes to, when the file is part of the
+    /// package.
+    pub fn file_module(&self, file: FileId) -> Option<&ModulePath> {
+        self.file_modules.get(&file)
+    }
+
+    /// Returns the imports of `file`, when it has an input and belongs to the
+    /// package.
+    pub fn imports(&self, file: FileId) -> Option<&FileImports> {
+        self.imports.get(&file)
+    }
+
+    /// Returns the declarations of `module`, when it declares anything.
+    ///
+    /// A module with no declarations has no entry, so "no scope" and "empty
+    /// scope" stay distinguishable.
+    pub fn scope(&self, module: &ModulePath) -> Option<&ModuleScope> {
+        self.scopes.get(module)
+    }
+
+    /// Returns every module that declares at least one name, in path order.
+    pub fn scopes(&self) -> impl Iterator<Item = (&ModulePath, &ModuleScope)> + '_ {
+        self.scopes.iter()
+    }
+}
+
+/// The span file ids of one package plan and the file each one denotes.
+///
+/// The analysis uses the VFS id as the span id (D-G2.1), so this is a lookup
+/// from the numeric id to the VFS handle. Every span a lowering produces names
+/// one of these files; a span that does not is a compiler bug, and the release
+/// path keeps answering with the primary file rather than panicking.
+#[derive(Clone, Debug)]
+pub(crate) struct SpanFiles {
+    by_span: BTreeMap<usize, FileId>,
+    primary: FileId,
+}
+
+impl SpanFiles {
+    pub(crate) fn new(
+        files: impl IntoIterator<Item = (seal_span::FileId, FileId)>,
+        primary: FileId,
+    ) -> Self {
+        let by_span = files
+            .into_iter()
+            .map(|(span, file)| (span.as_usize(), file))
+            .collect();
+        Self { by_span, primary }
+    }
+
+    /// Returns the file a diagnostic without a location belongs to.
+    pub(crate) fn primary(&self) -> FileId {
+        self.primary
+    }
+
+    /// Returns the VFS file a span names.
+    pub(crate) fn get(&self, span: seal_span::FileId) -> FileId {
+        match self.by_span.get(&span.as_usize()) {
+            Some(file) => *file,
+            None => {
+                debug_assert!(
+                    false,
+                    "a lowering produced a span in file {span:?}, which the plan does not name"
+                );
+                self.primary
+            }
+        }
+    }
+}
+
+/// Translates a lowered tree into position-free header facts for one package.
+///
+/// The plan may carry dependency packages, and two packages can declare the
+/// same module path (both have a root). The facts are therefore scoped to
+/// `package`: only its modules, files, and scopes enter the value, so a path
+/// names exactly one module. An import may still name a dependency's item; its
+/// target is a key, which carries the file and is unique across the plan.
+pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool) -> HeaderFacts {
+    let owner = PackageId::from_usize(package);
+    let keys = collect_keys(hir, files);
+
+    let mut file_modules = BTreeMap::new();
+    let mut module_files: HashMap<ModulePath, Vec<FileId>> = HashMap::new();
+    for span_file in hir.source_files() {
+        let Some(module) = hir.module_of_file(span_file) else {
+            continue;
+        };
+        if hir.module(module).package != owner {
+            continue;
+        }
+        let path = hir.module(module).path.clone();
+        let file = files.get(span_file);
+        module_files.entry(path.clone()).or_default().push(file);
+        file_modules.insert(file, path);
+    }
+
+    let mut modules: Vec<ModuleFacts> = hir
+        .modules()
+        .iter()
+        .filter(|module| module.package == owner)
+        .map(|module| ModuleFacts {
+            path: module.path.clone(),
+            exposed: module.exposed,
+            files: module_files.remove(&module.path).unwrap_or_default(),
+        })
+        .collect();
+    modules.sort_by(|left, right| left.path.cmp(&right.path));
+
+    let scopes = translate_scopes(hir, owner, &keys);
+    let imports = collect_imports(hir, owner, files, &keys);
+    HeaderFacts {
+        modules,
+        file_modules,
+        scopes,
+        imports,
+        complete,
+    }
+}
+
+/// Assigns one `ItemKey` to every declaration that appears in a module scope.
+///
+/// Keys are assigned in definition order, which is the order the compiler
+/// created the declarations. The ordinal counts same-named declarations of one
+/// kind in one file, so an unrelated insertion moves no key. Keys are collected
+/// for every package: an import of a dependency's item still needs one.
+fn collect_keys(hir: &Hir, files: &SpanFiles) -> HashMap<DefId, ItemKey> {
+    let mut declared = HashSet::new();
+    for (_, scope) in hir.module_scopes() {
+        for namespace in NAMESPACES {
+            for (_, def) in scope.names(namespace) {
+                declared.insert(def);
+            }
+        }
+    }
+
+    let mut ordinals: HashMap<(FileId, DefKind, Symbol), u32> = HashMap::new();
+    let mut keys = HashMap::new();
+    for (def, data) in hir.definitions().iter_enumerated() {
+        if !declared.contains(&def) {
+            continue;
+        }
+        let file = files.get(data.span.file());
+        let ordinal = ordinals.entry((file, data.kind, data.name)).or_insert(0);
+        keys.insert(
+            def,
+            ItemKey {
+                file,
+                kind: data.kind,
+                name: data.name,
+                ordinal: *ordinal,
+            },
+        );
+        *ordinal += 1;
+    }
+    keys
+}
+
+/// Translates every module scope of `owner`, keyed by module path.
+fn translate_scopes(
+    hir: &Hir,
+    owner: PackageId,
+    keys: &HashMap<DefId, ItemKey>,
+) -> BTreeMap<ModulePath, ModuleScope> {
+    let mut scopes = BTreeMap::new();
+    for (module, scope) in hir.module_scopes() {
+        if hir.module(module).package != owner {
+            continue;
+        }
+        let mut translated = ModuleScope::default();
+        for namespace in NAMESPACES {
+            for (name, def) in scope.names(namespace) {
+                let data = hir.definitions().get(def);
+                debug_assert_eq!(data.name, name, "a scope entry names its definition");
+                let Some(&key) = keys.get(&def) else {
+                    debug_assert!(false, "every scope entry receives a key");
+                    continue;
+                };
+                translated.insert(
+                    namespace,
+                    name,
+                    Declaration {
+                        key,
+                        kind: data.kind,
+                        visibility: data.visibility,
+                    },
+                );
+            }
+        }
+        scopes.insert(hir.module(module).path.clone(), translated);
+    }
+    scopes
+}
+
+/// Translates the imports of the owner's files.
+fn collect_imports(
+    hir: &Hir,
+    owner: PackageId,
+    files: &SpanFiles,
+    keys: &HashMap<DefId, ItemKey>,
+) -> BTreeMap<FileId, FileImports> {
+    let mut imports = BTreeMap::new();
+    for span_file in hir.source_files() {
+        let Some(module) = hir.module_of_file(span_file) else {
+            continue;
+        };
+        if hir.module(module).package != owner {
+            continue;
+        }
+        let Some(table) = hir.imports(span_file) else {
+            continue;
+        };
+        let mut bindings = Vec::new();
+        for (name, binding) in table.iter() {
+            let target = match binding.target {
+                ImportTarget::Module { module } => {
+                    let module = &hir.modules()[module];
+                    Imported::Module(ModuleRef {
+                        package: module.package.index() as usize,
+                        path: module.path.clone(),
+                    })
+                }
+                ImportTarget::Item {
+                    module,
+                    name: target,
+                    namespace,
+                } => {
+                    let Some(key) = item_key(hir, keys, module, namespace, target) else {
+                        debug_assert!(false, "a resolved import names a declared item");
+                        continue;
+                    };
+                    Imported::Item { namespace, key }
+                }
+                ImportTarget::Variant {
+                    module,
+                    enum_name,
+                    variant_name,
+                } => {
+                    let Some(enum_key) = item_key(hir, keys, module, Namespace::Type, enum_name)
+                    else {
+                        debug_assert!(false, "a resolved variant import names an enum");
+                        continue;
+                    };
+                    Imported::Variant {
+                        enum_key,
+                        variant: variant_name,
+                    }
+                }
+            };
+            bindings.push(Import {
+                name,
+                target,
+                visibility: binding.visibility,
+            });
+        }
+        bindings.sort_by_key(|binding| binding.name);
+        imports.insert(files.get(span_file), FileImports { bindings });
+    }
+    imports
+}
+
+/// Returns the key of `name` declared in `module` under `namespace`.
+fn item_key(
+    hir: &Hir,
+    keys: &HashMap<DefId, ItemKey>,
+    module: seal_def::ModuleId,
+    namespace: Namespace,
+    name: Symbol,
+) -> Option<ItemKey> {
+    let def = hir.module_scope(module)?.get(namespace, name)?;
+    keys.get(&def).copied()
+}
+
+/// The namespaces, in the order a scope iterates them.
+const NAMESPACES: [Namespace; 4] = [
+    Namespace::Value,
+    Namespace::Type,
+    Namespace::Trait,
+    Namespace::Macro,
+];
