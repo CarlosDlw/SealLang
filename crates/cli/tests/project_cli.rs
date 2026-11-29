@@ -108,6 +108,14 @@ fn a_new_binary_project_builds_checks_and_runs() {
 
     let check = output(seal().arg("check").arg("--project").arg(&fixture.root));
     assert_success(&check);
+    let codegen_check = output(
+        seal()
+            .arg("check")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--check-codegen"),
+    );
+    assert_success(&codegen_check);
 
     write(
         &fixture.root.join("src/main.sl"),
