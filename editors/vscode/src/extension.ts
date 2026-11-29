@@ -23,7 +23,13 @@ interface CheckStatus {
   lastError: string | null;
 }
 
+interface ReloadResult {
+  packages: number;
+  files: number;
+}
+
 let client: LanguageClient | undefined;
+let fileWatchers: vscode.FileSystemWatcher[] = [];
 let output: vscode.OutputChannel | undefined;
 let traceOutput: vscode.OutputChannel | undefined;
 let statusItem: vscode.StatusBarItem | undefined;
@@ -48,6 +54,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('seal.showStatus', async () => {
       await showStatus();
     }),
+    vscode.commands.registerCommand('seal.reloadProject', async () => {
+      await reloadProject();
+    }),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (event.affectsConfiguration('seal.server.path')) {
         await restarted(context);
@@ -61,6 +70,10 @@ export function activate(context: vscode.ExtensionContext): void {
 export async function deactivate(): Promise<void> {
   statusSubscription?.dispose();
   statusSubscription = undefined;
+  for (const watcher of fileWatchers) {
+    watcher.dispose();
+  }
+  fileWatchers = [];
   const running = client;
   client = undefined;
   await running?.stop();
@@ -83,12 +96,16 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
       options: { cwd: context.extensionUri.fsPath },
     },
   };
+  fileWatchers = watchedFiles();
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: 'file', language: 'seal' }],
     outputChannel: output,
     traceOutputChannel: traceOutput,
     initializationOptions: configurationOptions(),
-    synchronize: { configurationSection: ['seal.diagnostics', 'seal.check'] },
+    synchronize: {
+      configurationSection: ['seal.diagnostics', 'seal.check'],
+      fileEvents: fileWatchers,
+    },
   };
   const next = new LanguageClient(
     CLIENT_ID,
@@ -115,6 +132,40 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
       'The Seal language server failed to start. Build it with ' +
         '"cargo build --bin seal-lsp" or set "seal.server.path".',
     );
+  }
+}
+
+/// Watches the files the server reloads: every Seal source and the manifest.
+function watchedFiles(): vscode.FileSystemWatcher[] {
+  const watchers: vscode.FileSystemWatcher[] = [];
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    for (const pattern of ['**/*.sl', '**/seal.toml']) {
+      watchers.push(
+        vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, pattern)),
+      );
+    }
+  }
+  return watchers;
+}
+
+async function reloadProject(): Promise<void> {
+  if (client === undefined) {
+    void vscode.window.showWarningMessage('The Seal language server is not running.');
+    return;
+  }
+  try {
+    const result = await client.sendRequest<ReloadResult>('seal/reloadProject', {});
+    const packages = result.packages === 1 ? 'package' : 'packages';
+    const files = result.files === 1 ? 'file' : 'files';
+    output?.appendLine(
+      `reloaded ${result.packages} ${packages} with ${result.files} ${files}`,
+    );
+    void vscode.window.showInformationMessage(
+      `Seal project reloaded: ${result.packages} ${packages}, ${result.files} ${files}.`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`Seal project reload failed: ${message}`);
   }
 }
 

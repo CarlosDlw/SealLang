@@ -2494,3 +2494,289 @@ fn semantic_tokens_resolve_imported_names() {
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
 }
+
+fn file_uri(scratch: &Scratch, relative: &str) -> String {
+    format!("file://{}", scratch.path(relative).display())
+}
+
+fn watched(uri: &str, typ: u32) -> Value {
+    json!({"changes": [{"uri": uri, "type": typ}]})
+}
+
+fn published_for(message: &Value, uri: &str, non_empty: bool) -> bool {
+    message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+        && message["params"]["uri"] == json!(uri)
+        && (message["params"]["diagnostics"]
+            .as_array()
+            .is_some_and(|diagnostics| !diagnostics.is_empty())
+            == non_empty)
+}
+
+fn finish(client: &mut Client, id: i64) {
+    let shutdown = client.request(id, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn watched_creations_reload_the_project_once_per_notification() {
+    let scratch = Scratch::new("watch-create");
+    scratch.file("main.sl", "func main() {}\n");
+    let extra = file_uri(&scratch, "extra.sl");
+    let nested = file_uri(&scratch, "lib/nested.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    let before = client.request(2, "seal/status", json!(null));
+    let before = before["result"]["projectFiles"].as_u64().expect("a count");
+
+    scratch.file("extra.sl", "func extra( {\n");
+    scratch.file("lib/nested.sl", "func nested( {\n");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({
+            "changes": [
+                {"uri": extra, "type": 1},
+                {"uri": nested, "type": 1},
+            ]
+        }),
+    );
+    let status = client.request(3, "seal/status", json!(null));
+    assert_eq!(
+        status["result"]["projectFiles"].as_u64(),
+        Some(before + 2),
+        "{status}"
+    );
+    client.wait_for(|message| published_for(message, &extra, true));
+    client.wait_for(|message| published_for(message, &nested, true));
+    finish(&mut client, 4);
+}
+
+#[test]
+fn watched_changes_refresh_the_diagnostics_of_a_closed_model_file() {
+    let scratch = Scratch::new("watch-change");
+    scratch.file("main.sl", "func main() -> i32 { 0 }\n");
+    let main = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+
+    scratch.file("main.sl", "func main( {\n");
+    client.notify("workspace/didChangeWatchedFiles", watched(&main, 2));
+    client.wait_for(|message| published_for(message, &main, true));
+    finish(&mut client, 2);
+}
+
+#[test]
+fn watched_changes_never_replace_an_open_overlay() {
+    let scratch = Scratch::new("watch-overlay");
+    scratch.file("main.sl", "func disk() {}\n");
+    let main = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func overlay() {}\n",
+            }
+        }),
+    );
+
+    scratch.file("main.sl", "func disk( {\n");
+    client.notify("workspace/didChangeWatchedFiles", watched(&main, 2));
+    let symbols = client.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": main}}),
+    );
+    let names: Vec<&str> = symbols["result"]
+        .as_array()
+        .expect("symbols")
+        .iter()
+        .filter_map(|symbol| symbol["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["overlay"], "{symbols}");
+    finish(&mut client, 3);
+}
+
+#[test]
+fn watched_deletions_remove_a_closed_file_from_the_model() {
+    let scratch = Scratch::new("watch-delete");
+    scratch.file("main.sl", "func main() {}\n");
+    scratch.file("extra.sl", "func extra( {\n");
+    let extra = file_uri(&scratch, "extra.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.wait_for(|message| published_for(message, &extra, true));
+    let before = client.request(2, "seal/status", json!(null));
+    let before = before["result"]["projectFiles"].as_u64().expect("a count");
+
+    std::fs::remove_file(scratch.path("extra.sl")).expect("the file is removed");
+    client.notify("workspace/didChangeWatchedFiles", watched(&extra, 3));
+    client.wait_for(|message| published_for(message, &extra, false));
+    let status = client.request(4, "seal/status", json!(null));
+    assert_eq!(
+        status["result"]["projectFiles"].as_u64(),
+        Some(before - 1),
+        "{status}"
+    );
+    finish(&mut client, 5);
+}
+
+#[test]
+fn a_deleted_open_file_keeps_its_overlay_and_diagnostics() {
+    let scratch = Scratch::new("watch-delete-open");
+    scratch.file("main.sl", "func main() {}\n");
+    scratch.file("extra.sl", "func extra() {}\n");
+    let extra = file_uri(&scratch, "extra.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    let before = client.request(2, "seal/status", json!(null));
+    let before = before["result"]["projectFiles"].as_u64().expect("a count");
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": extra,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func open_extra( {\n",
+            }
+        }),
+    );
+    client.wait_for(|message| published_for(message, &extra, true));
+
+    std::fs::remove_file(scratch.path("extra.sl")).expect("the file is removed");
+    client.notify("workspace/didChangeWatchedFiles", watched(&extra, 3));
+    client.wait_for(|message| published_for(message, &extra, false));
+    client.wait_for(|message| published_for(message, &extra, true));
+    let status = client.request(3, "seal/status", json!(null));
+    assert_eq!(
+        status["result"]["projectFiles"].as_u64(),
+        Some(before - 1),
+        "{status}"
+    );
+    let symbols = client.request(
+        4,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": extra}}),
+    );
+    let names: Vec<&str> = symbols["result"]
+        .as_array()
+        .expect("symbols")
+        .iter()
+        .filter_map(|symbol| symbol["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["open_extra"], "{symbols}");
+    finish(&mut client, 5);
+}
+
+#[test]
+fn watched_manifest_changes_reload_the_project() {
+    let scratch = Scratch::new("watch-manifest");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", "func main() -> i32 { 0 }\n");
+    let manifest = file_uri(&scratch, "seal.toml");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    let before = client.request(2, "seal/status", json!(null));
+    assert_eq!(before["result"]["primaryPackage"], json!("demo"));
+
+    scratch.file("seal.toml", "this is not toml");
+    client.notify("workspace/didChangeWatchedFiles", watched(&manifest, 2));
+    let after = client.request(3, "seal/status", json!(null));
+    assert_ne!(after["result"]["primaryPackage"], json!("demo"));
+    assert_eq!(after["result"]["primaryFiles"], json!(1), "{after}");
+    finish(&mut client, 4);
+}
+
+#[test]
+fn watched_files_outside_every_root_are_ignored() {
+    let scratch = Scratch::new("watch-outside");
+    scratch.file("main.sl", "func main() {}\n");
+    let outside = Scratch::new("watch-outside-file");
+    outside.file("outside.sl", "func outside( {\n");
+    let outside_uri = file_uri(&outside, "outside.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    let before = client.request(2, "seal/status", json!(null));
+    let before = before["result"]["projectFiles"].as_u64().expect("a count");
+
+    client.notify("workspace/didChangeWatchedFiles", watched(&outside_uri, 1));
+    let status = client.request(3, "seal/status", json!(null));
+    assert_eq!(status["result"]["projectFiles"].as_u64(), Some(before));
+    client.assert_no_match(Duration::from_millis(300), |message| {
+        published_for(message, &outside_uri, true)
+    });
+    finish(&mut client, 4);
+}
+
+#[test]
+fn watched_reloads_refresh_pull_diagnostics() {
+    let scratch = Scratch::new("watch-pull");
+    scratch.file("main.sl", "func main() {}\n");
+    let extra = file_uri(&scratch, "extra.sl");
+
+    let mut client = Client::start();
+    client.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "capabilities": {
+                "general": {"positionEncodings": ["utf-8"]},
+                "textDocument": {"diagnostic": {"dynamicRegistration": false}},
+                "workspace": {"diagnostics": {"refreshSupport": true}},
+            },
+            "workspaceFolders": [{"uri": scratch.uri(), "name": "workspace"}],
+        }),
+    );
+    client.notify("initialized", json!({}));
+
+    scratch.file("extra.sl", "func extra() {}\n");
+    client.notify("workspace/didChangeWatchedFiles", watched(&extra, 1));
+    let refresh = client
+        .wait_for(|message| message.get("method") == Some(&json!("workspace/diagnostic/refresh")));
+    assert!(refresh["id"].is_string(), "{refresh}");
+    finish(&mut client, 2);
+}
+
+#[test]
+fn the_reload_request_reports_the_new_counts() {
+    let scratch = Scratch::new("reload-request");
+    scratch.file("main.sl", "func main() {}\n");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    let before = client.request(2, "seal/status", json!(null));
+    let before = before["result"]["projectFiles"].as_u64().expect("a count");
+
+    scratch.file("extra.sl", "func extra() {}\n");
+    let reload = client.request(3, "seal/reloadProject", json!(null));
+    assert_eq!(reload["result"]["files"], json!(before + 1), "{reload}");
+    assert!(reload["result"]["packages"].as_u64().is_some(), "{reload}");
+    let status = client.request(4, "seal/status", json!(null));
+    assert_eq!(status["result"]["projectFiles"], reload["result"]["files"]);
+    finish(&mut client, 5);
+}

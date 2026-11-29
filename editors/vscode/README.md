@@ -27,6 +27,20 @@ The server answers document symbols, hover, definition, declaration, type
 definition, code actions, semantic tokens, and both push and pull diagnostic
 reports. Completion and rename are not implemented yet.
 
+### Disk changes and project reloads
+
+The extension watches `**/*.sl` and `**/seal.toml` in every workspace folder and
+forwards the events to the server. A new or deleted source and a manifest change
+reload project discovery once per batch; an edit to a saved file refreshes its
+diagnostics without reopening it. An open document always keeps its unsaved
+text, and deleting an open file from disk leaves the buffer analyzable.
+
+Run **Seal: Reload Project** to force discovery when a watcher misses an event,
+for example after a generator writes files while the editor is paused. It sends
+`seal/reloadProject`, reports the package and file counts, and refreshes
+diagnostics. Other clients can send `workspace/didChangeWatchedFiles` or the
+same custom request themselves; no server-side watcher registration is needed.
+
 Diagnostics are configurable:
 
 - `seal.diagnostics.enable` turns publishing on or off.

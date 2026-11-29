@@ -41,6 +41,10 @@
       {
         "command": "seal.showStatus",
         "title": "Seal: Show Server Status"
+      },
+      {
+        "command": "seal.reloadProject",
+        "title": "Seal: Reload Project"
       }
     ],
     "configuration": {

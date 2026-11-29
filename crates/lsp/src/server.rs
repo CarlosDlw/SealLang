@@ -21,25 +21,28 @@ use std::time::{Duration, Instant};
 use lsp_types::Diagnostic as LspDiagnostic;
 use lsp_types::{
     CancelParams, CodeAction, CodeActionParams, DidChangeConfigurationParams,
-    DidChangeTextDocumentParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
-    DocumentDiagnosticReport, DocumentDiagnosticReportResult, DocumentSymbolParams,
-    DocumentSymbolResponse, FoldingRangeParams, FullDocumentDiagnosticReport, GotoDefinitionParams,
-    Hover as LspHover, HoverContents, HoverParams, InitializeParams, InitializeResult, Location,
-    MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams,
-    RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
-    SelectionRangeParams, SemanticTokens, SemanticTokensDelta, SemanticTokensDeltaParams,
-    SemanticTokensEdit, SemanticTokensParams, ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
+    DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
+    DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
+    DocumentSymbolParams, DocumentSymbolResponse, FileChangeType, FoldingRangeParams,
+    FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover, HoverContents,
+    HoverParams, InitializeParams, InitializeResult, Location, MarkupContent, MarkupKind,
+    NumberOrString, PublishDiagnosticsParams, RelatedFullDocumentDiagnosticReport,
+    RelatedUnchangedDocumentDiagnosticReport, SelectionRangeParams, SemanticTokens,
+    SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams,
+    ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol,
-    FoldingRange, Hover, NavigationTarget,
+    FoldingRange, Hover, NavigationTarget, ProjectError,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
     FrameError, FrameReader, FrameWriter, Incoming, Outgoing, RequestId, RpcError, error_codes,
 };
-use seal_vfs::{FileId, PositionEncoding, TextRange, Vfs, VfsChange, VfsPath};
+use seal_vfs::{
+    Change, ChangeBatch, FileId, FileState, PositionEncoding, TextRange, Vfs, VfsChange, VfsPath,
+};
 use seal_workspace::{RootState, Workspace};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -282,7 +285,14 @@ enum Lifecycle {
 }
 
 struct InFlight {
+    file: FileId,
     token: CancellationToken,
+}
+
+impl InFlight {
+    fn new(file: FileId, token: CancellationToken) -> Self {
+        Self { file, token }
+    }
 }
 
 struct PendingDiagnostics {
@@ -367,6 +377,9 @@ struct Server {
     pull_diagnostics: bool,
     /// Whether the client answers `workspace/diagnostic/refresh`.
     refresh_support: bool,
+    /// The documents currently open in the editor, including files the model
+    /// dropped after a disk deletion.
+    open_files: BTreeSet<FileId>,
     /// How many full semantic-token requests arrived.
     token_requests: u64,
     /// How long the last semantic-token request took, in milliseconds.
@@ -500,6 +513,7 @@ impl Server {
             initialized: false,
             pull_diagnostics: false,
             refresh_support: false,
+            open_files: BTreeSet::new(),
             token_requests: 0,
             last_token_ms: 0,
             token_deltas: 0,
@@ -698,6 +712,7 @@ impl Server {
             "textDocument/codeAction" => self.code_action_request(id, params),
             "textDocument/diagnostic" => self.document_diagnostic(id, params),
             "seal/status" => self.status(id),
+            "seal/reloadProject" => self.reload_project(id),
             other => self.respond_error(
                 id,
                 error_codes::METHOD_NOT_FOUND,
@@ -731,6 +746,7 @@ impl Server {
             "textDocument/didClose" => self.did_close(params),
             "textDocument/didSave" => self.did_save(params),
             "workspace/didChangeWorkspaceFolders" => self.change_workspace_folders(params),
+            "workspace/didChangeWatchedFiles" => self.did_change_watched_files(params),
             "/setTrace" => {}
             other => self
                 .logger
@@ -786,7 +802,7 @@ impl Server {
                 Err(error) => self.logger.warn(format!("ignoring root URI: {error}")),
             }
         }
-        self.load_project(&workspace);
+        let _ = self.load_project(&workspace);
         self.host.set_workspace(workspace);
         self.lifecycle = Lifecycle::Running;
         let result = InitializeResult {
@@ -826,12 +842,8 @@ impl Server {
             return self.respond_empty_folding(id);
         }
         let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
-        self.in_flight.insert(
-            id.clone(),
-            InFlight {
-                token: token.clone(),
-            },
-        );
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_folding(id.clone(), file, token, 0);
     }
 
@@ -904,12 +916,8 @@ impl Server {
             return self.respond_empty_selection(id);
         }
         let token = CancellationToken::new().with_deadline(SELECTION_DEADLINE);
-        self.in_flight.insert(
-            id.clone(),
-            InFlight {
-                token: token.clone(),
-            },
-        );
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_selection(id.clone(), file, offsets, token, 0);
     }
 
@@ -988,12 +996,8 @@ impl Server {
             return self.respond_empty_symbols(id);
         }
         let token = CancellationToken::new().with_deadline(SYMBOL_DEADLINE);
-        self.in_flight.insert(
-            id.clone(),
-            InFlight {
-                token: token.clone(),
-            },
-        );
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_symbols(id.clone(), file, token, 0);
     }
 
@@ -1053,12 +1057,8 @@ impl Server {
                         let retry = self.should_retry(entry.as_ref(), attempts, revision);
                         if retry {
                             let token = CancellationToken::new().with_deadline(SYMBOL_DEADLINE);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_symbols(id, file, token, attempts + 1);
                         } else {
                             self.respond_cancelled(&id, reason);
@@ -1083,12 +1083,8 @@ impl Server {
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_folding(id, file, token, attempts + 1);
                         } else {
                             self.respond_cancelled(&id, reason);
@@ -1111,12 +1107,8 @@ impl Server {
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new().with_deadline(SELECTION_DEADLINE);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_selection(id, file, offsets, token, attempts + 1);
                         } else {
                             self.respond_cancelled(&id, reason);
@@ -1139,12 +1131,8 @@ impl Server {
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_navigation(id, feature, file, offset, token, attempts + 1);
                         } else {
                             self.respond_cancelled(&id, reason);
@@ -1166,12 +1154,8 @@ impl Server {
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_hover(id, file, offset, token, attempts + 1);
                         } else {
                             self.respond_cancelled(&id, reason);
@@ -1194,12 +1178,8 @@ impl Server {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new()
                                 .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_code_actions(id, file, request, token, attempts + 1);
                         } else {
                             self.respond_cancelled(&id, reason);
@@ -1241,12 +1221,8 @@ impl Server {
                                 TOKEN_DEADLINE
                             };
                             let token = CancellationToken::new().with_deadline(deadline);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_tokens(id, file, token, attempts + 1, started, previous);
                         } else {
                             self.respond_cancelled(&id, reason);
@@ -1271,12 +1247,8 @@ impl Server {
                         } else if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new()
                                 .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             let version = self.host.vfs().overlay_version(file);
                             self.spawn_document_diagnostic(
                                 id,
@@ -1294,12 +1266,8 @@ impl Server {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new()
                                 .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
-                            self.in_flight.insert(
-                                id.clone(),
-                                InFlight {
-                                    token: token.clone(),
-                                },
-                            );
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
                             let version = self.host.vfs().overlay_version(file);
                             self.spawn_document_diagnostic(
                                 id,
@@ -1533,12 +1501,8 @@ impl Server {
         previous: Option<Vec<u32>>,
     ) {
         let token = CancellationToken::new().with_deadline(deadline);
-        self.in_flight.insert(
-            id.clone(),
-            InFlight {
-                token: token.clone(),
-            },
-        );
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_tokens(id.clone(), file, token, 0, Instant::now(), previous);
     }
 
@@ -1684,12 +1648,8 @@ impl Server {
             return self.respond(id.clone(), serde_json::Value::Null);
         };
         let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
-        self.in_flight.insert(
-            id.clone(),
-            InFlight {
-                token: token.clone(),
-            },
-        );
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_navigation(id.clone(), feature, file, offset, token, 0);
     }
 
@@ -1702,12 +1662,8 @@ impl Server {
             return self.respond(id.clone(), serde_json::Value::Null);
         };
         let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
-        self.in_flight.insert(
-            id.clone(),
-            InFlight {
-                token: token.clone(),
-            },
-        );
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_hover(id.clone(), file, offset, token, 0);
     }
 
@@ -1720,12 +1676,8 @@ impl Server {
             return self.respond(id.clone(), Vec::<CodeAction>::new());
         };
         let token = CancellationToken::new().with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
-        self.in_flight.insert(
-            id.clone(),
-            InFlight {
-                token: token.clone(),
-            },
-        );
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_code_actions(id.clone(), file, request, token, 0);
     }
 
@@ -1752,12 +1704,8 @@ impl Server {
             return self.respond_empty_pull(id, version, params.previous_result_id.as_deref());
         }
         let token = CancellationToken::new().with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
-        self.in_flight.insert(
-            id.clone(),
-            InFlight {
-                token: token.clone(),
-            },
-        );
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_document_diagnostic(
             id.clone(),
             file,
@@ -2190,6 +2138,9 @@ impl Server {
         };
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
+        for changed in &change.changed {
+            self.open_files.insert(changed.id);
+        }
         self.schedule_diagnostics(&change);
         self.refresh_project(&path);
         self.logger.debug(format!(
@@ -2239,6 +2190,7 @@ impl Server {
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
         for changed in &change.changed {
+            self.open_files.remove(&changed.id);
             self.pending_diagnostics.remove(&changed.id);
             self.remove_tokens(changed.id);
             self.clear_diagnostics(changed.id, None);
@@ -2542,6 +2494,109 @@ impl Server {
         }
     }
 
+    /// Applies client-reported disk changes.
+    ///
+    /// An open overlay still wins over the disk state. A created, deleted, or
+    /// manifest path reloads the model once for the whole notification; a
+    /// content-only change of a model file only schedules diagnostics.
+    fn did_change_watched_files(&mut self, params: Option<Box<RawValue>>) {
+        let params: DidChangeWatchedFilesParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => {
+                return self
+                    .logger
+                    .warn(format!("invalid didChangeWatchedFiles: {error}"));
+            }
+        };
+        let workspace = self.host.workspace().clone();
+        let mut batch = ChangeBatch::new();
+        let mut reload = false;
+        for event in params.changes {
+            let path = match VfsPath::from_uri(event.uri.as_str()) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.logger.debug(format!("ignoring watched URI: {error}"));
+                    continue;
+                }
+            };
+            if !workspace.contains(&path) {
+                continue;
+            }
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            if name == "seal.toml" {
+                reload = true;
+                continue;
+            }
+            if !name.ends_with(".sl") {
+                continue;
+            }
+            let state = if event.typ == FileChangeType::DELETED {
+                FileState::Absent
+            } else {
+                project::read_state(&path).unwrap_or(FileState::Absent)
+            };
+            if event.typ == FileChangeType::CREATED || event.typ == FileChangeType::DELETED {
+                reload = true;
+            }
+            batch.push(Change::SetFile { path, state });
+        }
+
+        let change = self.host.vfs().apply(&batch);
+        self.host.apply_vfs_change(&change);
+        if reload {
+            let _ = self.load_project(&workspace);
+            if self.initialized {
+                self.restart_diagnostics();
+            }
+            self.notify_check_status();
+            return;
+        }
+        let model_changed = change.changed.iter().any(|changed| {
+            changed.text_changed
+                && self
+                    .host
+                    .project()
+                    .is_some_and(|project| project.package_of_file(changed.id).is_some())
+        });
+        if !self.config.diagnostics.enable || self.pull_diagnostics {
+            if model_changed {
+                self.request_diagnostic_refresh();
+            }
+            return;
+        }
+        let due = Instant::now() + DIAGNOSTIC_DEBOUNCE;
+        for changed in &change.changed {
+            if !changed.text_changed {
+                continue;
+            }
+            let model = self
+                .host
+                .project()
+                .is_some_and(|project| project.package_of_file(changed.id).is_some());
+            if !model {
+                continue;
+            }
+            match &changed.text {
+                Some(_) => {
+                    let version = self.host.vfs().overlay_version(changed.id);
+                    self.schedule_file(changed.id, version, version.is_some(), due);
+                    self.header_pass_due = Some(due);
+                }
+                None => {
+                    self.pending_diagnostics.remove(&changed.id);
+                    self.clear_diagnostics(changed.id, None);
+                    self.published.remove(&changed.id);
+                }
+            }
+        }
+        if model_changed {
+            self.reevaluate_open_documents(due);
+            self.request_diagnostic_refresh();
+        }
+    }
+
     fn change_workspace_folders(&mut self, params: Option<Box<RawValue>>) {
         let params: DidChangeWorkspaceFoldersParams = match parse_params(params) {
             Ok(params) => params,
@@ -2575,7 +2630,7 @@ impl Server {
                 )),
             }
         }
-        self.load_project(&workspace);
+        let _ = self.load_project(&workspace);
         self.host.set_workspace(workspace);
         if self.initialized {
             self.restart_diagnostics();
@@ -2583,15 +2638,43 @@ impl Server {
         self.notify_check_status();
     }
 
+    /// Forces discovery to run again and answers the new counts.
+    fn reload_project(&mut self, id: &RequestId) {
+        let workspace = self.host.workspace().clone();
+        match self.load_project(&workspace) {
+            Ok(installed) => {
+                if self.initialized {
+                    self.restart_diagnostics();
+                }
+                self.notify_check_status();
+                self.respond(
+                    id.clone(),
+                    serde_json::json!({
+                        "packages": installed.packages,
+                        "files": installed.files,
+                    }),
+                );
+            }
+            Err(error) => self.respond_error(
+                id,
+                error_codes::REQUEST_FAILED,
+                format!("project model rejected: {error}"),
+            ),
+        }
+    }
+
     /// Loads the project model from the workspace roots.
     ///
     /// Discovery decides the packages, their files, dependencies, and prelude;
     /// this reads every described file into the VFS and installs the model. An
     /// open document's overlay still wins for analysis; the VFS resolves it
-    /// before the disk text.
-    fn load_project(&mut self, workspace: &Workspace) {
+    /// before the disk text. Files the new model dropped lose their cached
+    /// arrays and in-flight requests unless they are open.
+    fn load_project(&mut self, workspace: &Workspace) -> Result<project::Installed, ProjectError> {
+        let before = self.model_files();
         self.clear_tokens();
-        match project::install(&mut self.host, workspace) {
+        let result = project::install(&mut self.host, workspace);
+        match &result {
             Ok(installed) => {
                 for warning in &installed.warnings {
                     self.logger.warn(warning.clone());
@@ -2602,8 +2685,48 @@ impl Server {
                     installed.files,
                     workspace.len()
                 ));
+                let after = self.model_files();
+                let dropped: Vec<FileId> = before.difference(&after).copied().collect();
+                self.drop_closed_files(&dropped);
             }
             Err(error) => self.logger.warn(format!("project model rejected: {error}")),
+        }
+        result
+    }
+
+    /// Returns every file the installed model names.
+    fn model_files(&self) -> BTreeSet<FileId> {
+        let Some(project) = self.host.project() else {
+            return BTreeSet::new();
+        };
+        project
+            .packages
+            .iter()
+            .flat_map(|package| package.files.iter().map(|file| file.file))
+            .collect()
+    }
+
+    /// Drops the state of files that left the model, keeping open buffers.
+    fn drop_closed_files(&mut self, files: &[FileId]) {
+        for file in files {
+            if self.host.vfs().is_open(*file) {
+                continue;
+            }
+            self.pending_diagnostics.remove(file);
+            self.running_diagnostics.remove(file);
+            self.cancel_file(*file);
+            self.remove_tokens(*file);
+            self.clear_diagnostics(*file, None);
+            self.published.remove(file);
+        }
+    }
+
+    /// Cancels the requests that name one file.
+    fn cancel_file(&mut self, file: FileId) {
+        for entry in self.in_flight.values() {
+            if entry.file == file {
+                entry.token.cancel();
+            }
         }
     }
 
@@ -2627,7 +2750,7 @@ impl Server {
             return;
         }
         let workspace = self.host.workspace().clone();
-        self.load_project(&workspace);
+        let _ = self.load_project(&workspace);
     }
 
     fn schedule_diagnostics(&mut self, change: &VfsChange) {
@@ -2667,10 +2790,10 @@ impl Server {
     /// rechecked; their bodies are out of scope until they are opened again.
     fn reevaluate_open_documents(&mut self, due: Instant) {
         let open: Vec<(FileId, Option<i32>)> = self
-            .project_files()
-            .into_iter()
-            .filter(|file| self.host.vfs().is_open(*file))
-            .map(|file| (file, self.host.vfs().overlay_version(file)))
+            .open_files
+            .iter()
+            .map(|file| (*file, self.host.vfs().overlay_version(*file)))
+            .filter(|(_, version)| version.is_some())
             .collect();
         self.open_documents_reevaluated = open.len();
         for (file, version) in open {
@@ -2842,9 +2965,11 @@ impl Server {
             self.sweep = None;
             return;
         }
+        let mut files: BTreeSet<FileId> = self.project_files().into_iter().collect();
+        files.extend(self.open_files.iter().copied());
         let mut open = Vec::new();
         let mut closed = Vec::new();
-        for file in self.project_files() {
+        for file in files {
             let version = self.host.vfs().overlay_version(file);
             if version.is_some() {
                 open.push(file);

@@ -131,7 +131,7 @@ fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
 }
 
 /// Reads a source file into a VFS state, or `None` when it cannot be analyzed.
-fn read_state(path: &VfsPath) -> Option<FileState> {
+pub(crate) fn read_state(path: &VfsPath) -> Option<FileState> {
     let bytes = std::fs::read(path.as_str()).ok()?;
     let state = FileState::from_bytes(&bytes, MAX_SOURCE_BYTES);
     state.is_loaded().then_some(state)
