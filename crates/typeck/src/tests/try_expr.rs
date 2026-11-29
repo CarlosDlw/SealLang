@@ -5,6 +5,7 @@ use seal_ty::TyId;
 
 use crate::{TryExpression, TypeckResults};
 
+use super::support;
 use super::support::{Fixture, assert_invariants, check_clean, check_errors, ty_text_with};
 
 /// Local carrier definitions used by the propagation tests.
@@ -62,10 +63,10 @@ fn with_stubs(body: &str) -> String {
 }
 
 fn try_expression<'a>(hir: &Hir, results: &'a TypeckResults) -> (HirExprId, &'a TryExpression) {
-    for (id, expression) in hir.expr_arena().iter_enumerated() {
+    for (body, id, expression) in support::exprs(hir) {
         if matches!(expression.kind, ExprKind::Try { .. }) {
             let record = results
-                .try_expression(id)
+                .try_expression(body, id)
                 .unwrap_or_else(|| panic!("the try expression {id:?} has no record"));
             return (id, record);
         }

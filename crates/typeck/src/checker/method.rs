@@ -57,7 +57,7 @@ impl Checker<'_> {
         // A receiver is a place: the resolved receiver decides whether it is
         // moved or borrowed, so typing it must not read a non-`Copy` pointee.
         let mut receiver_ty = self.infer_expr_mode(receiver, None, flow, PlaceMode::Borrow);
-        let mut receiver_place = self.results.place(receiver).cloned();
+        let mut receiver_place = self.results.place(self.body(), receiver).cloned();
 
         let callable_ty = self.resolve_deep(receiver_ty);
         let is_closure = self.closure_of_ty(callable_ty).is_some();
@@ -115,7 +115,7 @@ impl Checker<'_> {
             {
                 receiver_ty =
                     self.infer_expr_mode(receiver, None, flow, PlaceMode::BorrowExclusive);
-                receiver_place = self.results.place(receiver).cloned();
+                receiver_place = self.results.place(self.body(), receiver).cloned();
             }
             return self.check_user_method(
                 UserCall {
@@ -561,7 +561,7 @@ impl Checker<'_> {
             {
                 self.report_move_out_of_autoderef(
                     resolution.receiver_ty,
-                    self.hir.expr(receiver).span,
+                    self.body().expr(receiver).span,
                 );
             } else if receiver_place
                 .as_ref()
@@ -569,7 +569,7 @@ impl Checker<'_> {
             {
                 self.report_move_out_of_reference(
                     resolution.receiver_ty,
-                    self.hir.expr(receiver).span,
+                    self.body().expr(receiver).span,
                 );
             }
         }
@@ -583,7 +583,7 @@ impl Checker<'_> {
         {
             self.error(
                 codes::E3029,
-                self.hir.expr(receiver).span,
+                self.body().expr(receiver).span,
                 format!(
                     "method `{}` needs to modify its receiver",
                     resolution.def.name
@@ -637,7 +637,7 @@ impl Checker<'_> {
 
         let ret_ty = self.return_ty(&resolution);
         if !self.is_error(ret_ty) {
-            self.results.record_method(
+            self.record_method(
                 expr,
                 ResolvedMethod {
                     kind: MethodKind::Intrinsic(resolution.id),
@@ -1269,7 +1269,7 @@ impl Checker<'_> {
         let instantiated =
             self.instantiate_function(function, &seed, explicit.as_deref(), expected);
         let Some(expected_receiver) = instantiated.params.first().copied() else {
-            self.report_missing_method(receiver_ty, name, self.hir.expr(receiver).span);
+            self.report_missing_method(receiver_ty, name, self.body().expr(receiver).span);
             return self.error_ty();
         };
         let adjust = self.receiver_adjustment(
@@ -1329,7 +1329,7 @@ impl Checker<'_> {
                     trait_def,
                 },
             };
-            self.results.record_method(
+            self.record_method(
                 expr,
                 ResolvedMethod {
                     kind,
@@ -1400,7 +1400,7 @@ impl Checker<'_> {
             return self.error_ty();
         };
         if !self.is_error(ret_ty) {
-            self.results.record_method(
+            self.record_method(
                 expr,
                 ResolvedMethod {
                     kind: MethodKind::TraitBound {
@@ -1480,7 +1480,7 @@ impl Checker<'_> {
         }
         self.error(
             codes::E3031,
-            self.hir.expr(receiver).span,
+            self.body().expr(receiver).span,
             format!(
                 "method `{}` expects `{}`, but the receiver has type `{}`",
                 self.interner.resolve(name),
@@ -1510,9 +1510,9 @@ impl Checker<'_> {
             && !self.is_copy(base_ty)
         {
             if !receiver_chain.is_empty() {
-                self.report_move_out_of_autoderef(base_ty, self.hir.expr(receiver).span);
+                self.report_move_out_of_autoderef(base_ty, self.body().expr(receiver).span);
             } else if receiver_place.is_some_and(|place| place.contains_deref()) {
-                self.report_move_out_of_reference(base_ty, self.hir.expr(receiver).span);
+                self.report_move_out_of_reference(base_ty, self.body().expr(receiver).span);
             }
         }
         if adjust == ReceiverAdjust::ExclusiveBorrow
@@ -1520,7 +1520,7 @@ impl Checker<'_> {
         {
             self.error(
                 codes::E3029,
-                self.hir.expr(receiver).span,
+                self.body().expr(receiver).span,
                 format!(
                     "method `{}` needs to modify its receiver",
                     self.interner.resolve(name)
@@ -1645,14 +1645,14 @@ impl Checker<'_> {
             if let Some(issue) =
                 raw_contract::check(def.intrinsic, kind, element_ty, self.hir.ty_ctxt(), byte)
             {
-                self.report_raw_contract(def.name, issue, span_for_method(self.hir, receiver));
+                self.report_raw_contract(def.name, issue, span_for_method(self.body(), receiver));
                 return None;
             }
         }
         if def.unsafe_op && self.unsafe_depth == 0 {
             self.error(
                 codes::E3070,
-                span_for_method(self.hir, receiver),
+                span_for_method(self.body(), receiver),
                 format!("calling `{}` requires an `unsafe` block", def.name),
             )
             .help("wrap the call in `unsafe { ... }`")
@@ -1666,7 +1666,7 @@ impl Checker<'_> {
         {
             self.error(
                 codes::E3075,
-                span_for_method(self.hir, receiver),
+                span_for_method(self.body(), receiver),
                 "`as_str_unchecked` requires a byte slice",
             )
             .help("only `*[u8]` can become a `*str`")
@@ -1675,7 +1675,7 @@ impl Checker<'_> {
         if def.receiver == ReceiverMode::Exclusive && slice_ref_kind == Some(RefKind::Shared) {
             self.error(
                 codes::E3029,
-                self.hir.expr(receiver).span,
+                self.body().expr(receiver).span,
                 format!("method `{}` cannot write through a shared slice", def.name),
             )
             .help("use a `*mut [T]` receiver, or declare the slice binding as mutable")
@@ -1685,7 +1685,7 @@ impl Checker<'_> {
         {
             self.error(
                 codes::E3029,
-                self.hir.expr(receiver).span,
+                self.body().expr(receiver).span,
                 format!(
                     "method `{}` cannot write through a shared reference",
                     def.name
@@ -1701,7 +1701,7 @@ impl Checker<'_> {
                 if !writable {
                     self.error(
                         codes::E3029,
-                        self.hir.expr(receiver).span,
+                        self.body().expr(receiver).span,
                         format!(
                             "method `{}` modifies `{}`, which is not a mutable place",
                             def.name,
@@ -1861,8 +1861,8 @@ impl Checker<'_> {
 }
 
 /// Returns the receiver's source span.
-fn span_for_method(hir: &seal_hir::Hir, receiver: HirExprId) -> Span {
-    hir.expr(receiver).span
+fn span_for_method(body: &seal_hir::Body, receiver: HirExprId) -> Span {
+    body.expr(receiver).span
 }
 
 /// One trait impl that could provide the called method.

@@ -102,7 +102,7 @@ impl Checker<'_> {
         mode: PlaceMode,
     ) -> TyId {
         let (span, kind) = {
-            let expr = self.hir.expr(expr);
+            let expr = self.body().expr(expr);
             (expr.span, expr.kind.clone())
         };
         // The match below consumes parts of `kind`; keep a copy for the
@@ -125,10 +125,10 @@ impl Checker<'_> {
                 let ty = self.check_deref(expr, operand, mode, flow, span);
                 if let Some(chain) = self
                     .results
-                    .deref_chain(expr)
+                    .deref_chain(self.body(), expr)
                     .map(<[crate::results::ProtocolCall]>::to_vec)
                 {
-                    if let Some(mut place) = self.results.place(operand).cloned() {
+                    if let Some(mut place) = self.results.place(self.body(), operand).cloned() {
                         place
                             .projections
                             .push(PlaceProjection::ProtocolDeref { expr, step: 0 });
@@ -141,7 +141,7 @@ impl Checker<'_> {
                             }
                         });
                         place.raw_deref = None;
-                        self.results.record_place(expr, place);
+                        self.record_place(expr, place);
                     }
                     if mode == PlaceMode::Read
                         && !self.checking_place_base
@@ -153,11 +153,11 @@ impl Checker<'_> {
                 } else {
                     let raw = self
                         .results
-                        .expr_ty(operand)
+                        .expr_ty(self.body(), operand)
                         .and_then(|pointer| self.hir.ty_ctxt().raw_parts(pointer))
                         .map(|(kind, _)| kind);
                     let deref = self.reference_kind(operand);
-                    if let Some(mut place) = self.results.place(operand).cloned() {
+                    if let Some(mut place) = self.results.place(self.body(), operand).cloned() {
                         place.projections.push(match raw {
                             Some(_) => PlaceProjection::RawDeref,
                             None => PlaceProjection::Deref,
@@ -165,7 +165,7 @@ impl Checker<'_> {
                         place.ty = ty;
                         place.deref = if raw.is_some() { None } else { deref };
                         place.raw_deref = raw;
-                        self.results.record_place(expr, place);
+                        self.record_place(expr, place);
                     }
                     // A raw pointer dereference moves a non-`Copy` value; only
                     // a reference dereference is a read that cannot give up
@@ -357,13 +357,13 @@ impl Checker<'_> {
         };
 
         let ty = self.resolve_deep(ty);
-        self.results.record_expr(expr, ty);
+        self.record_expr(expr, ty);
         self.check_static_move(expr, ty, mode);
         self.note_const_mut_ref(ty, span);
         if !self.is_error(ty) {
             match &dispatch_kind {
                 ExprKind::Call { callee, .. } => {
-                    if let ExprKind::Path { res, .. } = self.hir.expr(*callee).kind.clone() {
+                    if let ExprKind::Path { res, .. } = self.body().expr(*callee).kind.clone() {
                         match res {
                             Res::Function(function) => self.check_const_call(function, span),
                             Res::TraitFunction { .. } => self.report_const_dispatch(span),
@@ -393,13 +393,13 @@ impl Checker<'_> {
         {
             return;
         }
-        let Some(place) = self.results.place(expr) else {
+        let Some(place) = self.results.place(self.body(), expr) else {
             return;
         };
         if !matches!(place.root, PlaceRoot::Static(_)) || place.contains_deref() {
             return;
         }
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         let name = self.def_name(place.root.def());
         self.error(
             seal_error_codes::E3058,
@@ -442,7 +442,7 @@ impl Checker<'_> {
                     .help("move the check into the arm body, or match a `Copy` field")
                     .emit();
                 }
-                self.results.record_place(
+                self.record_place(
                     expr,
                     ResolvedPlace {
                         root: PlaceRoot::Local(local),
@@ -551,7 +551,7 @@ impl Checker<'_> {
                     Res::Const(_) => PlaceRoot::Const(def),
                     _ => PlaceRoot::Static(def),
                 };
-                self.results.record_place(
+                self.record_place(
                     expr,
                     ResolvedPlace {
                         root,
@@ -637,11 +637,11 @@ impl Checker<'_> {
         }
 
         let explicit = self
-            .hir
+            .body()
             .expr_args(expr)
             .map(|substs| self.hir.ty_ctxt().substs_args(substs));
         let explicit_function = self
-            .hir
+            .body()
             .expr_function_args(expr)
             .map(|substs| self.hir.ty_ctxt().substs_args(substs));
         let all_generics = self.hir.flattened_generics(function).len();
@@ -694,8 +694,7 @@ impl Checker<'_> {
             ret,
             is_unsafe,
         });
-        self.results
-            .record_function_address(expr, Instance::new(function, substs));
+        self.record_function_address(expr, Instance::new(function, substs));
 
         // An expected pointer type with the same signature is adopted directly,
         // including a safe function used where an `unsafe` pointer is required.
@@ -734,7 +733,7 @@ impl Checker<'_> {
         self.checking_place_base = true;
         let base_ty = self.infer_expr_mode(base, None, flow, mode);
         self.checking_place_base = saved;
-        let base_place = self.results.place(base).cloned();
+        let base_place = self.results.place(self.body(), base).cloned();
         let exclusive = matches!(mode, PlaceMode::Write | PlaceMode::BorrowExclusive);
         let name_text = self.interner.resolve(name).to_owned();
         let target = format!("field `{name_text}`");
@@ -781,7 +780,7 @@ impl Checker<'_> {
                 };
                 self.record_field_place(expr, base, &steps, member, ty);
                 if is_union
-                    && let Some(place) = self.results.place(expr).cloned()
+                    && let Some(place) = self.results.place(self.body(), expr).cloned()
                     && self.check_union_field_access(&place, field, mode, flow, span)
                 {
                     union_move = Some(place);
@@ -818,7 +817,7 @@ impl Checker<'_> {
         member: PlaceProjection,
         ty: TyId,
     ) {
-        let Some(mut place) = self.results.place(base).cloned() else {
+        let Some(mut place) = self.results.place(self.body(), base).cloned() else {
             return;
         };
         // The last step decides the access kind, exactly as the last
@@ -853,11 +852,11 @@ impl Checker<'_> {
             place.raw_deref = None;
         }
         if !calls.is_empty() {
-            self.results.record_deref_chain(expr, calls);
+            self.record_deref_chain(expr, calls);
         }
         place.projections.push(member);
         place.ty = ty;
-        self.results.record_place(expr, place);
+        self.record_place(expr, place);
     }
 
     /// Reports a read that would move a non-`Copy` field or tuple element out
@@ -871,7 +870,7 @@ impl Checker<'_> {
         if mode != PlaceMode::Read || self.is_error(ty) || self.is_copy(ty) {
             return;
         }
-        let through_protocol = self.results.place(expr).is_some_and(|place| {
+        let through_protocol = self.results.place(self.body(), expr).is_some_and(|place| {
             place.contains_protocol_deref() && !matches!(place.root, PlaceRoot::Capture { .. })
         });
         if through_protocol {
@@ -1058,7 +1057,7 @@ impl Checker<'_> {
         self.checking_place_base = true;
         let base_ty = self.infer_expr_mode(base, None, flow, mode);
         self.checking_place_base = saved;
-        let base_place = self.results.place(base).cloned();
+        let base_place = self.results.place(self.body(), base).cloned();
         let exclusive = matches!(mode, PlaceMode::Write | PlaceMode::BorrowExclusive);
         let target = format!("tuple element `.{index}`");
         let outcome = self.field_chain(
@@ -1186,9 +1185,11 @@ impl Checker<'_> {
         let types: Vec<TyId> = elements
             .iter()
             .map(|element| {
-                self.results.expr_ty(*element).unwrap_or_else(|| {
-                    panic!("a checked tuple element has no type; this is a compiler bug")
-                })
+                self.results
+                    .expr_ty(self.body(), *element)
+                    .unwrap_or_else(|| {
+                        panic!("a checked tuple element has no type; this is a compiler bug")
+                    })
             })
             .collect();
         self.hir.ty_ctxt().tuple_ty(&types)
@@ -1266,7 +1267,7 @@ impl Checker<'_> {
         if !self.is_error(value_ty) && !self.is_copy(value_ty) {
             self.error(
                 seal_error_codes::E3020,
-                self.hir.expr(value).span,
+                self.body().expr(value).span,
                 format!(
                     "cannot repeat a value of type `{}` because it is not `Copy`",
                     self.ty_text(value_ty)
@@ -1352,7 +1353,7 @@ impl Checker<'_> {
 
         let index_ty = self.infer_expr(index, Some(self.usize_ty()), flow);
         if index_ty != self.usize_ty() && !self.is_error(index_ty) {
-            self.mismatch(self.hir.expr(index).span, self.usize_ty(), index_ty);
+            self.mismatch(self.body().expr(index).span, self.usize_ty(), index_ty);
         }
 
         let constant = if dynamic_length {
@@ -1370,7 +1371,7 @@ impl Checker<'_> {
             self.report_move_out_of_reference(element, span);
         }
 
-        if let Some(mut place) = self.results.place(base).cloned() {
+        if let Some(mut place) = self.results.place(self.body(), base).cloned() {
             if let Some(kind) = auto_deref {
                 place.projections.push(PlaceProjection::Deref);
                 place.deref = Some(kind);
@@ -1382,7 +1383,7 @@ impl Checker<'_> {
                 dynamic_length,
             });
             place.ty = element;
-            self.results.record_place(expr, place);
+            self.record_place(expr, place);
             self.check_capture_subplace_move(base, element, mode, span);
         }
         if mode.requires_initialized() && !self.is_error(element) && index_ty == self.usize_ty() {
@@ -1393,10 +1394,10 @@ impl Checker<'_> {
 
     /// Returns the constant value of an index, reporting an out-of-range literal.
     fn constant_index(&self, index: HirExprId, length: u64) -> Option<u64> {
-        let index_span = self.hir.expr(index).span;
+        let index_span = self.body().expr(index).span;
         let ExprKind::Lit(Literal::Int {
             value, ref suffix, ..
-        }) = self.hir.expr(index).kind
+        }) = self.body().expr(index).kind
         else {
             return None;
         };
@@ -1451,7 +1452,7 @@ impl Checker<'_> {
             .emit();
         }
         for (field, value) in fields {
-            let _ = self.require_item_visible(*field, self.hir.expr(*value).span);
+            let _ = self.require_item_visible(*field, self.body().expr(*value).span);
             let field_ty = match self.hir.ty_ctxt().field(adt, *field) {
                 Some(field) => self.substitute(field.ty, substs),
                 None => {
@@ -1541,7 +1542,7 @@ impl Checker<'_> {
         if !self.is_bool(ty) && !self.is_error(ty) && !self.is_never(ty) {
             self.error(
                 seal_error_codes::E3003,
-                self.hir.expr(condition).span,
+                self.body().expr(condition).span,
                 format!("expected `bool`, found `{}`", self.ty_text(ty)),
             )
             .help("conditions must have type `bool`")
@@ -1601,7 +1602,7 @@ impl Checker<'_> {
         let scrutinee_ty = self.infer_expr(scrutinee, None, flow);
         let start = flow.clone();
         let mut matched = start.clone();
-        let place = self.results.place(scrutinee).cloned();
+        let place = self.results.place(self.body(), scrutinee).cloned();
         self.check_pattern(pattern, scrutinee_ty, &mut matched, place.as_ref());
 
         let Some(else_branch) = else_branch else {

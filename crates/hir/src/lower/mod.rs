@@ -34,7 +34,10 @@ use crate::generics::GenericScopes;
 use crate::module::{GlobCandidate, ImportTable, ImportTarget, Namespace};
 use crate::pattern::Pattern;
 use crate::res::Res;
-use crate::{Block, Hir, HirBlockId, HirPatternId, HirStmtId, ModuleScope, Protocol, Stmt};
+use crate::{
+    Block, Expr, Hir, HirBlockId, HirExprId, HirPatternId, HirStmtId, ModuleScope, Place, Protocol,
+    Stmt,
+};
 
 /// What an unqualified value name resolves to before it is lowered.
 ///
@@ -1686,6 +1689,28 @@ impl<'a> Lowering<'a> {
     /// Appends one block to the body being lowered.
     pub(super) fn push_block(&mut self, block: Block) -> HirBlockId {
         self.body_frame().push_block(block)
+    }
+
+    /// Appends one expression to the body being lowered.
+    pub(super) fn push_expr(&mut self, expr: Expr) -> HirExprId {
+        self.body_frame().push_expr(expr)
+    }
+
+    /// Returns the body being lowered, for reading.
+    fn current_body(&self) -> &Body {
+        self.body_frames
+            .last()
+            .expect("nodes are lowered inside a body")
+    }
+
+    /// Returns an expression of the body being lowered.
+    pub(super) fn expr(&self, id: HirExprId) -> &Expr {
+        self.current_body().expr(id)
+    }
+
+    /// Returns the place denoted by an expression of the body being lowered.
+    pub(super) fn place(&self, id: HirExprId) -> Option<Place> {
+        self.hir.place(self.current_body(), id)
     }
 
     /// Appends one statement to the body being lowered.

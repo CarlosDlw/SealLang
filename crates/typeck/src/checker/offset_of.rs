@@ -48,7 +48,7 @@ impl Checker<'_> {
             }
         }
         if let Some(path) = self.resolve_offset_path(ty, path) {
-            self.results.record_offset_path(expr, path);
+            self.record_offset_path(expr, path);
         }
         self.usize_ty()
     }

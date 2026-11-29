@@ -8,11 +8,11 @@ use super::support::{Fixture, function, lower_clean, path_res, tail};
 fn if_conditions_resolve_locals() {
     let (fixture, hir) = lower_clean("func main() { let flag = true; if flag { } }");
     let (_, body) = function(&fixture, &hir, "main");
-    let condition = match hir.expr(tail(body)).kind.clone() {
+    let condition = match body.expr(tail(body)).kind.clone() {
         ExprKind::If { condition, .. } => condition,
         other => panic!("expected an if, got {other:?}"),
     };
-    assert!(matches!(path_res(&hir, condition), Res::Local(_)));
+    assert!(matches!(path_res(body, condition), Res::Local(_)));
 }
 
 #[test]
@@ -21,7 +21,7 @@ fn else_if_is_a_block_whose_tail_is_another_if() {
         "func classify(n: i32) -> i32 { if n > 0 { 1 } else if n < 0 { -1 } else { 0 } }",
     );
     let (_, body) = function(&fixture, &hir, "classify");
-    let else_branch = match hir.expr(tail(body)).kind.clone() {
+    let else_branch = match body.expr(tail(body)).kind.clone() {
         ExprKind::If { else_branch, .. } => else_branch.expect("the chain has an else"),
         other => panic!("expected an if, got {other:?}"),
     };
@@ -29,7 +29,10 @@ fn else_if_is_a_block_whose_tail_is_another_if() {
         .block(else_branch)
         .tail
         .expect("the else-if block has a tail");
-    assert!(matches!(hir.expr(nested).kind.clone(), ExprKind::If { .. }));
+    assert!(matches!(
+        body.expr(nested).kind.clone(),
+        ExprKind::If { .. }
+    ));
 }
 
 #[test]
@@ -40,7 +43,7 @@ fn if_branches_have_their_own_scope() {
     fixture.expect("E2002", "cannot find `inner`");
     let (_, body) = function(&fixture, &hir, "main");
     let expr = tail(body);
-    assert!(matches!(hir.expr(expr).kind.clone(), ExprKind::Error));
+    assert!(matches!(body.expr(expr).kind.clone(), ExprKind::Error));
 }
 
 #[test]
@@ -51,7 +54,7 @@ fn while_bodies_have_their_own_scope() {
     fixture.expect("E2002", "cannot find `inside`");
     let (_, body) = function(&fixture, &hir, "main");
     let expr = tail(body);
-    assert!(matches!(hir.expr(expr).kind.clone(), ExprKind::Error));
+    assert!(matches!(body.expr(expr).kind.clone(), ExprKind::Error));
 }
 
 #[test]

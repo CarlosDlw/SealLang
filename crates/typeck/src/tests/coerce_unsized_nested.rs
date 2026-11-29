@@ -40,7 +40,7 @@ fn assert_owning_coercion(source: &str) {
     let (_, body) = function(&fixture, &hir, "convert");
     assert!(
         matches!(
-            results.coercion(tail(body)),
+            results.coercion(body, tail(body)),
             Some(Coercion::CoerceUnsized { .. })
         ),
         "expected an owning unsizing coercion"

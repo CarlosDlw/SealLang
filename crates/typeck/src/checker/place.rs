@@ -21,19 +21,21 @@ impl Checker<'_> {
         flow: &mut Flow,
         span: Span,
     ) -> TyId {
-        let target_span = self.hir.expr(target).span;
-        let target_is_deref =
-            matches!(self.hir.expr(target).kind, seal_hir::ExprKind::Deref { .. });
-        if self.hir.place(target).is_none() && !target_is_deref {
+        let target_span = self.body().expr(target).span;
+        let target_is_deref = matches!(
+            self.body().expr(target).kind,
+            seal_hir::ExprKind::Deref { .. }
+        );
+        if self.hir.place(self.body(), target).is_none() && !target_is_deref {
             self.report_bad_target(target, target_span);
-            self.results.record_expr(target, self.error_ty());
+            self.record_expr(target, self.error_ty());
             self.infer_expr(value, None, flow);
             return self.error_ty();
         }
 
         let plain = op == AssignOp::Assign;
         let ty = self.infer_place(target, flow);
-        let resolved = self.results.place(target).cloned();
+        let resolved = self.results.place(self.body(), target).cloned();
         let Some(root) = resolved.as_ref().map(|place| place.root) else {
             // A dereference of a pointer value, such as `*(pointer.add(1))`,
             // has no local-rooted place; MIR materializes the pointer in a
@@ -183,17 +185,19 @@ impl Checker<'_> {
         flow: &mut Flow,
         span: Span,
     ) -> TyId {
-        let target_span = self.hir.expr(target).span;
-        let target_is_deref =
-            matches!(self.hir.expr(target).kind, seal_hir::ExprKind::Deref { .. });
-        if self.hir.place(target).is_none() && !target_is_deref {
+        let target_span = self.body().expr(target).span;
+        let target_is_deref = matches!(
+            self.body().expr(target).kind,
+            seal_hir::ExprKind::Deref { .. }
+        );
+        if self.hir.place(self.body(), target).is_none() && !target_is_deref {
             self.report_bad_target(target, target_span);
-            self.results.record_expr(target, self.error_ty());
+            self.record_expr(target, self.error_ty());
             return self.error_ty();
         }
 
         let ty = self.infer_place(target, flow);
-        let resolved = self.results.place(target).cloned();
+        let resolved = self.results.place(self.body(), target).cloned();
         let Some(root) = resolved.as_ref().map(|place| place.root) else {
             if let Some(kind) = self.raw_deref_kind(target) {
                 if !kind.is_mut() {
@@ -291,7 +295,7 @@ impl Checker<'_> {
 
     /// Requires a place expression to be initialized before it is read.
     pub(super) fn require_initialized(&mut self, expr: HirExprId, flow: &Flow, span: Span) {
-        let Some(place) = self.results.place(expr).cloned() else {
+        let Some(place) = self.results.place(self.body(), expr).cloned() else {
             return;
         };
         if place.contains_deref() || !place.root.is_local() {
@@ -466,7 +470,7 @@ impl Checker<'_> {
 
     fn is_function_target(&self, target: HirExprId) -> bool {
         matches!(
-            self.hir.expr(target).kind,
+            self.body().expr(target).kind,
             seal_hir::ExprKind::Path {
                 res: seal_hir::Res::Function(_),
                 ..
@@ -475,6 +479,6 @@ impl Checker<'_> {
     }
 
     fn is_error_target(&self, target: HirExprId) -> bool {
-        matches!(self.hir.expr(target).kind, seal_hir::ExprKind::Error)
+        matches!(self.body().expr(target).kind, seal_hir::ExprKind::Error)
     }
 }

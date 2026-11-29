@@ -20,7 +20,7 @@ fn a_generic_fn_bound_is_called_with_its_declared_signature() {
     let (_, body) = function(&fixture, &hir, "apply");
     let call = tail(body);
     assert!(matches!(
-        results.call(call),
+        results.call(body, call),
         Some(ResolvedCall::FnTrait {
             kind: ClosureKind::Fn,
             ..
@@ -42,7 +42,7 @@ fn each_requires_a_mutable_binding_and_calls_fn_mut() {
     let (_, body) = function(&fixture, &hir, "each");
     let call = expr_statement(body, *statements(body).last().expect("each has a call"));
     assert!(matches!(
-        results.call(call),
+        results.call(body, call),
         Some(ResolvedCall::FnTrait {
             kind: ClosureKind::FnMut,
             ..
@@ -327,15 +327,15 @@ fn an_unannotated_closure_infers_from_the_bound() {
     let (_, body) = function(&fixture, &hir, "apply");
     let call = tail(body);
     assert!(matches!(
-        results.call(call),
+        results.call(body, call),
         Some(ResolvedCall::FnTrait {
             kind: ClosureKind::Fn,
             ..
         })
     ));
-    let ExprKind::Call { args, .. } = &hir.expr(call).kind else {
+    let ExprKind::Call { args, .. } = &body.expr(call).kind else {
         panic!("the tail is not a call");
     };
     let parameter = args[0];
-    assert!(matches!(hir.expr(parameter).kind, ExprKind::Path { .. }));
+    assert!(matches!(body.expr(parameter).kind, ExprKind::Path { .. }));
 }

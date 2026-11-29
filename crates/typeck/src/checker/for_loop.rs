@@ -31,7 +31,7 @@ impl Checker<'_> {
             }
             ForSource::Expr(iterable) => {
                 let iterable_ty = self.infer_expr(iterable, None, &mut flow);
-                let iterable_span = self.hir.expr(iterable).span;
+                let iterable_span = self.body().expr(iterable).span;
                 if self.is_builtin_iteration_source(iterable_ty) {
                     self.for_element_ty(iterable_ty, iterable_span)
                 } else if self.is_error(iterable_ty) {
@@ -134,7 +134,7 @@ impl Checker<'_> {
     fn is_unsuffixed_int(&self, expr: HirExprId) -> bool {
         let mut current = expr;
         loop {
-            match &self.hir.expr(current).kind {
+            match &self.body().expr(current).kind {
                 ExprKind::Lit(Literal::Int { suffix: None, .. }) => return true,
                 ExprKind::Unary {
                     op: UnaryOp::Neg,

@@ -8,20 +8,20 @@ use seal_ty::CastKind;
 fn expect_cast(source: &str, expected: CastKind, target: &str) {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "f");
-    let expr = cast_expr(&hir, body);
-    assert_eq!(results.cast_kind(expr), Some(expected));
+    let expr = cast_expr(body);
+    assert_eq!(results.cast_kind(body, expr), Some(expected));
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expr)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expr)),
         target
     );
 }
 
-fn cast_expr(hir: &seal_hir::Hir, body: &seal_hir::Body) -> HirExprId {
+fn cast_expr(body: &seal_hir::Body) -> HirExprId {
     let expr = tail(body);
     assert!(
-        matches!(hir.expr(expr).kind, seal_hir::ExprKind::Cast { .. }),
+        matches!(body.expr(expr).kind, seal_hir::ExprKind::Cast { .. }),
         "expected a cast, got {:?}",
-        hir.expr(expr).kind
+        body.expr(expr).kind
     );
     expr
 }

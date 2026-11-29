@@ -28,8 +28,8 @@ impl Checker<'_> {
         expected: Option<TyId>,
         flow: &mut Flow,
     ) -> TyId {
-        let is_place = self.hir.place(operand).is_some()
-            || matches!(self.hir.expr(operand).kind, ExprKind::Deref { .. });
+        let is_place = self.hir.place(self.body(), operand).is_some()
+            || matches!(self.body().expr(operand).kind, ExprKind::Deref { .. });
         let mode = if kind.is_exclusive() {
             PlaceMode::BorrowExclusive
         } else {
@@ -40,7 +40,7 @@ impl Checker<'_> {
         // the borrow can report the precise `owned_view` diagnostic instead of
         // the generic "slice value" error.
         let previous_place_base = self.checking_place_base;
-        if matches!(self.hir.expr(operand).kind, ExprKind::Deref { .. }) {
+        if matches!(self.body().expr(operand).kind, ExprKind::Deref { .. }) {
             self.checking_place_base = true;
         }
         let ty = self.infer_expr_mode(operand, None, flow, mode);
@@ -48,9 +48,9 @@ impl Checker<'_> {
 
         if !is_place {
             if !self.is_error(ty) {
-                let span = self.hir.expr(operand).span;
+                let span = self.body().expr(operand).span;
                 let function = matches!(
-                    self.hir.expr(operand).kind,
+                    self.body().expr(operand).kind,
                     ExprKind::Path {
                         res: seal_hir::Res::Function(_) | seal_hir::Res::TraitFunction { .. },
                         ..
@@ -81,7 +81,7 @@ impl Checker<'_> {
         {
             self.error(
                 codes::E3106,
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 "cannot borrow a fat raw pointer as a safe view",
             )
             .help(
@@ -94,15 +94,15 @@ impl Checker<'_> {
         if self.is_error(ty) {
             return ty;
         }
-        let pointer_derived = matches!(self.hir.expr(operand).kind, ExprKind::Deref { .. })
+        let pointer_derived = matches!(self.body().expr(operand).kind, ExprKind::Deref { .. })
             || self
                 .results
-                .place(operand)
+                .place(self.body(), operand)
                 .is_some_and(|place| place.contains_deref());
         if !self.is_sized(ty) && !pointer_derived {
             self.error(
                 codes::E3024,
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 format!("cannot borrow the unsized type `{}`", self.ty_text(ty)),
             )
             .help("borrow through a pointer, as in `&*pointer`, or borrow a slice range")
@@ -118,7 +118,7 @@ impl Checker<'_> {
         // being proven. The path already stops at a dynamic index, which
         // conservatively clears the whole indexed aggregate.
         if kind.is_exclusive()
-            && let Some(place) = self.results.place(operand).cloned()
+            && let Some(place) = self.results.place(self.body(), operand).cloned()
             && place.root.is_local()
         {
             flow.invalidate_unions(place.root.def(), &place.path());
@@ -150,10 +150,10 @@ impl Checker<'_> {
     /// produce a thin reference. A fat raw pointer needs its metadata copied
     /// and its allocation owner loaned, which is the `owned_view` contract.
     fn bare_fat_raw_borrow_pointee(&self, operand: HirExprId) -> Option<TyId> {
-        let ExprKind::Deref { operand: pointer } = self.hir.expr(operand).kind else {
+        let ExprKind::Deref { operand: pointer } = self.body().expr(operand).kind else {
             return None;
         };
-        let pointer_ty = self.results.expr_ty(pointer)?;
+        let pointer_ty = self.results.expr_ty(self.body(), pointer)?;
         let (_, pointee) = self.hir.ty_ctxt().raw_parts(pointer_ty)?;
         Some(pointee)
     }
@@ -168,7 +168,7 @@ impl Checker<'_> {
             Some(kind) => kind.is_exclusive(),
             None => self
                 .results
-                .place(operand)
+                .place(self.body(), operand)
                 .is_some_and(|place| self.root_is_writable(place.root)),
         }
     }
@@ -176,10 +176,10 @@ impl Checker<'_> {
     /// Returns the kind of the last raw-pointer dereference `expr` reads
     /// through, if the last dereference is raw.
     pub(super) fn raw_deref_kind(&self, expr: HirExprId) -> Option<RawPtrKind> {
-        match self.results.place(expr) {
+        match self.results.place(self.body(), expr) {
             Some(place) if place.contains_raw_deref() => place.raw_deref,
             Some(_) => None,
-            None => match self.hir.expr(expr).kind {
+            None => match self.body().expr(expr).kind {
                 ExprKind::Deref { operand } => self.raw_reference_kind(operand),
                 _ => None,
             },
@@ -188,7 +188,7 @@ impl Checker<'_> {
 
     /// Returns the kind of the raw pointer type of `expr`, if it is one.
     fn raw_reference_kind(&self, expr: HirExprId) -> Option<RawPtrKind> {
-        let ty = self.results.expr_ty(expr)?;
+        let ty = self.results.expr_ty(self.body(), expr)?;
         self.hir.ty_ctxt().raw_parts(ty).map(|(kind, _)| kind)
     }
 
@@ -198,10 +198,10 @@ impl Checker<'_> {
     /// a reference *value*, such as `*identity(p)`, has no resolved place, so
     /// the kind comes from the type of the dereferenced expression.
     pub(super) fn deref_kind(&self, expr: HirExprId) -> Option<RefKind> {
-        match self.results.place(expr) {
+        match self.results.place(self.body(), expr) {
             Some(place) if place.contains_deref() => place.deref,
             Some(_) => None,
-            None => match self.hir.expr(expr).kind {
+            None => match self.body().expr(expr).kind {
                 ExprKind::Deref { operand } => self.reference_kind(operand),
                 _ => None,
             },
@@ -210,7 +210,7 @@ impl Checker<'_> {
 
     /// Returns the kind of the reference type of `expr`, if it is one.
     pub(super) fn reference_kind(&self, expr: HirExprId) -> Option<RefKind> {
-        let ty = self.results.expr_ty(expr)?;
+        let ty = self.results.expr_ty(self.body(), expr)?;
         self.hir.ty_ctxt().ref_parts(ty).map(|(kind, _)| kind)
     }
 
@@ -219,7 +219,7 @@ impl Checker<'_> {
             if !kind.is_mut() {
                 self.error(
                     codes::E3075,
-                    self.hir.expr(operand).span,
+                    self.body().expr(operand).span,
                     "cannot borrow through a `*raw T` pointer as mutable",
                 )
                 .help("`*raw T` is read-only; declare the pointer as `*raw mut T`")
@@ -230,26 +230,26 @@ impl Checker<'_> {
         if self.deref_kind(operand).is_some()
             || self
                 .results
-                .place(operand)
+                .place(self.body(), operand)
                 .is_some_and(|place| place.contains_deref())
         {
             self.error(
                 codes::E3017,
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 "cannot borrow through a shared reference as mutable",
             )
             .help("`*T` is read-only; use a `*mut T` reference to write through it")
             .emit();
             return;
         }
-        let place = self.results.place(operand);
+        let place = self.results.place(self.body(), operand);
         let text = place.map_or_else(|| "this place".to_owned(), |place| self.place_text(place));
         if let Some(place) = place
             && !place.root.is_local()
         {
             self.error(
                 codes::E3017,
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 format!("cannot borrow the immutable item `{text}` as mutable"),
             )
             .help("an immutable `const` or `static` is read-only")
@@ -258,7 +258,7 @@ impl Checker<'_> {
         }
         self.error(
             codes::E3017,
-            self.hir.expr(operand).span,
+            self.body().expr(operand).span,
             format!("cannot borrow `{text}` as mutable, as it is not declared as mutable"),
         )
         .help(format!("declare `{text}` with `let mut` to allow mutation"))
@@ -350,7 +350,7 @@ impl Checker<'_> {
                     if self.in_const_context() {
                         self.report_const_protocol(span);
                     }
-                    self.results.record_deref_chain(expr, vec![resolved.call]);
+                    self.record_deref_chain(expr, vec![resolved.call]);
                     resolved.target
                 }
                 super::deref::DerefResolution::Missing if exclusive => {

@@ -18,7 +18,7 @@ fn called_definition(fixture: &Fixture, hir: &crate::Hir, name: &str) -> seal_de
     let (_, body) = function(fixture, hir, name);
     let mut expr = tail(body);
     loop {
-        match hir.expr(expr).kind.clone() {
+        match body.expr(expr).kind.clone() {
             ExprKind::Call { callee, .. } => expr = callee,
             ExprKind::Path { res, .. } => return res.def(),
             ExprKind::Block(block) => {

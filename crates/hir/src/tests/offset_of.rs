@@ -11,7 +11,7 @@ fn a_named_field_lowers_to_an_offset_query() {
          func offset() -> usize { offset_of::<Point>(y) }",
     );
     let (_, body) = function(&fixture, &hir, "offset");
-    let ExprKind::OffsetOf { path, .. } = &hir.expr(tail(body)).kind else {
+    let ExprKind::OffsetOf { path, .. } = &body.expr(tail(body)).kind else {
         panic!("expected an offset query");
     };
     assert_eq!(path.len(), 1);
@@ -29,7 +29,7 @@ fn a_nested_path_keeps_named_and_tuple_selections_in_order() {
          func offset() -> usize { offset_of::<Outer>(pair.1) }",
     );
     let (_, body) = function(&fixture, &hir, "offset");
-    let ExprKind::OffsetOf { path, .. } = &hir.expr(tail(body)).kind else {
+    let ExprKind::OffsetOf { path, .. } = &body.expr(tail(body)).kind else {
         panic!("expected an offset query");
     };
     assert_eq!(path.len(), 2);
@@ -44,7 +44,7 @@ fn a_nested_path_keeps_named_and_tuple_selections_in_order() {
 fn a_bare_integer_names_a_tuple_element() {
     let (fixture, hir) = lower_clean("func offset() -> usize { offset_of::<(u8, u16)>(1) }");
     let (_, body) = function(&fixture, &hir, "offset");
-    let ExprKind::OffsetOf { path, .. } = &hir.expr(tail(body)).kind else {
+    let ExprKind::OffsetOf { path, .. } = &body.expr(tail(body)).kind else {
         panic!("expected an offset query");
     };
     assert!(matches!(
@@ -59,5 +59,5 @@ fn an_array_index_is_rejected_as_a_field_path() {
     let hir = fixture.lower();
     fixture.expect("E3117", "does not support array indices");
     let (_, body) = function(&fixture, &hir, "offset");
-    assert!(matches!(hir.expr(tail(body)).kind, ExprKind::Error));
+    assert!(matches!(body.expr(tail(body)).kind, ExprKind::Error));
 }

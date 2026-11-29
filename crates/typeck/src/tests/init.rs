@@ -11,7 +11,7 @@ fn assignment_initializes_a_binding() {
     let (_, body) = function(&fixture, &hir, "main");
     let binding = let_binding(body, statements(body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "i32");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "i32");
 }
 
 #[test]

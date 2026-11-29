@@ -271,11 +271,11 @@ fn a_non_copy_union_field_binds_by_reference_inside_unsafe() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "read");
-    let ExprKind::Unsafe { block } = hir.expr(tail(body)).kind else {
+    let ExprKind::Unsafe { block } = body.expr(tail(body)).kind else {
         panic!("the function body is an unsafe block");
     };
     let matched = body.block(block).tail.expect("the unsafe block has a tail");
-    let ExprKind::Match { arms, .. } = &hir.expr(matched).kind else {
+    let ExprKind::Match { arms, .. } = &body.expr(matched).kind else {
         panic!("the unsafe block matches the value");
     };
     let binding = first_binding(body, arms[0].pattern).expect("the field binds");

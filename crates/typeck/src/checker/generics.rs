@@ -245,8 +245,7 @@ impl Checker<'_> {
             .collect();
         let substituted_ret = self.hir.ty_ctxt().substitute(signature.ret, substs);
         let ret = self.normalize(substituted_ret);
-        self.results
-            .record_instantiation(expr, Instance::new(function, substs));
+        self.record_instantiation(expr, Instance::new(function, substs));
         Some((params, ret, substs))
     }
 
@@ -311,8 +310,7 @@ impl Checker<'_> {
     ) -> Option<Vec<TyId>> {
         let args = self.finish_arguments(generics, args, span)?;
         let substs = self.hir.ty_ctxt().substs(&args);
-        self.results
-            .record_instantiation(expr, Instance::new(definition, substs));
+        self.record_instantiation(expr, Instance::new(definition, substs));
         Some(args)
     }
 

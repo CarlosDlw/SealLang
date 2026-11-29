@@ -14,7 +14,7 @@ fn array_literals_and_repeats_lower_in_source_order() {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         other => panic!("expected a let, got {other:?}"),
     };
-    let ExprKind::Array { elements } = &hir.expr(first).kind else {
+    let ExprKind::Array { elements } = &body.expr(first).kind else {
         panic!("expected an array literal");
     };
     assert_eq!(elements.len(), 3);
@@ -22,11 +22,11 @@ fn array_literals_and_repeats_lower_in_source_order() {
         crate::StmtKind::Let { init, .. } => init.expect("initializer"),
         other => panic!("expected a let, got {other:?}"),
     };
-    let ExprKind::ArrayRepeat { value, length } = hir.expr(second).kind else {
+    let ExprKind::ArrayRepeat { value, length } = body.expr(second).kind else {
         panic!("expected a repeated literal");
     };
     assert_eq!(length, 2);
-    assert!(matches!(hir.expr(value).kind, ExprKind::Lit(_)));
+    assert!(matches!(body.expr(value).kind, ExprKind::Lit(_)));
     assert_invariants(&fixture, &hir);
 }
 
@@ -35,13 +35,13 @@ fn indexing_lowers_to_a_place_with_the_index_expression() {
     let (fixture, hir) = lower_clean("func f(a: [i32; 3], i: usize) -> i32 { a[i] }");
     let (_, body) = function(&fixture, &hir, "f");
     let expression = tail(body);
-    let ExprKind::Index { base, index } = hir.expr(expression).kind else {
+    let ExprKind::Index { base, index } = body.expr(expression).kind else {
         panic!("expected an index expression");
     };
-    let place = hir.place(expression).expect("an index is a place");
+    let place = hir.place(body, expression).expect("an index is a place");
     assert_eq!(
         place.local_def(),
-        hir.place(base).expect("base place").local_def()
+        hir.place(body, base).expect("base place").local_def()
     );
     assert_eq!(place.projections(), &[Projection::Index(index)]);
     assert_invariants(&fixture, &hir);
@@ -51,7 +51,7 @@ fn indexing_lowers_to_a_place_with_the_index_expression() {
 fn indexing_a_reference_lowers_deref_before_index() {
     let (fixture, hir) = lower_clean("func f(p: *mut [i32; 2], i: usize) -> i32 { (*p)[i] }");
     let (_, body) = function(&fixture, &hir, "f");
-    let place = hir.place(tail(body)).expect("indexed reference");
+    let place = hir.place(body, tail(body)).expect("indexed reference");
     assert_eq!(place.projections().len(), 2);
     assert_eq!(place.projections()[0], Projection::Deref);
     assert!(matches!(place.projections()[1], Projection::Index(_)));
@@ -65,7 +65,7 @@ fn indexing_a_temporary_is_rejected_but_keeps_the_tree_reachable() {
     fixture.expect("E2013", "indexing requires a place");
     assert_invariants(&fixture, &hir);
     let (_, body) = function(&fixture, &hir, "main");
-    assert!(matches!(hir.expr(tail(body)).kind, ExprKind::Index { .. }));
+    assert!(matches!(body.expr(tail(body)).kind, ExprKind::Index { .. }));
 }
 
 #[test]

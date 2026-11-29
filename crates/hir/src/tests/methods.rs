@@ -77,13 +77,13 @@ fn receiver_parameters_are_visible_as_locals() {
         fixture.symbol(hir.definitions().name(body.params[0].def)),
         "self"
     );
-    let ExprKind::Field { base, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Field { base, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a field access");
     };
-    let ExprKind::Deref { operand } = hir.expr(base).kind.clone() else {
+    let ExprKind::Deref { operand } = body.expr(base).kind.clone() else {
         panic!("expected a dereference");
     };
-    let Res::Local(local) = path_res(&hir, operand) else {
+    let Res::Local(local) = path_res(body, operand) else {
         panic!("self must resolve to a local");
     };
     assert_eq!(local, body.params[0].def);
@@ -99,10 +99,10 @@ fn qualified_paths_resolve_to_associated_functions() {
     let point = type_named(&fixture, &hir, "Point");
     let origin = method_named(&fixture, &hir, point, "origin");
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
-    assert_eq!(path_res(&hir, callee), Res::Function(origin));
+    assert_eq!(path_res(body, callee), Res::Function(origin));
 }
 
 #[test]

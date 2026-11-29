@@ -135,7 +135,7 @@ impl Checker<'_> {
             return self.error_ty();
         };
 
-        self.results.record_try_expression(
+        self.record_try_expression(
             expr,
             TryExpression {
                 branch,

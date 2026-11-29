@@ -11,11 +11,12 @@ use super::support::{
 
 fn instantiation_args(
     hir: &seal_hir::Hir,
+    body: &seal_hir::Body,
     results: &crate::TypeckResults,
     expr: seal_hir::HirExprId,
 ) -> Vec<seal_ty::TyId> {
     let instance = results
-        .instantiation(expr)
+        .instantiation(body, expr)
         .expect("the expression has an instantiation");
     hir.ty_ctxt().substs_args(instance.args)
 }
@@ -36,8 +37,11 @@ fn a_generic_function_infers_its_argument_from_the_parameter() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
-    assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, call)), "i32");
-    assert_eq!(instantiation_args(&hir, &results, call).len(), 1);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, call)),
+        "i32"
+    );
+    assert_eq!(instantiation_args(&hir, body, &results, call).len(), 1);
 }
 
 #[test]
@@ -52,10 +56,10 @@ fn a_generic_raw_pointer_parameter_infers_its_pointee() {
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, call)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, call)),
         "*raw i32"
     );
-    let args = instantiation_args(&hir, &results, call);
+    let args = instantiation_args(&hir, body, &results, call);
     assert_eq!(args.len(), 1);
     assert_eq!(
         args[0],
@@ -74,10 +78,10 @@ fn the_expected_raw_pointer_return_type_infers_the_pointee() {
     let (_, body) = function(&fixture, &hir, "caller");
     let call = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, call)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, call)),
         "*raw bool"
     );
-    let args = instantiation_args(&hir, &results, call);
+    let args = instantiation_args(&hir, body, &results, call);
     assert_eq!(args.len(), 1);
     assert_eq!(
         args[0],
@@ -94,9 +98,12 @@ fn the_expected_return_type_guides_argument_inference() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
-    assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, call)), "i64");
     assert_eq!(
-        instantiation_args(&hir, &results, call)[0],
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, call)),
+        "i64"
+    );
+    assert_eq!(
+        instantiation_args(&hir, body, &results, call)[0],
         hir.ty_ctxt()
             .lookup(seal_ty::TyKind::Int(seal_ty::IntTy::I64))
             .expect("i64 is interned")
@@ -110,7 +117,7 @@ fn explicit_type_arguments_are_exact() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, tail(body))),
         "u8"
     );
 }
@@ -138,7 +145,7 @@ fn an_unconstrained_return_parameter_is_inferred_from_the_expected_type() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, tail(body))),
         "i32"
     );
 }
@@ -184,12 +191,12 @@ fn an_unsafe_cast_in_an_inferred_generic_literal_keeps_its_concrete_type() {
         } => init,
         other => panic!("expected a let with an initializer, got {other:?}"),
     };
-    let field = match hir.expr(init).kind.clone() {
+    let field = match body.expr(init).kind.clone() {
         ExprKind::Struct { fields, .. } => fields[0].1,
         other => panic!("expected a struct literal, got {other:?}"),
     };
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, field)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, field)),
         "*raw mut i32",
         "the unsafe block must keep the cast's concrete type"
     );
@@ -331,7 +338,7 @@ fn explicit_arguments_instantiate_an_associated_function_own_parameters() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
-    let args = instantiation_args(&hir, &results, call);
+    let args = instantiation_args(&hir, body, &results, call);
     assert_eq!(args.len(), 1);
     assert_eq!(
         ty_text_with(&fixture, &hir, args[0]),
@@ -349,7 +356,7 @@ fn aggregate_and_function_type_arguments_are_kept_apart() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
-    let args = instantiation_args(&hir, &results, call);
+    let args = instantiation_args(&hir, body, &results, call);
     assert_eq!(args.len(), 2);
     assert_eq!(ty_text_with(&fixture, &hir, args[0]), "i32");
     assert_eq!(ty_text_with(&fixture, &hir, args[1]), "u8");
@@ -367,11 +374,11 @@ fn a_bound_method_resolves_symbolically() {
     let (_, body) = function(&fixture, &hir, "display");
     let call = tail(body);
     assert!(matches!(
-        results.method(call).expect("method resolved").kind,
+        results.method(body, call).expect("method resolved").kind,
         MethodKind::TraitBound { .. }
     ));
     let instance = results
-        .instantiation(call)
+        .instantiation(body, call)
         .expect("the symbolic call is recorded");
     assert_eq!(
         hir.definitions().kind(instance.def),
@@ -545,10 +552,10 @@ fn independent_parameters_infer_separately() {
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, call)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, call)),
         "(i32, bool)"
     );
-    assert_eq!(instantiation_args(&hir, &results, call).len(), 2);
+    assert_eq!(instantiation_args(&hir, body, &results, call).len(), 2);
 }
 
 #[test]
@@ -579,7 +586,7 @@ fn an_inherent_method_wins_over_a_matching_trait_impl() {
     let (_, body) = function(&fixture, &hir, "read");
     let call = tail(body);
     assert!(matches!(
-        results.method(call).expect("method resolved").kind,
+        results.method(body, call).expect("method resolved").kind,
         MethodKind::User { .. }
     ));
 }
@@ -744,10 +751,13 @@ func full() -> Pair<bool> { Pair::<bool, i32> { first: true, second: 1 } }";
     let (_, full_body) = function(&fixture, &hir, "full");
     let full = tail(full_body);
 
-    assert_eq!(expr_ty(&results, partial), expr_ty(&results, full));
     assert_eq!(
-        results.instantiation(partial),
-        results.instantiation(full),
+        expr_ty(&results, partial_body, partial),
+        expr_ty(&results, full_body, full)
+    );
+    assert_eq!(
+        results.instantiation(partial_body, partial),
+        results.instantiation(full_body, full),
         "both spellings resolve to one complete instantiation"
     );
 }
@@ -778,7 +788,9 @@ fn every_inferred_call_records_a_complete_instantiation() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
-    let instance = results.instantiation(call).expect("complete instance");
+    let instance = results
+        .instantiation(body, call)
+        .expect("complete instance");
     assert_eq!(hir.ty_ctxt().substs_args(instance.args).len(), 1);
-    assert!(matches!(hir.expr(call).kind, ExprKind::Call { .. }));
+    assert!(matches!(body.expr(call).kind, ExprKind::Call { .. }));
 }

@@ -52,8 +52,8 @@ impl Checker<'_> {
             return self.error_ty();
         }
 
-        let owner_span = self.hir.expr(owner).span;
-        let place = self.results.place(owner).cloned();
+        let owner_span = self.body().expr(owner).span;
+        let place = self.results.place(self.body(), owner).cloned();
         // A dereference of a reference value has no resolved place, because
         // the reference itself is a temporary. MIR materializes and promotes
         // that temporary, so the dereference is still checked storage. Raw
@@ -106,7 +106,7 @@ impl Checker<'_> {
             }
         }
 
-        let source_span = self.hir.expr(source).span;
+        let source_span = self.body().expr(source).span;
         let TyKind::RawPtr { kind, pointee } = self.hir.ty_ctxt().kind(source_ty) else {
             self.error(
                 codes::E3106,

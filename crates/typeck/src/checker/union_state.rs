@@ -39,7 +39,7 @@ impl Checker<'_> {
     /// Captures the union facts that `expr` establishes under `flow`.
     pub(super) fn active_facts(&self, expr: HirExprId, flow: &Flow) -> ActiveFacts {
         let mut facts = ActiveFacts::default();
-        match &self.hir.expr(expr).kind {
+        match &self.body().expr(expr).kind {
             ExprKind::Path {
                 res: Res::Local(local),
                 ..

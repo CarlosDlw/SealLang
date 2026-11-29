@@ -18,7 +18,7 @@ fn a_constructed_field_is_read_safely() {
         super::support::ty_text_with(
             &fixture,
             &hir,
-            super::support::expr_ty(&results, tail(body))
+            super::support::expr_ty(&results, body, tail(body))
         ),
         "u32"
     );
@@ -589,7 +589,7 @@ fn a_returned_union_field_keeps_its_type() {
         super::support::ty_text_with(
             &fixture,
             &hir,
-            super::support::expr_ty(&results, tail(body))
+            super::support::expr_ty(&results, body, tail(body))
         ),
         "f32"
     );

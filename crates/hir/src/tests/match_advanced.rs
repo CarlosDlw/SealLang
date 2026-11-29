@@ -4,10 +4,10 @@ use seal_def::DefKind;
 
 use super::support::{Fixture, function, lower_clean, tail};
 use crate::pattern::PatternKind;
-use crate::{Body, ExprKind, Hir};
+use crate::{Body, ExprKind};
 
-fn match_arms<'a>(hir: &'a Hir, body: &'a Body) -> &'a [crate::pattern::MatchArm] {
-    match &hir.expr(tail(body)).kind {
+fn match_arms(body: &Body) -> &[crate::pattern::MatchArm] {
+    match &body.expr(tail(body)).kind {
         ExprKind::Match { arms, .. } => arms,
         other => panic!("expected a match expression, got {other:?}"),
     }
@@ -27,7 +27,7 @@ fn struct_fields_are_resolved_into_declaration_order() {
          }",
     );
     let (owner, body) = function(&fixture, &hir, "total");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
 
     let PatternKind::Struct { adt, fields } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a struct pattern");
@@ -50,7 +50,7 @@ fn struct_fields_are_resolved_into_declaration_order() {
     assert_eq!(hir.definitions().get(*def).kind, DefKind::Binding);
     assert_eq!(hir.definitions().get(*def).parent, Some(owner));
 
-    let arm_body = hir.expr(arms[0].body);
+    let arm_body = body.expr(arms[0].body);
     let ExprKind::Block(block) = arm_body.kind else {
         panic!("expected a block arm body");
     };
@@ -60,7 +60,7 @@ fn struct_fields_are_resolved_into_declaration_order() {
         .expect("the block has a tail expression");
     let ExprKind::Match {
         arms: inner_arms, ..
-    } = &hir.expr(inner).kind
+    } = &body.expr(inner).kind
     else {
         panic!("expected a nested match");
     };
@@ -77,7 +77,7 @@ fn a_rest_pattern_leaves_the_remaining_fields_unmatched() {
          func main(point: Point) -> i32 { match point { Point { x, .. } => x } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let PatternKind::Struct { fields, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a struct pattern");
     };

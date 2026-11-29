@@ -21,7 +21,7 @@ fn an_if_let_pattern_binds_inside_the_then_branch() {
         pattern,
         then_branch,
         ..
-    } = hir.expr(tail).kind.clone()
+    } = body.expr(tail).kind.clone()
     else {
         panic!("expected a lowered if let");
     };

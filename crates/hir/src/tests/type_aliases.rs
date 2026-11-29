@@ -108,7 +108,7 @@ fn an_alias_can_name_a_struct_constructor() {
     let StmtKind::Let { init, .. } = &body.stmt(body.block(body.root).statements[0]).kind else {
         panic!("expected a let");
     };
-    let ExprKind::Struct { adt, .. } = &hir.expr(init.expect("initializer")).kind else {
+    let ExprKind::Struct { adt, .. } = &body.expr(init.expect("initializer")).kind else {
         panic!("expected a struct literal");
     };
     assert_eq!(fixture.symbol(hir.definitions().name(*adt)), "Point");
@@ -131,7 +131,7 @@ fn an_alias_can_name_a_struct_pattern() {
          func main(point: P) -> i32 { match point { P { x, y } => x + y } }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Match { arms, .. } = &hir.expr(tail(body)).kind else {
+    let ExprKind::Match { arms, .. } = &body.expr(tail(body)).kind else {
         panic!("expected a match expression");
     };
     let PatternKind::Struct { adt, .. } = &body.pattern(arms[0].pattern).kind else {
@@ -151,7 +151,7 @@ fn an_alias_can_name_an_enum_variant_and_method_path() {
     let StmtKind::Let { init, .. } = &body.stmt(body.block(body.root).statements[0]).kind else {
         panic!("expected a let");
     };
-    let ExprKind::Variant { adt, .. } = &hir.expr(init.expect("initializer")).kind else {
+    let ExprKind::Variant { adt, .. } = &body.expr(init.expect("initializer")).kind else {
         panic!("expected a variant call");
     };
     assert_eq!(fixture.symbol(hir.definitions().name(*adt)), "Maybe");

@@ -23,8 +23,12 @@ impl Index<bool> for Grid { \
     func index(self: *Grid, index: bool) -> *i32 { &(*self).value } \
 }";
 
-fn custom(results: &crate::TypeckResults, expr: seal_hir::HirExprId) -> &crate::ProtocolCall {
-    match results.index_protocol(expr) {
+fn custom<'a>(
+    body: &seal_hir::Body,
+    results: &'a crate::TypeckResults,
+    expr: seal_hir::HirExprId,
+) -> &'a crate::ProtocolCall {
+    match results.index_protocol(body, expr) {
         Some(IndexProtocol::Custom {
             mutable: false,
             call,
@@ -42,7 +46,7 @@ fn a_custom_index_read_records_the_trait_call() {
     let (_, body) = function(&fixture, &hir, "main");
     let index = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, index)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, index)),
         "i32"
     );
 
@@ -50,7 +54,7 @@ fn a_custom_index_read_records_the_trait_call() {
         mutable: false,
         element_ty,
         call,
-    }) = results.index_protocol(index)
+    }) = results.index_protocol(body, index)
     else {
         panic!("the read uses the custom protocol");
     };
@@ -86,7 +90,7 @@ fn a_generic_bound_supplies_a_symbolic_index_call() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
     let index = tail(body);
-    let call = custom(&results, index);
+    let call = custom(body, &results, index);
     assert!(matches!(call.method.kind, MethodKind::TraitBound { .. }));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::None);
     assert!(call.instance.is_none(), "a bound has no concrete instance");
@@ -103,7 +107,7 @@ fn the_index_expression_selects_a_non_usize_key_type() {
          func main() -> i32 { let grid = Grid { value: 7 }; grid[true] }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = custom(&results, tail(body));
+    let call = custom(body, &results, tail(body));
     assert_eq!(call.method.arg_tys.len(), 1);
     assert_eq!(ty_text_with(&fixture, &hir, call.method.arg_tys[0]), "bool");
 }
@@ -118,7 +122,7 @@ fn the_index_expression_selects_among_several_implementations() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = custom(&results, tail(body));
+    let call = custom(body, &results, tail(body));
     assert_eq!(ty_text_with(&fixture, &hir, call.method.arg_tys[0]), "bool");
 }
 
@@ -164,10 +168,10 @@ fn the_implementation_fixes_the_output_type() {
         func main() { let grid = Grid { item: Item { value: 1 } }; let _ = &grid[0]; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let index = index_exprs(&hir, body)[0];
+    let index = index_exprs(body)[0];
     let Some(IndexProtocol::Custom {
         element_ty, call, ..
-    }) = results.index_protocol(index)
+    }) = results.index_protocol(body, index)
     else {
         panic!("the read uses the custom protocol");
     };
@@ -212,7 +216,7 @@ fn an_outer_reference_impl_wins_over_the_value_impl() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = custom(&results, tail(body));
+    let call = custom(body, &results, tail(body));
     assert_eq!(
         ty_text_with(&fixture, &hir, call.method.receiver_ty),
         "*Grid"
@@ -227,7 +231,7 @@ fn a_dyn_index_receiver_uses_vtable_dispatch() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
     let index = tail(body);
-    let call = custom(&results, index);
+    let call = custom(body, &results, index);
     assert!(matches!(call.method.kind, MethodKind::Dynamic { .. }));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::None);
     assert!(
@@ -248,11 +252,11 @@ fn an_unsized_output_remains_a_place() {
         func main() -> i32 { let grid = Grid { values: [1, 2] }; grid[0][1] }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let reads = index_exprs(&hir, body);
+    let reads = index_exprs(body);
     assert_eq!(reads.len(), 2);
     assert!(
         reads.iter().any(|expr| matches!(
-            results.index_protocol(*expr),
+            results.index_protocol(body, *expr),
             Some(IndexProtocol::Custom { mutable: false, .. })
         )),
         "the outer array read starts from the custom unsized place"
@@ -307,8 +311,8 @@ fn built_in_array_indexing_keeps_its_resolved_place() {
     let (fixture, hir, results) = check_clean("func main() -> i32 { let a = [1, 2]; a[0] }");
     let (_, body) = function(&fixture, &hir, "main");
     let index = tail(body);
-    assert!(results.index_protocol(index).is_none());
-    assert!(results.place(index).is_some());
+    assert!(results.index_protocol(body, index).is_none());
+    assert!(results.place(body, index).is_some());
 }
 
 #[test]
@@ -316,7 +320,7 @@ fn a_mut_exclusive_receiver_is_reborrowed_for_a_read() {
     let source = format!("{GRID} func read(grid: *mut Grid) -> i32 {{ grid[0] }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "read");
-    let call = custom(&results, tail(body));
+    let call = custom(body, &results, tail(body));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::SharedReborrow);
     assert_eq!(
         ty_text_with(&fixture, &hir, call.method.receiver_ty),
@@ -324,8 +328,12 @@ fn a_mut_exclusive_receiver_is_reborrowed_for_a_read() {
     );
 }
 
-fn custom_mut(results: &crate::TypeckResults, expr: seal_hir::HirExprId) -> &crate::ProtocolCall {
-    match results.index_protocol(expr) {
+fn custom_mut<'a>(
+    body: &seal_hir::Body,
+    results: &'a crate::TypeckResults,
+    expr: seal_hir::HirExprId,
+) -> &'a crate::ProtocolCall {
+    match results.index_protocol(body, expr) {
         Some(IndexProtocol::Custom {
             mutable: true,
             call,
@@ -351,13 +359,15 @@ fn a_write_selects_index_mut_and_records_an_exclusive_place() {
         format!("{GRID_MUT} func main() {{ let mut grid = Grid {{ value: 1 }}; grid[0] = 2; }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let index = body_statement_target(&hir, body);
-    let call = custom_mut(&results, index);
+    let index = body_statement_target(body);
+    let call = custom_mut(body, &results, index);
     assert!(matches!(call.method.kind, MethodKind::Trait { .. }));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::ExclusiveBorrow);
     assert!(call.instance.is_some());
 
-    let place = results.place(index).expect("the write resolves a place");
+    let place = results
+        .place(body, index)
+        .expect("the write resolves a place");
     assert!(matches!(
         place.projections.last(),
         Some(PlaceProjection::CustomIndex { mutable: true, .. })
@@ -373,8 +383,10 @@ fn compound_assignment_and_update_use_index_mut() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
     let mut writes = 0;
-    for expr in body_exprs(&hir, body) {
-        if let Some(IndexProtocol::Custom { mutable: true, .. }) = results.index_protocol(expr) {
+    for expr in body_exprs(body) {
+        if let Some(IndexProtocol::Custom { mutable: true, .. }) =
+            results.index_protocol(body, expr)
+        {
             writes += 1;
         }
     }
@@ -388,8 +400,8 @@ fn an_exclusive_borrow_of_an_indexed_element_uses_index_mut() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let index = index_exprs(&hir, body)[0];
-    let call = custom_mut(&results, index);
+    let index = index_exprs(body)[0];
+    let call = custom_mut(body, &results, index);
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::ExclusiveBorrow);
 }
 
@@ -426,7 +438,7 @@ fn index_mut_provides_reads_through_its_index_supertrait() {
         func main() -> i32 { let mut grid = Grid { value: 1 }; grid[0] }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let call = custom(&results, tail(body));
+    let call = custom(body, &results, tail(body));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::SharedBorrow);
 }
 
@@ -457,11 +469,11 @@ fn nested_custom_reads_use_index_at_every_level() {
         }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let reads = index_exprs(&hir, body);
+    let reads = index_exprs(body);
     assert_eq!(reads.len(), 2);
     for expr in reads {
         assert!(matches!(
-            results.index_protocol(expr),
+            results.index_protocol(body, expr),
             Some(IndexProtocol::Custom { mutable: false, .. })
         ));
     }
@@ -480,7 +492,9 @@ fn a_field_after_a_custom_index_keeps_the_custom_projection() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let field = tail(body);
-    let place = results.place(field).expect("the field resolves a place");
+    let place = results
+        .place(body, field)
+        .expect("the field resolves a place");
     assert!(
         place.contains_custom_index(),
         "the field applies on top of the custom index"
@@ -504,14 +518,14 @@ fn an_exclusive_method_after_a_custom_index_selects_index_mut() {
         func main() { let mut grid = Grid { item: Item { value: 1 } }; grid[0].bump(); }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let method = body_exprs(&hir, body)
+    let method = body_exprs(body)
         .into_iter()
-        .find(|expr| matches!(hir.expr(*expr).kind, seal_hir::ExprKind::MethodCall { .. }))
+        .find(|expr| matches!(body.expr(*expr).kind, seal_hir::ExprKind::MethodCall { .. }))
         .expect("the body calls a method");
-    assert!(results.method(method).is_some());
-    let receiver = receiver_of(&hir, method);
+    assert!(results.method(body, method).is_some());
+    let receiver = receiver_of(body, method);
     assert!(matches!(
-        results.index_protocol(receiver),
+        results.index_protocol(body, receiver),
         Some(IndexProtocol::Custom { mutable: true, .. })
     ));
 }
@@ -530,8 +544,8 @@ fn an_outer_pointer_index_mut_is_selected_over_the_value_impl() {
         func main() { let mut grid = Grid { value: 1 }; let mut pointer: *mut Grid = &mut grid; pointer[0] = 2; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
-    let index = index_exprs(&hir, body)[0];
-    let call = custom_mut(&results, index);
+    let index = index_exprs(body)[0];
+    let call = custom_mut(body, &results, index);
     assert_eq!(
         ty_text_with(&fixture, &hir, call.method.receiver_ty),
         "*mut Grid"
@@ -558,8 +572,8 @@ fn an_exclusive_borrow_coerces_to_an_index_mut_trait_object() {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     assert!(
-        body_exprs(&hir, body).into_iter().any(|expr| matches!(
-            results.coercion(expr),
+        body_exprs(body).into_iter().any(|expr| matches!(
+            results.coercion(body, expr),
             Some(crate::Coercion::TraitObject { .. })
         )),
         "the exclusive borrow coerces to the trait object"
@@ -572,26 +586,26 @@ fn a_dyn_index_mut_receiver_uses_vtable_dispatch() {
         func write(grid: *mut dyn IndexMut<usize, Output = i32>) { grid[0] = 1; }";
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "write");
-    let index = index_exprs(&hir, body)[0];
-    let call = custom_mut(&results, index);
+    let index = index_exprs(body)[0];
+    let call = custom_mut(body, &results, index);
     assert!(matches!(call.method.kind, MethodKind::Dynamic { .. }));
     assert_eq!(call.method.receiver_adjust, ReceiverAdjust::None);
     assert!(call.instance.is_none());
 }
 
-fn body_exprs(hir: &seal_hir::Hir, body: &seal_hir::Body) -> Vec<seal_hir::HirExprId> {
+fn body_exprs(body: &seal_hir::Body) -> Vec<seal_hir::HirExprId> {
     let mut exprs = Vec::new();
     for statement in &body.block(body.root).statements {
-        collect_statement(hir, body.stmt(*statement), &mut exprs);
+        collect_statement(body, body.stmt(*statement), &mut exprs);
     }
     if let Some(tail) = body.block(body.root).tail {
-        collect_expr(hir, tail, &mut exprs);
+        collect_expr(body, tail, &mut exprs);
     }
     exprs
 }
 
 fn collect_statement(
-    hir: &seal_hir::Hir,
+    body: &seal_hir::Body,
     statement: &seal_hir::Stmt,
     exprs: &mut Vec<seal_hir::HirExprId>,
 ) {
@@ -601,7 +615,7 @@ fn collect_statement(
         | StmtKind::Let {
             init: Some(expr), ..
         } => {
-            collect_expr(hir, *expr, exprs);
+            collect_expr(body, *expr, exprs);
         }
         StmtKind::Let { init: None, .. }
         | StmtKind::Return(None)
@@ -613,52 +627,52 @@ fn collect_statement(
 }
 
 fn collect_expr(
-    hir: &seal_hir::Hir,
+    body: &seal_hir::Body,
     expr: seal_hir::HirExprId,
     exprs: &mut Vec<seal_hir::HirExprId>,
 ) {
     exprs.push(expr);
     use seal_hir::ExprKind;
-    match &hir.expr(expr).kind {
+    match &body.expr(expr).kind {
         ExprKind::Index { base, index, .. } => {
-            collect_expr(hir, *base, exprs);
-            collect_expr(hir, *index, exprs);
+            collect_expr(body, *base, exprs);
+            collect_expr(body, *index, exprs);
         }
         ExprKind::Field { base, .. } | ExprKind::TupleField { base, .. } => {
-            collect_expr(hir, *base, exprs)
+            collect_expr(body, *base, exprs)
         }
         ExprKind::Borrow { operand, .. } | ExprKind::Deref { operand } => {
-            collect_expr(hir, *operand, exprs)
+            collect_expr(body, *operand, exprs)
         }
         ExprKind::Assign { target, value, .. } => {
-            collect_expr(hir, *target, exprs);
-            collect_expr(hir, *value, exprs);
+            collect_expr(body, *target, exprs);
+            collect_expr(body, *value, exprs);
         }
-        ExprKind::Update { target, .. } => collect_expr(hir, *target, exprs),
+        ExprKind::Update { target, .. } => collect_expr(body, *target, exprs),
         ExprKind::MethodCall { receiver, args, .. } => {
-            collect_expr(hir, *receiver, exprs);
+            collect_expr(body, *receiver, exprs);
             for arg in args {
-                collect_expr(hir, *arg, exprs);
+                collect_expr(body, *arg, exprs);
             }
         }
         _ => {}
     }
 }
 
-fn index_exprs(hir: &seal_hir::Hir, body: &seal_hir::Body) -> Vec<seal_hir::HirExprId> {
-    body_exprs(hir, body)
+fn index_exprs(body: &seal_hir::Body) -> Vec<seal_hir::HirExprId> {
+    body_exprs(body)
         .into_iter()
-        .filter(|expr| matches!(hir.expr(*expr).kind, seal_hir::ExprKind::Index { .. }))
+        .filter(|expr| matches!(body.expr(*expr).kind, seal_hir::ExprKind::Index { .. }))
         .collect()
 }
 
-fn body_statement_target(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir::HirExprId {
+fn body_statement_target(body: &seal_hir::Body) -> seal_hir::HirExprId {
     use seal_hir::StmtKind;
     body.block(body.root)
         .statements
         .iter()
         .find_map(|statement| match &body.stmt(*statement).kind {
-            StmtKind::Expr(expr) => match &hir.expr(*expr).kind {
+            StmtKind::Expr(expr) => match &body.expr(*expr).kind {
                 seal_hir::ExprKind::Assign { target, .. } => Some(*target),
                 _ => None,
             },
@@ -667,8 +681,8 @@ fn body_statement_target(hir: &seal_hir::Hir, body: &seal_hir::Body) -> seal_hir
         .expect("the body has an assignment")
 }
 
-fn receiver_of(hir: &seal_hir::Hir, expr: seal_hir::HirExprId) -> seal_hir::HirExprId {
-    match &hir.expr(expr).kind {
+fn receiver_of(body: &seal_hir::Body, expr: seal_hir::HirExprId) -> seal_hir::HirExprId {
+    match &body.expr(expr).kind {
         seal_hir::ExprKind::MethodCall { receiver, .. } => *receiver,
         other => panic!("expected a method call, got {other:?}"),
     }

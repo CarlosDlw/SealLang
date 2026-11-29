@@ -12,11 +12,11 @@ fn value_layout_queries_lower_to_their_dedicated_nodes() {
     );
 
     let (_, size_body) = function(&fixture, &hir, "size");
-    let ExprKind::SizeOfVal { operand } = hir.expr(tail(size_body)).kind else {
+    let ExprKind::SizeOfVal { operand } = size_body.expr(tail(size_body)).kind else {
         panic!("expected a size_of_val query");
     };
     assert!(matches!(
-        hir.expr(operand).kind,
+        size_body.expr(operand).kind,
         ExprKind::Path {
             res: Res::Local(_),
             ..
@@ -24,11 +24,11 @@ fn value_layout_queries_lower_to_their_dedicated_nodes() {
     ));
 
     let (_, align_body) = function(&fixture, &hir, "align");
-    let ExprKind::AlignOfVal { operand } = hir.expr(tail(align_body)).kind else {
+    let ExprKind::AlignOfVal { operand } = align_body.expr(tail(align_body)).kind else {
         panic!("expected an align_of_val query");
     };
     assert!(matches!(
-        hir.expr(operand).kind,
+        align_body.expr(operand).kind,
         ExprKind::Path {
             res: Res::Local(_),
             ..

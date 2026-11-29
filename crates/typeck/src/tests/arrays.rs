@@ -14,8 +14,8 @@ fn array_literals_have_the_annotation_and_constant_indices_are_places() {
     let binding = let_binding(body, statements(body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "[i32; 3]");
     let index = tail(body);
-    expect_ty(&hir, expr_ty(&results, index), "i32");
-    let place = results.place(index).expect("index is a place");
+    expect_ty(&hir, expr_ty(&results, body, index), "i32");
+    let place = results.place(body, index).expect("index is a place");
     assert!(matches!(
         place.projections.as_slice(),
         [PlaceProjection::Index {
@@ -72,7 +72,7 @@ fn repeated_scalars_and_copy_arrays_are_accepted() {
     let (_, body) = function(&fixture, &hir, "main");
     let binding = let_binding(body, statements(body)[0]);
     expect_ty(&hir, local_ty(&results, binding), "[i32; 4]");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "i32");
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn dynamic_indices_must_be_usize() {
         check_clean("func main() -> i32 { let a = [1, 2]; let i: usize = 1; a[i] }");
     let (_, body) = function(&fixture, &hir, "main");
     let index = tail(body);
-    let place = results.place(index).expect("index is a place");
+    let place = results.place(body, index).expect("index is a place");
     assert!(matches!(
         place.projections.as_slice(),
         [PlaceProjection::Index { constant: None, .. }]
@@ -154,7 +154,7 @@ fn arrays_of_structs_keep_the_element_type() {
         ty_text_with(&fixture, &hir, local_ty(&results, binding)),
         "[Point; 2]"
     );
-    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "i32");
 }
 
 #[test]

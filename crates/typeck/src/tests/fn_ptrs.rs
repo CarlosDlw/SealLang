@@ -5,20 +5,20 @@ use seal_ty::{TyId, TyKind};
 
 use crate::TypeckResults;
 
-use super::support::{check_clean, check_errors, expect_ty, expr_ty, function, tail};
+use super::support::{check_clean, check_errors, expect_ty, expr_ty, exprs, function, tail};
 
 /// Returns one function item used as a value and its type.
 fn function_value(hir: &Hir, results: &TypeckResults) -> (HirExprId, TyId) {
-    for (id, expr) in hir.expr_arena().iter_enumerated() {
+    for (body, id, expr) in exprs(hir) {
         if matches!(
             &expr.kind,
             ExprKind::Path {
                 res: Res::Function(_),
                 ..
             }
-        ) && results.function_address(id).is_some()
+        ) && results.function_address(body, id).is_some()
         {
-            return (id, expr_ty(results, id));
+            return (id, expr_ty(results, body, id));
         }
     }
     panic!("the program has no function item used as a value");
@@ -31,7 +31,7 @@ fn a_function_pointer_binding_calls_through_its_signature() {
          func main() -> i32 { let f: func(i32, i32) -> i32 = add; f(2, 3) }",
     );
     let (_, main) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(main)), "i32");
+    expect_ty(&hir, expr_ty(&results, main, tail(main)), "i32");
 
     let (_, ty) = function_value(&hir, &results);
     expect_ty(&hir, ty, "func(i32, i32) -> i32");
@@ -48,16 +48,16 @@ fn function_pointer_types_are_structural_across_positions() {
     let (fixture, hir, results) = check_clean(source);
 
     let mut types = Vec::new();
-    for (id, expr) in hir.expr_arena().iter_enumerated() {
+    for (body, id, expr) in exprs(&hir) {
         if matches!(
             &expr.kind,
             ExprKind::Path {
                 res: Res::Function(_),
                 ..
             }
-        ) && results.function_address(id).is_some()
+        ) && results.function_address(body, id).is_some()
         {
-            types.push(expr_ty(&results, id));
+            types.push(expr_ty(&results, body, id));
         }
     }
     assert!(
@@ -70,7 +70,7 @@ fn function_pointer_types_are_structural_across_positions() {
     }
 
     let (_, main) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(main)), "i32");
+    expect_ty(&hir, expr_ty(&results, main, tail(main)), "i32");
 }
 
 #[test]

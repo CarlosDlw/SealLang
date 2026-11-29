@@ -217,7 +217,7 @@ impl Checker<'_> {
         {
             self.error(
                 codes::E3026,
-                self.hir.expr(start).span,
+                self.body().expr(start).span,
                 "the slice start is greater than its end",
             )
             .help("write a range whose start is at most its end")
@@ -228,7 +228,7 @@ impl Checker<'_> {
     fn report_bound_out_of_range(&self, bound: HirExprId, value: u128, length: u64, name: &str) {
         self.error(
             codes::E3022,
-            self.hir.expr(bound).span,
+            self.body().expr(bound).span,
             format!("slice {name} `{value}` is out of bounds for a sequence of length {length}"),
         )
         .help("a start may be at most `length`; an end may be at most `length`")
@@ -238,7 +238,7 @@ impl Checker<'_> {
     fn usize_literal(&self, expr: HirExprId) -> Option<u128> {
         let ExprKind::Lit(Literal::Int {
             value, ref suffix, ..
-        }) = self.hir.expr(expr).kind
+        }) = self.body().expr(expr).kind
         else {
             return None;
         };

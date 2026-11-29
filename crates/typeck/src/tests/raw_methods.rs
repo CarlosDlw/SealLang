@@ -47,7 +47,7 @@ fn pointer_operations_produce_the_documented_types() {
     );
     for (name, expected) in [("add", "*raw i32"), ("read", "i32"), ("distance", "isize")] {
         let (_, body) = function(&fixture, &hir, name);
-        assert_eq!(ty_text(&hir, expr_ty(&results, tail(body))), expected);
+        assert_eq!(ty_text(&hir, expr_ty(&results, body, tail(body))), expected);
     }
 }
 
@@ -56,7 +56,7 @@ fn a_pointer_receiver_is_read_by_value() {
     let (fixture, hir, results) = check_clean("func f(p: *raw i32) -> bool { p.is_null() }");
     let (_, body) = function(&fixture, &hir, "f");
     let call = tail(body);
-    let resolved = results.method(call).expect("the method resolves");
+    let resolved = results.method(body, call).expect("the method resolves");
     assert_eq!(resolved.receiver_form, ReceiverForm::Value);
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::None);
 }
@@ -69,7 +69,7 @@ fn data_discards_the_metadata() {
     );
     for (name, expected) in [("slice", "*raw i32"), ("text", "*raw u8")] {
         let (_, body) = function(&fixture, &hir, name);
-        assert_eq!(ty_text(&hir, expr_ty(&results, tail(body))), expected);
+        assert_eq!(ty_text(&hir, expr_ty(&results, body, tail(body))), expected);
     }
 }
 
@@ -81,7 +81,7 @@ fn length_reads_fat_pointer_metadata() {
     );
     for name in ["slice", "text"] {
         let (_, body) = function(&fixture, &hir, name);
-        assert_eq!(ty_text(&hir, expr_ty(&results, tail(body))), "usize");
+        assert_eq!(ty_text(&hir, expr_ty(&results, body, tail(body))), "usize");
     }
 }
 
@@ -93,7 +93,7 @@ fn with_len_builds_a_slice_pointer_and_preserves_kind() {
     );
     for (name, expected) in [("shared", "*raw [u8]"), ("mutable", "*raw mut [u8]")] {
         let (_, body) = function(&fixture, &hir, name);
-        assert_eq!(ty_text(&hir, expr_ty(&results, tail(body))), expected);
+        assert_eq!(ty_text(&hir, expr_ty(&results, body, tail(body))), expected);
     }
 }
 
@@ -105,7 +105,7 @@ fn as_str_reinterprets_a_byte_slice_pointer() {
     );
     for (name, expected) in [("shared", "*raw str"), ("mutable", "*raw mut str")] {
         let (_, body) = function(&fixture, &hir, name);
-        assert_eq!(ty_text(&hir, expr_ty(&results, tail(body))), expected);
+        assert_eq!(ty_text(&hir, expr_ty(&results, body, tail(body))), expected);
     }
 }
 
@@ -183,7 +183,10 @@ fn data_discards_dyn_metadata() {
          func object(pointer: *raw dyn Shape) -> *raw () { pointer.data() }",
     );
     let (_, body) = function(&fixture, &hir, "object");
-    assert_eq!(ty_text(&hir, expr_ty(&results, tail(body))), "*raw ()");
+    assert_eq!(
+        ty_text(&hir, expr_ty(&results, body, tail(body))),
+        "*raw ()"
+    );
 }
 
 #[test]

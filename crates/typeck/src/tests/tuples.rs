@@ -13,7 +13,7 @@ fn a_tuple_literal_has_a_structural_type_in_source_order() {
     let (_, body) = function(&fixture, &hir, "main");
     let expression = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expression)),
         "(i32, bool)"
     );
 }
@@ -25,10 +25,12 @@ fn a_tuple_field_access_is_a_place_with_the_element_type() {
     let (_, body) = function(&fixture, &hir, "main");
     let expression = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expression)),
         "i32"
     );
-    let place = results.place(expression).expect("tuple field is a place");
+    let place = results
+        .place(body, expression)
+        .expect("tuple field is a place");
     assert!(matches!(
         place.projections.as_slice(),
         [PlaceProjection::TupleField(0)]
@@ -42,10 +44,12 @@ fn nested_field_access_keeps_each_projection() {
     let (_, body) = function(&fixture, &hir, "main");
     let expression = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expression)),
         "i32"
     );
-    let place = results.place(expression).expect("nested access is a place");
+    let place = results
+        .place(body, expression)
+        .expect("nested access is a place");
     assert!(matches!(
         place.projections.as_slice(),
         [
@@ -62,7 +66,7 @@ fn an_annotation_guides_inference_for_each_element() {
     let (_, body) = function(&fixture, &hir, "main");
     let expression = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expression)),
         "i32"
     );
 }
@@ -91,10 +95,10 @@ fn a_reference_autodereferences_before_a_tuple_field() {
     let (_, body) = function(&fixture, &hir, "main");
     let expression = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expression)),
         "i32"
     );
-    let place = results.place(expression).expect("place");
+    let place = results.place(body, expression).expect("place");
     assert!(matches!(
         place.projections.as_slice(),
         [PlaceProjection::Deref, PlaceProjection::TupleField(0)]
@@ -104,7 +108,7 @@ fn a_reference_autodereferences_before_a_tuple_field() {
     let (_, body) = function(&fixture, &hir, "main");
     let expression = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expression)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expression)),
         "i32"
     );
 }
@@ -133,7 +137,7 @@ fn tuple_elements_through_references_bind_non_copy_values_by_reference() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let binding = first_binding(body, arms[0].pattern).expect("the element binds");
     assert_eq!(
         ty_text_with(
@@ -150,7 +154,7 @@ fn tuple_elements_through_references_bind_non_copy_values_by_reference() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let binding = first_binding(body, arms[0].pattern).expect("the element binds");
     assert_eq!(
         ty_text_with(
@@ -234,7 +238,7 @@ fn the_unit_tuple_is_the_unit_type() {
     let (fixture, hir, results) = check_clean("func main() -> () { () }");
     let (_, body) = function(&fixture, &hir, "main");
     let expression = tail(body);
-    let ty = expr_ty(&results, expression);
+    let ty = expr_ty(&results, body, expression);
     assert!(matches!(hir.ty_ctxt().kind(ty), seal_ty::TyKind::Unit));
     assert_eq!(ty_text_with(&fixture, &hir, ty), "()");
 }

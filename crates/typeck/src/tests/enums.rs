@@ -15,7 +15,7 @@ fn a_variant_has_the_enum_type() {
     let local_ty = results.local_ty(local).expect("binding type");
     assert_eq!(ty_text_with(&fixture, &hir, local_ty), "Shape");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, tail(body))),
         "Shape"
     );
 }
@@ -49,7 +49,7 @@ fn associated_functions_on_enums_return_the_enum_type() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, tail(body))),
         "Mode"
     );
 }
@@ -62,7 +62,7 @@ fn a_tuple_variant_has_the_enum_type() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, tail(body))),
         "Option"
     );
 }

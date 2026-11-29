@@ -18,7 +18,7 @@ fn shared_owned_views_keep_the_source_pointee() {
     );
     for (name, expected) in [("thin", "*i32"), ("slice", "*[i32]"), ("text", "*str")] {
         let (_, body) = function(&fixture, &hir, name);
-        expect_ty(&hir, expr_ty(&results, tail(body)), expected);
+        expect_ty(&hir, expr_ty(&results, body, tail(body)), expected);
     }
 }
 
@@ -44,7 +44,7 @@ fn mutable_owned_views_preserve_exclusive_permission() {
         ("text", "*mut str"),
     ] {
         let (_, body) = function(&fixture, &hir, name);
-        expect_ty(&hir, expr_ty(&results, tail(body)), expected);
+        expect_ty(&hir, expr_ty(&results, body, tail(body)), expected);
     }
 }
 
@@ -141,7 +141,7 @@ fn a_trait_object_owned_view_keeps_the_source_vtable() {
         ("exclusive", RefKind::Exclusive),
     ] {
         let (_, body) = function(&fixture, &hir, name);
-        let ty = expr_ty(&results, tail(body));
+        let ty = expr_ty(&results, body, tail(body));
         let (kind, pointee) = hir.ty_ctxt().ref_parts(ty).expect("a reference result");
         assert_eq!(kind, expected);
         assert!(
@@ -187,7 +187,7 @@ fn a_relaxed_owned_view_accepts_every_supported_shape() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "view");
-    let ty = expr_ty(&results, tail(body));
+    let ty = expr_ty(&results, body, tail(body));
     let (kind, pointee) = hir.ty_ctxt().ref_parts(ty).expect("a reference result");
     assert_eq!(kind, RefKind::Exclusive);
     assert!(

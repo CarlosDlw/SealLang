@@ -53,7 +53,7 @@ fn returns_must_match_the_declared_type() {
 fn a_diverging_branch_does_not_restrict_the_other_branch() {
     let (fixture, hir, results) = check_clean("func main() -> i32 { if true { return 1; } 2 }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "i32");
 }
 
 #[test]

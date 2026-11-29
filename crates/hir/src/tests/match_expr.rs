@@ -5,10 +5,10 @@ use seal_ty::VariantIdx;
 
 use super::support::{Fixture, function, lower_clean, tail};
 use crate::pattern::{MatchArm, PatternKind};
-use crate::{Body, ExprKind, Hir, Res};
+use crate::{Body, ExprKind, Res};
 
-fn match_arms<'a>(hir: &'a Hir, body: &Body) -> &'a [MatchArm] {
-    match &hir.expr(tail(body)).kind {
+fn match_arms(body: &Body) -> &[MatchArm] {
+    match &body.expr(tail(body)).kind {
         ExprKind::Match { arms, .. } => arms,
         other => panic!("expected a match expression, got {other:?}"),
     }
@@ -26,7 +26,7 @@ fn named_patterns_are_reordered_into_declaration_order() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     assert_eq!(arms.len(), 2);
     let PatternKind::Variant {
         variant, fields, ..
@@ -60,7 +60,7 @@ fn bindings_become_definitions_with_their_names() {
          }",
     );
     let (owner, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let PatternKind::Variant { fields, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a variant pattern");
     };
@@ -76,7 +76,7 @@ fn bindings_become_definitions_with_their_names() {
     let ExprKind::Path {
         res: Res::Local(resolved),
         ..
-    } = &hir.expr(arms[0].body).kind
+    } = &body.expr(arms[0].body).kind
     else {
         panic!("expected the arm body to resolve to the binding");
     };

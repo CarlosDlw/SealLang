@@ -20,10 +20,10 @@ fn a_struct_literal_has_the_nominal_type_and_its_fields_are_checked() {
 
     let field = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, field)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, field)),
         "i32"
     );
-    let place = results.place(field).expect("field access is a place");
+    let place = results.place(body, field).expect("field access is a place");
     assert!(matches!(
         place.projections.as_slice(),
         [PlaceProjection::Field(_)]
@@ -72,10 +72,10 @@ fn field_access_through_a_reference_autodereferences() {
     let (_, body) = function(&fixture, &hir, "f");
     let field = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, field)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, field)),
         "i32"
     );
-    let place = results.place(field).expect("place");
+    let place = results.place(body, field).expect("place");
     assert!(matches!(
         place.projections.as_slice(),
         [PlaceProjection::Deref, PlaceProjection::Field(_)]
@@ -90,10 +90,10 @@ fn an_explicit_deref_allows_field_access() {
     let (_, body) = function(&fixture, &hir, "f");
     let field = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, field)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, field)),
         "i32"
     );
-    let place = results.place(field).expect("place");
+    let place = results.place(body, field).expect("place");
     assert!(matches!(
         place.projections.as_slice(),
         [PlaceProjection::Deref, PlaceProjection::Field(_)]
@@ -118,7 +118,7 @@ fn a_partially_initialized_struct_can_read_initialized_fields() {
     let (_, body) = function(&fixture, &hir, "main");
     let field = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, field)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, field)),
         "i32"
     );
 }
@@ -159,7 +159,7 @@ fn writing_a_field_of_a_mutable_binding_is_allowed() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, tail(body))),
         "i32"
     );
 }
@@ -228,7 +228,10 @@ fn assignment_results_are_unit_typed() {
     let (_, body) = function(&fixture, &hir, "main");
     let statement = statements(body)[1];
     let expr = expr_statement(body, statement);
-    assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, expr)), "()");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expr)),
+        "()"
+    );
 }
 
 #[test]

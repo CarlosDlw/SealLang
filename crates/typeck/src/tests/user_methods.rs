@@ -26,8 +26,8 @@ fn user_methods_resolve_with_the_declared_receiver() {
     );
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let shift = method_expr(&hir, body, statements(body)[1]);
-    let resolved = results.method(shift).expect("shift is resolved");
+    let shift = method_expr(body, statements(body)[1]);
+    let resolved = results.method(body, shift).expect("shift is resolved");
     assert!(matches!(
         resolved.kind,
         MethodKind::User {
@@ -39,7 +39,7 @@ fn user_methods_resolve_with_the_declared_receiver() {
     assert_eq!(resolved.arg_tys.len(), 2);
 
     let sum = tail(body);
-    let resolved = results.method(sum).expect("sum is resolved");
+    let resolved = results.method(body, sum).expect("sum is resolved");
     assert!(matches!(
         resolved.kind,
         MethodKind::User {
@@ -62,7 +62,7 @@ fn a_receiver_of_the_exact_reference_type_needs_no_adjustment() {
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
-    let resolved = results.method(call).expect("sum is resolved");
+    let resolved = results.method(body, call).expect("sum is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::None);
     assert!(matches!(
         resolved.kind,
@@ -78,13 +78,13 @@ fn associated_functions_are_called_through_the_type_namespace() {
     let source = format!("{POINT} func main() -> i32 {{ Point::new(20, 22).sum() }}");
     let (fixture, hir, results) = check_clean(&source);
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::MethodCall { receiver, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::MethodCall { receiver, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a method call");
     };
-    let ExprKind::Call { callee, .. } = hir.expr(receiver).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(receiver).kind.clone() else {
         panic!("expected an associated call");
     };
-    let definition = match hir.expr(callee).kind {
+    let definition = match body.expr(callee).kind {
         ExprKind::Path {
             res: seal_hir::Res::Function(definition),
             ..
@@ -159,11 +159,11 @@ fn value_receivers_move_non_copy_structs() {
          func main() -> i32 { Token { value: 41 }.consume() + 1 }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let call = match hir.expr(tail(body)).kind.clone() {
+    let call = match body.expr(tail(body)).kind.clone() {
         ExprKind::Binary { lhs, .. } => lhs,
         other => panic!("expected a binary expression, got {other:?}"),
     };
-    let resolved = results.method(call).expect("consume is resolved");
+    let resolved = results.method(body, call).expect("consume is resolved");
     assert_eq!(resolved.receiver_adjust, ReceiverAdjust::None);
     assert!(matches!(
         resolved.kind,
@@ -174,12 +174,8 @@ fn value_receivers_move_non_copy_structs() {
     ));
 }
 
-fn method_expr(
-    hir: &seal_hir::Hir,
-    body: &seal_hir::Body,
-    statement: seal_hir::HirStmtId,
-) -> seal_hir::HirExprId {
+fn method_expr(body: &seal_hir::Body, statement: seal_hir::HirStmtId) -> seal_hir::HirExprId {
     let expr = super::support::expr_statement(body, statement);
-    assert!(matches!(hir.expr(expr).kind, ExprKind::MethodCall { .. }));
+    assert!(matches!(body.expr(expr).kind, ExprKind::MethodCall { .. }));
     expr
 }

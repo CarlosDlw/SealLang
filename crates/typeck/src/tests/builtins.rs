@@ -24,7 +24,11 @@ fn introspection_queries_have_their_documented_result_types() {
         )
         .expect("main has a body");
     let query = tail(function);
-    expect_ty(&hir, super::support::expr_ty(&results, query), "i32");
+    expect_ty(
+        &hir,
+        super::support::expr_ty(&results, function, query),
+        "i32",
+    );
 }
 
 #[test]

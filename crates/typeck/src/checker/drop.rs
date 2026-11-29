@@ -44,7 +44,7 @@ impl Checker<'_> {
         }
         let moves_out_of_reference = self
             .results
-            .place(operand)
+            .place(self.body(), operand)
             .is_some_and(|place| place.contains_deref())
             && !self.is_copy(ty);
         if moves_out_of_reference {

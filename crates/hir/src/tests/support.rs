@@ -478,8 +478,8 @@ pub(crate) fn tail(body: &Body) -> HirExprId {
         .expect("block has a tail expression")
 }
 
-pub(crate) fn path_res(hir: &Hir, expr: HirExprId) -> Res {
-    match hir.expr(expr).kind.clone() {
+pub(crate) fn path_res(body: &Body, expr: HirExprId) -> Res {
+    match body.expr(expr).kind.clone() {
         ExprKind::Path { res, .. } => res,
         other => panic!("expected a path, got {other:?}"),
     }
@@ -582,6 +582,7 @@ impl Reachability<'_> {
             // arenas.
             self.blocks.clear();
             self.stmts.clear();
+            self.exprs.clear();
             self.check_block(body.root);
             assert_eq!(
                 self.blocks.len(),
@@ -593,10 +594,14 @@ impl Reachability<'_> {
                 body.stmts().len(),
                 "every statement of body {body_id:?} is reached"
             );
+            assert_eq!(
+                self.exprs.len(),
+                body.exprs().len(),
+                "every expression of body {body_id:?} is reached"
+            );
         }
 
         assert_eq!(self.bodies.len(), self.hir.bodies().len());
-        assert_eq!(self.exprs.len(), self.hir.expr_arena().len());
     }
 
     fn assert_span(&self, span: Span) {
@@ -755,7 +760,10 @@ impl Reachability<'_> {
             return;
         }
         let (span, kind) = {
-            let expr = self.hir.expr(id);
+            let expr = self
+                .body
+                .expect("expressions are reached from their body")
+                .expr(id);
             (expr.span, expr.kind.clone())
         };
         self.assert_span(span);
@@ -777,7 +785,10 @@ impl Reachability<'_> {
             );
         }
 
-        if let Some(place) = self.hir.place(id) {
+        if let Some(place) = self.hir.place(
+            self.body.expect("expressions are reached from their body"),
+            id,
+        ) {
             let data = self.hir.definitions().get(place.local_def());
             match data.kind {
                 DefKind::Binding | DefKind::Param => assert_eq!(data.parent, self.owner),
@@ -1032,7 +1043,12 @@ impl Reachability<'_> {
                     .get(index as usize)
                     .expect("a capture index is in range");
                 assert_eq!(
-                    self.hir.place(id).map(|place| place.local_def()),
+                    self.hir
+                        .place(
+                            self.body.expect("expressions are reached from their body"),
+                            id
+                        )
+                        .map(|place| place.local_def()),
                     Some(capture.binding),
                     "a capture is a place rooted at its binding"
                 );

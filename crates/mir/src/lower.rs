@@ -105,127 +105,140 @@ pub fn lower_body_with_declarations(
     declarations: &TypeckResults,
     body: &HirBody,
 ) -> Body {
-    BodyLowering::new(hir, TypeckView::new(typeck, declarations), body).run(body)
+    let view = TypeckView::new(typeck, declarations, body);
+    BodyLowering::new(hir, view, body).run(body)
 }
 
 /// A read-only view over body-local results and shared declarations.
+///
+/// Expression results belong to the body that owns the expression, so the view
+/// carries that body and every lookup is made through it.
 struct TypeckView<'a> {
-    body: &'a TypeckResults,
+    results: &'a TypeckResults,
     declarations: &'a TypeckResults,
+    body: &'a HirBody,
 }
 
 impl<'a> TypeckView<'a> {
-    const fn new(body: &'a TypeckResults, declarations: &'a TypeckResults) -> Self {
-        Self { body, declarations }
+    const fn new(
+        results: &'a TypeckResults,
+        declarations: &'a TypeckResults,
+        body: &'a HirBody,
+    ) -> Self {
+        Self {
+            results,
+            declarations,
+            body,
+        }
     }
 
     fn signature(&self, function: DefId) -> Option<&Signature> {
-        self.body
+        self.results
             .signature(function)
             .or_else(|| self.declarations.signature(function))
     }
 
     fn expr_ty(&self, expr: HirExprId) -> Option<TyId> {
-        self.body
-            .expr_ty(expr)
-            .or_else(|| self.declarations.expr_ty(expr))
+        self.results
+            .expr_ty(self.body, expr)
+            .or_else(|| self.declarations.expr_ty(self.body, expr))
     }
 
     fn local_ty(&self, local: DefId) -> Option<TyId> {
-        self.body
+        self.results
             .local_ty(local)
             .or_else(|| self.declarations.local_ty(local))
     }
 
     fn binding_mode(&self, binding: DefId) -> Option<seal_typeck::BindingMode> {
-        self.body
+        self.results
             .binding_mode(binding)
             .or_else(|| self.declarations.binding_mode(binding))
     }
 
     fn place(&self, expr: HirExprId) -> Option<&ResolvedPlace> {
-        self.body
-            .place(expr)
-            .or_else(|| self.declarations.place(expr))
+        self.results
+            .place(self.body, expr)
+            .or_else(|| self.declarations.place(self.body, expr))
     }
 
     fn method(&self, expr: HirExprId) -> Option<&ResolvedMethod> {
-        self.body
-            .method(expr)
-            .or_else(|| self.declarations.method(expr))
+        self.results
+            .method(self.body, expr)
+            .or_else(|| self.declarations.method(self.body, expr))
     }
 
     fn index_protocol(&self, expr: HirExprId) -> Option<&IndexProtocol> {
-        self.body
-            .index_protocol(expr)
-            .or_else(|| self.declarations.index_protocol(expr))
+        self.results
+            .index_protocol(self.body, expr)
+            .or_else(|| self.declarations.index_protocol(self.body, expr))
     }
 
     fn deref_chain(&self, expr: HirExprId) -> Option<&[ProtocolCall]> {
-        self.body
-            .deref_chain(expr)
-            .or_else(|| self.declarations.deref_chain(expr))
+        self.results
+            .deref_chain(self.body, expr)
+            .or_else(|| self.declarations.deref_chain(self.body, expr))
     }
 
     fn iteration(&self, source: HirExprId) -> Option<&seal_typeck::IterationProtocol> {
-        self.body
-            .iteration(source)
-            .or_else(|| self.declarations.iteration(source))
+        self.results
+            .iteration(self.body, source)
+            .or_else(|| self.declarations.iteration(self.body, source))
     }
 
     fn instantiation(&self, expr: HirExprId) -> Option<Instance> {
-        self.body
-            .instantiation(expr)
-            .or_else(|| self.declarations.instantiation(expr))
+        self.results
+            .instantiation(self.body, expr)
+            .or_else(|| self.declarations.instantiation(self.body, expr))
     }
 
     fn function_address(&self, expr: HirExprId) -> Option<Instance> {
-        self.body
-            .function_address(expr)
-            .or_else(|| self.declarations.function_address(expr))
+        self.results
+            .function_address(self.body, expr)
+            .or_else(|| self.declarations.function_address(self.body, expr))
     }
 
     fn coercion(&self, expr: HirExprId) -> Option<Coercion> {
-        self.body
-            .coercion(expr)
-            .or_else(|| self.declarations.coercion(expr))
+        self.results
+            .coercion(self.body, expr)
+            .or_else(|| self.declarations.coercion(self.body, expr))
     }
 
     fn deref_coercion(&self, expr: HirExprId) -> Option<DerefCoercion> {
-        self.body
-            .deref_coercion(expr)
-            .or_else(|| self.declarations.deref_coercion(expr))
+        self.results
+            .deref_coercion(self.body, expr)
+            .or_else(|| self.declarations.deref_coercion(self.body, expr))
             .cloned()
     }
 
     fn cast_kind(&self, expr: HirExprId) -> Option<seal_ty::CastKind> {
-        self.body
-            .cast_kind(expr)
-            .or_else(|| self.declarations.cast_kind(expr))
+        self.results
+            .cast_kind(self.body, expr)
+            .or_else(|| self.declarations.cast_kind(self.body, expr))
     }
 
     fn offset_path(&self, expr: HirExprId) -> Option<&[usize]> {
-        self.body
-            .offset_path(expr)
-            .or_else(|| self.declarations.offset_path(expr))
+        self.results
+            .offset_path(self.body, expr)
+            .or_else(|| self.declarations.offset_path(self.body, expr))
     }
 
     fn closure_info(&self, closure: DefId) -> Option<&seal_typeck::ClosureInfo> {
-        self.body
+        self.results
             .closure_info(closure)
             .or_else(|| self.declarations.closure_info(closure))
     }
 
     fn call(&self, expr: HirExprId) -> Option<ResolvedCall> {
-        self.body
-            .call(expr)
-            .or_else(|| self.declarations.call(expr))
+        self.results
+            .call(self.body, expr)
+            .or_else(|| self.declarations.call(self.body, expr))
     }
 
     fn try_expression(&self, expr: HirExprId) -> Option<&seal_typeck::TryExpression> {
-        self.body
-            .try_expression(expr)
-            .or_else(|| self.declarations.try_expression(expr))
+        self.results
+            .try_expression(self.body, expr)
+            .or_else(|| self.declarations.try_expression(self.body, expr))
     }
 }
 
@@ -391,7 +404,7 @@ impl<'a> BodyLowering<'a> {
         let return_span = body
             .block(body.root)
             .tail
-            .map(|tail| self.hir.expr(tail).span);
+            .map(|tail| self.body.expr(tail).span);
         self.lower_block(body.root, Some(self.return_place()));
         if self.current.is_some() {
             let span = return_span.unwrap_or_else(|| body.block(body.root).span);
@@ -650,7 +663,7 @@ impl<'a> BodyLowering<'a> {
             let outer_detached = std::mem::take(&mut self.detached_temps);
             self.temp_window = self.locals.len();
             self.lower_expr_into(tail, dest);
-            self.drop_statement_temps(self.hir.expr(tail).span);
+            self.drop_statement_temps(self.body.expr(tail).span);
             self.temp_window = outer_window;
             self.detached_temps = outer_detached;
         } else if let Some(dest) = dest
@@ -701,7 +714,7 @@ impl<'a> BodyLowering<'a> {
             }
             StmtKind::Return(value) => {
                 let dest = self.return_place();
-                let return_span = value.map_or(span, |value| self.hir.expr(value).span);
+                let return_span = value.map_or(span, |value| self.body.expr(value).span);
                 match value {
                     Some(value) => self.lower_expr_into(value, Some(dest)),
                     None => self.assign_constant(dest, Constant::Unit, span),
@@ -814,7 +827,7 @@ impl<'a> BodyLowering<'a> {
         coercion: &DerefCoercion,
         dest: Option<Place>,
     ) {
-        let span = self.hir.expr(expr).span;
+        let span = self.body.expr(expr).span;
         let source_place = self.new_temp(coercion.source, span);
         self.lower_expr_into_uncoerced(expr, Some(source_place.clone()));
 
@@ -902,7 +915,7 @@ impl<'a> BodyLowering<'a> {
         coercion: Coercion,
         dest: Option<Place>,
     ) {
-        let span = self.hir.expr(expr).span;
+        let span = self.body.expr(expr).span;
         match coercion {
             Coercion::TraitObject { source, target } => {
                 let source_place = self.new_temp(source, span);
@@ -1107,7 +1120,7 @@ impl<'a> BodyLowering<'a> {
 
     fn lower_expr_into_uncoerced(&mut self, expr: HirExprId, dest: Option<Place>) {
         let (span, kind) = {
-            let expr = self.hir.expr(expr);
+            let expr = self.body.expr(expr);
             (expr.span, expr.kind.clone())
         };
 
@@ -2007,7 +2020,7 @@ impl<'a> BodyLowering<'a> {
             return;
         }
 
-        let function = match self.hir.expr(callee).kind.clone() {
+        let function = match self.body.expr(callee).kind.clone() {
             ExprKind::Path {
                 res: Res::Function(definition),
                 ..
@@ -2022,10 +2035,10 @@ impl<'a> BodyLowering<'a> {
         if function.is_none() {
             let callee_ty = self.expr_ty(callee);
             if self.hir.ty_ctxt().fn_ptr_parts(callee_ty).is_some() {
-                let callee_span = self.hir.expr(callee).span;
+                let callee_span = self.body.expr(callee).span;
                 let mut arg_spans: Vec<Span> = Vec::with_capacity(args.len() + 1);
                 arg_spans.push(callee_span);
-                arg_spans.extend(args.iter().map(|arg| self.hir.expr(*arg).span));
+                arg_spans.extend(args.iter().map(|arg| self.body.expr(*arg).span));
                 let mut arguments: Vec<Operand> = Vec::with_capacity(args.len() + 1);
                 arguments.push(self.lower_operand(callee));
                 arguments.extend(args.iter().map(|arg| self.lower_operand(*arg)));
@@ -2051,7 +2064,7 @@ impl<'a> BodyLowering<'a> {
             if let Some((_, signature)) = self.hir.ty_ctxt().c_fn_ptr_parts(callee_ty) {
                 let callee = self.lower_operand(callee);
                 let arg_spans: Vec<Span> =
-                    args.iter().map(|arg| self.hir.expr(*arg).span).collect();
+                    args.iter().map(|arg| self.body.expr(*arg).span).collect();
                 let arg_types: Vec<TyId> = args.iter().map(|arg| self.expr_ty(*arg)).collect();
                 let mut arguments: Vec<Operand> =
                     args.iter().map(|arg| self.lower_operand(*arg)).collect();
@@ -2078,7 +2091,7 @@ impl<'a> BodyLowering<'a> {
             }
         }
 
-        let arg_spans: Vec<Span> = args.iter().map(|arg| self.hir.expr(*arg).span).collect();
+        let arg_spans: Vec<Span> = args.iter().map(|arg| self.body.expr(*arg).span).collect();
         let arg_types: Vec<TyId> = args
             .iter()
             .map(|arg| {
@@ -2177,10 +2190,10 @@ impl<'a> BodyLowering<'a> {
         };
 
         let receiver = self.lower_callable_receiver(callee, callee_ty, kind, span);
-        let callee_span = self.hir.expr(callee).span;
+        let callee_span = self.body.expr(callee).span;
         let mut arg_spans = Vec::with_capacity(args.len() + 1);
         arg_spans.push(callee_span);
-        arg_spans.extend(args.iter().map(|arg| self.hir.expr(*arg).span));
+        arg_spans.extend(args.iter().map(|arg| self.body.expr(*arg).span));
         let mut arguments = Vec::with_capacity(args.len() + 1);
         arguments.push(receiver);
         arguments.extend(args.iter().map(|arg| self.lower_operand(*arg)));
@@ -2324,7 +2337,7 @@ impl<'a> BodyLowering<'a> {
                 self.lower_operand(receiver)
             }
             ReceiverAdjust::None => {
-                let span = self.hir.expr(receiver).span;
+                let span = self.body.expr(receiver).span;
                 let place = self.lower_receiver_chain(receiver, &resolved.receiver_chain, span);
                 self.place_operand(place, resolved.receiver_ty)
             }
@@ -2337,8 +2350,8 @@ impl<'a> BodyLowering<'a> {
         call_args.push(receiver_argument);
         call_args.extend(args.iter().map(|arg| self.lower_operand(*arg)));
         let mut arg_spans = Vec::with_capacity(args.len() + 1);
-        arg_spans.push(self.hir.expr(receiver).span);
-        arg_spans.extend(args.iter().map(|arg| self.hir.expr(*arg).span));
+        arg_spans.push(self.body.expr(receiver).span);
+        arg_spans.extend(args.iter().map(|arg| self.body.expr(*arg).span));
 
         // A method call always runs, even when its value is discarded. A
         // modifying method has its whole effect in the call, so dropping it
@@ -2468,8 +2481,8 @@ impl<'a> BodyLowering<'a> {
         };
         let receiver_value = self.lower_dynamic_receiver(receiver, resolved);
         let mut arg_spans = Vec::with_capacity(args.len() + 1);
-        arg_spans.push(self.hir.expr(receiver).span);
-        arg_spans.extend(args.iter().map(|arg| self.hir.expr(*arg).span));
+        arg_spans.push(self.body.expr(receiver).span);
+        arg_spans.extend(args.iter().map(|arg| self.body.expr(*arg).span));
         let args: Vec<Operand> = args.iter().map(|arg| self.lower_operand(*arg)).collect();
         self.lower_dynamic_resolved_call(
             object_trait_ref,
@@ -2521,7 +2534,7 @@ impl<'a> BodyLowering<'a> {
         receiver: HirExprId,
         resolved: &ResolvedMethod,
     ) -> Operand {
-        let span = self.hir.expr(receiver).span;
+        let span = self.body.expr(receiver).span;
         if !resolved.receiver_chain.is_empty() {
             let place = self.lower_receiver_chain(receiver, &resolved.receiver_chain, span);
             let kind = if resolved.receiver_adjust == ReceiverAdjust::ExclusiveBorrow {
@@ -2546,7 +2559,7 @@ impl<'a> BodyLowering<'a> {
                 self.materialize_ref(place, RefKind::Shared, target, span)
             }
             ReceiverAdjust::SharedBorrow | ReceiverAdjust::ExclusiveBorrow => {
-                let ExprKind::Deref { operand: pointer } = self.hir.expr(receiver).kind.clone()
+                let ExprKind::Deref { operand: pointer } = self.body.expr(receiver).kind.clone()
                 else {
                     panic!(
                         "a dyn receiver adjustment requires an explicit dereference; this is a \
@@ -2664,7 +2677,7 @@ impl<'a> BodyLowering<'a> {
         span: Span,
     ) {
         let dest = dest.unwrap_or_else(|| self.new_temp(resolved.ret_ty, span));
-        let receiver_span = self.hir.expr(receiver).span;
+        let receiver_span = self.body.expr(receiver).span;
         let base = if resolved.receiver_chain.is_empty() {
             let mut base = if let Some(place) = self.typeck.place(receiver) {
                 let place = place.clone();
@@ -2869,14 +2882,14 @@ impl<'a> BodyLowering<'a> {
             self.lower_receiver_chain(
                 receiver,
                 &resolved.receiver_chain,
-                self.hir.expr(receiver).span,
+                self.body.expr(receiver).span,
             )
         } else if let Some(place) = self.typeck.place(receiver) {
             let place = place.clone();
             self.resolved_place(&place)
         } else {
             let ty = self.expr_ty(receiver);
-            let temp = self.new_temp(ty, self.hir.expr(receiver).span);
+            let temp = self.new_temp(ty, self.body.expr(receiver).span);
             self.lower_expr_into(receiver, Some(temp.clone()));
             temp
         };
@@ -2888,11 +2901,11 @@ impl<'a> BodyLowering<'a> {
             }
         };
         let reference_ty = self.hir.ty_ctxt().ref_ty_with(kind, resolved.receiver_ty);
-        let reference = self.new_temp(reference_ty, self.hir.expr(receiver).span);
+        let reference = self.new_temp(reference_ty, self.body.expr(receiver).span);
         self.assign_rvalue(
             reference.clone(),
             Rvalue::Ref { place, kind },
-            self.hir.expr(receiver).span,
+            self.body.expr(receiver).span,
         );
         Operand::Copy(reference)
     }
@@ -2914,7 +2927,7 @@ impl<'a> BodyLowering<'a> {
             self.resolved_place(&place)
         } else {
             let ty = self.expr_ty(receiver);
-            let temp = self.new_temp(ty, self.hir.expr(receiver).span);
+            let temp = self.new_temp(ty, self.body.expr(receiver).span);
             self.lower_expr_into(receiver, Some(temp.clone()));
             temp
         };
@@ -2923,7 +2936,7 @@ impl<'a> BodyLowering<'a> {
             .hir
             .ty_ctxt()
             .ref_ty_with(seal_ty::RefKind::Shared, resolved.receiver_ty);
-        let span = self.hir.expr(receiver).span;
+        let span = self.body.expr(receiver).span;
         let shared = self.new_temp(shared_ty, span);
         self.assign_rvalue(
             shared.clone(),
@@ -2939,8 +2952,8 @@ impl<'a> BodyLowering<'a> {
     /// Lowers a custom index expression whose protocol was resolved by type
     /// checking.
     fn lower_custom_index_expr(&mut self, expr: HirExprId) -> Place {
-        let span = self.hir.expr(expr).span;
-        let ExprKind::Index { base, .. } = self.hir.expr(expr).kind.clone() else {
+        let span = self.body.expr(expr).span;
+        let ExprKind::Index { base, .. } = self.body.expr(expr).kind.clone() else {
             panic!("a recorded custom index is an index expression; this is a compiler bug")
         };
         let base_place = self.place_of_expr(base);
@@ -2973,12 +2986,12 @@ impl<'a> BodyLowering<'a> {
         else {
             panic!("a custom index must use the custom protocol; this is a compiler bug")
         };
-        let ExprKind::Index { base, index, .. } = self.hir.expr(expr).kind.clone() else {
+        let ExprKind::Index { base, index, .. } = self.body.expr(expr).kind.clone() else {
             panic!("a recorded custom index is an index expression; this is a compiler bug")
         };
         let index_value = self.lower_operand(index);
         let receiver = self.lower_place_receiver(base_place, base_ty, &call.method, span);
-        let arg_spans = vec![self.hir.expr(base).span, self.hir.expr(index).span];
+        let arg_spans = vec![self.body.expr(base).span, self.body.expr(index).span];
         let destination = self.new_temp(call.method.ret_ty, span);
         self.lower_protocol_call(
             &call,
@@ -2995,8 +3008,8 @@ impl<'a> BodyLowering<'a> {
     /// Lowers a `*value` whose operand uses a custom `Deref` or `DerefMut`
     /// implementation.
     fn lower_custom_deref_expr(&mut self, expr: HirExprId) -> Place {
-        let span = self.hir.expr(expr).span;
-        let ExprKind::Deref { operand } = self.hir.expr(expr).kind.clone() else {
+        let span = self.body.expr(expr).span;
+        let ExprKind::Deref { operand } = self.body.expr(expr).kind.clone() else {
             panic!("a recorded custom dereference is a dereference; this is a compiler bug")
         };
         let base_place = self.place_of_expr(operand);
@@ -3136,7 +3149,7 @@ impl<'a> BodyLowering<'a> {
 
     fn lower_operand(&mut self, expr: HirExprId) -> Operand {
         let (span, kind) = {
-            let expr = self.hir.expr(expr);
+            let expr = self.body.expr(expr);
             (expr.span, expr.kind.clone())
         };
         let ty = self.expr_ty(expr);
@@ -3228,7 +3241,7 @@ impl<'a> BodyLowering<'a> {
         // Only an explicit `*value` starts its place at a recorded chain. A
         // field access also carries a chain, but its place already records each
         // step as a projection and is resolved from the base place below.
-        if matches!(self.hir.expr(expr).kind, ExprKind::Deref { .. })
+        if matches!(self.body.expr(expr).kind, ExprKind::Deref { .. })
             && self.typeck.deref_chain(expr).is_some()
         {
             return self.lower_custom_deref_expr(expr);
@@ -3243,8 +3256,8 @@ impl<'a> BodyLowering<'a> {
             return self.resolved_place(&place);
         }
 
-        let kind = self.hir.expr(expr).kind.clone();
-        let span = self.hir.expr(expr).span;
+        let kind = self.body.expr(expr).kind.clone();
+        let span = self.body.expr(expr).span;
         if let ExprKind::Deref { operand } = kind {
             let reference_ty = self.expr_ty(operand);
             let raw = matches!(self.hir.ty_ctxt().kind(reference_ty), TyKind::RawPtr { .. });
@@ -3355,7 +3368,7 @@ impl<'a> BodyLowering<'a> {
             match projection {
                 PlaceProjection::CustomIndex { expr, .. } => {
                     let base = Place::with_root(root, projections.clone());
-                    let span = self.hir.expr(*expr).span;
+                    let span = self.body.expr(*expr).span;
                     let (custom, element_ty) = self.lower_custom_index(*expr, base, ty, span);
                     root = custom.root;
                     projections = custom.projections;
@@ -3364,7 +3377,7 @@ impl<'a> BodyLowering<'a> {
                 }
                 PlaceProjection::ProtocolDeref { expr, step } => {
                     let base = Place::with_root(root, projections.clone());
-                    let span = self.hir.expr(*expr).span;
+                    let span = self.body.expr(*expr).span;
                     let (custom, target_ty) = self.lower_custom_deref(*expr, *step, base, ty, span);
                     root = custom.root;
                     projections = custom.projections;
@@ -3421,7 +3434,7 @@ impl<'a> BodyLowering<'a> {
                     length,
                     dynamic_length,
                 } => {
-                    let span = self.hir.expr(*index).span;
+                    let span = self.body.expr(*index).span;
                     let index_ty = self.expr_ty(*index);
                     let temp = self.new_temp(index_ty, span);
                     self.lower_expr_into(*index, Some(temp.clone()));

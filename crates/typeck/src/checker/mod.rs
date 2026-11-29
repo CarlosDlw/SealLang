@@ -36,6 +36,7 @@ mod pointee_metadata;
 mod protocol;
 mod raw_contract;
 mod raw_view;
+mod results;
 
 #[cfg(test)]
 pub(crate) use raw_view::raw_view_pointee_supported;
@@ -54,7 +55,7 @@ use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
 use seal_error_codes::ErrorCode;
 use seal_hash::{FxHashMap, FxHashSet};
-use seal_hir::{Body, BodyKind, Hir, HirBlockId};
+use seal_hir::{Body, BodyId, BodyKind, Hir, HirBlockId};
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
 use seal_ty::{InferCtxt, ParamEnv, TraitRef, TyId, TyKind};
@@ -116,6 +117,8 @@ pub(crate) struct Checker<'a> {
     /// node read goes through [`Checker::body`], so reading one there is an
     /// internal bug rather than a missing lookup.
     pub(super) body: Option<&'a Body>,
+    /// The id of [`Checker::body`], which every recorded expression result is
+    /// keyed by.
     /// The definition whose body is being checked, for its generic scope.
     pub(super) owner: Option<DefId>,
     /// The closure whose body is being checked, when inside one.
@@ -224,7 +227,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Runs exactly one non-closure body.
-    pub(crate) fn run_body(mut self, body: &'a Body) -> TypeckResults {
+    pub(crate) fn run_body(mut self, body_id: BodyId) -> TypeckResults {
+        let body = &self.hir.bodies()[body_id];
         self.body = Some(body);
         self.check_body(body);
         self.results
@@ -238,6 +242,15 @@ impl<'a> Checker<'a> {
     pub(super) fn body(&self) -> &'a Body {
         self.body
             .expect("body nodes are read while checking a body")
+    }
+
+    /// Returns the id of the body whose nodes are being checked.
+    ///
+    /// # Panics
+    ///
+    /// Panics during the declarations pass, which never records an expression.
+    pub(super) fn body_id(&self) -> BodyId {
+        self.body().id()
     }
 
     /// Emits the shared use-site deprecation warning for a resolved definition.

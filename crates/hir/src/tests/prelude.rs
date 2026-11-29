@@ -4,11 +4,11 @@ use seal_def::PackageId;
 use seal_index::Idx;
 
 use crate::tests::support::{Fixture, PackageSpec, function, tail};
-use crate::{ExprKind, Hir, HirExprId, ModulePath, Namespace, PreludeSource, Res};
+use crate::{ExprKind, HirExprId, ModulePath, Namespace, PreludeSource, Res};
 
-fn callee(hir: &Hir, expression: HirExprId) -> seal_def::DefId {
-    match hir.expr(expression).kind.clone() {
-        ExprKind::Call { callee, .. } => match hir.expr(callee).kind.clone() {
+fn callee(body: &crate::Body, expression: HirExprId) -> seal_def::DefId {
+    match body.expr(expression).kind.clone() {
+        ExprKind::Call { callee, .. } => match body.expr(callee).kind.clone() {
             ExprKind::Path {
                 res: Res::Function(definition),
                 ..
@@ -111,7 +111,7 @@ fn a_prelude_reexports_variants_in_the_value_namespace() {
         );
     }
     let (_, body) = function(&fixture, &hir, "main");
-    assert!(matches!(hir.expr(tail(body)).kind, ExprKind::Match { .. }));
+    assert!(matches!(body.expr(tail(body)).kind, ExprKind::Match { .. }));
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn an_explicit_import_wins_over_the_prelude() {
     let hir = fixture.lower_packages_with_prelude(2, 0, "root");
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let target = callee(&hir, tail(body));
+    let target = callee(body, tail(body));
     assert_eq!(hir.package_of_def(target), PackageId::from_usize(1));
 }
 
@@ -169,7 +169,7 @@ fn a_local_item_wins_over_the_prelude() {
     let hir = fixture.lower_packages_with_prelude(1, 0, "root");
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let target = callee(&hir, tail(body));
+    let target = callee(body, tail(body));
     assert_eq!(hir.package_of_def(target), hir.primary_package());
 }
 

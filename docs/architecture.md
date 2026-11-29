@@ -188,11 +188,15 @@ module that declares nothing has no scope, which keeps "no scope" distinct from
 
 Nodes are owned by their body: a body lowers into its own arenas, so a
 `HirBlockId` is an index into that body's blocks (`Body::block`), a
-`HirPatternId` into its patterns (`Body::pattern`), and a `HirStmtId` into its
-statements (`Body::stmt`), and no other body can reach or renumber them.
-Lowering keeps a stack of body frames because a closure is lowered inside the
-expression that creates it; the finished frame is handed to `Hir` once its root
-block exists.
+`HirPatternId` into its patterns (`Body::pattern`), a `HirStmtId` into its
+statements (`Body::stmt`), and a `HirExprId` into its expressions
+(`Body::expr`), and no other body can reach or renumber them. Every node lookup
+that resolves storage or types names the owning body alongside the node id,
+because an id is only an index inside its own body. Lowering keeps a stack of
+body frames because a closure is lowered inside the expression that creates it;
+the finished frame is handed to `Hir` once its root block exists, and the body
+takes the id it is stored under so a consumer can key its own tables the same
+way.
 
 Imports resolve before lowering bodies. A `use` path is absolute: it starts at
 the package root (`root`), at a top-level module, or at a dependency alias,

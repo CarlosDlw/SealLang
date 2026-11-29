@@ -9,11 +9,11 @@ fn offset_of(source: &str) -> u64 {
     let (fixture, hir, results) = check_clean(source);
     let (_, body) = function(&fixture, &hir, "offset");
     let query = tail(body);
-    let ExprKind::OffsetOf { ty, .. } = hir.expr(query).kind else {
+    let ExprKind::OffsetOf { ty, .. } = body.expr(query).kind else {
         panic!("expected an offset query");
     };
     let path = results
-        .offset_path(query)
+        .offset_path(body, query)
         .expect("the offset path was resolved");
     LayoutCtxt::new(hir.ty_ctxt(), 64)
         .offset_of(ty, path)
@@ -63,7 +63,7 @@ fn a_generic_query_records_a_path_without_requiring_a_concrete_layout() {
          func offset<T>() -> usize { offset_of::<Pair<T>>(tail) }",
     );
     let (_, body) = function(&fixture, &hir, "offset");
-    assert_eq!(results.offset_path(tail(body)), Some(&[1][..]));
+    assert_eq!(results.offset_path(body, tail(body)), Some(&[1][..]));
 }
 
 #[test]

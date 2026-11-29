@@ -73,7 +73,7 @@ impl Checker<'_> {
             );
         };
 
-        self.results.record_place(
+        self.record_place(
             expr,
             ResolvedPlace {
                 root: PlaceRoot::Capture {
@@ -124,7 +124,7 @@ impl Checker<'_> {
         if mode != PlaceMode::Read || self.is_copy(selected) || self.is_error(selected) {
             return;
         }
-        let Some(place) = self.results.place(base).cloned() else {
+        let Some(place) = self.results.place(self.body(), base).cloned() else {
             return;
         };
         let PlaceRoot::Capture { closure, index, .. } = place.root else {

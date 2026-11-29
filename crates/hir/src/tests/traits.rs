@@ -75,13 +75,13 @@ fn a_qualified_default_function_lowers_to_a_trait_function() {
     let factory = trait_named(&fixture, &hir, "Factory");
     let unit = trait_method_named(&fixture, &hir, factory, "unit");
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
     let Res::TraitFunction {
         function,
         trait_ref,
-    } = path_res(&hir, callee)
+    } = path_res(body, callee)
     else {
         panic!("expected a symbolic trait function");
     };
@@ -101,13 +101,13 @@ fn self_inside_a_default_body_names_a_trait_function() {
     let unit = trait_method_named(&fixture, &hir, factory, "unit");
     let twice = trait_method_named(&fixture, &hir, factory, "twice");
     let body = hir.body_of(twice).expect("twice has a default body");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
     let Res::TraitFunction {
         function,
         trait_ref,
-    } = path_res(&hir, callee)
+    } = path_res(body, callee)
     else {
         panic!("expected a symbolic trait function");
     };
@@ -182,10 +182,10 @@ fn a_trait_associated_function_resolves_through_the_type() {
         panic!("unit is implemented");
     };
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
-    assert_eq!(path_res(&hir, callee), Res::Function(unit));
+    assert_eq!(path_res(body, callee), Res::Function(unit));
 }
 
 #[test]
@@ -196,13 +196,13 @@ fn a_primitive_associated_function_resolves_through_its_trait_impl() {
          func main() -> i32 { i32::zero() }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
     let Res::TraitFunction {
         function,
         trait_ref,
-    } = path_res(&hir, callee)
+    } = path_res(body, callee)
     else {
         panic!("expected a symbolic trait function");
     };
@@ -222,10 +222,10 @@ fn a_blanket_trait_impl_resolves_for_a_primitive_self_type() {
          func main() -> i32 { c_int::tag() }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
-    let Res::TraitFunction { trait_ref, .. } = path_res(&hir, callee) else {
+    let Res::TraitFunction { trait_ref, .. } = path_res(body, callee) else {
         panic!("expected a symbolic trait function");
     };
     assert_eq!(
@@ -499,13 +499,13 @@ fn an_associated_function_is_reachable_through_a_type_parameter_bound() {
          func build<T: Factory>() -> i32 { T::make() }",
     );
     let (_, body) = function(&fixture, &hir, "build");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
     let ExprKind::Path {
         res: Res::Function(function),
         ..
-    } = hir.expr(callee).kind
+    } = body.expr(callee).kind
     else {
         panic!("expected a function path");
     };

@@ -1,19 +1,20 @@
 //! Closure type checking: signature, captures, kind, calls, and coercion.
 
 use seal_def::DefId;
-use seal_hir::{CaptureSource, ExprKind, Hir, HirExprId};
+use seal_hir::{Body, CaptureSource, ExprKind, Hir, HirExprId};
 use seal_ty::ClosureKind;
 
 use crate::TypeckResults;
 use crate::results::{CaptureStorage, Coercion, PlaceRoot, ResolvedCall};
 
-use super::support::{check_clean, check_errors, expect_ty, tail};
+use super::support::{check_clean, check_errors, expect_ty, exprs, tail};
 
-/// Returns the first closure expression in the arena and its definition.
-fn first_closure(hir: &Hir) -> (HirExprId, DefId) {
-    for (id, expr) in hir.expr_arena().iter_enumerated() {
+/// Returns the body holding the first closure expression, that expression, and
+/// its definition.
+fn first_closure(hir: &Hir) -> (&Body, HirExprId, DefId) {
+    for (body, id, expr) in exprs(hir) {
         if let ExprKind::Closure { closure, .. } = expr.kind {
-            return (id, closure);
+            return (body, id, closure);
         }
     }
     panic!("the program has no closure");
@@ -46,7 +47,7 @@ fn closure_ret(hir: &Hir, results: &TypeckResults, closure: DefId) -> String {
 #[test]
 fn a_closure_that_only_reads_is_fn() {
     let (_, hir, results) = check_clean("func main() -> i32 { let x = 1; let f = || x + 1; f() }");
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     assert_eq!(closure_kind(&results, closure), ClosureKind::Fn);
 }
 
@@ -55,7 +56,7 @@ fn writing_a_capture_makes_the_closure_fn_mut() {
     let (_, hir, results) = check_clean(
         "func main() { let mut total = 0; let mut f = || { total = total + 1; }; f(); }",
     );
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     assert_eq!(closure_kind(&results, closure), ClosureKind::FnMut);
     assert_eq!(
         closure_storages(&results, closure),
@@ -70,7 +71,7 @@ fn moving_a_non_copy_capture_out_makes_the_closure_fn_once() {
         func consume(token: Token) {} \
         func main() { let token = Token { value: 1 }; let take = move || consume(token); }";
     let (_, hir, results) = check_clean(source);
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     assert_eq!(closure_kind(&results, closure), ClosureKind::FnOnce);
 }
 
@@ -84,8 +85,8 @@ fn a_closure_with_a_shared_capture_is_copy() {
             f() + g() \
         }";
     let (_, hir, results) = check_clean(source);
-    let (expr, _) = first_closure(&hir);
-    let ty = results.expr_ty(expr).expect("the closure has a type");
+    let (body, expr, _) = first_closure(&hir);
+    let ty = results.expr_ty(body, expr).expect("the closure has a type");
     assert!(hir.ty_ctxt().is_copy(ty));
 }
 
@@ -97,8 +98,8 @@ fn an_exclusive_capture_makes_the_closure_non_copy() {
             let bump = || { total = total + 1; }; \
         }";
     let (_, hir, results) = check_clean(source);
-    let (expr, _) = first_closure(&hir);
-    let ty = results.expr_ty(expr).expect("the closure has a type");
+    let (body, expr, _) = first_closure(&hir);
+    let ty = results.expr_ty(body, expr).expect("the closure has a type");
     assert!(!hir.ty_ctxt().is_copy(ty));
 }
 
@@ -110,9 +111,11 @@ fn a_closure_without_captures_coerces_to_a_function_pointer() {
             f(1) \
         }";
     let (_, hir, results) = check_clean(source);
-    let (expr, closure) = first_closure(&hir);
+    let (body, expr, closure) = first_closure(&hir);
     assert_eq!(closure_kind(&results, closure), ClosureKind::Fn);
-    let coercion = results.coercion(expr).expect("the closure was coerced");
+    let coercion = results
+        .coercion(body, expr)
+        .expect("the closure was coerced");
     assert!(matches!(
         coercion,
         Coercion::ClosureToFnPtr { closure: coerced, .. } if coerced == closure
@@ -123,7 +126,7 @@ fn a_closure_without_captures_coerces_to_a_function_pointer() {
 fn move_copies_copy_captures_and_keeps_the_closure_fn() {
     let (_, hir, results) =
         check_clean("func main() -> i32 { let x = 1; let f = move || x + 1; f() }");
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     assert_eq!(closure_kind(&results, closure), ClosureKind::Fn);
     assert_eq!(
         closure_storages(&results, closure),
@@ -146,7 +149,7 @@ fn without_move_a_non_copy_capture_cannot_be_moved_out() {
 fn without_move_a_copy_capture_is_copied() {
     let (_, hir, results) =
         check_clean("func main() -> i32 { let x = 1; let f = || { let y = x; y }; f() }");
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     assert_eq!(closure_kind(&results, closure), ClosureKind::Fn);
 }
 
@@ -167,7 +170,7 @@ fn a_mismatched_annotated_signature_reports_both_signatures() {
 #[test]
 fn the_result_can_be_inferred_from_the_body() {
     let (_, hir, results) = check_clean("func main() -> i32 { let f = || 3; f() }");
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     expect_ty(&hir, results.signature(closure).unwrap().ret, "i32");
 }
 
@@ -179,7 +182,7 @@ fn the_result_is_inferred_from_an_explicit_return() {
             f() \
         }";
     let (_, hir, results) = check_clean(source);
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     assert_eq!(closure_ret(&hir, &results, closure), "i32");
 }
 
@@ -194,7 +197,7 @@ fn field_and_index_access_capture_the_base_once() {
             f() \
         }";
     let (_, hir, results) = check_clean(source);
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     let definition = hir.closure(closure).expect("the closure has data");
     assert_eq!(definition.captures.len(), 2, "one capture per base");
     assert_eq!(
@@ -216,7 +219,7 @@ fn a_nested_closure_reads_through_the_outer_environment() {
         }";
     let (_, hir, results) = check_clean(source);
     let mut inner = None;
-    for (_, expr) in hir.expr_arena().iter_enumerated() {
+    for (_, _, expr) in exprs(&hir) {
         if let ExprKind::Closure { closure, .. } = expr.kind {
             let parent = hir.definitions().get(closure).parent;
             let grandparent = parent.and_then(|parent| hir.definitions().get(parent).parent);
@@ -267,7 +270,7 @@ fn moving_a_non_copy_field_of_a_move_capture_is_fn_once() {
             let take = move || consume(holder.token); \
         }";
     let (_, hir, results) = check_clean(source);
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     assert_eq!(closure_kind(&results, closure), ClosureKind::FnOnce);
 }
 
@@ -302,13 +305,10 @@ fn an_explicit_call_method_is_rejected_with_e3096() {
 fn a_concrete_closure_call_records_its_kind() {
     let source = "func main() -> i32 { let f = |x: i32| x; f(1) }";
     let (_, hir, results) = check_clean(source);
-    let (id, callable) = hir
-        .expr_arena()
-        .iter_enumerated()
-        .find(|(id, _)| results.call(*id).is_some())
-        .map(|(id, _)| (id, results.call(id).unwrap()))
+    let (body, _, callable) = exprs(&hir)
+        .find_map(|(body, id, _)| results.call(body, id).map(|call| (body, id, call)))
         .expect("the closure call is recorded");
-    let _ = id;
+    let _ = body;
     assert!(matches!(
         callable,
         ResolvedCall::Closure {
@@ -337,9 +337,9 @@ fn a_closure_argument_coerces_at_the_call_boundary() {
         func apply(callback: func(i32) -> i32) -> i32 { callback(1) } \
         func main() -> i32 { apply(|x| x + 1) }";
     let (_, hir, results) = check_clean(source);
-    let (expr, _) = first_closure(&hir);
+    let (body, expr, _) = first_closure(&hir);
     assert!(matches!(
-        results.coercion(expr),
+        results.coercion(body, expr),
         Some(Coercion::ClosureToFnPtr { .. })
     ));
 }
@@ -348,13 +348,13 @@ fn a_closure_argument_coerces_at_the_call_boundary() {
 fn a_capture_place_names_the_closure_environment() {
     let source = "func main() -> i32 { let x = 1; let f = || x + 1; f() }";
     let (_, hir, results) = check_clean(source);
-    let capture = hir
-        .expr_arena()
-        .iter_enumerated()
-        .find(|(_, expr)| matches!(expr.kind, ExprKind::Capture { .. }))
-        .map(|(id, _)| id)
+    let (body, capture) = exprs(&hir)
+        .find(|(_, _, expr)| matches!(expr.kind, ExprKind::Capture { .. }))
+        .map(|(body, id, _)| (body, id))
         .expect("the body reads the capture");
-    let place = results.place(capture).expect("the capture has a place");
+    let place = results
+        .place(body, capture)
+        .expect("the capture has a place");
     assert!(matches!(place.root, PlaceRoot::Capture { index: 0, .. }));
 }
 
@@ -390,8 +390,8 @@ fn a_closure_body_is_typed_although_it_is_not_a_function_body() {
             f() \
         }";
     let (_, hir, results) = check_clean(source);
-    let (_, closure) = first_closure(&hir);
+    let (_, _, closure) = first_closure(&hir);
     let body = hir.body_of(closure).expect("the closure has a body");
     let tail = tail(body);
-    expect_ty(&hir, results.expr_ty(tail).unwrap(), "i32");
+    expect_ty(&hir, results.expr_ty(body, tail).unwrap(), "i32");
 }

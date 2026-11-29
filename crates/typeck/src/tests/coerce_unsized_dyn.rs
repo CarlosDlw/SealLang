@@ -1,6 +1,6 @@
 //! Owning-wrapper unsizing to a trait-object terminal.
 
-use seal_hir::{ExprKind, Hir, HirExprId, StmtKind};
+use seal_hir::{Body, ExprKind, HirExprId, StmtKind};
 
 use super::support::{check_clean, check_errors, function, tail};
 use crate::results::Coercion;
@@ -32,9 +32,12 @@ impl<T: ?Sized, U: ?Sized> CoerceUnsized<Ptr<U>> for Ptr<T> {}
 impl<T: ?Sized, U: ?Sized> CoerceUnsized<Owner<U>> for Owner<T> {}
 ";
 
-fn assert_owning_coercion(results: &crate::TypeckResults, expr: HirExprId) {
+fn assert_owning_coercion(body: &Body, results: &crate::TypeckResults, expr: HirExprId) {
     assert!(
-        matches!(results.coercion(expr), Some(Coercion::CoerceUnsized { .. })),
+        matches!(
+            results.coercion(body, expr),
+            Some(Coercion::CoerceUnsized { .. })
+        ),
         "expected an owning unsizing coercion on {expr:?}"
     );
 }
@@ -49,15 +52,15 @@ fn let_init(body: &seal_hir::Body, index: usize) -> HirExprId {
     }
 }
 
-fn call_arg(hir: &Hir, body: &seal_hir::Body, argument: usize) -> HirExprId {
-    match &hir.expr(tail(body)).kind {
+fn call_arg(body: &seal_hir::Body, argument: usize) -> HirExprId {
+    match &body.expr(tail(body)).kind {
         ExprKind::Call { args, .. } => args[argument],
         other => panic!("expected a call, got {other:?}"),
     }
 }
 
-fn field_value(hir: &Hir, body: &seal_hir::Body, field: usize) -> HirExprId {
-    match &hir.expr(tail(body)).kind {
+fn field_value(body: &seal_hir::Body, field: usize) -> HirExprId {
+    match &body.expr(tail(body)).kind {
         ExprKind::Struct { fields, .. } => fields[field].1,
         other => panic!("expected a struct literal, got {other:?}"),
     }
@@ -101,16 +104,16 @@ fn a_trait_object_terminal_unsizes_at_every_expected_type_boundary() {
     let (fixture, hir, results) = check_clean(&source);
 
     let (_, by_argument_body) = function(&fixture, &hir, "by_argument");
-    assert_owning_coercion(&results, call_arg(&hir, by_argument_body, 0));
+    assert_owning_coercion(by_argument_body, &results, call_arg(by_argument_body, 0));
 
     let (_, by_return_body) = function(&fixture, &hir, "by_return");
-    assert_owning_coercion(&results, tail(by_return_body));
+    assert_owning_coercion(by_return_body, &results, tail(by_return_body));
 
     let (_, by_let_body) = function(&fixture, &hir, "by_let");
-    assert_owning_coercion(&results, let_init(by_let_body, 1));
+    assert_owning_coercion(by_let_body, &results, let_init(by_let_body, 1));
 
     let (_, by_field_body) = function(&fixture, &hir, "by_field");
-    assert_owning_coercion(&results, field_value(&hir, by_field_body, 0));
+    assert_owning_coercion(by_field_body, &results, field_value(by_field_body, 0));
 }
 
 #[test]

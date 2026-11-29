@@ -18,8 +18,8 @@ fn import(fixture: &Fixture, hir: &Hir, name: &str) -> ImportTarget {
         .target
 }
 
-fn match_arms<'a>(hir: &'a Hir, body: &Body) -> &'a [MatchArm] {
-    match &hir.expr(tail(body)).kind {
+fn match_arms(body: &Body) -> &[MatchArm] {
+    match &body.expr(tail(body)).kind {
         ExprKind::Match { arms, .. } => arms,
         other => panic!("expected a match expression, got {other:?}"),
     }
@@ -58,7 +58,7 @@ fn a_single_variant_import_binds_a_variant_target() {
         fields,
         args: None,
         ..
-    } = hir.expr(tail(body)).kind.clone()
+    } = body.expr(tail(body)).kind.clone()
     else {
         panic!("the constructor did not lower to a variant");
     };
@@ -115,7 +115,7 @@ fn a_whole_path_alias_renames_the_variant() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert!(matches!(
-        hir.expr(tail(body)).kind,
+        body.expr(tail(body)).kind,
         ExprKind::Variant { .. }
     ));
 }
@@ -139,7 +139,7 @@ fn a_variant_is_importable_through_a_public_enum_re_export() {
     let hir = fixture.lower_package_exposing(&["kinds", "facade"]);
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Variant { adt, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Variant { adt, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("the constructor did not lower to a variant");
     };
     let root = root_module(&hir);
@@ -168,7 +168,7 @@ fn a_module_glob_imports_a_public_variant_alias() {
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
     assert!(matches!(
-        hir.expr(tail(body)).kind,
+        body.expr(tail(body)).kind,
         ExprKind::Variant { .. }
     ));
 }
@@ -190,7 +190,7 @@ fn a_variant_is_importable_through_a_public_module_re_export() {
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
     assert!(matches!(
-        hir.expr(tail(body)).kind,
+        body.expr(tail(body)).kind,
         ExprKind::Variant { .. }
     ));
 }
@@ -263,7 +263,7 @@ fn a_private_enum_variant_is_visible_only_inside_its_module_tree() {
     ]);
     let (_, body) = function(&fixture, &hir, "inner");
     assert!(matches!(
-        hir.expr(tail(body)).kind,
+        body.expr(tail(body)).kind,
         ExprKind::Variant { .. }
     ));
 }
@@ -282,7 +282,7 @@ fn an_internal_enum_variant_is_importable_inside_its_package_only() {
     ]);
     let (_, body) = function(&fixture, &hir, "main");
     assert!(matches!(
-        hir.expr(tail(body)).kind,
+        body.expr(tail(body)).kind,
         ExprKind::Variant { .. }
     ));
 
@@ -438,7 +438,7 @@ fn a_unit_variant_without_a_call_is_a_value() {
     let (_, body) = function(&fixture, &hir, "main");
     let ExprKind::Variant {
         variant, fields, ..
-    } = hir.expr(tail(body)).kind.clone()
+    } = body.expr(tail(body)).kind.clone()
     else {
         panic!("the unit variant did not lower to a variant");
     };
@@ -457,7 +457,7 @@ fn a_qualified_variant_path_still_resolves() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert!(matches!(
-        hir.expr(tail(body)).kind,
+        body.expr(tail(body)).kind,
         ExprKind::Variant { .. }
     ));
 }
@@ -472,7 +472,7 @@ fn an_imported_positional_variant_resolves_in_a_pattern() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let PatternKind::Variant {
         adt,
         variant,
@@ -505,7 +505,7 @@ fn an_imported_unit_variant_resolves_in_a_pattern() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let PatternKind::Variant {
         adt,
         variant,
@@ -533,7 +533,7 @@ fn a_bare_pattern_without_a_variant_remains_a_binding() {
     let (fixture, hir) =
         lower_clean("func main(value: i32) -> i32 { match value { other => other } }");
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let PatternKind::Binding { name, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("an unresolved bare name must remain a binding");
     };
@@ -554,7 +554,7 @@ fn a_local_shadows_a_variant_import_in_a_bare_pattern() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let PatternKind::Binding { name, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("a local named `Some` must keep the bare pattern a binding");
     };
@@ -572,7 +572,7 @@ fn a_local_does_not_shadow_a_fielded_variant_pattern() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     assert!(matches!(
         &body.pattern(arms[0].pattern).kind,
         PatternKind::Variant { .. }

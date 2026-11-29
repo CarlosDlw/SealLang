@@ -54,7 +54,7 @@ impl Checker<'_> {
                 .emit();
                 return self.error_ty();
             }
-            if let ExprKind::Path { res, .. } = self.hir.expr(operand).kind.clone() {
+            if let ExprKind::Path { res, .. } = self.body().expr(operand).kind.clone() {
                 match res {
                     Res::Function(function) => {
                         return self.check_function_address_cast(
@@ -92,7 +92,7 @@ impl Checker<'_> {
                 .resolve(self.hir.ty_ctxt().param_data(param).name);
             self.error(
                 codes::E3049,
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 format!(
                     "cannot cast type parameter `{name}` to `{}`",
                     self.ty_text(target)
@@ -179,7 +179,7 @@ impl Checker<'_> {
         if self.function_pointer_target(target).is_some() {
             self.require_unsafe_function_pointer(as_span.cover(target_span));
         }
-        self.results.record_cast(expr, kind);
+        self.record_cast(expr, kind);
         target
     }
 
@@ -260,9 +260,8 @@ impl Checker<'_> {
                 mutable: target_mutable,
             }
         };
-        self.results.record_cast(expr, kind);
-        self.results
-            .record_coercion(expr, Coercion::Unsized { source, target });
+        self.record_cast(expr, kind);
+        self.record_coercion(expr, Coercion::Unsized { source, target });
         Some(target)
     }
 
@@ -327,7 +326,7 @@ impl Checker<'_> {
         };
         self.error(codes::E3098, as_span.cover(target_span), message)
             .secondary(
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 format!("operand has type `{}`", self.ty_text(source)),
             )
             .help(help)
@@ -361,7 +360,7 @@ impl Checker<'_> {
         if self.hir.receiver(function).is_some() {
             self.error(
                 codes::E3089,
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 "a method with a receiver cannot become a C function pointer",
             )
             .help("use a function that takes its state through a raw pointer parameter")
@@ -370,11 +369,11 @@ impl Checker<'_> {
         }
 
         let explicit = self
-            .hir
+            .body()
             .expr_args(operand)
             .map(|substs| self.hir.ty_ctxt().substs_args(substs));
         let explicit_function = self
-            .hir
+            .body()
             .expr_function_args(operand)
             .map(|substs| self.hir.ty_ctxt().substs_args(substs));
         let all_generics = self.hir.flattened_generics(function).len();
@@ -389,7 +388,7 @@ impl Checker<'_> {
         if all_generics > 0 && (own_generics == 0 || !has_explicit) {
             self.error(
                 codes::E3089,
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 "the address of a generic function needs explicit type arguments",
             )
             .help("write the instantiation before the cast, as in `function::<i32> as ...`")
@@ -430,7 +429,7 @@ impl Checker<'_> {
                 ),
             )
             .secondary(
-                self.hir.expr(operand).span,
+                self.body().expr(operand).span,
                 format!(
                     "the function takes {} parameter(s) and returns `{}`",
                     params.len(),
@@ -442,8 +441,7 @@ impl Checker<'_> {
             return self.error_ty();
         }
 
-        self.results
-            .record_function_address(expr, Instance::new(function, substs));
+        self.record_function_address(expr, Instance::new(function, substs));
         target
     }
 
@@ -578,7 +576,7 @@ impl Checker<'_> {
             ),
         )
         .secondary(
-            self.hir.expr(operand).span,
+            self.body().expr(operand).span,
             format!("operand has type `{}`", self.ty_text(source)),
         )
         .secondary(

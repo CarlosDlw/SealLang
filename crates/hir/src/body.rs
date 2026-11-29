@@ -3,9 +3,10 @@
 use seal_def::DefId;
 use seal_index::{Idx, IndexVec};
 use seal_span::Span;
-use seal_ty::TyId;
+use seal_ty::{SubstsId, TyId};
 
-use crate::id::{HirBlockId, HirExprId, HirPatternId, HirStmtId};
+use crate::expr::{Expr, ExprKind};
+use crate::id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 use crate::pattern::Pattern;
 
 /// What an executable body belongs to.
@@ -30,6 +31,11 @@ pub enum BodyKind {
 /// An executable body, owned by a function, constant, static, or closure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body {
+    /// This body's position in the tree's arena.
+    ///
+    /// A body owns its nodes, so a consumer that reads them must also name this
+    /// body whenever a result table is keyed by both.
+    pub(crate) id: BodyId,
     /// The definition this body implements.
     pub owner: DefId,
     /// What kind of initializer or function the owner declares.
@@ -63,6 +69,8 @@ pub struct Body {
     patterns: IndexVec<HirPatternId, Pattern>,
     /// The statements this body owns.
     stmts: IndexVec<HirStmtId, Stmt>,
+    /// The expressions this body owns.
+    exprs: IndexVec<HirExprId, Expr>,
 }
 
 impl Body {
@@ -74,6 +82,7 @@ impl Body {
     /// end of its own lowering is an internal bug.
     pub(crate) fn unfinished(owner: DefId, kind: BodyKind) -> Self {
         Self {
+            id: BodyId::from_usize(0),
             owner,
             kind,
             ret: None,
@@ -84,7 +93,13 @@ impl Body {
             blocks: IndexVec::new(),
             patterns: IndexVec::new(),
             stmts: IndexVec::new(),
+            exprs: IndexVec::new(),
         }
+    }
+
+    /// Returns this body's id.
+    pub fn id(&self) -> BodyId {
+        self.id
     }
 
     /// Returns one of this body's blocks.
@@ -142,6 +157,52 @@ impl Body {
     /// Appends one statement to this body and returns its id.
     pub(crate) fn push_stmt(&mut self, stmt: Stmt) -> HirStmtId {
         self.stmts.push(stmt)
+    }
+
+    /// Returns one of this body's expressions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` belongs to another body.
+    pub fn expr(&self, id: HirExprId) -> &Expr {
+        &self.exprs[id]
+    }
+
+    /// Returns every expression this body owns.
+    pub fn exprs(&self) -> &IndexVec<HirExprId, Expr> {
+        &self.exprs
+    }
+
+    /// Appends one expression to this body and returns its id.
+    pub(crate) fn push_expr(&mut self, expr: Expr) -> HirExprId {
+        self.exprs.push(expr)
+    }
+
+    /// Returns the resolved type arguments attached to `expr`, if written.
+    ///
+    /// For a qualified associated function these belong to the aggregate; for
+    /// a free function they are the function's own arguments.
+    pub fn expr_args(&self, expr: HirExprId) -> Option<SubstsId> {
+        match self.expr(expr).kind {
+            ExprKind::Path { args, .. }
+            | ExprKind::Struct { args, .. }
+            | ExprKind::Variant { args, .. } => args,
+            ExprKind::MethodCall { generic_args, .. } => generic_args,
+            _ => None,
+        }
+    }
+
+    /// Returns the explicit type arguments written on a function name.
+    ///
+    /// For an associated function this is the list after its name, separate
+    /// from any aggregate arguments written before it. A method call stores
+    /// its arguments here too.
+    pub fn expr_function_args(&self, expr: HirExprId) -> Option<SubstsId> {
+        match self.expr(expr).kind {
+            ExprKind::Path { function_args, .. } => function_args,
+            ExprKind::MethodCall { generic_args, .. } => generic_args,
+            _ => None,
+        }
     }
 }
 

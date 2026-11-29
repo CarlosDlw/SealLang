@@ -16,11 +16,11 @@ use crate::tests::support::{
 };
 
 /// Resolves the callee of a call, which is where a call expression's path lives.
-fn callee_res(hir: &crate::Hir, call: crate::HirExprId) -> crate::Res {
-    let crate::ExprKind::Call { callee, .. } = hir.expr(call).kind else {
+fn callee_res(body: &crate::Body, call: crate::HirExprId) -> crate::Res {
+    let crate::ExprKind::Call { callee, .. } = body.expr(call).kind else {
         panic!("expected a call expression");
     };
-    path_res(hir, callee)
+    path_res(body, callee)
 }
 
 fn cfg_with(features: &[&str]) -> CfgEnvironment {
@@ -203,7 +203,7 @@ fn a_generated_item_is_visible_after_its_call_site() {
 
     let (_, main) = function(&fixture, &hir, "main");
     let tail = main.block(main.root).tail.expect("main has a tail");
-    assert!(matches!(hir.expr(tail).kind, crate::ExprKind::Call { .. }));
+    assert!(matches!(main.expr(tail).kind, crate::ExprKind::Call { .. }));
 }
 
 #[test]
@@ -459,7 +459,7 @@ fn a_generated_name_is_visible_inside_its_own_expansion() {
     let run = item_in_module(&hir, &fixture, root_module(&hir), DefKind::Function, "run");
     let body = hir.body_of(run).expect("run has a body");
     let expected = item_in_module(&hir, &fixture, root_module(&hir), DefKind::Function, "deep");
-    match callee_res(&hir, tail(body)) {
+    match callee_res(body, tail(body)) {
         crate::Res::Function(def) => assert_eq!(
             def, expected,
             "the body resolves the name its own expansion wrote"
@@ -540,7 +540,7 @@ fn a_source_name_and_a_generated_private_name_coexist() {
     let (source_helper, generated_helper) = (helpers[0], helpers[1]);
 
     let body = hir.body_of(run).expect("run has a body");
-    match callee_res(&hir, tail(body)) {
+    match callee_res(body, tail(body)) {
         crate::Res::Function(def) => {
             assert_eq!(def, generated_helper, "run calls the helper it generated");
         }
@@ -549,10 +549,10 @@ fn a_source_name_and_a_generated_private_name_coexist() {
 
     let (_, main) = function(&fixture, &hir, "main");
     let sum = tail(main);
-    let crate::ExprKind::Binary { lhs, .. } = hir.expr(sum).kind else {
+    let crate::ExprKind::Binary { lhs, .. } = main.expr(sum).kind else {
         panic!("main ends in a sum");
     };
-    match callee_res(&hir, lhs) {
+    match callee_res(main, lhs) {
         crate::Res::Function(def) => {
             assert_eq!(def, source_helper, "main calls the source helper");
         }

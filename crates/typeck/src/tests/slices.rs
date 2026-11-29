@@ -32,10 +32,10 @@ fn ranges_produce_shared_and_exclusive_slice_references() {
          func exclusive() -> *mut [i32] { let mut values = [1, 2, 3]; &mut values[..2] }",
     );
     let (_, body) = function(&fixture, &hir, "shared");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "*[i32]");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "*[i32]");
 
     let (_, body) = function(&fixture, &hir, "exclusive");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "*mut [i32]");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "*mut [i32]");
 }
 
 #[test]
@@ -45,10 +45,10 @@ fn a_slice_can_be_sub_sliced_and_measured() {
          func length(values: *[i32]) -> usize { len(values) }",
     );
     let (_, body) = function(&fixture, &hir, "subslice");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "*[i32]");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "*[i32]");
 
     let (_, body) = function(&fixture, &hir, "length");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "usize");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "usize");
 }
 
 #[test]
@@ -57,8 +57,10 @@ fn slice_indexing_auto_dereferences_and_keeps_a_runtime_length() {
         check_clean("func f(values: *[i32], index: usize) -> i32 { values[index] }");
     let (_, body) = function(&fixture, &hir, "f");
     let expression = tail(body);
-    expect_ty(&hir, expr_ty(&results, expression), "i32");
-    let place = results.place(expression).expect("a slice index is a place");
+    expect_ty(&hir, expr_ty(&results, body, expression), "i32");
+    let place = results
+        .place(body, expression)
+        .expect("a slice index is a place");
     assert!(matches!(
         place.projections.as_slice(),
         [
@@ -133,5 +135,5 @@ fn slices_of_structs_keep_their_element_type() {
          func f(points: *[Point]) -> i32 { points[0].x }",
     );
     let (_, body) = function(&fixture, &hir, "f");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "i32");
 }

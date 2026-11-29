@@ -13,15 +13,15 @@ fn owned_view_lowers_to_its_own_expression_with_both_operands() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "f");
-    let ExprKind::Unsafe { block } = hir.expr(tail(body)).kind else {
+    let ExprKind::Unsafe { block } = body.expr(tail(body)).kind else {
         panic!("expected the unsafe block");
     };
     let view = body.block(block).tail.expect("the unsafe block has a tail");
-    let ExprKind::OwnedView { owner, source } = hir.expr(view).kind else {
+    let ExprKind::OwnedView { owner, source } = body.expr(view).kind else {
         panic!("expected the owned_view builtin");
     };
-    assert!(matches!(hir.expr(owner).kind, ExprKind::Deref { .. }));
-    assert!(matches!(hir.expr(source).kind, ExprKind::Field { .. }));
+    assert!(matches!(body.expr(owner).kind, ExprKind::Deref { .. }));
+    assert!(matches!(body.expr(source).kind, ExprKind::Field { .. }));
 }
 
 #[test]
@@ -34,11 +34,11 @@ fn a_user_function_named_owned_view_shadows_the_builtin() {
          func f(buffer: *Buffer) -> *i32 { owned_view(buffer, (*buffer).pointer) }",
     );
     let (_, body) = function(&fixture, &hir, "f");
-    let ExprKind::Call { callee, args } = &hir.expr(tail(body)).kind else {
+    let ExprKind::Call { callee, args } = &body.expr(tail(body)).kind else {
         panic!("expected a normal call");
     };
     assert!(matches!(
-        hir.expr(*callee).kind,
+        body.expr(*callee).kind,
         ExprKind::Path {
             res: Res::Function(_),
             ..

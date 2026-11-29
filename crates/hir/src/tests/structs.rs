@@ -43,7 +43,7 @@ fn struct_literals_resolve_fields_in_source_order() {
         lower_clean("struct Point { x: i32, y: i32 } func main() { Point { y: 1, x: 2 } }");
     let (_, body) = function(&fixture, &hir, "main");
     let expr = tail(body);
-    let ExprKind::Struct { adt, fields, .. } = hir.expr(expr).kind.clone() else {
+    let ExprKind::Struct { adt, fields, .. } = body.expr(expr).kind.clone() else {
         panic!("expected a struct literal");
     };
     assert_eq!(fixture.symbol(hir.definitions().name(adt)), "Point");
@@ -58,8 +58,8 @@ fn field_access_lowers_to_a_projected_place() {
         lower_clean("struct Point { x: i32 } func main() -> i32 { let p = Point { x: 1 }; p.x }");
     let (_, body) = function(&fixture, &hir, "main");
     let expr = tail(body);
-    assert!(matches!(hir.expr(expr).kind, ExprKind::Field { .. }));
-    let place = hir.place(expr).expect("field access is a place");
+    assert!(matches!(body.expr(expr).kind, ExprKind::Field { .. }));
+    let place = hir.place(body, expr).expect("field access is a place");
     assert!(
         matches!(place.projections(), [Projection::Field(name)] if fixture.symbol(*name) == "x")
     );

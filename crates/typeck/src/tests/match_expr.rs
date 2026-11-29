@@ -12,7 +12,7 @@ fn a_match_expression_has_the_type_of_its_arms() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, tail(body))),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, tail(body))),
         "i32"
     );
 }
@@ -26,7 +26,7 @@ fn pattern_bindings_receive_the_field_type() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "classify");
-    let ExprKind::Match { arms, .. } = &hir.expr(tail(body)).kind else {
+    let ExprKind::Match { arms, .. } = &body.expr(tail(body)).kind else {
         panic!("expected a match expression");
     };
     let PatternKind::Variant { fields, .. } = &body.pattern(arms[0].pattern).kind else {

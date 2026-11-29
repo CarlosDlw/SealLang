@@ -99,8 +99,7 @@ pub fn check_body(
     declarations: &TypeckResults,
     body: BodyId,
 ) -> TypeckResults {
-    checker::Checker::for_body(hir, dcx, interner, pointer_width, declarations)
-        .run_body(&hir.bodies()[body])
+    checker::Checker::for_body(hir, dcx, interner, pointer_width, declarations).run_body(body)
 }
 
 /// Resolves the exit-status contract of the entry point `definition`.

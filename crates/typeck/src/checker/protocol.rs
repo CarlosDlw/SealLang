@@ -99,7 +99,7 @@ impl Checker<'_> {
         // HIR already reported `E2013` for a non-place base. Type the index
         // expression for the fixture invariant, but do not pile a second
         // diagnostic on top of the structural error.
-        if self.results.place(base).is_none() {
+        if self.results.place(self.body(), base).is_none() {
             self.infer_expr(index, None, flow);
             return Some(self.error_ty());
         }
@@ -392,7 +392,7 @@ impl Checker<'_> {
                     }
                 }
                 if unique.len() == 1 {
-                    self.mismatch(self.hir.expr(index).span, unique[0], actual);
+                    self.mismatch(self.body().expr(index).span, unique[0], actual);
                 } else {
                     self.report_ambiguous_index(
                         protocol,
@@ -598,7 +598,7 @@ impl Checker<'_> {
             self.report_move_out_of_reference(resolved_element, span);
         }
 
-        if let Some(mut place) = self.results.place(base).cloned() {
+        if let Some(mut place) = self.results.place(self.body(), base).cloned() {
             place.projections.push(PlaceProjection::CustomIndex {
                 expr,
                 index,
@@ -610,10 +610,10 @@ impl Checker<'_> {
             } else {
                 RefKind::Shared
             });
-            self.results.record_place(expr, place);
+            self.record_place(expr, place);
         }
 
-        self.results.record_index_protocol(
+        self.record_index_protocol(
             expr,
             IndexProtocol::Custom {
                 mutable: protocol == Protocol::IndexMut,

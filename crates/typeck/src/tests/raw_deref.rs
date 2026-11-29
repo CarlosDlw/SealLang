@@ -15,7 +15,10 @@ fn reading_inside_unsafe_produces_the_pointee() {
         check_clean("func f(pointer: *raw i32) -> i32 { unsafe { *pointer } }");
     let (_, body) = function(&fixture, &hir, "f");
     let expr = tail(body);
-    assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, expr)), "i32");
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expr)),
+        "i32"
+    );
 }
 
 #[test]
@@ -71,7 +74,7 @@ fn shared_and_exclusive_borrows_of_a_raw_pointer_are_checked() {
     let (_, body) = function(&fixture, &hir, "f");
     let expr = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expr)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expr)),
         "*mut i32"
     );
 
@@ -80,7 +83,7 @@ fn shared_and_exclusive_borrows_of_a_raw_pointer_are_checked() {
     let (_, body) = function(&fixture, &hir, "f");
     let expr = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expr)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expr)),
         "*i32"
     );
 }
@@ -102,7 +105,10 @@ fn fields_and_slices_are_projectable_through_a_raw_pointer() {
     for name in ["f", "g"] {
         let (_, body) = function(&fixture, &hir, name);
         let expr = tail(body);
-        assert_eq!(ty_text_with(&fixture, &hir, expr_ty(&results, expr)), "i32");
+        assert_eq!(
+            ty_text_with(&fixture, &hir, expr_ty(&results, body, expr)),
+            "i32"
+        );
     }
 }
 
@@ -132,18 +138,20 @@ fn a_raw_dereference_records_its_pointer_kind() {
         check_clean("func f(pointer: *raw mut i32) -> i32 { unsafe { *pointer } }");
     let (_, body) = function(&fixture, &hir, "f");
     let expr = tail(body);
-    let seal_hir::ExprKind::Unsafe { block } = hir.expr(expr).kind else {
+    let seal_hir::ExprKind::Unsafe { block } = body.expr(expr).kind else {
         panic!("expected an unsafe block");
     };
     let deref = body
         .block(block)
         .tail
         .expect("the unsafe block has a value");
-    let place = results.place(deref).expect("the dereference is a place");
+    let place = results
+        .place(body, deref)
+        .expect("the dereference is a place");
     assert!(place.contains_raw_deref());
     assert_eq!(place.raw_deref, Some(RawPtrKind::Mut));
     assert_eq!(
-        hir.ty_ctxt().kind(expr_ty(&results, expr)),
+        hir.ty_ctxt().kind(expr_ty(&results, body, expr)),
         TyKind::Int(seal_ty::IntTy::I32)
     );
 }
@@ -180,7 +188,7 @@ fn a_safe_slice_reference_can_be_reborrowed() {
     let (_, body) = function(&fixture, &hir, "f");
     let expr = tail(body);
     assert_eq!(
-        ty_text_with(&fixture, &hir, expr_ty(&results, expr)),
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, expr)),
         "*[u8]"
     );
 }

@@ -97,8 +97,8 @@ use seal_index::{Idx, IndexVec};
 use seal_span::{FileId, Span};
 use seal_symbol::{Interner, PredefinedSymbol, Symbol};
 use seal_ty::{
-    AdtId, CAbiProperties, GenericParamDef, Generics, ParamEnv, ParamTyId, SubstsId, TraitDef,
-    TraitImplDef, TyCtxt, TyId, TyKind, VariantIdx,
+    AdtId, CAbiProperties, GenericParamDef, Generics, ParamEnv, ParamTyId, TraitDef, TraitImplDef,
+    TyCtxt, TyId, TyKind, VariantIdx,
 };
 
 /// How an instance method takes its receiver.
@@ -142,7 +142,6 @@ pub struct FnSigUse {
 pub struct Hir {
     definitions: Definitions,
     bodies: IndexVec<BodyId, Body>,
-    exprs: IndexVec<HirExprId, Expr>,
     ty_ctxt: TyCtxt,
     body_of: FxHashMap<DefId, BodyId>,
     adts: FxHashMap<DefId, AdtId>,
@@ -500,12 +499,6 @@ impl Hir {
         &self.bodies[id]
     }
 
-    /// Returns every lowered expression, for structural fingerprints.
-    #[inline]
-    pub fn exprs(&self) -> &IndexVec<HirExprId, Expr> {
-        &self.exprs
-    }
-
     /// Returns the ID of the body owned by `owner`, if it has one.
     pub fn body_id_of(&self, owner: DefId) -> Option<BodyId> {
         self.body_of.get(&owner).copied()
@@ -543,16 +536,7 @@ impl Hir {
         })
     }
 
-    /// Returns an expression.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `id` did not come from this tree.
-    pub fn expr(&self, id: HirExprId) -> &Expr {
-        &self.exprs[id]
-    }
-
-    /// Returns the place denoted by `expr`, when it denotes storage.
+    /// Returns the place denoted by `expr` of `body`, when it denotes storage.
     ///
     /// A local path is a place rooted at its definition; a capture is a place
     /// rooted at its synthetic environment binding; `*reference` is the place
@@ -560,18 +544,25 @@ impl Hir {
     /// Borrows, calls, and literals are not places. Assignment and update
     /// targets are expressions, so this is how a consumer asks whether the
     /// target is assignable without matching on the tree.
-    pub fn place(&self, expr: HirExprId) -> Option<Place> {
-        match self.exprs[expr].kind {
+    ///
+    /// The walk is over the body's own arena, while the closure environments a
+    /// capture names live in the tree, so the caller supplies both.
+    pub fn place(&self, body: &Body, expr: HirExprId) -> Option<Place> {
+        match body.expr(expr).kind {
             ExprKind::Path {
                 res: Res::Local(def) | Res::Const(def) | Res::Static(def),
                 ..
             } => Some(Place::local(def)),
-            ExprKind::Deref { operand } => self.place(operand).map(Place::deref),
-            ExprKind::Field { base, name, .. } => self.place(base).map(|place| place.field(name)),
+            ExprKind::Deref { operand } => self.place(body, operand).map(Place::deref),
+            ExprKind::Field { base, name, .. } => {
+                self.place(body, base).map(|place| place.field(name))
+            }
             ExprKind::TupleField { base, index, .. } => self
-                .place(base)
+                .place(body, base)
                 .map(|place| place.tuple_field(index as usize)),
-            ExprKind::Index { base, index } => self.place(base).map(|place| place.index(index)),
+            ExprKind::Index { base, index } => {
+                self.place(body, base).map(|place| place.index(index))
+            }
             // A capture is a place rooted at the synthetic binding that names
             // its environment slot, so field and index projections work without
             // a new place root.
@@ -1055,33 +1046,6 @@ impl Hir {
         impls
     }
 
-    /// Returns the resolved type arguments attached to `expr`, if written.
-    ///
-    /// For a qualified associated function these belong to the aggregate; for
-    /// a free function they are the function's own arguments.
-    pub fn expr_args(&self, expr: HirExprId) -> Option<SubstsId> {
-        match self.expr(expr).kind {
-            ExprKind::Path { args, .. }
-            | ExprKind::Struct { args, .. }
-            | ExprKind::Variant { args, .. } => args,
-            ExprKind::MethodCall { generic_args, .. } => generic_args,
-            _ => None,
-        }
-    }
-
-    /// Returns the explicit type arguments written on a function name.
-    ///
-    /// For an associated function this is the list after its name, separate
-    /// from any aggregate arguments written before it. A method call stores
-    /// its arguments here too.
-    pub fn expr_function_args(&self, expr: HirExprId) -> Option<SubstsId> {
-        match self.expr(expr).kind {
-            ExprKind::Path { function_args, .. } => function_args,
-            ExprKind::MethodCall { generic_args, .. } => generic_args,
-            _ => None,
-        }
-    }
-
     pub(crate) fn insert_inherent_impl(&mut self, implementation: InherentImpl) {
         self.inherent_impls.push(implementation);
     }
@@ -1171,17 +1135,11 @@ impl Hir {
         index
     }
 
-    /// Returns all expressions, indexable by [`HirExprId`].
-    pub fn expr_arena(&self) -> &IndexVec<HirExprId, Expr> {
-        &self.exprs
-    }
-
     pub(crate) fn empty(mut ty_ctxt: TyCtxt, interner: &Interner) -> Self {
         lower::intern_primitives(&mut ty_ctxt);
         let mut hir = Self {
             definitions: Definitions::new(),
             bodies: IndexVec::new(),
-            exprs: IndexVec::new(),
             ty_ctxt,
             body_of: FxHashMap::default(),
             adts: FxHashMap::default(),
@@ -1283,16 +1241,14 @@ impl Hir {
         self.module_scopes = module_scopes;
     }
 
-    pub(crate) fn push_body(&mut self, body: Body) -> BodyId {
+    pub(crate) fn push_body(&mut self, mut body: Body) -> BodyId {
+        let id = BodyId::from_usize(self.bodies.len());
+        body.id = id;
         self.bodies.push(body)
     }
 
     pub(crate) fn set_body_of(&mut self, owner: DefId, body: BodyId) {
         self.body_of.insert(owner, body);
-    }
-
-    pub(crate) fn push_expr(&mut self, expr: Expr) -> HirExprId {
-        self.exprs.push(expr)
     }
 
     pub(crate) fn ty_ctxt_mut(&mut self) -> &mut TyCtxt {

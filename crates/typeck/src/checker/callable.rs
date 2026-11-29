@@ -33,7 +33,7 @@ impl Checker<'_> {
             );
         };
         if info.kind == ClosureKind::FnMut
-            && self.results.place(callee).is_some()
+            && self.results.place(self.body(), callee).is_some()
             && !self.borrow_is_writable(callee)
         {
             self.report_mutable_borrow(callee);
@@ -64,7 +64,7 @@ impl Checker<'_> {
             }
         }
 
-        self.results.record_call(
+        self.record_call(
             expr,
             ResolvedCall::Closure {
                 closure,

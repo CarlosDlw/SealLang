@@ -1,23 +1,23 @@
 //! Explicit numeric casts: accepted families, recorded kinds, diagnostics.
 
-use seal_hir::{ExprKind, HirExprId};
+use seal_hir::{Body, ExprKind, HirExprId};
 use seal_ty::{CastKind, FloatTy, IntTy, NumericCastKind, TyKind, UintTy};
 
 use super::support::{check_clean, check_errors, expr_ty, function, tail, ty_text_with};
 
-fn tail_cast(hir: &seal_hir::Hir, body: &seal_hir::Body) -> HirExprId {
+fn tail_cast(body: &Body) -> HirExprId {
     let expr = tail(body);
     assert!(
-        matches!(hir.expr(expr).kind, ExprKind::Cast { .. }),
+        matches!(body.expr(expr).kind, ExprKind::Cast { .. }),
         "expected a cast, got {:?}",
-        hir.expr(expr).kind
+        body.expr(expr).kind
     );
     expr
 }
 
-fn expect_kind(results: &crate::TypeckResults, expr: HirExprId, kind: CastKind) {
+fn expect_kind(body: &Body, results: &crate::TypeckResults, expr: HirExprId, kind: CastKind) {
     assert_eq!(
-        results.cast_kind(expr),
+        results.cast_kind(body, expr),
         Some(kind),
         "unexpected cast kind for {expr:?}"
     );
@@ -46,10 +46,15 @@ fn an_integer_to_integer_cast_records_its_kind_and_target_type() {
     );
     for name in ["f", "g"] {
         let (_, body) = function(&fixture, &hir, name);
-        let expr = tail_cast(&hir, body);
-        let ty = expr_ty(&results, expr);
+        let expr = tail_cast(body);
+        let ty = expr_ty(&results, body, expr);
         assert_eq!(hir.ty_ctxt().kind(ty), TyKind::Uint(UintTy::U8));
-        expect_kind(&results, expr, CastKind::Numeric(NumericCastKind::IntToInt));
+        expect_kind(
+            body,
+            &results,
+            expr,
+            CastKind::Numeric(NumericCastKind::IntToInt),
+        );
     }
 }
 
@@ -57,11 +62,11 @@ fn an_integer_to_integer_cast_records_its_kind_and_target_type() {
 fn a_literal_operand_keeps_its_default_type() {
     let (fixture, hir, results) = check_clean("func f() -> u8 { 1 as u8 }");
     let (_, body) = function(&fixture, &hir, "f");
-    let expr = tail_cast(&hir, body);
-    let ExprKind::Cast { operand, .. } = hir.expr(expr).kind else {
+    let expr = tail_cast(body);
+    let ExprKind::Cast { operand, .. } = body.expr(expr).kind else {
         panic!("expected a cast");
     };
-    let source = expr_ty(&results, operand);
+    let source = expr_ty(&results, body, operand);
     assert_eq!(hir.ty_ctxt().kind(source), TyKind::Int(IntTy::I32));
     assert_eq!(ty_text_with(&fixture, &hir, source), "i32");
 }
@@ -85,8 +90,8 @@ fn every_numeric_family_is_accepted_with_its_kind() {
     ];
     for (name, kind) in expected {
         let (_, body) = function(&fixture, &hir, name);
-        let expr = tail_cast(&hir, body);
-        expect_kind(&results, expr, kind);
+        let expr = tail_cast(body);
+        expect_kind(body, &results, expr, kind);
     }
 }
 
@@ -96,13 +101,19 @@ fn a_same_type_cast_is_a_no_op() {
         "func a(value: i32) -> i32 { value as i32 } func b(value: f32) -> f32 { value as f32 }",
     );
     let (_, body) = function(&fixture, &hir, "a");
-    let expr = tail_cast(&hir, body);
-    let ty = expr_ty(&results, expr);
+    let expr = tail_cast(body);
+    let ty = expr_ty(&results, body, expr);
     assert_eq!(hir.ty_ctxt().kind(ty), TyKind::Int(IntTy::I32));
-    expect_kind(&results, expr, CastKind::Numeric(NumericCastKind::IntToInt));
-    let (_, body) = function(&fixture, &hir, "b");
-    let expr = tail_cast(&hir, body);
     expect_kind(
+        body,
+        &results,
+        expr,
+        CastKind::Numeric(NumericCastKind::IntToInt),
+    );
+    let (_, body) = function(&fixture, &hir, "b");
+    let expr = tail_cast(body);
+    expect_kind(
+        body,
         &results,
         expr,
         CastKind::Numeric(NumericCastKind::FloatToFloat),
@@ -270,11 +281,11 @@ fn a_cast_in_a_local_initializer_records_its_kind() {
         panic!("expected an initialized local");
     };
     assert_eq!(
-        results.cast_kind(expr),
+        results.cast_kind(body, expr),
         Some(CastKind::Numeric(NumericCastKind::IntToFloat))
     );
     assert_eq!(
-        hir.ty_ctxt().kind(expr_ty(&results, expr)),
+        hir.ty_ctxt().kind(expr_ty(&results, body, expr)),
         TyKind::Float(FloatTy::F64)
     );
 }
@@ -286,9 +297,9 @@ fn a_cast_inside_a_call_argument_is_typed_as_its_target() {
     );
     let (_, body) = function(&fixture, &hir, "f");
     let call = tail(body);
-    assert!(matches!(hir.expr(call).kind, ExprKind::Call { .. }));
+    assert!(matches!(body.expr(call).kind, ExprKind::Call { .. }));
     assert_eq!(
-        hir.ty_ctxt().kind(expr_ty(&results, call)),
+        hir.ty_ctxt().kind(expr_ty(&results, body, call)),
         TyKind::Int(IntTy::I32)
     );
 }

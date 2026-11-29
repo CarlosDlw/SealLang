@@ -66,7 +66,7 @@ impl Checker<'_> {
         // names. Normalizing the expected type first lets inference see the
         // concrete type, and normalizing the found type makes a call whose result
         // is an associated type comparable with a concrete annotation.
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         let expected = self.normalize_and_check(expected, span);
         let found = self.infer_expr_mode(expr, Some(expected), flow, mode);
         let found = self.normalize_and_check(found, span);
@@ -78,11 +78,11 @@ impl Checker<'_> {
             Ok(true) => {
                 // The value keeps its closure or pointer type; the bound only
                 // constrains how the generic parameter may be used.
-                self.results.record_expr(expr, found);
+                self.record_expr(expr, found);
                 found
             }
             Err(()) => {
-                self.results.record_expr(expr, self.error_ty());
+                self.record_expr(expr, self.error_ty());
                 self.error_ty()
             }
             Ok(false) => self.check_expr_after_fn_trait(expr, found, expected),
@@ -97,11 +97,11 @@ impl Checker<'_> {
     ) -> seal_ty::TyId {
         match self.coerce_deref(expr, found, expected) {
             Ok(true) => {
-                self.results.record_expr(expr, expected);
+                self.record_expr(expr, expected);
                 return expected;
             }
             Err(()) => {
-                self.results.record_expr(expr, self.error_ty());
+                self.record_expr(expr, self.error_ty());
                 return self.error_ty();
             }
             Ok(false) => {}
@@ -111,20 +111,20 @@ impl Checker<'_> {
         }
         match self.coerce_to_trait_object(expr, found, expected) {
             Ok(true) => {
-                self.results.record_expr(expr, expected);
+                self.record_expr(expr, expected);
                 expected
             }
             Err(()) => {
-                self.results.record_expr(expr, self.error_ty());
+                self.record_expr(expr, self.error_ty());
                 self.error_ty()
             }
             Ok(false) => match self.coerce_owning_wrapper(expr, found, expected) {
                 Ok(true) => {
-                    self.results.record_expr(expr, expected);
+                    self.record_expr(expr, expected);
                     expected
                 }
                 Err(()) => {
-                    self.results.record_expr(expr, self.error_ty());
+                    self.record_expr(expr, self.error_ty());
                     self.error_ty()
                 }
                 Ok(false) => self.finish_non_owning_coercion(expr, found, expected),
@@ -144,35 +144,35 @@ impl Checker<'_> {
                 let closure = self
                     .closure_of_ty(found)
                     .expect("a closure-pointer coercion has a closure source");
-                self.results.record_coercion(
+                self.record_coercion(
                     expr,
                     Coercion::ClosureToFnPtr {
                         closure,
                         target: expected,
                     },
                 );
-                self.results.record_expr(expr, expected);
+                self.record_expr(expr, expected);
                 expected
             }
             Ok(false) => match self.coerce_to_function_pointer(expr, found, expected) {
                 Ok(true) => {
                     // The address is the same value; only the signature it may
                     // be called with changed, so no MIR rvalue is needed.
-                    self.results.record_expr(expr, expected);
+                    self.record_expr(expr, expected);
                     expected
                 }
                 Ok(false) => {
-                    let span = self.hir.expr(expr).span;
+                    let span = self.body().expr(expr).span;
                     self.mismatch(span, expected, found);
                     found
                 }
                 Err(()) => {
-                    self.results.record_expr(expr, self.error_ty());
+                    self.record_expr(expr, self.error_ty());
                     self.error_ty()
                 }
             },
             Err(()) => {
-                self.results.record_expr(expr, self.error_ty());
+                self.record_expr(expr, self.error_ty());
                 self.error_ty()
             }
         }
@@ -193,7 +193,7 @@ impl Checker<'_> {
         source: seal_ty::TyId,
         target: seal_ty::TyId,
     ) -> Result<bool, ()> {
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         let (source_kind, source_pointee, target_kind, target_pointee) = {
             let tcx = self.hir.ty_ctxt();
             let (Some((source_kind, source_pointee)), Some((target_kind, target_pointee))) =
@@ -322,7 +322,7 @@ impl Checker<'_> {
         if protocol {
             self.report_const_protocol(span);
         }
-        self.results.record_deref_coercion(expr, coercion);
+        self.record_deref_coercion(expr, coercion);
         Ok(true)
     }
 
@@ -489,10 +489,9 @@ impl Checker<'_> {
         source: seal_ty::TyId,
         target: seal_ty::TyId,
     ) -> Result<bool, ()> {
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         if self.plan_trait_object(source, target, span)? {
-            self.results
-                .record_coercion(expr, Coercion::TraitObject { source, target });
+            self.record_coercion(expr, Coercion::TraitObject { source, target });
             Ok(true)
         } else {
             Ok(false)
@@ -736,7 +735,7 @@ impl Checker<'_> {
         let Some(info) = self.results.closure_info(closure).cloned() else {
             return Ok(false);
         };
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         if !info.captures.is_empty() {
             self.error(
                 codes::E3098,
@@ -796,7 +795,7 @@ impl Checker<'_> {
             return Ok(true);
         }
 
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         let (message, help) = if source_def.is_unsafe && !target_def.is_unsafe {
             (
                 "cannot drop `unsafe` from a function pointer".to_owned(),
@@ -835,12 +834,11 @@ impl Checker<'_> {
         source: seal_ty::TyId,
         target: seal_ty::TyId,
     ) -> seal_ty::TyId {
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         match self.plan_custom_dst(source, target, span) {
             Ok(true) => {
-                self.results
-                    .record_coercion(expr, Coercion::Unsized { source, target });
-                self.results.record_expr(expr, target);
+                self.record_coercion(expr, Coercion::Unsized { source, target });
+                self.record_expr(expr, target);
                 target
             }
             Ok(false) | Err(()) => self.error_ty(),
@@ -1089,7 +1087,7 @@ impl Checker<'_> {
             return Ok(false);
         }
 
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         let goal = seal_ty::TraitRef::new(
             self.hir.coerce_unsized_trait(),
             source,
@@ -1225,8 +1223,7 @@ impl Checker<'_> {
             return Err(());
         }
 
-        self.results
-            .record_coercion(expr, Coercion::CoerceUnsized { source, target });
+        self.record_coercion(expr, Coercion::CoerceUnsized { source, target });
         Ok(true)
     }
 

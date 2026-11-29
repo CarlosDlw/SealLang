@@ -131,10 +131,10 @@ impl Checker<'_> {
         if !matches!(tcx.kind(receiver_ty), TyKind::Dyn { .. }) {
             return None;
         }
-        let ExprKind::Deref { operand: pointer } = self.hir.expr(receiver).kind else {
+        let ExprKind::Deref { operand: pointer } = self.body().expr(receiver).kind else {
             return None;
         };
-        let pointer_ty = self.results.expr_ty(pointer)?;
+        let pointer_ty = self.results.expr_ty(self.body(), pointer)?;
         let (kind, pointee) = tcx.ref_parts(pointer_ty)?;
         if pointee != receiver_ty {
             return None;
@@ -264,7 +264,7 @@ impl Checker<'_> {
         };
 
         if !self.is_error(ret_ty) {
-            self.results.record_method(
+            self.record_method(
                 expr,
                 ResolvedMethod {
                     kind: MethodKind::Dynamic {
@@ -370,7 +370,7 @@ impl Checker<'_> {
                 self.interner.resolve(name)
             ),
         )
-        .secondary(self.hir.expr(receiver).span, "shared trait object")
+        .secondary(self.body().expr(receiver).span, "shared trait object")
         .help("use a `*mut dyn Trait` receiver to call a method that takes `*mut Self`")
         .emit();
     }

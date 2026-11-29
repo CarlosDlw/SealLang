@@ -8,7 +8,7 @@ use super::support::{
 fn arithmetic_propagates_the_expected_type() {
     let (fixture, hir, results) = check_clean("func main() -> i64 { 1 + 2 }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "i64");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "i64");
 }
 
 #[test]
@@ -27,7 +27,7 @@ fn arithmetic_on_bool_is_rejected() {
 fn comparisons_produce_bool() {
     let (fixture, hir, results) = check_clean("func main() -> bool { 1 < 2 }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "bool");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "bool");
 }
 
 #[test]
@@ -55,14 +55,14 @@ fn shifts_require_matching_integer_types() {
 
     let (fixture, hir, results) = check_clean("func main() -> u8 { 1u8 << 4u8 }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "u8");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "u8");
 }
 
 #[test]
 fn unary_negation_requires_a_signed_or_float_type() {
     let (fixture, hir, results) = check_clean("func main() -> f32 { -1.5 }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "f32");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "f32");
 
     let (fixture, _, _) = check_errors("func main() -> u8 { -1u8 }");
     fixture.expect("E3002", "cannot negate");
@@ -182,11 +182,11 @@ fn equality_rejects_type_parameters() {
 fn logical_not_and_bitwise_not_have_their_own_families() {
     let (fixture, hir, results) = check_clean("func main() -> bool { !false }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "bool");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "bool");
 
     let (fixture, hir, results) = check_clean("func main() -> u8 { ~0u8 }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "u8");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "u8");
 
     let (fixture, _, _) = check_errors("func main() -> bool { !1 }");
     fixture.expect("E3002", "`!` requires a `bool`");
@@ -200,7 +200,7 @@ fn compound_assignment_checks_the_operator_family() {
     let (fixture, hir, results) =
         check_clean("func main() -> i32 { let mut x = 1; x += 2; x <<= 1; x }");
     let (_, body) = function(&fixture, &hir, "main");
-    expect_ty(&hir, expr_ty(&results, tail(body)), "i32");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "i32");
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn assignments_and_updates_have_unit_type() {
     let (fixture, hir, results) = check_clean("func main() { let mut x = 0; x = 1; }");
     let (_, body) = function(&fixture, &hir, "main");
     let assignment = expr_statement(body, statements(body)[1]);
-    expect_ty(&hir, expr_ty(&results, assignment), "()");
+    expect_ty(&hir, expr_ty(&results, body, assignment), "()");
 }
 
 #[test]

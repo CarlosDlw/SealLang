@@ -222,7 +222,6 @@ pub(crate) fn mir_body(
 /// while an unrelated body edit leaves this fingerprint untouched.
 fn body_hir_fingerprint(hir: &Hir, body: BodyId) -> Fingerprint {
     let body_data = &hir.bodies()[body];
-    let span = body_data.block(body_data.root).span;
     // Spans are file-local, so an unchanged body in a new source generation
     // renders identically: `Span`'s debug form leaves the file id out. A
     // changed body or a shifted arena index still misses.
@@ -231,14 +230,13 @@ fn body_hir_fingerprint(hir: &Hir, body: BodyId) -> Fingerprint {
     hasher.write_u32(body_data.owner.index());
     hasher.write_str(&format!("{:?}", body_data.kind));
     hasher.write_u32(body_data.root.index());
-    for (index, expression) in hir.exprs().iter().enumerate() {
-        if span.contains_span(expression.span) {
-            hasher.write_u32(index as u32);
-            hasher.write_str(&format!("{expression:?}"));
-        }
+    // Every node a body owns lives in its own arenas, so no span filter is
+    // needed: an index or a node that changes in another body cannot reach
+    // this body's fingerprint.
+    for (index, expression) in body_data.exprs().iter_enumerated() {
+        hasher.write_u32(index.index());
+        hasher.write_str(&format!("{expression:?}"));
     }
-    // Blocks, patterns, and statements belong to the body, so no span filter is
-    // needed: the arenas are already this body's.
     for (index, block) in body_data.blocks().iter_enumerated() {
         hasher.write_u32(index.index());
         hasher.write_str(&format!("{block:?}"));

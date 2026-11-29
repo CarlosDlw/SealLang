@@ -49,7 +49,7 @@ impl Checker<'_> {
             return self.error_ty();
         }
 
-        let source_span = self.hir.expr(source).span;
+        let source_span = self.body().expr(source).span;
         let TyKind::RawPtr { kind, pointee } = self.hir.ty_ctxt().kind(source_ty) else {
             self.error(
                 codes::E3109,

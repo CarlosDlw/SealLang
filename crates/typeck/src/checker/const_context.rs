@@ -229,7 +229,7 @@ impl Checker<'_> {
         if !self.in_const_context() {
             return;
         }
-        let Some(method) = self.results.method(expr) else {
+        let Some(method) = self.results.method(self.body(), expr) else {
             return;
         };
         if method
@@ -244,7 +244,7 @@ impl Checker<'_> {
             crate::results::MethodKind::Intrinsic(id) => {
                 let receiver_is_local = self
                     .results
-                    .place(receiver)
+                    .place(self.body(), receiver)
                     .is_some_and(|place| place.root.is_local());
                 if !const_intrinsic_allowed(id.def().intrinsic, receiver_is_local) {
                     self.error(
@@ -282,7 +282,7 @@ impl Checker<'_> {
             return;
         }
         if matches!(
-            self.results.index_protocol(expr),
+            self.results.index_protocol(self.body(), expr),
             Some(crate::results::IndexProtocol::Custom { .. })
         ) {
             self.report_const_protocol(span);
@@ -294,7 +294,7 @@ impl Checker<'_> {
         if !self.in_const_context() {
             return;
         }
-        if self.results.iteration(source).is_some() {
+        if self.results.iteration(self.body(), source).is_some() {
             self.report_const_protocol(span);
         }
     }

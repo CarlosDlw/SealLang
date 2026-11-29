@@ -7,12 +7,12 @@ use crate::tests::support::{
     Fixture, PackageSpec, child_module, function, item_in_module, lower_package_clean, path_res,
     root_module, tail,
 };
-use crate::{ExprKind, Hir, HirExprId, Res};
+use crate::{ExprKind, HirExprId, Res};
 
 /// Returns the resolution of a call's callee.
-fn callee_res(hir: &Hir, expression: HirExprId) -> Res {
-    match hir.expr(expression).kind.clone() {
-        ExprKind::Call { callee, .. } => path_res(hir, callee),
+fn callee_res(body: &crate::Body, expression: HirExprId) -> Res {
+    match body.expr(expression).kind.clone() {
+        ExprKind::Call { callee, .. } => path_res(body, callee),
         other => panic!("expected a call, got {other:?}"),
     }
 }
@@ -30,7 +30,7 @@ fn an_import_can_start_at_the_package_root() {
     let root = root_module(&hir);
     let helper = item_in_module(&hir, &fixture, root, DefKind::Function, "helper");
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(callee_res(&hir, tail(body)), Res::Function(helper));
+    assert_eq!(callee_res(body, tail(body)), Res::Function(helper));
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn a_qualified_expression_reaches_the_root() {
     let root = root_module(&hir);
     let helper = item_in_module(&hir, &fixture, root, DefKind::Function, "helper");
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(callee_res(&hir, tail(body)), Res::Function(helper));
+    assert_eq!(callee_res(body, tail(body)), Res::Function(helper));
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn a_group_alias_renames_only_its_own_binding() {
     let app = child_module(&hir, &fixture, root, "app");
     let value = item_in_module(&hir, &fixture, app, DefKind::Function, "value");
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(callee_res(&hir, tail(body)), Res::Function(value));
+    assert_eq!(callee_res(body, tail(body)), Res::Function(value));
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn a_dependency_alias_reaches_its_exposed_module() {
     let dependency = hir.package(PackageId::from_usize(0)).root;
     let distance = item_in_module(&hir, &fixture, dependency, DefKind::Function, "distance");
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(callee_res(&hir, tail(body)), Res::Function(distance));
+    assert_eq!(callee_res(body, tail(body)), Res::Function(distance));
 }
 
 #[test]

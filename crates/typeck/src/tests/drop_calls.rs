@@ -24,7 +24,7 @@ func main() -> i32 { let meter = Meter { value: 7 }; meter.drop() }";
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
     assert!(matches!(
-        hir.expr(call).kind,
+        body.expr(call).kind,
         seal_hir::ExprKind::MethodCall { .. }
     ));
 }

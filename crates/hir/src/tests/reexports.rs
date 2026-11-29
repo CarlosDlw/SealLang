@@ -5,9 +5,9 @@ use seal_def::{DefId, DefKind};
 use crate::tests::support::{Fixture, child_module, function, item_in_module, root_module, tail};
 use crate::{ExprKind, Hir, HirExprId, Res};
 
-fn callee_res(hir: &Hir, expression: HirExprId) -> Res {
-    match hir.expr(expression).kind.clone() {
-        ExprKind::Call { callee, .. } => match hir.expr(callee).kind.clone() {
+fn callee_res(body: &crate::Body, expression: HirExprId) -> Res {
+    match body.expr(expression).kind.clone() {
+        ExprKind::Call { callee, .. } => match body.expr(callee).kind.clone() {
             ExprKind::Path { res, .. } => res,
             other => panic!("expected a path callee, got {other:?}"),
         },
@@ -38,7 +38,7 @@ fn a_public_reexport_is_an_alias_for_its_canonical_item() {
     let implementation = child_module(&hir, &fixture, root, "implementation");
     let answer = item_in_module(&hir, &fixture, implementation, DefKind::Function, "answer");
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(callee_res(&hir, tail(body)), Res::Function(answer));
+    assert_eq!(callee_res(body, tail(body)), Res::Function(answer));
 
     let alias = hir
         .api()
@@ -75,7 +75,7 @@ fn a_module_reexport_can_be_the_root_of_a_qualified_path() {
         Some(implementation)
     );
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(callee_res(&hir, tail(body)), Res::Function(answer));
+    assert_eq!(callee_res(body, tail(body)), Res::Function(answer));
     assert!(hir.api().module_aliases().iter().any(|alias| {
         alias.module == implementation && alias.path.display(&fixture.interner) == "api.impl_api"
     }));
@@ -131,7 +131,7 @@ fn an_internal_reexport_is_visible_inside_its_package_without_exposing_modules()
     let implementation = child_module(&hir, &fixture, root, "implementation");
     let value = item_in_module(&hir, &fixture, implementation, DefKind::Function, "value");
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(callee_res(&hir, tail(body)), Res::Function(value));
+    assert_eq!(callee_res(body, tail(body)), Res::Function(value));
     assert!(hir.api().aliases().is_empty());
 }
 
@@ -239,7 +239,7 @@ fn a_reexport_chain_is_resolved_to_its_canonical_target() {
     let implementation = child_module(&hir, &fixture, root, "implementation");
     let value = item_in_module(&hir, &fixture, implementation, DefKind::Function, "value");
     let (_, body) = function(&fixture, &hir, "main");
-    assert_eq!(callee_res(&hir, tail(body)), Res::Function(value));
+    assert_eq!(callee_res(body, tail(body)), Res::Function(value));
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn an_internal_variant_reexport_works_inside_the_package() {
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
     assert!(matches!(
-        hir.expr(tail(body)).kind,
+        body.expr(tail(body)).kind,
         ExprKind::Variant { .. }
     ));
 }
@@ -459,7 +459,7 @@ fn a_variant_reexport_is_importable_through_a_facade() {
     let hir = fixture.lower_package_exposing(&["facade", "kinds"]);
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Variant { adt, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Variant { adt, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("the constructor did not lower to a variant");
     };
     let root = root_module(&hir);
@@ -487,7 +487,7 @@ fn a_qualified_path_can_construct_a_variant_reexport() {
     let hir = fixture.lower_package_exposing(&["facade", "kinds"]);
     fixture.assert_clean();
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Variant { adt, fields, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Variant { adt, fields, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("the qualified constructor did not lower to a variant");
     };
     let root = root_module(&hir);

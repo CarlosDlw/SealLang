@@ -406,7 +406,7 @@ impl<'a> Lowering<'a> {
     /// Lowers an expression-position call.
     pub(super) fn lower_macro_expr(&mut self, call: &MacroCall) -> crate::HirExprId {
         let Some(expansion) = self.expand(call, MacroKind::Expr) else {
-            return self.hir.push_expr(Expr {
+            return self.push_expr(Expr {
                 kind: crate::ExprKind::Error,
                 span: call.span,
             });

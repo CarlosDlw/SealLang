@@ -20,7 +20,7 @@ func release(point: Point) { let leftover = drop(point); }";
         other => panic!("expected a let with an initializer, got {other:?}"),
     };
     assert!(matches!(
-        hir.ty_ctxt().kind(expr_ty(&results, init)),
+        hir.ty_ctxt().kind(expr_ty(&results, body, init)),
         TyKind::Unit
     ));
 }

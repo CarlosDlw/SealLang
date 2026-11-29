@@ -99,7 +99,10 @@ fn a_module_glob_imports_every_visible_item_kind() {
     assert_item_target(&fixture, &hir, "PointAlias", Namespace::Type, "Point");
 
     let (_, body) = function(&fixture, &hir, "main");
-    assert!(matches!(hir.expr(tail(body)).kind, ExprKind::Binary { .. }));
+    assert!(matches!(
+        body.expr(tail(body)).kind,
+        ExprKind::Binary { .. }
+    ));
 }
 
 #[test]
@@ -331,7 +334,10 @@ fn an_explicit_item_shadows_a_glob_name() {
     ]);
 
     let (_, body) = function(&fixture, &hir, "main");
-    assert!(matches!(hir.expr(tail(body)).kind, ExprKind::Binary { .. }));
+    assert!(matches!(
+        body.expr(tail(body)).kind,
+        ExprKind::Binary { .. }
+    ));
 }
 
 #[test]

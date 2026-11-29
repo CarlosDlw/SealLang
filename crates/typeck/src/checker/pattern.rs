@@ -35,7 +35,7 @@ impl Checker<'_> {
         let mut outcomes: Vec<(TyId, Flow)> = Vec::with_capacity(arms.len());
         for arm in arms {
             let mut arm_flow = start.clone();
-            let place = self.results.place(scrutinee).cloned();
+            let place = self.results.place(self.body(), scrutinee).cloned();
             self.check_pattern(arm.pattern, scrutinee_ty, &mut arm_flow, place.as_ref());
 
             if let Some(guard) = arm.guard {

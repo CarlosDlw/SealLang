@@ -46,7 +46,7 @@ impl BodyLowering<'_> {
         let carrier = self.lower_operand(operand);
         let control_flow = self.new_temp(protocol.control_flow_ty, span);
         let branch_target = self.try_call_target(&protocol.branch, self.branch_method());
-        let operand_span = self.hir.expr(operand).span;
+        let operand_span = self.body.expr(operand).span;
         self.assign_rvalue(
             control_flow.clone(),
             Rvalue::Call {

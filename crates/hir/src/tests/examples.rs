@@ -132,7 +132,7 @@ fn collect_expr(
     stmts: &mut Vec<StmtKind>,
     exprs: &mut Vec<ExprKind>,
 ) {
-    let kind = hir.expr(expr).kind.clone();
+    let kind = owner.expr(expr).kind.clone();
     match &kind {
         ExprKind::Unary { operand, .. }
         | ExprKind::Borrow { operand, .. }
@@ -297,16 +297,15 @@ fn conditionals_example_lowers_if_expressions() {
         exprs.iter().any(|kind| matches!(kind, ExprKind::If { .. })),
         "expected at least one lowered if"
     );
-    assert!(
-        exprs.iter().any(|kind| {
-            matches!(
-                kind,
-                ExprKind::Call { callee, .. }
-                    if matches!(&hir.expr(*callee).kind, ExprKind::Path { .. })
-            )
-        }),
-        "expected a call with a resolved callee"
-    );
+    let resolved_call = hir.bodies().iter().any(|body| {
+        body.exprs().iter().any(|expression| match expression.kind {
+            ExprKind::Call { callee, .. } => {
+                matches!(body.expr(callee).kind, ExprKind::Path { .. })
+            }
+            _ => false,
+        })
+    });
+    assert!(resolved_call, "expected a call with a resolved callee");
 }
 
 #[test]

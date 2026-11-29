@@ -214,7 +214,7 @@ impl Lowering<'_> {
                 name_span,
             } => {
                 let base = self.lower_expr(base);
-                if self.hir.place(base).is_none() {
+                if self.place(base).is_none() {
                     self.error(codes::E2012, name_span, "field access requires a place")
                         .help("store the value in a `let` binding and access the field through it")
                         .emit();
@@ -233,7 +233,7 @@ impl Lowering<'_> {
                 index_span,
             } => {
                 let base = self.lower_expr(base);
-                if self.hir.place(base).is_none() {
+                if self.place(base).is_none() {
                     self.error(codes::E2012, index_span, "tuple access requires a place")
                         .help(
                             "store the tuple in a `let` binding and access the element through it",
@@ -293,7 +293,7 @@ impl Lowering<'_> {
             AstExprKind::Index { base, index } => {
                 let base = self.lower_expr(base);
                 let index = self.lower_expr(index);
-                if self.hir.place(base).is_none() {
+                if self.place(base).is_none() {
                     let span = self.ast.expr(expr).span;
                     self.error(codes::E2013, span, "indexing requires a place")
                         .help("store the array in a `let` binding and index that binding")
@@ -308,7 +308,7 @@ impl Lowering<'_> {
                 let base = self.lower_expr(base);
                 let start = start.map(|start| self.lower_expr(start));
                 let end = end.map(|end| self.lower_expr(end));
-                if self.hir.place(base).is_none() {
+                if self.place(base).is_none() {
                     let span = self.ast.expr(expr).span;
                     self.error(codes::E2013, span, "slicing requires a place")
                         .help("store the array in a `let` binding and slice that binding")
@@ -506,7 +506,7 @@ impl Lowering<'_> {
             AstExprKind::Error => ExprKind::Error,
         };
 
-        self.hir.push_expr(Expr { kind, span })
+        self.push_expr(Expr { kind, span })
     }
 
     /// Resolves `Type::name` to an associated function declared by the type.
@@ -2123,7 +2123,7 @@ impl Lowering<'_> {
             res: Res::Function(function),
             args: None,
             function_args: None,
-        } = self.hir.expr(callee).kind
+        } = self.expr(callee).kind
         else {
             return false;
         };

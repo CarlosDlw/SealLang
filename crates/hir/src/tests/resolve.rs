@@ -12,11 +12,11 @@ fn functions_are_visible_before_declaration() {
     let (_, main) = function(&fixture, &hir, "main");
     let statement = main.block(main.root).statements[0];
     let expr = expr_statement(main, statement);
-    let callee = match hir.expr(expr).kind.clone() {
+    let callee = match main.expr(expr).kind.clone() {
         ExprKind::Call { callee, .. } => callee,
         other => panic!("expected a call, got {other:?}"),
     };
-    let definition = match path_res(&hir, callee) {
+    let definition = match path_res(main, callee) {
         Res::Function(definition) => definition,
         other => panic!("expected a function, got {other:?}"),
     };
@@ -29,12 +29,12 @@ fn functions_are_visible_before_declaration() {
 fn parameters_resolve_and_are_immutable() {
     let (fixture, hir) = lower_clean("func add(a: i32, b: i32) -> i32 { a + b }");
     let (function, body) = function(&fixture, &hir, "add");
-    let ExprKind::Binary { lhs, rhs, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Binary { lhs, rhs, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a binary expression");
     };
 
     for operand in [lhs, rhs] {
-        let Res::Local(local) = path_res(&hir, operand) else {
+        let Res::Local(local) = path_res(body, operand) else {
             panic!("parameter must resolve to a local");
         };
         let data = hir.definitions().get(local);
@@ -52,7 +52,7 @@ fn lets_shadow_previous_bindings_in_the_same_scope() {
     let first = let_binding(body, statements[0]);
     let second = let_binding(body, statements[1]);
 
-    let Res::Local(resolved) = path_res(&hir, tail(body)) else {
+    let Res::Local(resolved) = path_res(body, tail(body)) else {
         panic!("tail must resolve to a local");
     };
     assert_eq!(resolved, second);
@@ -67,7 +67,7 @@ fn lets_shadow_parameters() {
     let statement = body.block(body.root).statements[0];
     let local = let_binding(body, statement);
 
-    let Res::Local(resolved) = path_res(&hir, tail(body)) else {
+    let Res::Local(resolved) = path_res(body, tail(body)) else {
         panic!("tail must resolve to a local");
     };
     assert_eq!(resolved, local);
@@ -88,7 +88,7 @@ fn a_binding_is_not_visible_in_its_own_initializer() {
         StmtKind::Let { init, .. } => init.expect("binding has an initializer"),
         other => panic!("expected a let, got {other:?}"),
     };
-    assert!(matches!(hir.expr(init).kind.clone(), ExprKind::Error));
+    assert!(matches!(body.expr(init).kind.clone(), ExprKind::Error));
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn use_before_declaration_is_unresolved() {
     let (_, body) = function(&fixture, &hir, "main");
     let statement = body.block(body.root).statements[0];
     let expr = expr_statement(body, statement);
-    assert!(matches!(hir.expr(expr).kind.clone(), ExprKind::Error));
+    assert!(matches!(body.expr(expr).kind.clone(), ExprKind::Error));
 }
 
 #[test]
@@ -139,16 +139,16 @@ fn assignment_targets_resolve_to_mutable_locals() {
 
     for statement in &statements[1..] {
         let expr = expr_statement(body, *statement);
-        let target = match hir.expr(expr).kind.clone() {
+        let target = match body.expr(expr).kind.clone() {
             ExprKind::Assign { target, .. } | ExprKind::Update { target, .. } => target,
             other => panic!("expected an assignment or update, got {other:?}"),
         };
-        let place = hir.place(target).expect("target must be a place");
+        let place = hir.place(body, target).expect("target must be a place");
         assert_eq!(place.local_def(), binding);
     }
 
     let last = expr_statement(body, statements[3]);
-    let ExprKind::Update { postfix, .. } = hir.expr(last).kind.clone() else {
+    let ExprKind::Update { postfix, .. } = body.expr(last).kind.clone() else {
         panic!("expected an update");
     };
     assert!(postfix);
@@ -162,17 +162,17 @@ fn assigning_to_a_function_is_left_to_the_type_checker() {
 
     let (_, body) = function(&fixture, &hir, "main");
     let expr = expr_statement(body, body.block(body.root).statements[0]);
-    let ExprKind::Assign { target, .. } = hir.expr(expr).kind.clone() else {
+    let ExprKind::Assign { target, .. } = body.expr(expr).kind.clone() else {
         panic!("expected an assignment");
     };
     assert!(matches!(
-        hir.expr(target).kind.clone(),
+        body.expr(target).kind.clone(),
         ExprKind::Path {
             res: Res::Function(_),
             ..
         }
     ));
-    assert!(hir.place(target).is_none());
+    assert!(hir.place(body, target).is_none());
 }
 
 #[test]
@@ -222,9 +222,9 @@ fn unresolved_call_callee_becomes_an_error_node() {
     fixture.expect("E2002", "cannot find `missing`");
     let (_, body) = function(&fixture, &hir, "main");
     let expr = expr_statement(body, body.block(body.root).statements[0]);
-    let callee = match hir.expr(expr).kind.clone() {
+    let callee = match body.expr(expr).kind.clone() {
         ExprKind::Call { callee, .. } => callee,
         other => panic!("expected a call, got {other:?}"),
     };
-    assert!(matches!(hir.expr(callee).kind.clone(), ExprKind::Error));
+    assert!(matches!(body.expr(callee).kind.clone(), ExprKind::Error));
 }

@@ -63,7 +63,7 @@ fn unit_and_payload_variants_lower_to_variant_nodes() {
     let init = init.expect("the binding is initialized");
     let ExprKind::Variant {
         variant, fields, ..
-    } = hir.expr(init).kind.clone()
+    } = body.expr(init).kind.clone()
     else {
         panic!("expected a unit variant value");
     };
@@ -75,7 +75,7 @@ fn unit_and_payload_variants_lower_to_variant_nodes() {
         variant,
         fields,
         ..
-    } = hir.expr(tail(body)).kind.clone()
+    } = body.expr(tail(body)).kind.clone()
     else {
         panic!("expected a payload variant value");
     };
@@ -96,11 +96,11 @@ fn inherent_functions_on_enums_resolve() {
          func main() -> Mode { Mode::on() }",
     );
     let (_, body) = function(&fixture, &hir, "main");
-    let ExprKind::Call { callee, .. } = hir.expr(tail(body)).kind.clone() else {
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
     assert!(matches!(
-        hir.expr(callee).kind,
+        body.expr(callee).kind,
         ExprKind::Path {
             res: Res::Function(_),
             ..

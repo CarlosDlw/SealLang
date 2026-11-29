@@ -11,7 +11,7 @@ func release(point: Point) { drop(point); }";
     let (fixture, hir) = lower_clean(source);
     let (_, body) = function(&fixture, &hir, "release");
     let expr = expr_statement(body, body.block(body.root).statements[0]);
-    assert!(matches!(hir.expr(expr).kind, ExprKind::Drop { .. }));
+    assert!(matches!(body.expr(expr).kind, ExprKind::Drop { .. }));
 }
 
 #[test]
@@ -36,7 +36,7 @@ func main() -> i32 { drop(1) }";
     let (fixture, hir) = lower_clean(source);
     let (_, body) = function(&fixture, &hir, "main");
     let call = tail(body);
-    assert!(matches!(hir.expr(call).kind, ExprKind::Call { .. }));
+    assert!(matches!(body.expr(call).kind, ExprKind::Call { .. }));
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn a_binding_named_drop_shadows_the_builtin() {
     let (_, body) = function(&fixture, &hir, "main");
     let call = expr_statement(body, body.block(body.root).statements[1]);
     assert!(
-        !matches!(hir.expr(call).kind, ExprKind::Drop { .. }),
+        !matches!(body.expr(call).kind, ExprKind::Drop { .. }),
         "a binding named `drop` must shadow the built-in"
     );
 }

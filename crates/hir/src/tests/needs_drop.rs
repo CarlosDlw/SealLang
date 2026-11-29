@@ -8,7 +8,7 @@ use super::support::{Fixture, function, lower_clean, tail};
 fn a_needs_drop_query_lowers_to_its_dedicated_node() {
     let (fixture, hir) = lower_clean("func query<T>() -> bool { needs_drop::<T>() }");
     let (_, body) = function(&fixture, &hir, "query");
-    let ExprKind::NeedsDrop { ty } = hir.expr(tail(body)).kind else {
+    let ExprKind::NeedsDrop { ty } = body.expr(tail(body)).kind else {
         panic!("expected a needs_drop query");
     };
     assert!(matches!(hir.ty_ctxt().kind(ty), seal_ty::TyKind::Param(_)));

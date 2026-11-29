@@ -174,7 +174,7 @@ impl Checker<'_> {
         if bounds.is_empty() {
             return Ok(false);
         }
-        let span = self.hir.expr(expr).span;
+        let span = self.body().expr(expr).span;
         for (required, trait_ref) in &bounds {
             let goal = TraitRef::new(trait_ref.trait_def, found, trait_ref.args);
             if self.prove_trait(goal) != Proof::Proven {
@@ -236,7 +236,7 @@ impl Checker<'_> {
         let (kind, trait_ref, params, ret) = chosen?;
 
         if kind == ClosureKind::FnMut
-            && self.results.place(callee).is_some()
+            && self.results.place(self.body(), callee).is_some()
             && !self.borrow_is_writable(callee)
         {
             self.report_mutable_borrow(callee);
@@ -266,7 +266,7 @@ impl Checker<'_> {
             }
         }
 
-        self.results.record_call(
+        self.record_call(
             expr,
             ResolvedCall::FnTrait {
                 trait_ref,
@@ -367,7 +367,7 @@ impl Checker<'_> {
         if kind != ClosureKind::FnOnce {
             return;
         }
-        let Some(place) = self.results.place(callee).cloned() else {
+        let Some(place) = self.results.place(self.body(), callee).cloned() else {
             return;
         };
         if !place.root.is_local()

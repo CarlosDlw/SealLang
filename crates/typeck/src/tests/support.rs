@@ -8,7 +8,7 @@ use seal_ast::Ast;
 use seal_def::{DefId, DefKind, PackageId};
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_hir::{
-    Body, ExprKind, Hir, HirExprId, HirPatternId, HirStmtId, MatchArm, PackagePlanFile,
+    Body, Expr, ExprKind, Hir, HirExprId, HirPatternId, HirStmtId, MatchArm, PackagePlanFile,
     PatternKind, Res, StmtKind,
 };
 use seal_index::Idx;
@@ -362,6 +362,15 @@ pub(crate) fn function<'a>(fixture: &Fixture, hir: &'a Hir, name: &str) -> (DefI
     (definition, body)
 }
 
+/// Returns every expression of every body, with the body that owns it.
+pub(crate) fn exprs(hir: &Hir) -> impl Iterator<Item = (&Body, HirExprId, &Expr)> {
+    hir.bodies().iter().flat_map(|body| {
+        body.exprs()
+            .iter_enumerated()
+            .map(move |(id, expr)| (body, id, expr))
+    })
+}
+
 pub(crate) fn statements(body: &Body) -> &[HirStmtId] {
     &body.block(body.root).statements
 }
@@ -387,9 +396,9 @@ pub(crate) fn let_binding(body: &Body, statement: HirStmtId) -> DefId {
 }
 
 /// Returns the arms of the `match` expression in a function's tail position.
-pub(crate) fn match_arms<'a>(hir: &'a Hir, body: &Body) -> &'a [MatchArm] {
+pub(crate) fn match_arms(body: &Body) -> &[MatchArm] {
     let expression = tail(body);
-    match &hir.expr(expression).kind {
+    match &body.expr(expression).kind {
         ExprKind::Match { arms, .. } => arms,
         other => panic!("expected a match expression, got {other:?}"),
     }
@@ -419,9 +428,9 @@ pub(crate) fn first_binding(body: &Body, pattern: HirPatternId) -> Option<DefId>
     }
 }
 
-pub(crate) fn expr_ty(results: &TypeckResults, expr: HirExprId) -> TyId {
+pub(crate) fn expr_ty(results: &TypeckResults, body: &Body, expr: HirExprId) -> TyId {
     results
-        .expr_ty(expr)
+        .expr_ty(body, expr)
         .unwrap_or_else(|| panic!("expression {expr:?} has no type"))
 }
 
@@ -456,41 +465,46 @@ pub(crate) fn expect_ty(hir: &Hir, ty: TyId, expected: &str) {
 pub(crate) fn assert_invariants(fixture: &Fixture, hir: &Hir, results: &TypeckResults) {
     let mut callees = BTreeSet::new();
     let mut function_items = BTreeSet::new();
-    for expr in hir.expr_arena().iter() {
-        if let ExprKind::Cast { operand, .. } = &expr.kind
-            && matches!(
-                &hir.expr(*operand).kind,
-                ExprKind::Path {
-                    res: Res::Function(_) | Res::TraitFunction { .. },
-                    ..
-                }
-            )
-        {
-            // A function item has no value type. Its address cast either records
-            // the instantiation for code generation or reports a diagnostic, so
-            // the operand is intentionally untyped in both cases.
-            function_items.insert(*operand);
+    for body in hir.bodies().iter() {
+        for expr in body.exprs().iter() {
+            if let ExprKind::Cast { operand, .. } = &expr.kind
+                && matches!(
+                    &body.expr(*operand).kind,
+                    ExprKind::Path {
+                        res: Res::Function(_) | Res::TraitFunction { .. },
+                        ..
+                    }
+                )
+            {
+                // A function item has no value type. Its address cast either
+                // records the instantiation for code generation or reports a
+                // diagnostic, so the operand is intentionally untyped in both
+                // cases.
+                function_items.insert((body.id(), *operand));
+            }
         }
-    }
-    for expr in hir.expr_arena().iter() {
-        if let ExprKind::Call { callee, .. } = &expr.kind
-            && matches!(
-                &hir.expr(*callee).kind,
-                ExprKind::Path {
-                    res: Res::Function(_) | Res::TraitFunction { .. },
-                    ..
-                }
-            )
-        {
-            callees.insert(*callee);
+        for expr in body.exprs().iter() {
+            if let ExprKind::Call { callee, .. } = &expr.kind
+                && matches!(
+                    &body.expr(*callee).kind,
+                    ExprKind::Path {
+                        res: Res::Function(_) | Res::TraitFunction { .. },
+                        ..
+                    }
+                )
+            {
+                callees.insert((body.id(), *callee));
+            }
         }
-    }
-    for (id, _) in hir.expr_arena().iter_enumerated() {
-        if !callees.contains(&id) && !function_items.contains(&id) {
-            assert!(
-                results.expr_ty(id).is_some(),
-                "expression {id:?} has no type"
-            );
+        for (id, _) in body.exprs().iter_enumerated() {
+            let key = (body.id(), id);
+            if !callees.contains(&key) && !function_items.contains(&key) {
+                assert!(
+                    results.expr_ty(body, id).is_some(),
+                    "expression {id:?} of body {:?} has no type",
+                    body.id()
+                );
+            }
         }
     }
 

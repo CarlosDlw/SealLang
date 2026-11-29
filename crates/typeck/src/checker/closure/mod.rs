@@ -109,8 +109,8 @@ impl Checker<'_> {
             self.checking_place_base,
             self.body,
         );
-        // The closure's own arenas hold its patterns and statements, so every
-        // body node read below goes through this body.
+        // The closure's own arenas hold its nodes, so every body node read
+        // below goes through this body, and its results are keyed by it.
         self.body = hir.body_of(closure);
         self.owner = Some(closure);
         self.current_closure = Some(closure);

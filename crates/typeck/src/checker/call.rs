@@ -30,7 +30,7 @@ impl Checker<'_> {
         flow: &mut Flow,
         span: Span,
     ) -> TyId {
-        let (function, supplied_trait_ref) = match self.hir.expr(callee).kind.clone() {
+        let (function, supplied_trait_ref) = match self.body().expr(callee).kind.clone() {
             ExprKind::Path {
                 res: Res::Function(definition),
                 ..
@@ -60,7 +60,7 @@ impl Checker<'_> {
                 if !self.is_error(ty) {
                     self.error(
                         codes::E3006,
-                        self.hir.expr(callee).span,
+                        self.body().expr(callee).span,
                         "this expression is not callable",
                     )
                     .help(
@@ -92,11 +92,11 @@ impl Checker<'_> {
         }
 
         let explicit = self
-            .hir
+            .body()
             .expr_args(callee)
             .map(|substs| self.hir.ty_ctxt().substs_args(substs));
         let explicit_function = self
-            .hir
+            .body()
             .expr_function_args(callee)
             .map(|substs| self.hir.ty_ctxt().substs_args(substs));
         if self.hir.definitions().kind(function) == DefKind::TraitMethod {
@@ -175,7 +175,7 @@ impl Checker<'_> {
                         let text = self.ty_text(ty);
                         self.error(
                             codes::E3088,
-                            self.hir.expr(*arg).span,
+                            self.body().expr(*arg).span,
                             format!("`{text}` cannot be passed through `...`"),
                         )
                         .help(
@@ -296,7 +296,7 @@ impl Checker<'_> {
                 let text = self.ty_text(ty);
                 self.error(
                     codes::E3088,
-                    self.hir.expr(*arg).span,
+                    self.body().expr(*arg).span,
                     format!("`{text}` cannot be passed through `...`"),
                 )
                 .help(
@@ -456,8 +456,7 @@ impl Checker<'_> {
             .map(|parameter| self.substitute(*parameter, substs))
             .collect();
         let ret = self.substitute(method.signature.ret, substs);
-        self.results
-            .record_instantiation(expr, Instance::new(method.def, substs));
+        self.record_instantiation(expr, Instance::new(method.def, substs));
         Some((params, ret, substs))
     }
 }

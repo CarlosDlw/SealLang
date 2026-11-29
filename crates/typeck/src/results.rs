@@ -2,7 +2,7 @@
 
 use seal_def::DefId;
 use seal_hash::{Fingerprint, FxHashMap, StableHasher};
-use seal_hir::{HirExprId, ReceiverKind};
+use seal_hir::{Body, BodyId, HirExprId, ReceiverKind};
 use seal_layout::VtableSlot;
 use seal_methods::MethodId;
 use seal_ty::{
@@ -637,40 +637,57 @@ pub enum EntryReturn {
     Convert(Instance),
 }
 
+/// Identifies an expression together with the body that owns it.
+///
+/// An expression id is an index into its own body's arena, so a table that
+/// covers more than one body must carry the body as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ExprKey {
+    body: BodyId,
+    expr: HirExprId,
+}
+
+impl ExprKey {
+    fn new(body: BodyId, expr: HirExprId) -> Self {
+        Self { body, expr }
+    }
+}
+
 /// Type information for one file.
 ///
-/// Maps are keyed by HIR IDs, so no lookup re-resolves a name or re-reads the
-/// source. The callee of a direct call has no entry: it is resolved to its
-/// function definition. A function item used as a value records its complete
-/// instance as a function address, so MIR emits the address of exactly that
-/// function.
+/// Maps are keyed by the owning body and the HIR ID, so no lookup re-resolves a
+/// name or re-reads the source, and two bodies that number their expressions
+/// alike never collide. The callee of a direct call has no entry: it is
+/// resolved to its function definition. A function item used as a value records
+/// its complete instance as a function address, so MIR emits the address of
+/// exactly that function.
 #[derive(Clone, Debug)]
 pub struct TypeckResults {
-    expr_ty: FxHashMap<HirExprId, TyId>,
+    expr_ty: FxHashMap<ExprKey, TyId>,
     local_ty: FxHashMap<DefId, TyId>,
     binding_modes: FxHashMap<DefId, BindingMode>,
     signatures: FxHashMap<DefId, Signature>,
-    places: FxHashMap<HirExprId, ResolvedPlace>,
-    deref_chains: FxHashMap<HirExprId, Vec<ProtocolCall>>,
-    methods: FxHashMap<HirExprId, ResolvedMethod>,
-    index_protocols: FxHashMap<HirExprId, IndexProtocol>,
-    try_expressions: FxHashMap<HirExprId, TryExpression>,
-    iterations: FxHashMap<HirExprId, IterationProtocol>,
-    instantiations: FxHashMap<HirExprId, Instance>,
-    function_addresses: FxHashMap<HirExprId, Instance>,
-    coercions: FxHashMap<HirExprId, Coercion>,
-    deref_coercions: FxHashMap<HirExprId, DerefCoercion>,
-    casts: FxHashMap<HirExprId, CastKind>,
-    offset_paths: FxHashMap<HirExprId, Vec<usize>>,
+    places: FxHashMap<ExprKey, ResolvedPlace>,
+    deref_chains: FxHashMap<ExprKey, Vec<ProtocolCall>>,
+    methods: FxHashMap<ExprKey, ResolvedMethod>,
+    index_protocols: FxHashMap<ExprKey, IndexProtocol>,
+    try_expressions: FxHashMap<ExprKey, TryExpression>,
+    iterations: FxHashMap<ExprKey, IterationProtocol>,
+    instantiations: FxHashMap<ExprKey, Instance>,
+    function_addresses: FxHashMap<ExprKey, Instance>,
+    coercions: FxHashMap<ExprKey, Coercion>,
+    deref_coercions: FxHashMap<ExprKey, DerefCoercion>,
+    casts: FxHashMap<ExprKey, CastKind>,
+    offset_paths: FxHashMap<ExprKey, Vec<usize>>,
     closure_info: FxHashMap<DefId, ClosureInfo>,
     closure_adt_owner: FxHashMap<AdtId, DefId>,
-    calls: FxHashMap<HirExprId, ResolvedCall>,
+    calls: FxHashMap<ExprKey, ResolvedCall>,
 }
 
 impl TypeckResults {
-    /// Returns the type of `expr`, if it is a value expression.
-    pub fn expr_ty(&self, expr: HirExprId) -> Option<TyId> {
-        self.expr_ty.get(&expr).copied()
+    /// Returns the type of `expr` in `body`, if it is a value expression.
+    pub fn expr_ty(&self, body: &Body, expr: HirExprId) -> Option<TyId> {
+        self.expr_ty.get(&ExprKey::new(body.id(), expr)).copied()
     }
 
     /// Returns the type of a parameter or binding.
@@ -691,45 +708,50 @@ impl TypeckResults {
         self.signatures.get(&function)
     }
 
-    /// Returns the resolved place denoted by `expr`, if it denotes storage.
-    pub fn place(&self, expr: HirExprId) -> Option<&ResolvedPlace> {
-        self.places.get(&expr)
+    /// Returns the resolved place denoted by `expr` in `body`, if it denotes
+    /// storage.
+    pub fn place(&self, body: &Body, expr: HirExprId) -> Option<&ResolvedPlace> {
+        self.places.get(&ExprKey::new(body.id(), expr))
     }
 
     /// Returns the method resolved for a method-call expression.
-    pub fn method(&self, expr: HirExprId) -> Option<&ResolvedMethod> {
-        self.methods.get(&expr)
+    pub fn method(&self, body: &Body, expr: HirExprId) -> Option<&ResolvedMethod> {
+        self.methods.get(&ExprKey::new(body.id(), expr))
     }
 
     /// Returns the protocol selected for an index expression.
     ///
     /// `None` means the expression uses built-in array or slice indexing.
-    pub fn index_protocol(&self, expr: HirExprId) -> Option<&IndexProtocol> {
-        self.index_protocols.get(&expr)
+    pub fn index_protocol(&self, body: &Body, expr: HirExprId) -> Option<&IndexProtocol> {
+        self.index_protocols.get(&ExprKey::new(body.id(), expr))
     }
 
     /// Returns the ordered `Deref`/`DerefMut` calls recorded for `expr`.
     ///
     /// `None` means the expression does not use a custom dereference protocol.
-    pub fn deref_chain(&self, expr: HirExprId) -> Option<&[ProtocolCall]> {
-        self.deref_chains.get(&expr).map(Vec::as_slice)
+    pub fn deref_chain(&self, body: &Body, expr: HirExprId) -> Option<&[ProtocolCall]> {
+        self.deref_chains
+            .get(&ExprKey::new(body.id(), expr))
+            .map(Vec::as_slice)
     }
 
     /// Returns the protocol selected for a `?` expression.
-    pub fn try_expression(&self, expr: HirExprId) -> Option<&TryExpression> {
-        self.try_expressions.get(&expr)
+    pub fn try_expression(&self, body: &Body, expr: HirExprId) -> Option<&TryExpression> {
+        self.try_expressions.get(&ExprKey::new(body.id(), expr))
     }
 
     /// Returns the custom iteration protocol selected for a `for` source.
     ///
     /// `None` means the source uses a built-in range, array, or slice loop.
-    pub fn iteration(&self, source: HirExprId) -> Option<&IterationProtocol> {
-        self.iterations.get(&source)
+    pub fn iteration(&self, body: &Body, source: HirExprId) -> Option<&IterationProtocol> {
+        self.iterations.get(&ExprKey::new(body.id(), source))
     }
 
     /// Returns the complete instantiation of a call, literal, or method call.
-    pub fn instantiation(&self, expr: HirExprId) -> Option<Instance> {
-        self.instantiations.get(&expr).copied()
+    pub fn instantiation(&self, body: &Body, expr: HirExprId) -> Option<Instance> {
+        self.instantiations
+            .get(&ExprKey::new(body.id(), expr))
+            .copied()
     }
 
     /// Returns the function instance whose address `expr` produces.
@@ -737,23 +759,25 @@ impl TypeckResults {
     /// Only a cast of a function item to a raw C function pointer records an
     /// entry. The instance is fully instantiated, so code generation can emit a
     /// C-ABI trampoline for exactly that function.
-    pub fn function_address(&self, expr: HirExprId) -> Option<Instance> {
-        self.function_addresses.get(&expr).copied()
+    pub fn function_address(&self, body: &Body, expr: HirExprId) -> Option<Instance> {
+        self.function_addresses
+            .get(&ExprKey::new(body.id(), expr))
+            .copied()
     }
 
     /// Returns the implicit conversion applied to `expr`, if any.
-    pub fn coercion(&self, expr: HirExprId) -> Option<Coercion> {
-        self.coercions.get(&expr).copied()
+    pub fn coercion(&self, body: &Body, expr: HirExprId) -> Option<Coercion> {
+        self.coercions.get(&ExprKey::new(body.id(), expr)).copied()
     }
 
     /// Returns the deref coercion applied to `expr`, if any.
-    pub fn deref_coercion(&self, expr: HirExprId) -> Option<&DerefCoercion> {
-        self.deref_coercions.get(&expr)
+    pub fn deref_coercion(&self, body: &Body, expr: HirExprId) -> Option<&DerefCoercion> {
+        self.deref_coercions.get(&ExprKey::new(body.id(), expr))
     }
 
     /// Returns the conversion selected for a cast expression.
-    pub fn cast_kind(&self, expr: HirExprId) -> Option<CastKind> {
-        self.casts.get(&expr).copied()
+    pub fn cast_kind(&self, body: &Body, expr: HirExprId) -> Option<CastKind> {
+        self.casts.get(&ExprKey::new(body.id(), expr)).copied()
     }
 
     /// Returns the resolved field path of an `offset_of` expression.
@@ -761,8 +785,10 @@ impl TypeckResults {
     /// The path contains declaration-order field indices. Layout is applied
     /// later, after monomorphization, so a generic query reports the offset of
     /// each concrete instantiation.
-    pub fn offset_path(&self, expr: HirExprId) -> Option<&[usize]> {
-        self.offset_paths.get(&expr).map(Vec::as_slice)
+    pub fn offset_path(&self, body: &Body, expr: HirExprId) -> Option<&[usize]> {
+        self.offset_paths
+            .get(&ExprKey::new(body.id(), expr))
+            .map(Vec::as_slice)
     }
 
     /// Returns the checked signature and environment of a closure.
@@ -777,13 +803,24 @@ impl TypeckResults {
 
     /// Returns the callable reached by a call expression, if it is not a
     /// direct function call.
-    pub fn call(&self, expr: HirExprId) -> Option<ResolvedCall> {
-        self.calls.get(&expr).copied()
+    pub fn call(&self, body: &Body, expr: HirExprId) -> Option<ResolvedCall> {
+        self.calls.get(&ExprKey::new(body.id(), expr)).copied()
     }
 
     /// Returns the number of expressions that received a type.
     pub fn typed_expr_count(&self) -> usize {
         self.expr_ty.len()
+    }
+
+    /// Returns every expression this table knows the type of, in body order.
+    pub fn typed_exprs(&self) -> Vec<(BodyId, HirExprId)> {
+        let mut typed: Vec<_> = self
+            .expr_ty
+            .keys()
+            .map(|key| (key.body, key.expr))
+            .collect();
+        typed.sort_unstable_by_key(|(body, expr)| (body.index(), expr.index()));
+        typed
     }
 
     /// Merges the body-local results of another check into this table.
@@ -854,8 +891,8 @@ impl TypeckResults {
         }
     }
 
-    pub(crate) fn record_expr(&mut self, expr: HirExprId, ty: TyId) {
-        self.expr_ty.insert(expr, ty);
+    pub(crate) fn record_expr(&mut self, body: BodyId, expr: HirExprId, ty: TyId) {
+        self.expr_ty.insert(ExprKey::new(body, expr), ty);
     }
 
     pub(crate) fn record_local(&mut self, local: DefId, ty: TyId) {
@@ -866,56 +903,96 @@ impl TypeckResults {
         self.binding_modes.insert(binding, mode);
     }
 
-    pub(crate) fn record_place(&mut self, expr: HirExprId, place: ResolvedPlace) {
-        self.places.insert(expr, place);
+    pub(crate) fn record_place(&mut self, body: BodyId, expr: HirExprId, place: ResolvedPlace) {
+        self.places.insert(ExprKey::new(body, expr), place);
     }
 
-    pub(crate) fn record_deref_chain(&mut self, expr: HirExprId, chain: Vec<ProtocolCall>) {
-        self.deref_chains.insert(expr, chain);
+    pub(crate) fn record_deref_chain(
+        &mut self,
+        body: BodyId,
+        expr: HirExprId,
+        chain: Vec<ProtocolCall>,
+    ) {
+        self.deref_chains.insert(ExprKey::new(body, expr), chain);
     }
 
     pub(crate) fn insert_signature(&mut self, function: DefId, signature: Signature) {
         self.signatures.insert(function, signature);
     }
 
-    pub(crate) fn record_method(&mut self, expr: HirExprId, method: ResolvedMethod) {
-        self.methods.insert(expr, method);
+    pub(crate) fn record_method(&mut self, body: BodyId, expr: HirExprId, method: ResolvedMethod) {
+        self.methods.insert(ExprKey::new(body, expr), method);
     }
 
-    pub(crate) fn record_index_protocol(&mut self, expr: HirExprId, protocol: IndexProtocol) {
-        self.index_protocols.insert(expr, protocol);
+    pub(crate) fn record_index_protocol(
+        &mut self,
+        body: BodyId,
+        expr: HirExprId,
+        protocol: IndexProtocol,
+    ) {
+        self.index_protocols
+            .insert(ExprKey::new(body, expr), protocol);
     }
 
-    pub(crate) fn record_try_expression(&mut self, expr: HirExprId, protocol: TryExpression) {
-        self.try_expressions.insert(expr, protocol);
+    pub(crate) fn record_try_expression(
+        &mut self,
+        body: BodyId,
+        expr: HirExprId,
+        protocol: TryExpression,
+    ) {
+        self.try_expressions
+            .insert(ExprKey::new(body, expr), protocol);
     }
 
-    pub(crate) fn record_iteration(&mut self, source: HirExprId, protocol: IterationProtocol) {
-        self.iterations.insert(source, protocol);
+    pub(crate) fn record_iteration(
+        &mut self,
+        body: BodyId,
+        source: HirExprId,
+        protocol: IterationProtocol,
+    ) {
+        self.iterations.insert(ExprKey::new(body, source), protocol);
     }
 
-    pub(crate) fn record_instantiation(&mut self, expr: HirExprId, instance: Instance) {
-        self.instantiations.insert(expr, instance);
+    pub(crate) fn record_instantiation(
+        &mut self,
+        body: BodyId,
+        expr: HirExprId,
+        instance: Instance,
+    ) {
+        self.instantiations
+            .insert(ExprKey::new(body, expr), instance);
     }
 
-    pub(crate) fn record_function_address(&mut self, expr: HirExprId, instance: Instance) {
-        self.function_addresses.insert(expr, instance);
+    pub(crate) fn record_function_address(
+        &mut self,
+        body: BodyId,
+        expr: HirExprId,
+        instance: Instance,
+    ) {
+        self.function_addresses
+            .insert(ExprKey::new(body, expr), instance);
     }
 
-    pub(crate) fn record_coercion(&mut self, expr: HirExprId, coercion: Coercion) {
-        self.coercions.insert(expr, coercion);
+    pub(crate) fn record_coercion(&mut self, body: BodyId, expr: HirExprId, coercion: Coercion) {
+        self.coercions.insert(ExprKey::new(body, expr), coercion);
     }
 
-    pub(crate) fn record_deref_coercion(&mut self, expr: HirExprId, coercion: DerefCoercion) {
-        self.deref_coercions.insert(expr, coercion);
+    pub(crate) fn record_deref_coercion(
+        &mut self,
+        body: BodyId,
+        expr: HirExprId,
+        coercion: DerefCoercion,
+    ) {
+        self.deref_coercions
+            .insert(ExprKey::new(body, expr), coercion);
     }
 
-    pub(crate) fn record_cast(&mut self, expr: HirExprId, kind: CastKind) {
-        self.casts.insert(expr, kind);
+    pub(crate) fn record_cast(&mut self, body: BodyId, expr: HirExprId, kind: CastKind) {
+        self.casts.insert(ExprKey::new(body, expr), kind);
     }
 
-    pub(crate) fn record_offset_path(&mut self, expr: HirExprId, path: Vec<usize>) {
-        self.offset_paths.insert(expr, path);
+    pub(crate) fn record_offset_path(&mut self, body: BodyId, expr: HirExprId, path: Vec<usize>) {
+        self.offset_paths.insert(ExprKey::new(body, expr), path);
     }
 
     pub(crate) fn record_closure(&mut self, closure: DefId, adt: AdtId, info: ClosureInfo) {
@@ -928,7 +1005,7 @@ impl TypeckResults {
         self.closure_info.get_mut(&closure)
     }
 
-    pub(crate) fn record_call(&mut self, expr: HirExprId, call: ResolvedCall) {
-        self.calls.insert(expr, call);
+    pub(crate) fn record_call(&mut self, body: BodyId, expr: HirExprId, call: ResolvedCall) {
+        self.calls.insert(ExprKey::new(body, expr), call);
     }
 }

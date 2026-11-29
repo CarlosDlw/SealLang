@@ -12,15 +12,15 @@ fn raw_view_lowers_to_the_builtin_node() {
     let (fixture, hir) =
         lower_clean("func f(pointer: *raw i32) -> *i32 { unsafe { raw_view(pointer) } }");
     let (_, body) = function(&fixture, &hir, "f");
-    let ExprKind::Unsafe { block } = hir.expr(tail(body)).kind else {
+    let ExprKind::Unsafe { block } = body.expr(tail(body)).kind else {
         panic!("expected the unsafe block");
     };
     let view = body.block(block).tail.expect("the unsafe block has a tail");
-    let ExprKind::RawView { source } = hir.expr(view).kind else {
+    let ExprKind::RawView { source } = body.expr(view).kind else {
         panic!("expected the raw_view builtin");
     };
     assert!(matches!(
-        hir.expr(source).kind,
+        body.expr(source).kind,
         ExprKind::Path {
             res: Res::Local(_),
             ..
@@ -47,11 +47,11 @@ fn a_user_raw_view_shadows_the_builtin() {
          func f(pointer: *raw i32) -> *i32 { raw_view(pointer) }",
     );
     let (_, body) = function(&fixture, &hir, "f");
-    let ExprKind::Call { callee, args } = &hir.expr(tail(body)).kind else {
+    let ExprKind::Call { callee, args } = &body.expr(tail(body)).kind else {
         panic!("expected a normal call");
     };
     assert!(matches!(
-        hir.expr(*callee).kind,
+        body.expr(*callee).kind,
         ExprKind::Path {
             res: Res::Function(_),
             ..

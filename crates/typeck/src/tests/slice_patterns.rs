@@ -58,7 +58,7 @@ fn a_non_copy_slice_element_binds_by_reference() {
          }",
     );
     let (_, body) = function(&fixture, &hir, "first");
-    let arms = match_arms(&hir, body);
+    let arms = match_arms(body);
     let binding = first_binding(body, arms[0].pattern).expect("the element binds");
     assert_eq!(
         ty_text_with(

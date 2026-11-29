@@ -252,17 +252,17 @@ fn the_hir_try_node_keeps_its_operand_and_question_span() {
     let ExprKind::Try {
         operand,
         question_span,
-    } = hir.expr(id).kind.clone()
+    } = body.expr(id).kind.clone()
     else {
-        panic!("expected a try expression, got {:?}", hir.expr(id).kind);
+        panic!("expected a try expression, got {:?}", body.expr(id).kind);
     };
-    assert!(matches!(hir.expr(operand).kind, ExprKind::Path { .. }));
+    assert!(matches!(body.expr(operand).kind, ExprKind::Path { .. }));
     assert_eq!(
         question_span.hi().to_usize() - question_span.lo().to_usize(),
         1
     );
     assert!(fixture.file.contains_span(question_span));
-    let span = hir.expr(id).span;
+    let span = body.expr(id).span;
     assert!(span.lo().to_usize() < question_span.lo().to_usize());
     assert_eq!(span.hi(), question_span.hi());
 }
