@@ -598,7 +598,20 @@ mod tests {
         assert_eq!(at(SYNTAX, &tokens, "1").kind, SemanticTokenKind::Number);
         assert_eq!(at(SYNTAX, &tokens, "let").kind, SemanticTokenKind::Keyword);
         none_at(SYNTAX, &tokens, "{");
-        none_at(SYNTAX, &tokens, "text");
+        assert_eq!(
+            at(SYNTAX, &tokens, "text").kind,
+            SemanticTokenKind::Variable
+        );
+        assert!(
+            at(SYNTAX, &tokens, "text")
+                .modifiers
+                .contains(TokenModifiers::DEFINITION)
+        );
+        assert!(
+            at(SYNTAX, &tokens, "text")
+                .modifiers
+                .contains(TokenModifiers::READONLY)
+        );
     }
 
     #[test]
@@ -758,13 +771,270 @@ mod tests {
     }
 
     #[test]
-    fn body_identifiers_stay_unclassified() {
+    fn unresolved_body_identifiers_stay_unclassified() {
         const SOURCE: &str = "func main() { missing + other; }\n";
         let (host, file) = host_with(SOURCE);
         let tokens = semantic(&host, file);
         none_at(SOURCE, &tokens, "missing");
         none_at(SOURCE, &tokens, "other");
         assert_eq!(at(SOURCE, &tokens, "+").kind, SemanticTokenKind::Operator);
+    }
+
+    /// Returns the start of the `n`th occurrence of `needle`.
+    fn nth(text: &str, needle: &str, n: usize) -> u32 {
+        u32::try_from(
+            text.match_indices(needle)
+                .nth(n)
+                .expect("the occurrence is present")
+                .0,
+        )
+        .expect("the text is small")
+    }
+
+    /// Returns the token starting exactly at `start`.
+    fn token_at(tokens: &[SemanticToken], start: u32) -> SemanticToken {
+        tokens
+            .iter()
+            .copied()
+            .find(|token| token.range.start == start)
+            .unwrap_or_else(|| panic!("no token starts at {start}: {tokens:?}"))
+    }
+
+    #[test]
+    fn a_binding_is_visible_after_its_initializer_and_shadows_outer_names() {
+        const SOURCE: &str = "func main(value: i32) -> i32 {\n\
+            let first = value;\n\
+            let value = first;\n\
+            value\n\
+        }\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+
+        // The initializer sees the parameter, not the name being declared.
+        let initializer = token_at(&tokens, nth(SOURCE, "value", 1));
+        assert_eq!(initializer.kind, SemanticTokenKind::Parameter);
+        assert!(initializer.modifiers.contains(TokenModifiers::READONLY));
+        assert!(!initializer.modifiers.contains(TokenModifiers::DEFINITION));
+
+        let binding = token_at(&tokens, nth(SOURCE, "value", 2));
+        assert_eq!(binding.kind, SemanticTokenKind::Variable);
+        assert!(binding.modifiers.contains(TokenModifiers::DEFINITION));
+        assert!(binding.modifiers.contains(TokenModifiers::READONLY));
+
+        // The tail use resolves to the binding, not to the shadowed parameter.
+        let use_after = token_at(&tokens, nth(SOURCE, "value", 3));
+        assert_eq!(use_after.kind, SemanticTokenKind::Variable);
+        assert!(!use_after.modifiers.contains(TokenModifiers::DEFINITION));
+    }
+
+    #[test]
+    fn a_mutable_binding_is_not_readonly() {
+        const SOURCE: &str = "func main() {\n    let mut counter = 0;\n    counter = 1;\n}\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        let binding = at(SOURCE, &tokens, "counter");
+        assert_eq!(binding.kind, SemanticTokenKind::Variable);
+        assert!(binding.modifiers.contains(TokenModifiers::DEFINITION));
+        assert!(!binding.modifiers.contains(TokenModifiers::READONLY));
+        assert!(
+            !token_at(&tokens, nth(SOURCE, "counter", 1))
+                .modifiers
+                .contains(TokenModifiers::READONLY)
+        );
+    }
+
+    #[test]
+    fn pattern_bindings_live_in_their_bodies() {
+        const SOURCE: &str = "enum Kind { First(i32), Second }\n\
+            func pick(kind: Kind) -> i32 {\n\
+                match kind {\n\
+                    Kind::First(value) => value,\n\
+                    Kind::Second => 0,\n\
+                }\n\
+            }\n\
+            func total(values: [i32; 2]) -> i32 {\n\
+                let sum = 0;\n\
+                for item in values {\n\
+                    sum + item\n\
+                }\n\
+                sum\n\
+            }\n\
+            func apply(value: i32) -> i32 {\n\
+                let callback = |number: i32| number + value;\n\
+                callback(1)\n\
+            }\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+
+        let variant = token_at(&tokens, nth(SOURCE, "Kind", 2));
+        assert_eq!(variant.kind, SemanticTokenKind::Type);
+        let arm = token_at(&tokens, nth(SOURCE, "First", 1));
+        assert_eq!(arm.kind, SemanticTokenKind::EnumMember);
+        let arm_binding = token_at(&tokens, nth(SOURCE, "value", 0));
+        assert_eq!(arm_binding.kind, SemanticTokenKind::Variable);
+        assert!(arm_binding.modifiers.contains(TokenModifiers::DEFINITION));
+        assert_eq!(
+            token_at(&tokens, nth(SOURCE, "value", 1)).kind,
+            SemanticTokenKind::Variable
+        );
+
+        let item = token_at(&tokens, nth(SOURCE, "item", 0));
+        assert_eq!(item.kind, SemanticTokenKind::Variable);
+        assert!(item.modifiers.contains(TokenModifiers::DEFINITION));
+        assert_eq!(
+            token_at(&tokens, nth(SOURCE, "item", 1)).kind,
+            SemanticTokenKind::Variable
+        );
+
+        let parameter = token_at(&tokens, nth(SOURCE, "number", 0));
+        assert_eq!(parameter.kind, SemanticTokenKind::Parameter);
+        assert!(parameter.modifiers.contains(TokenModifiers::DEFINITION));
+        assert!(parameter.modifiers.contains(TokenModifiers::READONLY));
+        assert_eq!(
+            token_at(&tokens, nth(SOURCE, "number", 1)).kind,
+            SemanticTokenKind::Parameter
+        );
+        let callback = token_at(&tokens, nth(SOURCE, "callback", 0));
+        assert_eq!(callback.kind, SemanticTokenKind::Variable);
+        assert!(callback.modifiers.contains(TokenModifiers::DEFINITION));
+        assert_eq!(
+            token_at(&tokens, nth(SOURCE, "callback", 1)).kind,
+            SemanticTokenKind::Variable
+        );
+    }
+
+    #[test]
+    fn members_and_qualified_paths_use_their_syntactic_role() {
+        const SOURCE: &str = "struct Point { x: i32 }\n\
+            enum Shape { Circle }\n\
+            impl Point {\n\
+                func get(self: *Point) -> i32 { 0 }\n\
+                func assoc(self: *Point) -> i32 { 0 }\n\
+            }\n\
+            func main(point: Point) -> i32 {\n\
+                let shape = Shape::Circle;\n\
+                point.x + point.get() + Point::assoc(&point)\n\
+            }\n";
+        let (mut host, file) = host_with(SOURCE);
+        host.set_project(Project {
+            packages: vec![package("app", &[file], false)],
+            primary: 0,
+        })
+        .expect("the project is valid");
+        let tokens = semantic(&host, file);
+
+        let field = token_at(&tokens, nth(SOURCE, "x", 1));
+        assert_eq!(field.kind, SemanticTokenKind::Property);
+        let method = token_at(&tokens, nth(SOURCE, "get", 1));
+        assert_eq!(method.kind, SemanticTokenKind::Method);
+        let shape = token_at(&tokens, nth(SOURCE, "Shape", 1));
+        assert_eq!(shape.kind, SemanticTokenKind::Type);
+        let variant = token_at(&tokens, nth(SOURCE, "Circle", 1));
+        assert_eq!(variant.kind, SemanticTokenKind::EnumMember);
+
+        let qualified = "Point::assoc";
+        let root = token_at(&tokens, nth(SOURCE, qualified, 0));
+        assert_eq!(root.kind, SemanticTokenKind::Type);
+        assert_eq!(
+            token_at(&tokens, nth(SOURCE, "assoc", 1)).kind,
+            SemanticTokenKind::Method
+        );
+    }
+
+    #[test]
+    fn a_local_named_like_a_contextual_keyword_stays_a_variable() {
+        const SOURCE: &str = "func main() -> i32 {\n\
+            let test = 1;\n\
+            let module = test;\n\
+            let internal = module;\n\
+            let private = internal;\n\
+            private\n\
+        }\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        for (needle, occurrence) in [("test", 0), ("module", 0), ("internal", 0), ("private", 0)] {
+            let binding = token_at(&tokens, nth(SOURCE, needle, occurrence));
+            assert_eq!(binding.kind, SemanticTokenKind::Variable, "{needle}");
+            assert!(
+                binding.modifiers.contains(TokenModifiers::DEFINITION),
+                "{needle}"
+            );
+        }
+        for (needle, occurrence) in [("test", 1), ("module", 1), ("internal", 1)] {
+            assert_eq!(
+                token_at(&tokens, nth(SOURCE, needle, occurrence)).kind,
+                SemanticTokenKind::Variable,
+                "{needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_macro_token_tree_is_classified_only_by_token_kind() {
+        const SOURCE: &str = "func main() { missing!(value if 1 else 2); }\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        assert_eq!(
+            at(SOURCE, &tokens, "missing").kind,
+            SemanticTokenKind::Macro
+        );
+        none_at(SOURCE, &tokens, "value");
+        assert_eq!(at(SOURCE, &tokens, "if").kind, SemanticTokenKind::Keyword);
+    }
+
+    #[test]
+    fn a_broken_body_keeps_the_bindings_it_can_resolve() {
+        const SOURCE: &str = "func main() {\n    let value = 1;\n    value + \n}\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        let use_after = token_at(&tokens, nth(SOURCE, "value", 1));
+        assert_eq!(use_after.kind, SemanticTokenKind::Variable);
+        assert!(use_after.range.end <= SOURCE.len() as u32);
+    }
+
+    #[test]
+    fn resolved_names_agree_with_navigation() {
+        const LIB: &str = "module lib;\npublic struct Point { x: i32 }\npublic enum Shape { Circle }\npublic func origin() -> Point { Point { x: 0 } }\n";
+        const MAIN: &str = "module lib::main;\nuse lib::Point;\nuse lib::origin;\nuse lib::Shape::Circle;\nfunc main(value: Point) -> Point { let made = origin(); Point { x: value.x } }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let lib = open(&mut host, &path("/ws/lib.sl"), LIB, 1);
+        let main = open(&mut host, &path("/ws/main.sl"), MAIN, 1);
+        host.set_project(Project {
+            packages: vec![package("app", &[lib, main], false)],
+            primary: 0,
+        })
+        .expect("the project is valid");
+        let snapshot = host.snapshot();
+        let tokens = semantic(&host, main);
+        for token in &tokens {
+            if !matches!(
+                token.kind,
+                SemanticTokenKind::Type
+                    | SemanticTokenKind::Function
+                    | SemanticTokenKind::Method
+                    | SemanticTokenKind::EnumMember
+            ) {
+                continue;
+            }
+            let name = &MAIN[token.range.start as usize..token.range.end as usize];
+            if matches!(name, "i32" | "Self") {
+                continue;
+            }
+            let target = snapshot
+                .definition(main, token.range.start, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "`{name}` at {} does not navigate: {tokens:?}",
+                        token.range.start
+                    )
+                });
+            assert_eq!(
+                target.file,
+                if name == "main" { main } else { lib },
+                "`{name}` points at the wrong file"
+            );
+        }
     }
 
     #[test]

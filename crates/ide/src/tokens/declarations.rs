@@ -15,14 +15,16 @@
 use std::collections::{HashMap, HashSet};
 
 use seal_ast::{
-    Ast, Attribute, GenericArgs, GenericParams, ItemId, ItemKind, TraitPath, TypeId, UsePath,
-    UseRoot, UseSegment, VariantFieldList, WhereClause,
+    Ast, Attribute, BlockId, ExprId, ExprKind, ForSource, GenericArgs, GenericParams, ItemId,
+    ItemKind, PathSegment, PatternId, PatternKind, StmtKind, TraitPath, TypeId, UsePath, UseRoot,
+    UseSegment, VariantFieldList, VariantPatternFields, WhereClause,
 };
 use seal_ide_db::{DefKind, Namespace, Project, RootDatabase};
 use seal_symbol::Symbol;
 use seal_vfs::{FileId, TextRange};
 
 use super::{SemanticTokenKind, TokenModifiers};
+use crate::local_scopes::LocalScopes;
 use crate::resolve::{self, Reference};
 
 /// One semantic role attached to a token start.
@@ -62,13 +64,30 @@ impl Roles {
     pub(super) fn collect(db: &RootDatabase, file: FileId, text: &str, ast: &Ast) -> Self {
         let project = db.project();
         let package = project.and_then(|project| project.package_of_file(file));
+        let locals = LocalScopes::collect(db, file, ast);
         let mut roles = Self::default();
+        for (start, role) in locals.definitions() {
+            roles.by_start.insert(
+                start,
+                Role {
+                    kind: role.kind,
+                    modifiers: role.modifiers,
+                },
+            );
+        }
+        for (start, role) in locals.uses() {
+            roles.by_start.entry(start).or_insert(Role {
+                kind: role.kind,
+                modifiers: role.modifiers,
+            });
+        }
         let mut collector = Collector {
             db,
             file,
             text,
             project,
             package,
+            locals,
             cache: HashMap::new(),
             roles: &mut roles,
             package_is_stdlib: package
@@ -92,6 +111,7 @@ struct Collector<'a> {
     project: Option<&'a Project>,
     package: Option<usize>,
     package_is_stdlib: bool,
+    locals: LocalScopes,
     cache: HashMap<(Symbol, bool), Option<Reference>>,
     roles: &'a mut Roles,
 }
@@ -209,6 +229,7 @@ impl Collector<'_> {
                     self.ty(ast, ret, &scope);
                 }
                 self.where_clause(ast, &function.where_clause, &scope);
+                self.body(ast, function.body, &scope);
             }
             ItemKind::Const(constant) => {
                 self.insert(
@@ -217,6 +238,7 @@ impl Collector<'_> {
                     self.declared(true, deprecated) | TokenModifiers::READONLY,
                 );
                 self.ty(ast, constant.ty, inherited);
+                self.expr(ast, constant.init, inherited);
             }
             ItemKind::Static(stat) => {
                 let mut modifiers = self.declared(true, deprecated) | TokenModifiers::STATIC;
@@ -225,6 +247,7 @@ impl Collector<'_> {
                 }
                 self.insert(stat.name_span, SemanticTokenKind::Variable, modifiers);
                 self.ty(ast, stat.ty, inherited);
+                self.expr(ast, stat.init, inherited);
             }
             ItemKind::Struct(structure) => {
                 self.insert(
@@ -318,6 +341,9 @@ impl Collector<'_> {
                     self.ty(ast, ret, &scope);
                 }
                 self.where_clause(ast, &method.where_clause, &scope);
+                if let Some(body) = method.body {
+                    self.body(ast, body, &scope);
+                }
             }
             ItemKind::AssocTypeDecl(associated) => {
                 self.insert(
@@ -365,6 +391,598 @@ impl Collector<'_> {
                 );
             }
             ItemKind::MacroCall(_) | ItemKind::Error => {}
+        }
+    }
+
+    /// Walks one body and classifies every name it uses.
+    fn body(&mut self, ast: &Ast, block: BlockId, scope: &HashSet<Symbol>) {
+        self.block(ast, block, scope);
+    }
+
+    /// Walks a block's statements and tail expression.
+    fn block(&mut self, ast: &Ast, id: BlockId, scope: &HashSet<Symbol>) {
+        let block = ast.block(id);
+        for statement in &block.statements {
+            self.stmt(ast, *statement, scope);
+        }
+        if let Some(tail) = block.tail {
+            self.expr(ast, tail, scope);
+        }
+    }
+
+    /// Walks one statement.
+    fn stmt(&mut self, ast: &Ast, id: seal_ast::StmtId, scope: &HashSet<Symbol>) {
+        let statement = ast.stmt(id);
+        match &statement.kind {
+            StmtKind::Let(binding) => {
+                if let Some(ty) = binding.ty {
+                    self.ty(ast, ty, scope);
+                }
+                if let Some(init) = binding.init {
+                    self.expr(ast, init, scope);
+                }
+            }
+            StmtKind::Const(constant) => {
+                self.ty(ast, constant.ty, scope);
+                self.expr(ast, constant.init, scope);
+            }
+            StmtKind::Static(stat) => {
+                self.ty(ast, stat.ty, scope);
+                self.expr(ast, stat.init, scope);
+            }
+            StmtKind::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(ast, *value, scope);
+                }
+            }
+            StmtKind::While { condition, body } => {
+                self.expr(ast, *condition, scope);
+                self.block(ast, *body, scope);
+            }
+            StmtKind::WhileLet {
+                pattern,
+                scrutinee,
+                body,
+            } => {
+                self.expr(ast, *scrutinee, scope);
+                self.pattern(ast, *pattern, scope);
+                self.block(ast, *body, scope);
+            }
+            StmtKind::For {
+                pattern,
+                source,
+                body,
+            } => {
+                match source {
+                    ForSource::Range { start, end, .. } => {
+                        self.expr(ast, *start, scope);
+                        self.expr(ast, *end, scope);
+                    }
+                    ForSource::Expr(source) => self.expr(ast, *source, scope),
+                }
+                self.pattern(ast, *pattern, scope);
+                self.block(ast, *body, scope);
+            }
+            StmtKind::Expr(expression) => self.expr(ast, *expression, scope),
+            StmtKind::Break | StmtKind::Continue | StmtKind::Error => {}
+        }
+    }
+
+    /// Walks one expression and records the names it denotes.
+    fn expr(&mut self, ast: &Ast, id: ExprId, scope: &HashSet<Symbol>) {
+        let expression = ast.expr(id);
+        match &expression.kind {
+            ExprKind::Lit(_) | ExprKind::Error => {}
+            ExprKind::Path {
+                name,
+                name_span,
+                ctx,
+                args,
+            } => self.path(ast, *name, *name_span, *ctx, args.as_ref(), scope),
+            ExprKind::PathQualified {
+                type_name,
+                type_span,
+                type_args,
+                name,
+                name_span,
+                ctx,
+            } => {
+                let segments = [PathSegment {
+                    name: *name,
+                    name_span: *name_span,
+                    ctx: *ctx,
+                    args: None,
+                }];
+                self.qualified(
+                    ast,
+                    QualifiedPath {
+                        root: *type_name,
+                        root_span: *type_span,
+                        root_args: type_args.as_ref(),
+                        segments: &segments,
+                        final_role: FinalRole::Associated { called: false },
+                    },
+                    scope,
+                );
+            }
+            ExprKind::PathMulti {
+                root,
+                root_span,
+                args,
+                segments,
+            } => self.qualified(
+                ast,
+                QualifiedPath {
+                    root: *root,
+                    root_span: *root_span,
+                    root_args: args.as_ref(),
+                    segments,
+                    final_role: FinalRole::Associated { called: false },
+                },
+                scope,
+            ),
+            ExprKind::Borrow { operand, .. } | ExprKind::Deref { operand } => {
+                self.expr(ast, *operand, scope);
+            }
+            ExprKind::Field {
+                base, name_span, ..
+            } => {
+                self.expr(ast, *base, scope);
+                self.insert(
+                    *name_span,
+                    SemanticTokenKind::Property,
+                    TokenModifiers::NONE,
+                );
+            }
+            ExprKind::TupleField { base, .. } => self.expr(ast, *base, scope),
+            ExprKind::Tuple { elements } | ExprKind::Array { elements } => {
+                for element in elements {
+                    self.expr(ast, *element, scope);
+                }
+            }
+            ExprKind::Struct {
+                name,
+                name_span,
+                type_args,
+                fields,
+                ..
+            } => {
+                self.type_name(*name, *name_span, scope);
+                if let Some(args) = type_args {
+                    self.generic_args(ast, args, scope);
+                }
+                self.field_inits(ast, fields, scope);
+            }
+            ExprKind::StructMulti {
+                root,
+                root_span,
+                args,
+                segments,
+                fields,
+            } => {
+                self.qualified(
+                    ast,
+                    QualifiedPath {
+                        root: *root,
+                        root_span: *root_span,
+                        root_args: args.as_ref(),
+                        segments,
+                        final_role: FinalRole::Type,
+                    },
+                    scope,
+                );
+                self.field_inits(ast, fields, scope);
+            }
+            ExprKind::Variant {
+                type_name,
+                type_span,
+                type_args,
+                name_span,
+                fields,
+                ..
+            } => {
+                self.type_name(*type_name, *type_span, scope);
+                if let Some(args) = type_args {
+                    self.generic_args(ast, args, scope);
+                }
+                let reference = self.resolve(*type_name, true);
+                let modifiers = self.reference_modifiers(reference);
+                self.insert(*name_span, SemanticTokenKind::EnumMember, modifiers);
+                self.field_inits(ast, fields, scope);
+            }
+            ExprKind::ArrayRepeat { value, .. } => self.expr(ast, *value, scope),
+            ExprKind::Index { base, index } => {
+                self.expr(ast, *base, scope);
+                self.expr(ast, *index, scope);
+            }
+            ExprKind::Slice { base, start, end } => {
+                self.expr(ast, *base, scope);
+                if let Some(start) = start {
+                    self.expr(ast, *start, scope);
+                }
+                if let Some(end) = end {
+                    self.expr(ast, *end, scope);
+                }
+            }
+            ExprKind::Unary { operand, .. } => self.expr(ast, *operand, scope),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(ast, *lhs, scope);
+                self.expr(ast, *rhs, scope);
+            }
+            ExprKind::Cast { operand, ty, .. } => {
+                self.expr(ast, *operand, scope);
+                self.ty(ast, *ty, scope);
+            }
+            ExprKind::Try { operand, .. } => self.expr(ast, *operand, scope),
+            ExprKind::Assign { target, value, .. } => {
+                self.expr(ast, *target, scope);
+                self.expr(ast, *value, scope);
+            }
+            ExprKind::Update { operand, .. } => self.expr(ast, *operand, scope),
+            ExprKind::Call { callee, args } => {
+                let callee_kind = ast.expr(*callee).kind.clone();
+                match &callee_kind {
+                    ExprKind::PathQualified {
+                        type_name,
+                        type_span,
+                        type_args,
+                        name,
+                        name_span,
+                        ctx,
+                    } => {
+                        let segments = [PathSegment {
+                            name: *name,
+                            name_span: *name_span,
+                            ctx: *ctx,
+                            args: None,
+                        }];
+                        self.qualified(
+                            ast,
+                            QualifiedPath {
+                                root: *type_name,
+                                root_span: *type_span,
+                                root_args: type_args.as_ref(),
+                                segments: &segments,
+                                final_role: FinalRole::Associated { called: true },
+                            },
+                            scope,
+                        );
+                    }
+                    ExprKind::PathMulti {
+                        root,
+                        root_span,
+                        args,
+                        segments,
+                    } => self.qualified(
+                        ast,
+                        QualifiedPath {
+                            root: *root,
+                            root_span: *root_span,
+                            root_args: args.as_ref(),
+                            segments,
+                            final_role: FinalRole::Associated { called: true },
+                        },
+                        scope,
+                    ),
+                    _ => self.expr(ast, *callee, scope),
+                }
+                for argument in args {
+                    self.expr(ast, *argument, scope);
+                }
+            }
+            ExprKind::MethodCall {
+                receiver,
+                name_span,
+                generic_args,
+                args,
+                ..
+            } => {
+                self.expr(ast, *receiver, scope);
+                self.insert(*name_span, SemanticTokenKind::Method, TokenModifiers::NONE);
+                if let Some(args) = generic_args {
+                    self.generic_args(ast, args, scope);
+                }
+                for argument in args {
+                    self.expr(ast, *argument, scope);
+                }
+            }
+            ExprKind::Paren(inner) => self.expr(ast, *inner, scope),
+            ExprKind::Closure {
+                params, ret, body, ..
+            } => {
+                for parameter in params {
+                    if let Some(ty) = parameter.ty {
+                        self.ty(ast, ty, scope);
+                    }
+                }
+                if let Some(ret) = ret {
+                    self.ty(ast, *ret, scope);
+                }
+                self.expr(ast, *body, scope);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr(ast, *scrutinee, scope);
+                for arm in arms {
+                    self.pattern(ast, arm.pattern, scope);
+                    if let Some(guard) = arm.guard {
+                        self.expr(ast, guard, scope);
+                    }
+                    self.expr(ast, arm.body, scope);
+                }
+            }
+            ExprKind::Block(block) | ExprKind::Unsafe(block) => self.block(ast, *block, scope),
+            ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.expr(ast, *condition, scope);
+                self.block(ast, *then_branch, scope);
+                if let Some(else_branch) = else_branch {
+                    self.block(ast, *else_branch, scope);
+                }
+            }
+            ExprKind::IfLet {
+                pattern,
+                scrutinee,
+                then_branch,
+                else_branch,
+            } => {
+                self.expr(ast, *scrutinee, scope);
+                self.pattern(ast, *pattern, scope);
+                self.block(ast, *then_branch, scope);
+                if let Some(else_branch) = else_branch {
+                    self.block(ast, *else_branch, scope);
+                }
+            }
+            ExprKind::MacroCall(call) => self.macro_path(call),
+        }
+    }
+
+    /// Records a use of a `Path` expression.
+    fn path(
+        &mut self,
+        ast: &Ast,
+        name: Symbol,
+        span: seal_span::Span,
+        ctx: seal_symbol::SyntaxContextId,
+        args: Option<&GenericArgs>,
+        scope: &HashSet<Symbol>,
+    ) {
+        if ctx.is_root() && self.locals.usage(span.lo().to_u32()).is_none() {
+            if let Some(reference) = self.resolve(name, false) {
+                let kind = match reference {
+                    Reference::Module { .. } => SemanticTokenKind::Namespace,
+                    Reference::Variant { .. } => SemanticTokenKind::EnumMember,
+                    Reference::Item { kind, .. } => token_kind(kind),
+                };
+                let modifiers = self.library_modifier(reference);
+                self.insert(span, kind, modifiers);
+            }
+        }
+        if let Some(args) = args {
+            self.generic_args(ast, args, scope);
+        }
+    }
+
+    /// Records a qualified path whose root is a type or a module.
+    fn qualified(&mut self, ast: &Ast, path: QualifiedPath<'_>, scope: &HashSet<Symbol>) {
+        let reference = if scope.contains(&path.root) {
+            None
+        } else {
+            self.resolve(path.root, true)
+        };
+        let root_kind = if scope.contains(&path.root) {
+            SemanticTokenKind::TypeParameter
+        } else {
+            match reference {
+                Some(Reference::Module { .. }) => SemanticTokenKind::Namespace,
+                Some(Reference::Variant { .. }) => SemanticTokenKind::EnumMember,
+                Some(Reference::Item { .. }) | None => SemanticTokenKind::Type,
+            }
+        };
+        let root_modifiers = self.reference_modifiers(reference);
+        self.insert(path.root_span, root_kind, root_modifiers);
+        if let Some(args) = path.root_args {
+            self.generic_args(ast, args, scope);
+        }
+        let (last_kind, last_modifiers) = match path.final_role {
+            FinalRole::Type => (SemanticTokenKind::Type, root_modifiers),
+            FinalRole::Associated { called } => self.associated(reference, called),
+        };
+        let last = path.segments.len().saturating_sub(1);
+        for (index, segment) in path.segments.iter().enumerate() {
+            let (kind, modifiers) = if index == last {
+                (last_kind, last_modifiers)
+            } else {
+                (SemanticTokenKind::Namespace, TokenModifiers::NONE)
+            };
+            self.insert(segment.name_span, kind, modifiers);
+            if let Some(args) = &segment.args {
+                self.generic_args(ast, args, scope);
+            }
+        }
+    }
+
+    /// Returns the kind and modifiers of an associated name after `root::`.
+    fn associated(
+        &self,
+        reference: Option<Reference>,
+        called: bool,
+    ) -> (SemanticTokenKind, TokenModifiers) {
+        match reference {
+            Some(
+                reference @ Reference::Item {
+                    kind: DefKind::Enum,
+                    ..
+                },
+            ) => (
+                SemanticTokenKind::EnumMember,
+                self.library_modifier(reference),
+            ),
+            Some(reference @ Reference::Item { .. }) => (
+                if called {
+                    SemanticTokenKind::Method
+                } else {
+                    SemanticTokenKind::Property
+                },
+                self.library_modifier(reference),
+            ),
+            Some(reference @ Reference::Module { .. }) => (
+                if called {
+                    SemanticTokenKind::Function
+                } else {
+                    SemanticTokenKind::Variable
+                },
+                self.library_modifier(reference),
+            ),
+            Some(reference @ Reference::Variant { .. }) => (
+                SemanticTokenKind::EnumMember,
+                self.library_modifier(reference),
+            ),
+            None => (
+                if called {
+                    SemanticTokenKind::Function
+                } else {
+                    SemanticTokenKind::Variable
+                },
+                TokenModifiers::NONE,
+            ),
+        }
+    }
+
+    /// Returns the modifiers a reference to the target carries.
+    fn reference_modifiers(&self, reference: Option<Reference>) -> TokenModifiers {
+        reference.map_or(TokenModifiers::NONE, |reference| {
+            self.library_modifier(reference)
+        })
+    }
+
+    /// Records the field names of a struct literal and their values.
+    fn field_inits(&mut self, ast: &Ast, fields: &[seal_ast::FieldInit], scope: &HashSet<Symbol>) {
+        for field in fields {
+            self.expr(ast, field.value, scope);
+            self.insert(
+                field.name_span,
+                SemanticTokenKind::Property,
+                TokenModifiers::NONE,
+            );
+        }
+    }
+
+    /// Records the names of one pattern.
+    fn pattern(&mut self, ast: &Ast, id: PatternId, scope: &HashSet<Symbol>) {
+        let pattern = ast.pattern(id);
+        match &pattern.kind {
+            PatternKind::Wildcard
+            | PatternKind::Literal(_)
+            | PatternKind::Range { .. }
+            | PatternKind::MacroCall(_)
+            | PatternKind::Error => {}
+            PatternKind::Binding {
+                pattern: subpattern,
+                ..
+            } => {
+                if let Some(subpattern) = subpattern {
+                    self.pattern(ast, *subpattern, scope);
+                }
+            }
+            PatternKind::Path {
+                name,
+                name_span,
+                fields,
+                ..
+            } => {
+                if self.locals.definition(name_span.lo().to_u32()).is_none() {
+                    if let Some(reference) = self.resolve(*name, false) {
+                        if matches!(reference, Reference::Variant { .. }) {
+                            self.insert(
+                                *name_span,
+                                SemanticTokenKind::EnumMember,
+                                self.library_modifier(reference),
+                            );
+                        }
+                    }
+                }
+                self.pattern_fields(ast, fields, scope);
+            }
+            PatternKind::Variant {
+                type_name,
+                type_span,
+                name_span,
+                fields,
+                ..
+            } => {
+                self.type_name(*type_name, *type_span, scope);
+                let reference = self.resolve(*type_name, true);
+                let modifiers = self.reference_modifiers(reference);
+                self.insert(*name_span, SemanticTokenKind::EnumMember, modifiers);
+                self.pattern_fields(ast, fields, scope);
+            }
+            PatternKind::Struct {
+                name,
+                name_span,
+                fields,
+                ..
+            } => {
+                self.type_name(*name, *name_span, scope);
+                for field in fields {
+                    if self
+                        .locals
+                        .definition(field.name_span.lo().to_u32())
+                        .is_none()
+                    {
+                        self.insert(
+                            field.name_span,
+                            SemanticTokenKind::Property,
+                            TokenModifiers::NONE,
+                        );
+                    }
+                    self.pattern(ast, field.pattern, scope);
+                }
+            }
+            PatternKind::Tuple(fields) => {
+                for field in fields {
+                    self.pattern(ast, *field, scope);
+                }
+            }
+            PatternKind::Array { prefix, suffix, .. } => {
+                for field in prefix.iter().chain(suffix) {
+                    self.pattern(ast, *field, scope);
+                }
+            }
+            PatternKind::Or(alternatives) => {
+                for alternative in alternatives {
+                    self.pattern(ast, *alternative, scope);
+                }
+            }
+        }
+    }
+
+    /// Records the names of a variant pattern's field list.
+    fn pattern_fields(
+        &mut self,
+        ast: &Ast,
+        fields: &VariantPatternFields,
+        scope: &HashSet<Symbol>,
+    ) {
+        match fields {
+            VariantPatternFields::Unit => {}
+            VariantPatternFields::Positional(fields) => {
+                for field in fields {
+                    self.pattern(ast, *field, scope);
+                }
+            }
+            VariantPatternFields::Named { fields, .. } => {
+                for field in fields {
+                    self.insert(
+                        field.name_span,
+                        SemanticTokenKind::Property,
+                        TokenModifiers::NONE,
+                    );
+                    self.pattern(ast, field.pattern, scope);
+                }
+            }
         }
     }
 
@@ -736,6 +1354,32 @@ impl Collector<'_> {
             self.insert(segment.name_span, kind, TokenModifiers::NONE);
         }
     }
+}
+
+/// What a qualified path's last segment denotes.
+#[derive(Clone, Copy)]
+enum FinalRole {
+    /// A type, as in a struct literal written through a module path.
+    Type,
+    /// An associated name, with whether the source calls it.
+    Associated {
+        /// Whether a call follows the path.
+        called: bool,
+    },
+}
+
+/// The parts of a qualified path, borrowed from the tree.
+struct QualifiedPath<'a> {
+    /// The first segment, a type or a module.
+    root: Symbol,
+    /// The span of the first segment.
+    root_span: seal_span::Span,
+    /// Explicit arguments on the first segment.
+    root_args: Option<&'a GenericArgs>,
+    /// Every following segment.
+    segments: &'a [PathSegment],
+    /// What the last segment denotes.
+    final_role: FinalRole,
 }
 
 /// Maps a definition kind to the token type a reference to it receives.

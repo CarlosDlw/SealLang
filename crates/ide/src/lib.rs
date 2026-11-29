@@ -50,6 +50,7 @@ mod analysis;
 mod cancel;
 mod diagnostics;
 mod host;
+mod local_scopes;
 mod navigation;
 mod resolve;
 mod scopes;

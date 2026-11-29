@@ -1861,6 +1861,27 @@ fn protocol_errors_and_bad_input_do_not_kill_the_server() {
     assert_eq!(client.wait_exit(), Some(1));
 }
 
+/// Requests full semantic tokens, retrying the documented cancellation answer.
+///
+/// The token deadline is 100 ms on the latency lane; a busy test machine can
+/// expire it before the task runs. A client retries in that case, so the test
+/// does too, and only a non-cancellation error fails.
+fn request_tokens(client: &mut Client, uri: &str, mut id: i64) -> (Value, i64) {
+    for _ in 0..5 {
+        let response = client.request(
+            id,
+            "textDocument/semanticTokens/full",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        id += 1;
+        if response["result"].is_object() {
+            return (response, id);
+        }
+        assert_eq!(response["error"]["code"], -32800, "{response}");
+    }
+    panic!("semantic tokens kept being cancelled");
+}
+
 /// Decodes the protocol's relative token encoding into absolute positions.
 fn decode_tokens(data: &[Value]) -> Vec<(u32, u32, u32, u32, u32)> {
     let numbers: Vec<u32> = data
@@ -1917,11 +1938,7 @@ fn semantic_tokens_answer_full_requests() {
             }
         }),
     );
-    let first = client.request(
-        2,
-        "textDocument/semanticTokens/full",
-        json!({"textDocument": {"uri": URI}}),
-    );
+    let (first, next) = request_tokens(&mut client, URI, 2);
     let data = first["result"]["data"].as_array().expect("token data");
     assert!(!data.is_empty());
     let tokens = decode_tokens(data);
@@ -1935,11 +1952,7 @@ fn semantic_tokens_answer_full_requests() {
     assert!(tokens.contains(&(0, 7, 5, 1, 2)), "{tokens:?}");
     assert!(tokens.contains(&(0, 15, 1, 5, 2)), "{tokens:?}");
 
-    let again = client.request(
-        3,
-        "textDocument/semanticTokens/full",
-        json!({"textDocument": {"uri": URI}}),
-    );
+    let (again, next) = request_tokens(&mut client, URI, next);
     assert_eq!(first["result"]["data"], again["result"]["data"]);
 
     client.notify(
@@ -1954,20 +1967,20 @@ fn semantic_tokens_answer_full_requests() {
         }),
     );
     let empty = client.request(
-        4,
+        next,
         "textDocument/semanticTokens/full",
         json!({"textDocument": {"uri": "file:///ws/empty.sl"}}),
     );
     assert_eq!(empty["result"]["data"], json!([]));
 
     let unopened = client.request(
-        5,
+        next + 1,
         "textDocument/semanticTokens/full",
         json!({"textDocument": {"uri": "file:///ws/missing.sl"}}),
     );
     assert_eq!(unopened["result"]["data"], json!([]));
 
-    let status = client.request(6, "seal/status", json!({}));
+    let status = client.request(next + 2, "seal/status", json!({}));
     let status = &status["result"];
     assert!(
         status["semanticTokens"]["requests"]
@@ -1977,7 +1990,7 @@ fn semantic_tokens_answer_full_requests() {
     );
     assert!(status["semanticTokens"]["lastMs"].is_number());
 
-    let shutdown = client.request(7, "shutdown", json!(null));
+    let shutdown = client.request(next + 3, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
@@ -1997,17 +2010,16 @@ fn semantic_tokens_resolve_imported_names() {
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
 
-    let response = client.request(
-        2,
-        "textDocument/semanticTokens/full",
-        json!({"textDocument": {"uri": main_uri}}),
-    );
-    let tokens = decode_tokens(response["result"]["data"].as_array().expect("token data"));
+    let (response, next) = request_tokens(&mut client, &main_uri, 2);
+    let data = response["result"]["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("token data: {response}"));
+    let tokens = decode_tokens(data);
     assert!(tokens.contains(&(1, 4, 3, 0, 0)), "{tokens:?}");
     assert!(tokens.contains(&(1, 9, 5, 1, 0)), "{tokens:?}");
     assert!(tokens.contains(&(2, 17, 5, 1, 0)), "{tokens:?}");
 
-    let shutdown = client.request(3, "shutdown", json!(null));
+    let shutdown = client.request(next, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));

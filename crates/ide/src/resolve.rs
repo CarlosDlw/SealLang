@@ -17,7 +17,7 @@
 //! classifier uses; it answers the kind and package of a name without reading
 //! any text.
 
-use seal_ast::{Ast, Item, ItemKind, UsePath, UseSegment};
+use seal_ast::{Ast, Item, ItemKind, PatternKind, TypeKind, UsePath, UseSegment};
 use seal_ide_db::{DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase, Visibility};
 use seal_span::Span;
 use seal_symbol::Symbol;
@@ -105,6 +105,9 @@ pub(crate) fn resolve(db: &RootDatabase, file: FileId, offset: u32) -> Option<Re
     if let Some(resolved) = declaration_at(db, &parse.ast, text, parse.text_len, file, offset) {
         return Some(resolved);
     }
+    if let Some(resolved) = reference_at(db, package, file, &parse.ast, offset) {
+        return Some(resolved);
+    }
     module_at(db, package, file, &parse.ast, offset)
 }
 
@@ -182,6 +185,191 @@ fn path_matches(db: &RootDatabase, segments: &[Symbol], expected: &[String]) -> 
             .iter()
             .zip(expected)
             .all(|(segment, name)| db.symbol_name(*segment) == name)
+}
+
+/// Resolves a name used in `offset`, as opposed to one declared there.
+///
+/// Header navigation answers the declaration under the cursor and the names an
+/// import introduces; a type annotation, a call, or a field initializer is a
+/// use. Highlighting classifies those uses, so navigation must agree with it:
+/// this looks the spelling up as an import binding, a declaration of the file's
+/// module, or a prelude declaration, in that order.
+fn reference_at(
+    db: &RootDatabase,
+    package: usize,
+    file: FileId,
+    ast: &Ast,
+    offset: u32,
+) -> Option<Resolved> {
+    let (name, selection) = reference_name_at(ast, offset)?;
+    let facts = db.package_facts(package)?;
+    if let Some(binding) = facts.imports(file).and_then(|imports| imports.get(name)) {
+        return resolve_import(db, &binding.target, selection);
+    }
+    if let Some(module) = facts.file_module(file) {
+        if let Some(resolved) = scope_reference(db, facts.scope(module), name, selection) {
+            return Some(resolved);
+        }
+    }
+    let project = db.project()?;
+    let prelude = project.packages.get(package)?.prelude.as_ref()?;
+    if prelude.package == package {
+        return None;
+    }
+    let prelude_facts = db.package_facts(prelude.package)?;
+    for (path, scope) in prelude_facts.scopes() {
+        if !path_matches(db, path.segments(), &prelude.module) {
+            continue;
+        }
+        if let Some(resolved) = scope_reference(db, Some(scope), name, selection) {
+            return Some(resolved);
+        }
+    }
+    None
+}
+
+/// Resolves `name` in one module scope, trying every namespace.
+fn scope_reference(
+    db: &RootDatabase,
+    scope: Option<&ModuleScope>,
+    name: Symbol,
+    selection: TextRange,
+) -> Option<Resolved> {
+    let scope = scope?;
+    for namespace in [
+        Namespace::Value,
+        Namespace::Type,
+        Namespace::Trait,
+        Namespace::Macro,
+    ] {
+        let Some(declaration) = scope.get(namespace, name) else {
+            continue;
+        };
+        return item_key_resolved(db, declaration.key, selection);
+    }
+    None
+}
+
+/// Resolves the item a stable key names.
+fn item_key_resolved(db: &RootDatabase, key: ItemKey, selection: TextRange) -> Option<Resolved> {
+    let parse = db.parse(key.file)?;
+    let text = db.text(key.file)?;
+    let item = item_at_key(&parse.ast, &key)?;
+    Some(item_resolved(
+        db,
+        text,
+        key.file,
+        item,
+        selection,
+        parse.text_len,
+    ))
+}
+
+/// Returns the name token at `offset` in any position that uses a name.
+fn reference_name_at(ast: &Ast, offset: u32) -> Option<(Symbol, TextRange)> {
+    let hit = |span: Span| {
+        let range = span_range(span);
+        range.contains(offset).then_some(range)
+    };
+    for ty in ast.type_arena().iter() {
+        let found = match &ty.kind {
+            TypeKind::Path(path) => hit(path.name_span).map(|range| (path.name, range)),
+            TypeKind::PathMulti {
+                root,
+                root_span,
+                segments,
+                ..
+            } => hit(*root_span).map(|range| (*root, range)).or_else(|| {
+                segments
+                    .iter()
+                    .find_map(|segment| hit(segment.name_span).map(|r| (segment.name, r)))
+            }),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    for expression in ast.expr_arena().iter() {
+        let found = match &expression.kind {
+            seal_ast::ExprKind::Path {
+                name, name_span, ..
+            } => hit(*name_span).map(|range| (*name, range)),
+            seal_ast::ExprKind::PathQualified {
+                type_name,
+                type_span,
+                name,
+                name_span,
+                ..
+            } => hit(*name_span)
+                .map(|range| (*name, range))
+                .or_else(|| hit(*type_span).map(|range| (*type_name, range))),
+            seal_ast::ExprKind::PathMulti {
+                root,
+                root_span,
+                segments,
+                ..
+            } => hit(*root_span).map(|range| (*root, range)).or_else(|| {
+                segments
+                    .iter()
+                    .find_map(|segment| hit(segment.name_span).map(|r| (segment.name, r)))
+            }),
+            seal_ast::ExprKind::Field {
+                name, name_span, ..
+            } => hit(*name_span).map(|range| (*name, range)),
+            seal_ast::ExprKind::MethodCall {
+                name, name_span, ..
+            } => hit(*name_span).map(|range| (*name, range)),
+            seal_ast::ExprKind::Struct {
+                name, name_span, ..
+            } => hit(*name_span).map(|range| (*name, range)),
+            seal_ast::ExprKind::Variant {
+                type_name,
+                type_span,
+                name,
+                name_span,
+                ..
+            } => hit(*name_span)
+                .map(|range| (*name, range))
+                .or_else(|| hit(*type_span).map(|range| (*type_name, range))),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    for pattern in ast.pattern_arena().iter() {
+        let found = match &pattern.kind {
+            PatternKind::Path {
+                name, name_span, ..
+            } => hit(*name_span).map(|range| (*name, range)),
+            PatternKind::Variant {
+                type_name,
+                type_span,
+                name,
+                name_span,
+                ..
+            } => hit(*name_span)
+                .map(|range| (*name, range))
+                .or_else(|| hit(*type_span).map(|range| (*type_name, range))),
+            PatternKind::Struct {
+                name, name_span, ..
+            } => hit(*name_span).map(|range| (*name, range)),
+            PatternKind::Binding { .. }
+            | PatternKind::Wildcard
+            | PatternKind::Literal(_)
+            | PatternKind::Range { .. }
+            | PatternKind::Tuple(_)
+            | PatternKind::Array { .. }
+            | PatternKind::Or(_)
+            | PatternKind::MacroCall(_)
+            | PatternKind::Error => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }
 
 /// Resolves the declaration whose name covers `offset` in the cursor's file.
@@ -293,19 +481,7 @@ fn item_at_key<'a>(ast: &'a Ast, key: &ItemKey) -> Option<&'a Item> {
 /// Resolves an import binding to its declaration.
 fn resolve_import(db: &RootDatabase, target: &Imported, selection: TextRange) -> Option<Resolved> {
     match target {
-        Imported::Item { key, .. } => {
-            let parse = db.parse(key.file)?;
-            let text = db.text(key.file)?;
-            let item = item_at_key(&parse.ast, key)?;
-            Some(item_resolved(
-                db,
-                text,
-                key.file,
-                item,
-                selection,
-                parse.text_len,
-            ))
-        }
+        Imported::Item { key, .. } => item_key_resolved(db, *key, selection),
         Imported::Module(module) => {
             module_resolved(db, module.package, module.path.segments(), selection)
         }
