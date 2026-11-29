@@ -5,9 +5,10 @@ use std::sync::OnceLock;
 
 use seal_hash::{Fingerprint, stable_hash_of};
 
-use crate::error::SpanError;
+use crate::error::{SourceMapError, SpanError};
 use crate::file_name::FileName;
 use crate::line_index::{LineCol, LineIndex};
+use crate::source_map::MAX_FILE_SIZE;
 use crate::span::{BytePos, FileId, Span};
 
 /// A source file registered in a [`crate::SourceMap`].
@@ -34,6 +35,35 @@ impl SourceFile {
             content_hash,
             lines: OnceLock::new(),
         }
+    }
+
+    /// Creates a source file registered under an explicit id.
+    ///
+    /// A [`crate::SourceMap`] assigns ids in registration order. A long-lived
+    /// embedder (the language server) assigns its own ids and needs the spans it
+    /// produces to carry them, so this constructor takes the id from the
+    /// caller. The result is not registered anywhere: the caller is responsible
+    /// for keeping the id unique in whatever map or database the file belongs
+    /// to.
+    ///
+    /// The BOM and size rules are the ones [`crate::SourceMap::add_file`]
+    /// applies, so a file read through either path has identical offsets.
+    pub fn with_id(name: FileName, text: String, id: FileId) -> Result<Self, SourceMapError> {
+        let (text, has_bom) = split_bom(text);
+        let len = u32::try_from(text.len()).map_err(|_| SourceMapError::FileTooLarge {
+            len: text.len() as u64,
+            max: MAX_FILE_SIZE,
+        })?;
+        if len > MAX_FILE_SIZE {
+            return Err(SourceMapError::FileTooLarge {
+                len: text.len() as u64,
+                max: MAX_FILE_SIZE,
+            });
+        }
+        if id.index() >= FileId::MAX.index() {
+            return Err(SourceMapError::InvalidFileId { id: id.index() });
+        }
+        Ok(Self::new(name, text, id, has_bom))
     }
 
     /// Returns the id this file is registered under.
@@ -187,6 +217,18 @@ impl SourceFile {
     }
 }
 
+/// Removes a leading BOM and reports whether one was present.
+///
+/// Offsets are relative to the stored text, so every path that stores source
+/// text must strip the BOM exactly once. The source map and
+/// [`SourceFile::with_id`] share this function for that reason.
+pub(crate) fn split_bom(text: String) -> (String, bool) {
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => (rest.to_owned(), true),
+        None => (text, false),
+    }
+}
+
 impl std::fmt::Debug for SourceFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SourceFile")
@@ -213,6 +255,55 @@ mod tests {
             FileId::from_usize(0),
             false,
         )
+    }
+
+    #[test]
+    fn an_explicit_id_travels_with_every_span() {
+        let file = SourceFile::with_id(
+            FileName::virtual_name("test"),
+            "hello".to_owned(),
+            FileId::from_usize(7),
+        )
+        .expect("file is valid");
+        assert_eq!(file.id(), FileId::from_usize(7));
+        let span = file.span(1..3).expect("valid range");
+        assert_eq!(span.file(), FileId::from_usize(7));
+        assert_eq!(span.lo(), BytePos::from_u32(1));
+        assert_eq!(span.hi(), BytePos::from_u32(3));
+        assert_eq!(file.snippet(span), Ok("el"));
+    }
+
+    #[test]
+    fn an_explicit_id_strips_the_bom() {
+        let file = SourceFile::with_id(
+            FileName::virtual_name("test"),
+            "\u{feff}hello".to_owned(),
+            FileId::from_usize(2),
+        )
+        .expect("file is valid");
+        assert_eq!(file.text(), "hello");
+        assert!(file.has_bom());
+        assert_eq!(file.len(), 5);
+        assert_eq!(
+            file.span(0..1).expect("valid range").lo(),
+            BytePos::from_u32(0)
+        );
+    }
+
+    #[test]
+    fn the_reserved_file_id_is_rejected() {
+        let error = SourceFile::with_id(
+            FileName::virtual_name("test"),
+            "hello".to_owned(),
+            FileId::MAX,
+        )
+        .expect_err("the maximum id is reserved");
+        assert_eq!(
+            error,
+            crate::error::SourceMapError::InvalidFileId {
+                id: FileId::MAX.index()
+            }
+        );
     }
 
     #[test]

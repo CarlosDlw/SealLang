@@ -65,6 +65,11 @@ pub enum SourceMapError {
     },
     /// More than `u32::MAX - 1` files were registered in one compilation.
     TooManyFiles,
+    /// The requested file id is outside the addressable range.
+    InvalidFileId {
+        /// The rejected id.
+        id: u32,
+    },
 }
 
 impl fmt::Display for SourceMapError {
@@ -77,6 +82,9 @@ impl fmt::Display for SourceMapError {
                 )
             }
             Self::TooManyFiles => f.write_str("too many source files registered"),
+            Self::InvalidFileId { id } => {
+                write!(f, "file id {id} is outside the addressable range")
+            }
         }
     }
 }

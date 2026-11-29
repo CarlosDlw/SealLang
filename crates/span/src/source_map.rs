@@ -142,10 +142,7 @@ impl SourceMap {
             return Err(SourceMapError::TooManyFiles);
         }
 
-        let (text, has_bom) = match source.strip_prefix('\u{feff}') {
-            Some(rest) => (rest.to_owned(), true),
-            None => (source, false),
-        };
+        let (text, has_bom) = crate::file::split_bom(source);
         let len = u32::try_from(text.len()).map_err(|_| SourceMapError::FileTooLarge {
             len: text.len() as u64,
             max: MAX_FILE_SIZE,
