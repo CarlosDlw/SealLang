@@ -249,6 +249,7 @@ struct PublishedList {
 struct CheckerRun {
     generation: u64,
     root: VfsPath,
+    package: usize,
     child: Child,
     deadline: Instant,
     status: Option<ExitStatus>,
@@ -1616,17 +1617,17 @@ impl Server {
         if !self.config.diagnostics.enable || self.config.check.mode == CheckMode::Off {
             return;
         }
-        let Some(root) = self.checker_root(path) else {
+        let Some((root, package)) = self.checker_root(path) else {
             return;
         };
-        if let Err(error) = self.start_checker(root) {
+        if let Err(error) = self.start_checker(root, package) {
             self.last_check_error = Some(error.clone());
             self.logger.warn(error);
         }
     }
 
-    /// Returns the manifest-backed root that owns `path`.
-    fn checker_root(&self, path: &VfsPath) -> Option<VfsPath> {
+    /// Returns the manifest-backed root and package that own `path`.
+    fn checker_root(&self, path: &VfsPath) -> Option<(VfsPath, usize)> {
         let workspace = self.host.workspace();
         let root = workspace.root_for_path(path)?;
         let manifest = root.path.join("seal.toml").ok()?;
@@ -1634,11 +1635,11 @@ impl Server {
             return None;
         }
         let file = self.host.vfs().file_id(path)?;
-        self.host.project()?.package_of_file(file)?;
-        Some(root.path.clone())
+        let package = self.host.project()?.package_of_file(file)?;
+        Some((root.path.clone(), package))
     }
 
-    fn start_checker(&mut self, root: VfsPath) -> Result<(), String> {
+    fn start_checker(&mut self, root: VfsPath, package: usize) -> Result<(), String> {
         self.stop_checker();
         let executable = checker::resolve_executable(
             &self.config.check.path,
@@ -1688,6 +1689,7 @@ impl Server {
         self.checker = Some(CheckerRun {
             generation,
             root,
+            package,
             child,
             deadline: Instant::now() + self.config.check.timeout,
             status: None,
@@ -1761,7 +1763,7 @@ impl Server {
         let primary = self.host.project().and_then(|project| {
             project
                 .packages
-                .get(project.primary)
+                .get(run.package)
                 .and_then(|package| package.files.first())
                 .map(|file| file.file)
         });
@@ -1787,7 +1789,7 @@ impl Server {
             if self
                 .host
                 .project()
-                .is_none_or(|project| project.package_of_file(file).is_none())
+                .is_none_or(|project| project.package_of_file(file) != Some(run.package))
             {
                 continue;
             }
