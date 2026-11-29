@@ -396,22 +396,22 @@ pub(crate) fn match_arms<'a>(hir: &'a Hir, body: &Body) -> &'a [MatchArm] {
 }
 
 /// Returns the first binding definition in a pattern, in source order.
-pub(crate) fn first_binding(hir: &Hir, pattern: HirPatternId) -> Option<DefId> {
-    match &hir.pattern(pattern).kind {
+pub(crate) fn first_binding(body: &Body, pattern: HirPatternId) -> Option<DefId> {
+    match &body.pattern(pattern).kind {
         PatternKind::Binding { def, .. } => Some(*def),
         PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => fields
             .iter()
-            .find_map(|(_, pattern)| first_binding(hir, *pattern)),
+            .find_map(|(_, pattern)| first_binding(body, *pattern)),
         PatternKind::Tuple(elements) => elements
             .iter()
-            .find_map(|pattern| first_binding(hir, *pattern)),
+            .find_map(|pattern| first_binding(body, *pattern)),
         PatternKind::Array { prefix, suffix, .. } => prefix
             .iter()
             .chain(suffix.iter())
-            .find_map(|pattern| first_binding(hir, *pattern)),
+            .find_map(|pattern| first_binding(body, *pattern)),
         PatternKind::Or(alternatives) => alternatives
             .iter()
-            .find_map(|pattern| first_binding(hir, *pattern)),
+            .find_map(|pattern| first_binding(body, *pattern)),
         PatternKind::Wildcard
         | PatternKind::Literal(_)
         | PatternKind::Range { .. }

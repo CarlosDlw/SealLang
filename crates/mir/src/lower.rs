@@ -264,6 +264,8 @@ struct IntrinsicCall<'a> {
 
 struct BodyLowering<'a> {
     hir: &'a Hir,
+    /// The body being lowered, which owns the nodes read here.
+    body: &'a HirBody,
     typeck: TypeckView<'a>,
     owner: DefId,
     kind: BodyKind,
@@ -298,7 +300,7 @@ struct BodyLowering<'a> {
 }
 
 impl<'a> BodyLowering<'a> {
-    fn new(hir: &'a Hir, typeck: TypeckView<'a>, body: &HirBody) -> Self {
+    fn new(hir: &'a Hir, typeck: TypeckView<'a>, body: &'a HirBody) -> Self {
         let span = hir.definitions().get(body.owner).span;
         let signature = typeck
             .signature(body.owner)
@@ -322,6 +324,7 @@ impl<'a> BodyLowering<'a> {
         let placeholder = BasicBlockId::from_u32(0).expect("zero is a valid block index");
         let mut lowering = Self {
             hir,
+            body,
             typeck,
             owner: body.owner,
             kind: body_kind(body.kind),

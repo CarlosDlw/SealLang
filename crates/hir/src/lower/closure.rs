@@ -83,6 +83,8 @@ impl Lowering<'_> {
         });
 
         self.scopes.push();
+        self.body_frames
+            .push(Body::unfinished(closure, BodyKind::Closure));
         let params = params
             .iter()
             .map(|param| self.lower_closure_param(param.clone(), closure))
@@ -113,15 +115,14 @@ impl Lowering<'_> {
             .collect();
         self.hir.ty_ctxt().fill_adt(adt, fields);
 
-        let body = self.hir.push_body(Body {
-            owner: closure,
-            kind: BodyKind::Closure,
-            ret,
-            is_const: false,
-            is_unsafe: false,
-            params,
-            root,
-        });
+        let mut finished = self
+            .body_frames
+            .pop()
+            .expect("the closure body frame is on top of the stack");
+        finished.ret = ret;
+        finished.params = params;
+        finished.root = root;
+        let body = self.hir.push_body(finished);
         self.hir.set_body_of(closure, body);
 
         self.loop_depth = saved_loop_depth;

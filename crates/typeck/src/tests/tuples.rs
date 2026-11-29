@@ -134,7 +134,7 @@ fn tuple_elements_through_references_bind_non_copy_values_by_reference() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     let arms = match_arms(&hir, body);
-    let binding = first_binding(&hir, arms[0].pattern).expect("the element binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the element binds");
     assert_eq!(
         ty_text_with(
             &fixture,
@@ -151,7 +151,7 @@ fn tuple_elements_through_references_bind_non_copy_values_by_reference() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     let arms = match_arms(&hir, body);
-    let binding = first_binding(&hir, arms[0].pattern).expect("the element binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the element binds");
     assert_eq!(
         ty_text_with(
             &fixture,

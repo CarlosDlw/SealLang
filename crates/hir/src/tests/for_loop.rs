@@ -23,7 +23,7 @@ fn a_for_pattern_binds_inside_the_body_scope() {
     else {
         panic!("expected a lowered for loop");
     };
-    let PatternKind::Binding { def, .. } = hir.pattern(pattern).kind else {
+    let PatternKind::Binding { def, .. } = body.pattern(pattern).kind else {
         panic!("expected a binding pattern");
     };
     assert_eq!(hir.definitions().get(def).parent, Some(owner));

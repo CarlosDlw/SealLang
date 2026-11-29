@@ -54,7 +54,7 @@ fn a_non_copy_field_binds_by_reference() {
     );
     let (_, body) = function(&fixture, &hir, "read");
     let arms = match_arms(&hir, body);
-    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the field binds");
     assert_eq!(
         ty_text_with(
             &fixture,
@@ -81,7 +81,7 @@ fn an_exclusive_non_copy_field_binds_exclusively() {
     );
     let (_, body) = function(&fixture, &hir, "write");
     let arms = match_arms(&hir, body);
-    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the field binds");
     assert_eq!(
         ty_text_with(
             &fixture,
@@ -109,7 +109,7 @@ fn a_shared_layer_makes_a_nested_reference_shared() {
         let (fixture, hir, results) = check_clean(&source);
         let (_, body) = function(&fixture, &hir, "read");
         let arms = match_arms(&hir, body);
-        let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+        let binding = first_binding(body, arms[0].pattern).expect("the field binds");
         assert_eq!(
             ty_text_with(
                 &fixture,
@@ -134,7 +134,7 @@ fn an_at_pattern_keeps_the_reference_binding() {
     );
     let (_, body) = function(&fixture, &hir, "read");
     let arms = match_arms(&hir, body);
-    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the field binds");
     assert_eq!(
         ty_text_with(
             &fixture,
@@ -159,7 +159,7 @@ fn an_or_pattern_keeps_the_reference_binding() {
     );
     let (_, body) = function(&fixture, &hir, "read");
     let arms = match_arms(&hir, body);
-    let binding = first_binding(&hir, arms[0].pattern).expect("the payload binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the payload binds");
     assert_eq!(
         ty_text_with(
             &fixture,
@@ -180,7 +180,7 @@ fn an_array_element_through_a_reference_binds_by_reference() {
     );
     let (_, body) = function(&fixture, &hir, "first");
     let arms = match_arms(&hir, body);
-    let binding = first_binding(&hir, arms[0].pattern).expect("the element binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the element binds");
     assert_eq!(
         ty_text_with(
             &fixture,
@@ -199,7 +199,7 @@ fn a_copy_field_keeps_its_by_value_binding() {
     );
     let (_, body) = function(&fixture, &hir, "read");
     let arms = match_arms(&hir, body);
-    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the field binds");
     assert_eq!(
         ty_text_with(
             &fixture,

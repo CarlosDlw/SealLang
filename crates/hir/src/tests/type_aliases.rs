@@ -134,7 +134,7 @@ fn an_alias_can_name_a_struct_pattern() {
     let ExprKind::Match { arms, .. } = &hir.expr(tail(&hir, body)).kind else {
         panic!("expected a match expression");
     };
-    let PatternKind::Struct { adt, .. } = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Struct { adt, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a struct pattern");
     };
     assert_eq!(fixture.symbol(hir.definitions().name(*adt)), "Point");

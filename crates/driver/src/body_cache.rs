@@ -249,11 +249,11 @@ fn body_hir_fingerprint(hir: &Hir, body: BodyId) -> Fingerprint {
             hasher.write_str(&format!("{expression:?}"));
         }
     }
-    for (index, pattern) in hir.patterns().iter().enumerate() {
-        if span.contains_span(pattern.span) {
-            hasher.write_u32(index as u32);
-            hasher.write_str(&format!("{pattern:?}"));
-        }
+    // Patterns belong to the body, so no span filter is needed: the arena is
+    // already this body's.
+    for (index, pattern) in body_data.patterns().iter_enumerated() {
+        hasher.write_u32(index.index());
+        hasher.write_str(&format!("{pattern:?}"));
     }
     hasher.finish()
 }

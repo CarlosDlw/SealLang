@@ -110,6 +110,12 @@ pub(crate) struct Checker<'a> {
     /// `Sized` storage. Impl methods share their impl's parameters, so a
     /// reference may be validated more than once without repeating errors.
     pub(super) validated_trait_arguments: FxHashSet<TraitRef>,
+    /// The body under check, which owns the nodes being read.
+    ///
+    /// `None` during the declarations pass, which reads signatures only. Every
+    /// node read goes through [`Checker::body`], so reading one there is an
+    /// internal bug rather than a missing lookup.
+    pub(super) body: Option<&'a Body>,
     /// The definition whose body is being checked, for its generic scope.
     pub(super) owner: Option<DefId>,
     /// The closure whose body is being checked, when inside one.
@@ -161,6 +167,7 @@ impl<'a> Checker<'a> {
             inferred_bounds: fn_traits::InferredBounds::default(),
             proof_cache: FxHashMap::default(),
             validated_trait_arguments: FxHashSet::default(),
+            body: None,
             owner: None,
             current_closure: None,
             checked_closures: FxHashSet::default(),
@@ -198,14 +205,15 @@ impl<'a> Checker<'a> {
     }
 
     pub(crate) fn run(mut self) -> TypeckResults {
-        let bodies: Vec<Body> = self.hir.bodies().iter().cloned().collect();
-        for body in bodies {
+        let hir = self.hir;
+        for body in hir.bodies().iter() {
             // A closure body is checked from its creating expression, where the
             // expected signature is known. Checking it here would run it twice.
             if body.kind == BodyKind::Closure {
                 continue;
             }
-            self.check_body(&body);
+            self.body = Some(body);
+            self.check_body(body);
         }
         self.results
     }
@@ -216,9 +224,20 @@ impl<'a> Checker<'a> {
     }
 
     /// Runs exactly one non-closure body.
-    pub(crate) fn run_body(mut self, body: &Body) -> TypeckResults {
+    pub(crate) fn run_body(mut self, body: &'a Body) -> TypeckResults {
+        self.body = Some(body);
         self.check_body(body);
         self.results
+    }
+
+    /// Returns the body whose nodes are being checked.
+    ///
+    /// # Panics
+    ///
+    /// Panics during the declarations pass, which never reads a body node.
+    pub(super) fn body(&self) -> &'a Body {
+        self.body
+            .expect("body nodes are read while checking a body")
     }
 
     /// Emits the shared use-site deprecation warning for a resolved definition.

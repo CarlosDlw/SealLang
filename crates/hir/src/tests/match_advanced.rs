@@ -29,7 +29,7 @@ fn struct_fields_are_resolved_into_declaration_order() {
     let (owner, body) = function(&fixture, &hir, "total");
     let arms = match_arms(&hir, body);
 
-    let PatternKind::Struct { adt, fields } = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Struct { adt, fields } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a struct pattern");
     };
     assert_eq!(fixture.symbol(hir.definitions().name(*adt)), "Point");
@@ -37,14 +37,14 @@ fn struct_fields_are_resolved_into_declaration_order() {
     assert_eq!(fixture.symbol(hir.definitions().name(fields[0].0)), "x");
     assert_eq!(fixture.symbol(hir.definitions().name(fields[1].0)), "y");
     assert!(matches!(
-        &hir.pattern(fields[1].1).kind,
+        &body.pattern(fields[1].1).kind,
         PatternKind::Range {
             inclusive: true,
             ..
         }
     ));
 
-    let PatternKind::Binding { def, .. } = &hir.pattern(fields[0].1).kind else {
+    let PatternKind::Binding { def, .. } = &body.pattern(fields[0].1).kind else {
         panic!("expected the shorthand field to bind");
     };
     assert_eq!(hir.definitions().get(*def).kind, DefKind::Binding);
@@ -64,7 +64,7 @@ fn struct_fields_are_resolved_into_declaration_order() {
     else {
         panic!("expected a nested match");
     };
-    let PatternKind::Array { prefix, .. } = &hir.pattern(inner_arms[0].pattern).kind else {
+    let PatternKind::Array { prefix, .. } = &body.pattern(inner_arms[0].pattern).kind else {
         panic!("expected an array pattern");
     };
     assert_eq!(prefix.len(), 2);
@@ -78,7 +78,7 @@ fn a_rest_pattern_leaves_the_remaining_fields_unmatched() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     let arms = match_arms(&hir, body);
-    let PatternKind::Struct { fields, .. } = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Struct { fields, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a struct pattern");
     };
     assert_eq!(fields.len(), 1);

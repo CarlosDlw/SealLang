@@ -3,6 +3,7 @@
 mod api;
 mod arrays;
 mod attributes;
+mod body_arenas;
 mod borrows;
 mod builtin_assoc_types;
 mod builtin_functions;

@@ -95,7 +95,7 @@ fn a_pattern_macro_expands_in_a_match_arm() {
         panic!("the tail is a match");
     };
     assert!(matches!(
-        hir.pattern(arms[0].pattern).kind,
+        main.pattern(arms[0].pattern).kind,
         PatternKind::Wildcard
     ));
 }

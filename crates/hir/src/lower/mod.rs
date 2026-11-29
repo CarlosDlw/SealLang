@@ -28,11 +28,13 @@ use seal_span::{FileId, Span};
 use seal_symbol::{Interner, Symbol, SyntaxContextId};
 use seal_ty::{CAbiProperties, TraitRef, TyCtxt, TyId};
 
+use crate::body::Body;
 use crate::closure::ClosureEnv;
 use crate::generics::GenericScopes;
 use crate::module::{GlobCandidate, ImportTable, ImportTarget, Namespace};
+use crate::pattern::Pattern;
 use crate::res::Res;
-use crate::{Block, Hir, HirBlockId, ModuleScope, Protocol};
+use crate::{Block, Hir, HirBlockId, HirPatternId, ModuleScope, Protocol};
 
 /// What an unqualified value name resolves to before it is lowered.
 ///
@@ -385,6 +387,12 @@ pub(crate) struct Lowering<'a> {
     /// Nested calls reuse it, so a macro that calls an expanding macro cannot
     /// multiply the cost. It is dropped when the outermost body finishes.
     expansion_budget: Option<seal_expand::Budget>,
+    /// The bodies under construction, innermost last.
+    ///
+    /// A body owns its nodes, so lowering collects them in this frame and hands
+    /// the finished body to the tree. A closure is lowered inside the
+    /// expression that creates it, so its frame sits above its parent's.
+    body_frames: Vec<Body>,
     /// The declarations of each module, by namespace.
     ///
     /// One map of scopes instead of one flat table per namespace: a module's
@@ -605,6 +613,7 @@ impl<'a> Lowering<'a> {
             glob_ambiguous: RefCell::new(vec![FxHashSet::default(); import_count]),
             reported_glob_ambiguities: RefCell::new(FxHashSet::default()),
             scopes: scope::Scopes::default(),
+            body_frames: Vec::new(),
             expander: seal_expand::Expander::new(interner),
             expansion_traces: Vec::new(),
             expansion_callers: Vec::new(),
@@ -1655,6 +1664,23 @@ impl<'a> Lowering<'a> {
     pub(super) fn trait_exists(&self, name: Symbol) -> bool {
         self.trait_def_lookup(name, Span::default(), SyntaxContextId::ROOT, false)
             .is_some()
+    }
+
+    /// Returns the body whose nodes are being lowered.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside body lowering, which is an internal invariant: only a
+    /// body owns nodes.
+    fn body_frame(&mut self) -> &mut Body {
+        self.body_frames
+            .last_mut()
+            .expect("nodes are lowered inside a body")
+    }
+
+    /// Appends one pattern to the body being lowered.
+    pub(super) fn push_pattern(&mut self, pattern: Pattern) -> HirPatternId {
+        self.body_frame().push_pattern(pattern)
     }
 
     /// Looks a name up in the current module only, ignoring imports.

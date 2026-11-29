@@ -139,6 +139,7 @@ impl Lowering<'_> {
 
         let levels = self.push_generic_scope(owner);
         self.scopes.push();
+        self.body_frames.push(Body::unfinished(owner, kind));
         let ret = self.lower_type(ty);
         let value = self.lower_expr(init);
         let span = self.ast.expr(init).span;
@@ -157,15 +158,13 @@ impl Lowering<'_> {
         self.loop_depth = saved_loop_depth;
         self.function = saved_function;
 
-        let body = self.hir.push_body(Body {
-            owner,
-            kind,
-            ret: Some(ret),
-            is_const: false,
-            is_unsafe: false,
-            params: Vec::new(),
-            root,
-        });
+        let mut finished = self
+            .body_frames
+            .pop()
+            .expect("the value body frame is on top of the stack");
+        finished.ret = Some(ret);
+        finished.root = root;
+        let body = self.hir.push_body(finished);
         self.hir.set_body_of(owner, body);
         body
     }

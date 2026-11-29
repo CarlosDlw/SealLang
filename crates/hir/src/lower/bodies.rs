@@ -117,6 +117,8 @@ impl Lowering<'_> {
         );
         self.self_ty = self_ty;
         self.scopes.push();
+        self.body_frames
+            .push(Body::unfinished(owner, BodyKind::Function));
         let ret = ret.map(|ty| self.lower_type(ty));
         let params = params
             .iter()
@@ -129,15 +131,16 @@ impl Lowering<'_> {
         self.pop_generic_scope(generic_levels);
         self.closure_env = saved_closures;
 
-        let body = self.hir.push_body(Body {
-            owner,
-            kind: BodyKind::Function,
-            ret,
-            is_const: flags.is_const,
-            is_unsafe: flags.is_unsafe,
-            params,
-            root,
-        });
+        let mut finished = self
+            .body_frames
+            .pop()
+            .expect("the body frame is on top of the stack");
+        finished.ret = ret;
+        finished.is_const = flags.is_const;
+        finished.is_unsafe = flags.is_unsafe;
+        finished.params = params;
+        finished.root = root;
+        let body = self.hir.push_body(finished);
         self.hir.set_body_of(owner, body);
     }
 

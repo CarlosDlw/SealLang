@@ -125,7 +125,7 @@ impl Checker<'_> {
         mode: BindingMode,
     ) {
         let (span, kind) = {
-            let pattern = self.hir.pattern(pattern);
+            let pattern = self.body().pattern(pattern);
             (pattern.span, pattern.kind.clone())
         };
 
@@ -447,7 +447,7 @@ impl Checker<'_> {
     /// A binding observes the value even when it has no subpattern: it copies
     /// or moves the field into a new local.
     fn pattern_reads_value(&self, pattern: HirPatternId) -> bool {
-        match &self.hir.pattern(pattern).kind {
+        match &self.body().pattern(pattern).kind {
             PatternKind::Wildcard | PatternKind::Error => false,
             PatternKind::Binding { .. } => true,
             PatternKind::Literal(_) | PatternKind::Range { .. } => true,
@@ -564,7 +564,7 @@ impl Checker<'_> {
     /// Returns `true` when a pattern binds at least one value, which means it
     /// moves the matched value unless its type is `Copy`.
     fn pattern_binds_anything(&self, pattern: HirPatternId) -> bool {
-        match &self.hir.pattern(pattern).kind {
+        match &self.body().pattern(pattern).kind {
             PatternKind::Binding { .. } => true,
             PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => fields
                 .iter()
@@ -705,7 +705,7 @@ impl Checker<'_> {
 
     /// Collects the non-`Copy` bindings of a pattern, for guard checking.
     fn collect_noncopy_bindings(&self, pattern: HirPatternId, out: &mut FxHashSet<DefId>) {
-        match &self.hir.pattern(pattern).kind {
+        match &self.body().pattern(pattern).kind {
             PatternKind::Binding { def, pattern, .. } => {
                 let ty = self.local_type(*def);
                 if !self.is_copy(ty) {

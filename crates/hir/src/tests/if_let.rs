@@ -27,11 +27,11 @@ fn an_if_let_pattern_binds_inside_the_then_branch() {
     };
     assert!(hir.block(then_branch).tail.is_some());
 
-    let PatternKind::Variant { fields, .. } = &hir.pattern(pattern).kind else {
+    let PatternKind::Variant { fields, .. } = &body.pattern(pattern).kind else {
         panic!("expected a variant pattern");
     };
     let (_, binding) = *fields.first().expect("the variant has one field");
-    let PatternKind::Binding { def, .. } = hir.pattern(binding).kind else {
+    let PatternKind::Binding { def, .. } = body.pattern(binding).kind else {
         panic!("expected a binding field pattern");
     };
     assert_eq!(hir.definitions().get(def).parent, Some(owner));

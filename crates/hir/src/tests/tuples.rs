@@ -53,12 +53,12 @@ fn tuple_patterns_nest_in_hir() {
     let ExprKind::Match { arms, .. } = &hir.expr(expression).kind else {
         panic!("expected a match");
     };
-    let PatternKind::Tuple(elements) = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Tuple(elements) = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a tuple pattern");
     };
     assert_eq!(elements.len(), 2);
     assert!(matches!(
-        hir.pattern(elements[1]).kind,
+        body.pattern(elements[1]).kind,
         PatternKind::Tuple(_)
     ));
 }

@@ -278,7 +278,7 @@ fn a_non_copy_union_field_binds_by_reference_inside_unsafe() {
     let ExprKind::Match { arms, .. } = &hir.expr(matched).kind else {
         panic!("the unsafe block matches the value");
     };
-    let binding = first_binding(&hir, arms[0].pattern).expect("the field binds");
+    let binding = first_binding(body, arms[0].pattern).expect("the field binds");
     assert_eq!(
         ty_text_with(
             &fixture,

@@ -245,7 +245,7 @@ impl BodyLowering<'_> {
     }
 
     fn collect_binding_defs(&self, pattern: HirPatternId, out: &mut Vec<DefId>) {
-        match &self.hir.pattern(pattern).kind {
+        match &self.body.pattern(pattern).kind {
             PatternKind::Binding { def, pattern, .. } => {
                 out.push(*def);
                 if let Some(pattern) = pattern {
@@ -281,8 +281,8 @@ impl BodyLowering<'_> {
 
     /// Expands or-patterns into one flat pattern per alternative combination.
     pub(super) fn expand_pattern(&self, pattern: HirPatternId) -> Vec<FlatPattern> {
-        let span = self.hir.pattern(pattern).span;
-        match &self.hir.pattern(pattern).kind {
+        let span = self.body.pattern(pattern).span;
+        match &self.body.pattern(pattern).kind {
             PatternKind::Wildcard | PatternKind::Error => vec![FlatPattern {
                 kind: FlatPatternKind::Wildcard,
                 span,

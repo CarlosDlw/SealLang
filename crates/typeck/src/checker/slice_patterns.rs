@@ -224,7 +224,7 @@ impl Checker<'_> {
         }
         budget.remaining -= 1;
 
-        match &self.hir.pattern(pattern).kind {
+        match &self.body().pattern(pattern).kind {
             PatternKind::Wildcard | PatternKind::Error => vec![SliceCover::wildcard()],
             PatternKind::Binding { pattern, .. } => match pattern {
                 Some(pattern) => self.slice_pattern_covers(*pattern, element, budget),

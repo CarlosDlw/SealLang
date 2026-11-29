@@ -29,10 +29,10 @@ fn pattern_bindings_receive_the_field_type() {
     let ExprKind::Match { arms, .. } = &hir.expr(tail(&hir, body)).kind else {
         panic!("expected a match expression");
     };
-    let PatternKind::Variant { fields, .. } = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Variant { fields, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a variant pattern");
     };
-    let PatternKind::Binding { def, .. } = &hir.pattern(fields[0].1).kind else {
+    let PatternKind::Binding { def, .. } = &body.pattern(fields[0].1).kind else {
         panic!("expected a binding pattern");
     };
     let ty = results.local_ty(*def).expect("the binding has a type");

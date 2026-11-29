@@ -30,7 +30,7 @@ fn named_patterns_are_reordered_into_declaration_order() {
     assert_eq!(arms.len(), 2);
     let PatternKind::Variant {
         variant, fields, ..
-    } = &hir.pattern(arms[0].pattern).kind
+    } = &body.pattern(arms[0].pattern).kind
     else {
         panic!("expected a variant pattern");
     };
@@ -46,7 +46,7 @@ fn named_patterns_are_reordered_into_declaration_order() {
         "repeat"
     );
     assert!(matches!(
-        &hir.pattern(arms[1].pattern).kind,
+        &body.pattern(arms[1].pattern).kind,
         PatternKind::Variant { fields, .. } if fields.is_empty()
     ));
 }
@@ -61,12 +61,12 @@ fn bindings_become_definitions_with_their_names() {
     );
     let (owner, body) = function(&fixture, &hir, "main");
     let arms = match_arms(&hir, body);
-    let PatternKind::Variant { fields, .. } = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Variant { fields, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected a variant pattern");
     };
     let (field, pattern) = fields[0];
     assert_eq!(fixture.symbol(hir.definitions().name(field)), "#0");
-    let PatternKind::Binding { name, def, .. } = &hir.pattern(pattern).kind else {
+    let PatternKind::Binding { name, def, .. } = &body.pattern(pattern).kind else {
         panic!("expected a binding pattern");
     };
     assert_eq!(fixture.symbol(*name), "step");

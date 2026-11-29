@@ -155,7 +155,7 @@ impl Checker<'_> {
     /// until the type is known, so only whole-value bindings can be finalized
     /// here.
     fn refresh_direct_bindings(&mut self, pattern: HirPatternId, ty: TyId) {
-        let kind = self.hir.pattern(pattern).kind.clone();
+        let kind = self.body().pattern(pattern).kind.clone();
         if let PatternKind::Binding {
             def,
             pattern: subpattern,

@@ -506,6 +506,7 @@ pub(crate) fn assert_invariants(fixture: &Fixture, hir: &Hir) {
     let mut reachability = Reachability {
         fixture,
         hir,
+        body: None,
         owner: None,
         bodies: BTreeSet::new(),
         blocks: BTreeSet::new(),
@@ -518,6 +519,8 @@ pub(crate) fn assert_invariants(fixture: &Fixture, hir: &Hir) {
 struct Reachability<'a> {
     fixture: &'a Fixture,
     hir: &'a Hir,
+    /// The body whose nodes are being walked.
+    body: Option<&'a Body>,
     owner: Option<DefId>,
     bodies: BTreeSet<BodyId>,
     blocks: BTreeSet<HirBlockId>,
@@ -573,6 +576,7 @@ impl Reachability<'_> {
                 self.assert_span(data.name_span);
                 self.check_type(param.ty);
             }
+            self.body = Some(body);
             self.check_block(body.root);
         }
 
@@ -1039,7 +1043,10 @@ impl Reachability<'_> {
 
     fn check_pattern(&mut self, id: HirPatternId) {
         let (span, kind) = {
-            let pattern = self.hir.pattern(id);
+            let pattern = self
+                .body
+                .expect("patterns are reached from their body")
+                .pattern(id);
             (pattern.span, pattern.kind.clone())
         };
         self.assert_span(span);

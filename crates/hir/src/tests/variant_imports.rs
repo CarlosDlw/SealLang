@@ -477,7 +477,7 @@ fn an_imported_positional_variant_resolves_in_a_pattern() {
         adt,
         variant,
         fields,
-    } = &hir.pattern(arms[0].pattern).kind
+    } = &body.pattern(arms[0].pattern).kind
     else {
         panic!("the imported variant did not resolve as a pattern");
     };
@@ -510,7 +510,7 @@ fn an_imported_unit_variant_resolves_in_a_pattern() {
         adt,
         variant,
         fields,
-    } = &hir.pattern(arms[1].pattern).kind
+    } = &body.pattern(arms[1].pattern).kind
     else {
         panic!("the imported unit variant did not resolve as a pattern");
     };
@@ -534,7 +534,7 @@ fn a_bare_pattern_without_a_variant_remains_a_binding() {
         lower_clean("func main(value: i32) -> i32 { match value { other => other } }");
     let (_, body) = function(&fixture, &hir, "main");
     let arms = match_arms(&hir, body);
-    let PatternKind::Binding { name, .. } = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Binding { name, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("an unresolved bare name must remain a binding");
     };
     assert_eq!(fixture.symbol(*name), "other");
@@ -555,7 +555,7 @@ fn a_local_shadows_a_variant_import_in_a_bare_pattern() {
     );
     let (_, body) = function(&fixture, &hir, "main");
     let arms = match_arms(&hir, body);
-    let PatternKind::Binding { name, .. } = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Binding { name, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("a local named `Some` must keep the bare pattern a binding");
     };
     assert_eq!(fixture.symbol(*name), "Some");
@@ -574,7 +574,7 @@ fn a_local_does_not_shadow_a_fielded_variant_pattern() {
     let (_, body) = function(&fixture, &hir, "main");
     let arms = match_arms(&hir, body);
     assert!(matches!(
-        &hir.pattern(arms[0].pattern).kind,
+        &body.pattern(arms[0].pattern).kind,
         PatternKind::Variant { .. }
     ));
 }

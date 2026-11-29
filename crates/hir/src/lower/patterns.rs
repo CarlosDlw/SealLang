@@ -1030,7 +1030,7 @@ impl Lowering<'_> {
             ),
             RawPatternKind::Error => PatternKind::Error,
         };
-        self.hir.push_pattern(Pattern {
+        self.push_pattern(Pattern {
             kind,
             span: pattern.span,
         })

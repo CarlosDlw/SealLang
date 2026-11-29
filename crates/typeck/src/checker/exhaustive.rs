@@ -199,7 +199,7 @@ impl Checker<'_> {
         }
         budget.remaining -= 1;
 
-        match &self.hir.pattern(pattern).kind {
+        match &self.body().pattern(pattern).kind {
             PatternKind::Wildcard | PatternKind::Error => vec![Cover::Wildcard],
             PatternKind::Binding { pattern, .. } => match pattern {
                 Some(pattern) => self.cover_pattern(*pattern, ty, budget),

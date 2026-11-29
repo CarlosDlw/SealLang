@@ -1,10 +1,12 @@
 //! Lowered bodies, blocks, and statements.
 
 use seal_def::DefId;
+use seal_index::{Idx, IndexVec};
 use seal_span::Span;
 use seal_ty::TyId;
 
 use crate::id::{HirBlockId, HirExprId, HirPatternId, HirStmtId};
+use crate::pattern::Pattern;
 
 /// What an executable body belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,51 @@ pub struct Body {
     pub params: Vec<ParamData>,
     /// The root block.
     pub root: HirBlockId,
+    /// The patterns this body owns.
+    ///
+    /// A body owns its nodes: the ids are indices into this body's arena, so
+    /// another body neither renumbers them nor can reach them.
+    patterns: IndexVec<HirPatternId, Pattern>,
+}
+
+impl Body {
+    /// Starts a body whose root block is not lowered yet.
+    ///
+    /// Lowering pushes the frame before it walks the source, fills the fields
+    /// it only learns at the end, and hands the finished body to the tree. The
+    /// placeholder root is never observable: reading a body's root before the
+    /// end of its own lowering is an internal bug.
+    pub(crate) fn unfinished(owner: DefId, kind: BodyKind) -> Self {
+        Self {
+            owner,
+            kind,
+            ret: None,
+            is_const: false,
+            is_unsafe: false,
+            params: Vec::new(),
+            root: HirBlockId::from_usize(0),
+            patterns: IndexVec::new(),
+        }
+    }
+
+    /// Returns one of this body's patterns.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` belongs to another body.
+    pub fn pattern(&self, id: HirPatternId) -> &Pattern {
+        &self.patterns[id]
+    }
+
+    /// Returns every pattern this body owns.
+    pub fn patterns(&self) -> &IndexVec<HirPatternId, Pattern> {
+        &self.patterns
+    }
+
+    /// Appends one pattern to this body and returns its id.
+    pub(crate) fn push_pattern(&mut self, pattern: Pattern) -> HirPatternId {
+        self.patterns.push(pattern)
+    }
 }
 
 /// A lowered parameter.

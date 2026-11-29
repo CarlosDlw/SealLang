@@ -104,7 +104,7 @@ fn a_binding_at_pattern_keeps_the_scrutinee_type() {
     let ExprKind::Match { arms, .. } = &hir.expr(tail(&hir, body)).kind else {
         panic!("expected a match expression");
     };
-    let PatternKind::Binding { def, .. } = &hir.pattern(arms[0].pattern).kind else {
+    let PatternKind::Binding { def, .. } = &body.pattern(arms[0].pattern).kind else {
         panic!("expected an @ binding");
     };
     let ty = results.local_ty(*def).expect("the binding has a type");

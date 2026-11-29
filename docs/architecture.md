@@ -186,6 +186,12 @@ expansion emitted live in their own tables and are composed by the consumer. A
 module that declares nothing has no scope, which keeps "no scope" distinct from
 "empty scope".
 
+Nodes are owned by their body: a body lowers into its own arena, so a
+`HirPatternId` is an index into that body (`Body::pattern`) and no other body
+can reach or renumber it. Lowering keeps a stack of body frames because a
+closure is lowered inside the expression that creates it; the finished frame is
+handed to `Hir` once its root block exists.
+
 Imports resolve before lowering bodies. A `use` path is absolute: it starts at
 the package root (`root`), at a top-level module, or at a dependency alias,
 followed by module segments and one item, module, or enum variant. Groups

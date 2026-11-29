@@ -145,7 +145,6 @@ pub struct Hir {
     blocks: IndexVec<HirBlockId, Block>,
     stmts: IndexVec<HirStmtId, Stmt>,
     exprs: IndexVec<HirExprId, Expr>,
-    patterns: IndexVec<HirPatternId, Pattern>,
     ty_ctxt: TyCtxt,
     body_of: FxHashMap<DefId, BodyId>,
     adts: FxHashMap<DefId, AdtId>,
@@ -521,12 +520,6 @@ impl Hir {
         &self.exprs
     }
 
-    /// Returns every lowered pattern, for structural fingerprints.
-    #[inline]
-    pub fn patterns(&self) -> &IndexVec<HirPatternId, Pattern> {
-        &self.patterns
-    }
-
     /// Returns the ID of the body owned by `owner`, if it has one.
     pub fn body_id_of(&self, owner: DefId) -> Option<BodyId> {
         self.body_of.get(&owner).copied()
@@ -589,20 +582,6 @@ impl Hir {
     /// Panics if `id` did not come from this tree.
     pub fn expr(&self, id: HirExprId) -> &Expr {
         &self.exprs[id]
-    }
-
-    /// Returns a pattern.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `id` did not come from this tree.
-    pub fn pattern(&self, id: HirPatternId) -> &Pattern {
-        &self.patterns[id]
-    }
-
-    /// Returns all patterns, indexable by [`HirPatternId`].
-    pub fn pattern_arena(&self) -> &IndexVec<HirPatternId, Pattern> {
-        &self.patterns
     }
 
     /// Returns the place denoted by `expr`, when it denotes storage.
@@ -1247,7 +1226,6 @@ impl Hir {
             blocks: IndexVec::new(),
             stmts: IndexVec::new(),
             exprs: IndexVec::new(),
-            patterns: IndexVec::new(),
             ty_ctxt,
             body_of: FxHashMap::default(),
             adts: FxHashMap::default(),
@@ -1367,10 +1345,6 @@ impl Hir {
 
     pub(crate) fn push_expr(&mut self, expr: Expr) -> HirExprId {
         self.exprs.push(expr)
-    }
-
-    pub(crate) fn push_pattern(&mut self, pattern: Pattern) -> HirPatternId {
-        self.patterns.push(pattern)
     }
 
     pub(crate) fn ty_ctxt_mut(&mut self) -> &mut TyCtxt {
