@@ -37,6 +37,96 @@ pub struct ItemKey {
     pub ordinal: u32,
 }
 
+/// What kind of member a declaration introduces inside another declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemberKind {
+    /// A named struct, union, or variant field.
+    Field,
+    /// An enum variant.
+    Variant,
+    /// A method signature declared by a trait.
+    TraitMethod,
+    /// An associated type declared by a trait or implementation.
+    AssocType,
+    /// A function declared inside an implementation block.
+    ImplMethod,
+}
+
+impl MemberKind {
+    /// Returns a human-readable description for hover and diagnostics.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Field => "field",
+            Self::Variant => "variant",
+            Self::TraitMethod => "trait method",
+            Self::AssocType => "associated type",
+            Self::ImplMethod => "method",
+        }
+    }
+}
+
+/// The kind of declaration a [`DeclKey`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeclKind {
+    /// A module-level declaration.
+    Item(DefKind),
+    /// A declaration nested inside another declaration.
+    Member(MemberKind),
+}
+
+impl DeclKind {
+    /// Returns a human-readable description for hover and diagnostics.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Item(kind) => kind.description(),
+            Self::Member(kind) => kind.description(),
+        }
+    }
+}
+
+/// The stable identity of one declaration inside one file.
+///
+/// Unlike [`ItemKey`], this key also names members: fields, variants, trait
+/// methods, associated types, and implementation methods. The ordinal is
+/// counted among declarations of the same kind and name in source order, so an
+/// unrelated insertion moves no key. A member key does not encode its owner;
+/// the file is part of the identity and a name is unique enough to locate the
+/// declaration for hover. A later semantic snapshot can add the owner without
+/// invalidating this key because the ordinal remains the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DeclKey {
+    /// The file that declares the item or member.
+    pub file: FileId,
+    /// What the declaration introduces.
+    pub kind: DeclKind,
+    /// The declared name.
+    pub name: Symbol,
+    /// The position among same-named declarations of the same kind in `file`.
+    pub ordinal: u32,
+}
+
+impl DeclKey {
+    /// Returns the key of a module-level declaration.
+    pub const fn from_item(key: ItemKey) -> Self {
+        Self {
+            file: key.file,
+            kind: DeclKind::Item(key.kind),
+            name: key.name,
+            ordinal: key.ordinal,
+        }
+    }
+
+    /// Returns the key of a nested declaration.
+    pub const fn member(file: FileId, kind: MemberKind, name: Symbol, ordinal: u32) -> Self {
+        Self {
+            file,
+            kind: DeclKind::Member(kind),
+            name,
+            ordinal,
+        }
+    }
+}
+
 /// One declaration a module owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Declaration {

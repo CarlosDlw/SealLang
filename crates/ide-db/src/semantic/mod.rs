@@ -35,7 +35,9 @@ use crate::project::Project;
 
 pub use bodies::FileBodyDiagnostics;
 pub(crate) use bodies::file_body_diagnostics;
-pub use declaration::{Declaration, ItemKey, ModuleScope, Namespace};
+pub use declaration::{
+    DeclKey, DeclKind, Declaration, ItemKey, MemberKind, ModuleScope, Namespace,
+};
 pub use diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
 pub use facts::{FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
 

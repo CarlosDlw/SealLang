@@ -38,6 +38,7 @@
 
 mod comment;
 mod cursor;
+pub mod docs;
 mod keyword;
 mod number;
 mod scan;

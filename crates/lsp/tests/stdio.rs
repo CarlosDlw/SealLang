@@ -90,12 +90,27 @@ impl Client {
     }
 
     fn initialize_with_options(&mut self, id: i64, root: &str, options: Value) -> Value {
+        self.initialize_with_capabilities(
+            id,
+            root,
+            json!({"general": {"positionEncodings": ["utf-8"]}}),
+            options,
+        )
+    }
+
+    fn initialize_with_capabilities(
+        &mut self,
+        id: i64,
+        root: &str,
+        capabilities: Value,
+        options: Value,
+    ) -> Value {
         self.request(
             id,
             "initialize",
             json!({
                 "processId": null,
-                "capabilities": {"general": {"positionEncodings": ["utf-8"]}},
+                "capabilities": capabilities,
                 "initializationOptions": options,
                 "workspaceFolders": [{"uri": root, "name": "workspace"}],
             }),
@@ -365,8 +380,10 @@ fn navigation_follows_an_import_and_hovers_it() {
     let value = hover["result"]["contents"]["value"]
         .as_str()
         .expect("markdown contents");
-    assert!(value.contains("public struct Point"), "{value}");
+    assert!(value.contains("use app::Point"), "{value}");
     assert!(value.contains("A point."), "{value}");
+    assert!(value.contains("**Kind:** import"), "{value}");
+    assert!(value.contains("**Resolution:** resolved"), "{value}");
     assert_eq!(hover["result"]["range"]["start"]["line"], 0);
 
     let unanswered = client.request(
@@ -380,6 +397,59 @@ fn navigation_follows_an_import_and_hovers_it() {
     assert!(unanswered["result"].is_null(), "{unanswered}");
 
     let shutdown = client.request(7, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn hover_negotiates_plaintext_and_reports_status() {
+    let scratch = Scratch::new("hover-formats");
+    scratch.file("main.sl", "module app;\nfunc main() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"hover": {"contentFormat": ["plaintext"]}}
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+
+    let hover = client.request(
+        2,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": {"line": 1, "character": 0},
+        }),
+    );
+    assert_eq!(hover["result"]["contents"]["kind"], "plaintext");
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("plaintext contents");
+    assert!(value.contains("Kind: keyword"), "{value}");
+    assert!(!value.contains("**Kind:**"), "{value}");
+
+    let punctuation = client.request(
+        3,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": {"line": 0, "character": 10},
+        }),
+    );
+    assert!(punctuation["result"].is_null(), "{punctuation}");
+
+    let status = client.request(4, "seal/status", json!({}));
+    assert_eq!(status["result"]["hover"]["requests"], 2, "{status}");
+    assert_eq!(status["result"]["hover"]["markdown"], false, "{status}");
+
+    let shutdown = client.request(5, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));

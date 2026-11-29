@@ -90,9 +90,10 @@ pub use diagnostic::{
 };
 pub use parse::Parse;
 pub use project::{Dependency, Package, PackageFile, Prelude, Project, ProjectError};
-pub use seal_def::{DefKind, Visibility};
+pub use seal_def::{DefKind, Deprecation, Visibility};
 pub use seal_version::Edition;
 pub use semantic::{
-    Declaration, FileBodyDiagnostics, FileImports, HeaderDiagnostics, HeaderFacts, Import,
-    Imported, ItemKey, LocatedDiagnostic, ModuleFacts, ModuleRef, ModuleScope, Namespace,
+    DeclKey, DeclKind, Declaration, FileBodyDiagnostics, FileImports, HeaderDiagnostics,
+    HeaderFacts, Import, Imported, ItemKey, LocatedDiagnostic, MemberKind, ModuleFacts, ModuleRef,
+    ModuleScope, Namespace,
 };

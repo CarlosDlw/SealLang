@@ -31,15 +31,6 @@ pub struct NavigationTarget {
     pub kind: SymbolKind,
 }
 
-/// The information a hover request shows for a name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hover {
-    /// The markdown shown to the user.
-    pub contents: String,
-    /// The range of the name the hover describes.
-    pub range: TextRange,
-}
-
 /// Resolves the name at `offset` to its declaration.
 pub(crate) fn definition(db: &RootDatabase, file: FileId, offset: u32) -> Option<NavigationTarget> {
     resolve::resolve(db, file, offset).map(|resolved| resolved.target)
@@ -81,29 +72,4 @@ pub(crate) fn type_definition(
             | seal_ide_db::DefKind::OpaqueType
     )
     .then_some(resolved.target)
-}
-
-/// Renders the hover of the name at `offset`.
-pub(crate) fn hover(db: &RootDatabase, file: FileId, offset: u32) -> Option<Hover> {
-    let resolved = resolve::resolve(db, file, offset)?;
-    let mut contents = match &resolved.detail {
-        ResolvedDetail::Item { def, visibility } => format!(
-            "{} {} {}",
-            visibility.as_str(),
-            def.description(),
-            resolved.target.name
-        ),
-        ResolvedDetail::Module => format!("module {}", resolved.target.name),
-        ResolvedDetail::Variant { of } => {
-            format!("enum variant {}::{}", of, resolved.target.name)
-        }
-    };
-    if let Some(docs) = &resolved.docs {
-        contents.push_str("\n\n");
-        contents.push_str(docs);
-    }
-    Some(Hover {
-        contents,
-        range: resolved.selection,
-    })
 }

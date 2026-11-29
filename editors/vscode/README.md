@@ -27,6 +27,19 @@ The server answers document symbols, hover, definition, declaration, type
 definition, code actions, semantic tokens, and both push and pull diagnostic
 reports. Completion and rename are not implemented yet.
 
+Hover is built from a structured model in the IDE and rendered by the server.
+It shows the declaration signature and docs, the source file and defined-in
+module, visibility, attributes, `cfg`, deprecation, and the package origin.
+Modules list their declared public items with a `+N more` cap; imports show
+the source, alias, target docs, and whether they resolved; fields, variants,
+trait methods, and associated types have their own signatures. Keywords,
+primitives, `true`/`false`, and operators have static language documentation.
+The server negotiates `textDocument.hover.contentFormat`, falls back to
+plaintext when Markdown is not offered, removes inline HTML, drops unsafe
+Markdown links, and caps the result at 100 KiB with a closed fence. Hover runs
+under its own 100 ms deadline and reports request, duration, truncation, and
+format counters in `seal/status`.
+
 ### Disk changes and project reloads
 
 The extension watches `**/*.sl` and `**/seal.toml` in every workspace folder and

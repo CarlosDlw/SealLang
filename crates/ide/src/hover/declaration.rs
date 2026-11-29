@@ -1,0 +1,935 @@
+//! Declaration hover: stable keys, syntactic signatures, and attached docs.
+//!
+//! The header phase knows names and syntax, not inferred types. Every signature
+//! here is therefore the source spelling of the declaration header. Members are
+//! found by walking the arena, including fields, variants, trait methods,
+//! associated types, and implementation methods.
+
+use seal_ast::{
+    Ast, AttributeArg, AttributeValueKind, FieldDecl, Item, ItemKind, Literal, TypeId, VariantDecl,
+    VariantFieldList, Visibility as AstVisibility,
+};
+use seal_ide_db::{
+    DeclKey, DefKind, Deprecation, ItemKey, MemberKind, Parse, RootDatabase, Visibility,
+};
+use seal_span::Span;
+use seal_vfs::{FileId, TextRange, Vfs};
+use seal_workspace::Workspace;
+
+use crate::resolve::{self, Resolved, ResolvedDetail, span_range};
+
+use super::{
+    Hover, HoverAction, HoverCode, HoverDeprecation, HoverDocs, HoverFact, HoverKind, HoverSubject,
+    Mutability, kind_of, origin, source_path,
+};
+
+/// Builds hover for the declaration name at `offset`.
+pub(crate) fn declaration_hover(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    file: FileId,
+    parse: &Parse,
+    text: &str,
+    offset: u32,
+) -> Option<Hover> {
+    let found = find_decl_at(db, &parse.ast, file, text, offset)?;
+    let selection = span_range(found.selection_span());
+    build_found(db, workspace, vfs, file, text, found, selection)
+}
+
+/// Builds hover for a name that resolved through a use or import.
+pub(crate) fn target_hover(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    resolved: &Resolved,
+) -> Option<Hover> {
+    let target_file = resolved.target.file;
+    let parse = db.parse(target_file)?;
+    let text = db.text(target_file)?;
+    match &resolved.detail {
+        ResolvedDetail::Module => {
+            let facts = db.package_facts(db.project()?.package_of_file(target_file)?)?;
+            let path = facts.file_module(target_file)?.clone();
+            let package = db.project()?.package_of_file(target_file)?;
+            let module = seal_ide_db::ModuleRef { package, path };
+            super::module_ref_hover(db, workspace, vfs, &module, resolved.selection)
+        }
+        ResolvedDetail::Item { .. } | ResolvedDetail::Variant => {
+            let found = find_decl_at(
+                db,
+                &parse.ast,
+                target_file,
+                text,
+                resolved.target.selection_range.start,
+            )?;
+            build_found(
+                db,
+                workspace,
+                vfs,
+                target_file,
+                text,
+                found,
+                resolved.selection,
+            )
+        }
+    }
+}
+
+/// Returns the documentation attached to a stable declaration key.
+pub(crate) fn item_docs(db: &RootDatabase, key: &DeclKey) -> Option<String> {
+    let parse = db.parse(key.file)?;
+    let text = db.text(key.file)?;
+    let found = find_decl_by_key(db, &parse.ast, key.file, text, key)?;
+    found
+        .docs_span()
+        .and_then(|span| seal_lexer::docs::render(text, span))
+}
+
+/// Returns the item a stable module-level key names.
+pub(crate) fn item_at_key<'a>(ast: &'a Ast, key: &ItemKey) -> Option<&'a Item> {
+    resolve::item_at_key(ast, key)
+}
+
+/// A declaration found in the syntax tree.
+enum Found<'a> {
+    /// A module-level or nested item.
+    Item {
+        item: &'a Item,
+        key: DeclKey,
+        owner: Option<String>,
+    },
+    /// A struct, union, or variant field.
+    Field {
+        field: &'a FieldDecl,
+        key: DeclKey,
+        owner: String,
+        visibility: AstVisibility,
+    },
+    /// An enum variant.
+    Variant {
+        variant: &'a VariantDecl,
+        key: DeclKey,
+        owner: String,
+        visibility: AstVisibility,
+    },
+}
+
+impl Found<'_> {
+    fn name_span(&self) -> Span {
+        match self {
+            Self::Item { item, .. } => item_identity(item).map_or(item.span, |(_, _, span)| span),
+            Self::Field { field, .. } => field.name_span,
+            Self::Variant { variant, .. } => variant.name_span,
+        }
+    }
+
+    fn selection_span(&self) -> Span {
+        self.name_span()
+    }
+
+    fn docs_span(&self) -> Option<Span> {
+        match self {
+            Self::Item { item, .. } => item.docs,
+            Self::Field { field, .. } => field.docs,
+            Self::Variant { variant, .. } => variant.docs,
+        }
+    }
+}
+
+fn find_decl_at<'a>(
+    db: &RootDatabase,
+    ast: &'a Ast,
+    file: FileId,
+    text: &str,
+    offset: u32,
+) -> Option<Found<'a>> {
+    for id in ast.program().items() {
+        let item = ast.item(*id);
+        let Some((_, _, name_span)) = item_identity(item) else {
+            continue;
+        };
+        if span_range(name_span).contains(offset) {
+            return Some(Found::Item {
+                item,
+                key: DeclKey::from_item(item_key(ast, file, item)?),
+                owner: None,
+            });
+        }
+    }
+    for field in ast.field_arena().iter() {
+        if span_range(field.name_span).contains(offset) {
+            let owner = field_owner(db, ast, field)?;
+            return Some(Found::Field {
+                field,
+                key: field_key(ast, file, field),
+                owner,
+                visibility: field.visibility,
+            });
+        }
+    }
+    for variant in ast.variant_arena().iter() {
+        if span_range(variant.name_span).contains(offset) {
+            let (owner, visibility) = variant_owner(db, ast, variant)?;
+            return Some(Found::Variant {
+                variant,
+                key: variant_key(ast, file, variant),
+                owner,
+                visibility,
+            });
+        }
+    }
+    let top_level: Vec<seal_ast::ItemId> = ast.program().items().to_vec();
+    for item in ast.item_arena().iter() {
+        let Some((kind, _, name_span)) = item_identity(item) else {
+            continue;
+        };
+        // Top-level items were already considered, and skipping them keeps a
+        // nested item's key from counting itself twice.
+        if top_level
+            .iter()
+            .any(|candidate| std::ptr::eq(ast.item(*candidate), item))
+        {
+            continue;
+        }
+        if !span_range(name_span).contains(offset) {
+            continue;
+        }
+        let key = nested_item_key(ast, file, item, kind)?;
+        let owner = nested_owner(db, ast, text, item)?;
+        return Some(Found::Item {
+            item,
+            key,
+            owner: Some(owner),
+        });
+    }
+    None
+}
+
+fn find_decl_by_key<'a>(
+    db: &RootDatabase,
+    ast: &'a Ast,
+    file: FileId,
+    text: &str,
+    key: &DeclKey,
+) -> Option<Found<'a>> {
+    for id in ast.program().items() {
+        let item = ast.item(*id);
+        if item_identity(item).is_none() {
+            continue;
+        };
+        if DeclKey::from_item(item_key(ast, file, item)?) == *key {
+            return Some(Found::Item {
+                item,
+                key: *key,
+                owner: None,
+            });
+        }
+    }
+    for field in ast.field_arena().iter() {
+        if field_key(ast, file, field) == *key {
+            return Some(Found::Field {
+                field,
+                key: *key,
+                owner: field_owner(db, ast, field)?,
+                visibility: field.visibility,
+            });
+        }
+    }
+    for variant in ast.variant_arena().iter() {
+        if variant_key(ast, file, variant) == *key {
+            let (owner, visibility) = variant_owner(db, ast, variant)?;
+            return Some(Found::Variant {
+                variant,
+                key: *key,
+                owner,
+                visibility,
+            });
+        }
+    }
+    let top_level: Vec<seal_ast::ItemId> = ast.program().items().to_vec();
+    for item in ast.item_arena().iter() {
+        if top_level
+            .iter()
+            .any(|candidate| std::ptr::eq(ast.item(*candidate), item))
+        {
+            continue;
+        }
+        let Some((kind, _, _)) = item_identity(item) else {
+            continue;
+        };
+        let Some(candidate) = nested_item_key(ast, file, item, kind) else {
+            continue;
+        };
+        if candidate == *key {
+            return Some(Found::Item {
+                item,
+                key: *key,
+                owner: Some(nested_owner(db, ast, text, item)?),
+            });
+        }
+    }
+    None
+}
+
+/// Builds the model from a found declaration.
+fn build_found(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    file: FileId,
+    text: &str,
+    found: Found<'_>,
+    selection: TextRange,
+) -> Option<Hover> {
+    let parse = db.parse(file)?;
+    let project = db.project();
+    let package = project
+        .as_ref()
+        .and_then(|project| project.package_of_file(file));
+    let module_owner = package.map_or_else(String::new, |package| module_owner(db, file, package));
+    let source = source_path(workspace, vfs, file);
+    let owner = match &found {
+        Found::Item { owner, .. } => owner.clone().unwrap_or_else(|| module_owner.clone()),
+        Found::Field { owner, .. } | Found::Variant { owner, .. } => owner.clone(),
+    };
+
+    let (key, name, kind, signature, docs, visibility, attributes, deprecated, ty, init, mutable) =
+        match found {
+            Found::Item { item, key, .. } => {
+                let (def, name, _) = item_identity(item)?;
+                let kind = if def == DefKind::Function && owner != module_owner {
+                    HoverKind::Method
+                } else {
+                    kind_of(def)
+                };
+                let signature = item_signature(db, &parse, text, item);
+                (
+                    key,
+                    db.symbol_name(name).to_owned(),
+                    kind,
+                    signature,
+                    item.docs,
+                    ast_visibility(item.modifiers.visibility),
+                    attributes(&parse, text, &item.attributes, item_cfg(item)),
+                    deprecation(db, item.modifiers.deprecated, &item.attributes),
+                    item_type(&parse, text, item),
+                    item_initializer(&parse, text, item),
+                    item_mutability(item),
+                )
+            }
+            Found::Field {
+                field,
+                key,
+                visibility,
+                ..
+            } => (
+                key,
+                db.symbol_name(field.name).to_owned(),
+                HoverKind::Field,
+                field_signature(text, field),
+                field.docs,
+                ast_visibility(visibility),
+                attributes(&parse, text, &field.attributes, field.cfg),
+                deprecation(db, field.deprecated, &field.attributes),
+                Some(type_text(&parse, text, field.ty)),
+                None,
+                false,
+            ),
+            Found::Variant {
+                variant,
+                key,
+                visibility,
+                ..
+            } => (
+                key,
+                db.symbol_name(variant.name).to_owned(),
+                HoverKind::Variant,
+                variant_signature(text, variant),
+                variant.docs,
+                ast_visibility(visibility),
+                attributes(&parse, text, &variant.attributes, variant.cfg),
+                deprecation(db, variant.deprecated, &variant.attributes),
+                None,
+                None,
+                false,
+            ),
+        };
+    let qualified = if owner.is_empty() {
+        name.clone()
+    } else {
+        format!("{owner}::{name}")
+    };
+    let mut hover = Hover {
+        range: selection,
+        subject: HoverSubject::Declaration(key),
+        kind,
+        headline: qualified,
+        signature: Some(HoverCode {
+            language: "seal",
+            text: signature,
+        }),
+        docs: None,
+        facts: Vec::new(),
+        sections: Vec::new(),
+        actions: Vec::<HoverAction>::new(),
+        truncated: false,
+    };
+    hover.docs = docs
+        .and_then(|span| seal_lexer::docs::render(text, span))
+        .map(|markdown| HoverDocs {
+            markdown,
+            truncated: false,
+        });
+    hover.facts.push(HoverFact::Kind(kind));
+    if let Some(ty) = ty {
+        hover.facts.push(HoverFact::Type(ty));
+    }
+    if let Some(init) = init {
+        hover.facts.push(HoverFact::Initializer(init));
+    }
+    if mutable {
+        hover.facts.push(HoverFact::Mutability(Mutability::Mutable));
+    }
+    if !matches!(
+        kind,
+        HoverKind::Method | HoverKind::TraitMethod | HoverKind::AssociatedType | HoverKind::Impl
+    ) {
+        hover.facts.push(HoverFact::Visibility(visibility));
+    }
+    hover.facts.push(HoverFact::DefinedIn(owner));
+    hover.facts.push(HoverFact::Source(source));
+    if let Some(deprecated) = deprecated {
+        hover.facts.push(HoverFact::Deprecated(deprecated));
+    }
+    if !attributes.is_empty() {
+        hover.facts.push(HoverFact::Attributes(attributes));
+    }
+    if let (Some(project), Some(package)) = (project.as_ref(), package) {
+        hover
+            .facts
+            .push(HoverFact::Origin(origin(project, package)));
+    }
+    Some(hover)
+}
+
+fn module_owner(db: &RootDatabase, file: FileId, package: usize) -> String {
+    let Some(facts) = db.package_facts(package) else {
+        return db
+            .project()
+            .and_then(|project| project.packages.get(package))
+            .map_or_else(String::new, |package| package.name.clone());
+    };
+    let Some(path) = facts.file_module(file) else {
+        return String::new();
+    };
+    if path.segments().is_empty() {
+        return db
+            .project()
+            .and_then(|project| project.packages.get(package))
+            .map_or_else(String::new, |package| package.name.clone());
+    }
+    path.segments()
+        .iter()
+        .map(|segment| db.symbol_name(*segment))
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+fn item_identity(item: &Item) -> Option<(DefKind, seal_symbol::Symbol, Span)> {
+    let (kind, name, span) = match &item.kind {
+        ItemKind::Func(function) => (DefKind::Function, function.name, function.name_span),
+        ItemKind::Const(constant) => (DefKind::Const, constant.name, constant.name_span),
+        ItemKind::Static(stat) => (DefKind::Static, stat.name, stat.name_span),
+        ItemKind::Struct(structure) => (DefKind::Struct, structure.name, structure.name_span),
+        ItemKind::Union(union) => (DefKind::Union, union.name, union.name_span),
+        ItemKind::OpaqueType(opaque) => (DefKind::OpaqueType, opaque.name, opaque.name_span),
+        ItemKind::TypeAlias(alias) => (DefKind::TypeAlias, alias.name, alias.name_span),
+        ItemKind::Enum(enumeration) => (DefKind::Enum, enumeration.name, enumeration.name_span),
+        ItemKind::Trait(trait_decl) => (DefKind::Trait, trait_decl.name, trait_decl.name_span),
+        ItemKind::TraitMethod(method) => (DefKind::TraitMethod, method.name, method.name_span),
+        ItemKind::AssocTypeDecl(associated) => {
+            (DefKind::AssocType, associated.name, associated.name_span)
+        }
+        ItemKind::ExternFunc(function) => {
+            (DefKind::ExternFunction, function.name, function.name_span)
+        }
+        ItemKind::ExternStatic(stat) => (DefKind::ExternStatic, stat.name, stat.name_span),
+        ItemKind::Macro(declaration) => (DefKind::Macro, declaration.name, declaration.name_span),
+        ItemKind::Module(_)
+        | ItemKind::Use(_)
+        | ItemKind::Impl(_)
+        | ItemKind::ExternBlock(_)
+        | ItemKind::MacroCall(_)
+        | ItemKind::Error => return None,
+    };
+    Some((kind, name, span))
+}
+
+fn item_name(item: &Item) -> Option<seal_symbol::Symbol> {
+    item_identity(item).map(|(_, name, _)| name)
+}
+
+fn item_key(ast: &Ast, file: FileId, item: &Item) -> Option<ItemKey> {
+    let (kind, name, _) = item_identity(item)?;
+    let mut ordinal = 0u32;
+    for id in ast.program().items() {
+        let candidate = ast.item(*id);
+        let Some((candidate_kind, candidate_name, _)) = item_identity(candidate) else {
+            continue;
+        };
+        if candidate_kind != kind || candidate_name != name {
+            continue;
+        }
+        if std::ptr::eq(candidate, item) {
+            return Some(ItemKey {
+                file,
+                kind,
+                name,
+                ordinal,
+            });
+        }
+        ordinal += 1;
+    }
+    None
+}
+
+fn nested_item_key(ast: &Ast, file: FileId, item: &Item, kind: DefKind) -> Option<DeclKey> {
+    let name = item_name(item)?;
+    if let Some(member) = member_kind(kind) {
+        return Some(DeclKey::member(
+            file,
+            member,
+            name,
+            member_ordinal(ast, item, member),
+        ));
+    }
+    if !matches!(kind, DefKind::ExternFunction | DefKind::ExternStatic) {
+        return None;
+    }
+    let ordinal = ast
+        .item_arena()
+        .iter()
+        .filter_map(item_identity)
+        .filter(|(candidate_kind, candidate_name, span)| {
+            *candidate_kind == kind && *candidate_name == name && span.lo() < item.span.lo()
+        })
+        .count() as u32;
+    Some(DeclKey::from_item(ItemKey {
+        file,
+        kind,
+        name,
+        ordinal,
+    }))
+}
+
+fn member_kind(kind: DefKind) -> Option<MemberKind> {
+    match kind {
+        DefKind::TraitMethod => Some(MemberKind::TraitMethod),
+        DefKind::AssocType => Some(MemberKind::AssocType),
+        DefKind::Function => Some(MemberKind::ImplMethod),
+        _ => None,
+    }
+}
+
+fn member_ordinal(ast: &Ast, item: &Item, kind: MemberKind) -> u32 {
+    let Some(name) = item_name(item) else {
+        return 0;
+    };
+    let top_level: Vec<seal_ast::ItemId> = ast.program().items().to_vec();
+    let mut ordinal = 0u32;
+    for candidate in ast.item_arena().iter() {
+        if kind == MemberKind::ImplMethod
+            && top_level
+                .iter()
+                .any(|id| std::ptr::eq(ast.item(*id), candidate))
+        {
+            continue;
+        }
+        let Some((candidate_kind, candidate_name, _)) = item_identity(candidate) else {
+            continue;
+        };
+        if candidate_kind == def_kind(kind)
+            && candidate_name == name
+            && candidate.span.lo() < item.span.lo()
+        {
+            ordinal += 1;
+        }
+    }
+    ordinal
+}
+
+fn def_kind(kind: MemberKind) -> DefKind {
+    match kind {
+        MemberKind::Field => DefKind::Field,
+        MemberKind::Variant => DefKind::Variant,
+        MemberKind::TraitMethod => DefKind::TraitMethod,
+        MemberKind::AssocType => DefKind::AssocType,
+        MemberKind::ImplMethod => DefKind::Function,
+    }
+}
+
+fn field_key(ast: &Ast, file: FileId, field: &FieldDecl) -> DeclKey {
+    let ordinal = ast
+        .field_arena()
+        .iter()
+        .filter(|candidate| candidate.name == field.name && candidate.span.lo() < field.span.lo())
+        .count() as u32;
+    DeclKey::member(file, MemberKind::Field, field.name, ordinal)
+}
+
+fn variant_key(ast: &Ast, file: FileId, variant: &VariantDecl) -> DeclKey {
+    let ordinal = ast
+        .variant_arena()
+        .iter()
+        .filter(|candidate| {
+            candidate.name == variant.name && candidate.span.lo() < variant.span.lo()
+        })
+        .count() as u32;
+    DeclKey::member(file, MemberKind::Variant, variant.name, ordinal)
+}
+
+fn field_owner(db: &RootDatabase, ast: &Ast, field: &FieldDecl) -> Option<String> {
+    for id in ast.program().items() {
+        let item = ast.item(*id);
+        match &item.kind {
+            ItemKind::Struct(structure)
+                if structure
+                    .fields
+                    .iter()
+                    .any(|id| std::ptr::eq(ast.field(*id), field)) =>
+            {
+                return Some(db.symbol_name(structure.name).to_owned());
+            }
+            ItemKind::Union(union)
+                if union
+                    .fields
+                    .iter()
+                    .any(|id| std::ptr::eq(ast.field(*id), field)) =>
+            {
+                return Some(db.symbol_name(union.name).to_owned());
+            }
+            ItemKind::Enum(enumeration) => {
+                for variant_id in &enumeration.variants {
+                    let variant = ast.variant(*variant_id);
+                    if let VariantFieldList::Named(fields) = &variant.fields {
+                        if fields.iter().any(|id| std::ptr::eq(ast.field(*id), field)) {
+                            return Some(format!(
+                                "{}::{}",
+                                db.symbol_name(enumeration.name),
+                                db.symbol_name(variant.name)
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn variant_owner(
+    db: &RootDatabase,
+    ast: &Ast,
+    variant: &VariantDecl,
+) -> Option<(String, AstVisibility)> {
+    for id in ast.program().items() {
+        let item = ast.item(*id);
+        if let ItemKind::Enum(enumeration) = &item.kind {
+            if enumeration
+                .variants
+                .iter()
+                .any(|id| std::ptr::eq(ast.variant(*id), variant))
+            {
+                return Some((
+                    db.symbol_name(enumeration.name).to_owned(),
+                    item.modifiers.visibility,
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn nested_owner(db: &RootDatabase, ast: &Ast, text: &str, item: &Item) -> Option<String> {
+    for id in ast.program().items() {
+        let parent = ast.item(*id);
+        match &parent.kind {
+            ItemKind::Trait(trait_decl) => {
+                if trait_decl
+                    .methods
+                    .iter()
+                    .any(|id| std::ptr::eq(ast.item(*id), item))
+                    || trait_decl
+                        .assoc_types
+                        .iter()
+                        .any(|id| std::ptr::eq(ast.item(*id), item))
+                {
+                    return Some(db.symbol_name(trait_decl.name).to_owned());
+                }
+            }
+            ItemKind::Impl(implementation) => {
+                if implementation
+                    .functions
+                    .iter()
+                    .any(|id| std::ptr::eq(ast.item(*id), item))
+                    || implementation
+                        .assoc_types
+                        .iter()
+                        .any(|id| std::ptr::eq(ast.item(*id), item))
+                {
+                    let self_ty = span_text(text, ast.ty(implementation.self_ty).span)
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    return Some(format!("impl {self_ty}"));
+                }
+            }
+            ItemKind::ExternBlock(block)
+                if block
+                    .items
+                    .iter()
+                    .any(|id| std::ptr::eq(ast.item(*id), item)) =>
+            {
+                return Some(format!("extern \"{}\"", db.symbol_name(block.abi)));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn item_cfg(item: &Item) -> Option<seal_ast::CfgExprId> {
+    item.attributes
+        .iter()
+        .find_map(seal_ast::Attribute::cfg_expression)
+        .or(item.modifiers.cfg)
+}
+
+fn attributes(
+    parse: &Parse,
+    text: &str,
+    attributes: &[seal_ast::Attribute],
+    cfg: Option<seal_ast::CfgExprId>,
+) -> Vec<String> {
+    let mut result: Vec<String> = attributes
+        .iter()
+        .filter_map(|attribute| span_text(text, attribute.span))
+        .map(str::trim)
+        .filter(|attribute| !attribute.is_empty() && !attribute.starts_with("@cfg"))
+        .map(str::to_owned)
+        .collect();
+    if let Some(cfg) = cfg {
+        if let Some(snippet) = span_text(text, parse.ast.cfg_expr(cfg).span) {
+            let value = format!("cfg({})", snippet.trim());
+            if !result.iter().any(|entry| entry == &value) {
+                result.push(value);
+            }
+        }
+    }
+    result
+}
+
+fn deprecation(
+    db: &RootDatabase,
+    value: Option<Deprecation>,
+    attributes: &[seal_ast::Attribute],
+) -> Option<HoverDeprecation> {
+    if let Some(value) = value {
+        return Some(HoverDeprecation {
+            since: db.symbol_name(value.since).to_owned(),
+            note: value.note.map(|note| db.symbol_name(note).to_owned()),
+            replacement: value
+                .replacement
+                .map(|replacement| db.symbol_name(replacement).to_owned()),
+        });
+    }
+    let attribute = attributes
+        .iter()
+        .find(|attribute| db.symbol_name(attribute.name) == "deprecated")?;
+    let mut since = String::new();
+    let mut note = None;
+    let mut replacement = None;
+    for argument in &attribute.args.as_ref()?.args {
+        let AttributeArg::Named { name, value, .. } = argument else {
+            continue;
+        };
+        let AttributeValueKind::Literal(Literal::Str(text)) = value.kind else {
+            continue;
+        };
+        let text = db.symbol_name(text).to_owned();
+        match db.symbol_name(*name) {
+            "since" => since = text,
+            "note" => note = Some(text),
+            "replacement" => replacement = Some(text),
+            _ => {}
+        }
+    }
+    (!since.is_empty() || note.is_some() || replacement.is_some()).then_some(HoverDeprecation {
+        since,
+        note,
+        replacement,
+    })
+}
+
+fn item_signature(db: &RootDatabase, parse: &Parse, text: &str, item: &Item) -> String {
+    let mut prefix = String::new();
+    if item.modifiers.has_visibility && allows_visibility(&item.kind) {
+        prefix.push_str(item.modifiers.visibility.as_str());
+        prefix.push(' ');
+    }
+    if let Some(export) = item.modifiers.export {
+        prefix.push_str(&format!("export \"{}\" ", db.symbol_name(export)));
+    }
+    let source = match &item.kind {
+        ItemKind::Func(function) => {
+            let end = parse.ast.block(function.body).span.lo().to_u32();
+            slice(text, item.span.lo().to_u32(), end)
+        }
+        ItemKind::Const(constant) => {
+            let end = parse.ast.expr(constant.init).span.lo().to_u32();
+            slice(text, item.span.lo().to_u32(), end)
+        }
+        ItemKind::Static(stat) => {
+            let end = parse.ast.expr(stat.init).span.lo().to_u32();
+            slice(text, item.span.lo().to_u32(), end)
+        }
+        ItemKind::Struct(_)
+        | ItemKind::Union(_)
+        | ItemKind::Enum(_)
+        | ItemKind::Trait(_)
+        | ItemKind::Impl(_) => header_before_brace(text, item.span),
+        ItemKind::TypeAlias(alias) => {
+            let end = parse.ast.ty(alias.ty).span.lo().to_u32();
+            slice(text, item.span.lo().to_u32(), end)
+        }
+        ItemKind::OpaqueType(_) => slice(text, item.span.lo().to_u32(), item.span.hi().to_u32()),
+        ItemKind::TraitMethod(method) => {
+            let end = method.body.map_or(item.span.hi().to_u32(), |body| {
+                parse.ast.block(body).span.lo().to_u32()
+            });
+            slice(text, item.span.lo().to_u32(), end)
+        }
+        ItemKind::AssocTypeDecl(_) => slice(text, item.span.lo().to_u32(), item.span.hi().to_u32()),
+        ItemKind::ExternFunc(function) => slice(
+            text,
+            function.span.lo().to_u32(),
+            function.span.hi().to_u32(),
+        ),
+        ItemKind::ExternStatic(stat) => {
+            slice(text, stat.span.lo().to_u32(), stat.span.hi().to_u32())
+        }
+        ItemKind::Macro(_) => header_before_brace(text, item.span),
+        ItemKind::Module(_)
+        | ItemKind::Use(_)
+        | ItemKind::ExternBlock(_)
+        | ItemKind::MacroCall(_)
+        | ItemKind::Error => slice(text, item.span.lo().to_u32(), item.span.hi().to_u32()),
+    };
+    format!("{prefix}{}", clean_signature(source))
+}
+
+fn allows_visibility(kind: &ItemKind) -> bool {
+    !matches!(
+        kind,
+        ItemKind::Impl(_)
+            | ItemKind::TraitMethod(_)
+            | ItemKind::AssocTypeDecl(_)
+            | ItemKind::ExternFunc(_)
+            | ItemKind::ExternStatic(_)
+            | ItemKind::ExternBlock(_)
+            | ItemKind::Module(_)
+            | ItemKind::Use(_)
+            | ItemKind::MacroCall(_)
+            | ItemKind::Error
+    )
+}
+
+fn field_signature(text: &str, field: &FieldDecl) -> String {
+    let mut prefix = String::new();
+    if field.visibility != AstVisibility::Private {
+        prefix.push_str(field.visibility.as_str());
+        prefix.push(' ');
+    }
+    format!(
+        "{prefix}{}",
+        clean_signature(span_text(text, field.span).unwrap_or_default())
+    )
+}
+
+fn variant_signature(text: &str, variant: &VariantDecl) -> String {
+    clean_signature(span_text(text, variant.span).unwrap_or_default())
+}
+
+fn item_type(parse: &Parse, text: &str, item: &Item) -> Option<String> {
+    let ty = match &item.kind {
+        ItemKind::Const(constant) => constant.ty,
+        ItemKind::Static(stat) => stat.ty,
+        ItemKind::ExternStatic(stat) => stat.ty,
+        _ => return None,
+    };
+    Some(type_text(parse, text, ty))
+}
+
+fn type_text(parse: &Parse, text: &str, ty: TypeId) -> String {
+    span_text(text, parse.ast.ty(ty).span)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn item_initializer(parse: &Parse, text: &str, item: &Item) -> Option<String> {
+    let expr = match &item.kind {
+        ItemKind::Const(constant) => constant.init,
+        ItemKind::Static(stat) => stat.init,
+        _ => return None,
+    };
+    Some(clean_signature(
+        span_text(text, parse.ast.expr(expr).span).unwrap_or_default(),
+    ))
+}
+
+fn ast_visibility(visibility: AstVisibility) -> Visibility {
+    match visibility {
+        AstVisibility::Private => Visibility::Private,
+        AstVisibility::Internal => Visibility::Internal,
+        AstVisibility::Public => Visibility::Public,
+    }
+}
+
+fn item_mutability(item: &Item) -> bool {
+    matches!(&item.kind, ItemKind::Static(stat) if stat.mutable)
+        || matches!(&item.kind, ItemKind::ExternStatic(stat) if stat.mutable)
+}
+
+fn header_before_brace(text: &str, span: Span) -> &str {
+    let start = span.lo().to_u32();
+    let end = span.hi().to_u32();
+    let source = slice(text, start, end);
+    source.split_once('{').map_or(source, |(header, _)| header)
+}
+
+fn slice(text: &str, start: u32, end: u32) -> &str {
+    let start = start as usize;
+    let end = end as usize;
+    text.get(start..end).unwrap_or_default()
+}
+
+fn span_text(text: &str, span: Span) -> Option<&str> {
+    text.get(span.lo().to_usize()..span.hi().to_usize())
+}
+
+fn clean_signature(source: &str) -> String {
+    let mut value = source.trim();
+    loop {
+        let trimmed = value.trim_end_matches(|character: char| {
+            character.is_whitespace() || character == ';' || character == '=' || character == '{'
+        });
+        if trimmed == value {
+            break;
+        }
+        value = trimmed;
+    }
+    value.trim().to_owned()
+}

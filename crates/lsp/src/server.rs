@@ -66,8 +66,10 @@ const DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_DIAGNOSTIC_TASKS: usize = 4;
 /// The budget of one document-symbols request.
 const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
-/// The budget of one navigation or hover request.
+/// The budget of one navigation request.
 const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
+/// The budget of one hover request.
+const HOVER_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one full semantic-tokens request.
 const TOKEN_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one semantic-token delta request.
@@ -246,6 +248,8 @@ pub(crate) enum TaskOutcome {
         revision: u64,
         /// How many attempts the request has had.
         attempts: u32,
+        /// When the request started, for the status duration.
+        started: Instant,
     },
     /// Diagnostics for a document version.
     Diagnostics {
@@ -398,6 +402,14 @@ struct Server {
     selection_requests: u64,
     /// How long the last selection request took, in milliseconds.
     last_selection_ms: u64,
+    /// Whether the client accepts Markdown hover content.
+    hover_markdown: bool,
+    /// How many hover requests arrived.
+    hover_requests: u64,
+    /// How long the last hover request took, in milliseconds.
+    last_hover_ms: u64,
+    /// How many rendered hover values were truncated.
+    hover_truncations: u64,
     /// How many watched-file notifications arrived.
     watched_batches: u64,
     /// How many watched paths were accepted as Seal sources or manifests.
@@ -539,6 +551,10 @@ impl Server {
             last_folding_ms: 0,
             selection_requests: 0,
             last_selection_ms: 0,
+            hover_markdown: true,
+            hover_requests: 0,
+            last_hover_ms: 0,
+            hover_truncations: 0,
             watched_batches: 0,
             watched_changes: 0,
             watched_reloads: 0,
@@ -793,6 +809,13 @@ impl Server {
         }
         self.config = config;
         self.encoding = negotiate(&params.capabilities);
+        self.hover_markdown = params
+            .capabilities
+            .text_document
+            .as_ref()
+            .and_then(|document| document.hover.as_ref())
+            .and_then(|hover| hover.content_format.as_ref())
+            .is_none_or(|formats| formats.contains(&MarkupKind::Markdown));
         self.pull_diagnostics = params
             .capabilities
             .text_document
@@ -1182,13 +1205,15 @@ impl Server {
                 result,
                 revision,
                 attempts,
+                started,
             } => {
                 let entry = self.in_flight.remove(&id);
+                self.last_hover_ms = started.elapsed().as_millis() as u64;
                 match result {
                     Ok(hover) => self.respond_hover(id, file, hover),
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
+                            let token = CancellationToken::new().with_deadline(HOVER_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_hover(id, file, offset, token, attempts + 1);
@@ -1696,9 +1721,10 @@ impl Server {
         let Some((file, offset)) = self.position(&params.text_document_position_params) else {
             return self.respond(id.clone(), serde_json::Value::Null);
         };
-        let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
+        let token = CancellationToken::new().with_deadline(HOVER_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
+        self.hover_requests += 1;
         self.spawn_hover(id.clone(), file, offset, token, 0);
     }
 
@@ -1836,6 +1862,7 @@ impl Server {
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
+        let started = Instant::now();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
                 snapshot.hover(file, offset, &token)
@@ -1847,6 +1874,7 @@ impl Server {
                     result,
                     revision,
                     attempts,
+                    started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
@@ -2034,13 +2062,22 @@ impl Server {
         }
     }
 
-    fn respond_hover(&self, id: RequestId, file: FileId, hover: Option<Hover>) {
+    fn respond_hover(&mut self, id: RequestId, file: FileId, hover: Option<Hover>) {
         let response = hover.and_then(|hover| {
             let index = self.host.vfs().line_index(file)?;
+            let format = if self.hover_markdown {
+                MarkupKind::Markdown
+            } else {
+                MarkupKind::PlainText
+            };
+            let rendered = convert::render_hover(&hover, &format);
+            if rendered.truncated {
+                self.hover_truncations += 1;
+            }
             Some(LspHover {
                 contents: HoverContents::Markup(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: hover.contents,
+                    kind: format,
+                    value: rendered.value,
                 }),
                 range: Some(convert::range(&index, hover.range, self.encoding)),
             })
@@ -2131,6 +2168,12 @@ impl Server {
             "selection": {
                 "requests": self.selection_requests,
                 "lastMs": self.last_selection_ms,
+            },
+            "hover": {
+                "requests": self.hover_requests,
+                "lastMs": self.last_hover_ms,
+                "truncations": self.hover_truncations,
+                "markdown": self.hover_markdown,
             },
             "watchedFiles": {
                 "batches": self.watched_batches,

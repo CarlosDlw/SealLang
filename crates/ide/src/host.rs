@@ -125,8 +125,8 @@ mod tests {
     use seal_workspace::Workspace;
 
     use crate::{
-        AnalysisHost, CancellationToken, Cancelled, Edition, Namespace, Package, PackageFile,
-        Project, SymbolKind, Visibility,
+        AnalysisHost, CancellationToken, Cancelled, Edition, HoverKind, Namespace, Package,
+        PackageFile, Project, SymbolKind, Visibility,
     };
 
     fn path(value: &str) -> VfsPath {
@@ -551,15 +551,23 @@ mod tests {
         assert_eq!(target.selection_range.start, offset(APP, "Circle"));
 
         let hover = snapshot
-            .hover(main, offset(MAIN, "Circle"), &CancellationToken::new())
+            .hover(app, offset(APP, "Circle"), &CancellationToken::new())
             .expect("analysis succeeds")
             .expect("the variant hovers");
+        assert_eq!(hover.kind, HoverKind::Variant);
         assert!(
-            hover.contents.starts_with("enum variant Shape::Circle"),
+            hover.headline.contains("Shape::Circle"),
             "{}",
-            hover.contents
+            hover.headline
         );
-        assert_eq!(hover.range.start, offset(MAIN, "Circle"));
+        assert!(
+            hover
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text.starts_with("Circle")),
+            "{hover:?}"
+        );
+        assert_eq!(hover.range.start, offset(APP, "Circle"));
     }
 
     #[test]
@@ -583,21 +591,30 @@ mod tests {
 
     #[test]
     fn hover_describes_the_declaration_and_its_docs() {
-        let (host, _, _, main) = navigation_host();
+        let (host, app, _, _) = navigation_host();
         let hover = host
             .snapshot()
-            .hover(main, offset(MAIN, "Point"), &CancellationToken::new())
+            .hover(app, offset(APP, "Point"), &CancellationToken::new())
             .expect("analysis succeeds")
             .expect("the name hovers");
+        assert_eq!(hover.kind, HoverKind::Struct);
         assert!(
-            hover.contents.starts_with("public struct Point"),
-            "{}",
-            hover.contents
+            hover
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text.starts_with("public struct Point")),
+            "{hover:?}"
         );
-        assert!(hover.contents.contains("A point."), "{}", hover.contents);
+        assert!(
+            hover
+                .docs
+                .as_ref()
+                .is_some_and(|docs| docs.markdown.contains("A point.")),
+            "{hover:?}"
+        );
         assert_eq!(
             hover.range,
-            TextRange::new(offset(MAIN, "Point"), offset(MAIN, "Point") + 5)
+            TextRange::new(offset(APP, "Point"), offset(APP, "Point") + 5)
         );
     }
 
@@ -613,7 +630,7 @@ mod tests {
                 .is_none(),
             "a body name is not resolved by the header phase"
         );
-        let whitespace = offset(MAIN, "func");
+        let whitespace = u32::try_from(MAIN.find(' ').expect("a space")).expect("small");
         assert!(
             snapshot
                 .definition(main, whitespace, &CancellationToken::new())
@@ -861,5 +878,346 @@ mod tests {
         let before = host.revision();
         host.set_workspace(Workspace::new());
         assert_eq!(host.revision(), before + 1);
+    }
+
+    const HOVER_APP: &str = "//! Shape docs.\nmodule app;\n/// A point.\npublic struct Point {\n    /// The x coordinate.\n    public x: i32,\n}\npublic enum Shape { Circle }\npublic trait Draw {\n    /// Draws it.\n    func draw(self);\n    /// What draw returns.\n    type Output;\n}\nimpl Point {\n    /// Reads x.\n    func get(self) -> i32 { self.x }\n}\n/// Limit.\npublic const LIMIT: i32 = 3;\npublic static mut COUNT: i32 = 0;\n@deprecated(since: \"0.2.0\", note: \"use newer\")\npublic func old() {}\nfunc hidden() {}\n";
+    const HOVER_MAIN: &str = "module app::main;\nuse app::Point;\nuse app::Shape::Circle;\nuse app::Missing;\nfunc compute(point: Point) -> i32 { point.x }\n";
+    const HOVER_KINDS: &str = "module kinds;\n/// A union.\npublic union Mixed { a: i32 }\n/// An alias.\npublic type Alias = i32;\n/// An opaque handle.\nextern type Handle;\nextern \"c\" {\n    /// A C function.\n    func c_func(value: i32) -> i32;\n    /// A C static.\n    static mut ERRNO: i32;\n}\n/// A macro.\npublic macro make -> item {\n    () => {}\n}\n/// An enum.\npublic enum Choice { A, B(i32) }\n@cfg(feature(\"extra\"))\npublic func gated() {}\n";
+
+    fn hover_fixture() -> (AnalysisHost, FileId, FileId) {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let app = open(&mut host, &path("/ws/hover_app.sl"), HOVER_APP, 1);
+        let main = open(&mut host, &path("/ws/hover_main.sl"), HOVER_MAIN, 1);
+        host.set_project(project(&[app, main]))
+            .expect("the project is valid");
+        (host, app, main)
+    }
+
+    fn hover_at(host: &AnalysisHost, file: FileId, text: &str, needle: &str) -> crate::Hover {
+        host.snapshot()
+            .hover(file, offset(text, needle), &CancellationToken::new())
+            .expect("analysis succeeds")
+            .unwrap_or_else(|| panic!("the subject {needle:?} hovers"))
+    }
+
+    #[test]
+    fn every_declaration_kind_has_a_consistent_schema() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let kinds = open(&mut host, &path("/ws/hover_kinds.sl"), HOVER_KINDS, 1);
+        host.set_project(project(&[kinds]))
+            .expect("the project is valid");
+
+        for (needle, kind) in [
+            ("Mixed", crate::HoverKind::Union),
+            ("Alias", crate::HoverKind::TypeAlias),
+            ("Handle", crate::HoverKind::OpaqueType),
+            ("c_func", crate::HoverKind::Function),
+            ("ERRNO", crate::HoverKind::Static),
+            ("make", crate::HoverKind::Macro),
+            ("Choice", crate::HoverKind::Enum),
+            ("B", crate::HoverKind::Variant),
+            ("a: i32", crate::HoverKind::Field),
+        ] {
+            let hover = hover_at(&host, kinds, HOVER_KINDS, needle);
+            assert_eq!(hover.kind, kind, "{needle}");
+            assert!(
+                matches!(hover.subject, crate::HoverSubject::Declaration(_)),
+                "{needle}"
+            );
+            assert!(
+                hover
+                    .signature
+                    .as_ref()
+                    .is_some_and(|signature| !signature.text.is_empty()),
+                "{needle}"
+            );
+            assert_eq!(
+                hover.facts.first(),
+                Some(&crate::HoverFact::Kind(kind)),
+                "{needle}"
+            );
+            let mut labels = Vec::new();
+            for fact in &hover.facts {
+                let label = match fact {
+                    crate::HoverFact::Kind(_) => "kind",
+                    crate::HoverFact::Type(_) => "type",
+                    crate::HoverFact::Value(_) => "value",
+                    crate::HoverFact::Initializer(_) => "initializer",
+                    crate::HoverFact::Mutability(_) => "mutability",
+                    crate::HoverFact::Visibility(_) => "visibility",
+                    crate::HoverFact::Scope(_) => "scope",
+                    crate::HoverFact::ItemCount(_) => "items",
+                    crate::HoverFact::Alias(_) => "alias",
+                    crate::HoverFact::DefinedIn(_) => "defined-in",
+                    crate::HoverFact::Source(_) => "source",
+                    crate::HoverFact::Deprecated(_) => "deprecated",
+                    crate::HoverFact::Attributes(_) => "attributes",
+                    crate::HoverFact::Origin(_) => "origin",
+                    crate::HoverFact::Generics(_) => "generics",
+                    crate::HoverFact::InferredArguments(_) => "inferred-arguments",
+                    crate::HoverFact::Resolution(_) => "resolution",
+                    crate::HoverFact::Layout(_) => "layout",
+                    crate::HoverFact::ExpandedFrom(_) => "expanded-from",
+                };
+                assert!(
+                    !labels.contains(&label),
+                    "duplicate fact {label} on {needle}"
+                );
+                labels.push(label);
+            }
+            assert!(labels.contains(&"source"), "{needle} has a source");
+            let source = hover
+                .facts
+                .iter()
+                .find_map(|fact| match fact {
+                    crate::HoverFact::Source(value) => Some(value.as_str()),
+                    _ => None,
+                })
+                .expect("the source fact");
+            assert_eq!(source, "hover_kinds.sl", "{needle}");
+        }
+
+        let gated = hover_at(&host, kinds, HOVER_KINDS, "gated");
+        let attributes = gated
+            .facts
+            .iter()
+            .find_map(|fact| match fact {
+                crate::HoverFact::Attributes(values) => Some(values),
+                _ => None,
+            })
+            .expect("the cfg attribute is reported");
+        assert_eq!(
+            attributes
+                .iter()
+                .filter(|attribute| attribute.starts_with("cfg("))
+                .count(),
+            1,
+            "{attributes:?}"
+        );
+        assert!(
+            attributes
+                .iter()
+                .all(|attribute| !attribute.starts_with("@cfg")),
+            "{attributes:?}"
+        );
+    }
+
+    #[test]
+    fn hover_describes_fields_methods_and_associated_types() {
+        let (host, app, _) = hover_fixture();
+        let field = hover_at(&host, app, HOVER_APP, "x: i32");
+        assert_eq!(field.kind, HoverKind::Field);
+        assert!(field.headline.ends_with("Point::x"), "{field:?}");
+        assert!(
+            field
+                .docs
+                .as_ref()
+                .is_some_and(|docs| docs.markdown.contains("x coordinate")),
+            "{field:?}"
+        );
+        assert!(
+            field
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::DefinedIn(owner) if owner == "Point")),
+            "{field:?}"
+        );
+
+        let method = hover_at(&host, app, HOVER_APP, "get");
+        assert_eq!(method.kind, HoverKind::Method);
+        assert!(method.headline.contains("impl Point::get"), "{method:?}");
+        assert!(
+            method
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text.contains("func get(self) -> i32")),
+            "{method:?}"
+        );
+
+        let trait_method = hover_at(&host, app, HOVER_APP, "draw");
+        assert_eq!(trait_method.kind, HoverKind::TraitMethod);
+        assert!(
+            trait_method
+                .docs
+                .as_ref()
+                .is_some_and(|docs| docs.markdown.contains("Draws it")),
+            "{trait_method:?}"
+        );
+
+        let assoc = hover_at(&host, app, HOVER_APP, "Output");
+        assert_eq!(assoc.kind, HoverKind::AssociatedType);
+        assert!(assoc.headline.contains("Draw::Output"), "{assoc:?}");
+    }
+
+    #[test]
+    fn hover_describes_modules_and_lists_only_public_items() {
+        let (host, app, _) = hover_fixture();
+        let module = hover_at(&host, app, HOVER_APP, "app");
+        assert_eq!(module.kind, HoverKind::Module);
+        assert!(
+            module
+                .docs
+                .as_ref()
+                .is_some_and(|docs| docs.markdown.contains("Shape docs")),
+            "{module:?}"
+        );
+        assert!(
+            module
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Visibility(Visibility::Internal))),
+            "{module:?}"
+        );
+        assert!(
+            module
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::ItemCount(count) if *count >= 7)),
+            "{module:?}"
+        );
+        let section = module.sections.first().expect("public items");
+        assert_eq!(section.title, crate::SectionTitle::PublicItems);
+        let labels: Vec<&str> = section
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert!(labels.contains(&"Point"));
+        assert!(labels.contains(&"Shape"));
+        assert!(!labels.contains(&"hidden"));
+    }
+
+    #[test]
+    fn module_hover_caps_the_public_item_list() {
+        let mut text = "module capped;\n".to_owned();
+        for index in 0..25 {
+            text.push_str(&format!("public func item_{index}() {{}}\n"));
+        }
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/hover_capped.sl"), &text, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let module = hover_at(&host, file, &text, "capped");
+        let entries = &module.sections.first().expect("public items").entries;
+        assert_eq!(entries.len(), 21, "{entries:?}");
+        assert_eq!(entries.last().expect("the cap marker").label, "+5 more");
+    }
+
+    #[test]
+    fn hover_distinguishes_resolved_and_unresolved_imports() {
+        let (host, _, main) = hover_fixture();
+        let resolved = hover_at(&host, main, HOVER_MAIN, "Point");
+        assert_eq!(resolved.kind, HoverKind::Import);
+        assert!(
+            resolved.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Resolution(crate::Resolution::Resolved)
+            )),
+            "{resolved:?}"
+        );
+        assert!(
+            resolved
+                .docs
+                .as_ref()
+                .is_some_and(|docs| docs.markdown.contains("A point")),
+            "{resolved:?}"
+        );
+
+        let unresolved = hover_at(&host, main, HOVER_MAIN, "Missing");
+        assert_eq!(unresolved.kind, HoverKind::Import);
+        assert!(
+            unresolved.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Resolution(crate::Resolution::Unresolved)
+            )),
+            "{unresolved:?}"
+        );
+        assert!(unresolved.docs.is_none());
+    }
+
+    #[test]
+    fn hover_documents_keywords_primitives_operators_and_deprecation() {
+        let (host, app, _) = hover_fixture();
+        let keyword = hover_at(&host, app, HOVER_APP, "func");
+        assert_eq!(keyword.kind, HoverKind::Keyword);
+        assert!(keyword.docs.is_some());
+
+        let primitive = hover_at(&host, app, HOVER_APP, "i32");
+        assert_eq!(primitive.kind, HoverKind::LanguageConstruct);
+        assert!(primitive.docs.is_some());
+
+        let operator = hover_at(&host, app, HOVER_APP, "->");
+        assert_eq!(operator.kind, HoverKind::Operator);
+
+        let deprecated = hover_at(&host, app, HOVER_APP, "old");
+        assert_eq!(deprecated.kind, HoverKind::Function);
+        assert!(
+            deprecated.facts.iter().any(|fact| matches!(fact, crate::HoverFact::Deprecated(value) if value.since == "0.2.0" && value.note.as_deref() == Some("use newer"))),
+            "{deprecated:?}"
+        );
+    }
+
+    #[test]
+    fn broken_input_still_hovers_the_parsed_name() {
+        let (host, file, _) = host_with("public struct Broken {\n");
+        let hover = hover_at(&host, file, "public struct Broken {\n", "Broken");
+        assert_eq!(hover.kind, HoverKind::Struct);
+        assert!(hover.headline.contains("Broken"));
+    }
+
+    #[test]
+    fn hover_reports_import_aliases_and_globs() {
+        const ALIAS: &str =
+            "module app::alias;\nuse app::Point as P;\nuse app::*;\nfunc f(p: P) {}\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let app = open(&mut host, &path("/ws/hover_alias_app.sl"), HOVER_APP, 1);
+        let alias = open(&mut host, &path("/ws/hover_alias.sl"), ALIAS, 1);
+        host.set_project(project(&[app, alias]))
+            .expect("the project is valid");
+
+        let aliased = hover_at(&host, alias, ALIAS, "P");
+        assert_eq!(aliased.kind, HoverKind::Import);
+        assert!(
+            aliased
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Alias(alias) if alias == "P")),
+            "{aliased:?}"
+        );
+        assert!(
+            aliased.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Resolution(crate::Resolution::Resolved)
+            )),
+            "{aliased:?}"
+        );
+
+        let glob = hover_at(&host, alias, ALIAS, "*");
+        assert_eq!(glob.kind, HoverKind::Import);
+        assert!(
+            glob.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Resolution(crate::Resolution::Resolved)
+            )),
+            "{glob:?}"
+        );
+        assert!(
+            glob.docs
+                .as_ref()
+                .is_some_and(|docs| docs.markdown.contains("Shape docs")),
+            "{glob:?}"
+        );
+    }
+
+    #[test]
+    fn punctuation_has_no_hover() {
+        let (host, app, _) = hover_fixture();
+        assert!(
+            host.snapshot()
+                .hover(app, offset(HOVER_APP, ";"), &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_none()
+        );
     }
 }

@@ -18,7 +18,7 @@
 //! any text.
 
 use seal_ast::{Ast, Item, ItemKind, PatternKind, TypeKind, UsePath, UseSegment};
-use seal_ide_db::{DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase, Visibility};
+use seal_ide_db::{DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase};
 use seal_span::Span;
 use seal_symbol::Symbol;
 use seal_vfs::{FileId, TextRange};
@@ -65,16 +65,11 @@ pub(crate) enum ResolvedDetail {
     Item {
         /// What the declaration introduces.
         def: DefKind,
-        /// The declared visibility.
-        visibility: Visibility,
     },
     /// A module.
     Module,
-    /// A variant of the enum named by the payload.
-    Variant {
-        /// The enum's name.
-        of: String,
-    },
+    /// A variant of an enum.
+    Variant,
 }
 
 /// One resolved name, with the metadata a hover shows.
@@ -83,8 +78,6 @@ pub(crate) struct Resolved {
     pub(crate) target: NavigationTarget,
     /// What the resolved name denotes.
     pub(crate) detail: ResolvedDetail,
-    /// The documentation comments of the declaration.
-    pub(crate) docs: Option<String>,
     /// The range of the name in the file the request came from.
     pub(crate) selection: TextRange,
 }
@@ -94,7 +87,6 @@ pub(crate) fn resolve(db: &RootDatabase, file: FileId, offset: u32) -> Option<Re
     let project = db.project()?;
     let package = project.package_of_file(file)?;
     let parse = db.parse(file)?;
-    let text = db.text(file)?;
     let offset = offset.min(parse.text_len);
 
     if let Some((name, selection)) = import_name_at(&parse.ast, offset) {
@@ -102,7 +94,7 @@ pub(crate) fn resolve(db: &RootDatabase, file: FileId, offset: u32) -> Option<Re
         let binding = facts.imports(file)?.get(name)?;
         return resolve_import(db, &binding.target, selection);
     }
-    if let Some(resolved) = declaration_at(db, &parse.ast, text, parse.text_len, file, offset) {
+    if let Some(resolved) = declaration_at(db, &parse.ast, parse.text_len, file, offset) {
         return Some(resolved);
     }
     if let Some(resolved) = reference_at(db, package, file, &parse.ast, offset) {
@@ -253,16 +245,8 @@ fn scope_reference(
 /// Resolves the item a stable key names.
 fn item_key_resolved(db: &RootDatabase, key: ItemKey, selection: TextRange) -> Option<Resolved> {
     let parse = db.parse(key.file)?;
-    let text = db.text(key.file)?;
     let item = item_at_key(&parse.ast, &key)?;
-    Some(item_resolved(
-        db,
-        text,
-        key.file,
-        item,
-        selection,
-        parse.text_len,
-    ))
+    Some(item_resolved(db, key.file, item, selection, parse.text_len))
 }
 
 /// Returns the name token at `offset` in any position that uses a name.
@@ -376,7 +360,6 @@ fn reference_name_at(ast: &Ast, offset: u32) -> Option<(Symbol, TextRange)> {
 fn declaration_at(
     db: &RootDatabase,
     ast: &Ast,
-    text: &str,
     text_len: u32,
     file: FileId,
     offset: u32,
@@ -390,7 +373,7 @@ fn declaration_at(
         if !selection.contains(offset) {
             continue;
         }
-        return Some(item_resolved(db, text, file, item, selection, text_len));
+        return Some(item_resolved(db, file, item, selection, text_len));
     }
     None
 }
@@ -398,7 +381,6 @@ fn declaration_at(
 /// Builds the target of a declaration.
 fn item_resolved(
     db: &RootDatabase,
-    text: &str,
     file: FileId,
     item: &Item,
     selection: TextRange,
@@ -413,11 +395,7 @@ fn item_resolved(
             selection_range: span_range(name_span).clamp(text_len),
             kind: def.into(),
         },
-        detail: ResolvedDetail::Item {
-            def,
-            visibility: visibility(item.modifiers.visibility),
-        },
-        docs: docs_of(text, item.docs),
+        detail: ResolvedDetail::Item { def },
         selection,
     }
 }
@@ -460,7 +438,7 @@ pub(crate) fn item_identity(item: &Item) -> Option<(DefKind, Symbol, Span)> {
 /// duplicate and never inserts the later one. Counting declarations of the same
 /// kind and name in source order therefore lands on the exact item, and the
 /// ordinal stays zero for every name a module actually contains.
-fn item_at_key<'a>(ast: &'a Ast, key: &ItemKey) -> Option<&'a Item> {
+pub(crate) fn item_at_key<'a>(ast: &'a Ast, key: &ItemKey) -> Option<&'a Item> {
     let mut ordinal = 0u32;
     for id in ast.program().items() {
         let item = ast.item(*id);
@@ -487,7 +465,6 @@ fn resolve_import(db: &RootDatabase, target: &Imported, selection: TextRange) ->
         }
         Imported::Variant { enum_key, variant } => {
             let parse = db.parse(enum_key.file)?;
-            let text = db.text(enum_key.file)?;
             let item = item_at_key(&parse.ast, enum_key)?;
             let ItemKind::Enum(enumeration) = &item.kind else {
                 return None;
@@ -505,10 +482,7 @@ fn resolve_import(db: &RootDatabase, target: &Imported, selection: TextRange) ->
                     selection_range: span_range(declared.name_span).clamp(parse.text_len),
                     kind: SymbolKind::Enum,
                 },
-                detail: ResolvedDetail::Variant {
-                    of: db.symbol_name(enum_key.name).to_owned(),
-                },
-                docs: docs_of(text, declared.docs),
+                detail: ResolvedDetail::Variant,
                 selection,
             })
         }
@@ -547,7 +521,6 @@ fn module_resolved(
             kind: SymbolKind::Module,
         },
         detail: ResolvedDetail::Module,
-        docs: None,
         selection,
     })
 }
@@ -648,46 +621,6 @@ fn module_at(
         }
     }
     None
-}
-
-/// Returns the documentation comments written above a declaration.
-fn docs_of(text: &str, docs: Option<Span>) -> Option<String> {
-    let docs = docs?;
-    let raw = text.get(docs.lo().to_u32() as usize..docs.hi().to_u32() as usize)?;
-    Some(doc_text(raw))
-}
-
-/// Renders raw doc comments as the text a hover shows.
-fn doc_text(raw: &str) -> String {
-    let block = raw.trim_start().starts_with("/**");
-    let mut lines = Vec::new();
-    for line in raw.lines() {
-        let mut line = line.trim();
-        if block {
-            line = line.strip_prefix("/**").unwrap_or(line);
-            line = line.strip_suffix("*/").unwrap_or(line);
-            line = line.strip_prefix('*').unwrap_or(line);
-        } else {
-            line = line
-                .strip_prefix("///")
-                .or_else(|| line.strip_prefix("//!"))
-                .unwrap_or(line);
-        }
-        lines.push(line.trim().to_owned());
-    }
-    while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
-    lines.join("\n")
-}
-
-/// Maps an AST visibility to the semantic one.
-fn visibility(visibility: seal_ast::Visibility) -> Visibility {
-    match visibility {
-        seal_ast::Visibility::Private => Visibility::Private,
-        seal_ast::Visibility::Internal => Visibility::Internal,
-        seal_ast::Visibility::Public => Visibility::Public,
-    }
 }
 
 /// Converts a compiler span into a file range.

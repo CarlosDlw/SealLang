@@ -6,7 +6,8 @@ use seal_vfs::{FileId, TextRange, Vfs};
 use seal_workspace::Workspace;
 
 use crate::folding::{self, FoldingRange};
-use crate::navigation::{self, Hover, NavigationTarget};
+use crate::hover::{self, Hover};
+use crate::navigation::{self, NavigationTarget};
 use crate::scopes::module_scope;
 use crate::selection;
 use crate::symbols::document_symbols;
@@ -329,7 +330,9 @@ impl Analysis {
         offset: u32,
         cancel: &CancellationToken,
     ) -> Cancellable<Option<Hover>> {
-        self.navigate(cancel, || navigation::hover(&self.db, file, offset))
+        self.navigate(cancel, || {
+            hover::hover(&self.db, &self.workspace, &self.vfs, file, offset)
+        })
     }
 
     fn navigate<T>(

@@ -51,6 +51,8 @@ mod cancel;
 mod diagnostics;
 mod folding;
 mod host;
+mod hover;
+mod language;
 mod lex;
 mod local_scopes;
 mod navigation;
@@ -69,7 +71,12 @@ pub use diagnostics::{
 };
 pub use folding::{FoldingKind, FoldingRange};
 pub use host::AnalysisHost;
-pub use navigation::{Hover, NavigationTarget};
+pub use hover::{
+    ExpansionFact, Hover, HoverAction, HoverActionKind, HoverCode, HoverDeprecation, HoverDocs,
+    HoverEntry, HoverFact, HoverKind, HoverSection, HoverSubject, LayoutFact, Mutability, Origin,
+    Resolution, SectionTitle,
+};
+pub use navigation::NavigationTarget;
 pub use scopes::{ModuleScope, Namespace, ScopeEntry};
 pub use seal_ide_db::{
     Dependency, Edition, Package, PackageFile, Prelude, Project, ProjectError, Visibility,
