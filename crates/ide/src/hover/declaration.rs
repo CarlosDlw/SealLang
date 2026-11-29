@@ -10,7 +10,7 @@ use seal_ast::{
     VariantFieldList, Visibility as AstVisibility,
 };
 use seal_ide_db::{
-    DeclKey, DefKind, Deprecation, ItemKey, MemberKind, Parse, RootDatabase, Visibility,
+    DeclKey, DefKind, Deprecation, ItemFacts, ItemKey, MemberKind, Parse, RootDatabase, Visibility,
 };
 use seal_span::Span;
 use seal_vfs::{FileId, TextRange, Vfs};
@@ -19,8 +19,9 @@ use seal_workspace::Workspace;
 use crate::resolve::{self, Resolved, ResolvedDetail, span_range};
 
 use super::{
-    Hover, HoverAction, HoverCode, HoverDeprecation, HoverDocs, HoverFact, HoverKind, HoverSubject,
-    Mutability, kind_of, origin, source_path,
+    Hover, HoverAction, HoverCode, HoverDeprecation, HoverDocs, HoverEntry, HoverFact, HoverKind,
+    HoverSection, HoverSubject, LayoutFact, Mutability, Origin, SectionTitle, kind_of, origin,
+    source_path,
 };
 
 /// Builds hover for the declaration name at `offset`.
@@ -411,7 +412,306 @@ fn build_found(
             .facts
             .push(HoverFact::Origin(origin(project, package)));
     }
+    if let Some(facts) = semantic_item(db, &key) {
+        apply_semantics(&mut hover, &facts);
+    }
+    hover.facts.sort_by_key(fact_rank);
     Some(hover)
+}
+
+fn semantic_item(db: &RootDatabase, key: &DeclKey) -> Option<ItemFacts> {
+    let package = db.project()?.package_of_file(key.file)?;
+    db.package_semantics(package)?.item(key).cloned()
+}
+
+fn apply_semantics(hover: &mut Hover, facts: &ItemFacts) {
+    if let Some(signature) = &facts.signature {
+        // A declaration whose package cannot resolve every parameter keeps the
+        // syntactic signature: mixing a resolved return type with an error
+        // parameter would describe a different declaration.
+        if !signature.contains("<error>") {
+            hover.signature = Some(HoverCode {
+                language: "seal",
+                text: signature.clone(),
+            });
+        }
+    }
+    if let Some(ty) = &facts.ty {
+        set_fact(hover, HoverFact::Type(ty.clone()));
+    }
+    if let Some(deprecation) = &facts.deprecation {
+        set_fact(
+            hover,
+            HoverFact::Deprecated(HoverDeprecation {
+                since: deprecation.since.clone(),
+                note: deprecation.note.clone(),
+                replacement: deprecation.replacement.clone(),
+            }),
+        );
+    }
+    if let Some(cfg) = &facts.cfg {
+        if !hover
+            .facts
+            .iter()
+            .any(|fact| matches!(fact, HoverFact::Attributes(_)))
+        {
+            set_fact(hover, HoverFact::Attributes(vec![cfg.clone()]));
+        }
+    }
+    if !facts.generics.is_empty() {
+        set_fact(hover, HoverFact::Generics(facts.generics.clone()));
+    }
+    if let Some(layout) = facts.layout {
+        set_fact(
+            hover,
+            HoverFact::Layout(LayoutFact {
+                size: layout.size,
+                align: layout.align,
+            }),
+        );
+    }
+    if !matches!(
+        hover.kind,
+        HoverKind::Struct | HoverKind::Union | HoverKind::Enum | HoverKind::Trait | HoverKind::Impl
+    ) {
+        return;
+    }
+    let mut fields = Vec::new();
+    let mut variants = Vec::new();
+    let mut methods = Vec::new();
+    let mut assoc = Vec::new();
+    let mut hidden_fields = 0;
+    let mut hidden_variants = 0;
+    let mut hidden_methods = 0;
+    let mut hidden_assoc = 0;
+    for member in &facts.members {
+        let entry = HoverEntry {
+            label: member_label(member),
+            kind: Some(member_hover_kind(member.kind)),
+            visibility: Some(member.visibility),
+        };
+        match member.kind {
+            MemberKind::Field if fields.len() < MAX_MEMBER_ITEMS => fields.push(entry),
+            MemberKind::Field => hidden_fields += 1,
+            MemberKind::Variant if variants.len() < MAX_MEMBER_ITEMS => variants.push(entry),
+            MemberKind::Variant => hidden_variants += 1,
+            MemberKind::TraitMethod | MemberKind::ImplMethod
+                if methods.len() < MAX_MEMBER_ITEMS =>
+            {
+                methods.push(entry);
+            }
+            MemberKind::TraitMethod | MemberKind::ImplMethod => hidden_methods += 1,
+            MemberKind::AssocType if assoc.len() < MAX_MEMBER_ITEMS => assoc.push(entry),
+            MemberKind::AssocType => hidden_assoc += 1,
+        }
+    }
+    push_section(hover, SectionTitle::Fields, fields, hidden_fields);
+    push_section(hover, SectionTitle::Variants, variants, hidden_variants);
+    push_section(hover, SectionTitle::Methods, methods, hidden_methods);
+    push_section(hover, SectionTitle::AssociatedTypes, assoc, hidden_assoc);
+    if !facts.traits.is_empty() {
+        let entries = facts
+            .traits
+            .iter()
+            .take(MAX_MEMBER_ITEMS)
+            .map(|name| HoverEntry {
+                label: name.clone(),
+                kind: Some(HoverKind::Trait),
+                visibility: None,
+            })
+            .collect();
+        let hidden = facts.traits.len().saturating_sub(MAX_MEMBER_ITEMS);
+        push_section(hover, SectionTitle::TraitImplementations, entries, hidden);
+    }
+}
+
+const MAX_MEMBER_ITEMS: usize = 20;
+
+fn push_section(
+    hover: &mut Hover,
+    title: SectionTitle,
+    mut entries: Vec<HoverEntry>,
+    hidden: usize,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    if hidden > 0 {
+        entries.push(HoverEntry {
+            label: format!("+{hidden} more"),
+            kind: None,
+            visibility: None,
+        });
+    }
+    hover.sections.push(HoverSection { title, entries });
+}
+
+fn member_label(member: &seal_ide_db::MemberFacts) -> String {
+    if let Some(signature) = &member.signature {
+        if !signature.contains("<error>") {
+            return signature.clone();
+        }
+    }
+    match &member.ty {
+        Some(ty) => format!("{}: {ty}", member.name),
+        None => member.name.clone(),
+    }
+}
+
+fn member_hover_kind(kind: MemberKind) -> HoverKind {
+    match kind {
+        MemberKind::Field => HoverKind::Field,
+        MemberKind::Variant => HoverKind::Variant,
+        MemberKind::TraitMethod => HoverKind::TraitMethod,
+        MemberKind::AssocType => HoverKind::AssociatedType,
+        MemberKind::ImplMethod => HoverKind::Method,
+    }
+}
+
+fn set_fact(hover: &mut Hover, fact: HoverFact) {
+    let rank = fact_rank(&fact);
+    if let Some(position) = hover
+        .facts
+        .iter()
+        .position(|current| fact_rank(current) == rank)
+    {
+        hover.facts[position] = fact;
+    } else {
+        hover.facts.push(fact);
+    }
+}
+
+fn fact_rank(fact: &HoverFact) -> usize {
+    match fact {
+        HoverFact::Kind(_) => 0,
+        HoverFact::Type(_) => 1,
+        HoverFact::Value(_) => 2,
+        HoverFact::Initializer(_) => 3,
+        HoverFact::Mutability(_) => 4,
+        HoverFact::Visibility(_) => 5,
+        HoverFact::Scope(_) => 6,
+        HoverFact::ItemCount(_) => 7,
+        HoverFact::Alias(_) => 8,
+        HoverFact::DefinedIn(_) => 9,
+        HoverFact::Source(_) => 10,
+        HoverFact::Deprecated(_) => 11,
+        HoverFact::Attributes(_) => 12,
+        HoverFact::Origin(_) => 13,
+        HoverFact::Generics(_) => 14,
+        HoverFact::InferredArguments(_) => 15,
+        HoverFact::Resolution(_) => 16,
+        HoverFact::Layout(_) => 17,
+        HoverFact::ExpandedFrom(_) => 18,
+    }
+}
+
+pub(crate) fn semantic_member_hover(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    file: FileId,
+    offset: u32,
+) -> Option<Hover> {
+    let snapshot = db.semantic_snapshot(file)?;
+    if let Some(method) = snapshot.file.method_at(offset) {
+        let mut hover = match method.target {
+            Some(target) => hover_at_key(db, workspace, vfs, target, method.range)
+                .unwrap_or_else(|| synthetic_method_hover(method)),
+            None => synthetic_method_hover(method),
+        };
+        if let Some(receiver) = &method.receiver {
+            set_fact(&mut hover, HoverFact::Type(receiver.clone()));
+        }
+        if !method.substitutions.is_empty() {
+            set_fact(
+                &mut hover,
+                HoverFact::InferredArguments(method.substitutions.clone()),
+            );
+        }
+        set_fact(
+            &mut hover,
+            HoverFact::Origin(match method.origin {
+                seal_ide_db::Origin::Workspace => Origin::Workspace,
+                seal_ide_db::Origin::Dependency => Origin::Dependency,
+                seal_ide_db::Origin::Stdlib => Origin::Stdlib,
+                seal_ide_db::Origin::Intrinsic => Origin::Intrinsic,
+            }),
+        );
+        hover.facts.sort_by_key(fact_rank);
+        return Some(hover);
+    }
+    if let Some(field) = snapshot.file.field_at(offset) {
+        return hover_at_key(db, workspace, vfs, field.target, field.range);
+    }
+    if let Some(variant) = snapshot.file.variant_at(offset) {
+        return hover_at_key(db, workspace, vfs, variant.target, variant.range);
+    }
+    if let Some(call) = snapshot.file.call_at(offset) {
+        let mut hover = hover_at_key(db, workspace, vfs, call.target, call.range)?;
+        if !call.substitutions.is_empty() {
+            set_fact(
+                &mut hover,
+                HoverFact::InferredArguments(call.substitutions.clone()),
+            );
+        }
+        set_fact(
+            &mut hover,
+            HoverFact::Origin(match call.origin {
+                seal_ide_db::Origin::Workspace => Origin::Workspace,
+                seal_ide_db::Origin::Dependency => Origin::Dependency,
+                seal_ide_db::Origin::Stdlib => Origin::Stdlib,
+                seal_ide_db::Origin::Intrinsic => Origin::Intrinsic,
+            }),
+        );
+        hover.facts.sort_by_key(fact_rank);
+        return Some(hover);
+    }
+    None
+}
+
+fn synthetic_method_hover(method: &seal_ide_db::MethodFacts) -> Hover {
+    Hover {
+        range: method.range,
+        subject: HoverSubject::Expression,
+        kind: HoverKind::Method,
+        headline: method.name.clone(),
+        signature: method_signature(method),
+        docs: None,
+        facts: vec![HoverFact::Kind(HoverKind::Method)],
+        sections: Vec::new(),
+        actions: Vec::new(),
+        truncated: false,
+    }
+}
+
+fn method_signature(method: &seal_ide_db::MethodFacts) -> Option<HoverCode> {
+    let mut parameters = Vec::new();
+    if let Some(receiver) = &method.receiver {
+        parameters.push(format!("self: {receiver}"));
+    }
+    parameters.extend(method.arguments.iter().cloned());
+    let parameters = parameters.join(", ");
+    let ret = method
+        .return_ty
+        .as_ref()
+        .map_or(String::new(), |ret| format!(" -> {ret}"));
+    Some(HoverCode {
+        language: "seal",
+        text: format!("func {}({parameters}){ret}", method.name),
+    })
+}
+
+fn hover_at_key(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    key: DeclKey,
+    selection: TextRange,
+) -> Option<Hover> {
+    let parse = db.parse(key.file)?;
+    let text = db.text(key.file)?;
+    let found = find_decl_by_key(db, &parse.ast, key.file, text, &key)?;
+    build_found(db, workspace, vfs, key.file, text, found, selection)
 }
 
 fn module_owner(db: &RootDatabase, file: FileId, package: usize) -> String {

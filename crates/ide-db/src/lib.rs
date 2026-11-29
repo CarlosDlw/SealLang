@@ -93,7 +93,9 @@ pub use project::{Dependency, Package, PackageFile, Prelude, Project, ProjectErr
 pub use seal_def::{DefKind, Deprecation, Visibility};
 pub use seal_version::Edition;
 pub use semantic::{
-    DeclKey, DeclKind, Declaration, FileBodyDiagnostics, FileImports, HeaderDiagnostics,
-    HeaderFacts, Import, Imported, ItemKey, LocatedDiagnostic, MemberKind, ModuleFacts, ModuleRef,
-    ModuleScope, Namespace,
+    CallFacts, DeclKey, DeclKind, Declaration, DeprecationFacts, FieldFacts, FileBodyDiagnostics,
+    FileImports, FileSemantics, HeaderDiagnostics, HeaderFacts, Import, Imported, ItemFacts,
+    ItemKey, LayoutFacts, LocatedDiagnostic, MemberFacts, MemberKind, MethodFacts, ModuleFacts,
+    ModuleRef, ModuleScope, Namespace, Origin, PackageSemantics, SemanticCache, SemanticCacheStats,
+    SemanticSnapshot, VariantFacts,
 };

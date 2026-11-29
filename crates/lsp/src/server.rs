@@ -410,6 +410,8 @@ struct Server {
     last_hover_ms: u64,
     /// How many rendered hover values were truncated.
     hover_truncations: u64,
+    /// Whether the last hover request exhausted its deadline.
+    last_hover_deadline: bool,
     /// How many watched-file notifications arrived.
     watched_batches: u64,
     /// How many watched paths were accepted as Seal sources or manifests.
@@ -555,6 +557,7 @@ impl Server {
             hover_requests: 0,
             last_hover_ms: 0,
             hover_truncations: 0,
+            last_hover_deadline: false,
             watched_batches: 0,
             watched_changes: 0,
             watched_reloads: 0,
@@ -1209,8 +1212,14 @@ impl Server {
             } => {
                 let entry = self.in_flight.remove(&id);
                 self.last_hover_ms = started.elapsed().as_millis() as u64;
+                self.last_hover_deadline = entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.token.deadline_expired());
                 match result {
-                    Ok(hover) => self.respond_hover(id, file, hover),
+                    Ok(hover) => {
+                        self.last_hover_deadline = false;
+                        self.respond_hover(id, file, hover);
+                    }
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new().with_deadline(HOVER_DEADLINE);
@@ -2117,6 +2126,7 @@ impl Server {
                     primary.map_or(0, |package| package.files.len()),
                 )
             });
+        let cache = self.host.snapshot().semantic_cache_stats();
         let payload = serde_json::json!({
             "server": "seal-lsp",
             "version": env!("CARGO_PKG_VERSION"),
@@ -2174,6 +2184,13 @@ impl Server {
                 "lastMs": self.last_hover_ms,
                 "truncations": self.hover_truncations,
                 "markdown": self.hover_markdown,
+                "cacheHits": cache.hits,
+                "deadlineExpired": self.last_hover_deadline,
+            },
+            "semanticCache": {
+                "files": cache.files,
+                "packages": cache.packages,
+                "bytes": cache.bytes,
             },
             "watchedFiles": {
                 "batches": self.watched_batches,

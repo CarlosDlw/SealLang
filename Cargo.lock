@@ -2043,6 +2043,7 @@ dependencies = [
  "seal-diagnostics",
  "seal-hir",
  "seal-index",
+ "seal-layout",
  "seal-lexer",
  "seal-parser",
  "seal-span",

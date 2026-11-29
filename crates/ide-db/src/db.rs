@@ -7,7 +7,10 @@ use seal_symbol::{Interner, Symbol};
 use seal_vfs::FileId;
 
 use crate::project::{Project, ProjectError};
-use crate::semantic::{FileBodyDiagnostics, HeaderDiagnostics, HeaderFacts};
+use crate::semantic::{
+    FileBodyDiagnostics, HeaderDiagnostics, HeaderFacts, PackageSemantics, SemanticCache,
+    SemanticCacheStats, SemanticSnapshot, file_semantics_query, package_semantics_query,
+};
 use crate::{Parse, compiler};
 
 /// Returns the span-space id of a VFS file.
@@ -93,6 +96,7 @@ pub struct RootDatabase {
     files: HashMap<FileId, FileText>,
     project: Option<ProjectModel>,
     symbols: Arc<Interner>,
+    cache: Arc<SemanticCache>,
 }
 
 #[salsa::db]
@@ -137,6 +141,9 @@ impl RootDatabase {
     pub fn set_file_text(&mut self, file: FileId, text: Arc<str>) -> bool {
         match self.files.get(&file).copied() {
             Some(input) => {
+                if input.text(self).as_ref() != text.as_ref() {
+                    self.cache = Arc::new(SemanticCache::new());
+                }
                 input
                     .set_text(self)
                     .with_durability(Durability::LOW)
@@ -148,6 +155,7 @@ impl RootDatabase {
                     .durability(Durability::LOW)
                     .new(self);
                 self.files.insert(file, input);
+                self.cache = Arc::new(SemanticCache::new());
                 true
             }
         }
@@ -158,7 +166,11 @@ impl RootDatabase {
     /// The input stays in salsa's storage until it is reclaimed, but no query
     /// can reach it through this database.
     pub fn remove_file(&mut self, file: FileId) -> bool {
-        self.files.remove(&file).is_some()
+        let removed = self.files.remove(&file).is_some();
+        if removed {
+            self.cache = Arc::new(SemanticCache::new());
+        }
+        removed
     }
 
     /// Returns `true` when the file has an input.
@@ -214,6 +226,7 @@ impl RootDatabase {
                     .set_model(self)
                     .with_durability(Durability::MEDIUM)
                     .to(Arc::new(project));
+                self.cache = Arc::new(SemanticCache::new());
                 Ok(true)
             }
             None => {
@@ -221,6 +234,7 @@ impl RootDatabase {
                     .durability(Durability::MEDIUM)
                     .new(self);
                 self.project = Some(input);
+                self.cache = Arc::new(SemanticCache::new());
                 Ok(true)
             }
         }
@@ -257,6 +271,49 @@ impl RootDatabase {
             .diagnostics
             .is_complete()
             .then(|| Arc::clone(&package.diagnostics))
+    }
+
+    /// Returns the compact semantic snapshot of `file`.
+    ///
+    /// The snapshot is built from one lowering and one declaration check, with
+    /// only the requested file's bodies checked. It contains no compiler arena
+    /// identity. `None` means the file is outside the project or its package is
+    /// missing an input.
+    pub fn semantic_snapshot(&self, file: FileId) -> Option<Arc<SemanticSnapshot>> {
+        let project = self.project_input()?;
+        let _ = self.project()?.package_of_file(file)?;
+        let input = self.files.get(&file).copied()?;
+        if let Some(cached) = self.cache.file(file) {
+            return Some(cached);
+        }
+        let value = file_semantics_query(self, project, input).clone();
+        if !value.package.is_complete() {
+            return None;
+        }
+        self.cache.insert_file(file, Arc::clone(&value));
+        Some(value)
+    }
+
+    /// Returns the size and hit count of the revision-bound semantic cache.
+    pub fn semantic_cache_stats(&self) -> SemanticCacheStats {
+        self.cache.stats()
+    }
+
+    /// Returns the compact package facts for a cross-package target.
+    pub fn package_semantics(&self, package: usize) -> Option<Arc<PackageSemantics>> {
+        let project = self.project_input()?;
+        if package >= self.project()?.packages.len() {
+            return None;
+        }
+        if let Some(cached) = self.cache.package(package) {
+            return Some(cached);
+        }
+        let value = package_semantics_query(self, project, package as u32).clone();
+        if !value.is_complete() {
+            return None;
+        }
+        self.cache.insert_package(package, Arc::clone(&value));
+        Some(value)
     }
 
     /// Returns the body and type-checking diagnostics of `file`.

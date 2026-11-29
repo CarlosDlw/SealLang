@@ -527,3 +527,45 @@ fn a_body_edit_keeps_the_diagnostics_equal() {
     let after = db.header_diagnostics(0).expect("the package lowers");
     assert_eq!(before, after);
 }
+
+#[test]
+fn compact_semantic_values_are_send_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<crate::SemanticSnapshot>();
+    assert_send_sync::<crate::PackageSemantics>();
+    assert_send_sync::<crate::FileSemantics>();
+}
+
+#[test]
+fn a_snapshot_records_members_methods_and_calls() {
+    let text = "module app;\n\
+        public struct Point { public x: i32 }\n\
+        public enum Kind { A }\n\
+        impl Point { public func get(self: *Self) -> i32 { (*self).x } }\n\
+        public func compute(point: *Point) -> i32 { point.get() + point.x }\n\
+        public func kind() -> Kind { Kind::A }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+    let fields = snapshot.file.fields();
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    assert!(fields.iter().all(|field| field.owner == "Point"));
+    assert!(fields.iter().all(|field| field.ty == "i32"));
+    let methods = snapshot.file.methods();
+    assert_eq!(methods.len(), 1, "{methods:?}");
+    assert_eq!(methods[0].name, "get");
+    assert_eq!(methods[0].receiver.as_deref(), Some("*Point"));
+    let target = methods[0].target.expect("the method has a declaration");
+    assert!(
+        snapshot
+            .package
+            .item(&target)
+            .is_some_and(|facts| facts.signature.as_deref().is_some()),
+        "the member key resolves in the package"
+    );
+    let variants = snapshot.file.variants();
+    assert_eq!(variants.len(), 1, "{variants:?}");
+    assert_eq!(variants[0].name, "A");
+    assert!(snapshot.package.item(&variants[0].target).is_some());
+}

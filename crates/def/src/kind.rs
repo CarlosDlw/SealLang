@@ -1,7 +1,7 @@
 //! The kinds of definition.
 
 /// What a definition introduces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DefKind {
     /// A function item.
     Function,

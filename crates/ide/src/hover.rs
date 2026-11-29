@@ -244,6 +244,8 @@ pub enum Origin {
     Dependency,
     /// The standard library.
     Stdlib,
+    /// A compiler-provided intrinsic.
+    Intrinsic,
 }
 
 impl Origin {
@@ -253,6 +255,7 @@ impl Origin {
             Self::Workspace => "workspace",
             Self::Dependency => "dependency",
             Self::Stdlib => "stdlib",
+            Self::Intrinsic => "intrinsic",
         }
     }
 }
@@ -317,6 +320,16 @@ pub struct HoverSection {
 pub enum SectionTitle {
     /// A module's declared public items.
     PublicItems,
+    /// Fields of an aggregate.
+    Fields,
+    /// Variants of an enum.
+    Variants,
+    /// Methods of a type or trait.
+    Methods,
+    /// Trait implementations of a type.
+    TraitImplementations,
+    /// Associated types of a trait or implementation.
+    AssociatedTypes,
 }
 
 impl SectionTitle {
@@ -324,6 +337,11 @@ impl SectionTitle {
     pub const fn label(self) -> &'static str {
         match self {
             Self::PublicItems => "Public items",
+            Self::Fields => "Fields",
+            Self::Variants => "Variants",
+            Self::Methods => "Methods",
+            Self::TraitImplementations => "Trait implementations",
+            Self::AssociatedTypes => "Associated types",
         }
     }
 }
@@ -390,6 +408,9 @@ pub(crate) fn hover(
         return Some(hover);
     }
     if let Some(hover) = module_hover_at(db, workspace, vfs, file, &parse, offset) {
+        return Some(hover);
+    }
+    if let Some(hover) = declaration::semantic_member_hover(db, workspace, vfs, file, offset) {
         return Some(hover);
     }
     if let Some(resolved) = resolve::resolve(db, file, offset) {

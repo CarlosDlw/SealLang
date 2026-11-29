@@ -15,9 +15,11 @@
 //! the crate documentation for the decision (D-G2.7).
 
 mod bodies;
+mod cache;
 mod declaration;
 mod diagnostics;
 mod facts;
+mod snapshot;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,11 +37,17 @@ use crate::project::Project;
 
 pub use bodies::FileBodyDiagnostics;
 pub(crate) use bodies::file_body_diagnostics;
+pub use cache::{SemanticCache, SemanticCacheStats};
 pub use declaration::{
     DeclKey, DeclKind, Declaration, ItemKey, MemberKind, ModuleScope, Namespace,
 };
 pub use diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
 pub use facts::{FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
+pub use snapshot::{
+    CallFacts, DeprecationFacts, FieldFacts, FileSemantics, ItemFacts, LayoutFacts, MemberFacts,
+    MethodFacts, Origin, PackageSemantics, SemanticSnapshot, VariantFacts,
+};
+pub(crate) use snapshot::{file_semantics_query, package_semantics_query};
 
 use facts::SpanFiles;
 

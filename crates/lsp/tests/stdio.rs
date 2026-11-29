@@ -448,6 +448,22 @@ fn hover_negotiates_plaintext_and_reports_status() {
     let status = client.request(4, "seal/status", json!({}));
     assert_eq!(status["result"]["hover"]["requests"], 2, "{status}");
     assert_eq!(status["result"]["hover"]["markdown"], false, "{status}");
+    assert_eq!(
+        status["result"]["hover"]["deadlineExpired"], false,
+        "{status}"
+    );
+    assert!(
+        status["result"]["hover"]["cacheHits"]
+            .as_u64()
+            .is_some_and(|hits| hits >= 1),
+        "{status}"
+    );
+    assert!(
+        status["result"]["semanticCache"]["files"]
+            .as_u64()
+            .is_some_and(|files| files >= 1),
+        "{status}"
+    );
 
     let shutdown = client.request(5, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());

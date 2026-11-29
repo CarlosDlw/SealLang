@@ -270,7 +270,7 @@ pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool
 /// created the declarations. The ordinal counts same-named declarations of one
 /// kind in one file, so an unrelated insertion moves no key. Keys are collected
 /// for every package: an import of a dependency's item still needs one.
-fn collect_keys(hir: &Hir, files: &SpanFiles) -> HashMap<DefId, ItemKey> {
+pub(crate) fn collect_keys(hir: &Hir, files: &SpanFiles) -> HashMap<DefId, ItemKey> {
     let mut declared = HashSet::new();
     for (_, scope) in hir.module_scopes() {
         for namespace in NAMESPACES {

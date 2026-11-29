@@ -571,6 +571,35 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_path_and_an_imported_variant_name_the_same_declaration() {
+        let (host, app, main) = hover_fixture();
+        let snapshot = host.snapshot();
+        let imported = snapshot
+            .definition(
+                main,
+                offset(HOVER_MAIN, "Circle"),
+                &CancellationToken::new(),
+            )
+            .expect("analysis succeeds")
+            .expect("the imported variant resolves");
+        let body = u32::try_from(HOVER_MAIN.rfind("Circle").expect("the variant path"))
+            .expect("the text is small");
+        let hover = snapshot
+            .hover(main, body, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the variant path hovers");
+        assert_eq!(imported.file, app);
+        assert_eq!(hover.kind, HoverKind::Variant);
+        assert!(
+            matches!(
+                &hover.subject,
+                crate::HoverSubject::Declaration(key) if key.file == app
+            ),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
     fn a_duplicate_declaration_resolves_to_the_kept_one() {
         const DUP: &str = "module app;\npublic func twice() {}\npublic func twice() {}\n";
         const USE: &str = "use app::twice;\n";
@@ -843,6 +872,31 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_package_keeps_the_syntactic_hover_and_omits_semantics() {
+        let (mut host, file) = semantic_host();
+        let missing = path("/ws/semantic_missing.sl");
+        let extra = open(&mut host, &missing, "func extra() {}\n", 1);
+        let mut model = project(&[file, extra]);
+        model.packages[0].files[1].primary = false;
+        host.set_project(model).expect("the project is valid");
+        let mut batch = ChangeBatch::new();
+        batch.push(Change::CloseOverlay { path: missing });
+        let change = host.vfs().apply(&batch);
+        host.apply_vfs_change(&change);
+
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "Point"));
+        assert_eq!(hover.kind, HoverKind::Struct);
+        assert!(
+            !hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Layout(_))),
+            "{hover:?}"
+        );
+        assert_eq!(host.snapshot().semantic_cache_stats().files, 0);
+    }
+
+    #[test]
     fn an_incomplete_package_has_no_body_diagnostics() {
         let (mut host, file, _) = host_with("func main() {}\n");
         let missing = path("/ws/missing.sl");
@@ -881,7 +935,7 @@ mod tests {
     }
 
     const HOVER_APP: &str = "//! Shape docs.\nmodule app;\n/// A point.\npublic struct Point {\n    /// The x coordinate.\n    public x: i32,\n}\npublic enum Shape { Circle }\npublic trait Draw {\n    /// Draws it.\n    func draw(self);\n    /// What draw returns.\n    type Output;\n}\nimpl Point {\n    /// Reads x.\n    func get(self) -> i32 { self.x }\n}\n/// Limit.\npublic const LIMIT: i32 = 3;\npublic static mut COUNT: i32 = 0;\n@deprecated(since: \"0.2.0\", note: \"use newer\")\npublic func old() {}\nfunc hidden() {}\n";
-    const HOVER_MAIN: &str = "module app::main;\nuse app::Point;\nuse app::Shape::Circle;\nuse app::Missing;\nfunc compute(point: Point) -> i32 { point.x }\n";
+    const HOVER_MAIN: &str = "module app::main;\nuse app::Point;\nuse app::Shape;\nuse app::Shape::Circle;\nuse app::Missing;\nfunc compute(point: Point) -> i32 { point.x }\nfunc shape() -> Shape { Shape::Circle }\n";
     const HOVER_KINDS: &str = "module kinds;\n/// A union.\npublic union Mixed { a: i32 }\n/// An alias.\npublic type Alias = i32;\n/// An opaque handle.\nextern type Handle;\nextern \"c\" {\n    /// A C function.\n    func c_func(value: i32) -> i32;\n    /// A C static.\n    static mut ERRNO: i32;\n}\n/// A macro.\npublic macro make -> item {\n    () => {}\n}\n/// An enum.\npublic enum Choice { A, B(i32) }\n@cfg(feature(\"extra\"))\npublic func gated() {}\n";
 
     fn hover_fixture() -> (AnalysisHost, FileId, FileId) {
@@ -976,6 +1030,15 @@ mod tests {
                 .expect("the source fact");
             assert_eq!(source, "hover_kinds.sl", "{needle}");
         }
+
+        let mixed = hover_at(&host, kinds, HOVER_KINDS, "Mixed");
+        assert!(
+            mixed
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Layout(layout) if layout.size == 4)),
+            "{mixed:?}"
+        );
 
         let gated = hover_at(&host, kinds, HOVER_KINDS, "gated");
         let attributes = gated
@@ -1105,6 +1168,31 @@ mod tests {
     }
 
     #[test]
+    fn type_hover_caps_the_method_list() {
+        let mut text = "module capped;\npublic struct Many {}\nimpl Many {\n".to_owned();
+        for index in 0..25 {
+            text.push_str(&format!("public func method_{index}(self: *Self) {{}}\n"));
+        }
+        text.push_str("}\n");
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/type_capped.sl"), &text, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let many = hover_at(&host, file, &text, "Many");
+        let methods = many
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::Methods)
+            .expect("methods");
+        assert_eq!(methods.entries.len(), 21, "{methods:?}");
+        assert_eq!(
+            methods.entries.last().expect("the cap marker").label,
+            "+5 more"
+        );
+    }
+
+    #[test]
     fn hover_distinguishes_resolved_and_unresolved_imports() {
         let (host, _, main) = hover_fixture();
         let resolved = hover_at(&host, main, HOVER_MAIN, "Point");
@@ -1208,6 +1296,339 @@ mod tests {
                 .is_some_and(|docs| docs.markdown.contains("Shape docs")),
             "{glob:?}"
         );
+    }
+
+    const SEMANTIC_APP: &str = "module app;\n\
+        /// A point.\n\
+        public struct Point {\n\
+            /// The x coordinate.\n\
+            @deprecated(since: \"0.2.0\", note: \"use another field\")\n\
+            public x: i32,\n\
+        }\n\
+        public struct Generic<T> { public value: T }\n\
+        public enum Kind { A, B(i32) }\n\
+        public func x() -> i32 { 0 }\n\
+        public trait Draw {\n\
+            public func draw(self: *Self) -> i32;\n\
+            public func label(self: *Self) -> i32 { 7 }\n\
+        }\n\
+        impl Point {\n\
+            public func get(self: *Self) -> i32 { (*self).x }\n\
+            public func echo<T>(self: *Self, value: T) -> T { value }\n\
+        }\n\
+        impl Draw for Point {\n\
+            public func draw(self: *Point) -> i32 { 1 }\n\
+        }\n\
+        public func compute(point: *Point) -> i32 {\n\
+            point.get() + point.x\n\
+        }\n\
+        public func generic(point: *Point) -> i32 {\n\
+            point.echo(1)\n\
+        }\n\
+        public func concrete(point: *Point) -> i32 { point.draw() }\n\
+        public func bound<T: Draw>(value: *T) -> i32 { value.draw() }\n\
+        public func default_bound<T: Draw>(value: *T) -> i32 { value.label() }\n\
+        public func dynamic(dyn_value: *dyn Draw) -> i32 { dyn_value.draw() }\n\
+        public func length(text: *str) -> usize { text.len() }\n\
+        public func identity<T>(value: T) -> T { value }\n\
+        public func call() -> i32 { identity(1) }\n\
+        public func kind() -> Kind { Kind::A }\n";
+
+    fn semantic_host() -> (AnalysisHost, FileId) {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let app = open(&mut host, &path("/ws/semantic.sl"), SEMANTIC_APP, 1);
+        host.set_project(project(&[app]))
+            .expect("the project is valid");
+        (host, app)
+    }
+
+    fn hover_at_offset(host: &AnalysisHost, file: FileId, offset: u32) -> crate::Hover {
+        host.snapshot()
+            .hover(file, offset, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the subject hovers")
+    }
+
+    #[test]
+    fn a_field_access_resolves_the_field_not_a_same_named_function() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.x") + 6);
+        assert_eq!(hover.kind, HoverKind::Field);
+        assert!(hover.headline.ends_with("Point::x"), "{hover:?}");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "i32")),
+            "{hover:?}"
+        );
+        assert!(
+            hover
+                .docs
+                .as_ref()
+                .is_some_and(|docs| docs.markdown.contains("x coordinate")),
+            "{hover:?}"
+        );
+        assert!(
+            hover.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Deprecated(value) if value.since == "0.2.0"
+            )),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn a_method_access_resolves_the_impl_method_and_receiver() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.get") + 6);
+        assert_eq!(hover.kind, HoverKind::Method);
+        assert!(hover.headline.contains("impl Point::get"), "{hover:?}");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "*Point")),
+            "{hover:?}"
+        );
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Origin(crate::Origin::Workspace))),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn trait_impls_defaults_bounds_and_dynamic_calls_resolve() {
+        let (host, file) = semantic_host();
+        let implementation = hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.draw()") + 6);
+        assert_eq!(implementation.kind, HoverKind::Method);
+        assert!(
+            implementation.headline.contains("Point::draw"),
+            "{implementation:?}"
+        );
+        assert!(
+            implementation
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Origin(crate::Origin::Workspace))),
+            "{implementation:?}"
+        );
+
+        let bound = hover_at_offset(&host, file, offset(SEMANTIC_APP, "value.draw()") + 6);
+        assert_eq!(bound.kind, HoverKind::TraitMethod);
+        assert!(bound.headline.contains("Draw::draw"), "{bound:?}");
+
+        let default = hover_at_offset(&host, file, offset(SEMANTIC_APP, "value.label()") + 6);
+        assert_eq!(default.kind, HoverKind::TraitMethod);
+        assert!(default.headline.contains("Draw::label"), "{default:?}");
+
+        let dynamic = hover_at_offset(&host, file, offset(SEMANTIC_APP, "dyn_value.draw()") + 10);
+        assert_eq!(dynamic.kind, HoverKind::TraitMethod);
+        assert!(dynamic.headline.contains("Draw::draw"), "{dynamic:?}");
+    }
+
+    #[test]
+    fn an_intrinsic_call_reports_the_intrinsic_origin() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "text.len()") + 5);
+        assert_eq!(hover.kind, HoverKind::Method);
+        assert_eq!(hover.headline, "len");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Origin(crate::Origin::Intrinsic))),
+            "{hover:?}"
+        );
+        assert!(
+            hover
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text.contains("func len(")),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn a_generic_call_reports_the_inferred_arguments() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "identity(1)"));
+        assert_eq!(hover.kind, HoverKind::Function);
+        assert!(
+            hover.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::InferredArguments(arguments) if arguments == &["i32"]
+            )),
+            "{hover:?}"
+        );
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Generics(values) if values == &["T"])),
+            "{hover:?}"
+        );
+        assert!(
+            hover
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text.contains("identity<T>")),
+            "{hover:?}"
+        );
+
+        let bound = hover_at_offset(&host, file, offset(SEMANTIC_APP, "func bound") + 5);
+        assert_eq!(bound.kind, HoverKind::Function);
+        assert!(
+            bound.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Generics(values) if values == &["T: Draw"]
+            )),
+            "{bound:?}"
+        );
+    }
+
+    #[test]
+    fn a_generic_method_call_reports_the_concrete_receiver_and_substitutions() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.echo(1)") + 6);
+        assert_eq!(hover.kind, HoverKind::Method);
+        assert!(
+            hover.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Type(ty) if ty == "*Point"
+            )),
+            "{hover:?}"
+        );
+        assert!(
+            hover.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::InferredArguments(arguments) if arguments == &["i32"]
+            )),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn a_type_hover_lists_fields_methods_traits_and_layout() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "Point"));
+        assert_eq!(hover.kind, HoverKind::Struct);
+        assert!(
+            hover.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Layout(layout) if layout.size == 4 && layout.align == 4
+            )),
+            "{hover:?}"
+        );
+        let titles: Vec<crate::SectionTitle> =
+            hover.sections.iter().map(|section| section.title).collect();
+        assert!(titles.contains(&crate::SectionTitle::Fields), "{titles:?}");
+        assert!(titles.contains(&crate::SectionTitle::Methods), "{titles:?}");
+        assert!(
+            titles.contains(&crate::SectionTitle::TraitImplementations),
+            "{titles:?}"
+        );
+        let methods = hover
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::Methods)
+            .expect("methods");
+        assert!(
+            methods
+                .entries
+                .iter()
+                .any(|entry| entry.label.contains("echo")),
+            "{methods:?}"
+        );
+    }
+
+    #[test]
+    fn a_generic_type_has_no_layout_and_a_variant_path_hovers_the_variant() {
+        let (host, file) = semantic_host();
+        let generic = hover_at_offset(&host, file, offset(SEMANTIC_APP, "Generic"));
+        assert_eq!(generic.kind, HoverKind::Struct);
+        assert!(
+            !generic
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Layout(_))),
+            "{generic:?}"
+        );
+
+        let variant = hover_at_offset(&host, file, offset(SEMANTIC_APP, "Kind::A") + 6);
+        assert_eq!(variant.kind, HoverKind::Variant);
+        assert!(variant.headline.contains("Kind::A"), "{variant:?}");
+    }
+
+    #[test]
+    fn an_unrelated_edit_keeps_the_visible_field_hover() {
+        let (mut host, file) = semantic_host();
+        let before = hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.x") + 6);
+        let edited = SEMANTIC_APP.replace(
+            "public func x() -> i32 { 0 }",
+            "public func x() -> i32 { 1 }",
+        );
+        open(&mut host, &path("/ws/semantic.sl"), &edited, 2);
+        let after = hover_at_offset(&host, file, offset(&edited, "point.x") + 6);
+        assert_eq!(before.kind, after.kind);
+        assert_eq!(before.headline, after.headline);
+        assert_eq!(before.docs, after.docs);
+        assert!(
+            after
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "i32")),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn an_edit_rebuilds_the_semantic_snapshot() {
+        let (mut host, file) = semantic_host();
+        let before = hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.x") + 6);
+        assert!(
+            before
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "i32"))
+        );
+        let edited = SEMANTIC_APP.replace("public x: i32", "public x: u64");
+        open(&mut host, &path("/ws/semantic.sl"), &edited, 2);
+        let after = hover_at_offset(&host, file, offset(&edited, "point.x") + 6);
+        assert!(
+            after
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "u64")),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn the_semantic_cache_is_revision_bound_and_counts_hits() {
+        let (mut host, file) = semantic_host();
+        let snapshot = host.snapshot();
+        assert_eq!(snapshot.semantic_cache_stats().hits, 0);
+        drop(snapshot);
+        hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.x") + 6);
+        let first = host.snapshot().semantic_cache_stats();
+        assert!(first.files > 0, "{first:?}");
+        assert!(first.bytes > 0, "{first:?}");
+        hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.x") + 6);
+        let second = host.snapshot().semantic_cache_stats();
+        assert!(second.hits >= 1, "{second:?}");
+        open(
+            &mut host,
+            &path("/ws/semantic.sl"),
+            &SEMANTIC_APP.replace("7", "8"),
+            2,
+        );
+        let fresh = host.snapshot().semantic_cache_stats();
+        assert_eq!(fresh.files, 0, "{fresh:?}");
+        assert_eq!(fresh.hits, 0, "{fresh:?}");
     }
 
     #[test]

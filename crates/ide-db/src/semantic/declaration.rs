@@ -38,7 +38,7 @@ pub struct ItemKey {
 }
 
 /// What kind of member a declaration introduces inside another declaration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MemberKind {
     /// A named struct, union, or variant field.
     Field,
@@ -66,7 +66,7 @@ impl MemberKind {
 }
 
 /// The kind of declaration a [`DeclKey`] names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DeclKind {
     /// A module-level declaration.
     Item(DefKind),
@@ -93,7 +93,7 @@ impl DeclKind {
 /// the file is part of the identity and a name is unique enough to locate the
 /// declaration for hover. A later semantic snapshot can add the owner without
 /// invalidating this key because the ordinal remains the same.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeclKey {
     /// The file that declares the item or member.
     pub file: FileId,

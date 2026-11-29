@@ -37,8 +37,8 @@ primitives, `true`/`false`, and operators have static language documentation.
 The server negotiates `textDocument.hover.contentFormat`, falls back to
 plaintext when Markdown is not offered, removes inline HTML, drops unsafe
 Markdown links, and caps the result at 100 KiB with a closed fence. Hover runs
-under its own 100 ms deadline and reports request, duration, truncation, and
-format counters in `seal/status`.
+under its own 100 ms deadline and reports request, duration, truncation,
+format, cache-hit, deadline, and semantic-cache counters in `seal/status`.
 
 ### Disk changes and project reloads
 

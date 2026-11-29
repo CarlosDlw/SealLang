@@ -1,7 +1,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use seal_ide_db::{Diagnostic, Parse, RootDatabase};
+use seal_ide_db::{Diagnostic, Parse, RootDatabase, SemanticCacheStats};
 use seal_vfs::{FileId, TextRange, Vfs};
 use seal_workspace::Workspace;
 
@@ -53,6 +53,11 @@ impl Analysis {
     /// Returns the workspace model.
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
+    }
+
+    /// Returns the size and hit count of this revision's semantic cache.
+    pub fn semantic_cache_stats(&self) -> SemanticCacheStats {
+        self.db.semantic_cache_stats()
     }
 
     /// Returns the effective text of a file.
