@@ -288,6 +288,81 @@ fn serves_symbols_diagnostics_and_status_over_stdio() {
 }
 
 #[test]
+fn navigation_follows_an_import_and_hovers_it() {
+    let scratch = Scratch::new("navigation");
+    scratch.file(
+        "app.sl",
+        "module app;\n/// A point.\npublic struct Point { x: i32 }\n",
+    );
+    scratch.file("main.sl", "use app::Point;\nfunc main() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    let initialize = client.initialize_at(1, &scratch.uri());
+    let capabilities = &initialize["result"]["capabilities"];
+    assert_eq!(capabilities["definitionProvider"], json!(true));
+    assert_eq!(capabilities["declarationProvider"], json!(true));
+    assert_eq!(capabilities["typeDefinitionProvider"], json!(true));
+    assert_eq!(capabilities["hoverProvider"], json!(true));
+    client.notify("initialized", json!({}));
+
+    // `Point` in `use app::Point;` is at line 0, character 9.
+    let position = json!({ "line": 0, "character": 9 });
+
+    for (id, method) in [
+        (2, "textDocument/definition"),
+        (3, "textDocument/declaration"),
+        (4, "textDocument/typeDefinition"),
+    ] {
+        let response = client.request(
+            id,
+            method,
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": position.clone(),
+            }),
+        );
+        let location = &response["result"];
+        let uri = location["uri"].as_str().expect("a location URI");
+        assert!(uri.ends_with("/app.sl"), "{method}: {location}");
+        assert_eq!(
+            location["range"]["start"]["line"], 2,
+            "{method}: {location}"
+        );
+    }
+
+    let hover = client.request(
+        5,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": position.clone(),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("markdown contents");
+    assert!(value.contains("public struct Point"), "{value}");
+    assert!(value.contains("A point."), "{value}");
+    assert_eq!(hover["result"]["range"]["start"]["line"], 0);
+
+    let unanswered = client.request(
+        6,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": {"line": 1, "character": 0},
+        }),
+    );
+    assert!(unanswered["result"].is_null(), "{unanswered}");
+
+    let shutdown = client.request(7, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
 fn initialization_loads_the_workspace_sources() {
     let scratch = Scratch::new("workspace");
     scratch.file("main.sl", "module app;\nfunc main() {}\n");
@@ -357,7 +432,7 @@ fn protocol_errors_and_bad_input_do_not_kill_the_server() {
     let duplicate = client.request(3, "initialize", json!({"capabilities": {}}));
     assert_eq!(duplicate["error"]["code"], -32600);
 
-    let unknown = client.request(4, "textDocument/hover", json!({}));
+    let unknown = client.request(4, "textDocument/rename", json!({}));
     assert_eq!(unknown["error"]["code"], -32601);
 
     let invalid_params = client.request(5, "textDocument/documentSymbol", json!({}));

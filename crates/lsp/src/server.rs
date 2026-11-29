@@ -18,11 +18,13 @@ use std::time::{Duration, Instant};
 use lsp_types::{
     CancelParams, DidChangeTextDocumentParams, DidChangeWorkspaceFoldersParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    DocumentSymbolParams, DocumentSymbolResponse, InitializeParams, InitializeResult,
-    NumberOrString, PublishDiagnosticsParams, ServerInfo, Uri,
+    DocumentSymbolParams, DocumentSymbolResponse, GotoDefinitionParams, Hover as LspHover,
+    HoverContents, HoverParams, InitializeParams, InitializeResult, Location, MarkupContent,
+    MarkupKind, NumberOrString, PublishDiagnosticsParams, ServerInfo, Uri,
 };
 use seal_ide::{
-    AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol,
+    AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol, Hover,
+    NavigationTarget,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -47,6 +49,8 @@ const DIAGNOSTIC_DEBOUNCE: Duration = Duration::from_millis(250);
 const DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(30);
 /// The budget of one document-symbols request.
 const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
+/// The budget of one navigation or hover request.
+const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
 
 /// A message for the main loop.
 pub(crate) enum Event {
@@ -56,6 +60,14 @@ pub(crate) enum Event {
     TaskFinished(TaskOutcome),
     /// The client closed the stream.
     ReaderClosed,
+}
+
+/// The navigation request a task serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NavigationFeature {
+    Definition,
+    Declaration,
+    TypeDefinition,
 }
 
 /// The result of one pool task.
@@ -70,6 +82,38 @@ pub(crate) enum TaskOutcome {
         vfs: Arc<Vfs>,
         /// The feature result.
         result: Cancellable<Vec<DocumentSymbol>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+    },
+    /// A definition-like request for one position.
+    Navigation {
+        /// The request being answered.
+        id: RequestId,
+        /// Which navigation feature the request asked for.
+        feature: NavigationFeature,
+        /// The file the request names.
+        file: FileId,
+        /// The byte offset the request names.
+        offset: u32,
+        /// The feature result.
+        result: Cancellable<Option<NavigationTarget>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+    },
+    /// A hover request for one position.
+    Hover {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the request names.
+        file: FileId,
+        /// The byte offset the request names.
+        offset: u32,
+        /// The feature result.
+        result: Cancellable<Option<Hover>>,
         /// The revision the task started from.
         revision: u64,
         /// How many attempts the request has had.
@@ -328,6 +372,16 @@ impl Server {
                 self.respond(id.clone(), serde_json::Value::Null);
             }
             "textDocument/documentSymbol" => self.document_symbols(id, params),
+            "textDocument/definition" => {
+                self.navigation_request(id, params, NavigationFeature::Definition)
+            }
+            "textDocument/declaration" => {
+                self.navigation_request(id, params, NavigationFeature::Declaration)
+            }
+            "textDocument/typeDefinition" => {
+                self.navigation_request(id, params, NavigationFeature::TypeDefinition)
+            }
+            "textDocument/hover" => self.hover_request(id, params),
             "seal/status" => self.status(id),
             other => self.respond_error(
                 id,
@@ -492,11 +546,7 @@ impl Server {
                 match result {
                     Ok(symbols) => self.respond_symbols(id, file, &vfs, symbols),
                     Err(reason @ Cancelled::Stale) => {
-                        let retry = attempts == 0
-                            && entry
-                                .as_ref()
-                                .is_some_and(|entry| !entry.token.is_cancelled())
-                            && self.host.revision() > revision;
+                        let retry = self.should_retry(entry.as_ref(), attempts, revision);
                         if retry {
                             let token = CancellationToken::new().with_deadline(SYMBOL_DEADLINE);
                             self.in_flight.insert(
@@ -512,6 +562,61 @@ impl Server {
                     }
                     Err(Cancelled::Requested) => {
                         self.respond_cancelled(&id, Cancelled::Requested);
+                    }
+                }
+            }
+            TaskOutcome::Navigation {
+                id,
+                feature,
+                file,
+                offset,
+                result,
+                revision,
+                attempts,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                match result {
+                    Ok(target) => self.respond_navigation(id, target),
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
+                            self.in_flight.insert(
+                                id.clone(),
+                                InFlight {
+                                    token: token.clone(),
+                                },
+                            );
+                            self.spawn_navigation(id, feature, file, offset, token, attempts + 1);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
+                }
+            }
+            TaskOutcome::Hover {
+                id,
+                file,
+                offset,
+                result,
+                revision,
+                attempts,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                match result {
+                    Ok(hover) => self.respond_hover(id, file, hover),
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
+                            self.in_flight.insert(
+                                id.clone(),
+                                InFlight {
+                                    token: token.clone(),
+                                },
+                            );
+                            self.spawn_hover(id, file, offset, token, attempts + 1);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
                     }
                 }
             }
@@ -556,6 +661,187 @@ impl Server {
 
     fn respond_empty_symbols(&self, id: &RequestId) {
         self.respond(id.clone(), DocumentSymbolResponse::Nested(Vec::new()));
+    }
+
+    /// Returns whether a stale request should run again on the current revision.
+    ///
+    /// Only the first attempt retries, only when the client did not cancel it,
+    /// and only when the host moved past the revision the task started from.
+    fn should_retry(&self, entry: Option<&InFlight>, attempts: u32, revision: u64) -> bool {
+        attempts == 0
+            && entry.is_some_and(|entry| !entry.token.is_cancelled())
+            && self.host.revision() > revision
+    }
+
+    fn navigation_request(
+        &mut self,
+        id: &RequestId,
+        params: Option<Box<RawValue>>,
+        feature: NavigationFeature,
+    ) {
+        let params: GotoDefinitionParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let Some((file, offset)) = self.position(&params.text_document_position_params) else {
+            return self.respond(id.clone(), serde_json::Value::Null);
+        };
+        let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
+        self.in_flight.insert(
+            id.clone(),
+            InFlight {
+                token: token.clone(),
+            },
+        );
+        self.spawn_navigation(id.clone(), feature, file, offset, token, 0);
+    }
+
+    fn hover_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: HoverParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let Some((file, offset)) = self.position(&params.text_document_position_params) else {
+            return self.respond(id.clone(), serde_json::Value::Null);
+        };
+        let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
+        self.in_flight.insert(
+            id.clone(),
+            InFlight {
+                token: token.clone(),
+            },
+        );
+        self.spawn_hover(id.clone(), file, offset, token, 0);
+    }
+
+    /// Maps a protocol position to a file and a byte offset.
+    fn position(&self, params: &lsp_types::TextDocumentPositionParams) -> Option<(FileId, u32)> {
+        let path = VfsPath::from_uri(params.text_document.uri.as_str()).ok()?;
+        let file = self.host.vfs().file_id(&path)?;
+        let index = self.host.vfs().line_index(file)?;
+        Some((
+            file,
+            index.offset(
+                params.position.line,
+                params.position.character,
+                self.encoding,
+            ),
+        ))
+    }
+
+    fn spawn_navigation(
+        &mut self,
+        id: RequestId,
+        feature: NavigationFeature,
+        file: FileId,
+        offset: u32,
+        token: CancellationToken,
+        attempts: u32,
+    ) {
+        let snapshot = self.host.snapshot();
+        let revision = snapshot.revision();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| match feature {
+                NavigationFeature::Definition => snapshot.definition(file, offset, &token),
+                NavigationFeature::Declaration => snapshot.declaration(file, offset, &token),
+                NavigationFeature::TypeDefinition => snapshot.type_definition(file, offset, &token),
+            })) {
+                Ok(result) => TaskOutcome::Navigation {
+                    id: task_id,
+                    feature,
+                    file,
+                    offset,
+                    result,
+                    revision,
+                    attempts,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    fn spawn_hover(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        offset: u32,
+        token: CancellationToken,
+        attempts: u32,
+    ) {
+        let snapshot = self.host.snapshot();
+        let revision = snapshot.revision();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                snapshot.hover(file, offset, &token)
+            })) {
+                Ok(result) => TaskOutcome::Hover {
+                    id: task_id,
+                    file,
+                    offset,
+                    result,
+                    revision,
+                    attempts,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    fn respond_navigation(&self, id: RequestId, target: Option<NavigationTarget>) {
+        let location = target.and_then(|target| {
+            let path = self.host.vfs().path(target.file)?;
+            let uri = uri_of(path)?;
+            let index = self.host.vfs().line_index(target.file)?;
+            Some(Location::new(
+                uri,
+                convert::range(&index, target.range, self.encoding),
+            ))
+        });
+        match location {
+            Some(location) => self.respond(id, location),
+            None => self.respond(id, serde_json::Value::Null),
+        }
+    }
+
+    fn respond_hover(&self, id: RequestId, file: FileId, hover: Option<Hover>) {
+        let response = hover.and_then(|hover| {
+            let index = self.host.vfs().line_index(file)?;
+            Some(LspHover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: hover.contents,
+                }),
+                range: Some(convert::range(&index, hover.range, self.encoding)),
+            })
+        });
+        match response {
+            Some(hover) => self.respond(id, hover),
+            None => self.respond(id, serde_json::Value::Null),
+        }
     }
 
     fn status(&self, id: &RequestId) {

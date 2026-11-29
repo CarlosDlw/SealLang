@@ -121,7 +121,7 @@ impl AnalysisHost {
 mod tests {
     use std::sync::Arc;
 
-    use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
+    use seal_vfs::{Change, ChangeBatch, FileId, TextRange, Vfs, VfsPath};
     use seal_workspace::Workspace;
 
     use crate::{
@@ -437,6 +437,223 @@ mod tests {
                 .header_diagnostics(file, &CancellationToken::new())
                 .expect("analysis succeeds")
                 .is_empty()
+        );
+    }
+
+    const APP: &str = "module app;\n/// A point.\npublic struct Point { x: i32 }\npublic enum Shape { Circle }\npublic func origin() -> Point { Point { x: 0 } }\n";
+    const UTIL: &str = "module app::util;\npublic func helper() {}\n";
+    const MAIN: &str = "module app::main;\nuse app::Point;\nuse app::origin;\nuse app::util;\nuse app::Shape::Circle;\nfunc compute(point: Point) -> i32 { point.x }\n";
+
+    fn offset(text: &str, needle: &str) -> u32 {
+        u32::try_from(text.find(needle).expect("the needle is present")).expect("the text is small")
+    }
+
+    fn navigation_host() -> (AnalysisHost, FileId, FileId, FileId) {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let app = open(&mut host, &path("/ws/app.sl"), APP, 1);
+        let util = open(&mut host, &path("/ws/util.sl"), UTIL, 1);
+        let main = open(&mut host, &path("/ws/main.sl"), MAIN, 1);
+        host.set_project(project(&[app, util, main]))
+            .expect("the project is valid");
+        (host, app, util, main)
+    }
+
+    #[test]
+    fn definition_follows_an_import_to_its_declaration() {
+        let (host, app, _, main) = navigation_host();
+        let target = host
+            .snapshot()
+            .definition(main, offset(MAIN, "Point"), &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the import resolves");
+        assert_eq!(target.file, app);
+        assert_eq!(target.name, "Point");
+        assert_eq!(target.kind, SymbolKind::Struct);
+        let name = offset(APP, "Point");
+        assert_eq!(target.selection_range, TextRange::new(name, name + 5));
+        assert!(target.range.start <= name && target.range.end >= name + 5);
+    }
+
+    #[test]
+    fn a_declaration_navigates_to_itself() {
+        let (host, app, _, _) = navigation_host();
+        let target = host
+            .snapshot()
+            .definition(app, offset(APP, "Point"), &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the declaration is its own target");
+        assert_eq!(target.file, app);
+        assert_eq!(target.name, "Point");
+    }
+
+    #[test]
+    fn declaration_and_type_definition_answer_a_type_import() {
+        let (host, app, _, main) = navigation_host();
+        let snapshot = host.snapshot();
+        let point = offset(MAIN, "Point");
+        let declaration = snapshot
+            .declaration(main, point, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the declaration answers");
+        assert_eq!(declaration.file, app);
+        assert!(
+            snapshot
+                .type_definition(main, point, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_some()
+        );
+        assert!(
+            snapshot
+                .type_definition(main, offset(MAIN, "origin"), &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_none(),
+            "a function has no header-level type"
+        );
+        assert!(
+            snapshot
+                .type_definition(main, offset(MAIN, "util"), &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn definition_reaches_a_module_declaration() {
+        let (host, _, util, main) = navigation_host();
+        let target = host
+            .snapshot()
+            .definition(main, offset(MAIN, "util"), &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the module import resolves");
+        assert_eq!(target.file, util);
+        assert_eq!(target.name, "app::util");
+        let start = offset(UTIL, "app::util");
+        assert_eq!(
+            target.selection_range,
+            TextRange::new(
+                start,
+                start + u32::try_from("app::util".len()).expect("small")
+            )
+        );
+    }
+
+    #[test]
+    fn definition_reaches_an_enum_variant() {
+        let (host, app, _, main) = navigation_host();
+        let snapshot = host.snapshot();
+        let target = snapshot
+            .definition(main, offset(MAIN, "Circle"), &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the variant import resolves");
+        assert_eq!(target.file, app);
+        assert_eq!(target.name, "Circle");
+        assert_eq!(target.selection_range.start, offset(APP, "Circle"));
+
+        let hover = snapshot
+            .hover(main, offset(MAIN, "Circle"), &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the variant hovers");
+        assert!(
+            hover.contents.starts_with("enum variant Shape::Circle"),
+            "{}",
+            hover.contents
+        );
+        assert_eq!(hover.range.start, offset(MAIN, "Circle"));
+    }
+
+    #[test]
+    fn a_duplicate_declaration_resolves_to_the_kept_one() {
+        const DUP: &str = "module app;\npublic func twice() {}\npublic func twice() {}\n";
+        const USE: &str = "use app::twice;\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let app = open(&mut host, &path("/ws/dup.sl"), DUP, 1);
+        let main = open(&mut host, &path("/ws/dup_main.sl"), USE, 1);
+        host.set_project(project(&[app, main]))
+            .expect("the project is valid");
+        let target = host
+            .snapshot()
+            .definition(main, offset(USE, "twice"), &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the import resolves");
+        let first = u32::try_from(DUP.find("twice").expect("the kept declaration"))
+            .expect("the text is small");
+        assert_eq!(target.selection_range.start, first);
+    }
+
+    #[test]
+    fn hover_describes_the_declaration_and_its_docs() {
+        let (host, _, _, main) = navigation_host();
+        let hover = host
+            .snapshot()
+            .hover(main, offset(MAIN, "Point"), &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the name hovers");
+        assert!(
+            hover.contents.starts_with("public struct Point"),
+            "{}",
+            hover.contents
+        );
+        assert!(hover.contents.contains("A point."), "{}", hover.contents);
+        assert_eq!(
+            hover.range,
+            TextRange::new(offset(MAIN, "Point"), offset(MAIN, "Point") + 5)
+        );
+    }
+
+    #[test]
+    fn unbound_positions_answer_nothing() {
+        let (host, _, _, main) = navigation_host();
+        let snapshot = host.snapshot();
+        let body = offset(MAIN, "point.x");
+        assert!(
+            snapshot
+                .definition(main, body, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_none(),
+            "a body name is not resolved by the header phase"
+        );
+        let whitespace = offset(MAIN, "func");
+        assert!(
+            snapshot
+                .definition(main, whitespace, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_none()
+        );
+        assert!(
+            snapshot
+                .hover(main, whitespace, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_file_outside_the_project_answers_nothing() {
+        let (host, outside, _) = host_with("func standalone() {}\n");
+        assert!(
+            host.snapshot()
+                .definition(
+                    outside,
+                    offset("func standalone() {}\n", "standalone"),
+                    &CancellationToken::new()
+                )
+                .expect("analysis succeeds")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_cancelled_navigation_request_is_an_answer() {
+        let (host, _, _, main) = navigation_host();
+        let token = CancellationToken::new();
+        token.cancel();
+        assert_eq!(
+            host.snapshot().definition(main, 0, &token),
+            Err(Cancelled::Requested)
+        );
+        assert_eq!(
+            host.snapshot().hover(main, 0, &token),
+            Err(Cancelled::Requested)
         );
     }
 

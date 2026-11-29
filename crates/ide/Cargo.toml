@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 seal-ast.workspace = true
 seal-ide-db.workspace = true
+seal-span.workspace = true
+seal-symbol.workspace = true
 seal-vfs.workspace = true
 seal-workspace.workspace = true
 salsa.workspace = true

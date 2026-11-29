@@ -5,6 +5,7 @@ use seal_ide_db::{Diagnostic, Parse, RootDatabase};
 use seal_vfs::{FileId, Vfs};
 use seal_workspace::Workspace;
 
+use crate::navigation::{self, Hover, NavigationTarget};
 use crate::scopes::module_scope;
 use crate::symbols::document_symbols;
 use crate::{Cancellable, CancellationToken, Cancelled, DocumentSymbol, ModuleScope};
@@ -140,6 +141,70 @@ impl Analysis {
             };
             self.check(cancel)?;
             Ok(diagnostics.for_file(file).cloned().collect())
+        })
+    }
+
+    /// Resolves the name at `offset` to its declaration.
+    ///
+    /// Only names the header phase binds answer: a declaration's own name, an
+    /// import's local name, and a module declaration. A use inside a body is
+    /// not resolved yet, so `None` there is an honest answer, not a failure.
+    pub fn definition(
+        &self,
+        file: FileId,
+        offset: u32,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<NavigationTarget>> {
+        self.navigate(cancel, || navigation::definition(&self.db, file, offset))
+    }
+
+    /// Resolves the name at `offset` to the item that declares it.
+    ///
+    /// Declaration and definition coincide until traits and implementations
+    /// distinguish them; both answer the same target today.
+    pub fn declaration(
+        &self,
+        file: FileId,
+        offset: u32,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<NavigationTarget>> {
+        self.navigate(cancel, || navigation::declaration(&self.db, file, offset))
+    }
+
+    /// Resolves the name at `offset` to the declaration of its type.
+    ///
+    /// A name that denotes a type answers itself; a value or function name has
+    /// no header-level type, so the answer is `None`.
+    pub fn type_definition(
+        &self,
+        file: FileId,
+        offset: u32,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<NavigationTarget>> {
+        self.navigate(cancel, || {
+            navigation::type_definition(&self.db, file, offset)
+        })
+    }
+
+    /// Returns the hover information of the name at `offset`.
+    pub fn hover(
+        &self,
+        file: FileId,
+        offset: u32,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<Hover>> {
+        self.navigate(cancel, || navigation::hover(&self.db, file, offset))
+    }
+
+    fn navigate<T>(
+        &self,
+        cancel: &CancellationToken,
+        feature: impl FnOnce() -> Option<T>,
+    ) -> Cancellable<Option<T>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            self.check(cancel)?;
+            Ok(feature())
         })
     }
 

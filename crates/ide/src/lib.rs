@@ -1,10 +1,10 @@
 //! Editor-facing analysis for the Seal language server.
 //!
 //! This crate turns byte offsets and syntax trees into plain data an editor can
-//! consume: document symbols, diagnostics, and (in later milestones) hover,
-//! navigation, completion, and refactoring. It never knows the wire protocol:
-//! every type here is a plain value with public fields, and the protocol crate
-//! converts it to `lsp-types`.
+//! consume: document symbols, diagnostics, hover, definition, declaration, and
+//! type definition, and (in later milestones) completion and refactoring. It
+//! never knows the wire protocol: every type here is a plain value with public
+//! fields, and the protocol crate converts it to `lsp-types`.
 //!
 //! # Snapshots
 //!
@@ -28,19 +28,21 @@
 //! # Project and semantics
 //!
 //! [`AnalysisHost::set_project`] installs the package model the server owns.
-//! From it the database answers two features: [`Analysis::module_scope`] gives
-//! the declarations of the module a file belongs to, and
+//! From it the database answers the header-level features: [`Analysis::module_scope`]
+//! gives the declarations of the module a file belongs to, and
 //! [`Analysis::header_diagnostics`] gives the module-graph, duplicate-name,
-//! import, and re-export diagnostics of that file. Both are plain values with
-//! resolved names, so no interner or compiler type crosses into the protocol
-//! layer.
+//! import, and re-export diagnostics of that file. [`Analysis::definition`],
+//! [`Analysis::declaration`], [`Analysis::type_definition`], and
+//! [`Analysis::hover`] resolve one name at one offset through the same facts and
+//! the parsed text. Every answer is a plain value with resolved names, so no
+//! interner or compiler type crosses into the protocol layer.
 //!
 //! A file's identity is its VFS [`FileId`](seal_vfs::FileId), shared with the
 //! compiler's span space. Module scopes carry no positions: a body edit that
-//! moves text produces equal scopes and reuses the memo. Header diagnostics do
-//! carry ranges, so they are their own query over the revision's text. Bodies
-//! keep absolute spans and are recomputed when an edit moves them; there is no
-//! span remapping and no position-free body fingerprint.
+//! moves text produces equal scopes and reuses the memo. Header diagnostics and
+//! declaration locations do carry ranges, so they are their own query over the
+//! revision's text. Bodies keep absolute spans and are recomputed when an edit
+//! moves them; there is no span remapping and no position-free body fingerprint.
 
 #![warn(missing_docs)]
 
@@ -48,6 +50,7 @@ mod analysis;
 mod cancel;
 mod diagnostics;
 mod host;
+mod navigation;
 mod scopes;
 mod symbol_kind;
 mod symbols;
@@ -56,6 +59,7 @@ pub use analysis::Analysis;
 pub use cancel::{Cancellable, CancellationToken, Cancelled};
 pub use diagnostics::{Diagnostic, Severity};
 pub use host::AnalysisHost;
+pub use navigation::{Hover, NavigationTarget};
 pub use scopes::{ModuleScope, Namespace, ScopeEntry};
 pub use seal_ide_db::{
     Dependency, Edition, Package, PackageFile, Prelude, Project, ProjectError, Visibility,
