@@ -38,6 +38,7 @@ use crate::args::Args;
 use crate::capabilities::{negotiate, server_capabilities};
 use crate::convert;
 use crate::logging::Logger;
+use crate::project;
 use crate::sync;
 
 /// How long a document may go without edits before syntax diagnostics run.
@@ -389,6 +390,7 @@ impl Server {
                 Err(error) => self.logger.warn(format!("ignoring root URI: {error}")),
             }
         }
+        self.load_project(&workspace);
         self.host.set_workspace(workspace);
         self.lifecycle = Lifecycle::Running;
         let result = InitializeResult {
@@ -626,6 +628,7 @@ impl Server {
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
         self.schedule_diagnostics(&change);
+        self.refresh_project(&path);
         self.logger.debug(format!(
             "opened {path} at version {}",
             params.text_document.version
@@ -673,6 +676,12 @@ impl Server {
             self.logger
                 .debug(format!("saved {}", params.text_document.uri.as_str()));
         }
+        match VfsPath::from_uri(params.text_document.uri.as_str()) {
+            Ok(path) => self.refresh_project(&path),
+            Err(error) => self
+                .logger
+                .warn(format!("ignoring saved document URI: {error}")),
+        }
     }
 
     fn change_workspace_folders(&mut self, params: Option<Box<RawValue>>) {
@@ -708,7 +717,46 @@ impl Server {
                 )),
             }
         }
+        self.load_project(&workspace);
         self.host.set_workspace(workspace);
+    }
+
+    /// Loads the project model from the workspace roots.
+    ///
+    /// The loader reads the disk layer of every source file under a root and
+    /// installs one package per root. An open document's overlay still wins for
+    /// analysis; the VFS resolves it before the disk text.
+    fn load_project(&mut self, workspace: &Workspace) {
+        match project::load(&mut self.host, workspace) {
+            Ok(files) => self.logger.info(format!(
+                "loaded {files} source file(s) from {} root(s)",
+                workspace.len()
+            )),
+            Err(error) => self.logger.warn(format!("project model rejected: {error}")),
+        }
+    }
+
+    /// Reloads the project when `path` is a source the model does not know yet.
+    ///
+    /// A file created during the session is absent from the model until it is
+    /// saved, so a save is what brings it in. Opening a file that already lives
+    /// on disk but was created after initialization also refreshes the model.
+    fn refresh_project(&mut self, path: &VfsPath) {
+        if !self.host.workspace().contains(path) {
+            return;
+        }
+        let Some(file) = self.host.vfs().file_id(path) else {
+            return;
+        };
+        if self
+            .host
+            .project()
+            .is_some_and(|project| project.package_of_file(file).is_some())
+        {
+            return;
+        }
+        let workspace = self.host.workspace().clone();
+        self.load_project(&workspace);
     }
 
     fn schedule_diagnostics(&mut self, change: &VfsChange) {

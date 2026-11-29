@@ -4,11 +4,20 @@
 //! Every other crate is unaware of the wire: `seal-lsp` converts editor values
 //! to and from `seal-ide` values and is the only place that reads stdin or
 //! writes stdout.
+//!
+//! # Project model
+//!
+//! Initialization scans each workspace root for `.sl` files, registers their
+//! text in the VFS, and installs one analysis package per root. A nested root
+//! owns its own files, so a file never enters two packages. The model is
+//! refreshed when the workspace folders change and when a saved file is not in
+//! it yet; an open document's overlay still supplies the analyzed text.
 
 mod args;
 mod capabilities;
 mod convert;
 mod logging;
+mod project;
 mod server;
 mod sync;
 

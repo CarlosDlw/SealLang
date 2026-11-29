@@ -40,6 +40,15 @@ impl AnalysisHost {
         &self.workspace
     }
 
+    /// Returns the installed project model, when one exists.
+    ///
+    /// The server reads it to decide whether a file is already part of the
+    /// analysis; a file outside the model is still analyzable on its own, but
+    /// package-wide features answer nothing for it.
+    pub fn project(&self) -> Option<&Project> {
+        self.db.project()
+    }
+
     /// Returns the current analysis revision.
     ///
     /// A revision is one write transaction: a document edit, a watcher batch, a

@@ -1,7 +1,9 @@
 //! End-to-end tests that speak the protocol to the real binary.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -80,13 +82,17 @@ impl Client {
     }
 
     fn initialize(&mut self, id: i64) -> Value {
+        self.initialize_at(id, "file:///ws")
+    }
+
+    fn initialize_at(&mut self, id: i64, root: &str) -> Value {
         self.request(
             id,
             "initialize",
             json!({
                 "processId": null,
                 "capabilities": {"general": {"positionEncodings": ["utf-8"]}},
-                "workspaceFolders": [{"uri": "file:///ws", "name": "ws"}],
+                "workspaceFolders": [{"uri": root, "name": "workspace"}],
             }),
         )
     }
@@ -113,6 +119,47 @@ impl Drop for Client {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
+
+/// A temporary workspace directory that removes itself.
+struct Scratch {
+    root: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "seal-lsp-{name}-{}-{}",
+            std::process::id(),
+            NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).expect("the scratch directory is created");
+        Self { root }
+    }
+
+    fn file(&self, relative: &str, text: &str) {
+        let path = self.root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("the parent is created");
+        }
+        std::fs::write(path, text).expect("the file is written");
+    }
+
+    fn uri(&self) -> String {
+        format!("file://{}", self.root.display())
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -235,6 +282,55 @@ fn serves_symbols_diagnostics_and_status_over_stdio() {
     assert!(status["revision"].as_u64().expect("revision") >= 2);
 
     let shutdown = client.request(5, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn initialization_loads_the_workspace_sources() {
+    let scratch = Scratch::new("workspace");
+    scratch.file("main.sl", "module app;\nfunc main() {}\n");
+    scratch.file("util.sl", "module app::util;\npublic func helper() {}\n");
+    scratch.file("notes.txt", "not a source");
+
+    let mut client = Client::start();
+    let initialize = client.initialize_at(1, &scratch.uri());
+    assert!(initialize["result"]["capabilities"].is_object());
+    client.notify("initialized", json!({}));
+
+    let status = client.request(2, "seal/status", json!({}));
+    let status = &status["result"];
+    assert_eq!(status["files"], 2, "{status}");
+    assert_eq!(
+        status["roots"][0]["path"],
+        scratch.root.to_str().expect("UTF-8 path")
+    );
+
+    // A file created during the session enters the model on save: opening it
+    // registers it in the VFS, and the save makes the disk scan see it.
+    let later = scratch.path("later.sl");
+    let later_uri = format!("file://{}", later.display());
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": later_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func later() {}\n",
+            }
+        }),
+    );
+    scratch.file("later.sl", "func later() {}\n");
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": later_uri}}),
+    );
+    let status = client.request(3, "seal/status", json!({}));
+    assert_eq!(status["result"]["files"], 3, "{status}");
+
+    let shutdown = client.request(4, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
