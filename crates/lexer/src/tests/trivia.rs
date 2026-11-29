@@ -64,7 +64,7 @@ fn unterminated_block_comments_report_e0011() {
         let lexed = fixture.lex();
         fixture.expect_single("E0011", "unterminated block comment");
         assert_eq!(lexed.trivia.len(), 1);
-        assert_eq!(lexed.trivia[0].span.hi(), fixture.file.end());
+        assert_eq!(lexed.trivia[0].span.hi(), fixture.file.full_span().hi());
     }
 }
 

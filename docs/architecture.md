@@ -21,7 +21,7 @@ allowed to depend only on crates below it in the list.
 | `seal-macros` | `#[derive(StableHash)]`. Proc macros live apart so the compiler does not pay for `syn` at every rebuild. |
 | `seal-symbol` | Thread-safe string interner; `Symbol` is a 4-byte handle with integer equality. |
 | `seal-unicode` | Identifier classification (XID) and terminal display width. |
-| `seal-span` | `SourceMap`, `SourceFile`, `LineIndex`, `Span` (8 bytes), snippets, path remapping. |
+| `seal-span` | `SourceMap`, `SourceFile`, `LineIndex`, `Span` (12 bytes: file id plus byte range), snippets, path remapping. |
 | `seal-diagnostics` | Structured diagnostics, `ErrorGuaranteed`, dedup, rich/JSON/silent emitters, ICE. |
 | `seal-error-codes` | Stable code registry (`E0xxx`–`E9xxx`) with long-form explanations. |
 | `seal-lexer` | Single-pass tokenizer: tokens, trivia, numeric/string/char literals, lexical diagnostics. |
@@ -325,9 +325,10 @@ vtable, heap object, or runtime lookup.
 ## Invariants
 
 1. **No global mutable state.** Two sessions in one process are independent.
-2. **Spans never cross files.** `SourceMap::span` validates ordering, bounds, and
-   UTF-8 character boundaries. `file_of` rejects ranges covering the one-byte gap
-   between files.
+2. **Spans never cross files.** A span carries its `FileId` and file-local byte
+   range. `SourceMap::span` validates ordering, bounds, and UTF-8 character
+   boundaries, and `file_of` rejects unknown files and out-of-bounds ranges.
+   Registration order no longer affects positions.
 3. **One place counts lines.** `LineIndex` owns line breaks and line/column
    conversion; columns are one-based Unicode scalar values, with separate UTF-16
    columns for LSP.
@@ -367,9 +368,10 @@ vtable, heap object, or runtime lookup.
     other only through typed, non-zero IDs. Every node is reachable from the
     program, every ID resolves, and the parser is the only writer, through
     `AstBuilder`; consumers never mutate the tree.
-16. **Spans are exact and nested.** Every node span lies inside the file, a
-    parent's span covers its children, and `seal_ast` keeps the span of each name
-    and literal so later phases can point at the original text instead of rescanning.
+16. **Spans are exact and nested.** Every node span names its file and lies
+    inside it, a parent's span covers its children, and `seal_ast` keeps the span
+    of each name and literal so later phases can point at the original text
+    instead of rescanning.
 17. **Types are canonical.** Every type is interned, so two types are equal
     exactly when their IDs are equal; the arena never holds two equal kinds, and
     comparing two types never walks the structure.

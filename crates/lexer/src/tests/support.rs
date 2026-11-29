@@ -140,11 +140,11 @@ pub(crate) fn assert_invariants(fixture: &Fixture, lexed: &Lexed) {
     assert!(last.span.is_empty(), "Eof span must be empty");
     assert_eq!(
         last.span.hi(),
-        file.end(),
+        file.full_span().hi(),
         "Eof must sit at the end of the file"
     );
 
-    let mut previous_end = file.start();
+    let mut previous_end = file.empty_span().lo();
     for token in &lexed.tokens {
         assert!(
             token.span.lo() >= previous_end,
@@ -160,7 +160,7 @@ pub(crate) fn assert_invariants(fixture: &Fixture, lexed: &Lexed) {
         previous_end = token.span.hi();
     }
 
-    let mut previous_end = file.start();
+    let mut previous_end = file.empty_span().lo();
     for trivia in &lexed.trivia {
         assert!(
             trivia.span.lo() >= previous_end,

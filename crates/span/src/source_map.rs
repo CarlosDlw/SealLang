@@ -4,31 +4,27 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use seal_index::{Idx, newtype_index};
+use seal_index::Idx;
 
 use crate::error::{SourceMapError, SpanError};
 use crate::file::SourceFile;
 use crate::file_name::FileName;
 use crate::line_index::LineCol;
 use crate::remap::PathRemapper;
-use crate::span::{BytePos, Span};
-
-newtype_index! {
-    /// Identifies a file registered in a [`SourceMap`].
-    pub struct FileId;
-}
+use crate::span::{FileId, Span};
 
 /// Maximum accepted file size in bytes.
 ///
-/// Global positions are `u32`; leaving headroom keeps arithmetic and the one-byte
-/// inter-file gap from overflowing.
-pub const MAX_FILE_SIZE: u32 = u32::MAX - 2;
+/// Positions are `u32` and file-local, so the limit only keeps arithmetic on a
+/// single file from overflowing.
+pub const MAX_FILE_SIZE: u32 = u32::MAX - 1;
 
-/// A set of registered source files and the position space that spans refer to.
+/// The registry of source files that spans refer to.
 ///
 /// The map is shareable and thread-safe: phases borrow it immutably while
 /// diagnostics render from it, and macro expansion (or a language server) may
-/// register more files behind `&self`.
+/// register more files behind `&self`. It no longer assigns positions; a span
+/// carries its own [`FileId`] and file-local offsets.
 pub struct SourceMap {
     files: RwLock<Vec<Arc<SourceFile>>>,
     remapper: RwLock<PathRemapper>,
@@ -161,26 +157,11 @@ impl SourceMap {
             });
         }
 
-        let start = match files.last() {
-            // One-byte gap between files: a span that crosses the gap is
-            // rejected by `file_of` instead of silently attributing the wrong
-            // file.
-            Some(last) => last.end().to_u32().saturating_add(1),
-            None => 0,
-        };
-        let end = start
-            .checked_add(len)
-            .ok_or(SourceMapError::PositionOverflow { start, len })?;
-
-        let file = Arc::new(SourceFile::new(
-            name,
-            text,
-            BytePos::from_u32(start),
-            has_bom,
-        ));
-        debug_assert_eq!(file.end().to_u32(), end);
+        let id = FileId::from_usize(files.len());
+        let file = Arc::new(SourceFile::new(name, text, id, has_bom));
+        debug_assert_eq!(file.id(), id);
         files.push(Arc::clone(&file));
-        Ok(FileId::from_usize(files.len() - 1))
+        Ok(id)
     }
 
     /// Returns the file registered under `id`.
@@ -225,50 +206,35 @@ impl SourceMap {
 
     /// Returns the file that fully contains `span`.
     ///
-    /// Returns `None` when the span crosses the inter-file gap, which can only
-    /// happen if a span was built without validation.
+    /// Returns `None` when the span names an unregistered file or extends past
+    /// that file's text, which can only happen if a span was built without
+    /// validation.
     pub fn file_of(&self, span: Span) -> Option<FileId> {
-        let files = self.read_files();
-        let index = files.partition_point(|file| file.end().to_u32() < span.lo().to_u32());
-        let file = files.get(index)?;
-        if file.contains_span(span) {
-            Some(FileId::from_usize(index))
-        } else {
-            None
-        }
-    }
-
-    /// Finds the file containing a global position.
-    pub fn lookup(&self, position: BytePos) -> Option<(FileId, Arc<SourceFile>)> {
-        let files = self.read_files();
-        let index = files.partition_point(|file| file.end().to_u32() < position.to_u32());
-        let file = files.get(index)?;
-        if file.contains(position) {
-            Some((FileId::from_usize(index), Arc::clone(file)))
-        } else {
-            None
-        }
+        let file = self.file(span.file())?;
+        file.contains_span(span).then_some(span.file())
     }
 
     /// Returns the snippet covered by `span`.
     pub fn snippet(&self, span: Span) -> Option<Snippet> {
-        let id = self.file_of(span)?;
-        let file = self.file(id)?;
-        let start = file.local_offset(span.lo())?;
-        let end = file.local_offset(span.hi())?;
+        let file = self.file(span.file())?;
+        if !file.contains_span(span) {
+            return None;
+        }
         Some(Snippet {
             file,
-            range: start..end,
+            range: span.lo().to_u32()..span.hi().to_u32(),
         })
     }
 
     /// Returns the one-based start and end positions of `span`.
     pub fn line_col(&self, span: Span) -> Option<(FileId, LineCol, LineCol)> {
-        let id = self.file_of(span)?;
-        let file = self.file(id)?;
+        let file = self.file(span.file())?;
+        if !file.contains_span(span) {
+            return None;
+        }
         let start = file.line_col(span.lo()).ok()?;
         let end = file.line_col(span.hi()).ok()?;
-        Some((id, start, end))
+        Some((span.file(), start, end))
     }
 
     /// Applies the configured path remapping to an arbitrary path.
@@ -329,11 +295,11 @@ impl std::fmt::Debug for SourceMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileId, SourceMap, SourceMapError};
+    use super::{SourceMap, SourceMapError};
     use crate::error::SpanError;
     use crate::file_name::FileName;
     use crate::remap::PathRemapper;
-    use crate::span::BytePos;
+    use crate::span::{BytePos, FileId, Span};
     use seal_index::Idx;
 
     fn map() -> SourceMap {
@@ -446,25 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn lookup_finds_the_containing_file() {
-        let map = map();
-        let first = add(&map, "a", "abc");
-        let second = add(&map, "b", "de");
-        let second_start = map.file(second).expect("file exists").start();
-        assert_eq!(map.lookup(second_start).map(|(id, _)| id), Some(second));
-        // The end position of a file belongs to that file, so end-of-file spans
-        // remain resolvable; positions past the last file do not.
-        let first_end = map.file(first).expect("file exists").end();
-        assert_eq!(map.lookup(first_end).map(|(id, _)| id), Some(first));
-        let last_end = map.file(second).expect("file exists").end();
-        assert!(
-            map.lookup(BytePos::from_u32(last_end.to_u32() + 1))
-                .is_none(),
-            "positions past the last file are unregistered"
-        );
-    }
-
-    #[test]
     fn empty_file_has_a_valid_empty_span() {
         let map = map();
         let id = add(&map, "empty", "");
@@ -486,12 +433,36 @@ mod tests {
     }
 
     #[test]
-    fn file_of_rejects_unregistered_positions() {
+    fn file_of_rejects_unregistered_files_and_out_of_bounds_spans() {
         let map = map();
         let id = add(&map, "a", "abc");
-        let span = map.span(id, 0..1).expect("valid span");
-        assert_eq!(map.file_of(span), Some(id));
-        let unregistered = crate::Span::new(BytePos::from_u32(1000), BytePos::from_u32(1001));
-        assert_eq!(map.file_of(unregistered), None);
+        assert_eq!(
+            map.file_of(map.span(id, 0..1).expect("valid span")),
+            Some(id)
+        );
+        let unknown = Span::new(
+            FileId::from_usize(9),
+            BytePos::from_u32(0),
+            BytePos::from_u32(1),
+        );
+        assert_eq!(map.file_of(unknown), None);
+        let past_end = Span::new(id, BytePos::from_u32(0), BytePos::from_u32(4));
+        assert_eq!(map.file_of(past_end), None);
+    }
+
+    #[test]
+    fn spans_do_not_depend_on_registration_order() {
+        let first = map();
+        let late = first.add_file(FileName::virtual_name("late"), "abc".to_owned());
+        let early = first.add_file(FileName::virtual_name("early"), "de".to_owned());
+        let (late, early) = (
+            late.expect("late registers"),
+            early.expect("early registers"),
+        );
+        let late_span = first.span(late, 1..2).expect("valid span");
+        let early_span = first.span(early, 0..1).expect("valid span");
+        assert_eq!(late_span.lo(), BytePos::from_u32(1));
+        assert_eq!(early_span.lo(), BytePos::from_u32(0));
+        assert_eq!(first.snippet(late_span).expect("snippet").text(), "b");
     }
 }

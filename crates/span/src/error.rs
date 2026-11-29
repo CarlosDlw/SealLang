@@ -26,8 +26,8 @@ pub enum SpanError {
         /// The offending byte offset.
         offset: u32,
     },
-    /// The span does not lie inside a single file.
-    SpanCrossesFiles,
+    /// The span belongs to a different file.
+    ForeignFile,
 }
 
 impl fmt::Display for SpanError {
@@ -46,7 +46,7 @@ impl fmt::Display for SpanError {
                     "byte offset {offset} is not on a UTF-8 character boundary"
                 )
             }
-            Self::SpanCrossesFiles => f.write_str("span crosses a file boundary"),
+            Self::ForeignFile => f.write_str("the span belongs to a different file"),
         }
     }
 }
@@ -63,13 +63,6 @@ pub enum SourceMapError {
         /// Maximum accepted length.
         max: u32,
     },
-    /// Adding the file would overflow the global position space.
-    PositionOverflow {
-        /// Starting position of the file.
-        start: u32,
-        /// Length of the file.
-        len: u32,
-    },
     /// More than `u32::MAX - 1` files were registered in one compilation.
     TooManyFiles,
 }
@@ -83,10 +76,6 @@ impl fmt::Display for SourceMapError {
                     "source file is {len} bytes, exceeding the {max}-byte limit"
                 )
             }
-            Self::PositionOverflow { start, len } => write!(
-                f,
-                "source positions overflow: file starts at {start} with length {len}"
-            ),
             Self::TooManyFiles => f.write_str("too many source files registered"),
         }
     }

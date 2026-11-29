@@ -14,6 +14,13 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
+/// Stack size for every analysis worker.
+///
+/// The parser and the macro expander recurse; input within the compiler's own
+/// depth limits needs the same 8 MiB the compiler's main thread has. A worker
+/// that overflows aborts the process, so this is not a tuning knob.
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 /// The priority of a task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
@@ -88,6 +95,7 @@ impl TaskPool {
             let shared = Arc::clone(&shared);
             let handle = thread::Builder::new()
                 .name(format!("seal-lsp-worker-{index}"))
+                .stack_size(WORKER_STACK_BYTES)
                 .spawn(move || worker(shared))
                 .expect("analysis worker thread starts");
             workers.push(handle);

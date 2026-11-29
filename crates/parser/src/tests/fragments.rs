@@ -463,9 +463,7 @@ fn fragment_ast_ids_are_local_to_the_fragment() {
 fn fragment_spans_may_cross_template_and_caller_files() {
     let fixture = Fixture::new("a");
     let mut tokens = fixture.tokens();
-    let trailing = fixture.tokens_of("+ b");
-    let split = trailing[0].span.lo();
-    tokens.extend(trailing);
+    tokens.extend(fixture.tokens_of("+ b"));
     let fragment = try_parse_fragment(
         FragmentKind::Capture(CaptureKind::Expr),
         &tokens,
@@ -477,8 +475,15 @@ fn fragment_spans_may_cross_template_and_caller_files() {
         panic!("expected an expression");
     };
     let span = fragment.ast.expr(id).span;
-    assert!(span.lo() < split, "the span starts in the first file");
-    assert!(span.hi() > split, "the span ends in the second file");
+    assert_eq!(
+        span.file(),
+        fixture.file.id(),
+        "the root span is attributed to the file of its first token"
+    );
+    assert!(
+        span.hi().to_u32() <= fixture.file.len(),
+        "the root span never claims bytes outside its file"
+    );
 }
 
 #[test]
@@ -498,7 +503,7 @@ fn a_fragment_with_mixed_spans_lowers() {
 }
 
 #[test]
-fn fragment_span_cohesion_is_not_a_source_invariant() {
+fn fragment_nodes_keep_the_file_of_their_tokens() {
     let fixture = Fixture::new("a");
     let mut tokens = fixture.tokens();
     tokens.extend(fixture.tokens_of("+ b"));
@@ -512,10 +517,19 @@ fn fragment_span_cohesion_is_not_a_source_invariant() {
     let FragmentRoot::Expr(id) = fragment.root else {
         panic!("expected an expression");
     };
-    let span = fragment.ast.expr(id).span;
     assert!(
-        fixture.map.file_of(span).is_none(),
-        "a fragment span is not required to stay inside one file"
+        fixture.map.file_of(fragment.ast.expr(id).span).is_some(),
+        "the fragment root names one of the files it was assembled from"
+    );
+    let files: std::collections::BTreeSet<_> = fragment
+        .ast
+        .expr_arena()
+        .iter()
+        .map(|expression| expression.span.file())
+        .collect();
+    assert!(
+        files.len() >= 2,
+        "nodes assembled from two files keep both file ids"
     );
 }
 

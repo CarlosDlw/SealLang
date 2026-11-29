@@ -1,4 +1,4 @@
-//! Source loading and atomic artifact writing.
+//! Source loading, atomic artifact writing, and the read-only project view.
 //!
 //! All filesystem access from the compiler goes through this crate. Two rules
 //! motivate it:
@@ -10,6 +10,10 @@
 //!   valid.
 
 #![warn(missing_docs)]
+
+mod project;
+
+pub use project::{DirEntry, EntryKind, MemoryFs, Metadata, ProjectFs, RealFs};
 
 use std::fs::{self, File};
 use std::io::{self, Write};

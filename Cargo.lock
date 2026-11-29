@@ -2205,6 +2205,7 @@ version = "0.1.0"
 dependencies = [
  "globset",
  "hex",
+ "seal-fs",
  "seal-manifest",
  "seal-plan",
  "seal-registry",

@@ -233,7 +233,7 @@ fn a_fragment_from_two_files_passes_reachability_without_cohesion() {
     };
     let span = fragment.ast.expr(root).span;
     assert!(
-        fixture.map.file_of(span).is_none(),
-        "the expression spans two files, so no single file contains it"
+        fixture.map.file_of(span).is_some(),
+        "the fragment root span names a registered file"
     );
 }

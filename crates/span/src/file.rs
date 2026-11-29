@@ -8,35 +8,38 @@ use seal_hash::{Fingerprint, stable_hash_of};
 use crate::error::SpanError;
 use crate::file_name::FileName;
 use crate::line_index::{LineCol, LineIndex};
-use crate::span::{BytePos, Span};
+use crate::span::{BytePos, FileId, Span};
 
 /// A source file registered in a [`crate::SourceMap`].
 ///
 /// The text is stored after BOM removal, so all byte offsets are relative to the
 /// file as the compiler sees it, not to the bytes on disk.
 pub struct SourceFile {
+    id: FileId,
     name: FileName,
     text: Box<str>,
-    start: BytePos,
-    end: BytePos,
     has_bom: bool,
     content_hash: Fingerprint,
     lines: OnceLock<LineIndex>,
 }
 
 impl SourceFile {
-    pub(crate) fn new(name: FileName, text: String, start: BytePos, has_bom: bool) -> Self {
+    pub(crate) fn new(name: FileName, text: String, id: FileId, has_bom: bool) -> Self {
         let content_hash = stable_hash_of(text.as_str());
-        let end = BytePos::from_u32(start.to_u32() + text.len() as u32);
         Self {
+            id,
             name,
             text: text.into_boxed_str(),
-            start,
-            end,
             has_bom,
             content_hash,
             lines: OnceLock::new(),
         }
+    }
+
+    /// Returns the id this file is registered under.
+    #[inline]
+    pub fn id(&self) -> FileId {
+        self.id
     }
 
     /// Returns the file name.
@@ -49,18 +52,6 @@ impl SourceFile {
     #[inline]
     pub fn text(&self) -> &str {
         &self.text
-    }
-
-    /// Returns the global position where this file starts.
-    #[inline]
-    pub fn start(&self) -> BytePos {
-        self.start
-    }
-
-    /// Returns the global position where this file ends (exclusive).
-    #[inline]
-    pub fn end(&self) -> BytePos {
-        self.end
     }
 
     /// Returns the file length in bytes.
@@ -93,68 +84,64 @@ impl SourceFile {
         self.lines.get_or_init(|| LineIndex::new(&self.text))
     }
 
-    /// Returns `true` if the global position is inside this file.
+    /// Returns `true` if the file-local position is inside this file.
+    ///
+    /// The end position belongs to the file, so an empty span at end of file is
+    /// still addressable.
     #[inline]
     pub fn contains(&self, position: BytePos) -> bool {
-        self.start <= position && position <= self.end
+        position.to_u32() <= self.len()
     }
 
-    /// Returns `true` if the span is fully inside this file.
+    /// Returns `true` if the span belongs to this file and lies inside it.
     #[inline]
     pub fn contains_span(&self, span: Span) -> bool {
-        self.start <= span.lo() && span.hi() <= self.end
+        span.file() == self.id
+            && span.lo().to_u32() <= span.hi().to_u32()
+            && span.hi().to_u32() <= self.len()
     }
 
-    /// Converts a global position into a file-local byte offset.
-    #[inline]
-    pub fn local_offset(&self, position: BytePos) -> Option<u32> {
-        if self.start <= position && position <= self.end {
-            Some(position.to_u32() - self.start.to_u32())
-        } else {
-            None
-        }
-    }
-
-    /// Converts a file-local byte offset into a global span.
+    /// Creates a span from a file-local byte range.
     pub fn span(&self, range: Range<u32>) -> Result<Span, SpanError> {
         self.validate_local_range(&range)?;
-        let start = self.start.to_u32();
         Ok(Span::new(
-            BytePos::from_u32(start + range.start),
-            BytePos::from_u32(start + range.end),
+            self.id,
+            BytePos::from_u32(range.start),
+            BytePos::from_u32(range.end),
         ))
     }
 
     /// Returns the span covering the whole file.
     #[inline]
     pub fn full_span(&self) -> Span {
-        Span::new(self.start, self.end)
+        Span::new(self.id, BytePos::from_u32(0), BytePos::from_u32(self.len()))
     }
 
     /// Returns the empty span at the file start.
     #[inline]
     pub fn empty_span(&self) -> Span {
-        Span::new(self.start, self.start)
+        Span::new(self.id, BytePos::from_u32(0), BytePos::from_u32(0))
     }
 
-    /// Returns the text covered by a global span.
+    /// Returns the text covered by a span of this file.
     pub fn snippet(&self, span: Span) -> Result<&str, SpanError> {
-        let lo = self
-            .local_offset(span.lo())
-            .ok_or(SpanError::SpanCrossesFiles)?;
-        let hi = self
-            .local_offset(span.hi())
-            .ok_or(SpanError::SpanCrossesFiles)?;
+        if span.file() != self.id {
+            return Err(SpanError::ForeignFile);
+        }
+        let (lo, hi) = (span.lo().to_u32(), span.hi().to_u32());
         self.validate_local_range(&(lo..hi))?;
         Ok(&self.text[lo as usize..hi as usize])
     }
 
-    /// Returns the one-based position of a global position.
+    /// Returns the one-based position of a file-local position.
     pub fn line_col(&self, position: BytePos) -> Result<LineCol, SpanError> {
-        let local = self
-            .local_offset(position)
-            .ok_or(SpanError::SpanCrossesFiles)?;
-        self.lines().line_col(&self.text, local)
+        if !self.contains(position) {
+            return Err(SpanError::OutOfBounds {
+                end: position.to_u32(),
+                len: self.len(),
+            });
+        }
+        self.lines().line_col(&self.text, position.to_u32())
     }
 
     /// Returns the text of a zero-based line, without its line ending.
@@ -167,10 +154,12 @@ impl SourceFile {
         self.lines().line_range(&self.text, line)
     }
 
-    /// Returns the zero-based line containing a global position.
+    /// Returns the zero-based line containing a file-local position.
     pub fn line_of(&self, position: BytePos) -> Option<u32> {
-        let local = self.local_offset(position)?;
-        Some(self.lines().line_of(local))
+        if !self.contains(position) {
+            return None;
+        }
+        Some(self.lines().line_of(position.to_u32()))
     }
 
     fn validate_local_range(&self, range: &Range<u32>) -> Result<(), SpanError> {
@@ -202,8 +191,8 @@ impl std::fmt::Debug for SourceFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SourceFile")
             .field("name", &self.name)
+            .field("id", &self.id)
             .field("len", &self.len())
-            .field("start", &self.start)
             .field("has_bom", &self.has_bom)
             .finish_non_exhaustive()
     }
@@ -214,28 +203,30 @@ mod tests {
     use super::SourceFile;
     use crate::error::SpanError;
     use crate::file_name::FileName;
-    use crate::span::BytePos;
+    use crate::span::{BytePos, FileId, Span};
+    use seal_index::Idx;
 
     fn file(text: &str) -> SourceFile {
         SourceFile::new(
             FileName::virtual_name("test"),
             text.to_owned(),
-            BytePos::from_u32(100),
+            FileId::from_usize(0),
             false,
         )
     }
 
     #[test]
-    fn local_offsets_and_spans() {
+    fn spans_are_file_local() {
         let file = file("hello");
         assert_eq!(file.len(), 5);
-        assert_eq!(file.start(), BytePos::from_u32(100));
-        assert_eq!(file.end(), BytePos::from_u32(105));
+        assert_eq!(file.id(), FileId::from_usize(0));
         let span = file.span(1..3).expect("valid range");
-        assert_eq!(span.lo(), BytePos::from_u32(101));
-        assert_eq!(span.hi(), BytePos::from_u32(103));
+        assert_eq!(span.file(), FileId::from_usize(0));
+        assert_eq!(span.lo(), BytePos::from_u32(1));
+        assert_eq!(span.hi(), BytePos::from_u32(3));
         assert_eq!(file.snippet(span), Ok("el"));
-        assert_eq!(file.local_offset(BytePos::from_u32(104)), Some(4));
+        assert!(file.contains(BytePos::from_u32(5)));
+        assert!(!file.contains(BytePos::from_u32(6)));
     }
 
     #[test]
@@ -257,14 +248,17 @@ mod tests {
     }
 
     #[test]
-    fn snippet_outside_file_is_rejected() {
+    fn snippet_from_another_file_is_rejected() {
         let file = file("abc");
-        let foreign = crate::SourceMap::new()
-            .add_file(FileName::virtual_name("other"), "xyz".to_owned())
-            .expect("file registers");
-        let _ = foreign;
-        let span = crate::span::Span::new(BytePos::from_u32(0), BytePos::from_u32(1));
-        assert_eq!(file.snippet(span), Err(SpanError::SpanCrossesFiles));
+        let map = crate::SourceMap::new();
+        map.add_file(FileName::virtual_name("first"), "xyz".to_owned())
+            .expect("first file registers");
+        let foreign = map
+            .add_file_distinct(FileName::virtual_name("other"), "uvw".to_owned())
+            .expect("second file registers");
+        assert_ne!(foreign, file.id());
+        let span = Span::new(foreign, BytePos::from_u32(0), BytePos::from_u32(1));
+        assert_eq!(file.snippet(span), Err(SpanError::ForeignFile));
     }
 
     #[test]
@@ -276,11 +270,12 @@ mod tests {
     }
 
     #[test]
-    fn line_helpers_delegate_to_line_index() {
+    fn line_helpers_use_local_offsets() {
         let file = file("a\nbc");
         assert_eq!(file.line_text(0), Some("a"));
         assert_eq!(file.line_text(1), Some("bc"));
-        assert_eq!(file.line_of(BytePos::from_u32(102)), Some(1));
+        assert_eq!(file.line_of(BytePos::from_u32(2)), Some(1));
+        assert_eq!(file.line_of(BytePos::from_u32(5)), None);
         assert_eq!(file.line_range(1), Some(2..4));
     }
 }

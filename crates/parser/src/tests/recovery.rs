@@ -37,6 +37,27 @@ fn all_error_items_keep_valid_spans() {
 }
 
 #[test]
+fn partial_forms_used_by_the_editor_recover() {
+    // The editor parses these on every keystroke. They are locked here so a
+    // parser change cannot silently turn them into a panic or a lost tree.
+    let sources = [
+        "func name(",
+        "func main() { let a = 1;",
+        "use std::",
+        "func main() { match x { 1 => } }",
+    ];
+    for source in sources {
+        let fixture = Fixture::new(source);
+        let ast = fixture.parse();
+        assert_invariants(&fixture, &ast);
+        assert!(
+            !fixture.diagnostics().is_empty(),
+            "partial source {source:?} must report a diagnostic"
+        );
+    }
+}
+
+#[test]
 fn parsing_is_deterministic() {
     let (_, first) = parse_clean("func main() { let a = 1; a + 2 }");
     let (_, second) = parse_clean("func main() { let a = 1; a + 2 }");

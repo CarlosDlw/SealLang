@@ -8,6 +8,7 @@
 
 mod affected;
 mod cfg;
+mod discovery;
 mod error;
 mod features;
 mod graph;
@@ -22,6 +23,10 @@ mod targets;
 use std::path::{Path, PathBuf};
 
 pub use affected::{AffectedReport, AffectedTarget, affected, affected_from_paths};
+pub use discovery::{
+    DiscoveryError, MANIFEST_NAME, ProjectLayout, TOOLCHAIN_DIR, TOOLCHAIN_DIR_MANIFEST_NAME,
+    TOOLCHAIN_MANIFEST_NAME, discover,
+};
 pub use error::{ProjectError, ProjectResult};
 pub use lockfile::{LockCfg, LockDependency, LockInstance, LockNative, LockPackage, Lockfile};
 pub use plan::PlanOptions;

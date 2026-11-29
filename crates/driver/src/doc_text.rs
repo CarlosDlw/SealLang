@@ -18,10 +18,10 @@ pub(crate) fn render(
     _interner: &Interner,
 ) -> Option<String> {
     let span = docs?;
-    let (_, file) = source_map.lookup(span.lo())?;
-    let lo = file.local_offset(span.lo())? as usize;
-    let hi = file.local_offset(span.hi())? as usize;
-    let text = file.text().get(lo..hi)?;
+    let file = source_map.file(span.file())?;
+    let text = file
+        .text()
+        .get(span.lo().to_usize()..span.hi().to_usize())?;
     let mut lines = strip_comments(text);
     while lines.first().is_some_and(|line| line.trim().is_empty()) {
         lines.remove(0);

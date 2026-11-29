@@ -67,6 +67,19 @@ A target that declares `generated` also pulls in its generator targets; `build`,
 the consumer. Generator outputs are part of the consumer's compile plan and its
 cache key.
 
+## Discovery
+
+Manifest discovery is filesystem-agnostic. `seal-fs::ProjectFs` is the
+read-only interface (`read`, `metadata`, `read_dir`, `canonicalize`); the
+compiler uses `RealFs`, the language server supplies an overlay-aware
+implementation, and tests use `MemoryFs`.
+
+`seal_project::discover` walks from a path up to the filesystem root and stops
+at the first directory containing `seal.toml`. It returns the project root, the
+manifest path, and the toolchain pin when one exists, preferring
+`seal-toolchain.toml` over `seal/toolchain.toml`. A path that does not exist
+starts the walk at its parent, so opening a new file still finds its project.
+
 ## Graphs and affected paths
 
 `Project::graph` projects the loaded project into one of four deterministic
