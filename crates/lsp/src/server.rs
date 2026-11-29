@@ -24,22 +24,22 @@ use lsp_types::{
     DidChangeTextDocumentParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
     DocumentDiagnosticReport, DocumentDiagnosticReportResult, DocumentSymbolParams,
-    DocumentSymbolResponse, FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover,
-    HoverContents, HoverParams, InitializeParams, InitializeResult, Location, MarkupContent,
-    MarkupKind, NumberOrString, PublishDiagnosticsParams, RelatedFullDocumentDiagnosticReport,
-    RelatedUnchangedDocumentDiagnosticReport, SemanticTokens, SemanticTokensDelta,
-    SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams, ServerInfo,
-    UnchangedDocumentDiagnosticReport, Uri,
+    DocumentSymbolResponse, FoldingRangeParams, FullDocumentDiagnosticReport, GotoDefinitionParams,
+    Hover as LspHover, HoverContents, HoverParams, InitializeParams, InitializeResult, Location,
+    MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams,
+    RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
+    SelectionRangeParams, SemanticTokens, SemanticTokensDelta, SemanticTokensDeltaParams,
+    SemanticTokensEdit, SemanticTokensParams, ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
-    AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol, Hover,
-    NavigationTarget,
+    AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol,
+    FoldingRange, Hover, NavigationTarget,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
     FrameError, FrameReader, FrameWriter, Incoming, Outgoing, RequestId, RpcError, error_codes,
 };
-use seal_vfs::{FileId, PositionEncoding, Vfs, VfsChange, VfsPath};
+use seal_vfs::{FileId, PositionEncoding, TextRange, Vfs, VfsChange, VfsPath};
 use seal_workspace::{RootState, Workspace};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -69,6 +69,10 @@ const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
 const TOKEN_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one semantic-token delta request.
 const TOKEN_DELTA_DEADLINE: Duration = Duration::from_millis(20);
+/// The budget of one folding-range request.
+const FOLDING_DEADLINE: Duration = Duration::from_millis(20);
+/// The budget of one selection-range request.
+const SELECTION_DEADLINE: Duration = Duration::from_millis(10);
 /// The budget of a code-action or pull-diagnostics request.
 const INTERACTIVE_DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -188,6 +192,38 @@ pub(crate) enum TaskOutcome {
         attempts: u32,
         /// When the request arrived, for the status duration.
         started: Instant,
+    },
+    /// Folding ranges for a file.
+    Folding {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the ranges describe.
+        file: FileId,
+        /// The VFS snapshot used for conversion.
+        vfs: Arc<Vfs>,
+        /// The feature result.
+        result: Cancellable<Option<Vec<FoldingRange>>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+    },
+    /// Selection chains for a set of offsets.
+    Selection {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the chains describe.
+        file: FileId,
+        /// The VFS snapshot used for conversion.
+        vfs: Arc<Vfs>,
+        /// The offsets, one per requested position.
+        offsets: Vec<u32>,
+        /// The feature result, innermost first per position.
+        result: Cancellable<Option<Vec<Vec<TextRange>>>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
     },
     /// A hover request for one position.
     Hover {
@@ -645,6 +681,8 @@ impl Server {
                 self.respond(id.clone(), serde_json::Value::Null);
             }
             "textDocument/documentSymbol" => self.document_symbols(id, params),
+            "textDocument/foldingRange" => self.folding_ranges(id, params),
+            "textDocument/selectionRange" => self.selection_ranges(id, params),
             "textDocument/semanticTokens/full" => self.semantic_tokens_full(id, params),
             "textDocument/semanticTokens/full/delta" => self.semantic_tokens_delta(id, params),
             "textDocument/definition" => {
@@ -766,6 +804,168 @@ impl Server {
         self.respond(id.clone(), result);
     }
 
+    fn folding_ranges(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: FoldingRangeParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
+            Ok(path) => path,
+            Err(error) => {
+                return self.respond_error(
+                    id,
+                    error_codes::REQUEST_FAILED,
+                    format!("unsupported document URI: {error}"),
+                );
+            }
+        };
+        let Some(file) = self.host.vfs().file_id(&path) else {
+            return self.respond_empty_folding(id);
+        };
+        if self.host.vfs().text(file).is_none() {
+            return self.respond_empty_folding(id);
+        }
+        let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
+        self.in_flight.insert(
+            id.clone(),
+            InFlight {
+                token: token.clone(),
+            },
+        );
+        self.spawn_folding(id.clone(), file, token, 0);
+    }
+
+    fn spawn_folding(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        token: CancellationToken,
+        attempts: u32,
+    ) {
+        let snapshot = self.host.snapshot();
+        let vfs = Arc::clone(snapshot.vfs());
+        let revision = snapshot.revision();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                snapshot.folding_ranges(file, &token)
+            })) {
+                Ok(result) => TaskOutcome::Folding {
+                    id: task_id,
+                    file,
+                    vfs,
+                    result,
+                    revision,
+                    attempts,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    fn selection_ranges(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: SelectionRangeParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
+            Ok(path) => path,
+            Err(error) => {
+                return self.respond_error(
+                    id,
+                    error_codes::REQUEST_FAILED,
+                    format!("unsupported document URI: {error}"),
+                );
+            }
+        };
+        let Some(file) = self.host.vfs().file_id(&path) else {
+            return self.respond_empty_selection(id);
+        };
+        let Some(index) = self.host.vfs().line_index(file) else {
+            return self.respond_empty_selection(id);
+        };
+        let offsets = params
+            .positions
+            .iter()
+            .map(|position| index.offset(position.line, position.character, self.encoding))
+            .collect::<Vec<_>>();
+        if offsets.is_empty() {
+            return self.respond_empty_selection(id);
+        }
+        let token = CancellationToken::new().with_deadline(SELECTION_DEADLINE);
+        self.in_flight.insert(
+            id.clone(),
+            InFlight {
+                token: token.clone(),
+            },
+        );
+        self.spawn_selection(id.clone(), file, offsets, token, 0);
+    }
+
+    fn spawn_selection(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        offsets: Vec<u32>,
+        token: CancellationToken,
+        attempts: u32,
+    ) {
+        let snapshot = self.host.snapshot();
+        let vfs = Arc::clone(snapshot.vfs());
+        let revision = snapshot.revision();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut chains = Vec::with_capacity(offsets.len());
+                let mut has_text = true;
+                for offset in &offsets {
+                    match snapshot.selection_ranges(file, *offset, &token) {
+                        Ok(Some(chain)) => chains.push(chain),
+                        Ok(None) => {
+                            has_text = false;
+                            break;
+                        }
+                        Err(reason) => return Err(reason),
+                    }
+                }
+                Ok(has_text.then_some(chains))
+            })) {
+                Ok(result) => TaskOutcome::Selection {
+                    id: task_id,
+                    file,
+                    vfs,
+                    offsets,
+                    result,
+                    revision,
+                    attempts,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
     fn document_symbols(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: DocumentSymbolParams = match parse_params(params) {
             Ok(params) => params,
@@ -866,6 +1066,61 @@ impl Server {
                     }
                     Err(Cancelled::Requested) => {
                         self.respond_cancelled(&id, Cancelled::Requested);
+                    }
+                }
+            }
+            TaskOutcome::Folding {
+                id,
+                file,
+                vfs,
+                result,
+                revision,
+                attempts,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                match result {
+                    Ok(ranges) => self.respond_folding(id, file, &vfs, ranges),
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
+                            self.in_flight.insert(
+                                id.clone(),
+                                InFlight {
+                                    token: token.clone(),
+                                },
+                            );
+                            self.spawn_folding(id, file, token, attempts + 1);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
+                }
+            }
+            TaskOutcome::Selection {
+                id,
+                file,
+                vfs,
+                offsets,
+                result,
+                revision,
+                attempts,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                match result {
+                    Ok(chains) => self.respond_selection(id, file, &vfs, chains),
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token = CancellationToken::new().with_deadline(SELECTION_DEADLINE);
+                            self.in_flight.insert(
+                                id.clone(),
+                                InFlight {
+                                    token: token.clone(),
+                                },
+                            );
+                            self.spawn_selection(id, file, offsets, token, attempts + 1);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
                     }
                 }
             }
@@ -1140,6 +1395,63 @@ impl Server {
 
     fn respond_empty_symbols(&self, id: &RequestId) {
         self.respond(id.clone(), DocumentSymbolResponse::Nested(Vec::new()));
+    }
+
+    fn respond_empty_folding(&self, id: &RequestId) {
+        self.respond(id.clone(), Vec::<lsp_types::FoldingRange>::new());
+    }
+
+    fn respond_folding(
+        &self,
+        id: RequestId,
+        file: FileId,
+        vfs: &Vfs,
+        ranges: Option<Vec<FoldingRange>>,
+    ) {
+        let response = ranges
+            .and_then(|ranges| {
+                vfs.line_index(file).map(|index| {
+                    ranges
+                        .iter()
+                        .map(|range| convert::folding_range(&index, self.encoding, range))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap_or_default();
+        self.respond(id, response);
+    }
+
+    fn respond_empty_selection(&self, id: &RequestId) {
+        self.respond(id.clone(), Vec::<lsp_types::SelectionRange>::new());
+    }
+
+    fn respond_selection(
+        &self,
+        id: RequestId,
+        file: FileId,
+        vfs: &Vfs,
+        chains: Option<Vec<Vec<TextRange>>>,
+    ) {
+        let response = chains
+            .and_then(|chains| {
+                vfs.line_index(file).map(|index| {
+                    chains
+                        .iter()
+                        .map(|chain| {
+                            let fallback = [TextRange::new(0, 0)];
+                            let chain = if chain.is_empty() {
+                                &fallback[..]
+                            } else {
+                                chain.as_slice()
+                            };
+                            convert::selection_range(&index, self.encoding, chain)
+                                .expect("a chain converts to a selection range")
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap_or_default();
+        self.respond(id, response);
     }
 
     fn semantic_tokens_full(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {

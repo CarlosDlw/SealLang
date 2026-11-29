@@ -49,11 +49,14 @@
 mod analysis;
 mod cancel;
 mod diagnostics;
+mod folding;
 mod host;
+mod lex;
 mod local_scopes;
 mod navigation;
 mod resolve;
 mod scopes;
+mod selection;
 mod symbol_kind;
 mod symbols;
 mod tokens;
@@ -64,6 +67,7 @@ pub use diagnostics::{
     Applicability, Diagnostic, DiagnosticTag, Expansion, RelatedDiagnostic, Severity, Suggestion,
     SuggestionEdit,
 };
+pub use folding::{FoldingKind, FoldingRange};
 pub use host::AnalysisHost;
 pub use navigation::{Hover, NavigationTarget};
 pub use scopes::{ModuleScope, Namespace, ScopeEntry};

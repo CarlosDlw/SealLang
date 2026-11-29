@@ -16,12 +16,8 @@
 
 mod declarations;
 
-use std::sync::Arc;
-
-use seal_diagnostics::{DiagCtxt, SilentEmitter};
-use seal_ide_db::{Db, Parse, RootDatabase, span_file};
+use seal_ide_db::{Parse, RootDatabase};
 use seal_lexer::{Token, TokenKind};
-use seal_span::{FileName, SourceFile, SourceMap};
 use seal_vfs::{FileId, TextRange};
 
 use crate::{Cancellable, CancellationToken};
@@ -148,16 +144,9 @@ pub(crate) fn semantic_tokens(
     cancel: &CancellationToken,
 ) -> Cancellable<Option<Vec<SemanticToken>>> {
     cancel.check()?;
-    let span_file = span_file(file);
-    let Ok(source) = SourceFile::with_id(
-        FileName::virtual_name("input.sl"),
-        text.to_owned(),
-        span_file,
-    ) else {
+    let Some(lexed) = crate::lex::lex(db, file, text) else {
         return Ok(None);
     };
-    let dcx = DiagCtxt::new(Box::new(SilentEmitter::new()), Arc::new(SourceMap::new()));
-    let lexed = seal_lexer::lex(&source, &dcx, db.symbols());
     let roles = Roles::collect(db, file, text, &parse.ast);
 
     let mut tokens = Vec::with_capacity(lexed.tokens.len() + lexed.trivia.len());

@@ -9,7 +9,8 @@ use lsp_types::{
     TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
 use seal_ide::{
-    Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, SemanticToken, Severity, SymbolKind,
+    Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, FoldingKind, FoldingRange,
+    SemanticToken, Severity, SymbolKind,
 };
 use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange, Vfs};
 
@@ -114,6 +115,46 @@ pub(crate) fn semantic_token_data(
         data.push(token.token_modifiers_bitset);
     }
     data
+}
+
+/// Converts one line-based folding range.
+pub(crate) fn folding_range(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    folding: &FoldingRange,
+) -> lsp_types::FoldingRange {
+    let start_line = index.position(folding.range.start, encoding).0;
+    let end_line = index
+        .position(folding.range.end.saturating_sub(1), encoding)
+        .0;
+    lsp_types::FoldingRange {
+        start_line,
+        start_character: None,
+        end_line,
+        end_character: None,
+        kind: Some(match folding.kind {
+            FoldingKind::Comment => lsp_types::FoldingRangeKind::Comment,
+            FoldingKind::Imports => lsp_types::FoldingRangeKind::Imports,
+            FoldingKind::Region => lsp_types::FoldingRangeKind::Region,
+        }),
+        collapsed_text: None,
+    }
+}
+
+/// Builds the protocol parent chain from an innermost-first list.
+pub(crate) fn selection_range(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    chain: &[TextRange],
+) -> Option<lsp_types::SelectionRange> {
+    let mut parent = None;
+    for span in chain.iter().rev() {
+        parent = Some(Box::new(lsp_types::SelectionRange {
+            range: range(index, *span, encoding),
+            parent,
+        }));
+    }
+    parent.map(|selection| *selection)
 }
 
 /// Rebuilds protocol tokens from the flat encoding.

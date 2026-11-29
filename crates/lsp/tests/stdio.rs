@@ -225,6 +225,8 @@ fn serves_symbols_diagnostics_and_status_over_stdio() {
     let capabilities = &initialize["result"]["capabilities"];
     assert_eq!(capabilities["positionEncoding"], "utf-8");
     assert_eq!(capabilities["documentSymbolProvider"], true);
+    assert_eq!(capabilities["foldingRangeProvider"], true);
+    assert_eq!(capabilities["selectionRangeProvider"], true);
     assert_eq!(capabilities["textDocumentSync"]["change"], 2);
     assert_eq!(initialize["result"]["serverInfo"]["name"], "seal-lsp");
 
@@ -2005,6 +2007,19 @@ fn semantic_tokens_answer_full_requests() {
     assert_eq!(client.wait_exit(), Some(0));
 }
 
+/// Sends a request, retrying the documented cancellation answer.
+fn request_retry(client: &mut Client, mut id: i64, method: &str, params: Value) -> (Value, i64) {
+    for _ in 0..5 {
+        let response = client.request(id, method, params.clone());
+        id += 1;
+        if response.get("error").is_none() {
+            return (response, id);
+        }
+        assert_eq!(response["error"]["code"], -32800, "{response}");
+    }
+    panic!("{method} kept being cancelled");
+}
+
 /// Sends a delta request, retrying the documented cancellation answer.
 fn request_token_delta(
     client: &mut Client,
@@ -2062,6 +2077,152 @@ fn apply_token_edits(old: &[u32], response: &Value) -> Vec<u32> {
         data.splice(start..start + delete, inserted);
     }
     data
+}
+
+#[test]
+fn folding_and_selection_ranges_answer_over_stdio() {
+    let text = concat!(
+        "module main;\n",
+        "\n",
+        "use app::{\n",
+        "    one,\n",
+        "    two,\n",
+        "};\n",
+        "\n",
+        "// first\n",
+        "// second\n",
+        "\n",
+        "func outer() {\n",
+        "    let total = alpha + 1;\n",
+        "    total\n",
+        "}\n",
+    );
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": text,
+            }
+        }),
+    );
+
+    let (folding, next) = request_retry(
+        &mut client,
+        2,
+        "textDocument/foldingRange",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    let folds = folding["result"].as_array().expect("an array of folds");
+    for kind in ["imports", "comment", "region"] {
+        assert!(
+            folds.iter().any(|fold| fold["kind"] == kind),
+            "missing a {kind} fold: {folding}"
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    for fold in folds {
+        assert!(
+            fold["startLine"].as_u64() < fold["endLine"].as_u64(),
+            "a one-line fold: {fold}"
+        );
+        assert!(
+            seen.insert((fold["startLine"].as_u64(), fold["endLine"].as_u64())),
+            "a duplicate line fold: {fold}"
+        );
+    }
+
+    let (selection, next) = request_retry(
+        &mut client,
+        next,
+        "textDocument/selectionRange",
+        json!({
+            "textDocument": {"uri": URI},
+            "positions": [
+                {"line": 11, "character": 16},
+                {"line": 12, "character": 0},
+            ],
+        }),
+    );
+    let chains = selection["result"]
+        .as_array()
+        .expect("one chain per position");
+    assert_eq!(chains.len(), 2, "{selection}");
+    let mut depth = 0;
+    let mut current = Some(&chains[0]);
+    while let Some(chain) = current {
+        depth += 1;
+        let range = &chain["range"];
+        assert!(range["start"]["line"].as_u64() <= range["end"]["line"].as_u64());
+        if let Some(parent) = chain.get("parent") {
+            let outer = &parent["range"];
+            let inner = range;
+            let outer_start = (
+                outer["start"]["line"].as_u64(),
+                outer["start"]["character"].as_u64(),
+            );
+            let outer_end = (
+                outer["end"]["line"].as_u64(),
+                outer["end"]["character"].as_u64(),
+            );
+            let inner_start = (
+                inner["start"]["line"].as_u64(),
+                inner["start"]["character"].as_u64(),
+            );
+            let inner_end = (
+                inner["end"]["line"].as_u64(),
+                inner["end"]["character"].as_u64(),
+            );
+            assert!(outer_start <= inner_start, "{selection}");
+            assert!(inner_end <= outer_end, "{selection}");
+        }
+        current = chain.get("parent");
+    }
+    assert!(depth >= 5, "a short chain: {selection}");
+
+    const BROKEN: &str = "file:///ws/broken.sl";
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": BROKEN,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func broken(\n",
+            }
+        }),
+    );
+    let (broken_folding, next) = request_retry(
+        &mut client,
+        next,
+        "textDocument/foldingRange",
+        json!({"textDocument": {"uri": BROKEN}}),
+    );
+    assert!(broken_folding["result"].is_array(), "{broken_folding}");
+    let (broken_selection, next) = request_retry(
+        &mut client,
+        next,
+        "textDocument/selectionRange",
+        json!({
+            "textDocument": {"uri": BROKEN},
+            "positions": [{"line": 0, "character": 6}],
+        }),
+    );
+    let broken_chains = broken_selection["result"]
+        .as_array()
+        .expect("a chain for the broken file");
+    assert_eq!(broken_chains.len(), 1);
+    assert!(broken_chains[0]["range"]["end"].is_object());
+
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
 }
 
 #[test]

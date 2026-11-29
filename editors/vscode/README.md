@@ -55,6 +55,19 @@ and a change too large for a useful diff falls back to a full array. The server
 answers from its own copy of the last array, so it never edits against a state
 the client did not receive.
 
+### Folding and smart selection
+
+The server folds multi-line items and blocks, runs of consecutive imports,
+consecutive comment blocks, and multi-line string literals. One-line regions are
+omitted, and every range is line based, so CRLF files fold on the same lines as
+LF files.
+
+Selection grows from the identifier under the cursor through the enclosing
+expression, statement, block, and declaration. Inside a comment or a multi-line
+literal the first step is the comment or literal token; whitespace starts at the
+enclosing block, and a chain always ends at a top-level item. A broken file still
+returns the ranges the parser recovered.
+
 ### On-save checks
 
 Borrow checking and code generation are opt-in because they run the real

@@ -1,7 +1,8 @@
 use lsp_types::{
     ClientCapabilities, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
     DeclarationCapability, DiagnosticOptions, DiagnosticServerCapabilities,
-    HoverProviderCapability, OneOf, PositionEncodingKind, SaveOptions, SemanticTokensFullOptions,
+    FoldingRangeProviderCapability, HoverProviderCapability, OneOf, PositionEncodingKind,
+    SaveOptions, SelectionRangeProviderCapability, SemanticTokensFullOptions,
     SemanticTokensOptions, SemanticTokensServerCapabilities, ServerCapabilities,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
     TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability, WorkDoneProgressOptions,
@@ -80,6 +81,8 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
             },
         )),
         document_symbol_provider: Some(OneOf::Left(true)),
+        folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+        selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         definition_provider: Some(OneOf::Left(true)),
         declaration_provider: Some(DeclarationCapability::Simple(true)),
@@ -117,8 +120,9 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
 #[cfg(test)]
 mod tests {
     use lsp_types::{
-        ClientCapabilities, DiagnosticServerCapabilities, GeneralClientCapabilities,
-        PositionEncodingKind, SemanticTokensFullOptions, SemanticTokensServerCapabilities,
+        ClientCapabilities, DiagnosticServerCapabilities, FoldingRangeProviderCapability,
+        GeneralClientCapabilities, PositionEncodingKind, SelectionRangeProviderCapability,
+        SemanticTokensFullOptions, SemanticTokensServerCapabilities,
     };
     use seal_vfs::PositionEncoding;
 
@@ -203,6 +207,14 @@ mod tests {
         assert!(matches!(
             tokens.full,
             Some(SemanticTokensFullOptions::Delta { delta: Some(true) })
+        ));
+        assert!(matches!(
+            capabilities.folding_range_provider,
+            Some(FoldingRangeProviderCapability::Simple(true))
+        ));
+        assert!(matches!(
+            capabilities.selection_range_provider,
+            Some(SelectionRangeProviderCapability::Simple(true))
         ));
         let Some(DiagnosticServerCapabilities::Options(options)) = capabilities.diagnostic_provider
         else {

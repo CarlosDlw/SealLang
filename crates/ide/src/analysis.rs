@@ -2,11 +2,13 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use seal_ide_db::{Diagnostic, Parse, RootDatabase};
-use seal_vfs::{FileId, Vfs};
+use seal_vfs::{FileId, TextRange, Vfs};
 use seal_workspace::Workspace;
 
+use crate::folding::{self, FoldingRange};
 use crate::navigation::{self, Hover, NavigationTarget};
 use crate::scopes::module_scope;
+use crate::selection;
 use crate::symbols::document_symbols;
 use crate::tokens::{self, SemanticToken};
 use crate::{Cancellable, CancellationToken, Cancelled, DocumentSymbol, ModuleScope};
@@ -101,6 +103,66 @@ impl Analysis {
             };
             self.check(cancel)?;
             tokens::semantic_tokens(&self.db, file, text, &parse, cancel)
+        })
+    }
+
+    /// Returns the folding ranges of a file.
+    ///
+    /// Items, blocks, consecutive comments, consecutive imports, and multi-line
+    /// literals fold. Only ranges that cross a line are returned; identical
+    /// ranges are collapsed. Returns `None` when the file has no text.
+    pub fn folding_ranges(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<Vec<FoldingRange>>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            let Some(parse) = self.parse(file) else {
+                return Ok(None);
+            };
+            let Some(text) = self.db.text(file) else {
+                return Ok(None);
+            };
+            self.check(cancel)?;
+            let Some(lexed) = crate::lex::lex(&self.db, file, text) else {
+                return Ok(None);
+            };
+            Ok(Some(folding::folding_ranges(&parse, text, &lexed, cancel)?))
+        })
+    }
+
+    /// Returns the selection ranges at `offset`, innermost first.
+    ///
+    /// The chain contains every syntax node that contains the offset, plus the
+    /// token at it, and grows toward the top-level item. Returns `None` when the
+    /// file has no text.
+    pub fn selection_ranges(
+        &self,
+        file: FileId,
+        offset: u32,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<Vec<TextRange>>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            let Some(parse) = self.parse(file) else {
+                return Ok(None);
+            };
+            let Some(text) = self.db.text(file) else {
+                return Ok(None);
+            };
+            self.check(cancel)?;
+            let Some(lexed) = crate::lex::lex(&self.db, file, text) else {
+                return Ok(None);
+            };
+            let offset = offset.min(parse.text_len);
+            Ok(Some(selection::selection_ranges(
+                &parse,
+                parse.text_len,
+                &lexed,
+                offset,
+                cancel,
+            )?))
         })
     }
 
