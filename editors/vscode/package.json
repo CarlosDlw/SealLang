@@ -82,6 +82,37 @@
           "maximum": 10000,
           "scope": "window",
           "description": "Maximum number of diagnostics published for one file."
+        },
+        "seal.check.onSave": {
+          "type": "string",
+          "enum": [
+            "off",
+            "analysis",
+            "codegen"
+          ],
+          "default": "off",
+          "scope": "window",
+          "description": "Runs seal check after a save: off, analysis (frontend and borrow checker), or codegen (also emits a temporary object). The checker reads saved disk text; unsaved files elsewhere in the package are seen as their last-saved text."
+        },
+        "seal.check.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path to the seal executable used for on-save checks. Empty resolves SEAL, the server sibling, the checkout target trees, then PATH."
+        },
+        "seal.check.timeoutSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 300,
+          "scope": "window",
+          "description": "Seconds after which a running on-save check is killed."
+        },
+        "seal.check.offline": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "Passes --offline to the on-save checker, so dependencies resolve from the lockfile only."
         }
       }
     },

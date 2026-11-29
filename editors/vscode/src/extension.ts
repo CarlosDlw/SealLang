@@ -66,8 +66,8 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     documentSelector: [{ scheme: 'file', language: 'seal' }],
     outputChannel: output,
     traceOutputChannel: traceOutput,
-    initializationOptions: diagnosticsOptions(),
-    synchronize: { configurationSection: ['seal.diagnostics'] },
+    initializationOptions: configurationOptions(),
+    synchronize: { configurationSection: ['seal.diagnostics', 'seal.check'] },
   };
   const next = new LanguageClient(
     CLIENT_ID,
@@ -107,15 +107,22 @@ async function showStatus(): Promise<void> {
   }
 }
 
-/// Returns the diagnostics settings sent with `initialize`.
-function diagnosticsOptions(): unknown {
-  const config = vscode.workspace.getConfiguration('seal.diagnostics');
+/// Returns the diagnostics and on-save checker settings sent with `initialize`.
+function configurationOptions(): unknown {
+  const diagnostics = vscode.workspace.getConfiguration('seal.diagnostics');
+  const check = vscode.workspace.getConfiguration('seal.check');
   return {
     seal: {
       diagnostics: {
-        enable: config.get<boolean>('enable', true),
-        initialSweep: config.get<boolean>('initialSweep', true),
-        maxPerFile: config.get<number>('maxPerFile', 500),
+        enable: diagnostics.get<boolean>('enable', true),
+        initialSweep: diagnostics.get<boolean>('initialSweep', true),
+        maxPerFile: diagnostics.get<number>('maxPerFile', 500),
+      },
+      check: {
+        onSave: check.get<string>('onSave', 'off'),
+        path: check.get<string>('path', ''),
+        timeoutSeconds: check.get<number>('timeoutSeconds', 30),
+        offline: check.get<boolean>('offline', false),
       },
     },
   };

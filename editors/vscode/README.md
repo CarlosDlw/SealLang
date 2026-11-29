@@ -19,12 +19,12 @@ This extension provides:
 ## Language server
 
 The extension starts `seal-lsp --stdio` for `.sl` files. The server publishes
-syntax and header diagnostics (module graph, duplicate names, imports, and
-re-exports) for every project file, including files that are not open, and
-answers document symbols, hover, definition, declaration, and type definition
-for names the header phase binds: declarations, imports, and module
-declarations. Body diagnostics, name resolution inside bodies, completion,
-rename, and type checking are not implemented yet.
+syntax, header, HIR, and type-checking diagnostics for open documents and for
+every project file during the initial sweep. A diagnostic carries its related
+labels, notes, helps, tags, and quick fixes when the compiler provides them.
+The server answers document symbols, hover, definition, declaration, type
+definition, code actions, and both push and pull diagnostic reports. Completion
+and rename are not implemented yet.
 
 Diagnostics are configurable:
 
@@ -32,6 +32,31 @@ Diagnostics are configurable:
 - `seal.diagnostics.initialSweep` diagnoses every project file on startup; when
   disabled, only open documents are diagnosed.
 - `seal.diagnostics.maxPerFile` caps the list published for one file.
+
+### On-save checks
+
+Borrow checking and code generation are opt-in because they run the real
+compiler as a separate process. `seal.check.onSave` selects the mode:
+
+- `off` (default) keeps editor diagnostics only.
+- `analysis` runs `seal check`, reporting borrow-checker and monomorphization
+diagnostics without writing an artifact.
+- `codegen` adds `--check-codegen`: the compiler emits LLVM code into a
+temporary object, reports code generation errors, and removes the object.
+Nothing is linked and no project artifact is written.
+
+The other settings are `seal.check.path` (the `seal` executable; empty resolves
+`SEAL`, the server sibling, the checkout target trees, then `PATH`),
+`seal.check.timeoutSeconds` (1-300, default 30), and `seal.check.offline`
+(resolve dependencies from the lockfile only). Checks start on save and stop on
+the next edit, a configuration change, shutdown, or `exit`; a superseded child
+is killed and its output discarded.
+
+The checker reads saved disk text. The saved file is current, but other files
+in the package that have unsaved editor changes are seen as their last-saved
+text. Saving again replaces the check result, and a file that disappears from
+the compiler output loses its check diagnostics while editor diagnostics
+remain.
 
 The server binary is resolved in this order:
 
