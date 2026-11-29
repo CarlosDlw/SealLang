@@ -1,9 +1,13 @@
 {
   "name": "seal-language",
   "displayName": "Seal",
-  "description": "Seal language support: syntax highlighting, language configuration, and snippets.",
+  "description": "Seal language support: syntax highlighting, snippets, and the Seal language server.",
   "version": "0.1.0",
   "publisher": "seal-lang",
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:seal"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/CarlosDlw/SealLang.git",
@@ -29,6 +33,38 @@
     "theme": "dark"
   },
   "contributes": {
+    "commands": [
+      {
+        "command": "seal.restartServer",
+        "title": "Seal: Restart Language Server"
+      },
+      {
+        "command": "seal.showStatus",
+        "title": "Seal: Show Server Status"
+      }
+    ],
+    "configuration": {
+      "title": "Seal",
+      "properties": {
+        "seal.server.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path to the seal-lsp executable. Empty searches target/debug, target/release, then PATH."
+        },
+        "seal.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "scope": "window",
+          "description": "Logs the messages exchanged between VS Code and the Seal language server."
+        }
+      }
+    },
     "languages": [
       {
         "id": "seal",
@@ -69,11 +105,22 @@
   },
   "scripts": {
     "test": "vscode-tmgrammar-snap 'test/*.sl' --config package.json",
+    "check": "tsc --noEmit",
+    "compile": "npm run check && node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "vscode:prepublish": "npm run compile",
     "package": "vsce package --no-dependencies",
     "package:check": "vsce ls --tree"
   },
   "devDependencies": {
+    "@types/node": "18.19.130",
+    "@types/vscode": "1.85.0",
     "@vscode/vsce": "^3.6.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
     "vscode-tmgrammar-test": "^0.1.1"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
   }
 }

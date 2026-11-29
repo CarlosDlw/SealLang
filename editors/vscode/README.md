@@ -4,6 +4,8 @@ Declarative language support for the Seal programming language (`.sl`).
 
 This extension provides:
 
+- Language server integration: diagnostics, document symbols, hover,
+  go-to-definition, go-to-declaration, and go-to-type-definition.
 - TextMate syntax highlighting for the complete lexical and syntactic surface:
   modules and imports, visibility and configuration modifiers, functions,
   structs, enums, traits, implementations, type aliases, constants, statics,
@@ -14,8 +16,31 @@ This extension provides:
 - Snippets for common declarations and FFI forms.
 - File and language icons.
 
-It does not start a language server. There is no semantic completion, hover,
-diagnostics, go-to-definition, or rename support.
+## Language server
+
+The extension starts `seal-lsp --stdio` for `.sl` files. The server currently
+publishes syntax diagnostics, and answers document symbols, hover, definition,
+declaration, and type definition for names the header phase binds: declarations,
+imports, and module declarations. Name-resolution, type-checking, completion,
+rename, and names inside function bodies are not implemented yet.
+
+The server binary is resolved in this order:
+
+1. the `seal.server.path` setting;
+2. the `SEAL_LSP` environment variable;
+3. `target/debug/seal-lsp` or `target/release/seal-lsp` in this checkout;
+4. `seal-lsp` on `PATH`.
+
+Build a development server from the repository root with:
+
+```console
+cargo build --bin seal-lsp
+```
+
+Then run **Seal: Restart Language Server** after rebuilding, and **Seal: Show
+Server Status** to print `seal/status` into the *Seal Language Server* output
+channel. Set `seal.trace.server` to `messages` or `verbose` to log the protocol
+traffic in the *Seal Language Server Trace* channel.
 
 ## Installation
 
@@ -32,8 +57,19 @@ code --install-extension seal-language-0.1.0.vsix
 
 ### From source
 
-Open this directory in VS Code and press `F5` to launch an Extension
-Development Host. The development window recognizes `.sl` files immediately.
+Install the dependencies, build the client, and press `F5`:
+
+```console
+npm install
+npm run compile
+code .   # then F5, or Run > Start Debugging
+```
+
+`F5` launches an Extension Development Host with the bundle rebuilt first. Open
+a Seal project folder in that window; the extension finds the development
+server in the checkout even when the workspace is elsewhere. `npm run watch`
+rebuilds the bundle on save, but VS Code reloads the extension only after
+**Developer: Reload Window**.
 
 ## Syntax coverage
 
@@ -70,8 +106,13 @@ Install dependencies and run the snapshot grammar tests:
 
 ```console
 npm install
-npm test
+npm run check   # type-check the client
+npm test        # grammar snapshots
 ```
+
+`npm run compile` bundles `src/extension.ts` and `vscode-languageclient` into
+`dist/extension.js` with esbuild. The bundle is ignored by Git and rebuilt by
+`vscode:prepublish` before packaging.
 
 The tests compare the token stream produced by `vscode-textmate` against
 `test/*.snap`. After an intentional grammar change, regenerate the snapshots:
@@ -96,12 +137,16 @@ installed locally or published to a registry.
 
 ```text
 .
+├── dist/                      Bundled extension (generated)
+├── esbuild.js                 Bundle script
 ├── icons/                     Language and file icons
 ├── language-configuration.json
 ├── package.json
 ├── snippets/seal.json
+├── src/extension.ts           Language-client entry point
 ├── syntaxes/seal.tmLanguage.json
-└── test/                      Snapshot grammar tests
+├── test/                      Snapshot grammar tests
+└── tsconfig.json              Type-check configuration
 ```
 
 ## License

@@ -2,5 +2,8 @@
 .vscode/**
 node_modules/**
 test/**
+src/**
+esbuild.js
+tsconfig.json
 *.vsix
 package-lock.json
