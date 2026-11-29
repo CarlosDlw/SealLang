@@ -118,6 +118,49 @@ fn a_new_binary_project_builds_checks_and_runs() {
 }
 
 #[test]
+fn check_codegen_reports_entry_errors_and_leaves_no_artifact() {
+    let fixture = fixture("check-codegen");
+    assert_success(&output(
+        seal()
+            .arg("new")
+            .arg(&fixture.root)
+            .arg("--vcs")
+            .arg("none")
+            .arg("--yes"),
+    ));
+    write(
+        &fixture.root.join("src/main.sl"),
+        "func main(value: i32) { let _ = value; }\n",
+    );
+    let analysis = output(seal().arg("check").arg("--project").arg(&fixture.root));
+    assert_success(&analysis);
+
+    let checked = output(
+        seal()
+            .arg("check")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--check-codegen"),
+    );
+    assert_eq!(checked.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&checked.stderr).contains("E6001"),
+        "stderr: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    if let Ok(entries) = std::fs::read_dir(fixture.root.join("seal/target/dev")) {
+        let object = entries
+            .filter_map(Result::ok)
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "o"));
+        assert!(
+            object.is_none(),
+            "the temporary object is removed: {:?}",
+            object.map(|entry| entry.path())
+        );
+    }
+}
+
+#[test]
 fn the_debug_flag_embeds_dwarf_in_the_project_binary() {
     let fixture = fixture("debug-artifact");
     assert_success(&output(

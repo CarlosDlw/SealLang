@@ -12,4 +12,11 @@ use super::compile::CompileArgs;
 pub(crate) struct CheckArgs {
     #[command(flatten)]
     pub(crate) compile: CompileArgs,
+
+    /// Emit code into a temporary object to report code generation errors.
+    ///
+    /// The object is removed before the command returns; nothing is linked and
+    /// no project artifact is written.
+    #[arg(long = "check-codegen", help_heading = "Compilation")]
+    pub(crate) check_codegen: bool,
 }

@@ -61,6 +61,7 @@ pub(crate) fn run(cli: &Cli, root: &Path, args: &UpdateArgs) -> ExitCode {
         root,
         &CheckArgs {
             selection: Selection::default_for_command(),
+            check_codegen: false,
         },
     );
     if code != ExitCode::SUCCESS {

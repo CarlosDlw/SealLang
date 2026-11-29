@@ -44,6 +44,9 @@ $ seal check -p app
 
 `build` selects libraries, binaries, static libraries, and shared libraries and
 writes them under `seal/target/<profile>/`. `check` runs the same analysis and writes no artifact.
+`check --check-codegen` additionally emits LLVM code into a temporary object,
+reports the code generation diagnostics, and removes the object before exiting;
+nothing is linked and no project artifact is written.
 `-p` selects one package; without it, every declared `default-members` is
 selected (or the root package). `--workspace` selects every package and
 `--exclude <PACKAGE>` removes one from either selection. Dependencies of a

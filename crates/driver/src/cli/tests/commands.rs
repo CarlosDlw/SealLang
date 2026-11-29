@@ -5,7 +5,7 @@ use clap::error::ErrorKind;
 
 use crate::cli::{Cli, CliCommand};
 
-use super::{parse, parsed};
+use super::{check_args, parse, parsed};
 
 #[test]
 fn unknown_commands_are_rejected() {
@@ -73,6 +73,15 @@ fn run_parses_its_input() {
         CliCommand::Run(crate::cli::RunArgs { input, .. })
             if input.as_os_str() == "main.sl"
     ));
+}
+
+#[test]
+fn check_codegen_is_opt_in() {
+    assert!(!check_args(&["check", "main.sl"]).check_codegen);
+    assert!(
+        check_args(&["check", "--check-codegen", "main.sl"]).check_codegen,
+        "the flag selects temporary code generation"
+    );
 }
 
 #[test]

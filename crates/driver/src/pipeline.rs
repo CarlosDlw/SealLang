@@ -38,7 +38,10 @@ use crate::temp::TemporaryDirectory;
 #[derive(Clone)]
 enum Request<'a> {
     /// Run analysis through monomorphization and write nothing.
-    Check,
+    Check {
+        /// Whether to emit code into a temporary object first.
+        check_codegen: bool,
+    },
     /// Run the whole pipeline and write an artifact.
     Build {
         emit: Emit,
@@ -97,7 +100,7 @@ impl Request<'_> {
     /// Returns the output options that affect session configuration, if any.
     fn output(&self) -> Option<&OutputArgs> {
         match self {
-            Self::Check | Self::Api { .. } | Self::Expand => None,
+            Self::Check { .. } | Self::Api { .. } | Self::Expand => None,
             Self::Build { output, .. } => Some(output),
         }
     }
@@ -105,7 +108,7 @@ impl Request<'_> {
     /// Returns the verb that describes this request in the failure summary.
     fn action(&self) -> &'static str {
         match self {
-            Self::Check => "check",
+            Self::Check { .. } => "check",
             Self::Expand => "expand",
             Self::Build { .. } => "compile",
             Self::Api { .. } => "snapshot",
@@ -263,7 +266,13 @@ pub(crate) fn codegen(args: &crate::cli::CodegenArgs) -> Result<ExitCode, String
 
 /// Analyzes every input without writing anything.
 pub(crate) fn check(args: &CheckArgs) -> Result<ExitCode, String> {
-    compile(&args.compile, Request::Check).map(Outcome::code)
+    compile(
+        &args.compile,
+        Request::Check {
+            check_codegen: args.check_codegen,
+        },
+    )
+    .map(Outcome::code)
 }
 
 /// Prints the expansion records of every input without writing anything.
@@ -1197,7 +1206,7 @@ fn compile_hir(
     // A project check runs the same front end as a build but writes no wrapper,
     // so it keeps its historical behavior and never rejects an entry return the
     // build would reject.
-    let checking = matches!(&request, Request::Check)
+    let checking = matches!(&request, Request::Check { .. })
         || plan.is_some_and(|plan| plan.mode == BuildMode::Check);
     // Only output with a process entry point resolves the contract: only then
     // is a wrapper emitted and the conversion needed as a root.
@@ -1338,6 +1347,90 @@ fn compile_hir(
         session.diag().bug(format!(
             "monomorphization produced an invalid global item: {error}"
         ));
+    }
+
+    // A codegen check emits into a temporary object and drops the guard before
+    // returning. It never links and never creates a path in the project.
+    if let Request::Check {
+        check_codegen: true,
+    } = &request
+    {
+        let temporary = match TemporaryDirectory::new() {
+            Ok(temporary) => temporary,
+            Err(error) => session.diag().bug(error),
+        };
+        let output_path = temporary.path().join("check.o");
+        let target_spec = plan
+            .and_then(|plan| plan.target_spec.as_ref())
+            .and_then(|target| target.to_spec().ok());
+        let opt_level = profile.map_or(seal_session::OptLevel::O0, |profile| {
+            match profile.opt_level {
+                0 => seal_session::OptLevel::O0,
+                1 => seal_session::OptLevel::O1,
+                2 => seal_session::OptLevel::O2,
+                _ => seal_session::OptLevel::O3,
+            }
+        });
+        let options = CodegenOptions {
+            emit: Emit::Object,
+            output: output_path,
+            runtime: target_spec
+                .as_ref()
+                .map_or(seal_target::RuntimePolicy::Default, |spec| spec.runtime()),
+            panic: target_spec
+                .as_ref()
+                .map_or(seal_target::PanicStrategy::Abort, |spec| spec.panic()),
+            linker: target_spec
+                .as_ref()
+                .and_then(|spec| spec.linker().map(ToOwned::to_owned)),
+            linker_script: target_spec
+                .as_ref()
+                .and_then(|spec| spec.linker_script().map(Path::to_path_buf)),
+            sysroot: target_spec
+                .as_ref()
+                .and_then(|spec| spec.sysroot().map(Path::to_path_buf)),
+            source_date_epoch: plan
+                .and_then(|plan| plan.target_spec.as_ref())
+                .map_or(0, |target| target.source_date_epoch),
+            reproducible: plan
+                .and_then(|plan| plan.target_spec.as_ref())
+                .is_none_or(|target| target.reproducible),
+            target_triple: plan.map(|plan| plan.target.clone()),
+            opt_level,
+            debug_info: profile.is_some_and(|profile| profile.debug),
+            crate_name: input
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned()),
+            runtime_archive: None,
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+            link_args: Vec::new(),
+            entry,
+            harness: match plan_kind {
+                Some("test") => Some(seal_codegen::HarnessKind::Test),
+                Some("bench") => Some(seal_codegen::HarnessKind::Bench),
+                _ => None,
+            },
+            cgu_count: profile.map_or(1, |profile| profile.codegen_units),
+        };
+        let codegen_input = CodegenInput {
+            mono: &mono,
+            constants: &program,
+            hir,
+            source_map: session.source_map(),
+            interner: session.interner(),
+            target: session.target(),
+            file: file_id,
+            noalias_functions: aliasing.noalias_functions(),
+            entry_exit,
+        };
+        let result = session
+            .profiler()
+            .time("codegen", || seal_codegen::emit(codegen_input, &options));
+        if let Err(error) = result {
+            report::codegen_error(session, &error);
+        }
+        return;
     }
 
     let Request::Build {
@@ -1579,7 +1672,13 @@ mod tests {
         let crate::cli::CliCommand::Check(args) = cli.command else {
             unreachable!("the command is check");
         };
-        let outcome = compile(&args.compile, Request::Check).expect("the check runs");
+        let outcome = compile(
+            &args.compile,
+            Request::Check {
+                check_codegen: false,
+            },
+        )
+        .expect("the check runs");
         (args.compile, outcome)
     }
 
@@ -1745,7 +1844,13 @@ mod tests {
         let crate::cli::CliCommand::Check(args) = cli.command else {
             unreachable!("the command is check");
         };
-        let outcome = compile(&args.compile, Request::Check).expect("the check runs");
+        let outcome = compile(
+            &args.compile,
+            Request::Check {
+                check_codegen: false,
+            },
+        )
+        .expect("the check runs");
         (args.compile, outcome)
     }
 
@@ -1935,7 +2040,13 @@ mod tests {
             let crate::cli::CliCommand::Check(args) = cli.command else {
                 unreachable!("the command is check");
             };
-            let outcome = compile(&args.compile, Request::Check).expect("the check runs");
+            let outcome = compile(
+                &args.compile,
+                Request::Check {
+                    check_codegen: false,
+                },
+            )
+            .expect("the check runs");
             (args.compile, outcome)
         };
 

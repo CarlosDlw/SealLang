@@ -22,7 +22,12 @@ pub(crate) fn check(cli: &Cli, root: &std::path::Path, args: &CheckArgs) -> Exit
         Ok(jobs) => jobs,
         Err(code) => return code,
     };
-    check_jobs(cli, &project, &jobs, &args.selection)
+    let extra = if args.check_codegen {
+        vec!["--check-codegen".to_owned()]
+    } else {
+        Vec::new()
+    };
+    check_jobs_with(cli, &project, &jobs, &args.selection, &extra, true)
 }
 
 /// Checks explicit jobs with the options of `selection`.

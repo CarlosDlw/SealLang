@@ -145,6 +145,7 @@ fn run_action(cli: &Cli, root: &Path, args: &WatchArgs) -> ExitCode {
         WatchAction::Check => {
             let check = CheckArgs {
                 selection: args.selection.clone(),
+                check_codegen: false,
             };
             crate::cli::check::check(cli, root, &check)
         }

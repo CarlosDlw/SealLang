@@ -39,6 +39,11 @@ impl TemporaryDirectory {
         ))
     }
 
+    /// Returns the directory this guard owns.
+    pub(crate) fn path(&self) -> &PathBuf {
+        &self.path
+    }
+
     /// Returns the path of the executable built inside this directory.
     pub(crate) fn executable(&self) -> PathBuf {
         self.path.join(if cfg!(windows) {

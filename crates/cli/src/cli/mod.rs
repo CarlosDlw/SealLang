@@ -446,6 +446,12 @@ pub(crate) struct RunArgs {
 pub(crate) struct CheckArgs {
     #[command(flatten)]
     pub(crate) selection: Selection,
+
+    /// Emit code into a temporary object to report code generation errors.
+    ///
+    /// Nothing is linked and no project artifact is written.
+    #[arg(long = "check-codegen")]
+    pub(crate) check_codegen: bool,
 }
 
 /// `seal expand`.
