@@ -19,11 +19,14 @@ use std::time::{Duration, Instant};
 
 use lsp_types::Diagnostic as LspDiagnostic;
 use lsp_types::{
-    CancelParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
-    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DidSaveTextDocumentParams, DocumentSymbolParams, DocumentSymbolResponse, GotoDefinitionParams,
-    Hover as LspHover, HoverContents, HoverParams, InitializeParams, InitializeResult, Location,
-    MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams, ServerInfo, Uri,
+    CancelParams, CodeAction, CodeActionParams, DidChangeConfigurationParams,
+    DidChangeTextDocumentParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
+    DocumentDiagnosticReport, DocumentDiagnosticReportResult, DocumentSymbolParams,
+    DocumentSymbolResponse, FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover,
+    HoverContents, HoverParams, InitializeParams, InitializeResult, Location, MarkupContent,
+    MarkupKind, NumberOrString, PublishDiagnosticsParams, RelatedFullDocumentDiagnosticReport,
+    RelatedUnchangedDocumentDiagnosticReport, ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol, Hover,
@@ -57,6 +60,8 @@ const MAX_DIAGNOSTIC_TASKS: usize = 4;
 const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one navigation or hover request.
 const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
+/// The budget of a code-action or pull-diagnostics request.
+const INTERACTIVE_DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
 
 /// A message for the main loop.
 pub(crate) enum Event {
@@ -105,6 +110,38 @@ pub(crate) enum TaskOutcome {
         offset: u32,
         /// The feature result.
         result: Cancellable<Option<NavigationTarget>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+    },
+    /// Quick fixes for a request range.
+    CodeActions {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the request names.
+        file: FileId,
+        /// The byte range the request names.
+        request: seal_vfs::TextRange,
+        /// The feature result.
+        result: Cancellable<Vec<CodeAction>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+    },
+    /// A pull diagnostics report.
+    PullDiagnostics {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the request names.
+        file: FileId,
+        /// The document version the report describes.
+        version: Option<i32>,
+        /// The result id the client already has.
+        previous: Option<String>,
+        /// The feature result.
+        result: Cancellable<PullReport>,
         /// The revision the task started from.
         revision: u64,
         /// How many attempts the request has had.
@@ -176,6 +213,12 @@ struct PendingDiagnostics {
     full: bool,
 }
 
+/// The converted diagnostics and digest of one pull request.
+pub(crate) struct PullReport {
+    diagnostics: Vec<LspDiagnostic>,
+    digest: u64,
+}
+
 /// One list the server already sent for a file.
 struct PublishedList {
     digest: u64,
@@ -209,6 +252,8 @@ struct Server {
     header_pass_running: bool,
     generation: u64,
     initialized: bool,
+    /// Whether the client drives diagnostics through pull requests.
+    pull_diagnostics: bool,
     config: Config,
     diagnostics_failures: u64,
     body_queries: u64,
@@ -321,6 +366,7 @@ impl Server {
             header_pass_running: false,
             generation: 0,
             initialized: false,
+            pull_diagnostics: false,
             config: Config::default(),
             diagnostics_failures: 0,
             body_queries: 0,
@@ -465,6 +511,8 @@ impl Server {
                 self.navigation_request(id, params, NavigationFeature::TypeDefinition)
             }
             "textDocument/hover" => self.hover_request(id, params),
+            "textDocument/codeAction" => self.code_action_request(id, params),
+            "textDocument/diagnostic" => self.document_diagnostic(id, params),
             "seal/status" => self.status(id),
             other => self.respond_error(
                 id,
@@ -516,6 +564,12 @@ impl Server {
         }
         self.config = config;
         self.encoding = negotiate(&params.capabilities);
+        self.pull_diagnostics = params
+            .capabilities
+            .text_document
+            .as_ref()
+            .and_then(|capabilities| capabilities.diagnostic.as_ref())
+            .is_some();
         let mut workspace = Workspace::new();
         if let Some(folders) = &params.workspace_folders {
             for folder in folders {
@@ -713,6 +767,95 @@ impl Server {
                     }
                 }
             }
+            TaskOutcome::CodeActions {
+                id,
+                file,
+                request,
+                result,
+                revision,
+                attempts,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                match result {
+                    Ok(actions) => self.respond(id, actions),
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token = CancellationToken::new()
+                                .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
+                            self.in_flight.insert(
+                                id.clone(),
+                                InFlight {
+                                    token: token.clone(),
+                                },
+                            );
+                            self.spawn_code_actions(id, file, request, token, attempts + 1);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
+                }
+            }
+            TaskOutcome::PullDiagnostics {
+                id,
+                file,
+                version,
+                previous,
+                result,
+                revision,
+                attempts,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                match result {
+                    Ok(report) => {
+                        if self.version_matches(file, version) {
+                            self.respond_pull(id, version, previous.as_deref(), Some(report));
+                        } else if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token = CancellationToken::new()
+                                .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
+                            self.in_flight.insert(
+                                id.clone(),
+                                InFlight {
+                                    token: token.clone(),
+                                },
+                            );
+                            let version = self.host.vfs().overlay_version(file);
+                            self.spawn_document_diagnostic(
+                                id,
+                                file,
+                                version,
+                                previous,
+                                token,
+                                attempts + 1,
+                            );
+                        } else {
+                            self.respond_cancelled(&id, Cancelled::Stale);
+                        }
+                    }
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token = CancellationToken::new()
+                                .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
+                            self.in_flight.insert(
+                                id.clone(),
+                                InFlight {
+                                    token: token.clone(),
+                                },
+                            );
+                            let version = self.host.vfs().overlay_version(file);
+                            self.spawn_document_diagnostic(
+                                id,
+                                file,
+                                version,
+                                previous,
+                                token,
+                                attempts + 1,
+                            );
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
+                }
+            }
             TaskOutcome::Diagnostics {
                 file,
                 version,
@@ -846,6 +989,77 @@ impl Server {
         self.spawn_hover(id.clone(), file, offset, token, 0);
     }
 
+    fn code_action_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: CodeActionParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let Some((file, request)) = self.request_range(&params.text_document, params.range) else {
+            return self.respond(id.clone(), Vec::<CodeAction>::new());
+        };
+        let token = CancellationToken::new().with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
+        self.in_flight.insert(
+            id.clone(),
+            InFlight {
+                token: token.clone(),
+            },
+        );
+        self.spawn_code_actions(id.clone(), file, request, token, 0);
+    }
+
+    fn document_diagnostic(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: DocumentDiagnosticParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
+            Ok(path) => path,
+            Err(error) => {
+                return self.respond_error(
+                    id,
+                    error_codes::REQUEST_FAILED,
+                    format!("unsupported document URI: {error}"),
+                );
+            }
+        };
+        let Some(file) = self.host.vfs().file_id(&path) else {
+            return self.respond_empty_pull(id, None, params.previous_result_id.as_deref());
+        };
+        let version = self.host.vfs().overlay_version(file);
+        if !self.config.diagnostics.enable || self.host.vfs().line_index(file).is_none() {
+            return self.respond_empty_pull(id, version, params.previous_result_id.as_deref());
+        }
+        let token = CancellationToken::new().with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
+        self.in_flight.insert(
+            id.clone(),
+            InFlight {
+                token: token.clone(),
+            },
+        );
+        self.spawn_document_diagnostic(
+            id.clone(),
+            file,
+            version,
+            params.previous_result_id,
+            token,
+            0,
+        );
+    }
+
+    /// Maps a protocol document and range to a file and byte range.
+    fn request_range(
+        &self,
+        document: &lsp_types::TextDocumentIdentifier,
+        request: lsp_types::Range,
+    ) -> Option<(FileId, seal_vfs::TextRange)> {
+        let path = VfsPath::from_uri(document.uri.as_str()).ok()?;
+        let file = self.host.vfs().file_id(&path)?;
+        let index = self.host.vfs().line_index(file)?;
+        let start = index.offset(request.start.line, request.start.character, self.encoding);
+        let end = index.offset(request.end.line, request.end.character, self.encoding);
+        Some((file, seal_vfs::TextRange::new(start, end)))
+    }
+
     /// Maps a protocol position to a file and a byte offset.
     fn position(&self, params: &lsp_types::TextDocumentPositionParams) -> Option<(FileId, u32)> {
         let path = VfsPath::from_uri(params.text_document.uri.as_str()).ok()?;
@@ -943,6 +1157,159 @@ impl Server {
         }
     }
 
+    fn spawn_code_actions(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        request: seal_vfs::TextRange,
+        token: CancellationToken,
+        attempts: u32,
+    ) {
+        let snapshot = self.host.snapshot();
+        let vfs = Arc::clone(snapshot.vfs());
+        let revision = snapshot.revision();
+        let encoding = self.encoding;
+        let max_per_file = self.config.diagnostics.max_per_file;
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let result = (|| {
+                let mut diagnostics = snapshot.file_diagnostics(file, &token)?;
+                diagnostics.truncate(max_per_file);
+                Ok(convert::code_actions(
+                    &vfs,
+                    file,
+                    request,
+                    encoding,
+                    &diagnostics,
+                ))
+            })();
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| result)) {
+                Ok(result) => TaskOutcome::CodeActions {
+                    id: task_id,
+                    file,
+                    request,
+                    result,
+                    revision,
+                    attempts,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    fn spawn_document_diagnostic(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        version: Option<i32>,
+        previous: Option<String>,
+        token: CancellationToken,
+        attempts: u32,
+    ) {
+        let snapshot = self.host.snapshot();
+        let vfs = Arc::clone(snapshot.vfs());
+        let revision = snapshot.revision();
+        let encoding = self.encoding;
+        let max_per_file = self.config.diagnostics.max_per_file;
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let result = (|| {
+                let mut diagnostics = snapshot.file_diagnostics(file, &token)?;
+                diagnostics.truncate(max_per_file);
+                let converted: Vec<LspDiagnostic> = diagnostics
+                    .iter()
+                    .filter_map(|diagnostic| convert::diagnostic(&vfs, file, encoding, diagnostic))
+                    .collect();
+                let digest = diagnostics_digest(&converted);
+                Ok(PullReport {
+                    diagnostics: converted,
+                    digest,
+                })
+            })();
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| result)) {
+                Ok(result) => TaskOutcome::PullDiagnostics {
+                    id: task_id,
+                    file,
+                    version,
+                    previous,
+                    result,
+                    revision,
+                    attempts,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    fn respond_pull(
+        &self,
+        id: RequestId,
+        version: Option<i32>,
+        previous: Option<&str>,
+        report: Option<PullReport>,
+    ) {
+        let (diagnostics, digest) = report.map_or_else(
+            || (Vec::new(), diagnostics_digest(&[])),
+            |report| (report.diagnostics, report.digest),
+        );
+        let result_id = pull_result_id(version, digest);
+        let response = if previous == Some(result_id.as_str()) {
+            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Unchanged(
+                RelatedUnchangedDocumentDiagnosticReport {
+                    related_documents: None,
+                    unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport {
+                        result_id,
+                    },
+                },
+            ))
+        } else {
+            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
+                RelatedFullDocumentDiagnosticReport {
+                    related_documents: None,
+                    full_document_diagnostic_report: FullDocumentDiagnosticReport {
+                        result_id: Some(result_id),
+                        items: diagnostics,
+                    },
+                },
+            ))
+        };
+        self.respond(id, response);
+    }
+
+    fn respond_empty_pull(&self, id: &RequestId, version: Option<i32>, previous: Option<&str>) {
+        self.respond_pull(
+            id.clone(),
+            version,
+            previous,
+            Some(PullReport {
+                diagnostics: Vec::new(),
+                digest: diagnostics_digest(&[]),
+            }),
+        );
+    }
+
     fn respond_navigation(&self, id: RequestId, target: Option<NavigationTarget>) {
         let location = target.and_then(|target| {
             let path = self.host.vfs().path(target.file)?;
@@ -1009,6 +1376,7 @@ impl Server {
             "server": "seal-lsp",
             "version": env!("CARGO_PKG_VERSION"),
             "encoding": self.encoding.as_str(),
+            "pullDiagnostics": self.pull_diagnostics,
             "revision": self.host.revision(),
             "files": self.host.vfs().file_count(),
             "projectPackages": project_packages,
@@ -1225,7 +1593,7 @@ impl Server {
     }
 
     fn schedule_diagnostics(&mut self, change: &VfsChange) {
-        if !self.config.diagnostics.enable {
+        if !self.config.diagnostics.enable || self.pull_diagnostics {
             return;
         }
         let now = Instant::now();
@@ -1274,7 +1642,7 @@ impl Server {
 
     /// Schedules or merges a diagnostics request for one file.
     fn schedule_file(&mut self, file: FileId, version: Option<i32>, full: bool, due: Instant) {
-        if !self.config.diagnostics.enable {
+        if !self.config.diagnostics.enable || self.pull_diagnostics {
             return;
         }
         match self.pending_diagnostics.get_mut(&file) {
@@ -1431,6 +1799,10 @@ impl Server {
     /// project files run the syntax/header-only pass, which does not need the
     /// bodies. Without the initial sweep, only open documents are processed.
     fn start_sweep(&mut self) {
+        if self.pull_diagnostics {
+            self.sweep = None;
+            return;
+        }
         let mut open = Vec::new();
         let mut closed = Vec::new();
         for file in self.project_files() {
@@ -1621,6 +1993,9 @@ impl Server {
         version: Option<i32>,
         diagnostics: &[Diagnostic],
     ) {
+        if self.pull_diagnostics {
+            return;
+        }
         let vfs = self.host.vfs();
         let Some(path) = vfs.path(file) else {
             return;
@@ -1628,13 +2003,10 @@ impl Server {
         let Some(uri) = uri_of(path) else {
             return;
         };
-        let Some(index) = vfs.line_index(file) else {
-            return;
-        };
         let converted = cap_diagnostics(
             diagnostics
                 .iter()
-                .map(|diagnostic| convert::diagnostic(&index, self.encoding, diagnostic))
+                .filter_map(|diagnostic| convert::diagnostic(vfs, file, self.encoding, diagnostic))
                 .collect(),
             self.config.diagnostics.max_per_file,
         );
@@ -1796,8 +2168,32 @@ fn diagnostics_digest(diagnostics: &[LspDiagnostic]) -> u64 {
         }
         diagnostic.message.hash(&mut hasher);
         diagnostic.source.hash(&mut hasher);
+        format!("{:?}", diagnostic.tags).hash(&mut hasher);
+        diagnostic
+            .data
+            .as_ref()
+            .map(ToString::to_string)
+            .hash(&mut hasher);
+        if let Some(related) = &diagnostic.related_information {
+            for information in related {
+                information.location.uri.hash(&mut hasher);
+                information.location.range.start.line.hash(&mut hasher);
+                information.location.range.start.character.hash(&mut hasher);
+                information.location.range.end.line.hash(&mut hasher);
+                information.location.range.end.character.hash(&mut hasher);
+                information.message.hash(&mut hasher);
+            }
+        }
     }
     hasher.finish()
+}
+
+/// Builds the stable result id of a pull report from its version and digest.
+fn pull_result_id(version: Option<i32>, digest: u64) -> String {
+    format!(
+        "{}:{digest:016x}",
+        version.map_or_else(|| "closed".to_owned(), |v| v.to_string())
+    )
 }
 
 fn uri_of(path: &VfsPath) -> Option<Uri> {
@@ -1826,9 +2222,12 @@ fn parse_params<T: DeserializeOwned>(params: Option<Box<RawValue>>) -> Result<T,
 
 #[cfg(test)]
 mod diagnostics_tests {
-    use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
+    use lsp_types::{
+        Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, NumberOrString,
+        Position, Range,
+    };
 
-    use super::{cap_diagnostics, diagnostics_digest};
+    use super::{cap_diagnostics, diagnostics_digest, pull_result_id};
 
     fn diagnostic(line: u32, message: &str) -> Diagnostic {
         Diagnostic {
@@ -1846,20 +2245,50 @@ mod diagnostics_tests {
 
     #[test]
     fn the_digest_is_stable_and_covers_the_visible_fields() {
-        let first = diagnostic(1, "same");
+        let base = diagnostic(1, "same");
         let second = diagnostic(1, "same");
         assert_eq!(
-            diagnostics_digest(std::slice::from_ref(&first)),
-            diagnostics_digest(&[second])
+            diagnostics_digest(std::slice::from_ref(&base)),
+            diagnostics_digest(std::slice::from_ref(&second))
         );
         assert_ne!(
-            diagnostics_digest(std::slice::from_ref(&first)),
+            diagnostics_digest(std::slice::from_ref(&base)),
             diagnostics_digest(&[diagnostic(1, "different")])
         );
         assert_ne!(
-            diagnostics_digest(&[first]),
+            diagnostics_digest(std::slice::from_ref(&base)),
             diagnostics_digest(&[diagnostic(2, "same")])
         );
+        let mut tagged = base.clone();
+        tagged.tags = Some(vec![lsp_types::DiagnosticTag::UNNECESSARY]);
+        assert_ne!(
+            diagnostics_digest(std::slice::from_ref(&base)),
+            diagnostics_digest(std::slice::from_ref(&tagged))
+        );
+        let mut data = base.clone();
+        data.data = Some(serde_json::json!({"code": "E1"}));
+        assert_ne!(
+            diagnostics_digest(std::slice::from_ref(&base)),
+            diagnostics_digest(std::slice::from_ref(&data))
+        );
+        let mut related = base.clone();
+        related.related_information = Some(vec![DiagnosticRelatedInformation {
+            location: Location {
+                uri: "file:///ws/other.sl".parse().expect("URI"),
+                range: Range::new(Position::new(4, 0), Position::new(4, 2)),
+            },
+            message: "other".to_owned(),
+        }]);
+        assert_ne!(
+            diagnostics_digest(std::slice::from_ref(&base)),
+            diagnostics_digest(std::slice::from_ref(&related))
+        );
+    }
+
+    #[test]
+    fn a_result_id_names_the_version_and_digest() {
+        assert_eq!(pull_result_id(Some(3), 0xab), "3:00000000000000ab");
+        assert_eq!(pull_result_id(None, 1), "closed:0000000000000001");
     }
 
     #[test]

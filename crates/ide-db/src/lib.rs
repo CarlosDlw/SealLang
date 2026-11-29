@@ -84,7 +84,10 @@ mod project;
 mod semantic;
 
 pub use db::{Db, FileText, RootDatabase, span_file};
-pub use diagnostic::{Diagnostic, Severity};
+pub use diagnostic::{
+    Applicability, Diagnostic, DiagnosticTag, Expansion, RelatedDiagnostic, Severity, Suggestion,
+    SuggestionEdit,
+};
 pub use parse::Parse;
 pub use project::{Dependency, Package, PackageFile, Prelude, Project, ProjectError};
 pub use seal_def::{DefKind, Visibility};

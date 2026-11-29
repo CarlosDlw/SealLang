@@ -1,9 +1,10 @@
 use lsp_types::{
-    ClientCapabilities, DeclarationCapability, HoverProviderCapability, OneOf,
-    PositionEncodingKind, SaveOptions, ServerCapabilities, TextDocumentSyncCapability,
-    TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
-    TypeDefinitionProviderCapability, WorkspaceFoldersServerCapabilities,
-    WorkspaceServerCapabilities,
+    ClientCapabilities, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
+    DeclarationCapability, DiagnosticOptions, DiagnosticServerCapabilities,
+    HoverProviderCapability, OneOf, PositionEncodingKind, SaveOptions, ServerCapabilities,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability, WorkDoneProgressOptions,
+    WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use seal_vfs::PositionEncoding;
 
@@ -60,6 +61,17 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
         definition_provider: Some(OneOf::Left(true)),
         declaration_provider: Some(DeclarationCapability::Simple(true)),
         type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+            code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+            work_done_progress_options: WorkDoneProgressOptions::default(),
+            resolve_provider: Some(false),
+        })),
+        diagnostic_provider: Some(DiagnosticServerCapabilities::Options(DiagnosticOptions {
+            identifier: None,
+            inter_file_dependencies: true,
+            workspace_diagnostics: false,
+            work_done_progress_options: WorkDoneProgressOptions::default(),
+        })),
         workspace: Some(WorkspaceServerCapabilities {
             workspace_folders: Some(WorkspaceFoldersServerCapabilities {
                 supported: Some(true),
@@ -73,7 +85,10 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
 
 #[cfg(test)]
 mod tests {
-    use lsp_types::{ClientCapabilities, GeneralClientCapabilities, PositionEncodingKind};
+    use lsp_types::{
+        ClientCapabilities, DiagnosticServerCapabilities, GeneralClientCapabilities,
+        PositionEncodingKind,
+    };
     use seal_vfs::PositionEncoding;
 
     use super::{negotiate, position_encoding, server_capabilities};
@@ -118,5 +133,12 @@ mod tests {
         );
         assert!(capabilities.document_symbol_provider.is_some());
         assert!(capabilities.text_document_sync.is_some());
+        assert!(capabilities.code_action_provider.is_some());
+        let Some(DiagnosticServerCapabilities::Options(options)) = capabilities.diagnostic_provider
+        else {
+            panic!("pull diagnostics are advertised");
+        };
+        assert!(options.inter_file_dependencies);
+        assert!(!options.workspace_diagnostics);
     }
 }

@@ -57,7 +57,10 @@ mod symbols;
 
 pub use analysis::Analysis;
 pub use cancel::{Cancellable, CancellationToken, Cancelled};
-pub use diagnostics::{Diagnostic, Severity};
+pub use diagnostics::{
+    Applicability, Diagnostic, DiagnosticTag, Expansion, RelatedDiagnostic, Severity, Suggestion,
+    SuggestionEdit,
+};
 pub use host::AnalysisHost;
 pub use navigation::{Hover, NavigationTarget};
 pub use scopes::{ModuleScope, Namespace, ScopeEntry};

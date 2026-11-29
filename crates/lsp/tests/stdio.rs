@@ -938,6 +938,293 @@ fn a_closed_file_gets_no_body_diagnostics() {
 }
 
 #[test]
+fn rich_diagnostics_publish_related_information_tags_and_helps() {
+    let scratch = Scratch::new("rich");
+    let source = "module app;\n\
+                  func same() {}\n\
+                  deprecated(since: \"0.2.0\")\n\
+                  func old() {}\n\
+                  func main() { old(); }\n";
+    scratch.file("app.sl", "module app;\nfunc same() {}\n");
+    scratch.file("second.sl", "module app;\n");
+    let second_uri = format!("file://{}", scratch.path("second.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": second_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": source,
+            }
+        }),
+    );
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == second_uri
+            && message["params"]["version"] == 1
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.len() >= 2)
+    });
+    let diagnostics = published["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics");
+
+    let duplicate = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "E2083")
+        .expect("the duplicate-name error");
+    assert!(
+        duplicate["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("give each definition a distinct name")),
+        "{duplicate}"
+    );
+    let related = duplicate["relatedInformation"]
+        .as_array()
+        .expect("the first definition is a related location");
+    assert_eq!(related[0]["location"]["range"]["start"]["line"], 1);
+
+    let deprecated = diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("deprecated"))
+        })
+        .expect("the deprecated-use warning");
+    assert_eq!(deprecated["tags"], json!([2]));
+    assert!(
+        deprecated["relatedInformation"]
+            .as_array()
+            .is_some_and(|related| !related.is_empty()),
+        "{deprecated}"
+    );
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn code_actions_return_the_compiler_quick_fix() {
+    let scratch = Scratch::new("quickfix");
+    scratch.file("app.sl", "module app;\npublic func value() -> i32 { 0 }\n");
+    scratch.file("main.sl", "func disk() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "use app::value;\nfunc main() {}\n",
+            }
+        }),
+    );
+    client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| {
+                    diagnostics.iter().any(|diagnostic| {
+                        diagnostic["tags"] == json!([1])
+                            && diagnostic["message"]
+                                .as_str()
+                                .is_some_and(|message| message.contains("never used"))
+                    })
+                })
+    });
+
+    let actions = client.request(
+        2,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "range": {
+                "start": {"line": 0, "character": 0},
+                "end": {"line": 0, "character": 20},
+            },
+            "context": {"diagnostics": []},
+        }),
+    );
+    let actions = actions["result"].as_array().expect("an array of actions");
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0]["title"], "remove the unused import");
+    assert_eq!(actions[0]["kind"], "quickfix");
+    assert_eq!(actions[0]["isPreferred"], true);
+    let edit = &actions[0]["edit"]["documentChanges"][0];
+    assert_eq!(edit["textDocument"]["version"], 1);
+    assert_eq!(edit["edits"][0]["newText"], "");
+    assert_eq!(edit["edits"][0]["range"]["start"]["line"], 0);
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn pull_diagnostics_report_full_unchanged_changed_and_foreign_ids() {
+    let scratch = Scratch::new("pull");
+    let broken = "func broken() -> i32 {\n  let value: i32 = true;\n  value\n}\n";
+    scratch.file("main.sl", "func disk() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": broken,
+            }
+        }),
+    );
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| diagnostics.is_empty())
+    });
+    let pushed = published["params"]["diagnostics"].clone();
+
+    let first = client.request(
+        2,
+        "textDocument/diagnostic",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let first = &first["result"];
+    assert_eq!(first["kind"], "full", "{first}");
+    assert_eq!(first["items"], pushed);
+    let result_id = first["resultId"].as_str().expect("a result id").to_owned();
+
+    let unchanged = client.request(
+        3,
+        "textDocument/diagnostic",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "previousResultId": result_id,
+        }),
+    );
+    assert_eq!(unchanged["result"]["kind"], "unchanged");
+    assert_eq!(unchanged["result"]["resultId"], result_id);
+
+    let foreign = client.request(
+        4,
+        "textDocument/diagnostic",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "previousResultId": "foreign",
+        }),
+    );
+    assert_eq!(foreign["result"]["kind"], "full");
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main_uri, "version": 2},
+            "contentChanges": [{"text": "func main() -> i32 { 0 }\n"}],
+        }),
+    );
+    let changed = client.request(
+        5,
+        "textDocument/diagnostic",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "previousResultId": result_id,
+        }),
+    );
+    assert_eq!(changed["result"]["kind"], "full");
+    assert_eq!(changed["result"]["items"], json!([]));
+    assert_ne!(changed["result"]["resultId"], result_id);
+
+    let shutdown = client.request(6, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_pull_capable_client_gets_no_pushes() {
+    let scratch = Scratch::new("pull-only");
+    let broken = "func broken() -> i32 {\n  let value: i32 = true;\n  value\n}\n";
+    scratch.file("main.sl", "func disk() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    let initialize = client.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "capabilities": {
+                "general": {"positionEncodings": ["utf-8"]},
+                "textDocument": {"diagnostic": {"dynamicRegistration": false}},
+            },
+            "initializationOptions": null,
+            "workspaceFolders": [{"uri": scratch.uri(), "name": "workspace"}],
+        }),
+    );
+    assert!(initialize["result"]["capabilities"]["diagnosticProvider"].is_object());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": broken,
+            }
+        }),
+    );
+    client.assert_no_match(Duration::from_millis(600), |message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+    });
+    let status = client.request(2, "seal/status", json!({}));
+    assert_eq!(status["result"]["pullDiagnostics"], true);
+
+    let report = client.request(
+        3,
+        "textDocument/diagnostic",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    assert_eq!(report["result"]["kind"], "full");
+    assert!(
+        report["result"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["code"] == "E3001")),
+        "{report}"
+    );
+
+    let shutdown = client.request(4, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
 fn protocol_errors_and_bad_input_do_not_kill_the_server() {
     let mut client = Client::start();
 

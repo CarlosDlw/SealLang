@@ -164,17 +164,9 @@ pub(crate) fn file_body_diagnostics(
             .start
             .cmp(&right.diagnostic.range.start)
             .then_with(|| left.diagnostic.range.end.cmp(&right.diagnostic.range.end))
-            .then_with(|| left.diagnostic.code.cmp(&right.diagnostic.code))
-            .then_with(|| left.diagnostic.message.cmp(&right.diagnostic.message))
-            .then_with(|| left.diagnostic.severity.cmp(&right.diagnostic.severity))
+            .then_with(|| left.diagnostic.cmp(&right.diagnostic))
     });
-    entries.dedup_by(|left, right| {
-        left.file == right.file
-            && left.diagnostic.range == right.diagnostic.range
-            && left.diagnostic.code == right.diagnostic.code
-            && left.diagnostic.message == right.diagnostic.message
-            && left.diagnostic.severity == right.diagnostic.severity
-    });
+    entries.dedup_by(|left, right| left.file == right.file && left.diagnostic == right.diagnostic);
     FileBodyDiagnostics {
         entries,
         complete: true,

@@ -294,16 +294,9 @@ fn merge_diagnostics(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
             .start
             .cmp(&right.range.start)
             .then_with(|| left.range.end.cmp(&right.range.end))
-            .then_with(|| left.code.cmp(&right.code))
-            .then_with(|| left.message.cmp(&right.message))
-            .then_with(|| left.severity.cmp(&right.severity))
+            .then_with(|| left.cmp(right))
     });
-    diagnostics.dedup_by(|left, right| {
-        left.range == right.range
-            && left.severity == right.severity
-            && left.code == right.code
-            && left.message == right.message
-    });
+    diagnostics.dedup();
     diagnostics
 }
 
@@ -320,6 +313,7 @@ mod tests {
             code: code.map(str::to_owned),
             message: message.to_owned(),
             range: TextRange::new(start, end),
+            ..Diagnostic::default()
         }
     }
 

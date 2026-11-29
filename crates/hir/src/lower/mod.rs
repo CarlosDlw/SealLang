@@ -2267,6 +2267,7 @@ impl<'a> Lowering<'a> {
                     .lint(seal_diagnostics::UNUSED_IMPORT)
                     .primary(glob.span, "this glob is unused")
                     .help("remove it, or use at least one of the names it provides")
+                    .suggestion("remove the unused import", vec![(glob.span, String::new())])
                     .emit();
             }
             for (name, binding) in table.iter() {
@@ -2308,6 +2309,10 @@ impl<'a> Lowering<'a> {
                     .lint(seal_diagnostics::UNUSED_IMPORT)
                     .primary(binding.span, "this import is unused")
                     .help("remove it, or use the imported name")
+                    .suggestion(
+                        "remove the unused import",
+                        vec![(binding.span, String::new())],
+                    )
                     .emit();
             }
         }

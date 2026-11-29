@@ -86,7 +86,10 @@ pub(crate) fn locate(
             let text_len = lengths.get(&file).copied().unwrap_or(0);
             LocatedDiagnostic {
                 file,
-                diagnostic: compiler::convert(diagnostic, text_len),
+                diagnostic: compiler::convert(diagnostic, text_len, |span| {
+                    let file = files.get(span);
+                    Some((file, lengths.get(&file).copied().unwrap_or(0)))
+                }),
             }
         })
         .collect();
@@ -100,8 +103,7 @@ pub(crate) fn locate(
                     .cmp(&right.diagnostic.range.start)
             })
             .then_with(|| left.diagnostic.range.end.cmp(&right.diagnostic.range.end))
-            .then_with(|| left.diagnostic.code.cmp(&right.diagnostic.code))
-            .then_with(|| left.diagnostic.message.cmp(&right.diagnostic.message))
+            .then_with(|| left.diagnostic.cmp(&right.diagnostic))
     });
     entries
 }

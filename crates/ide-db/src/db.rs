@@ -25,6 +25,8 @@ pub fn span_file(file: FileId) -> seal_span::FileId {
 pub(crate) mod input {
     use std::sync::Arc;
 
+    use seal_vfs::FileId;
+
     /// The source text of one file, as the analysis sees it.
     ///
     /// The input stores only text, not its path or version: identity is
@@ -33,6 +35,8 @@ pub(crate) mod input {
     /// writes when [`seal_vfs::ChangedFile::text_changed`] is set.
     #[salsa::input]
     pub struct FileText {
+        /// The VFS identity of the file, fixed at creation.
+        pub file: FileId,
         /// The span-space identity of the file, fixed at creation.
         ///
         /// It equals the file's VFS id (see [`span_file`]). Changing it would
@@ -113,7 +117,12 @@ impl Db for RootDatabase {
 #[salsa::tracked(no_eq, returns(clone))]
 pub(crate) fn parse_file(db: &dyn Db, file: FileText) -> Arc<Parse> {
     salsa::Database::unwind_if_revision_cancelled(db);
-    compiler::parse_text(*file.span_file(db), file.text(db), Arc::clone(db.symbols()))
+    compiler::parse_text(
+        *file.file(db),
+        *file.span_file(db),
+        file.text(db),
+        Arc::clone(db.symbols()),
+    )
 }
 
 impl RootDatabase {
@@ -135,7 +144,7 @@ impl RootDatabase {
                 false
             }
             None => {
-                let input = FileText::builder(span_file(file), text)
+                let input = FileText::builder(file, span_file(file), text)
                     .durability(Durability::LOW)
                     .new(self);
                 self.files.insert(file, input);
