@@ -713,6 +713,11 @@ fn reloading_the_workspace_clears_the_old_lists() {
                 .as_array()
                 .is_some_and(|diagnostics| diagnostics.is_empty())
     });
+    let (full, next) = request_tokens(&mut client, &main_uri, 2);
+    let old_result_id = full["result"]["resultId"]
+        .as_str()
+        .expect("a result id")
+        .to_owned();
 
     client.notify(
         "workspace/didChangeWorkspaceFolders",
@@ -730,10 +735,14 @@ fn reloading_the_workspace_clears_the_old_lists() {
                 .as_array()
                 .is_some_and(|diagnostics| diagnostics.is_empty())
     });
-    let status = client.request(2, "seal/status", json!({}));
+    let status = client.request(next, "seal/status", json!({}));
     assert_eq!(status["result"]["roots"], json!([]));
+    assert_eq!(status["result"]["semanticTokens"]["cachedFiles"], 0);
+    let (reloaded, next) = request_token_delta(&mut client, &main_uri, &old_result_id, next + 1);
+    assert!(reloaded["result"]["data"].is_array(), "{reloaded}");
+    assert!(reloaded["result"].get("edits").is_none(), "{reloaded}");
 
-    let shutdown = client.request(3, "shutdown", json!(null));
+    let shutdown = client.request(next, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
@@ -1909,7 +1918,7 @@ fn semantic_tokens_answer_full_requests() {
     let mut client = Client::start();
     let initialize = client.initialize(1);
     let provider = &initialize["result"]["capabilities"]["semanticTokensProvider"];
-    assert_eq!(provider["full"], json!(true));
+    assert_eq!(provider["full"]["delta"], json!(true));
     assert!(provider.get("range").is_none() || provider["range"].is_null());
     assert_eq!(
         provider["legend"]["tokenTypes"]
@@ -1991,6 +2000,306 @@ fn semantic_tokens_answer_full_requests() {
     assert!(status["semanticTokens"]["lastMs"].is_number());
 
     let shutdown = client.request(next + 3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+/// Sends a delta request, retrying the documented cancellation answer.
+fn request_token_delta(
+    client: &mut Client,
+    uri: &str,
+    previous_result_id: &str,
+    mut id: i64,
+) -> (Value, i64) {
+    for _ in 0..5 {
+        let response = client.request(
+            id,
+            "textDocument/semanticTokens/full/delta",
+            json!({
+                "textDocument": {"uri": uri},
+                "previousResultId": previous_result_id,
+            }),
+        );
+        id += 1;
+        if response["result"].is_object() {
+            return (response, id);
+        }
+        assert_eq!(response["error"]["code"], -32800, "{response}");
+    }
+    panic!("semantic token deltas kept being cancelled");
+}
+
+/// Returns the flat array of a full token response.
+fn token_data(response: &Value) -> Vec<u32> {
+    response["result"]["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a full token response: {response}"))
+        .iter()
+        .map(|field| u32::try_from(field.as_u64().expect("a number")).expect("fits"))
+        .collect()
+}
+
+/// Applies a delta response to the array the client already holds.
+fn apply_token_edits(old: &[u32], response: &Value) -> Vec<u32> {
+    let edits = response["result"]["edits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a delta response: {response}"));
+    let mut data = old.to_vec();
+    for edit in edits {
+        let start = edit["start"].as_u64().expect("an edit start") as usize;
+        let delete = edit["deleteCount"].as_u64().expect("an edit delete count") as usize;
+        let inserted: Vec<u32> = edit
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|field| u32::try_from(field.as_u64().expect("a number")).expect("fits"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        data.splice(start..start + delete, inserted);
+    }
+    data
+}
+
+#[test]
+fn semantic_token_deltas_apply_to_the_previous_array() {
+    const BEFORE: &str = "func first() {}\nfunc second() {}\n";
+    const AFTER: &str = "func first() {}\nfunc second() {}\nfunc third() {}\n";
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": BEFORE,
+            }
+        }),
+    );
+    let (full, next) = request_tokens(&mut client, URI, 2);
+    let result_id = full["result"]["resultId"]
+        .as_str()
+        .expect("a result id")
+        .to_owned();
+    assert!(!result_id.is_empty());
+    let old = token_data(&full);
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 2},
+            "contentChanges": [{"text": AFTER}],
+        }),
+    );
+    let (delta, next) = request_token_delta(&mut client, URI, &result_id, next);
+    let applied = apply_token_edits(&old, &delta);
+
+    let (fresh, next) = request_tokens(&mut client, URI, next);
+    assert_eq!(applied, token_data(&fresh));
+    assert_ne!(applied, old);
+    assert!(
+        !delta["result"]["resultId"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+
+    let status = client.request(next, "seal/status", json!({}));
+    assert!(
+        status["result"]["semanticTokens"]["deltas"]
+            .as_u64()
+            .expect("a delta count")
+            >= 1
+    );
+    let shutdown = client.request(next + 1, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_single_character_edit_is_one_delta_edit() {
+    let before: String = (0..250)
+        .map(|index| format!("func f{index}() {{}}\n"))
+        .collect();
+    let after = before.replace("func f125() {}", "func f125x() {}");
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": before,
+            }
+        }),
+    );
+    let (full, next) = request_tokens(&mut client, URI, 2);
+    let result_id = full["result"]["resultId"]
+        .as_str()
+        .expect("a result id")
+        .to_owned();
+    let old = token_data(&full);
+    assert_eq!(old.len(), 500 * 5);
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 2},
+            "contentChanges": [{"text": after}],
+        }),
+    );
+    let (delta, next) = request_token_delta(&mut client, URI, &result_id, next);
+    let edits = delta["result"]["edits"]
+        .as_array()
+        .expect("a delta response");
+    assert_eq!(edits.len(), 1, "{delta}");
+    let applied = apply_token_edits(&old, &delta);
+
+    let (fresh, next) = request_tokens(&mut client, URI, next);
+    assert_eq!(applied, token_data(&fresh));
+
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn an_unknown_or_missed_result_id_answers_full_tokens() {
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func first() {}\n",
+            }
+        }),
+    );
+    let (full, next) = request_tokens(&mut client, URI, 2);
+    let result_id = full["result"]["resultId"]
+        .as_str()
+        .expect("a result id")
+        .to_owned();
+
+    let (unknown, next) = request_token_delta(&mut client, URI, "not-a-result-id", next);
+    assert!(unknown["result"]["data"].is_array(), "{unknown}");
+    assert!(unknown["result"].get("edits").is_none(), "{unknown}");
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 2},
+            "contentChanges": [{"text": "func first() {}\nfunc second() {}\n"}],
+        }),
+    );
+    let (stale, next) = request_token_delta(&mut client, URI, &result_id, next);
+    assert!(stale["result"]["data"].is_array(), "{stale}");
+    assert!(stale["result"].get("edits").is_none(), "{stale}");
+
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn closing_a_document_drops_its_token_cache() {
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func first() {}\n",
+            }
+        }),
+    );
+    let (full, next) = request_tokens(&mut client, URI, 2);
+    let result_id = full["result"]["resultId"]
+        .as_str()
+        .expect("a result id")
+        .to_owned();
+    client.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    let status = client.request(next, "seal/status", json!({}));
+    assert_eq!(status["result"]["semanticTokens"]["cachedFiles"], 0);
+    assert_eq!(status["result"]["semanticTokens"]["cachedBytes"], 0);
+    let next = next + 1;
+
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func first() {}\n",
+            }
+        }),
+    );
+    let (reopened, next) = request_token_delta(&mut client, URI, &result_id, next);
+    assert!(reopened["result"]["data"].is_array(), "{reopened}");
+    assert!(reopened["result"].get("edits").is_none(), "{reopened}");
+
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn opening_and_closing_many_files_keeps_the_cache_bounded() {
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    let mut next = 2;
+    for index in 0..50 {
+        let uri = format!("file:///ws/cache-{index}.sl");
+        client.notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "seal",
+                    "version": 1,
+                    "text": "func cached() {}\n",
+                }
+            }),
+        );
+        let (_, after) = request_tokens(&mut client, &uri, next);
+        next = after;
+        client.notify(
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri}}),
+        );
+    }
+    let status = client.request(next, "seal/status", json!({}));
+    let tokens = &status["result"]["semanticTokens"];
+    assert_eq!(tokens["cachedFiles"], 0);
+    assert_eq!(tokens["cachedBytes"], 0);
+
+    let shutdown = client.request(next + 1, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));

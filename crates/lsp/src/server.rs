@@ -27,12 +27,13 @@ use lsp_types::{
     DocumentSymbolResponse, FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover,
     HoverContents, HoverParams, InitializeParams, InitializeResult, Location, MarkupContent,
     MarkupKind, NumberOrString, PublishDiagnosticsParams, RelatedFullDocumentDiagnosticReport,
-    RelatedUnchangedDocumentDiagnosticReport, SemanticTokens, SemanticTokensParams, ServerInfo,
+    RelatedUnchangedDocumentDiagnosticReport, SemanticTokens, SemanticTokensDelta,
+    SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams, ServerInfo,
     UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol, Hover,
-    NavigationTarget, SemanticToken,
+    NavigationTarget,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -51,6 +52,7 @@ use crate::config::{CheckMode, Config};
 use crate::convert;
 use crate::logging::Logger;
 use crate::project;
+use crate::semantic;
 use crate::sync;
 
 /// How long a document may go without edits before syntax diagnostics run.
@@ -65,6 +67,8 @@ const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
 const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one full semantic-tokens request.
 const TOKEN_DEADLINE: Duration = Duration::from_millis(100);
+/// The budget of one semantic-token delta request.
+const TOKEN_DELTA_DEADLINE: Duration = Duration::from_millis(20);
 /// The budget of a code-action or pull-diagnostics request.
 const INTERACTIVE_DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -174,8 +178,10 @@ pub(crate) enum TaskOutcome {
         id: RequestId,
         /// The file the tokens describe.
         file: FileId,
-        /// The feature result.
-        result: Cancellable<Option<Vec<SemanticToken>>>,
+        /// The flat protocol array, or `None` when the file has no text.
+        result: Cancellable<Option<Vec<u32>>>,
+        /// The array the client holds, when this answers a delta request.
+        previous: Option<Vec<u32>>,
         /// The revision the task started from.
         revision: u64,
         /// How many attempts the request has had.
@@ -327,8 +333,16 @@ struct Server {
     refresh_support: bool,
     /// How many full semantic-token requests arrived.
     token_requests: u64,
-    /// How long the last full semantic-token request took, in milliseconds.
+    /// How long the last semantic-token request took, in milliseconds.
     last_token_ms: u64,
+    /// How many semantic-token delta requests arrived.
+    token_deltas: u64,
+    /// The last emitted array per file.
+    tokens: HashMap<FileId, semantic::TokenCache>,
+    /// Insertion order of `tokens`, for eviction.
+    token_order: VecDeque<FileId>,
+    /// The array bytes held by `tokens`.
+    token_bytes: usize,
     /// The next identifier used for a server-originated request.
     next_server_request: u64,
     config: Config,
@@ -452,6 +466,10 @@ impl Server {
             refresh_support: false,
             token_requests: 0,
             last_token_ms: 0,
+            token_deltas: 0,
+            tokens: HashMap::new(),
+            token_order: VecDeque::new(),
+            token_bytes: 0,
             next_server_request: 0,
             config: Config::default(),
             diagnostics_failures: 0,
@@ -622,11 +640,13 @@ impl Server {
                 self.lifecycle = Lifecycle::ShuttingDown;
                 self.shutdown_received = true;
                 self.cancel_all();
+                self.clear_tokens();
                 self.stop_checker();
                 self.respond(id.clone(), serde_json::Value::Null);
             }
             "textDocument/documentSymbol" => self.document_symbols(id, params),
             "textDocument/semanticTokens/full" => self.semantic_tokens_full(id, params),
+            "textDocument/semanticTokens/full/delta" => self.semantic_tokens_delta(id, params),
             "textDocument/definition" => {
                 self.navigation_request(id, params, NavigationFeature::Definition)
             }
@@ -651,6 +671,7 @@ impl Server {
     fn handle_notification(&mut self, method: &str, params: Option<Box<RawValue>>) {
         if method == "exit" {
             self.stop_checker();
+            self.clear_tokens();
             self.exit_requested = true;
             return;
         }
@@ -935,27 +956,43 @@ impl Server {
                 id,
                 file,
                 result,
+                previous,
                 revision,
                 attempts,
                 started,
             } => {
                 let entry = self.in_flight.remove(&id);
                 match result {
-                    Ok(Some(tokens)) => {
+                    Ok(Some(data)) => {
                         self.last_token_ms = started.elapsed().as_millis() as u64;
-                        self.respond_tokens(&id, file, &tokens);
+                        match previous {
+                            Some(old) => match semantic::delta(&old, &data) {
+                                Some(edits) => self.respond_token_delta(&id, revision, &edits),
+                                None => self.respond_tokens(&id, revision, &data),
+                            },
+                            None => self.respond_tokens(&id, revision, &data),
+                        }
+                        self.store_tokens(file, revision, data);
                     }
-                    Ok(None) => self.respond_empty_tokens(&id),
+                    Ok(None) => {
+                        self.remove_tokens(file);
+                        self.respond_empty_tokens(&id);
+                    }
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new().with_deadline(TOKEN_DEADLINE);
+                            let deadline = if previous.is_some() {
+                                TOKEN_DELTA_DEADLINE
+                            } else {
+                                TOKEN_DEADLINE
+                            };
+                            let token = CancellationToken::new().with_deadline(deadline);
                             self.in_flight.insert(
                                 id.clone(),
                                 InFlight {
                                     token: token.clone(),
                                 },
                             );
-                            self.spawn_tokens(id, file, token, attempts + 1, started);
+                            self.spawn_tokens(id, file, token, attempts + 1, started, previous);
                         } else {
                             self.respond_cancelled(&id, reason);
                         }
@@ -1110,31 +1147,87 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
-        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
+        let Ok(file) = self.token_file(id, &params.text_document.uri) else {
+            return;
+        };
+        let Some(file) = file else {
+            return;
+        };
+        self.token_requests += 1;
+        self.start_token_request(id, file, TOKEN_DEADLINE, None);
+    }
+
+    fn semantic_tokens_delta(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: SemanticTokensDeltaParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let Ok(file) = self.token_file(id, &params.text_document.uri) else {
+            return;
+        };
+        let Some(file) = file else {
+            return;
+        };
+        self.token_deltas += 1;
+        // The entry is the array the client holds, so it may describe an older
+        // revision: an edit is exactly when a delta is useful. The id is the
+        // proof that this is the client's array; a newer entry means the client
+        // missed a response and must receive a full answer.
+        let previous = self
+            .tokens
+            .get(&file)
+            .filter(|cache| {
+                cache.result_id == params.previous_result_id
+                    && cache.revision <= self.host.revision()
+            })
+            .map(|cache| cache.data.clone());
+        self.start_token_request(id, file, TOKEN_DELTA_DEADLINE, previous);
+    }
+
+    /// Resolves the file of a token request.
+    ///
+    /// `Ok(None)` means the empty answer was already sent (an unknown file or a
+    /// file with no text); `Err(())` means an error response was sent. Keeping
+    /// both answers here is what makes the full and delta handlers share the
+    /// URI and text checks.
+    fn token_file(&mut self, id: &RequestId, uri: &Uri) -> Result<Option<FileId>, ()> {
+        let path = match VfsPath::from_uri(uri.as_str()) {
             Ok(path) => path,
             Err(error) => {
-                return self.respond_error(
+                self.respond_error(
                     id,
                     error_codes::REQUEST_FAILED,
                     format!("unsupported document URI: {error}"),
                 );
+                return Err(());
             }
         };
         let Some(file) = self.host.vfs().file_id(&path) else {
-            return self.respond_empty_tokens(id);
+            self.respond_empty_tokens(id);
+            return Ok(None);
         };
         if self.host.vfs().text(file).is_none() || self.host.vfs().line_index(file).is_none() {
-            return self.respond_empty_tokens(id);
+            self.respond_empty_tokens(id);
+            return Ok(None);
         }
-        self.token_requests += 1;
-        let token = CancellationToken::new().with_deadline(TOKEN_DEADLINE);
+        Ok(Some(file))
+    }
+
+    fn start_token_request(
+        &mut self,
+        id: &RequestId,
+        file: FileId,
+        deadline: Duration,
+        previous: Option<Vec<u32>>,
+    ) {
+        let token = CancellationToken::new().with_deadline(deadline);
         self.in_flight.insert(
             id.clone(),
             InFlight {
                 token: token.clone(),
             },
         );
-        self.spawn_tokens(id.clone(), file, token, 0, Instant::now());
+        self.spawn_tokens(id.clone(), file, token, 0, Instant::now(), previous);
     }
 
     fn spawn_tokens(
@@ -1144,20 +1237,30 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
         started: Instant,
+        previous: Option<Vec<u32>>,
     ) {
         let snapshot = self.host.snapshot();
         let revision = snapshot.revision();
+        let encoding = self.encoding;
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.semantic_tokens(file, &token)
+                let index = snapshot.vfs().line_index(file);
+                snapshot.semantic_tokens(file, &token).map(|tokens| {
+                    tokens.map(|tokens| {
+                        index.as_ref().map_or_else(Vec::new, |index| {
+                            convert::semantic_token_data(index, encoding, &tokens)
+                        })
+                    })
+                })
             })) {
                 Ok(result) => TaskOutcome::Tokens {
                     id: task_id,
                     file,
                     result,
+                    previous,
                     revision,
                     attempts,
                     started,
@@ -1176,18 +1279,61 @@ impl Server {
         }
     }
 
-    fn respond_tokens(&self, id: &RequestId, file: FileId, tokens: &[SemanticToken]) {
-        let data = self
-            .host
-            .vfs()
-            .line_index(file)
-            .map(|index| convert::semantic_tokens(&index, self.encoding, tokens))
-            .unwrap_or_default();
+    /// Stores the array a full or delta response just sent.
+    fn store_tokens(&mut self, file: FileId, revision: u64, data: Vec<u32>) {
+        self.remove_tokens(file);
+        self.token_bytes += data.len() * std::mem::size_of::<u32>();
+        self.tokens
+            .insert(file, semantic::TokenCache::new(revision, data));
+        self.token_order.push_back(file);
+        let vfs = Arc::clone(self.host.vfs());
+        semantic::evict(
+            &mut self.token_order,
+            &mut self.tokens,
+            &mut self.token_bytes,
+            |file| vfs.is_open(file),
+        );
+    }
+
+    /// Drops one file's cached array.
+    fn remove_tokens(&mut self, file: FileId) {
+        if let Some(entry) = self.tokens.remove(&file) {
+            self.token_bytes -= entry.bytes();
+        }
+        self.token_order.retain(|cached| *cached != file);
+    }
+
+    /// Drops every cached array.
+    fn clear_tokens(&mut self) {
+        self.tokens.clear();
+        self.token_order.clear();
+        self.token_bytes = 0;
+    }
+
+    fn respond_tokens(&self, id: &RequestId, revision: u64, data: &[u32]) {
         self.respond(
             id.clone(),
             SemanticTokens {
-                result_id: None,
-                data,
+                result_id: Some(revision.to_string()),
+                data: convert::protocol_tokens(data),
+            },
+        );
+    }
+
+    fn respond_token_delta(&self, id: &RequestId, revision: u64, edits: &[semantic::TokenEdit]) {
+        let edits = edits
+            .iter()
+            .map(|edit| SemanticTokensEdit {
+                start: edit.start,
+                delete_count: edit.delete_count,
+                data: (!edit.data.is_empty()).then(|| convert::protocol_tokens(&edit.data)),
+            })
+            .collect();
+        self.respond(
+            id.clone(),
+            SemanticTokensDelta {
+                result_id: Some(revision.to_string()),
+                edits,
             },
         );
     }
@@ -1678,7 +1824,10 @@ impl Server {
             "bodyDiagnostics": self.body_diagnostics,
             "semanticTokens": {
                 "requests": self.token_requests,
+                "deltas": self.token_deltas,
                 "lastMs": self.last_token_ms,
+                "cachedFiles": self.tokens.len(),
+                "cachedBytes": self.token_bytes,
             },
             "openDocumentsReevaluated": self.open_documents_reevaluated,
             "lastDiagnosticError": self.last_diagnostic_error,
@@ -1779,6 +1928,7 @@ impl Server {
         self.host.apply_vfs_change(&change);
         for changed in &change.changed {
             self.pending_diagnostics.remove(&changed.id);
+            self.remove_tokens(changed.id);
             self.clear_diagnostics(changed.id, None);
         }
         self.logger.debug(format!("closed {path}"));
@@ -2128,6 +2278,7 @@ impl Server {
     /// open document's overlay still wins for analysis; the VFS resolves it
     /// before the disk text.
     fn load_project(&mut self, workspace: &Workspace) {
+        self.clear_tokens();
         match project::install(&mut self.host, workspace) {
             Ok(installed) => {
                 for warning in &installed.warnings {

@@ -94,7 +94,7 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
                 work_done_progress_options: WorkDoneProgressOptions::default(),
                 legend: crate::semantic::legend(),
                 range: None,
-                full: Some(SemanticTokensFullOptions::Bool(true)),
+                full: Some(SemanticTokensFullOptions::Delta { delta: Some(true) }),
             },
         )),
         diagnostic_provider: Some(DiagnosticServerCapabilities::Options(DiagnosticOptions {
@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(tokens.range, None);
         assert!(matches!(
             tokens.full,
-            Some(SemanticTokensFullOptions::Bool(true))
+            Some(SemanticTokensFullOptions::Delta { delta: Some(true) })
         ));
         let Some(DiagnosticServerCapabilities::Options(options)) = capabilities.diagnostic_provider
         else {

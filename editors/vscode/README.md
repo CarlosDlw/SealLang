@@ -49,8 +49,11 @@ bodies the server resolves parameters and `let`, loop, `if let`, match, and
 closure bindings lexically, including shadowing; it colors `.field` as a
 property, `.method()` as a method, and `Enum::Variant` as an enum member. A
 member whose receiver type is needed is not guessed: it stays with the grammar
-until type inference lands. The server sends full token arrays; incremental
-deltas are the next milestone.
+until type inference lands. After the first full answer the server advertises
+and serves deltas: an edit usually arrives as one small token-array replacement,
+and a change too large for a useful diff falls back to a full array. The server
+answers from its own copy of the last array, so it never edits against a state
+the client did not receive.
 
 ### On-save checks
 

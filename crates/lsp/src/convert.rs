@@ -95,6 +95,41 @@ pub(crate) fn semantic_tokens(
     data
 }
 
+/// Converts semantic tokens into the flat `Vec<u32>` the protocol sends.
+///
+/// The delta cache stores this form, because an edit is an index into the
+/// array the client already holds.
+pub(crate) fn semantic_token_data(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    tokens: &[SemanticToken],
+) -> Vec<u32> {
+    let tokens = semantic_tokens(index, encoding, tokens);
+    let mut data = Vec::with_capacity(tokens.len() * 5);
+    for token in tokens {
+        data.push(token.delta_line);
+        data.push(token.delta_start);
+        data.push(token.length);
+        data.push(token.token_type);
+        data.push(token.token_modifiers_bitset);
+    }
+    data
+}
+
+/// Rebuilds protocol tokens from the flat encoding.
+pub(crate) fn protocol_tokens(data: &[u32]) -> Vec<lsp_types::SemanticToken> {
+    debug_assert_eq!(data.len() % 5, 0, "a token is five fields");
+    data.chunks_exact(5)
+        .map(|fields| lsp_types::SemanticToken {
+            delta_line: fields[0],
+            delta_start: fields[1],
+            length: fields[2],
+            token_type: fields[3],
+            token_modifiers_bitset: fields[4],
+        })
+        .collect()
+}
+
 /// Splits a byte range into one `(line, start, length)` per line.
 fn line_segments(
     index: &LineIndex,
