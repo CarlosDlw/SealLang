@@ -12,7 +12,7 @@ use seal_error_codes as codes;
 use seal_span::Span;
 use seal_symbol::{Symbol, SyntaxContextId};
 
-use super::{CaptureContext, Lowering};
+use super::{CaptureContext, ItemRef, Lowering};
 use crate::BodyId;
 use crate::body::{Block, Body, BodyKind};
 
@@ -52,26 +52,24 @@ impl Lowering<'_> {
         }
     }
 
-    /// Lowers the initializer of every file-scope constant and static.
-    pub(super) fn lower_value_bodies(&mut self) {
-        let items = self.value_items.clone();
-        for (item, definition) in items {
-            self.enter_unit(item.unit);
-            let item_id = item.id;
-            let (ty, init, kind) = match &self.ast.item(item_id).kind {
-                ItemKind::Const(declaration) => (declaration.ty, declaration.init, BodyKind::Const),
-                ItemKind::Static(declaration) => (
-                    declaration.ty,
-                    declaration.init,
-                    BodyKind::Static {
-                        mutable: declaration.mutable,
-                    },
-                ),
-                _ => continue,
-            };
-            self.lower_value_body(definition, ty, init, kind, None);
-        }
-        self.function = None;
+    /// Lowers one file-scope constant or static initializer into its own body.
+    ///
+    /// The header phase queued the request from this item, so it still declares
+    /// a value. An item of another kind lowers no body instead of reading one
+    /// declaration's initializer as another's.
+    pub(super) fn lower_value_owner(&mut self, item: ItemRef, owner: DefId) {
+        let (ty, init, kind) = match &self.ast.item(item.id).kind {
+            ItemKind::Const(declaration) => (declaration.ty, declaration.init, BodyKind::Const),
+            ItemKind::Static(declaration) => (
+                declaration.ty,
+                declaration.init,
+                BodyKind::Static {
+                    mutable: declaration.mutable,
+                },
+            ),
+            _ => return,
+        };
+        self.lower_value_body(owner, ty, init, kind, None);
     }
 
     /// Defines a block-scope constant or static.

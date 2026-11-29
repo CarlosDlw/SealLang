@@ -4,7 +4,7 @@ use seal_ast::{BlockId as AstBlockId, ItemKind, ParamId, TypeId as AstTypeId};
 use seal_def::DefId;
 use seal_ty::TyId;
 
-use super::Lowering;
+use super::{ItemRef, Lowering};
 use crate::body::{Body, BodyKind, ParamData};
 
 /// The two signature markers that are copied onto a lowered body.
@@ -15,80 +15,73 @@ struct BodyFlags {
 }
 
 impl Lowering<'_> {
-    pub(super) fn lower_bodies(&mut self) {
-        let items = self.function_items.clone();
-        for (item, function) in items {
-            self.enter_unit(item.unit);
-            let item_id = item.id;
-            let (ret, params, body, is_const, is_unsafe) = {
-                let item = self.ast.item(item_id);
-                let ItemKind::Func(declaration) = &item.kind else {
-                    continue;
-                };
-                (
-                    declaration.ret,
-                    declaration.params.clone(),
-                    declaration.body,
-                    declaration.is_const,
-                    declaration.is_unsafe,
-                )
+    /// Lowers one function body into the tree.
+    ///
+    /// The header phase queued the request from this item, so it still declares
+    /// a function. An item of another kind lowers no body instead of reading one
+    /// declaration's nodes as another's.
+    pub(super) fn lower_function_owner(&mut self, item: ItemRef, owner: DefId) {
+        let (ret, params, body, is_const, is_unsafe) = {
+            let declaration = match &self.ast.item(item.id).kind {
+                ItemKind::Func(declaration) => declaration,
+                _ => return,
             };
+            (
+                declaration.ret,
+                declaration.params.clone(),
+                declaration.body,
+                declaration.is_const,
+                declaration.is_unsafe,
+            )
+        };
 
-            let self_ty = self.impl_self_ty_of_function.get(&function).copied();
-            self.lower_body(
-                function,
-                ret,
-                &params,
-                body,
-                self_ty,
-                BodyFlags {
-                    is_const,
-                    is_unsafe,
-                },
-            );
-        }
-        self.function = None;
+        let self_ty = self.impl_self_ty_of_function.get(&owner).copied();
+        self.lower_body(
+            owner,
+            ret,
+            &params,
+            body,
+            self_ty,
+            BodyFlags {
+                is_const,
+                is_unsafe,
+            },
+        );
     }
 
-    /// Lowers every trait method that declares a default body.
+    /// Lowers one trait method's default body into the tree.
     ///
     /// A default body belongs to the trait method itself, not to an impl, so
     /// `Self` stays the trait's implicit parameter. The body is otherwise an
     /// ordinary function body and is checked and lowered like one.
-    pub(super) fn lower_trait_bodies(&mut self) {
-        let items = self.trait_method_items.clone();
-        for (item, method) in items {
-            self.enter_unit(item.unit);
-            let item_id = item.id;
-            let (ret, params, body, is_unsafe) = {
-                let item = self.ast.item(item_id);
-                let ItemKind::TraitMethod(declaration) = &item.kind else {
-                    continue;
-                };
-                let Some(body) = declaration.body else {
-                    continue;
-                };
-                (
-                    declaration.ret,
-                    declaration.params.clone(),
-                    body,
-                    declaration.is_unsafe,
-                )
+    pub(super) fn lower_trait_method_owner(&mut self, item: ItemRef, owner: DefId) {
+        let (ret, params, body, is_unsafe) = {
+            let declaration = match &self.ast.item(item.id).kind {
+                ItemKind::TraitMethod(declaration) => declaration,
+                _ => return,
             };
-
-            self.lower_body(
-                method,
-                ret,
-                &params,
+            let Some(body) = declaration.body else {
+                return;
+            };
+            (
+                declaration.ret,
+                declaration.params.clone(),
                 body,
-                None,
-                BodyFlags {
-                    is_const: false,
-                    is_unsafe,
-                },
-            );
-        }
-        self.function = None;
+                declaration.is_unsafe,
+            )
+        };
+
+        self.lower_body(
+            owner,
+            ret,
+            &params,
+            body,
+            None,
+            BodyFlags {
+                is_const: false,
+                is_unsafe,
+            },
+        );
     }
 
     /// Lowers one body under its owner's generic scope.
@@ -105,10 +98,13 @@ impl Lowering<'_> {
         flags: BodyFlags,
     ) {
         // Bodies are independent: a closure frame left behind by the enclosing
-        // body must not reach the next one.
+        // body must not reach the next one. The owner and the loop depth are
+        // restored for the same reason: a pass that runs after every body, such
+        // as the deprecation check on an import, must not read the last body's
+        // state.
         let saved_closures = std::mem::take(&mut self.closure_env);
-        self.function = Some(owner);
-        self.loop_depth = 0;
+        let saved_function = self.function.replace(owner);
+        let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
         let generic_levels = self.push_generic_scope(owner);
         let saved_self = self.self_ty;
         let saved_trait = std::mem::replace(
@@ -130,6 +126,8 @@ impl Lowering<'_> {
         self.current_impl_trait = saved_trait;
         self.pop_generic_scope(generic_levels);
         self.closure_env = saved_closures;
+        self.loop_depth = saved_loop_depth;
+        self.function = saved_function;
 
         let mut finished = self
             .body_frames

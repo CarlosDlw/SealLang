@@ -10,6 +10,11 @@
 //! in another and a struct may name a struct declared elsewhere. Each item is
 //! resolved in its own module: unqualified names consult the module namespace
 //! and the imports of the file that declares the item, never a global map.
+//!
+//! The pass runs in two phases: [`headers`] collects declarations and lowers
+//! signatures, then the body phase lowers each owner's body. No header value
+//! depends on a body, so the split is what a consumer holding the header can use
+//! to lower one body at a time.
 
 use std::cell::RefCell;
 
@@ -151,6 +156,7 @@ mod enums;
 mod expr;
 mod externs;
 mod generics;
+mod headers;
 mod imports;
 mod item_calls;
 mod items;
@@ -298,7 +304,9 @@ fn lower_plan(
             }
         })
         .collect();
-    Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt).run()
+    Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt)
+        .lower_headers()
+        .finish()
 }
 
 /// One lowering pass over every file of a package plan.
@@ -671,7 +679,15 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn run(mut self) -> Hir {
+    /// Runs every pass that does not need a body, then hands the pass over to
+    /// the body phase.
+    ///
+    /// `finish` lowers the bodies and the passes that read them, in the order
+    /// the compiler has always observed. Splitting the pass here is what lets a
+    /// consumer lower one body without redoing the header, because nothing in
+    /// this phase reads a body: a signature, a type, and a module table are all
+    /// header values.
+    fn lower_headers(mut self) -> headers::PackageHeaders<'a> {
         self.lower_attributes();
         self.collect_items();
         // Item calls append units before any body is lowered, so a generated
@@ -707,13 +723,28 @@ impl<'a> Lowering<'a> {
         self.validate_copy_impls();
         self.validate_drop_impls();
         self.validate_union_field_drops();
-        self.lower_value_bodies();
-        self.lower_bodies();
-        self.lower_trait_bodies();
+
+        let requests = self.body_requests();
+        // Module scopes are header data: every site that inserts a module name
+        // is a collector that already ran, and a body can only declare
+        // block-scoped names. The pass keeps its accumulator because
+        // `finish_imports` still resolves module names for deprecation warnings.
+        self.hir.install_module_scopes(self.module_scopes.clone());
+        headers::PackageHeaders::new(self, requests)
+    }
+
+    /// Runs the passes that read a lowered body.
+    ///
+    /// They cannot run before the bodies: `validate_api` reads the declared type
+    /// of a public const or static from its body, and `finish_imports` reports
+    /// an import as unused from the names the bodies resolved.
+    fn finish_body_phase(&mut self) {
         self.validate_api();
         self.validate_dyn_types();
         self.finish_imports();
-        self.hir.install_module_scopes(self.module_scopes);
+    }
+
+    fn into_hir(self) -> Hir {
         self.hir
     }
 
