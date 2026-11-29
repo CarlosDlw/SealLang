@@ -174,6 +174,17 @@ pub enum Outgoing {
         /// The params.
         params: Box<RawValue>,
     },
+    /// A request the client must answer.
+    Request {
+        /// Always `2.0`.
+        jsonrpc: &'static str,
+        /// The identifier the client answers with.
+        id: RequestId,
+        /// The method name.
+        method: String,
+        /// The params.
+        params: Box<RawValue>,
+    },
 }
 
 /// The mutually exclusive payload of a response.
@@ -220,6 +231,20 @@ impl Outgoing {
     ) -> Result<Self, serde_json::Error> {
         Ok(Self::Notification {
             jsonrpc: "2.0",
+            method: method.into(),
+            params: serde_json::value::to_raw_value(&params)?,
+        })
+    }
+
+    /// Builds a request the client must answer.
+    pub fn request(
+        id: RequestId,
+        method: impl Into<String>,
+        params: impl Serialize,
+    ) -> Result<Self, serde_json::Error> {
+        Ok(Self::Request {
+            jsonrpc: "2.0",
+            id,
             method: method.into(),
             params: serde_json::value::to_raw_value(&params)?,
         })
@@ -548,13 +573,28 @@ mod tests {
                     .expect("serializes"),
                 )
                 .expect("writes");
+            writer
+                .write(
+                    &Outgoing::request(
+                        RequestId::String("refresh-1".to_owned()),
+                        "workspace/diagnostic/refresh",
+                        serde_json::json!(null),
+                    )
+                    .expect("serializes"),
+                )
+                .expect("writes");
         }
         let messages = read_all(buffer);
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.len(), 3);
         assert!(matches!(
             &messages[1],
             Incoming::Notification { method, params: Some(params) }
                 if method == "window/logMessage" && params.get().contains("\"hi\"")
+        ));
+        assert!(matches!(
+            &messages[2],
+            Incoming::Request { id: RequestId::String(id), method, .. }
+                if id == "refresh-1" && method == "workspace/diagnostic/refresh"
         ));
     }
 

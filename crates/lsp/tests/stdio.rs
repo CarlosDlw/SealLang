@@ -1484,6 +1484,202 @@ printf '{"schema_version":1,"level":"error","code":"E9001","message":"check fail
 
 #[cfg(unix)]
 #[test]
+fn a_pull_client_is_asked_to_refresh_after_the_check_finishes() {
+    let scratch = project_scratch("checker-refresh");
+    let script = write_checker(
+        &scratch,
+        r#"root=$(dirname "$0")
+printf '{"schema_version":1,"level":"error","code":"E9001","message":"check failed","labels":[{"file":"%s/src/main.sl","byte_start":0,"byte_end":6,"is_primary":true,"label":"here"}]}\n' "$root"
+"#,
+    );
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "capabilities": {
+                "general": {"positionEncodings": ["utf-8"]},
+                "textDocument": {"diagnostic": {"dynamicRegistration": false}},
+                "workspace": {"diagnostics": {"refreshSupport": true}},
+            },
+            "initializationOptions": {"seal": {"check": {"onSave": "analysis", "path": script}}},
+            "workspaceFolders": [{"uri": scratch.uri(), "name": "workspace"}],
+        }),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+
+    let refresh = client.wait_for(|message| message["method"] == "workspace/diagnostic/refresh");
+    assert!(
+        refresh["id"].is_string(),
+        "a server request carries its own id: {refresh}"
+    );
+    client.send(json!({"jsonrpc": "2.0", "id": refresh["id"], "result": null}));
+    client.assert_no_match(Duration::from_millis(200), |message| {
+        message["method"] == "textDocument/publishDiagnostics"
+    });
+
+    let report = client.request(
+        4,
+        "textDocument/diagnostic",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    assert!(
+        report["result"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["code"] == "E9001")),
+        "{report}"
+    );
+
+    let shutdown = client.request(5, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_push_client_is_not_asked_to_refresh() {
+    let scratch = project_scratch("checker-no-refresh");
+    let script = write_checker(
+        &scratch,
+        r#"root=$(dirname "$0")
+printf '{"schema_version":1,"level":"error","code":"E9001","message":"check failed","labels":[{"file":"%s/src/main.sl","byte_start":0,"byte_end":6,"is_primary":true,"label":"here"}]}\n' "$root"
+"#,
+    );
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "capabilities": {
+                "general": {"positionEncodings": ["utf-8"]},
+                "workspace": {"diagnostics": {"refreshSupport": true}},
+            },
+            "initializationOptions": {"seal": {"check": {"onSave": "analysis", "path": script}}},
+            "workspaceFolders": [{"uri": scratch.uri(), "name": "workspace"}],
+        }),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["code"] == "E9001"))
+    });
+    assert!(published["params"]["diagnostics"].is_array(), "{published}");
+    client.assert_no_match(Duration::from_millis(300), |message| {
+        message["method"] == "workspace/diagnostic/refresh"
+    });
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_checker_status_is_pushed_when_a_run_starts_and_finishes() {
+    let scratch = project_scratch("checker-status");
+    let script = write_checker(
+        &scratch,
+        r#"root=$(dirname "$0")
+sleep 0.2
+printf '{"schema_version":1,"level":"error","code":"E9001","message":"check failed","labels":[{"file":"%s/src/main.sl","byte_start":0,"byte_end":6,"is_primary":true,"label":"here"}]}\n' "$root"
+"#,
+    );
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"check": {"onSave": "analysis", "path": script}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+
+    let idle = client.wait_for(|message| message["method"] == "seal/checkStatus");
+    assert_eq!(idle["params"]["mode"], "analysis");
+    assert_eq!(idle["params"]["running"], false);
+
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let running = client.wait_for(|message| {
+        message["method"] == "seal/checkStatus" && message["params"]["running"] == true
+    });
+    assert_eq!(running["params"]["mode"], "analysis");
+
+    let finished = client.wait_for(|message| {
+        message["method"] == "seal/checkStatus"
+            && message["params"]["running"] == false
+            && message["params"]["diagnostics"] == 1
+    });
+    assert_eq!(finished["params"]["files"], 1);
+    assert!(
+        finished["params"]["lastDurationMs"].as_u64().is_some(),
+        "{finished}"
+    );
+    assert!(finished["params"]["lastError"].is_null(), "{finished}");
+
+    let shutdown = client.request(2, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_checker_timeout_is_reported_without_clearing_frontend_diagnostics() {
     let scratch = project_scratch("checker-timeout");
     let script = write_checker(&scratch, "exec sleep 30\n");

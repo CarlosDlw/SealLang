@@ -44,7 +44,7 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 use crate::args::Args;
-use crate::capabilities::{negotiate, server_capabilities};
+use crate::capabilities::{self, negotiate, server_capabilities};
 use crate::checker;
 use crate::config::{CheckMode, Config};
 use crate::convert;
@@ -258,6 +258,18 @@ struct CheckerRun {
     started: Instant,
 }
 
+/// The on-save checker state the client renders in its status bar.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckStatus {
+    running: bool,
+    mode: &'static str,
+    files: usize,
+    diagnostics: usize,
+    last_duration_ms: u64,
+    last_error: Option<String>,
+}
+
 /// The delivery state of one file.
 ///
 /// The header snapshot is kept even after the frontend list is cleared so a
@@ -293,6 +305,10 @@ struct Server {
     initialized: bool,
     /// Whether the client drives diagnostics through pull requests.
     pull_diagnostics: bool,
+    /// Whether the client answers `workspace/diagnostic/refresh`.
+    refresh_support: bool,
+    /// The next identifier used for a server-originated request.
+    next_server_request: u64,
     config: Config,
     diagnostics_failures: u64,
     body_queries: u64,
@@ -411,6 +427,8 @@ impl Server {
             generation: 0,
             initialized: false,
             pull_diagnostics: false,
+            refresh_support: false,
+            next_server_request: 0,
             config: Config::default(),
             diagnostics_failures: 0,
             body_queries: 0,
@@ -620,6 +638,7 @@ impl Server {
             "initialized" => {
                 self.initialized = true;
                 self.restart_diagnostics();
+                self.notify_check_status();
             }
             "workspace/didChangeConfiguration" => self.change_configuration(params),
             "$/cancelRequest" => self.cancel_request(params),
@@ -637,6 +656,7 @@ impl Server {
 
     #[allow(deprecated)]
     fn initialize(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let refresh_support = capabilities::workspace_refresh_support(params.as_deref());
         let params: InitializeParams = match parse_params(params) {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
@@ -654,6 +674,13 @@ impl Server {
             .as_ref()
             .and_then(|capabilities| capabilities.diagnostic.as_ref())
             .is_some();
+        self.refresh_support = refresh_support;
+        if self.pull_diagnostics && !self.refresh_support {
+            self.logger.warn(
+                "the client pulls diagnostics without refresh support; on-save results appear \
+                 on its next pull",
+            );
+        }
         let mut workspace = Workspace::new();
         if let Some(folders) = &params.workspace_folders {
             for folder in folders {
@@ -1464,6 +1491,7 @@ impl Server {
             "version": env!("CARGO_PKG_VERSION"),
             "encoding": self.encoding.as_str(),
             "pullDiagnostics": self.pull_diagnostics,
+            "refreshSupport": self.refresh_support,
             "revision": self.host.revision(),
             "files": self.host.vfs().file_count(),
             "projectPackages": project_packages,
@@ -1564,11 +1592,18 @@ impl Server {
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
         if change.changed.iter().any(|changed| changed.text_changed) {
+            let was_running = self.checker.is_some();
             self.stop_checker();
+            let mut dropped = false;
             for changed in &change.changed {
                 if self.check_lists.remove(&changed.id).is_some() {
+                    dropped = true;
                     self.publish_union(changed.id);
                 }
+            }
+            if was_running || dropped {
+                self.request_diagnostic_refresh();
+                self.notify_check_status();
             }
         }
         self.schedule_diagnostics(&change);
@@ -1623,6 +1658,7 @@ impl Server {
         if let Err(error) = self.start_checker(root, package) {
             self.last_check_error = Some(error.clone());
             self.logger.warn(error);
+            self.notify_check_status();
         }
     }
 
@@ -1701,6 +1737,7 @@ impl Server {
             "started checker generation {generation} with `{}`",
             executable.display()
         ));
+        self.notify_check_status();
         Ok(())
     }
 
@@ -1740,6 +1777,8 @@ impl Server {
             self.last_check_error = Some(message.clone());
             self.logger.warn(message);
             self.clear_check_lists();
+            self.request_diagnostic_refresh();
+            self.notify_check_status();
         }
     }
 
@@ -1836,6 +1875,44 @@ impl Server {
                 format!("checker exited with {status}: {detail}")
             });
         }
+        self.request_diagnostic_refresh();
+        self.notify_check_status();
+    }
+
+    /// Asks a pull-capable client to request diagnostics again.
+    ///
+    /// A pull client refreshes a document only when it pulls, and the pull it
+    /// issues right after a save can finish before the checker does. Without
+    /// this request the check result would wait for an unrelated pull, such as
+    /// a focus change or opening a settings page.
+    fn request_diagnostic_refresh(&mut self) {
+        if !self.pull_diagnostics || !self.refresh_support {
+            return;
+        }
+        self.next_server_request = self.next_server_request.wrapping_add(1);
+        let id = RequestId::String(format!("seal/refresh/{}", self.next_server_request));
+        match Outgoing::request(id, "workspace/diagnostic/refresh", serde_json::Value::Null) {
+            Ok(message) => self.send(message),
+            Err(error) => self
+                .logger
+                .error(format!("could not encode a diagnostic refresh: {error}")),
+        }
+    }
+
+    /// Pushes the current on-save checker state to the client.
+    fn notify_check_status(&self) {
+        let diagnostics: usize = self.check_lists.values().map(Vec::len).sum();
+        self.notify(
+            "seal/checkStatus",
+            CheckStatus {
+                running: self.checker.is_some(),
+                mode: self.config.check.mode.as_str(),
+                files: self.check_lists.len(),
+                diagnostics,
+                last_duration_ms: self.last_check_duration_ms,
+                last_error: self.last_check_error.clone(),
+            },
+        );
     }
 
     fn clear_check_lists(&mut self) {
@@ -1884,6 +1961,7 @@ impl Server {
         if self.initialized {
             self.restart_diagnostics();
         }
+        self.notify_check_status();
     }
 
     /// Loads the project model from the workspace roots.
@@ -2116,6 +2194,7 @@ impl Server {
         } else if self.initialized {
             self.restart_diagnostics();
         }
+        self.notify_check_status();
     }
 
     /// Clears every published list and rebuilds the diagnostics work queue.
@@ -2477,6 +2556,7 @@ impl Server {
             );
         }
         self.published.clear();
+        self.request_diagnostic_refresh();
     }
 
     fn respond_cancelled(&self, id: &RequestId, reason: Cancelled) {

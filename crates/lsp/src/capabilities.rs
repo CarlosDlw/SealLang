@@ -7,6 +7,7 @@ use lsp_types::{
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use seal_vfs::PositionEncoding;
+use serde_json::value::RawValue;
 
 /// Chooses the position encoding for the session.
 ///
@@ -27,6 +28,27 @@ pub(crate) fn negotiate(client: &ClientCapabilities) -> PositionEncoding {
         }
         _ => PositionEncoding::Utf16,
     }
+}
+
+/// Reads `workspace.diagnostics.refreshSupport` from the raw initialize params.
+///
+/// The protocol spells the section `diagnostics`, while the typed
+/// `WorkspaceClientCapabilities` in `lsp-types` 0.97 names the field
+/// `diagnostic` and would drop the flag a real client sends. Reading the raw
+/// object accepts both spellings.
+pub(crate) fn workspace_refresh_support(params: Option<&RawValue>) -> bool {
+    let Some(params) = params else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(params.get()) else {
+        return false;
+    };
+    ["diagnostics", "diagnostic"].iter().any(|section| {
+        value
+            .pointer(&format!("/capabilities/workspace/{section}/refreshSupport"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    })
 }
 
 /// Returns the protocol value for an encoding.
@@ -91,7 +113,7 @@ mod tests {
     };
     use seal_vfs::PositionEncoding;
 
-    use super::{negotiate, position_encoding, server_capabilities};
+    use super::{negotiate, position_encoding, server_capabilities, workspace_refresh_support};
 
     fn client(encodings: Vec<PositionEncodingKind>) -> ClientCapabilities {
         ClientCapabilities {
@@ -122,6 +144,26 @@ mod tests {
             negotiate(&client(vec![PositionEncodingKind::UTF16])),
             PositionEncoding::Utf16
         );
+    }
+
+    #[test]
+    fn refresh_support_accepts_both_section_spellings() {
+        let params = |body: String| {
+            serde_json::value::RawValue::from_string(body).expect("valid raw params")
+        };
+        assert!(workspace_refresh_support(Some(&params(
+            r#"{"capabilities":{"workspace":{"diagnostics":{"refreshSupport":true}}}}"#.to_owned()
+        ))));
+        assert!(workspace_refresh_support(Some(&params(
+            r#"{"capabilities":{"workspace":{"diagnostic":{"refreshSupport":true}}}}"#.to_owned()
+        ))));
+        assert!(!workspace_refresh_support(Some(&params(
+            r#"{"capabilities":{"workspace":{"diagnostics":{"refreshSupport":false}}}}"#.to_owned()
+        ))));
+        assert!(!workspace_refresh_support(Some(&params(
+            r#"{"capabilities":{}}"#.to_owned()
+        ))));
+        assert!(!workspace_refresh_support(None));
     }
 
     #[test]

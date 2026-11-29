@@ -13,14 +13,33 @@ import {
 const CLIENT_ID = 'seal';
 const CHANNEL_NAME = 'Seal Language Server';
 
+/// The on-save checker state the server pushes after every run.
+interface CheckStatus {
+  running: boolean;
+  mode: string;
+  files: number;
+  diagnostics: number;
+  lastDurationMs: number;
+  lastError: string | null;
+}
+
 let client: LanguageClient | undefined;
 let output: vscode.OutputChannel | undefined;
 let traceOutput: vscode.OutputChannel | undefined;
+let statusItem: vscode.StatusBarItem | undefined;
+let statusSubscription: { dispose(): void } | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel(CHANNEL_NAME);
   traceOutput = vscode.window.createOutputChannel(`${CHANNEL_NAME} Trace`);
   context.subscriptions.push(output, traceOutput);
+
+  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10);
+  statusItem.name = 'Seal check';
+  statusItem.command = 'seal.showStatus';
+  context.subscriptions.push(statusItem);
+  renderCheckStatus(undefined);
+  statusItem.show();
 
   context.subscriptions.push(
     vscode.commands.registerCommand('seal.restartServer', async () => {
@@ -40,6 +59,8 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export async function deactivate(): Promise<void> {
+  statusSubscription?.dispose();
+  statusSubscription = undefined;
   const running = client;
   client = undefined;
   await running?.stop();
@@ -76,6 +97,11 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     clientOptions,
   );
   client = next;
+  statusSubscription?.dispose();
+  statusSubscription = next.onNotification(
+    'seal/checkStatus',
+    (status: CheckStatus) => renderCheckStatus(status),
+  );
   try {
     await next.start();
   } catch (error) {
@@ -105,6 +131,63 @@ async function showStatus(): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     void vscode.window.showErrorMessage(`Seal status failed: ${message}`);
   }
+}
+
+/// Returns the configured on-save mode, shown before the first server update.
+function configuredCheckMode(): string {
+  return vscode.workspace.getConfiguration('seal.check').get<string>('onSave', 'off');
+}
+
+function formatDuration(milliseconds: number): string {
+  return milliseconds < 1000 ? `${milliseconds} ms` : `${(milliseconds / 1000).toFixed(1)} s`;
+}
+
+/// Renders the on-save checker state in the status bar.
+function renderCheckStatus(status: CheckStatus | undefined): void {
+  if (statusItem === undefined) {
+    return;
+  }
+  const mode = status?.mode ?? configuredCheckMode();
+  statusItem.backgroundColor = undefined;
+  if (mode === 'off') {
+    statusItem.text = 'Seal: check off';
+    statusItem.tooltip =
+      'On-save checking is off. Set "seal.check.onSave" to "analysis" or "codegen".';
+    return;
+  }
+  if (status === undefined) {
+    statusItem.text = `Seal: ${mode} check`;
+    statusItem.tooltip = 'Waiting for the language server to report the on-save checker.';
+    return;
+  }
+  if (status.running) {
+    statusItem.text = `$(sync~spin) Seal: ${mode} check`;
+    statusItem.tooltip = `Running seal check in ${mode} mode on the saved files.`;
+    return;
+  }
+  const duration = status.lastDurationMs > 0 ? ` in ${formatDuration(status.lastDurationMs)}` : '';
+  const details: string[] = [`Seal on-save check (${mode})`];
+  if (status.lastError !== null) {
+    details.push(`Last error: ${status.lastError}`);
+  } else if (status.diagnostics > 0) {
+    const noun = status.diagnostics === 1 ? 'diagnostic' : 'diagnostics';
+    details.push(`${status.diagnostics} ${noun} in ${status.files} file(s)${duration}.`);
+  } else {
+    details.push(`The last run reported no diagnostics${duration}.`);
+  }
+  details.push('Click for the full server status.');
+  statusItem.tooltip = details.join('\n');
+  if (status.lastError !== null) {
+    statusItem.text = `$(warning) Seal: ${mode} check failed`;
+    statusItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+    return;
+  }
+  if (status.diagnostics > 0) {
+    const noun = status.diagnostics === 1 ? 'diagnostic' : 'diagnostics';
+    statusItem.text = `$(warning) Seal: ${mode}, ${status.diagnostics} ${noun}${duration}`;
+    return;
+  }
+  statusItem.text = `$(check) Seal: ${mode} check${duration}`;
 }
 
 /// Returns the diagnostics and on-save checker settings sent with `initialize`.

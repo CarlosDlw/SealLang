@@ -56,7 +56,17 @@ The checker reads saved disk text. The saved file is current, but other files
 in the package that have unsaved editor changes are seen as their last-saved
 text. Saving again replaces the check result, and a file that disappears from
 the compiler output loses its check diagnostics while editor diagnostics
-remain.
+remain. A client that pulls diagnostics is asked to pull again as soon as a run
+finishes, so the result replaces the editor list immediately instead of waiting
+for the next focus or settings change.
+
+### Status bar
+
+The **Seal** item in the status bar reports the on-save checker: `Seal: check
+off` when it is disabled, a spinner with the mode while `seal check` runs after
+a save, and the mode, diagnostic count, and duration when the run finishes. A
+run that fails or times out shows a warning with the reason in the tooltip.
+Clicking the item runs **Seal: Show Server Status**.
 
 The server binary is resolved in this order:
 
