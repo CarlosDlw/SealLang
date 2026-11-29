@@ -41,7 +41,11 @@ time.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+seal-fs.workspace = true
+seal-ide.workspace = true
 seal-remote-server = { path = "../remote-server" }
+seal-vfs.workspace = true
+seal-workspace.workspace = true
 tar.workspace = true
 url.workspace = true
 zstd.workspace = true

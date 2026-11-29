@@ -718,6 +718,143 @@ mod tests {
     }
 
     #[test]
+    fn body_diagnostics_report_type_errors_and_merge_into_the_file_list() {
+        let (mut host, file, _) =
+            host_with("func broken() -> i32 {\n  let value: i32 = true;\n  value\n}\n");
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+        let snapshot = host.snapshot();
+        let body = snapshot
+            .body_diagnostics(file, &CancellationToken::new())
+            .expect("analysis succeeds");
+        assert!(
+            body.iter()
+                .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+            "{body:?}"
+        );
+        let all = snapshot
+            .file_diagnostics(file, &CancellationToken::new())
+            .expect("analysis succeeds");
+        assert!(all.len() >= body.len());
+        assert!(all.windows(2).all(|pair| {
+            (
+                pair[0].range.start,
+                pair[0].range.end,
+                pair[0].code.as_deref(),
+                pair[0].message.as_str(),
+            ) <= (
+                pair[1].range.start,
+                pair[1].range.end,
+                pair[1].code.as_deref(),
+                pair[1].message.as_str(),
+            )
+        }));
+    }
+
+    #[test]
+    #[ignore = "performance evidence, run in release"]
+    fn body_query_latency_for_generated_packages() {
+        for files in [1usize, 10, 100] {
+            let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+            let mut ids = Vec::new();
+            let mut paths = Vec::new();
+            let mut first = String::new();
+            for file in 0..files {
+                let mut source = String::with_capacity(16 * 1024);
+                for index in 0..250 {
+                    source.push_str(&format!(
+                        "func f{file}_{index}(value: i32) -> i32 {{\n  let next = value + 1;\n  next\n}}\n"
+                    ));
+                }
+                let path = path(&format!("/ws/f{file}.sl"));
+                ids.push(open(&mut host, &path, &source, 1));
+                paths.push(path);
+                if file == 0 {
+                    first = source;
+                }
+            }
+            host.set_project(project(&ids))
+                .expect("the project is valid");
+            let file = ids[0];
+            let path = &paths[0];
+            let _ = host
+                .snapshot()
+                .file_diagnostics(file, &CancellationToken::new())
+                .expect("the warmup succeeds");
+            let mut samples = Vec::new();
+            for edit in 0..10 {
+                let edited = format!("{first}// edit {edit}\n");
+                open(&mut host, path, &edited, edit + 2);
+                let started = std::time::Instant::now();
+                let diagnostics = host
+                    .snapshot()
+                    .file_diagnostics(file, &CancellationToken::new())
+                    .expect("analysis succeeds");
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                samples.push(started.elapsed());
+            }
+            samples.sort_unstable();
+            let p50 = samples[samples.len() / 2];
+            let p95 = samples[samples.len() * 95 / 100];
+            eprintln!(
+                "{files} files, {} lines: p50 {p50:?}, p95 {p95:?}",
+                files * 1_000
+            );
+        }
+    }
+
+    #[test]
+    fn body_diagnostics_cover_trait_defaults_and_closures() {
+        let (mut host, file, _) = host_with(
+            "trait Maker {\n  func make(self: *Self) -> i32 { true }\n}\n\
+             func main() -> i32 {\n  let callback = |value: i32| value;\n  callback(true)\n}\n",
+        );
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+        let snapshot = host.snapshot();
+        let body = snapshot
+            .body_diagnostics(file, &CancellationToken::new())
+            .expect("analysis succeeds");
+        assert_eq!(
+            body.iter()
+                .filter(|diagnostic| diagnostic.code.as_deref() == Some("E3001"))
+                .count(),
+            2,
+            "{body:?}"
+        );
+    }
+
+    #[test]
+    fn an_incomplete_package_has_no_body_diagnostics() {
+        let (mut host, file, _) = host_with("func main() {}\n");
+        let missing = path("/ws/missing.sl");
+        let extra = open(&mut host, &missing, "func extra() {}\n", 1);
+        host.set_project(project(&[file, extra]))
+            .expect("the project is valid");
+        let mut batch = ChangeBatch::new();
+        batch.push(Change::CloseOverlay { path: missing });
+        let change = host.vfs().apply(&batch);
+        host.apply_vfs_change(&change);
+        assert!(
+            host.snapshot()
+                .body_diagnostics(file, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_file_outside_the_project_has_no_body_diagnostics() {
+        let (host, file, _) = host_with("func main() { missing(); }\n");
+        assert!(
+            host.snapshot()
+                .body_diagnostics(file, &CancellationToken::new())
+                .expect("analysis succeeds")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn workspace_changes_create_a_revision() {
         let (mut host, _, _) = host_with("func a() {}\n");
         let before = host.revision();

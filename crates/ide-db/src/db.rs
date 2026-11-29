@@ -7,7 +7,7 @@ use seal_symbol::{Interner, Symbol};
 use seal_vfs::FileId;
 
 use crate::project::{Project, ProjectError};
-use crate::semantic::{HeaderDiagnostics, HeaderFacts};
+use crate::semantic::{FileBodyDiagnostics, HeaderDiagnostics, HeaderFacts};
 use crate::{Parse, compiler};
 
 /// Returns the span-space id of a VFS file.
@@ -248,6 +248,21 @@ impl RootDatabase {
             .diagnostics
             .is_complete()
             .then(|| Arc::clone(&package.diagnostics))
+    }
+
+    /// Returns the body and type-checking diagnostics of `file`.
+    ///
+    /// Returns `None` when the file is outside the project, when the package
+    /// names a file the database does not have, or when the header phase cannot
+    /// produce a complete plan. A partial package is never lowered.
+    pub fn file_body_diagnostics(&self, file: FileId) -> Option<Arc<FileBodyDiagnostics>> {
+        let project = self.project_input()?;
+        let _ = self.project()?.package_of_file(file)?;
+        let input = self.files.get(&file).copied()?;
+        let diagnostics = crate::semantic::file_body_diagnostics(self, project, input);
+        diagnostics
+            .is_complete()
+            .then(|| Arc::new(diagnostics.clone()))
     }
 
     /// Returns the text of an interned symbol.

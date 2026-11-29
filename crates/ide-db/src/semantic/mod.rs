@@ -14,6 +14,7 @@
 //! a body keeps absolute spans and is recomputed when an edit moves it; see
 //! the crate documentation for the decision (D-G2.7).
 
+mod bodies;
 mod declaration;
 mod diagnostics;
 mod facts;
@@ -23,13 +24,17 @@ use std::sync::Arc;
 
 use seal_ast::Ast;
 use seal_diagnostics::DiagCtxt;
+use seal_hir::PackagePlan;
 use seal_span::SourceMap;
 use seal_ty::CAbiProperties;
 use seal_vfs::FileId;
 
 use crate::compiler::Recording;
 use crate::db::{Db, ProjectModel, parse_file, span_file};
+use crate::project::Project;
 
+pub use bodies::FileBodyDiagnostics;
+pub(crate) use bodies::file_body_diagnostics;
 pub use declaration::{Declaration, ItemKey, ModuleScope, Namespace};
 pub use diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
 pub use facts::{FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
@@ -75,6 +80,75 @@ impl PackageFacts {
     }
 }
 
+/// The plan, trees, and file tables shared by the header and body queries.
+struct Prepared {
+    plan: PackagePlan,
+    asts: Vec<(seal_span::FileId, Ast)>,
+    lengths: BTreeMap<FileId, u32>,
+    owners: BTreeMap<FileId, usize>,
+    files: SpanFiles,
+}
+
+/// Builds the plan and parses every file the project names.
+///
+/// Returns `None` when the database lacks the input of a planned file: lowering
+/// a subset would describe a program the project never named.
+fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
+    let plan = model.to_plan(db.symbols());
+    let mut asts: Vec<(seal_span::FileId, Ast)> = Vec::new();
+    let mut span_files = Vec::new();
+    let mut lengths: BTreeMap<FileId, u32> = BTreeMap::new();
+    let mut owners: BTreeMap<FileId, usize> = BTreeMap::new();
+    for (index, package) in model.packages.iter().enumerate() {
+        for file in &package.files {
+            let span = span_file(file.file);
+            span_files.push((span, file.file));
+            let input = db.file(file.file)?;
+            let parse = parse_file(db, input);
+            lengths.insert(file.file, parse.text_len);
+            owners.insert(file.file, index);
+            asts.push((span, parse.ast.clone()));
+        }
+    }
+
+    // A diagnostic without a location belongs to the primary package's entry
+    // point. A permissive model may not mark one, so fall back to the first file
+    // of the primary package and then to the first file of the project; the
+    // caller guarantees that at least one file exists.
+    let primary = model
+        .packages
+        .get(model.primary)
+        .and_then(|package| {
+            package
+                .files
+                .iter()
+                .find(|file| file.primary)
+                .or_else(|| package.files.first())
+        })
+        .or_else(|| {
+            model
+                .packages
+                .iter()
+                .flat_map(|package| package.files.iter())
+                .find(|file| file.primary)
+        })
+        .or_else(|| {
+            model
+                .packages
+                .iter()
+                .flat_map(|package| package.files.iter())
+                .next()
+        })
+        .map(|file| file.file)?;
+    Some(Prepared {
+        plan,
+        asts,
+        lengths,
+        owners,
+        files: SpanFiles::new(span_files, primary),
+    })
+}
+
 /// The header phase of one project, memoized per revision.
 ///
 /// This is the only tracked query over the compiler. It reads the project model
@@ -108,65 +182,22 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
         };
     }
 
-    let plan = model.to_plan(db.symbols());
-    let mut asts: Vec<(seal_span::FileId, Ast)> = Vec::new();
-    let mut span_files = Vec::new();
-    let mut lengths: BTreeMap<FileId, u32> = BTreeMap::new();
-    let mut owners: BTreeMap<FileId, usize> = BTreeMap::new();
-    for (index, package) in model.packages.iter().enumerate() {
-        for file in &package.files {
-            let span = span_file(file.file);
-            span_files.push((span, file.file));
-            let Some(input) = db.file(file.file) else {
-                // The project names a file the database does not have. Lowering
-                // a subset would describe a program the project never named, so
-                // every package degrades to `None` instead.
-                return ProjectFacts {
-                    packages: model
-                        .packages
-                        .iter()
-                        .map(|_| PackageFacts::empty(false))
-                        .collect(),
-                };
-            };
-            let parse = parse_file(db, input);
-            lengths.insert(file.file, parse.text_len);
-            owners.insert(file.file, index);
-            asts.push((span, parse.ast.clone()));
-        }
-    }
-
-    // A diagnostic without a location belongs to the primary package's entry
-    // point. A permissive model may not mark one, so fall back to the first file
-    // of the primary package and then to the first file of the project; the
-    // all-empty check above guarantees that at least one file exists.
-    let primary = model
-        .packages
-        .get(model.primary)
-        .and_then(|package| {
-            package
-                .files
-                .iter()
-                .find(|file| file.primary)
-                .or_else(|| package.files.first())
-        })
-        .or_else(|| {
-            model
+    let Some(prepared) = prepare(db, model) else {
+        return ProjectFacts {
+            packages: model
                 .packages
                 .iter()
-                .flat_map(|package| package.files.iter())
-                .find(|file| file.primary)
-        })
-        .or_else(|| {
-            model
-                .packages
-                .iter()
-                .flat_map(|package| package.files.iter())
-                .next()
-        })
-        .map(|file| file.file)
-        .expect("at least one package has a file");
-    let files = SpanFiles::new(span_files, primary);
+                .map(|_| PackageFacts::empty(false))
+                .collect(),
+        };
+    };
+    let Prepared {
+        plan,
+        asts,
+        lengths,
+        owners,
+        files,
+    } = prepared;
 
     let recorder = Recording::default();
     let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));

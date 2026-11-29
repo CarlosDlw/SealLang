@@ -15,11 +15,22 @@
 //!   -> project_facts(project) -> Arc<ProjectFacts>
 //!        package facts          -> Arc<HeaderFacts>
 //!        located header errors  -> Arc<HeaderDiagnostics>
+//!   -> file_body_diagnostics(file, project) -> Arc<FileBodyDiagnostics>
 //! ```
 //!
 //! One query lowers the whole plan and answers every package, because the
 //! compiler's header phase lowers the whole plan anyway. The public methods
 //! select one package from the memoized result.
+//!
+//! The body query builds the package's declaration table once and type-checks
+//! only the bodies whose owner span belongs to the requested file. A closure is
+//! checked by the expression that creates it, and a trait default body is
+//! checked on its own. The query keeps absolute spans, because an editor range
+//! is a position in one revision's text; an edit that moves a body recomputes
+//! it instead of remapping the old result. The whole-package HIR is an interim
+//! cost: the type checker reads signatures from lowered bodies, so the query
+//! cannot lower only the requested file yet. The item-tree growth path removes
+//! that cost without changing this API.
 //!
 //! The graph grows one query per milestone (item tree, signatures, bodies,
 //! inference) without changing the shape of the database or the way the server
@@ -79,6 +90,6 @@ pub use project::{Dependency, Package, PackageFile, Prelude, Project, ProjectErr
 pub use seal_def::{DefKind, Visibility};
 pub use seal_version::Edition;
 pub use semantic::{
-    Declaration, FileImports, HeaderDiagnostics, HeaderFacts, Import, Imported, ItemKey,
-    LocatedDiagnostic, ModuleFacts, ModuleRef, ModuleScope, Namespace,
+    Declaration, FileBodyDiagnostics, FileImports, HeaderDiagnostics, HeaderFacts, Import,
+    Imported, ItemKey, LocatedDiagnostic, ModuleFacts, ModuleRef, ModuleScope, Namespace,
 };

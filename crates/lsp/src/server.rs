@@ -137,6 +137,8 @@ pub(crate) enum TaskOutcome {
         generation: u64,
         /// The header diagnostics of the file, when the task computed them.
         header: Option<Vec<Diagnostic>>,
+        /// The number of body diagnostics, when the full aggregate ran.
+        body: Option<usize>,
         /// The feature result.
         result: Cancellable<Vec<Diagnostic>>,
     },
@@ -209,6 +211,9 @@ struct Server {
     initialized: bool,
     config: Config,
     diagnostics_failures: u64,
+    body_queries: u64,
+    body_diagnostics: u64,
+    open_documents_reevaluated: usize,
     last_diagnostic_error: Option<String>,
     shutdown_received: bool,
     exit_requested: bool,
@@ -318,6 +323,9 @@ impl Server {
             initialized: false,
             config: Config::default(),
             diagnostics_failures: 0,
+            body_queries: 0,
+            body_diagnostics: 0,
+            open_documents_reevaluated: 0,
             last_diagnostic_error: None,
             shutdown_received: false,
             exit_requested: false,
@@ -711,6 +719,7 @@ impl Server {
                 revision,
                 generation,
                 header,
+                body,
                 result,
             } => {
                 if self.running_diagnostics.get(&file) == Some(&generation) {
@@ -720,6 +729,10 @@ impl Server {
                 if current {
                     if let Some(header) = header {
                         self.remember_header(file, header);
+                    }
+                    if let Some(body) = body {
+                        self.body_queries += 1;
+                        self.body_diagnostics += body as u64;
                     }
                     match result {
                         Ok(diagnostics) if self.version_matches(file, version) => {
@@ -1017,6 +1030,9 @@ impl Server {
                 "maxPerFile": self.config.diagnostics.max_per_file,
             },
             "diagnosticFailures": self.diagnostics_failures,
+            "bodyQueries": self.body_queries,
+            "bodyDiagnostics": self.body_diagnostics,
+            "openDocumentsReevaluated": self.open_documents_reevaluated,
             "lastDiagnosticError": self.last_diagnostic_error,
             "inFlight": self.in_flight.len(),
             "workers": self.pool.worker_count(),
@@ -1213,15 +1229,18 @@ impl Server {
             return;
         }
         let now = Instant::now();
+        let due = now + DIAGNOSTIC_DEBOUNCE;
+        let mut text_changed = false;
         for changed in &change.changed {
             if !changed.text_changed {
                 continue;
             }
+            text_changed = true;
             match &changed.text {
                 Some(_) => {
                     let version = self.host.vfs().overlay_version(changed.id);
-                    self.schedule_file(changed.id, version, true, now + DIAGNOSTIC_DEBOUNCE);
-                    self.header_pass_due = Some(now + DIAGNOSTIC_DEBOUNCE);
+                    self.schedule_file(changed.id, version, version.is_some(), due);
+                    self.header_pass_due = Some(due);
                 }
                 None => {
                     self.pending_diagnostics.remove(&changed.id);
@@ -1229,6 +1248,27 @@ impl Server {
                     self.published.remove(&changed.id);
                 }
             }
+        }
+        if text_changed {
+            self.reevaluate_open_documents(due);
+        }
+    }
+
+    /// Re-runs the full aggregate for every open project document.
+    ///
+    /// A signature edit in one file can change the body diagnostics of another,
+    /// so every open document is refreshed on a revision. Closed files are not
+    /// rechecked; their bodies are out of scope until they are opened again.
+    fn reevaluate_open_documents(&mut self, due: Instant) {
+        let open: Vec<(FileId, Option<i32>)> = self
+            .project_files()
+            .into_iter()
+            .filter(|file| self.host.vfs().is_open(*file))
+            .map(|file| (file, self.host.vfs().overlay_version(file)))
+            .collect();
+        self.open_documents_reevaluated = open.len();
+        for (file, version) in open {
+            self.schedule_file(file, version, true, due);
         }
     }
 
@@ -1294,10 +1334,15 @@ impl Server {
         self.running_diagnostics.insert(file, generation);
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                let result = if full {
-                    snapshot.file_diagnostics(file, &token)
+                let (result, body) = if full {
+                    let result = snapshot.file_diagnostics(file, &token);
+                    let body = snapshot
+                        .body_diagnostics(file, &token)
+                        .ok()
+                        .map(|diagnostics| diagnostics.len());
+                    (result, body)
                 } else {
-                    snapshot.syntax_header_diagnostics(file, &token)
+                    (snapshot.syntax_header_diagnostics(file, &token), None)
                 };
                 let header = snapshot.header_diagnostics(file, &token).ok();
                 TaskOutcome::Diagnostics {
@@ -1306,6 +1351,7 @@ impl Server {
                     revision,
                     generation,
                     header,
+                    body,
                     result,
                 }
             })) {
@@ -1316,6 +1362,7 @@ impl Server {
                     revision,
                     generation,
                     header: None,
+                    body: None,
                     result: Err(Cancelled::Requested),
                 },
             };

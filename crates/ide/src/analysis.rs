@@ -115,17 +115,37 @@ impl Analysis {
         Ok(merge_diagnostics(diagnostics))
     }
 
+    /// Returns the body, HIR, and type-checking diagnostics of `file`.
+    ///
+    /// Syntax and header diagnostics are not included: those have their own
+    /// features. A file outside the project answers an empty list.
+    pub fn body_diagnostics(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Vec<Diagnostic>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            let Some(diagnostics) = self.db.file_body_diagnostics(file) else {
+                return Ok(Vec::new());
+            };
+            self.check(cancel)?;
+            Ok(diagnostics.for_file(file).cloned().collect())
+        })
+    }
+
     /// Returns every frontend diagnostic of `file`.
     ///
-    /// This is the complete set the editor should display: syntax, header,
-    /// bodies, and type checking. Bodies are added in the next milestone; until
-    /// then this method is exactly [`Analysis::syntax_header_diagnostics`].
+    /// This is the complete set the editor displays: syntax, header, bodies,
+    /// and type checking, deduplicated and ordered once.
     pub fn file_diagnostics(
         &self,
         file: FileId,
         cancel: &CancellationToken,
     ) -> Cancellable<Vec<Diagnostic>> {
-        self.syntax_header_diagnostics(file, cancel)
+        let mut diagnostics = self.syntax_header_diagnostics(file, cancel)?;
+        diagnostics.extend(self.body_diagnostics(file, cancel)?);
+        Ok(merge_diagnostics(diagnostics))
     }
 
     /// Returns the declarations of the module `file` belongs to.
