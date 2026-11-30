@@ -66,10 +66,10 @@ impl<T, A: Allocator> IndexMut<usize> for Vec<T, A> {
 }
 
 impl<T, A: Allocator> Vec<T, A> {
-  // Keeps the elements for which `keep` returns `true`, preserving order.
-  //
-  // The predicate receives an exclusive view of the current element and may
-  // inspect or modify it. Removed elements are dropped.
+  /// Keeps the elements for which `keep` returns `true`, preserving order.
+  ///
+  /// The predicate receives an exclusive view of the current element and may
+  /// inspect or modify it. Removed elements are dropped.
   public func retain<F: FnMut(*mut T) -> bool>(self: *mut Vec<T, A>, keep: F) {
     let mut keep = keep;
     let length = (*self).length;

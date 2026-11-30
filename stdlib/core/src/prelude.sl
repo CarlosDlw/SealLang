@@ -1,7 +1,7 @@
+//! Names in this module are implicitly in scope in packages that select the
+//! core prelude. The variant re-exports are canonical constructors and patterns.
 module prelude;
 
-// Names in this module are implicitly in scope in packages that select the
-// core prelude. The variant re-exports are canonical constructors and patterns.
 public use default::Default;
 public use option::Option;
 public use option::Option::{Some, None};

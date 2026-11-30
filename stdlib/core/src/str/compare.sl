@@ -1,10 +1,10 @@
 module str;
 
 impl str {
-  // Compares two strings while ignoring ASCII letter case.
-  //
-  // Only `A..Z` and `a..z` are folded. Non-ASCII bytes are compared exactly,
-  // so this is not full Unicode case folding. No allocation is performed.
+  /// Compares two strings while ignoring ASCII letter case.
+  ///
+  /// Only `A..Z` and `a..z` are folded. Non-ASCII bytes are compared exactly,
+  /// so this is not full Unicode case folding. No allocation is performed.
   public func eq_ignore_ascii_case(self: *str, other: *str) -> bool {
     let left = self.as_bytes();
     let right = other.as_bytes();

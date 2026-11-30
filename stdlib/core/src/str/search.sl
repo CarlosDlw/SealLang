@@ -2,19 +2,19 @@ module str;
 
 use option::Option;
 
-// Text search over UTF-8 bytes.
-//
-// `find` uses the Two-Way algorithm: O(m) preprocessing with constant space
-// and O(n + m) worst-case searching. A one-byte needle takes a linear scan.
-// UTF-8 is self-synchronizing, so a byte match is also a scalar boundary in a
-// valid string.
+/// Text search over UTF-8 bytes.
+///
+/// `find` uses the Two-Way algorithm: O(m) preprocessing with constant space
+/// and O(n + m) worst-case searching. A one-byte needle takes a linear scan.
+/// UTF-8 is self-synchronizing, so a byte match is also a scalar boundary in a
+/// valid string.
 impl str {
-  // Reports whether the string starts with `prefix`.
+  /// Reports whether the string starts with `prefix`.
   public func starts_with(self: *str, prefix: *str) -> bool {
     bytes_equal_at(self.as_bytes(), 0, prefix.as_bytes())
   }
 
-  // Reports whether the string ends with `suffix`.
+  /// Reports whether the string ends with `suffix`.
   public func ends_with(self: *str, suffix: *str) -> bool {
     let haystack = self.as_bytes();
     let needle = suffix.as_bytes();
@@ -24,8 +24,8 @@ impl str {
     bytes_equal_at(haystack, haystack.len() - needle.len(), needle)
   }
 
-  // Reports whether `needle` occurs anywhere in the string. The empty needle is
-  // contained by every string.
+  /// Reports whether `needle` occurs anywhere in the string. The empty needle is
+  /// contained by every string.
   public func contains(self: *str, needle: *str) -> bool {
     match self.find(needle) {
       Option::Some(_) => true,
@@ -33,14 +33,14 @@ impl str {
     }
   }
 
-  // Returns the byte index of the first occurrence of `needle`, or
-  // `Option::None` when it is absent. The empty needle occurs at index zero.
+  /// Returns the byte index of the first occurrence of `needle`, or
+  /// `Option::None` when it is absent. The empty needle occurs at index zero.
   public func find(self: *str, needle: *str) -> Option<usize> {
     find_bytes(self.as_bytes(), needle.as_bytes())
   }
 }
 
-// Finds `needle` at or after byte `start`.
+/// Finds `needle` at or after byte `start`.
 func find_from(text: *str, needle: *str, start: usize) -> Option<usize> {
   if start > text.len() {
     return Option::None;
@@ -52,7 +52,7 @@ func find_from(text: *str, needle: *str, start: usize) -> Option<usize> {
   }
 }
 
-// Returns whether `count` bytes match starting at the given offsets.
+/// Returns whether `count` bytes match starting at the given offsets.
 func bytes_equal_range(
   left: *[u8],
   left_start: usize,
@@ -76,7 +76,7 @@ func bytes_equal_range(
   true
 }
 
-// Returns whether `needle` matches `haystack` starting at `offset`.
+/// Returns whether `needle` matches `haystack` starting at `offset`.
 func bytes_equal_at(haystack: *[u8], offset: usize, needle: *[u8]) -> bool {
   bytes_equal_range(haystack, offset, needle, 0, needle.len())
 }

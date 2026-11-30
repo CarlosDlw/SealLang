@@ -4,39 +4,39 @@ use alloc::Allocator;
 use alloc::Global;
 use core::ptr::drop_in_place;
 
-// A non-allocating iterator over shared element views.
+/// A non-allocating iterator over shared element views.
 public struct Iter<T> {
   slice: *[T],
   index: usize,
 }
 
-// A non-allocating iterator over exclusive element views.
+/// A non-allocating iterator over exclusive element views.
 public struct IterMut<T> {
   slice: *mut [T],
   index: usize,
 }
 
-// An owning iterator over a vector's elements.
-//
-// The wrapped vector keeps the allocation alive; every element before `start`
-// has already been moved out.
+/// An owning iterator over a vector's elements.
+///
+/// The wrapped vector keeps the allocation alive; every element before `start`
+/// has already been moved out.
 public struct IntoIter<T, A = Global> {
   vector: Vec<T, A>,
   start: usize,
 }
 
 impl<T, A: Allocator> Vec<T, A> {
-  // Returns an iterator over shared element views.
+  /// Returns an iterator over shared element views.
   public func iter(self: *Vec<T, A>) -> Iter<T> {
     Iter { slice: self.as_slice(), index: 0 }
   }
 
-  // Returns an iterator over exclusive element views.
+  /// Returns an iterator over exclusive element views.
   public func iter_mut(self: *mut Vec<T, A>) -> IterMut<T> {
     IterMut { slice: self.as_mut_slice(), index: 0 }
   }
 
-  // Consumes the vector and returns an iterator over its elements.
+  /// Consumes the vector and returns an iterator over its elements.
   public func into_iter(self: Vec<T, A>) -> IntoIter<T, A> {
     IntoIter { vector: self, start: 0 }
   }

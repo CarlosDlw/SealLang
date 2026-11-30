@@ -1,41 +1,40 @@
+//! The owning pointer to one value, sized or unsized.
+//!
+//! `Box<T, A>` stores the only pointer to a `T` allocated through the backend
+//! `A`. For a sized `T` the allocation uses `Layout::new::<T>()`; for a slice,
+//! `str`, or trait object it uses a layout derived from the pointer metadata.
+//! The block holds one initialized value and is released exactly once when the
+//! box is dropped or consumed by `into_inner`. The allocator is stored with the
+//! pointer, so a custom backend keeps its policy and state for the whole
+//! lifetime of the box.
+//!
+//! A box owns its value, not a second copy of it. Moving the box moves the
+//! pointer and the allocator state; it does not allocate, copy the pointee, or
+//! run a destructor. Cloning would need to allocate a new value, so `Box` is not
+//! `Copy` and has no implicit clone.
+//!
+//! `T` may be `?Sized`. `Box<[T]>`, `Box<str>`, and `Box<dyn Trait>` are produced
+//! by coercing a concrete box, by `copy_from_slice`, or by `from_str`. The
+//! pointer field keeps its thin or fat shape, and drop reads the metadata to
+//! recover the size and alignment used at allocation.
+//!
+//! `as_ref` and `as_mut` are the safe views. They are built on `owned_view`, so
+//! the returned reference carries the box's loan exactly like any other
+//! reference: the box cannot be moved or dropped while the view is live, and a
+//! view of a local box cannot escape. `as_ptr` and `as_mut_ptr` expose the raw
+//! address without a loan; dereferencing either remains `unsafe` and the caller
+//! must keep the box alive.
+//!
+//! `Box` implements `Deref` and `DerefMut`, so `*boxed` borrows the value and
+//! `*boxed = value` writes it; the explicit `as_ref`/`as_mut` methods remain
+//! available.
+//!
+//! The default allocator is `Global`, so `Box<i32>` means
+//! `Box<i32, Global>`. Allocation is fallible: `new`, `new_in`,
+//! `copy_from_slice`, `copy_from_slice_in`, `from_str`, and `from_str_in` return
+//! `Result<_, AllocError>` and never abort on an allocation failure. This
+//! matches the rest of `std::alloc`, where allocation failure is a value.
 module boxed;
-
-// The owning pointer to one value, sized or unsized.
-//
-// `Box<T, A>` stores the only pointer to a `T` allocated through the backend
-// `A`. For a sized `T` the allocation uses `Layout::new::<T>()`; for a slice,
-// `str`, or trait object it uses a layout derived from the pointer metadata.
-// The block holds one initialized value and is released exactly once when the
-// box is dropped or consumed by `into_inner`. The allocator is stored with the
-// pointer, so a custom backend keeps its policy and state for the whole
-// lifetime of the box.
-//
-// A box owns its value, not a second copy of it. Moving the box moves the
-// pointer and the allocator state; it does not allocate, copy the pointee, or
-// run a destructor. Cloning would need to allocate a new value, so `Box` is not
-// `Copy` and has no implicit clone.
-//
-// `T` may be `?Sized`. `Box<[T]>`, `Box<str>`, and `Box<dyn Trait>` are produced
-// by coercing a concrete box, by `copy_from_slice`, or by `from_str`. The
-// pointer field keeps its thin or fat shape, and drop reads the metadata to
-// recover the size and alignment used at allocation.
-//
-// `as_ref` and `as_mut` are the safe views. They are built on `owned_view`, so
-// the returned reference carries the box's loan exactly like any other
-// reference: the box cannot be moved or dropped while the view is live, and a
-// view of a local box cannot escape. `as_ptr` and `as_mut_ptr` expose the raw
-// address without a loan; dereferencing either remains `unsafe` and the caller
-// must keep the box alive.
-//
-// `Box` implements `Deref` and `DerefMut`, so `*boxed` borrows the value and
-// `*boxed = value` writes it; the explicit `as_ref`/`as_mut` methods remain
-// available.
-//
-// The default allocator is `Global`, so `Box<i32>` means
-// `Box<i32, Global>`. Allocation is fallible: `new`, `new_in`,
-// `copy_from_slice`, `copy_from_slice_in`, `from_str`, and `from_str_in` return
-// `Result<_, AllocError>` and never abort on an allocation failure. This
-// matches the rest of `std::alloc`, where allocation failure is a value.
 
 use alloc::AllocError;
 use alloc::Allocator;
@@ -57,9 +56,9 @@ public struct Box<T: ?Sized, A = Global> {
   allocator: ManuallyDrop<A>,
 }
 
-// The owning wrapper opts into unsizing through the ordinary marker. The
-// changed field is `pointer`; `NonNull` supplies its nested proof, and the
-// allocator sibling is copied unchanged.
+/// The owning wrapper opts into unsizing through the ordinary marker. The
+/// changed field is `pointer`; `NonNull` supplies its nested proof, and the
+/// allocator sibling is copied unchanged.
 impl<T: ?Sized, U: ?Sized, A> CoerceUnsized<Box<U, A>> for Box<T, A> {}
 
 impl<T> Box<T> {
@@ -318,9 +317,9 @@ impl<T: ?Sized, A: Allocator> Drop for Box<T, A> {
   }
 }
 
-// Reads the layout of a live pointee from its pointer metadata. The layout of
-// an initialized value is always valid, so the error branch is an internal
-// invariant rather than a recoverable condition.
+/// Reads the layout of a live pointee from its pointer metadata. The layout of
+/// an initialized value is always valid, so the error branch is an internal
+/// invariant rather than a recoverable condition.
 func layout_of<T: ?Sized>(pointer: *raw mut T) -> Layout {
   match Layout::from_size_align(size_of_val(pointer), align_of_val(pointer)) {
     Result::Ok(layout) => layout,
@@ -328,10 +327,10 @@ func layout_of<T: ?Sized>(pointer: *raw mut T) -> Layout {
   }
 }
 
-// Discards the metadata word for `Allocator::deallocate`. A relaxed `T` may be
-// thin or fat, and `data()` requires concrete metadata, so the data address is
-// recovered through the documented provenance-exposing query. The allocation
-// itself is still the live block owned by the box.
+/// Discards the metadata word for `Allocator::deallocate`. A relaxed `T` may be
+/// thin or fat, and `data()` requires concrete metadata, so the data address is
+/// recovered through the documented provenance-exposing query. The allocation
+/// itself is still the live block owned by the box.
 func data_address<T: ?Sized>(pointer: *raw mut T) -> *raw mut u8 {
   pointer.expose_addr() as *raw mut u8
 }

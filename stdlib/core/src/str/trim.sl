@@ -3,7 +3,7 @@ module str;
 use char::is_whitespace;
 
 impl str {
-  // Removes leading Unicode whitespace.
+  /// Removes leading Unicode whitespace.
   public func trim_start(self: *str) -> *str {
     let mut offset: usize = 0;
     while offset < self.len() {
@@ -16,7 +16,7 @@ impl str {
     view_between(self, offset, self.len())
   }
 
-  // Removes trailing Unicode whitespace.
+  /// Removes trailing Unicode whitespace.
   public func trim_end(self: *str) -> *str {
     let mut offset: usize = 0;
     let mut end: usize = 0;
@@ -31,7 +31,7 @@ impl str {
     view_between(self, 0, end)
   }
 
-  // Removes leading and trailing Unicode whitespace.
+  /// Removes leading and trailing Unicode whitespace.
   public func trim(self: *str) -> *str {
     self.trim_start().trim_end()
   }

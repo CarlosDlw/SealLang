@@ -1,13 +1,13 @@
 module str;
 
-// A non-allocating iterator over the exact UTF-8 bytes of a string.
+/// A non-allocating iterator over the exact UTF-8 bytes of a string.
 public struct Bytes {
   bytes: *[u8],
   index: usize,
 }
 
 impl str {
-  // Returns an iterator over the string's bytes, in order.
+  /// Returns an iterator over the string's bytes, in order.
   public func bytes(self: *str) -> Bytes {
     Bytes { bytes: self.as_bytes(), index: 0 }
   }

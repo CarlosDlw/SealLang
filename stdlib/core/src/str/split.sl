@@ -3,7 +3,7 @@ module str;
 use char::is_whitespace;
 use option::Option;
 
-// A non-allocating iterator over the pieces produced by `str::split`.
+/// A non-allocating iterator over the pieces produced by `str::split`.
 public struct Split {
   source: *str,
   separator: *str,
@@ -13,24 +13,24 @@ public struct Split {
   finished: bool,
 }
 
-// A non-allocating iterator over lines, using Rust-compatible newline rules.
+/// A non-allocating iterator over lines, using Rust-compatible newline rules.
 public struct Lines {
   source: *str,
   offset: usize,
 }
 
-// A non-allocating iterator over Unicode-whitespace-separated words.
+/// A non-allocating iterator over Unicode-whitespace-separated words.
 public struct SplitWhitespace {
   source: *str,
   offset: usize,
 }
 
 impl str {
-  // Splits the string on every occurrence of `separator`.
-  //
-  // A non-empty separator preserves leading, trailing, and consecutive empty
-  // pieces. An empty separator yields an empty piece before every scalar, plus
-  // one at the end; an empty source therefore yields two empty pieces.
+  /// Splits the string on every occurrence of `separator`.
+  ///
+  /// A non-empty separator preserves leading, trailing, and consecutive empty
+  /// pieces. An empty separator yields an empty piece before every scalar, plus
+  /// one at the end; an empty source therefore yields two empty pieces.
   public func split(self: *str, separator: *str) -> Split {
     Split {
       source: self,
@@ -42,9 +42,9 @@ impl str {
     }
   }
 
-  // Splits at the first occurrence of `separator`, returning the text before
-  // and after it. The empty separator matches at the start, so the first piece
-  // is empty and the second is the whole string.
+  /// Splits at the first occurrence of `separator`, returning the text before
+  /// and after it. The empty separator matches at the start, so the first piece
+  /// is empty and the second is the whole string.
   public func split_once(self: *str, separator: *str) -> Option<(*str, *str)> {
     if separator.len() == 0 {
       return Option::Some(("", self));
@@ -58,17 +58,17 @@ impl str {
     }
   }
 
-  // Returns an iterator over the string's lines.
-  //
-  // Lines are separated by `\n`. A `\r` immediately before `\n` is removed. A
-  // trailing newline does not produce a final empty line, matching Rust.
+  /// Returns an iterator over the string's lines.
+  ///
+  /// Lines are separated by `\n`. A `\r` immediately before `\n` is removed. A
+  /// trailing newline does not produce a final empty line, matching Rust.
   public func lines(self: *str) -> Lines {
     Lines { source: self, offset: 0 }
   }
 
-  // Returns an iterator over words separated by Unicode `White_Space`.
-  //
-  // Leading, trailing, and repeated whitespace never produce empty items.
+  /// Returns an iterator over words separated by Unicode `White_Space`.
+  ///
+  /// Leading, trailing, and repeated whitespace never produce empty items.
   public func split_whitespace(self: *str) -> SplitWhitespace {
     SplitWhitespace { source: self, offset: 0 }
   }
@@ -191,7 +191,7 @@ impl Iterator for SplitWhitespace {
   }
 }
 
-// Returns the offset after all leading Unicode whitespace at or after `start`.
+/// Returns the offset after all leading Unicode whitespace at or after `start`.
 func skip_whitespace(text: *str, start: usize) -> usize {
   let mut offset = start;
   while offset < text.len() {

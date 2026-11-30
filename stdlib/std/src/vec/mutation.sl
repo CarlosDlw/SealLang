@@ -6,7 +6,7 @@ use core::option::Option;
 use core::ptr::drop_in_place;
 use core::result::Result;
 
-// Swaps the two initialized elements through raw pointers.
+/// Swaps the two initialized elements through raw pointers.
 func swap_at<T>(base: *raw mut T, left: usize, right: usize) {
   if left == right {
     return;
@@ -18,7 +18,7 @@ func swap_at<T>(base: *raw mut T, left: usize, right: usize) {
   }
 }
 
-// Reverses the half-open range `start..end` in place.
+/// Reverses the half-open range `start..end` in place.
 func reverse_range<T>(base: *raw mut T, start: usize, end: usize) {
   if end - start < 2 {
     return;
@@ -33,11 +33,11 @@ func reverse_range<T>(base: *raw mut T, start: usize, end: usize) {
 }
 
 impl<T, A: Allocator> Vec<T, A> {
-  // Appends one element, growing when the capacity is exhausted.
-  //
-  // # Panics
-  //
-  // Panics when the layout overflows or the backend cannot allocate.
+  /// Appends one element, growing when the capacity is exhausted.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the layout overflows or the backend cannot allocate.
   public func push(self: *mut Vec<T, A>, value: T) {
     if size_of::<T>() == 0 {
       if (*self).length == max_usize() {
@@ -62,9 +62,9 @@ impl<T, A: Allocator> Vec<T, A> {
     (*self).length += 1;
   }
 
-  // Fallible form of `push`.
-  //
-  // On failure the value is dropped and the vector is unchanged.
+  /// Fallible form of `push`.
+  ///
+  /// On failure the value is dropped and the vector is unchanged.
   public func try_push(
     self: *mut Vec<T, A>,
     value: T,
@@ -95,7 +95,7 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Removes and returns the last element, or `Option::None` when empty.
+  /// Removes and returns the last element, or `Option::None` when empty.
   public func pop(self: *mut Vec<T, A>) -> Option<T> {
     if (*self).length == 0 {
       return Option::None;
@@ -106,11 +106,11 @@ impl<T, A: Allocator> Vec<T, A> {
     })
   }
 
-  // Inserts `value` at `index`, shifting the following elements right.
-  //
-  // # Panics
-  //
-  // Panics when `index > len()` or the vector cannot grow.
+  /// Inserts `value` at `index`, shifting the following elements right.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `index > len()` or the vector cannot grow.
   public func insert(self: *mut Vec<T, A>, index: usize, value: T) {
     if index > (*self).length {
       panic("Vec insert index is out of bounds");
@@ -131,9 +131,9 @@ impl<T, A: Allocator> Vec<T, A> {
     (*self).length += 1;
   }
 
-  // Fallible form of `insert`.
-  //
-  // On failure the vector is unchanged and `value` is dropped.
+  /// Fallible form of `insert`.
+  ///
+  /// On failure the vector is unchanged and `value` is dropped.
   public func try_insert(
     self: *mut Vec<T, A>,
     index: usize,
@@ -161,11 +161,11 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Removes and returns the element at `index`, shifting the tail left.
-  //
-  // # Panics
-  //
-  // Panics when `index >= len()`.
+  /// Removes and returns the element at `index`, shifting the tail left.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `index >= len()`.
   public func remove(self: *mut Vec<T, A>, index: usize) -> T {
     if index >= (*self).length {
       panic("Vec remove index is out of bounds");
@@ -184,12 +184,12 @@ impl<T, A: Allocator> Vec<T, A> {
     value
   }
 
-  // Removes and returns the element at `index`, moving the last element into
-  // its place. This is O(1) and does not preserve order.
-  //
-  // # Panics
-  //
-  // Panics when `index >= len()`.
+  /// Removes and returns the element at `index`, moving the last element into
+  /// its place. This is O(1) and does not preserve order.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `index >= len()`.
   public func swap_remove(self: *mut Vec<T, A>, index: usize) -> T {
     if index >= (*self).length {
       panic("Vec swap_remove index is out of bounds");
@@ -205,11 +205,11 @@ impl<T, A: Allocator> Vec<T, A> {
     value
   }
 
-  // Swaps two elements in place.
-  //
-  // # Panics
-  //
-  // Panics when either index is out of bounds.
+  /// Swaps two elements in place.
+  ///
+  /// # Panics
+  ///
+  /// Panics when either index is out of bounds.
   public func swap(self: *mut Vec<T, A>, left: usize, right: usize) {
     if left >= (*self).length || right >= (*self).length {
       panic("Vec swap index is out of bounds");
@@ -217,9 +217,9 @@ impl<T, A: Allocator> Vec<T, A> {
     swap_at((*self).pointer.as_ptr(), left, right);
   }
 
-  // Shortens the vector to `new_len`, dropping the removed elements.
-  //
-  // A length larger than the current one is a no-op.
+  /// Shortens the vector to `new_len`, dropping the removed elements.
+  ///
+  /// A length larger than the current one is a no-op.
   public func truncate(self: *mut Vec<T, A>, new_len: usize) {
     if new_len >= (*self).length {
       return;
@@ -232,19 +232,19 @@ impl<T, A: Allocator> Vec<T, A> {
     (*self).length = new_len;
   }
 
-  // Removes every element, dropping each one.
+  /// Removes every element, dropping each one.
   public func clear(self: *mut Vec<T, A>) {
     self.truncate(0);
   }
 
-  // Moves every element of `other` to the end of this vector.
-  //
-  // `other` keeps its allocation and becomes empty. On failure this vector and
-  // `other` are unchanged.
-  //
-  // # Panics
-  //
-  // Panics when this vector cannot grow.
+  /// Moves every element of `other` to the end of this vector.
+  ///
+  /// `other` keeps its allocation and becomes empty. On failure this vector and
+  /// `other` are unchanged.
+  ///
+  /// # Panics
+  ///
+  /// Panics when this vector cannot grow.
   public func append(self: *mut Vec<T, A>, other: *mut Vec<T, A>) {
     match self.try_append(other) {
       Result::Ok(_) => {}
@@ -252,7 +252,7 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Fallible form of `append`.
+  /// Fallible form of `append`.
   public func try_append(
     self: *mut Vec<T, A>,
     other: *mut Vec<T, A>,
@@ -277,11 +277,11 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Copies every element of `values` to the end of this vector.
-  //
-  // # Panics
-  //
-  // Panics when the vector cannot grow.
+  /// Copies every element of `values` to the end of this vector.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the vector cannot grow.
   public func extend_from_slice(self: *mut Vec<T, A>, values: *[T]) where T: Copy {
     let count = values.len();
     if count == 0 {
@@ -298,9 +298,9 @@ impl<T, A: Allocator> Vec<T, A> {
     (*self).length += count;
   }
 
-  // Resizes the vector, filling new positions with `value`.
-  //
-  // Shrinking drops the removed elements.
+  /// Resizes the vector, filling new positions with `value`.
+  ///
+  /// Shrinking drops the removed elements.
   public func resize(
     self: *mut Vec<T, A>,
     new_len: usize,
@@ -322,7 +322,7 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Overwrites every element with `value`.
+  /// Overwrites every element with `value`.
   public func fill(self: *mut Vec<T, A>, value: T) where T: Copy {
     let base = (*self).pointer.as_ptr();
     let mut index = 0usize;
@@ -334,12 +334,12 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Reverses the order of every element in place.
+  /// Reverses the order of every element in place.
   public func reverse(self: *mut Vec<T, A>) {
     reverse_range((*self).pointer.as_ptr(), 0, (*self).length);
   }
 
-  // Rotates the vector left by `amount`, moving the first elements to the end.
+  /// Rotates the vector left by `amount`, moving the first elements to the end.
   public func rotate_left(self: *mut Vec<T, A>, amount: usize) {
     let length = (*self).length;
     if length == 0 {
@@ -355,7 +355,7 @@ impl<T, A: Allocator> Vec<T, A> {
     reverse_range(base, 0, length);
   }
 
-  // Rotates the vector right by `amount`, moving the last elements to the front.
+  /// Rotates the vector right by `amount`, moving the last elements to the front.
   public func rotate_right(self: *mut Vec<T, A>, amount: usize) {
     let length = (*self).length;
     if length == 0 {
@@ -368,12 +368,12 @@ impl<T, A: Allocator> Vec<T, A> {
     self.rotate_left(length - shift);
   }
 
-  // Returns a shared view of the first element, or `Option::None` when empty.
+  /// Returns a shared view of the first element, or `Option::None` when empty.
   public func first(self: *Vec<T, A>) -> Option<*T> {
     self.get(0)
   }
 
-  // Returns a shared view of the last element, or `Option::None` when empty.
+  /// Returns a shared view of the last element, or `Option::None` when empty.
   public func last(self: *Vec<T, A>) -> Option<*T> {
     if (*self).length == 0 {
       Option::None
@@ -382,14 +382,14 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Returns an exclusive view of the first element, or `Option::None` when
-  // empty.
+  /// Returns an exclusive view of the first element, or `Option::None` when
+  /// empty.
   public func first_mut(self: *mut Vec<T, A>) -> Option<*mut T> {
     self.get_mut(0)
   }
 
-  // Returns an exclusive view of the last element, or `Option::None` when
-  // empty.
+  /// Returns an exclusive view of the last element, or `Option::None` when
+  /// empty.
   public func last_mut(self: *mut Vec<T, A>) -> Option<*mut T> {
     if (*self).length == 0 {
       Option::None
@@ -398,8 +398,8 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Returns a shared view of the element at `index`, or `Option::None` when the
-  // index is out of bounds.
+  /// Returns a shared view of the element at `index`, or `Option::None` when the
+  /// index is out of bounds.
   public func get(self: *Vec<T, A>, index: usize) -> Option<*T> {
     if index >= (*self).length {
       return Option::None;
@@ -408,8 +408,8 @@ impl<T, A: Allocator> Vec<T, A> {
     Option::Some(unsafe { owned_view(*self, pointer.add(index)) })
   }
 
-  // Returns an exclusive view of the element at `index`, or `Option::None` when
-  // the index is out of bounds.
+  /// Returns an exclusive view of the element at `index`, or `Option::None` when
+  /// the index is out of bounds.
   public func get_mut(self: *mut Vec<T, A>, index: usize) -> Option<*mut T> {
     if index >= (*self).length {
       return Option::None;
@@ -418,22 +418,22 @@ impl<T, A: Allocator> Vec<T, A> {
     Option::Some(unsafe { owned_view(*self, pointer.add(index)) })
   }
 
-  // Returns a shared view of the element at `index` without a bounds check.
-  //
-  // # Safety
-  //
-  // `index` must be less than `len()`.
+  /// Returns a shared view of the element at `index` without a bounds check.
+  ///
+  /// # Safety
+  ///
+  /// `index` must be less than `len()`.
   public unsafe func get_unchecked(self: *Vec<T, A>, index: usize) -> *T {
     let pointer = (*self).pointer.as_ptr() as *raw T;
     unsafe { owned_view(*self, pointer.add(index)) }
   }
 
-  // Returns an exclusive view of the element at `index` without a bounds check.
-  //
-  // # Safety
-  //
-  // `index` must be less than `len()`, and no other access may overlap the
-  // returned view.
+  /// Returns an exclusive view of the element at `index` without a bounds check.
+  ///
+  /// # Safety
+  ///
+  /// `index` must be less than `len()`, and no other access may overlap the
+  /// returned view.
   public unsafe func get_unchecked_mut(
     self: *mut Vec<T, A>,
     index: usize,
@@ -442,11 +442,11 @@ impl<T, A: Allocator> Vec<T, A> {
     unsafe { owned_view(*self, pointer.add(index)) }
   }
 
-  // Splits the initialized elements at `index` and returns both shared views.
-  //
-  // # Panics
-  //
-  // Panics when `index > len()`.
+  /// Splits the initialized elements at `index` and returns both shared views.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `index > len()`.
   public func split_at(self: *Vec<T, A>, index: usize) -> (*[T], *[T]) {
     let length = (*self).length;
     if index > length {

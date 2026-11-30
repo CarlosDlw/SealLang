@@ -9,28 +9,28 @@ use core::option::Option;
 use core::ptr::NonNull;
 use core::result::Result;
 
-// A contiguous, growable array that owns its elements.
-//
-// `Vec<T, A = Global>` stores the only pointer to an allocation created through
-// the backend `A`, the number of initialized elements, and the element
-// capacity. The allocation holds `capacity` elements of storage; only the first
-// `length` are initialized. The vector releases the block exactly once and drops
-// every initialized element exactly once.
-//
-// An empty vector has a non-null, aligned dangling pointer, zero length, and
-// zero capacity. A zero-sized element never allocates: its capacity is
-// `usize::MAX`, and the pointer stays the aligned dangling address. A vector
-// that has capacity but no elements still owns its block.
-//
-// Growth goes through `Allocator::reallocate`, so `Global` can resize in place
-// and a custom backend can choose its policy. A failed reserve leaves the
-// vector unchanged. The fallible methods return `TryReserveError`; the
-// `push`, `reserve`, `with_capacity`, `insert`, `append`, and `split_off`
-// conveniences panic when the request cannot be satisfied.
-//
-// `Vec` is not `Copy`, has no implicit clone, and exposes views through
-// `as_slice`/`as_mut_slice`. The views borrow the vector, so a push, resize,
-// move, or drop cannot overlap a live view.
+/// A contiguous, growable array that owns its elements.
+///
+/// `Vec<T, A = Global>` stores the only pointer to an allocation created through
+/// the backend `A`, the number of initialized elements, and the element
+/// capacity. The allocation holds `capacity` elements of storage; only the first
+/// `length` are initialized. The vector releases the block exactly once and drops
+/// every initialized element exactly once.
+///
+/// An empty vector has a non-null, aligned dangling pointer, zero length, and
+/// zero capacity. A zero-sized element never allocates: its capacity is
+/// `usize::MAX`, and the pointer stays the aligned dangling address. A vector
+/// that has capacity but no elements still owns its block.
+///
+/// Growth goes through `Allocator::reallocate`, so `Global` can resize in place
+/// and a custom backend can choose its policy. A failed reserve leaves the
+/// vector unchanged. The fallible methods return `TryReserveError`; the
+/// `push`, `reserve`, `with_capacity`, `insert`, `append`, and `split_off`
+/// conveniences panic when the request cannot be satisfied.
+///
+/// `Vec` is not `Copy`, has no implicit clone, and exposes views through
+/// `as_slice`/`as_mut_slice`. The views borrow the vector, so a push, resize,
+/// move, or drop cannot overlap a live view.
 public struct Vec<T, A = Global> {
   pointer: NonNull<T>,
   length: usize,
@@ -38,29 +38,29 @@ public struct Vec<T, A = Global> {
   allocator: A,
 }
 
-// The reason a vector could not reserve additional storage.
+/// The reason a vector could not reserve additional storage.
 public enum TryReserveError {
-  // The requested element count cannot form a valid `Layout`.
+  /// The requested element count cannot form a valid `Layout`.
   CapacityOverflow,
-  // The backend returned `AllocError`.
+  /// The backend returned `AllocError`.
   AllocationFailed,
 }
 
-// Returns a non-null, aligned dangling pointer for an empty `T` vector.
+/// Returns a non-null, aligned dangling pointer for an empty `T` vector.
 func dangling<T>() -> NonNull<T> {
   let pointer = align_of::<T>() as *raw mut T;
   unsafe { NonNull::new_unchecked(pointer) }
 }
 
-// Returns the largest value of `usize` without an associated constant.
+/// Returns the largest value of `usize` without an associated constant.
 func max_usize() -> usize {
   0usize.wrapping_sub(1)
 }
 
-// Returns the first non-zero capacity for an element of this size.
-//
-// Small elements grow in larger first steps; a large element starts at one so
-// the first allocation does not multiply the payload size by four.
+/// Returns the first non-zero capacity for an element of this size.
+///
+/// Small elements grow in larger first steps; a large element starts at one so
+/// the first allocation does not multiply the payload size by four.
 func initial_capacity<T>() -> usize {
   let element = size_of::<T>();
   if element == 0 {
@@ -74,8 +74,8 @@ func initial_capacity<T>() -> usize {
   }
 }
 
-// Builds the layout for `capacity` elements, mapping an invalid multiplication
-// to the vector's capacity-overflow error.
+/// Builds the layout for `capacity` elements, mapping an invalid multiplication
+/// to the vector's capacity-overflow error.
 func layout_for<T>(capacity: usize) -> Result<Layout, TryReserveError> {
   match Layout::array::<T>(capacity) {
     Result::Ok(layout) => Result::Ok(layout),
@@ -83,12 +83,12 @@ func layout_for<T>(capacity: usize) -> Result<Layout, TryReserveError> {
   }
 }
 
-// Returns the capacity a reserve should request.
-//
-// The result is at least `required` and at least twice the current capacity,
-// with the first growth using `initial_capacity`. When the doubled value
-// overflows, the exact requirement is used instead. The caller still validates
-// the result through `layout_for`.
+/// Returns the capacity a reserve should request.
+///
+/// The result is at least `required` and at least twice the current capacity,
+/// with the first growth using `initial_capacity`. When the doubled value
+/// overflows, the exact requirement is used instead. The caller still validates
+/// the result through `layout_for`.
 func grown_capacity<T>(
   current: usize,
   required: usize,
@@ -123,17 +123,17 @@ func grown_capacity<T>(
 }
 
 impl<T> Vec<T> {
-  // Creates an empty vector on the global heap without allocating.
+  /// Creates an empty vector on the global heap without allocating.
   public func new() -> Vec<T> {
     Vec::<T>::new_in(Global {})
   }
 
-  // Creates an empty vector with space for `capacity` elements.
-  //
-  // # Panics
-  //
-  // Panics when the layout overflows or the global heap cannot satisfy the
-  // request. Use `try_with_capacity` for the fallible form.
+  /// Creates an empty vector with space for `capacity` elements.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the layout overflows or the global heap cannot satisfy the
+  /// request. Use `try_with_capacity` for the fallible form.
   public func with_capacity(capacity: usize) -> Vec<T> {
     match Vec::<T>::try_with_capacity(capacity) {
       Result::Ok(vector) => vector,
@@ -141,24 +141,24 @@ impl<T> Vec<T> {
     }
   }
 
-  // Creates an empty vector with space for `capacity` elements, or returns the
-  // reason the allocation could not be made.
+  /// Creates an empty vector with space for `capacity` elements, or returns the
+  /// reason the allocation could not be made.
   public func try_with_capacity(
     capacity: usize,
   ) -> Result<Vec<T>, TryReserveError> {
     Vec::<T>::try_with_capacity_in(capacity, Global {})
   }
 
-  // Copies a slice into a new global vector.
-  //
-  // The destination is an independent allocation; the source remains usable.
+  /// Copies a slice into a new global vector.
+  ///
+  /// The destination is an independent allocation; the source remains usable.
   public func from_slice(
     values: *[T],
   ) -> Result<Vec<T>, TryReserveError> where T: Copy {
     Vec::from_slice_in(values, Global {})
   }
 
-  // Creates a global vector with `count` copies of `value`.
+  /// Creates a global vector with `count` copies of `value`.
   public func from_elem(
     value: T,
     count: usize,
@@ -166,14 +166,14 @@ impl<T> Vec<T> {
     Vec::from_elem_in(value, count, Global {})
   }
 
-  // Splits the vector at `at` and returns the tail as a new global vector.
-  //
-  // The first `at` elements stay in `self`; the remaining elements move into
-  // the returned vector. The allocation of `self` is not changed.
-  //
-  // # Panics
-  //
-  // Panics when `at > len()` or the new allocation fails.
+  /// Splits the vector at `at` and returns the tail as a new global vector.
+  ///
+  /// The first `at` elements stay in `self`; the remaining elements move into
+  /// the returned vector. The allocation of `self` is not changed.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `at > len()` or the new allocation fails.
   public func split_off(self: *mut Vec<T>, at: usize) -> Vec<T> {
     match self.try_split_off(at) {
       Result::Ok(tail) => tail,
@@ -181,7 +181,7 @@ impl<T> Vec<T> {
     }
   }
 
-  // Fallible form of `split_off` for the global heap.
+  /// Fallible form of `split_off` for the global heap.
   public func try_split_off(
     self: *mut Vec<T>,
     at: usize,
@@ -189,11 +189,11 @@ impl<T> Vec<T> {
     self.try_split_off_in(at, Global {})
   }
 
-  // Consumes the vector and returns its pointer, length, and capacity.
-  //
-  // The allocation is leaked on purpose. The caller must rebuild an owning
-  // vector with `from_raw_parts`, or release the block through `Global` with the
-  // exact layout that created it.
+  /// Consumes the vector and returns its pointer, length, and capacity.
+  ///
+  /// The allocation is leaked on purpose. The caller must rebuild an owning
+  /// vector with `from_raw_parts`, or release the block through `Global` with the
+  /// exact layout that created it.
   public func into_raw_parts(self: Vec<T>) -> (*raw mut T, usize, usize) {
     let pointer = self.pointer.as_ptr();
     let length = self.length;
@@ -202,15 +202,15 @@ impl<T> Vec<T> {
     (pointer, length, capacity)
   }
 
-  // Rebuilds a global vector from a block previously returned by
-  // `into_raw_parts`.
-  //
-  // # Safety
-  //
-  // `pointer`, `length`, and `capacity` must describe one live block allocated
-  // by `Global` with `Layout::array::<T>(capacity)`, the first `length`
-  // elements must be initialized, and no other owner may release the block.
-  // `length` must not exceed `capacity`.
+  /// Rebuilds a global vector from a block previously returned by
+  /// `into_raw_parts`.
+  ///
+  /// # Safety
+  ///
+  /// `pointer`, `length`, and `capacity` must describe one live block allocated
+  /// by `Global` with `Layout::array::<T>(capacity)`, the first `length`
+  /// elements must be initialized, and no other owner may release the block.
+  /// `length` must not exceed `capacity`.
   public unsafe func from_raw_parts(
     pointer: *raw mut T,
     length: usize,
@@ -221,7 +221,7 @@ impl<T> Vec<T> {
 }
 
 impl<T, A: Allocator> Vec<T, A> {
-  // Creates an empty vector through `allocator` without allocating.
+  /// Creates an empty vector through `allocator` without allocating.
   public func new_in(allocator: A) -> Vec<T, A> {
     Vec {
       pointer: dangling::<T>(),
@@ -231,11 +231,11 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Creates an empty vector with space for `capacity` elements.
-  //
-  // # Panics
-  //
-  // Panics when the layout overflows or `allocator` cannot satisfy the request.
+  /// Creates an empty vector with space for `capacity` elements.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the layout overflows or `allocator` cannot satisfy the request.
   public func with_capacity_in(capacity: usize, allocator: A) -> Vec<T, A> {
     match Vec::<T, A>::try_with_capacity_in(capacity, allocator) {
       Result::Ok(vector) => vector,
@@ -243,8 +243,8 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Creates an empty vector with space for `capacity` elements, or returns the
-  // reason the allocation could not be made.
+  /// Creates an empty vector with space for `capacity` elements, or returns the
+  /// reason the allocation could not be made.
   public func try_with_capacity_in(
     capacity: usize,
     allocator: A,
@@ -286,7 +286,7 @@ impl<T, A: Allocator> Vec<T, A> {
     }
   }
 
-  // Copies a slice into a new vector through `allocator`.
+  /// Copies a slice into a new vector through `allocator`.
   public func from_slice_in(
     values: *[T],
     allocator: A,
@@ -312,7 +312,7 @@ impl<T, A: Allocator> Vec<T, A> {
     Result::Ok(vector)
   }
 
-  // Creates a vector with `count` copies of `value` through `allocator`.
+  /// Creates a vector with `count` copies of `value` through `allocator`.
   public func from_elem_in(
     value: T,
     count: usize,
@@ -339,10 +339,10 @@ impl<T, A: Allocator> Vec<T, A> {
     Result::Ok(vector)
   }
 
-  // Splits the vector at `at`, moving the tail into a new vector allocated
-  // through `allocator`.
-  //
-  // On failure `self` is unchanged and no element is moved.
+  /// Splits the vector at `at`, moving the tail into a new vector allocated
+  /// through `allocator`.
+  ///
+  /// On failure `self` is unchanged and no element is moved.
   public func try_split_off_in(
     self: *mut Vec<T, A>,
     at: usize,
@@ -374,61 +374,61 @@ impl<T, A: Allocator> Vec<T, A> {
     Result::Ok(other)
   }
 
-  // Returns the number of initialized elements.
+  /// Returns the number of initialized elements.
   public func len(self: *Vec<T, A>) -> usize {
     (*self).length
   }
 
-  // Returns the number of elements the allocation can hold without growing.
+  /// Returns the number of elements the allocation can hold without growing.
   public func capacity(self: *Vec<T, A>) -> usize {
     (*self).capacity
   }
 
-  // Reports whether the vector contains no elements.
+  /// Reports whether the vector contains no elements.
   public func is_empty(self: *Vec<T, A>) -> bool {
     (*self).length == 0
   }
 
-  // Returns a shared view of every initialized element.
-  //
-  // The view borrows the vector, so no push, resize, move, or drop may overlap
-  // its lifetime.
+  /// Returns a shared view of every initialized element.
+  ///
+  /// The view borrows the vector, so no push, resize, move, or drop may overlap
+  /// its lifetime.
   public func as_slice(self: *Vec<T, A>) -> *[T] {
     let pointer = (*self).pointer.as_ptr() as *raw T;
     unsafe { owned_view(*self, pointer.with_len((*self).length)) }
   }
 
-  // Returns an exclusive view of every initialized element.
-  //
-  // The view borrows the vector exclusively; no other access, push, move, or
-  // drop may overlap its lifetime.
+  /// Returns an exclusive view of every initialized element.
+  ///
+  /// The view borrows the vector exclusively; no other access, push, move, or
+  /// drop may overlap its lifetime.
   public func as_mut_slice(self: *mut Vec<T, A>) -> *mut [T] {
     let pointer = (*self).pointer.as_ptr();
     unsafe { owned_view(*self, pointer.with_len((*self).length)) }
   }
 
-  // Returns the raw shared address of the first element.
-  //
-  // The pointer is valid for `capacity()` elements of storage, but only the
-  // first `len()` are initialized. Dereferencing it is `unsafe` and it carries
-  // no loan.
+  /// Returns the raw shared address of the first element.
+  ///
+  /// The pointer is valid for `capacity()` elements of storage, but only the
+  /// first `len()` are initialized. Dereferencing it is `unsafe` and it carries
+  /// no loan.
   public func as_ptr(self: *Vec<T, A>) -> *raw T {
     (*self).pointer.as_ptr() as *raw T
   }
 
-  // Returns the raw mutable address of the first element.
-  //
-  // The pointer is valid for `capacity()` elements of storage, but only the
-  // first `len()` are initialized. Dereferencing it is `unsafe` and it carries
-  // no loan.
+  /// Returns the raw mutable address of the first element.
+  ///
+  /// The pointer is valid for `capacity()` elements of storage, but only the
+  /// first `len()` are initialized. Dereferencing it is `unsafe` and it carries
+  /// no loan.
   public func as_mut_ptr(self: *mut Vec<T, A>) -> *raw mut T {
     (*self).pointer.as_ptr()
   }
 
-  // Returns the uninitialized spare capacity as a mutable view.
-  //
-  // The view covers `capacity() - len()` elements and borrows the vector
-  // exclusively. Every write through it remains `unsafe`.
+  /// Returns the uninitialized spare capacity as a mutable view.
+  ///
+  /// The view covers `capacity() - len()` elements and borrows the vector
+  /// exclusively. Every write through it remains `unsafe`.
   public func spare_capacity_mut(
     self: *mut Vec<T, A>,
   ) -> *mut [MaybeUninit<T>] {
@@ -437,14 +437,14 @@ impl<T, A: Allocator> Vec<T, A> {
     unsafe { owned_view(*self, pointer.with_len(spare)) }
   }
 
-  // Rebuilds a vector from a block previously returned by `into_raw_parts`.
-  //
-  // # Safety
-  //
-  // `pointer`, `length`, and `capacity` must describe one live block allocated
-  // through `allocator` with `Layout::array::<T>(capacity)`, the first `length`
-  // elements must be initialized, and no other owner may release the block.
-  // `length` must not exceed `capacity`.
+  /// Rebuilds a vector from a block previously returned by `into_raw_parts`.
+  ///
+  /// # Safety
+  ///
+  /// `pointer`, `length`, and `capacity` must describe one live block allocated
+  /// through `allocator` with `Layout::array::<T>(capacity)`, the first `length`
+  /// elements must be initialized, and no other owner may release the block.
+  /// `length` must not exceed `capacity`.
   public unsafe func from_raw_parts_in(
     pointer: *raw mut T,
     length: usize,
@@ -468,29 +468,29 @@ impl<T, A: Allocator> Vec<T, A> {
 }
 
 impl<T> Default for Vec<T> {
-  // Creates an empty vector on the global heap.
+  /// Creates an empty vector on the global heap.
   func default() -> Vec<T> {
     Vec::<T>::new()
   }
 }
 
-// Creates a one-element vector on the global heap.
-//
-// This is the definition-site helper of `vec!`: the first value fixes the
-// element type, so the remaining values need no annotation. It is private to
-// this module and reachable from the macro's template without a caller import.
+/// Creates a one-element vector on the global heap.
+///
+/// This is the definition-site helper of `vec!`: the first value fixes the
+/// element type, so the remaining values need no annotation. It is private to
+/// this module and reachable from the macro's template without a caller import.
 func singleton<T>(value: T) -> Vec<T> {
   let mut vector: Vec<T> = Vec::new();
   vector.push(value);
   vector
 }
 
-// Creates a vector from a list of values.
-//
-// `vec![]` creates an empty vector; the element type then comes from the place
-// the vector is used. With one or more values the type is inferred from the
-// first value. A trailing comma is accepted, and the values may themselves be
-// `vec!` calls. Every value is evaluated once, in source order.
+/// Creates a vector from a list of values.
+///
+/// `vec![]` creates an empty vector; the element type then comes from the place
+/// the vector is used. With one or more values the type is inferred from the
+/// first value. A trailing comma is accepted, and the values may themselves be
+/// `vec!` calls. Every value is evaluated once, in source order.
 public macro vec -> expr {
   () => { Vec::new() };
   ($head:expr $(, $tail:expr)* $(,)?) => {

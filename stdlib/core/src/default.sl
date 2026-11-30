@@ -1,29 +1,29 @@
 module default;
 
-// A type with a canonical default value.
-//
-// `Default` is implemented by the scalar types, `Option<T>`, `MaybeUninit<T>`,
-// `ManuallyDrop<T>` when `T: Default`, tuples, and the empty string and null
-// raw pointers. A user type implements the trait explicitly:
-//
-// ```seal
-// struct Config {
-//   retries: u32,
-// }
-//
-// impl Default for Config {
-//   func default() -> Config {
-//     Config { retries: 3 }
-//   }
-// }
-// ```
-//
-// The supported call forms are `Type::default()` on a concrete type and
-// `T::default()` inside a generic function with `T: Default`. The trait name
-// itself is not a type, so the qualified `Default::default()` spelling is not
-// accepted by the current language.
+/// A type with a canonical default value.
+///
+/// `Default` is implemented by the scalar types, `Option<T>`, `MaybeUninit<T>`,
+/// `ManuallyDrop<T>` when `T: Default`, tuples, and the empty string and null
+/// raw pointers. A user type implements the trait explicitly:
+///
+/// ```seal
+/// struct Config {
+///   retries: u32,
+/// }
+///
+/// impl Default for Config {
+///   func default() -> Config {
+///     Config { retries: 3 }
+///   }
+/// }
+/// ```
+///
+/// The supported call forms are `Type::default()` on a concrete type and
+/// `T::default()` inside a generic function with `T: Default`. The trait name
+/// itself is not a type, so the qualified `Default::default()` spelling is not
+/// accepted by the current language.
 public trait Default {
-  // Returns the canonical default value for `Self`.
+  /// Returns the canonical default value for `Self`.
   func default() -> Self;
 }
 

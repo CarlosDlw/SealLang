@@ -1,9 +1,9 @@
-// The std package root is a facade over the core modules. Re-exporting the
-// modules keeps `std::option::Option`, `std::result::Result`,
-// `std::try_residual`, `std::str`, `std::ptr::NonNull`, and `std::mem::forget`
-// as canonical aliases of the core declarations rather than new items. The
-// hosted `alloc`, `boxed`, and `vec` modules are declared by their own source
-// files and exposed through the package API.
+//! The std package root is a facade over the core modules. Re-exporting the
+//! modules keeps `std::option::Option`, `std::result::Result`,
+//! `std::try_residual`, `std::str`, `std::ptr::NonNull`, and `std::mem::forget`
+//! as canonical aliases of the core declarations rather than new items. The
+//! hosted `alloc`, `boxed`, and `vec` modules are declared by their own source
+//! files and exposed through the package API.
 public use core::option as option;
 public use core::result as result;
 public use core::try_residual as try_residual;
