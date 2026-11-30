@@ -3620,6 +3620,51 @@ fn watched_batches_of_one_hundred_files_are_measured() {
     finish(&mut client, next);
 }
 
+/// A loose folder is one package per directory: names declared in another
+/// folder must not complete or resolve in the open file.
+#[test]
+fn another_folder_does_not_leak_into_completion_or_hover() {
+    let scratch = Scratch::new("isolation");
+    scratch.file("main.sl", "func main() {\n    \n}\n");
+    scratch.file(
+        "scratch/other.sl",
+        "public struct Widget { size: i32 }\npublic func helper() {}\n",
+    );
+    let main_uri = file_uri(&scratch, "main.sl");
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let response = request_completion(&mut client, 2, &main_uri, 1, 4);
+    let labels = completion_labels(&response);
+    assert!(!labels.contains(&"Widget"), "{response}");
+    assert!(!labels.contains(&"helper"), "{response}");
+
+    let text = "func main() {\n    Widget\n}\n";
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": text,
+            }
+        }),
+    );
+    let hover = client.request(
+        3,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": {"line": 1, "character": 8},
+        }),
+    );
+    assert!(hover["result"].is_null(), "{hover}");
+    finish(&mut client, 4);
+}
+
 fn request_completion(client: &mut Client, id: i64, uri: &str, line: u32, character: u32) -> Value {
     client.request(
         id,

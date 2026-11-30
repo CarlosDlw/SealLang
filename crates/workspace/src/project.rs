@@ -1,17 +1,19 @@
 //! Project discovery: workspace roots, manifests, and the standard library.
 //!
 //! A workspace root is either a manifest project (it has `seal.toml`) or a
-//! loose package over its `.sl` files. The standard library, when installed, is
-//! prepended as ordinary packages so the analysis can resolve `core`, `std`,
-//! and the prelude exactly as the compiler does. The result is
+//! loose root. In a loose root each directory that holds `.sl` files is its own
+//! package, and a directory with `seal.toml` starts a manifest project, so files
+//! from different folders never share a module. The standard library, when
+//! installed, is prepended as ordinary packages so the analysis can resolve
+//! `core`, `std`, and the prelude exactly as the compiler does. The result is
 //! [`ProjectSources`]: plain paths, names, editions, and indexes, with no
 //! analysis or protocol type in it.
 //!
 //! Discovery reads through [`ProjectFs`] for its own walks. Manifest resolution
 //! still goes through `seal-project`, which owns the graph rules and currently
 //! reads the host filesystem; replacing that read with the abstraction is a
-//! separate phase. A root whose manifest cannot be loaded degrades to a loose
-//! package and reports a warning, so one broken project never keeps the others
+//! separate phase. A root whose manifest cannot be loaded degrades to loose
+//! files and reports a warning, so one broken project never keeps the others
 //! from loading.
 
 use std::collections::BTreeMap;
@@ -30,8 +32,8 @@ const SKIPPED_DIRECTORIES: [&str; 2] = ["target", "seal"];
 /// The packages and module structure of a set of workspace roots.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectSources {
-    /// Every package: standard library first, then each root in workspace
-    /// order, then each manifest package in dependency order.
+    /// Every package: standard library first, then the packages each root
+    /// defines in workspace order, with manifest packages in dependency order.
     pub packages: Vec<PackageSources>,
     /// The package an editor request resolves through by default.
     pub primary: usize,
@@ -91,9 +93,11 @@ pub struct PreludeSources {
 /// Discovers every package reachable from `roots`.
 ///
 /// The standard library is loaded once, before the roots, when it is installed.
-/// A root with `seal.toml` is loaded by `seal-project`; every other root is one
-/// loose package. A file belongs to the deepest root that contains it, so
-/// nested roots never assign one file to two packages.
+/// A root with `seal.toml` is loaded by `seal-project`. Every other root is a
+/// loose root: each of its directories is one package over the `.sl` files it
+/// holds, and a nested `seal.toml` starts a manifest project. A file belongs to
+/// the deepest root that contains it, so nested roots never assign one file to
+/// two packages.
 pub fn load(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> ProjectSources {
     let mut warnings = Vec::new();
     if roots.is_empty() {
@@ -114,7 +118,7 @@ pub fn load(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> ProjectSources {
     for root in roots {
         let offset = packages.len();
         let (mut root_packages, root_primary) =
-            match load_root(filesystem, root, &stdlib, offset, &mut warnings) {
+            match load_root(filesystem, roots, root, &stdlib, offset, &mut warnings) {
                 Some(loaded) => loaded,
                 None => continue,
             };
@@ -129,6 +133,9 @@ pub fn load(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> ProjectSources {
         packages.extend(root_packages);
     }
 
+    if packages.is_empty() {
+        packages.push(loose_package("root", Vec::new()));
+    }
     let primary = primary.unwrap_or(stdlib_count).min(packages.len() - 1);
     ProjectSources {
         primary,
@@ -244,9 +251,10 @@ fn load_stdlib(warnings: &mut Vec<String>) -> Option<StdlibSources> {
     })
 }
 
-/// Loads one root, either from its manifest or as a loose package.
+/// Loads one root, either from its manifest or as loose directories.
 fn load_root(
     filesystem: &dyn ProjectFs,
+    roots: &[VfsPath],
     root: &VfsPath,
     stdlib: &Option<StdlibSources>,
     offset: usize,
@@ -258,13 +266,7 @@ fn load_root(
         .metadata(&manifest)
         .is_ok_and(|metadata| metadata.is_file())
     {
-        match seal_project::Project::load_with(
-            directory,
-            &ProjectOptions {
-                offline: true,
-                ..ProjectOptions::default()
-            },
-        ) {
+        match load_manifest(directory) {
             Ok(project) => return Some(manifest_root(&project, stdlib, offset, warnings)),
             Err(error) => warnings.push(format!(
                 "`{}` fell back to a loose package: {error}",
@@ -272,7 +274,9 @@ fn load_root(
             )),
         }
     }
-    Some((vec![loose_root(filesystem, root, stdlib)], 0))
+    Some(load_loose_root(
+        filesystem, roots, root, stdlib, offset, warnings,
+    ))
 }
 
 /// Converts a loaded manifest project into package sources.
@@ -380,15 +384,140 @@ fn manifest_root(
     (packages, primary)
 }
 
-/// Builds the loose package of a root from every `.sl` file below it.
-fn loose_root(
+/// Builds the packages of a loose root.
+///
+/// Each directory is one package over the `.sl` files it holds, so two files in
+/// different folders no longer share a package or a module, which is what made
+/// names from one file complete and resolve in the other. A directory with
+/// `seal.toml` is loaded by `seal-project` and its files are not scanned as
+/// loose files.
+fn load_loose_root(
     filesystem: &dyn ProjectFs,
+    roots: &[VfsPath],
     root: &VfsPath,
     stdlib: &Option<StdlibSources>,
+    offset: usize,
+    warnings: &mut Vec<String>,
+) -> (Vec<PackageSources>, usize) {
+    let directory = Path::new(root.as_str());
+    let mut scan = LooseScan {
+        roots,
+        root,
+        stdlib,
+        offset,
+        packages: Vec::new(),
+        primary: None,
+        warnings,
+    };
+    scan.walk(filesystem, directory);
+    if scan.packages.is_empty() {
+        return (
+            vec![loose_package(&directory_name(directory), Vec::new())],
+            0,
+        );
+    }
+    (scan.packages, scan.primary.unwrap_or(0))
+}
+
+/// The recursive walk of a loose root.
+struct LooseScan<'a> {
+    roots: &'a [VfsPath],
+    root: &'a VfsPath,
+    stdlib: &'a Option<StdlibSources>,
+    offset: usize,
+    packages: Vec<PackageSources>,
+    primary: Option<usize>,
+    warnings: &'a mut Vec<String>,
+}
+
+impl LooseScan<'_> {
+    /// Adds the packages under `directory`, stopping at nested manifests.
+    fn walk(&mut self, filesystem: &dyn ProjectFs, directory: &Path) {
+        let root = Path::new(self.root.as_str());
+        if directory != root {
+            let manifest = directory.join("seal.toml");
+            if filesystem
+                .metadata(&manifest)
+                .is_ok_and(|metadata| metadata.is_file())
+            {
+                match load_manifest(directory) {
+                    Ok(project) => {
+                        let (packages, _) = manifest_root(
+                            &project,
+                            self.stdlib,
+                            self.offset + self.packages.len(),
+                            self.warnings,
+                        );
+                        if self.primary.is_none() {
+                            self.primary = Some(self.packages.len());
+                        }
+                        self.packages.extend(packages);
+                        return;
+                    }
+                    Err(error) => self.warnings.push(format!(
+                        "`{}` fell back to a loose package: {error}",
+                        manifest.display()
+                    )),
+                }
+            }
+        }
+        let Ok(mut entries) = filesystem.read_dir(directory) else {
+            return;
+        };
+        entries.sort_by(|left, right| left.path().cmp(right.path()));
+        let mut files = Vec::new();
+        let mut directories = Vec::new();
+        for entry in entries {
+            let Some(name) = entry.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            match entry.kind() {
+                EntryKind::Directory => {
+                    if name.starts_with('.') || SKIPPED_DIRECTORIES.contains(&name) {
+                        continue;
+                    }
+                    directories.push(entry.path().to_path_buf());
+                }
+                EntryKind::File => {
+                    if !name.ends_with(".sl") {
+                        continue;
+                    }
+                    let Some(path) = vfs_path(entry.path()) else {
+                        continue;
+                    };
+                    if deepest_root(self.roots, &path) != Some(self.root) {
+                        continue;
+                    }
+                    files.push(path);
+                }
+            }
+        }
+        if !files.is_empty() {
+            let index = self.packages.len();
+            let entry_point = files.iter().any(|path| {
+                Path::new(path.as_str())
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    == Some("main.sl")
+            });
+            if self.primary.is_none() && directory == root && entry_point {
+                self.primary = Some(index);
+            }
+            self.packages
+                .push(loose_directory_package(directory, files, self.stdlib));
+        }
+        for directory in directories {
+            self.walk(filesystem, &directory);
+        }
+    }
+}
+
+/// Builds the package of one loose directory.
+fn loose_directory_package(
+    directory: &Path,
+    paths: Vec<VfsPath>,
+    stdlib: &Option<StdlibSources>,
 ) -> PackageSources {
-    let mut paths = Vec::new();
-    collect_sources(filesystem, Path::new(root.as_str()), &mut paths);
-    paths.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     let primary = paths
         .iter()
         .position(|path| {
@@ -406,27 +535,31 @@ fn loose_root(
             primary: position == primary,
         })
         .collect();
-    let mut package = loose_package(&package_name(root), files);
-    package.prelude = stdlib.as_ref().and_then(|stdlib| {
-        stdlib
-            .prelude
-            .get("std")
-            .map(|(package, module)| PreludeSources {
-                package: *package,
-                module: module.clone(),
-            })
-    });
-    if let Some(stdlib) = stdlib {
-        for &(alias, name) in implicit_stdlib_dependencies(StdlibMode::Std) {
-            if let Some(&index) = stdlib.index.get(name) {
-                package.dependencies.push(DependencySources {
-                    alias: alias.to_owned(),
-                    package: index,
-                });
-            }
+    let mut package = loose_package(&directory_name(directory), files);
+    apply_stdlib(&mut package, stdlib);
+    package
+}
+
+/// Applies the implicit `std` dependencies and prelude to a loose package.
+fn apply_stdlib(package: &mut PackageSources, stdlib: &Option<StdlibSources>) {
+    let Some(stdlib) = stdlib else {
+        return;
+    };
+    package.prelude = stdlib
+        .prelude
+        .get("std")
+        .map(|(package, module)| PreludeSources {
+            package: *package,
+            module: module.clone(),
+        });
+    for &(alias, name) in implicit_stdlib_dependencies(StdlibMode::Std) {
+        if let Some(&index) = stdlib.index.get(name) {
+            package.dependencies.push(DependencySources {
+                alias: alias.to_owned(),
+                package: index,
+            });
         }
     }
-    package
 }
 
 /// Creates a loose package with the root exposed and no prelude.
@@ -459,14 +592,26 @@ fn deepest_root<'a>(roots: &'a [VfsPath], path: &VfsPath) -> Option<&'a VfsPath>
         .max_by_key(|root| root.as_str().len())
 }
 
-/// Returns the package name of a root: its directory name.
-fn package_name(root: &VfsPath) -> String {
-    Path::new(root.as_str())
+/// Returns the package name of a root or a loose directory: its final name.
+fn directory_name(directory: &Path) -> String {
+    directory
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
         .unwrap_or("root")
         .to_owned()
+}
+
+/// Loads the manifest project rooted at `directory`.
+fn load_manifest(directory: &Path) -> Result<seal_project::Project, String> {
+    seal_project::Project::load_with(
+        directory,
+        &ProjectOptions {
+            offline: true,
+            ..ProjectOptions::default()
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Parses a manifest module path: `root` is empty, otherwise `::`-separated.
@@ -484,35 +629,6 @@ fn parse_path(value: &str) -> Vec<String> {
 /// Converts an OS path into a VFS path, rejecting non-UTF-8 paths.
 fn vfs_path(path: &Path) -> Option<VfsPath> {
     VfsPath::parse(path.to_str()?).ok()
-}
-
-/// Collects every `.sl` file below `directory`, without following symlinks.
-fn collect_sources(filesystem: &dyn ProjectFs, directory: &Path, out: &mut Vec<VfsPath>) {
-    let Ok(entries) = filesystem.read_dir(directory) else {
-        return;
-    };
-    for entry in entries {
-        let Some(name) = entry.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        match entry.kind() {
-            EntryKind::Directory => {
-                if name.starts_with('.') || SKIPPED_DIRECTORIES.contains(&name) {
-                    continue;
-                }
-                collect_sources(filesystem, entry.path(), out);
-            }
-            EntryKind::File => {
-                if !name.ends_with(".sl") {
-                    continue;
-                }
-                match vfs_path(entry.path()) {
-                    Some(path) => out.push(path),
-                    None => continue,
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -540,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loose_root_is_one_package_over_its_sources() {
+    fn a_loose_root_is_one_package_per_directory() {
         let fs = MemoryFs::new();
         fs.insert_file("/ws/main.sl", "func main() {}\n");
         fs.insert_file("/ws/app/util.sl", "module app::util;\n");
@@ -549,13 +665,54 @@ mod tests {
         fs.insert_file("/ws/notes.txt", "not source");
 
         let sources = load(&fs, &[path("/ws")]);
+        let names: Vec<&str> = sources
+            .packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect();
+        assert!(names.contains(&"ws"), "{names:?}");
+        assert!(names.contains(&"app"), "{names:?}");
+        assert!(!names.contains(&"generated"), "{names:?}");
+        assert!(!names.contains(&"secret"), "{names:?}");
+
+        let root = package(&sources, "ws");
+        assert_eq!(root.files.len(), 1, "{:?}", root.files);
+        assert_eq!(root.files[0].path, path("/ws/main.sl"));
+        assert!(root.files[0].primary);
+        assert_eq!(
+            package(&sources, "app").files[0].path,
+            path("/ws/app/util.sl")
+        );
+        assert_eq!(sources.packages[sources.primary].name, "ws");
+        assert!(root.exposed == vec![Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn files_in_different_directories_are_separate_packages() {
+        let fs = MemoryFs::new();
+        fs.insert_file("/ws/alpha.sl", "public func alpha() {}\n");
+        fs.insert_file("/ws/scratch/beta.sl", "public func beta() {}\n");
+
+        let sources = load(&fs, &[path("/ws")]);
+        let alpha = package(&sources, "ws");
+        let beta = package(&sources, "scratch");
+        assert_eq!(alpha.files.len(), 1, "{:?}", alpha.files);
+        assert_eq!(beta.files.len(), 1, "{:?}", beta.files);
+        assert_eq!(alpha.files[0].path, path("/ws/alpha.sl"));
+        assert_eq!(beta.files[0].path, path("/ws/scratch/beta.sl"));
+    }
+
+    #[test]
+    fn loose_files_in_one_directory_share_a_package() {
+        let fs = MemoryFs::new();
+        fs.insert_file("/ws/alpha.sl", "public func alpha() {}\n");
+        fs.insert_file("/ws/beta.sl", "func beta() {}\n");
+
+        let sources = load(&fs, &[path("/ws")]);
         let package = package(&sources, "ws");
         assert_eq!(package.files.len(), 2, "{:?}", package.files);
-        assert_eq!(package.files[0].path, path("/ws/app/util.sl"));
-        assert_eq!(package.files[1].path, path("/ws/main.sl"));
-        assert!(package.files[1].primary, "main.sl is the entry point");
-        assert_eq!(sources.packages[sources.primary].name, "ws");
-        assert!(package.exposed == vec![Vec::<String>::new()]);
+        assert_eq!(package.files[0].path, path("/ws/alpha.sl"));
+        assert_eq!(package.files[1].path, path("/ws/beta.sl"));
     }
 
     #[test]
@@ -652,5 +809,33 @@ mod tests {
         );
         assert!(package.files[0].primary);
         assert_eq!(sources.packages[sources.primary].name, "demo");
+    }
+
+    #[test]
+    fn a_nested_manifest_is_its_own_project() {
+        let scratch = Scratch::new("nested-manifest");
+        scratch.file("main.sl", "func main() {}\n");
+        scratch.file(
+            "sub/seal.toml",
+            "[project]\nname = \"nested\"\n\n[package]\nname = \"nested\"\n\
+             version = \"0.1.0\"\nedition = \"2026\"\n",
+        );
+        scratch.file("sub/src/lib.sl", "public func nested() {}\n");
+        let root = path(scratch.root.to_str().expect("UTF-8 path"));
+
+        let sources = load(&RealFs, std::slice::from_ref(&root));
+        let loose = sources
+            .packages
+            .iter()
+            .find(|package| package.name != "nested" && !package.stdlib)
+            .expect("the loose directory is loaded");
+        assert_eq!(loose.files.len(), 1, "{:?}", loose.files);
+        assert!(loose.files[0].path.as_str().ends_with("/main.sl"));
+        let nested = package(&sources, "nested");
+        assert_eq!(nested.files.len(), 1, "{:?}", nested.files);
+        assert_eq!(
+            nested.files[0].path,
+            path(&format!("{}/sub/src/lib.sl", root.as_str()))
+        );
     }
 }
