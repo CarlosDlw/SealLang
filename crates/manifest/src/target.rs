@@ -58,9 +58,18 @@ pub struct TargetManifest {
     /// The entry function path, such as `root::main`.
     #[serde(default)]
     pub entry: Option<String>,
-    /// Extra source globs for this target.
+    /// The complete source globs for this target.
+    ///
+    /// When empty, the target inherits `package.sources`.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// Additional source globs for this target.
+    ///
+    /// Unlike `sources`, these globs are added to the inherited or declared
+    /// source set. They are useful when one target needs helpers outside the
+    /// package default without replacing the whole set.
+    #[serde(default, rename = "extra-sources")]
+    pub extra_sources: Vec<String>,
     /// Source globs included in this target only.
     #[serde(default)]
     pub include: Vec<String>,
@@ -121,6 +130,7 @@ impl TargetManifest {
             kind: TargetKind::Bin,
             entry: Some("root::main".to_owned()),
             sources: Vec::new(),
+            extra_sources: Vec::new(),
             include: Vec::new(),
             reuse: None,
             required_features: Vec::new(),
@@ -147,6 +157,7 @@ impl TargetManifest {
             kind: TargetKind::Lib,
             entry: None,
             sources: Vec::new(),
+            extra_sources: Vec::new(),
             include: Vec::new(),
             reuse: None,
             required_features: Vec::new(),

@@ -301,6 +301,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap_complete"
+version = "4.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a35200383f20018d41c14d1ab19c1727c697f544492143f7d93aa39f0187848"
+dependencies = [
+ "clap",
+ "clap_lex",
+ "is_executable",
+ "shlex",
+]
+
+[[package]]
 name = "clap_derive"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1015,6 +1027,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "is_executable"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82cb6a9f675da968c63b6208c641b9dca58fc0133ae53375736b1767b0cab8bd"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1809,6 +1830,7 @@ name = "seal-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "clap_complete",
  "ctrlc",
  "hex",
  "seal-api",
@@ -1819,6 +1841,7 @@ dependencies = [
  "seal-driver",
  "seal-fs",
  "seal-ide",
+ "seal-lexer",
  "seal-manifest",
  "seal-plan",
  "seal-project",
@@ -1826,7 +1849,9 @@ dependencies = [
  "seal-remote",
  "seal-remote-server",
  "seal-sandbox",
+ "seal-span",
  "seal-stdlib",
+ "seal-symbol",
  "seal-target",
  "seal-test",
  "seal-toolchain",

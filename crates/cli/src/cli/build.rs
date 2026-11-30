@@ -404,7 +404,7 @@ pub(crate) fn select_jobs(
     selection: &Selection,
     mode: Mode,
 ) -> Result<Vec<Job>, ExitCode> {
-    let packages = select_packages(project, selection)?;
+    let packages = select_packages_for_mode(project, selection, mode)?;
     let mut jobs = Vec::new();
     if !selection.targets.is_empty() {
         for name in &selection.targets {
@@ -447,7 +447,7 @@ pub(crate) fn select_jobs(
                             | TargetKind::Staticlib
                             | TargetKind::Cdylib
                     ),
-                    Mode::Run => target.is_executable() && target.kind != TargetKind::Generator,
+                    Mode::Run => target.kind == TargetKind::Bin,
                     Mode::Test => target.kind == TargetKind::Test,
                     Mode::Bench => target.kind == TargetKind::Bench,
                 }
@@ -479,9 +479,10 @@ pub(crate) fn select_jobs(
     Ok(jobs)
 }
 
-pub(crate) fn select_packages(
+fn select_packages_for_mode(
     project: &Project,
     selection: &Selection,
+    mode: Mode,
 ) -> Result<Vec<usize>, ExitCode> {
     let mut selected = if selection.workspace {
         (0..project.packages.len()).collect()
@@ -494,7 +495,16 @@ pub(crate) fn select_packages(
         };
         vec![index]
     } else {
-        default_members(project)?
+        match default_members(project) {
+            Ok(selected) => selected,
+            Err(code) if matches!(mode, Mode::Run | Mode::Test | Mode::Bench) => {
+                match unique_package_with_mode(project, selection, mode) {
+                    Some(index) => vec![index],
+                    None => return Err(code),
+                }
+            }
+            Err(code) => return Err(code),
+        }
     };
     for excluded in &selection.exclude {
         let index = match_package(project, excluded).ok_or_else(|| {
@@ -514,6 +524,37 @@ pub(crate) fn select_packages(
         ));
     }
     Ok(selected)
+}
+
+/// Returns the only package in the workspace that has a target for `mode`.
+///
+/// This removes the most common workspace ceremony: a `run` or `test` at the
+/// root with no default package should work when exactly one package can
+/// satisfy the command.
+fn unique_package_with_mode(project: &Project, selection: &Selection, mode: Mode) -> Option<usize> {
+    let triple = selection
+        .target_triple
+        .clone()
+        .unwrap_or_else(|| host_triple().as_str().to_owned());
+    let mut candidates = project.packages.iter().enumerate().filter(|(_, package)| {
+        package.targets.iter().any(|target| {
+            target.is_active_for(&triple)
+                && match mode {
+                    Mode::Run => target.kind == TargetKind::Bin,
+                    Mode::Test => target.kind == TargetKind::Test,
+                    Mode::Bench => target.kind == TargetKind::Bench,
+                    Mode::Build | Mode::Check => matches!(
+                        target.kind,
+                        TargetKind::Lib
+                            | TargetKind::Bin
+                            | TargetKind::Staticlib
+                            | TargetKind::Cdylib
+                    ),
+                }
+        })
+    });
+    let (index, _) = candidates.next()?;
+    candidates.next().is_none().then_some(index)
 }
 
 /// Returns the packages selected by `default-members`, or the root/default

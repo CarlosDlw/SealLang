@@ -84,6 +84,9 @@ package are rejected. A glob that matches no file is `E8004`.
 the package default; it does not append to it. This is how a package with
 several applications can give each binary a different set of module files. The
 files can live outside `src`, as long as the glob stays inside the package.
+`target.extra-sources` adds globs to that set without replacing it; it is the
+safe choice when a target starts from `package.sources` and needs one extra
+file. Explicit sources still cannot overlap another target (`E8003`).
 
 A file joins a module with a first-item `module app::util;` declaration. A file
 without one contributes to the package root. Several files may be fragments of
@@ -104,12 +107,13 @@ Without `[targets]`, the project infers one target:
 - otherwise `src/lib.sl` produces a `lib` target;
 - otherwise loading fails with `E8003` and a pointer to `seal new`.
 
-A `[targets]` table disables inference completely. Once the table exists, a
-`src/main.sl` or `src/lib.sl` file does not create a target by itself; declare
-the `bin`, `lib`, or other target explicitly. This matters when a package adds
-a test target: declare the library target (`[targets.<name>] kind = "lib"`)
-beside the test, otherwise the package has no library for the test to reuse or
-depend on.
+A `[targets]` table disables automatic test, benchmark, and artifact
+discovery. Folders such as `tests/` no longer add targets by themselves. When
+the table contains no artifact target (`bin`, `lib`, `staticlib`, or `cdylib`)
+but `src/main.sl` or `src/lib.sl` exists, the conventional base target is still
+recovered. This keeps a package that declares only a test target from losing
+the library that test reuses. Declare the base explicitly when its name, entry,
+profile, or sources must differ from the convention.
 
 `target.when` accepts a typed `cfg` table (`os`, `arch`, `env`,
 `pointer-width`, `any`, `all`, `not`). An inactive target stays in the project
@@ -386,4 +390,4 @@ appear in cache records and logs only as digests.
 | `E8046` | Task failure |
 | `E8047` | Two build outputs claim one path |
 | `E2087` | Target entry does not resolve |
-| `E8103` | More than one runnable target |
+| `E8103` | More than one binary target in the run selection |

@@ -540,6 +540,12 @@ See [`../project/manifest.md`](../project/manifest.md) for the manifest and
 layout, source-set rules, and multi-app workspaces, and
 [`../project/cli.md`](../project/cli.md) for selection, profiles, and scripts.
 
+`seal module list`, `show`, `graph`, `check`, and `explain` inspect the same
+graph without compiling. `seal module new`, `add`, `expose`, and `move` edit a
+module and its wiring with `--dry-run` and `--yes` safeguards. Creation and
+renaming use the source lexer, so a module name inside a comment or string is
+not treated as a declaration.
+
 ## Complete example
 
 ```text
@@ -581,12 +587,14 @@ compilation sees:
 
 - a target compiles a source set from one package;
 - `target.sources` replaces the package's default `package.sources` for that
-target;
+  target; `target.extra-sources` adds globs without replacing it;
 - two targets may not explicitly claim the same source file (`E8003`); shared
   runtime code belongs in a library package;
 - `include` adds helper files only to a test, bench, or example target;
-- a `[targets]` table replaces inference, so a package that adds a test target
-  must also declare its library or binary target explicitly;
+- a `[targets]` table disables automatic test and artifact discovery; when it
+  declares only tests, the conventional `src/main.sl` or `src/lib.sl` base is
+  still recovered, and an explicit base target controls custom names and
+  entries;
 - an integration test is a separate package and imports the library through
   its package alias.
 

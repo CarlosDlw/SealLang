@@ -31,7 +31,18 @@ pub(crate) fn build(
         .package
         .as_ref()
         .map_or(&[][..], |package| package.exclude.as_slice());
-    let mut targets = Vec::with_capacity(manifest.targets.len());
+    let mut targets = Vec::with_capacity(manifest.targets.len() + 1);
+    // An explicit `[targets]` table still lets a package declare only tests,
+    // benches, or examples. Recover the conventional `src/main.sl` or
+    // `src/lib.sl` target when no artifact target was declared, so a test
+    // target does not silently remove the package library or executable.
+    if !manifest.targets.values().any(is_artifact_target) {
+        if let Some(base) = infer_base(root, &package_name, files)? {
+            if !manifest.targets.contains_key(&base.name) {
+                targets.push(base);
+            }
+        }
+    }
     for (name, declaration) in &manifest.targets {
         targets.push(build_one(root, name, declaration, files, exclude)?);
     }
@@ -40,12 +51,19 @@ pub(crate) fn build(
     Ok(targets)
 }
 
+fn is_artifact_target(declaration: &TargetManifest) -> bool {
+    matches!(
+        declaration.kind,
+        TargetKind::Bin | TargetKind::Lib | TargetKind::Staticlib | TargetKind::Cdylib
+    )
+}
+
 fn reject_overlapping_target_sources(targets: &[Target], manifest: &Manifest) -> ProjectResult<()> {
     let explicit: Vec<(&Target, BTreeSet<PathBuf>)> = targets
         .iter()
         .filter_map(|target| {
             let declaration = manifest.targets.get(&target.name)?;
-            if declaration.sources.is_empty()
+            if (declaration.sources.is_empty() && declaration.extra_sources.is_empty())
                 || matches!(
                     target.kind,
                     TargetKind::Test | TargetKind::Bench | TargetKind::Example
@@ -72,6 +90,16 @@ fn reject_overlapping_target_sources(targets: &[Target], manifest: &Manifest) ->
 }
 
 fn infer(root: &Path, package_name: &str, files: &[PathBuf]) -> ProjectResult<Vec<Target>> {
+    let base = infer_base(root, package_name, files)?;
+    let Some(base) = base else {
+        return Err(ProjectError::target(format!(
+            "the package `{package_name}` has no target: create `src/main.sl` for a program or `src/lib.sl` for a library"
+        )));
+    };
+    automatic_tests(root, base)
+}
+
+fn infer_base(root: &Path, package_name: &str, files: &[PathBuf]) -> ProjectResult<Option<Target>> {
     let main = root.join("src/main.sl");
     if main.is_file() {
         let primary = source::inside(root, &main)?;
@@ -97,7 +125,7 @@ fn infer(root: &Path, package_name: &str, files: &[PathBuf]) -> ProjectResult<Ve
             generated: Vec::new(),
             native: Vec::new(),
         };
-        return automatic_tests(root, target);
+        return Ok(Some(target));
     }
     let lib = root.join("src/lib.sl");
     if lib.is_file() {
@@ -124,11 +152,9 @@ fn infer(root: &Path, package_name: &str, files: &[PathBuf]) -> ProjectResult<Ve
             generated: Vec::new(),
             native: Vec::new(),
         };
-        return automatic_tests(root, target);
+        return Ok(Some(target));
     }
-    Err(ProjectError::target(format!(
-        "the package `{package_name}` has no target: create `src/main.sl` for a program or `src/lib.sl` for a library"
-    )))
+    Ok(None)
 }
 
 /// Adds the conventional unit and integration test targets to an inferred
@@ -283,6 +309,13 @@ fn build_one(
             .into_iter()
             .collect()
     };
+    if !declaration.extra_sources.is_empty() {
+        selected.extend(source::target_files(
+            root,
+            &declaration.extra_sources,
+            exclude,
+        )?);
+    }
     if !declaration.include.is_empty() {
         selected.extend(source::target_files(root, &declaration.include, exclude)?);
     }

@@ -11,15 +11,43 @@ fn job_names(jobs: &[crate::cli::build::Job]) -> BTreeSet<&str> {
 }
 
 #[test]
-fn run_selection_contains_every_executable_target_except_generators() {
+fn run_selection_contains_only_binaries_by_default() {
     let fixture = sample_project("run-executables");
     let project = load(&fixture);
     let jobs = select_jobs(&project, &selection(), Mode::Run).expect("run selection");
     assert_eq!(
         job_names(&jobs),
-        BTreeSet::from(["checks", "demo", "main", "measure"]),
-        "libraries and generators are excluded from the default run selection"
+        BTreeSet::from(["main"]),
+        "tests, benches, examples, libraries, and generators are not default run targets"
     );
+}
+
+#[test]
+fn a_single_runnable_package_needs_no_default_member() {
+    let fixture = super::fixture("run-unique-package");
+    super::write(
+        &fixture.root.join("seal.toml"),
+        "[project]\nname = \"ws\"\nmembers = [\"apps/*\"]\n",
+    );
+    super::write(
+        &fixture.root.join("apps/only/seal.toml"),
+        "[package]\nname = \"only\"\nversion = \"0.1.0\"\n",
+    );
+    super::write(
+        &fixture.root.join("apps/only/src/main.sl"),
+        "func main() -> i32 { 0 }\n",
+    );
+    super::write(
+        &fixture.root.join("apps/other/seal.toml"),
+        "[package]\nname = \"other\"\nversion = \"0.1.0\"\n",
+    );
+    super::write(
+        &fixture.root.join("apps/other/src/lib.sl"),
+        "public func value() -> i32 { 1 }\n",
+    );
+    let project = load(&fixture);
+    let jobs = select_jobs(&project, &selection(), Mode::Run).expect("unique runnable package");
+    assert_eq!(job_names(&jobs), BTreeSet::from(["only"]));
 }
 
 #[test]

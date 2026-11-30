@@ -40,17 +40,22 @@ pub(crate) fn graph(cli: &Cli, root: &Path, args: &GraphArgs) -> ExitCode {
     } else {
         graph
     };
-    let output = match args.format {
-        GraphFormat::Ascii => ascii(&graph),
-        GraphFormat::Dot => dot(&graph),
-        GraphFormat::Mermaid => mermaid(&graph),
-        GraphFormat::Json => match json(&graph) {
-            Ok(text) => text,
-            Err(error) => return ui::error("E8013", &error),
-        },
+    let output = match render(&graph, args.format) {
+        Ok(text) => text,
+        Err(error) => return ui::error("E8013", &error),
     };
     print!("{output}");
     ExitCode::SUCCESS
+}
+
+/// Renders a project graph in one of the command-line formats.
+pub(crate) fn render(graph: &ProjectGraph, format: GraphFormat) -> Result<String, String> {
+    Ok(match format {
+        GraphFormat::Ascii => ascii(graph),
+        GraphFormat::Dot => dot(graph),
+        GraphFormat::Mermaid => mermaid(graph),
+        GraphFormat::Json => json(graph)?,
+    })
 }
 
 fn ascii(graph: &ProjectGraph) -> String {

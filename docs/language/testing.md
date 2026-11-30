@@ -315,8 +315,9 @@ package when a test must call it.
 
 A test function in a binary's `src/main.sl` belongs to no target, so `seal test`
 fails with `E8100` and runs nothing. The shortest fix is a file under `tests/`.
-To keep the tests next to the code, declare both targets, because a `[targets]`
-table replaces inference:
+To keep the tests next to the code, declare both targets when the program
+entry or name must be explicit. A test-only `[targets]` table still recovers
+the conventional `src/main.sl` base target:
 
 ```toml
 [targets.app]
@@ -360,11 +361,12 @@ own primary file is compiled as a separate package, and `include` adds helper
 files to that package. `include` is accepted only for test, benchmark, and
 example targets.
 
-A `[targets]` table replaces inference completely. The library target must be
-declared beside the test target; otherwise `src/lib.sl` no longer creates a
-library by itself and `reuse = "math"` names an unknown target. The same rule
-applies to a package that had an inferred binary target before a test target was
-added: declare the binary target explicitly and repeat its `entry`.
+A `[targets]` table disables automatic discovery. Folders such as `tests/` and
+`benches/` no longer create targets by themselves. When the table has no
+artifact target but `src/lib.sl` or `src/main.sl` exists, that conventional base
+target is recovered, so a test-only table does not silently remove the library
+that `reuse` needs. Use an explicit base target when its name, entry, or sources
+must differ from the convention.
 
 ## 7. Running tests
 

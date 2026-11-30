@@ -203,6 +203,69 @@ fn a_single_package_discovers_its_default_binary() {
 }
 
 #[test]
+fn an_explicit_test_table_recovers_the_conventional_library() {
+    let fixture = fixture(&[
+        (
+            "seal.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n\
+             [targets.integration]\nkind = \"test\"\nsources = [\"tests/integration.sl\"]\n",
+        ),
+        ("src/lib.sl", "public func answer() -> i32 { 42 }\n"),
+        (
+            "tests/integration.sl",
+            "test func works() { assert(true); }\n",
+        ),
+    ]);
+    let project = Project::load(&fixture.root).expect("project");
+    let package = project.package(0);
+    assert!(package.library().is_some());
+    assert!(
+        package
+            .targets
+            .iter()
+            .any(|target| target.kind == TargetKind::Lib)
+    );
+    assert!(
+        package
+            .targets
+            .iter()
+            .any(|target| target.kind == TargetKind::Test)
+    );
+}
+
+#[test]
+fn target_extra_sources_add_to_an_explicit_source_set() {
+    let fixture = fixture(&[
+        (
+            "seal.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n\
+             [targets.app]\nkind = \"bin\"\nentry = \"root::main\"\n\
+             sources = [\"src/main.sl\"]\n\
+             extra-sources = [\"extra/helper.sl\"]\n",
+        ),
+        ("src/main.sl", "func main() -> i32 { 0 }\n"),
+        (
+            "extra/helper.sl",
+            "module helper;\nfunc value() -> i32 { 1 }\n",
+        ),
+    ]);
+    let project = Project::load(&fixture.root).expect("project");
+    let target = project.package(0).target("app").expect("app");
+    assert!(
+        target
+            .files
+            .iter()
+            .any(|file| file.ends_with("src/main.sl"))
+    );
+    assert!(
+        target
+            .files
+            .iter()
+            .any(|file| file.ends_with("extra/helper.sl"))
+    );
+}
+
+#[test]
 fn a_workspace_orders_path_dependencies_first() {
     let fixture = fixture(&[
         (

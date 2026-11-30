@@ -216,9 +216,9 @@ That root package does not appear in `members`, is selected by default when
 `default-members` is absent, and is included by `--workspace`. In the main
 example, `default-members` makes
 `seal build`, `seal check`, `seal run`, and `seal test` start from `apps/api`
-when no explicit package selection is given. `seal run` still needs exactly one
-executable target, so the examples below use `-p api --bin api` rather than
-relying on the package default alone.
+when no explicit package selection is given. `seal run` needs exactly one
+binary target and ignores test targets, so the examples below use
+`-p api --bin api` when a package has several binaries.
 
 ### Shared library
 
@@ -264,11 +264,12 @@ module facade;
 public use math::double;
 ```
 
-The `[targets]` table is present, so it replaces inference. That is why the
-library target is declared explicitly as `[targets.lib]`; without it, the
-package would have only the integration test target and no library for the
-integration test to depend on. The test target gets `tests/integration.sl` as
-its source set and `tests/support.sl` as an additional `include` file.
+The `[targets]` table disables automatic test and artifact discovery. The
+library target is declared explicitly as `[targets.lib]` to make the result
+obvious; a test-only table would still recover the conventional `src/lib.sl`
+base, but an explicit table is clearer in a shared library. The test target
+gets `tests/integration.sl` as its source set and `tests/support.sl` as an
+additional `include` file.
 
 `[package.api] expose` publishes `root`, `math`, and `facade`. The facade is a
 public re-export, so consumers can use either
@@ -415,7 +416,7 @@ $ seal run --project acme -p api --bin api
 # runs apps/api; `--bin` is resolved inside the selected package
 
 $ seal run --project acme -p worker
-# runs the only executable target of apps/worker
+# runs the only binary target of apps/worker
 
 $ seal test --project acme -p shared
 # runs shared's test targets
@@ -545,10 +546,10 @@ those files; this is convenient for a small set of binaries and risky for large
 applications. Prefer explicit source sets or separate packages as the project
 grows.
 
-`seal run` without `--bin` needs exactly one executable target. A package with
-two binary targets is ambiguous (`E8103`), and a binary package with an inferred
-test target may also present more than one runnable target. Use
-`-p <package> --bin <target>` when in doubt.
+`seal run` without `--bin` selects binary targets only; test and benchmark
+targets never enter the default run selection. A package with two binaries is
+still ambiguous (`E8103`), so use `-p <package> --bin <target>` for multi-app
+packages.
 
 ## 5. Package sources and target sources
 
@@ -557,6 +558,7 @@ test target may also present more than one runnable target. Use
 | `package.sources` | Default source globs for targets that omit `sources`; default `src/**/*.sl`. |
 | `package.exclude` | Removes matching files from the package source set. |
 | `target.sources` | Complete source set for one target; replaces the package default. |
+| `target.extra-sources` | Additional source globs for one target; keeps the inherited or declared set. |
 | `target.include` | Additional helper files for a test, bench, or example target. |
 | `target.entry` | The top-level function a `bin`, `example`, or `generator` target runs. |
 | `target.reuse` | A library target reused by a unit-style test target. |
@@ -564,17 +566,19 @@ test target may also present more than one runnable target. Use
 A source glob that matches no file is `E8004`. Absolute paths, `..`, and
 symlinks that leave the package are rejected.
 
-When a manifest has a `[targets]` table, inference is off. That means:
+When a manifest has a `[targets]` table, automatic test and benchmark
+discovery is off. That means:
 
-- no `bin`, `lib`, `staticlib`, `cdylib`, `test`, or `bench` target is inferred;
-- `src/main.sl` no longer creates a binary target by itself;
-- `src/lib.sl` no longer creates a library target by itself;
-- every target that must exist is declared explicitly;
+- `tests/*.sl` and `benches/*.sl` no longer create targets by themselves;
+- every test, bench, and example target must be declared explicitly;
+- if the table has no artifact target, the conventional `src/main.sl` or
+  `src/lib.sl` base is recovered;
+- an explicit base target controls its name, entry, profile, and source set;
 - an explicit `bin` target must name `entry`; a missing entry is `E2087`.
 
 This is the most common source of confusion after adding a test target to a
-package that previously relied on inference. Declare the library or binary
-target beside the test target.
+package that previously relied on inference. The conventional base is kept,
+but declaring it explicitly makes custom names and entries obvious.
 
 ## 6. Imports, aliases, and integration tests
 
@@ -697,7 +701,7 @@ a global target name.
 | `E8003` | Two targets explicitly claim the same source file. |
 | `E8004` | A source glob matched no files. |
 | `E8005` | The project has several packages and no selection was made. |
-| `E8103` | `seal run` sees more than one executable target. |
+| `E8103` | `seal run` sees more than one binary target. |
 
 The full diagnostic list is in [`manifest.md`](manifest.md); use
 `sealc explain <CODE>` for the long description.

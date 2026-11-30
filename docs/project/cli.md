@@ -141,16 +141,20 @@ $ seal run --bin server -- --port 8080
 $ seal run -p app example
 ```
 
-`run` needs exactly one executable target. A package with several binaries is
-ambiguous (`E8103`); `--bin` or an explicit target name selects one. A package
-with an inferred test target can also present more than one runnable target, so
-use `-p <package> --bin <target>` when the package has tests or several bins.
-`--bin` names a target inside the selected package; when no `-p` is given, that
-is the default package. Generators are excluded from the default executable
-selection, because they produce files rather than a program; naming one
-explicitly is allowed. A target that declares `generated` still runs its
-generators before the program is built. Arguments after `--` are forwarded
-unchanged, and the process exit status is `seal`'s status.
+`run` needs exactly one binary target. Tests and benchmarks are harnesses, not
+programs, and never enter the default run selection; a test target therefore
+cannot make a package with one binary ambiguous. A package with several
+binaries is still ambiguous (`E8103`); `--bin`, or an explicit target name,
+selects one. `--bin` names a target inside the selected package; when no `-p`
+is given, that is the default package. Examples and generators are not default
+run targets, but naming one explicitly is allowed. A target that declares
+`generated` still runs its generators before the program is built. Arguments
+after `--` are forwarded unchanged, and the process exit status is `seal`'s
+status.
+
+At the workspace root with no `default-members`, `run` and `test` automatically
+select the only package that has a binary or test target. They still report
+`E8005` when more than one package is a candidate.
 
 ## Dependencies and registry
 
@@ -270,6 +274,42 @@ reverses the whole graph when no focus is given). `affected --since REV` maps
 reverse package dependencies; a manifest, lockfile, or toolchain change affects
 the whole workspace. `--run` checks only the affected targets and `--json`
 prints the report.
+
+## Modules
+
+```console
+$ seal module list
+$ seal module list -p shared --json
+$ seal module show shared::math
+$ seal module show root -p api --target api
+$ seal module graph --format mermaid --focus shared::root
+$ seal module check
+$ seal module explain shared::math
+$ seal module new app::billing -p shared --public
+$ seal module new app::billing -p shared --public --test --dry-run
+$ seal module add lib/helper.sl --module app::helper --target api --yes
+$ seal module expose app::billing -p shared --yes
+$ seal module move app::billing app::payments -p shared --yes
+```
+
+`list` reports every local module, its files, targets, and API visibility;
+`--target` restricts the report to files compiled by that target. `show` adds
+imports, public items, and the modules that consume the module. `graph` prints
+the module import graph in `ascii`, `dot`, `mermaid`, or JSON; `--package` and
+`--target` filter it. `check` reports missing exposed modules, source files that
+no target compiles, and imports that name neither a local module nor a
+dependency alias. `explain` resolves a module or a dependency alias and prints
+the same facts.
+
+Creation and editing are explicit and transactional. `new` creates the file
+with its `module` declaration and wires it into the selected target; generated
+files never overwrite an existing path. `--public` adds the module to
+`[package.api]`; `--test` creates an integration test and requires a library
+target and `--public`. `add` registers an existing file, using
+`target.extra-sources` when the target has an explicit source set. `expose`
+changes the public API. `move` rewrites module declarations, local imports, and
+the API list while preserving the file path. Every mutating command accepts
+`--dry-run`; `add`, `expose`, and `move` require `--yes` before writing.
 
 ## Documentation and API
 
@@ -394,9 +434,11 @@ $ seal config --json
 $ seal watch --action test --filter parser
 $ seal watch --once --action check
 $ seal completions bash > seal.bash
-$ seal completions zsh -o _seal
+$ seal completions zsh -o ~/.zfunc/_seal
 $ seal completions fish
+$ seal completions elvish
 $ seal completions powershell
+$ seal completions zsh --static -o _seal-static
 $ seal man -o seal.1
 $ seal lint --deny unused_import
 $ seal lint --deny deprecated
@@ -426,9 +468,28 @@ cache hit. The terminal is cleared before each run when stdout is a terminal;
 testable form. Polling avoids a platform-specific notification dependency and
 never rebuilds in a loop. Ctrl-C clears the terminal status and exits `130`.
 
-`completions` generates bash, zsh, fish, or PowerShell scripts from the same
-clap metadata as the parser. `man` renders a troff page with every command and
-global option. Both write to stdout unless `-o/--output` names a file.
+`completions` supports bash, zsh, fish, Elvish, and PowerShell. The default
+output is a dynamic hook generated from the same clap metadata as the parser:
+the shell calls the installed `seal` binary, so nested subcommands, aliases,
+positional arguments, flags, value enums, and project-specific package, target,
+and module names stay current without regenerating a separate command list.
+For example, install zsh completions with:
+
+```zsh
+mkdir -p ~/.zfunc
+seal completions zsh -o ~/.zfunc/_seal
+fpath=(~/.zfunc $fpath)
+autoload -Uz compinit
+compinit
+```
+
+Bash can use `source <(seal completions bash)`, fish can use
+`seal completions fish | source`, and PowerShell can dot-source the generated
+script. Elvish uses `eval (seal completions elvish | slurp)`. `--static` emits
+a standalone clap-complete script that does not call the binary; it is useful
+for packaging and restricted shells, but project-specific names are then
+limited to static values. `man` renders a troff page with every command and
+global option. Both commands write to stdout unless `-o/--output` names a file.
 
 `lint` applies the compiler's warning policy instead of reimplementing lint in
 the CLI. The stable individual names are `unused_import` and `deprecated`;

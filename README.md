@@ -218,7 +218,7 @@ seal doc [-p PACKAGE] [--format html|json] [--serve]
 seal api [-p PACKAGE] [--json]
 seal semver-check <VERSION|FILE>
 seal task <NAME>
-seal tree | why | graph <KIND> | affected [--run]
+seal tree | why | graph <KIND> | module <COMMAND> | affected [--run]
 seal add | remove | update | vendor | audit | sbom | search | info
 seal publish | yank | owner | login | logout
 seal target list|add|info

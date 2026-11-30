@@ -314,7 +314,12 @@ fn validate(manifest: &Manifest, index: &KeyIndex) -> ManifestResult<()> {
         if let Some(entry) = &target.entry {
             validate_entry_path(entry, index, &format!("{path}.entry"))?;
         }
-        for source in target.sources.iter().chain(&target.include) {
+        for source in target
+            .sources
+            .iter()
+            .chain(&target.extra_sources)
+            .chain(&target.include)
+        {
             validate_glob(source, index, &format!("{path}.sources"))?;
         }
         if let Some(reused) = &target.reuse {
@@ -842,6 +847,7 @@ fn unknown_keys(document: &Table) -> Vec<ManifestWarning> {
                         "kind",
                         "entry",
                         "sources",
+                        "extra-sources",
                         "include",
                         "reuse",
                         "required-features",

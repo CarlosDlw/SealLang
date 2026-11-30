@@ -364,18 +364,86 @@ fn watch_once_runs_the_requested_command_without_looping() {
 
 #[test]
 fn completions_and_the_manual_are_generated_for_every_shell() {
-    for shell in ["bash", "zsh", "fish", "powershell"] {
+    for shell in ["bash", "zsh", "fish", "elvish", "powershell"] {
         let completions = output(seal().arg("completions").arg(shell));
         assert_success(&completions);
         let text = String::from_utf8_lossy(&completions.stdout);
+        assert!(text.contains("COMPLETE"), "{shell}: {text}");
+        assert!(text.contains("seal"), "{shell}: {text}");
+
+        let static_completions = output(seal().arg("completions").arg(shell).arg("--static"));
+        assert_success(&static_completions);
+        let text = String::from_utf8_lossy(&static_completions.stdout);
         assert!(text.contains("test"), "{shell}: {text}");
         assert!(text.contains("bench"), "{shell}: {text}");
+        assert!(text.contains("module"), "{shell}: {text}");
+        assert!(text.contains("package"), "{shell}: {text}");
     }
     let man = output(seal().arg("man"));
     assert_success(&man);
     let text = String::from_utf8_lossy(&man.stdout);
     assert!(text.contains(".SH COMMANDS"), "{text}");
     assert!(text.contains("test"), "{text}");
+}
+
+#[test]
+fn dynamic_completion_resolves_nested_commands_and_project_values() {
+    let fixture = fixture("completion-dynamic");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &fixture.root.join("src/main.sl"),
+        "func main() -> i32 { 0 }\n",
+    );
+    write(
+        &fixture.root.join("src/app/billing.sl"),
+        "module app::billing;\n",
+    );
+    let nested = output(
+        seal()
+            .env("COMPLETE", "zsh")
+            .env("_CLAP_COMPLETE_INDEX", "1")
+            .args(["--", "seal", "mod"])
+            .current_dir(&fixture.root),
+    );
+    assert_success(&nested);
+    assert!(String::from_utf8_lossy(&nested.stdout).contains("module:Inspect"));
+
+    let package = output(
+        seal()
+            .env("COMPLETE", "zsh")
+            .env("_CLAP_COMPLETE_INDEX", "3")
+            .args(["--", "seal", "build", "--package", ""])
+            .current_dir(&fixture.root),
+    );
+    assert_success(&package);
+    assert!(String::from_utf8_lossy(&package.stdout).contains("demo"));
+
+    let binary = output(
+        seal()
+            .env("COMPLETE", "zsh")
+            .env("_CLAP_COMPLETE_INDEX", "3")
+            .args(["--", "seal", "run", "--bin", ""])
+            .current_dir(&fixture.root),
+    );
+    assert_success(&binary);
+    assert!(String::from_utf8_lossy(&binary.stdout).contains("demo"));
+
+    let module = output(
+        seal()
+            .env("COMPLETE", "zsh")
+            .env("_CLAP_COMPLETE_INDEX", "3")
+            .args(["--", "seal", "module", "show", "app"])
+            .current_dir(&fixture.root),
+    );
+    assert_success(&module);
+    assert!(
+        String::from_utf8_lossy(&module.stdout).contains("app\\:\\:billing"),
+        "{}",
+        String::from_utf8_lossy(&module.stdout)
+    );
 }
 
 #[test]

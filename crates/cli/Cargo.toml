@@ -22,13 +22,16 @@ seal-cas.workspace = true
 seal-diagnostics.workspace = true
 seal-doc.workspace = true
 seal-driver.workspace = true
+seal-lexer.workspace = true
 seal-manifest.workspace = true
 seal-plan.workspace = true
 seal-project.workspace = true
 seal-remote.workspace = true
 seal-registry.workspace = true
 seal-sandbox.workspace = true
+seal-span.workspace = true
 seal-stdlib.workspace = true
+seal-symbol.workspace = true
 seal-target.workspace = true
 seal-test.workspace = true
 seal-toolchain.workspace = true
@@ -39,6 +42,7 @@ serde_json.workspace = true
 toml_edit.workspace = true
 time.workspace = true
 toml.workspace = true
+clap_complete.workspace = true
 
 [dev-dependencies]
 seal-fs.workspace = true

@@ -95,7 +95,7 @@ impl Target {
             })
     }
 
-    /// Returns whether the target produces an executable.
+    /// Returns whether the target produces an executable artifact.
     pub fn is_executable(&self) -> bool {
         matches!(
             self.kind,
@@ -104,6 +104,18 @@ impl Target {
                 | TargetKind::Bench
                 | TargetKind::Example
                 | TargetKind::Generator
+        )
+    }
+
+    /// Returns whether the target is a program a user can run directly.
+    ///
+    /// Tests and benchmarks are executable harnesses, but they are not
+    /// programs: `seal run` must not select them by default just because a
+    /// package also has a test target.
+    pub fn is_runnable(&self) -> bool {
+        matches!(
+            self.kind,
+            TargetKind::Bin | TargetKind::Example | TargetKind::Generator
         )
     }
 }
@@ -331,9 +343,26 @@ impl Project {
         if self.packages.len() == 1 {
             return Ok(0);
         }
-        Err(ProjectError::manifest(
-            "the project has several packages; select one with `-p <PACKAGE>` or `--workspace`",
-        ))
+        let names: Vec<&str> = {
+            let mut names: Vec<&str> = self
+                .packages
+                .iter()
+                .filter(|package| matches!(package.source, PackageSource::Path))
+                .map(|package| package.name.as_str())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            names
+        };
+        Err(ProjectError::manifest(if names.is_empty() {
+            "the project has several packages; select one with `-p <PACKAGE>` or `--workspace`"
+                .to_owned()
+        } else {
+            format!(
+                "the project has several packages ({}); select one with `-p <PACKAGE>` or `--workspace`",
+                names.join(", ")
+            )
+        }))
     }
 
     /// Builds a deterministic graph projection of the project.

@@ -66,11 +66,11 @@ pub(crate) fn run(cli: &Cli, root: &std::path::Path, args: &RunArgs) -> ExitCode
         .package(job.package)
         .target(&job.target)
         .expect("selection returns existing targets");
-    if !target.is_executable() {
+    if !target.is_runnable() {
         return ui::error(
             "E8103",
             &format!(
-                "the target `{}` does not produce an executable",
+                "the target `{}` is not a runnable program; select a bin, example, or generator",
                 target.name
             ),
         );
