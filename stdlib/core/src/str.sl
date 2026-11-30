@@ -1,6 +1,7 @@
 module str;
 
 use option::Option;
+use result::Result;
 
 /// Borrowed Unicode text. A `str` value is reached through `*str`, a fat pointer
 /// carrying the data address and the exact byte length.
@@ -71,16 +72,121 @@ func view_between(text: *str, start: usize, end: usize) -> *str {
   text.slice(start, end)
 }
 
+/// The position and length of the first invalid UTF-8 sequence.
+///
+/// `valid_up_to` is the byte index where the invalid sequence starts; every
+/// byte before it is valid UTF-8. `error_len` is the number of bytes that form
+/// the invalid sequence, or `Option::None` when the input ended before a
+/// sequence was complete.
+public struct Utf8Error {
+  valid_up_to: usize,
+  error_len: usize,
+}
+
+impl Copy for Utf8Error {}
+
+impl Utf8Error {
+  /// Returns the byte index of the first invalid sequence.
+  public func valid_up_to(self: Utf8Error) -> usize {
+    self.valid_up_to
+  }
+
+  /// Returns the invalid sequence length, or `Option::None` for a sequence
+  /// truncated by the end of the input.
+  public func error_len(self: Utf8Error) -> Option<usize> {
+    if self.error_len == max_usize() {
+      Option::None
+    } else {
+      Option::Some(self.error_len)
+    }
+  }
+}
+
+/// Builds a view from bytes after validating the complete UTF-8 encoding.
+///
+/// Returns `Utf8Error` with the first invalid position when the input is
+/// malformed. The view borrows `bytes`; its loan keeps the byte storage alive
+/// for every use.
+public func from_utf8_checked(bytes: *[u8]) -> Result<*str, Utf8Error> {
+  let len = bytes.len();
+  let mut index: usize = 0;
+
+  while index < len {
+    let lead = bytes[index];
+
+    if lead < 0x80 {
+      index += 1;
+    } else if lead >= 0xc2 && lead <= 0xdf {
+      if len - index < 2 {
+        return Result::Err(incomplete_utf8(index));
+      }
+      if !is_continuation(bytes[index + 1]) {
+        return Result::Err(invalid_utf8(index, 1));
+      }
+      index += 2;
+    } else if lead >= 0xe0 && lead <= 0xef {
+      if len - index < 3 {
+        return Result::Err(incomplete_utf8(index));
+      }
+      let second = bytes[index + 1];
+      let third = bytes[index + 2];
+      let second_ok = if lead == 0xe0 {
+        second >= 0xa0 && second <= 0xbf
+      } else if lead == 0xed {
+        second >= 0x80 && second <= 0x9f
+      } else {
+        is_continuation(second)
+      };
+      if !second_ok {
+        return Result::Err(invalid_utf8(index, 1));
+      }
+      if !is_continuation(third) {
+        return Result::Err(invalid_utf8(index, 2));
+      }
+      index += 3;
+    } else if lead >= 0xf0 && lead <= 0xf4 {
+      if len - index < 4 {
+        return Result::Err(incomplete_utf8(index));
+      }
+      let second = bytes[index + 1];
+      let third = bytes[index + 2];
+      let fourth = bytes[index + 3];
+      let second_ok = if lead == 0xf0 {
+        second >= 0x90 && second <= 0xbf
+      } else if lead == 0xf4 {
+        second >= 0x80 && second <= 0x8f
+      } else {
+        is_continuation(second)
+      };
+      if !second_ok {
+        return Result::Err(invalid_utf8(index, 1));
+      }
+      if !is_continuation(third) {
+        return Result::Err(invalid_utf8(index, 2));
+      }
+      if !is_continuation(fourth) {
+        return Result::Err(invalid_utf8(index, 3));
+      }
+      index += 4;
+    } else {
+      return Result::Err(invalid_utf8(index, 1));
+    }
+  }
+
+  Result::Ok(unsafe { bytes.as_str_unchecked() })
+}
+
 /// Builds a string view from bytes after validating the complete UTF-8
 /// encoding. Returns `Option::None` for malformed input and never allocates.
 ///
 /// The view borrows `bytes`; its loan keeps the byte storage alive for every
-/// use.
+/// use. Use [`from_utf8_checked`](from_utf8_checked) when the error position is
+/// needed.
 public func from_utf8(bytes: *[u8]) -> Option<*str> {
-  if !is_valid_utf8(bytes) {
-    return Option::None;
+  match from_utf8_checked(bytes) {
+    Result::Ok(view) => Option::Some(view),
+    Result::Err(_) => Option::None,
   }
-  Option::Some(unsafe { bytes.as_str_unchecked() })
 }
 
 /// Builds a string view from bytes without validating them.
@@ -98,67 +204,17 @@ func is_continuation(byte: u8) -> bool {
   byte >= 0x80 && byte <= 0xbf
 }
 
-/// Validates the complete UTF-8 encoding of `bytes` in O(n) time.
-///
-/// The validator rejects lone continuation bytes, truncated sequences, overlong
-/// encodings, surrogates, and scalar values above `U+10FFFF`. It reads only
-/// indices proven to be inside the slice.
-func is_valid_utf8(bytes: *[u8]) -> bool {
-  let len = bytes.len();
-  let mut index: usize = 0;
+/// Returns the largest `usize`, used as the sentinel for a truncated sequence.
+func max_usize() -> usize {
+  0usize.wrapping_sub(1)
+}
 
-  while index < len {
-    let lead = bytes[index];
+/// Builds an error for a sequence cut off by the end of the input.
+func incomplete_utf8(index: usize) -> Utf8Error {
+  Utf8Error { valid_up_to: index, error_len: max_usize() }
+}
 
-    if lead < 0x80 {
-      index += 1;
-    } else if lead >= 0xc2 && lead <= 0xdf {
-      if len - index < 2 {
-        return false;
-      }
-      if !is_continuation(bytes[index + 1]) {
-        return false;
-      }
-      index += 2;
-    } else if lead >= 0xe0 && lead <= 0xef {
-      if len - index < 3 {
-        return false;
-      }
-      let second = bytes[index + 1];
-      let third = bytes[index + 2];
-      let second_ok = if lead == 0xe0 {
-        second >= 0xa0 && second <= 0xbf
-      } else if lead == 0xed {
-        second >= 0x80 && second <= 0x9f
-      } else {
-        is_continuation(second)
-      };
-      if !second_ok || !is_continuation(third) {
-        return false;
-      }
-      index += 3;
-    } else if lead >= 0xf0 && lead <= 0xf4 {
-      if len - index < 4 {
-        return false;
-      }
-      let second = bytes[index + 1];
-      let third = bytes[index + 2];
-      let fourth = bytes[index + 3];
-      let second_ok = if lead == 0xf0 {
-        second >= 0x90 && second <= 0xbf
-      } else if lead == 0xf4 {
-        second >= 0x80 && second <= 0x8f
-      } else {
-        is_continuation(second)
-      };
-      if !second_ok || !is_continuation(third) || !is_continuation(fourth) {
-        return false;
-      }
-      index += 4;
-    } else {
-      return false;
-    }
-  }
-
-  true
+/// Builds an error for a malformed sequence of `length` bytes.
+func invalid_utf8(index: usize, length: usize) -> Utf8Error {
+  Utf8Error { valid_up_to: index, error_len: length }
 }

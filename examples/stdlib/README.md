@@ -1,8 +1,8 @@
 # Standard library
 
 This project selects `stdlib = "std"`. The `std` prelude puts `Default`,
-`Option`, and `Result` in scope without an import, while enum variants remain
-qualified:
+`Option`, `Result`, `Vec`, and `String` in scope without an import, while enum
+variants remain qualified:
 
 ```seal
 func option_or(value: Option<i32>, fallback: i32) -> i32 {
@@ -45,6 +45,14 @@ visits Unicode scalar values; `text.bytes()` visits the exact UTF-8 bytes; and
 worst-case `O(n + m)` bound, and `split`, `split_once`, `lines`,
 `split_whitespace`, `trim`, `trim_start`, and `trim_end` are built on the same
 borrowed views. `eq_ignore_ascii_case` folds only ASCII letters.
+
+`std::string::String<A = Global>` is the owned, growable counterpart. It keeps
+a `Vec<u8, A>` valid UTF-8, constructs from `*str` or a validated `Vec<u8, A>`,
+and exposes `Deref<Target = str>` for read-only string methods. `push`, `pop`,
+`insert`, `remove`, `truncate`, `clear`, and `split_off` preserve scalar
+boundaries; `from_utf8` reports the first invalid position and returns the
+original vector for repair. The `String` in the prelude is the default
+`String<Global>`.
 
 ## Memory utilities
 
@@ -124,6 +132,8 @@ splitting, Unicode whitespace trimming, ASCII case comparison, `mem` utilities,
 `NonNull` construction and views, allocation layout validation, raw allocation
 and reallocation, the `Allocator` contract, the `Global` backend, the
 `TestAllocator` backend, `RawBuffer` ownership, `Box` views and ownership paths,
-and drop behavior. The CLI integration
+and drop behavior. `tests/string.sl` covers the owned `String` surface,
+including UTF-8 error positions, scalar encoding and decoding, `Deref`, custom
+allocator accounting, and deterministic allocation failure. The CLI integration
 tests also assert that each extractor panics with its documented message and
 status `101`.

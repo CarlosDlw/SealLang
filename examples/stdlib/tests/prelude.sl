@@ -30,3 +30,11 @@ test func vec_is_in_the_std_prelude() {
   assert_eq(values.len(), 1);
   assert_eq(values[0], 41);
 }
+
+test func string_is_in_the_std_prelude() {
+  let mut text = String::new();
+  text.push_str("seal");
+  assert(text.as_str() == "seal");
+  assert_eq(text.len(), 4);
+  assert(text.contains("sea"));
+}

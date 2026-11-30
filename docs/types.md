@@ -542,22 +542,28 @@ piece at each end, so splitting an empty string on `""` yields two empty pieces.
 empty line for a trailing newline. `split_whitespace` uses the Unicode
 `White_Space` property and never yields empty items.
 
-`from_utf8(*[u8]) -> Option<*str>` is the safe constructor: it validates the
-complete encoding, rejects lone continuation bytes, truncated sequences,
-overlong encodings, surrogates, and values above `U+10FFFF`, and returns a view
-whose loan keeps the bytes alive. The unsafe function
+`from_utf8_checked(*[u8]) -> Result<*str, Utf8Error>` validates the complete
+encoding and reports the first invalid position. `Utf8Error::valid_up_to()` is
+the byte index where the invalid sequence starts, and `Utf8Error::error_len()`
+is `Option<usize>`: the malformed prefix length, or `None` when the input ended
+before the sequence was complete. The validator rejects lone continuation
+bytes, truncated sequences, overlong encodings, surrogates, and values above
+`U+10FFFF`. `from_utf8(*[u8]) -> Option<*str>` is the `Option`-returning wrapper
+and returns a view whose loan keeps the bytes alive. The unsafe function
 `from_utf8_unchecked(*[u8]) -> *str` skips validation and is valid only when the
 caller has already established UTF-8; it still returns a borrowing view. `*[u8].as_str_unchecked()` is the
 underlying unsafe intrinsic. The raw-pointer operation `*raw [u8].as_str()` is
 different: it produces a `*raw str` with no checked loan, and it also trusts the
-caller's UTF-8 promise. Safe code should use `from_utf8`.
+caller's UTF-8 promise. Safe code should use `from_utf8` or
+`from_utf8_checked`.
 
-No method on `str` allocates, formats, or copies the text. An owning `String`
-can be added later without changing `str`'s layout or safety contract: it will
-need an owning buffer, an allocator API, and a loan-preserving `String::as_str`.
-`str` itself has no `Deref` target; a future owning `String` can implement
-`Deref<Target = str>` so a `*String` coerces to a `*str`, and still expose
-`as_str()` as the explicit accessor.
+No method on `str` allocates, formats, or copies the text. The owning string is
+`std::string::String<A = Global>`, which stores a `Vec<u8, A>` and keeps it
+valid UTF-8. It implements `Deref<Target = str>` for read-only `str` methods and
+provides `as_str()` as the explicit borrowing accessor. The field is private, so
+safe mutation goes through `String` methods; `as_mut_vec` is the unsafe escape
+hatch. See [`language/stdlib/string.md`](language/stdlib/string.md) for the full
+surface.
 
 ## References
 

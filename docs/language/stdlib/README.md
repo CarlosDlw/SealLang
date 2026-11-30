@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, and `std::vec` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::vec`, and `std::string` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -37,6 +37,7 @@ the compiler.
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
 | [`vec.md`](vec.md) | The growable `Vec<T, A = Global>`: construction (including `vec!`), capacity, mutation, views, iteration, drops, zero-sized elements, allocators, raw parts, and failure behavior |
+| [`string.md`](string.md) | The owned `String<A = Global>`: construction, UTF-8 validation and recovery, views, capacity, mutation, splitting, `Deref<Target = str>`, allocators, and failure behavior |
 
 ## Macros
 
@@ -109,6 +110,8 @@ std::vec::TryReserveError
 std::vec::Iter
 std::vec::IterMut
 std::vec::IntoIter
+std::string::String
+std::string::FromUtf8Error
 ```
 
 The prelude aliases are canonical too:
@@ -129,6 +132,7 @@ std::prelude::None
 std::prelude::Ok
 std::prelude::Err
 std::prelude::Vec
+std::prelude::String
 ```
 
 A value of `core::option::Option<i32>` can be returned as
@@ -150,9 +154,11 @@ produces the usual unused-import warning.
 
 `core::prelude` re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`,
 and `Err`. `std::prelude` re-exports the same seven names through `core` and
-adds `Vec` from `std::vec`. `NonNull` and `Box` are not prelude names; import
-them from `std::ptr` and `std::boxed`. A package with `implicit-prelude = true` (the default) can
-therefore write those names without an import in both `std` and `core` modes:
+adds `Vec` from `std::vec` and `String` from `std::string`. `NonNull` and `Box`
+are not prelude names; import them from `std::ptr` and `std::boxed`. A package
+with `implicit-prelude = true` (the default) can therefore write the core names
+without an import in both `std` and `core` modes, and the hosted-only `Vec`,
+`String`, and `vec!` names in `std` mode:
 
 ```seal
 func main() -> i32 {
@@ -195,10 +201,11 @@ public use core::option::Option::{Some, None};
 public use core::result::Result;
 public use core::result::Result::{Ok, Err};
 public use vec::Vec;
+public use string::String;
 ```
 
-The root does not re-export `alloc`, `boxed`, or `vec`; those are hosted
-modules provided by their own source files. This keeps one definition of `Default`,
+The root does not re-export `alloc`, `boxed`, `vec`, or `string`; those are
+hosted modules provided by their own source files. This keeps one definition of `Default`,
 `Option`, and `Result` in the program, whether a file reaches them through
 `core`, `std`, or the prelude. It also keeps
 the bootstrap honest: `core` and `std` select `stdlib = "none"` and
@@ -226,6 +233,9 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
   and zero-size attempts.
 - [`examples/stdlib/tests/vec.sl`](../../../examples/stdlib/tests/vec.sl) covers
   the growable `Vec` surface, allocator accounting, iterators, and drops.
+- [`examples/stdlib/tests/string.sl`](../../../examples/stdlib/tests/string.sl)
+  covers the owned `String` surface, UTF-8 errors, allocator accounting, and
+  allocation failure.
 - [`examples/068_box.sl`](../../../examples/068_box.sl) exercises the owned
   sized `Box` surface, default and custom allocators, safe views, extraction,
   drop order, allocation failure, raw ownership, leak, zero-sized payloads, and
@@ -239,8 +249,8 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
   module glob, an enum glob, a local enum, and explicit shadowing.
 - [`examples/stdlib`](../../../examples/stdlib/) selects `std`, uses the hosted
   prelude, and exercises the `core::default`, `core::str`, `core::ptr`,
-  `core::mem`, `Default`, `Option`, and `Result` surfaces from its main program
-  and tests.
+  `core::mem`, `Default`, `Option`, `Result`, `Vec`, and `String` surfaces from
+  its main program and tests.
 - [`examples/core-only`](../../../examples/core-only/) selects `core` and uses
   the same names without the hosted package.
 

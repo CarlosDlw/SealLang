@@ -793,8 +793,8 @@ surface: writes require raw operations and must preserve the UTF-8 invariant.
 This is the growth hook for typed containers. `std::boxed::Box<T: ?Sized, A = Global>`
 keeps its allocation private and exposes `as_ref`/`as_mut` as safe methods that
 call `owned_view` internally; `std::vec::Vec<T, A = Global>` follows with
-`as_slice` and `as_mut_slice`, and a future `String` can expose `as_str`. A
-`dyn Trait` view reuses the same owner loan and two-word
+`as_slice` and `as_mut_slice`, and `std::string::String<A = Global>` exposes
+`as_str` and `as_bytes`. A `dyn Trait` view reuses the same owner loan and two-word
 representation without adding a second reference model or an unchecked cast to
 safe code.
 

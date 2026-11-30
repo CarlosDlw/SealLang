@@ -77,8 +77,9 @@ unsized value: it dispatches through `Allocator`, stores the backend with the
 pointer, derives an unsized layout from pointer metadata, and uses `owned_view`
 for `as_ref`/`as_mut`, so safe callers never reconstruct a typed view. The
 growable `std::vec::Vec<T, A = Global>` is the owned sequence built on the same
-allocator and view primitives; `String` remains a separate future owner. See
-[`boxed.md`](boxed.md) and [`vec.md`](vec.md) for the owning contracts.
+allocator and view primitives, and `std::string::String<A = Global>` is the
+owned UTF-8 string built on that vector. See [`boxed.md`](boxed.md),
+[`vec.md`](vec.md), and [`string.md`](string.md) for the owning contracts.
 
 ### `Layout` reference
 

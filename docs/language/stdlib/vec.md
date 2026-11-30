@@ -296,7 +296,7 @@ explicitly drops values before panicking.
 
 - `Vec` has no `Clone`, `PartialEq`, `Ord`, `Hash`, `Display`, `Debug`, `Extend`,
   or `FromIterator` implementation. Those protocols are not shipped yet.
-- There is no `String` owner and no `Vec`-backed string constructor.
+- The owned UTF-8 string is `std::string::String<A = Global>`, which stores a `Vec<u8, A>`; see [`string.md`](string.md).
 - There is no `drain`, `splice`, `windows`, or `chunks` iterator.
 - `IntoIter` is a cursor over one vector. It does not implement `DoubleEndedIterator`
   or `ExactSizeIterator` because those protocols are not part of the language.

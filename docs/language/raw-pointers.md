@@ -1161,9 +1161,8 @@ in this chapter.
 `owned_view` is the compiler-side growth hook for typed containers.
 `std::boxed::Box<T, A = Global>` stores a non-null raw pointer and exposes
 `as_ref` and `as_mut` as safe methods whose returned reference borrows the box;
-`std::vec::Vec<T, A = Global>` follows the same shape with `as_slice` and
-`as_mut_slice`, and a future `String` can expose `as_str`.
-Each wrapper calls `owned_view` internally and keeps its allocation or UTF-8
+`std::vec::Vec<T, A = Global>` follows the same shape with `as_slice` and `as_mut_slice`, and `std::string::String<A = Global>` exposes
+`as_str` and `as_bytes`. Each wrapper calls `owned_view` internally and keeps its allocation or UTF-8
 invariant private, so safe callers never reconstruct a view themselves. The same
 MIR rvalue and loan model supports an owned view of `dyn Trait` by copying the
 source's vtable word, without changing the representation of references or

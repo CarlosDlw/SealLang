@@ -1120,8 +1120,8 @@ view itself is checked.
 - **Cost and growth.** The primitive adds no runtime allocation, check, or
 metadata rebuild. `std::boxed::Box<T: ?Sized, A = Global>` wraps it behind safe
 `as_ref`/`as_mut` methods; `std::vec::Vec<T, A = Global>` uses the same loan
-through `as_slice`/`as_mut_slice`, and a future `String` or `dyn Trait` pointee
-reuses the same codegen model.
+through `as_slice`/`as_mut_slice`, `std::string::String<A = Global>` through
+`as_str`/`as_bytes`, and a `dyn Trait` pointee reuses the same codegen model.
 
 ## C interoperability
 

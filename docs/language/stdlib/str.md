@@ -45,10 +45,13 @@ used. No cursor allocates, and advancing one reads only bytes inside the
 string: the byte cursor is O(1), and the scalar cursors decode the next UTF-8
 scalar at the current boundary.
 
-`from_utf8(*[u8]) -> Option<*str>` validates external bytes in place and returns
-a borrowing view; `from_utf8_unchecked` is an `unsafe func` for bytes the caller
-already validated. Neither constructor allocates. The full byte-index,
+`from_utf8_checked(*[u8]) -> Result<*str, Utf8Error>` validates external bytes
+in place and reports the first invalid position through `valid_up_to` and
+`error_len`; `from_utf8(*[u8]) -> Option<*str>` is the `Option`-returning
+wrapper, and `from_utf8_unchecked` is an `unsafe func` for bytes the caller
+already validated. None of these constructors allocates. The full byte-index,
 panic-message, empty-pattern, and line-ending rules live in
 [`../../types.md#string-methods`](../../types.md#string-methods). The raw-pointer
 `as_str` reinterpretation and its distinction from the safe constructor are in
-[`../raw-pointers.md`](../raw-pointers.md#raw-string-pointers).
+[`../raw-pointers.md`](../raw-pointers.md#raw-string-pointers). The owned,
+growable counterpart is [`string.md`](string.md).

@@ -191,8 +191,9 @@ layout; its length comes from the metadata word, not from the allocation size.
   the coercion is concrete-to-trait-object only.
 - `new` is fallible. There is no infallible constructor with an OOM panic/abort
   policy.
-- `String` is a separate future owner; `Box` does not expose its growth API.
-  The growable `Vec<T, A = Global>` lives in [`vec.md`](vec.md).
+- `String` is the separate growable owner in [`string.md`](string.md); `Box`
+  does not expose its growth API. The growable `Vec<T, A = Global>` lives in
+  [`vec.md`](vec.md).
 
 [`examples/076_box_dst.sl`](../../../examples/076_box_dst.sl) is the runnable
 unsized tour. [`examples/068_box.sl`](../../../examples/068_box.sl) covers the
