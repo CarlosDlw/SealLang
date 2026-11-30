@@ -98,7 +98,7 @@ pub use semantic::{
     ExpansionFacts, ExpressionCategory, ExpressionFacts, FieldFacts, FileBodyDiagnostics,
     FileImports, FileSemantics, GenericArgumentFacts, HeaderDiagnostics, HeaderFacts, Import,
     Imported, ItemFacts, ItemKey, LayoutFacts, LocalBindingMode, LocalCaptureStorage, LocalFacts,
-    LocalKind, LocatedDiagnostic, MemberFacts, MemberKind, MethodFacts, ModuleFacts, ModuleRef,
-    ModuleScope, Namespace, Origin, PackageSemantics, ReturnFacts, ReturnKind, SemanticCache,
-    SemanticCacheStats, SemanticSnapshot, VariantFacts,
+    LocalKind, LocatedDiagnostic, MemberFacts, MemberKind, MemberParamFacts, MethodFacts,
+    ModuleFacts, ModuleRef, ModuleScope, Namespace, Origin, PackageSemantics, ReturnFacts,
+    ReturnKind, SemanticCache, SemanticCacheStats, SemanticSnapshot, VariantFacts,
 };

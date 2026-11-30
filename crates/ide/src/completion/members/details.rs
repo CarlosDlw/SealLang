@@ -1,0 +1,210 @@
+use std::collections::HashMap;
+
+use seal_ide_db::ItemFacts;
+use seal_methods::{MethodOwner, ParamKind, ReturnKind};
+
+use super::types::{is_integer, strip_references};
+
+/// Returns the substitution map for a declaration instantiation.
+pub(crate) fn substitution_map(item: &ItemFacts, display: &str) -> HashMap<String, String> {
+    let arguments = generic_arguments(display);
+    let mut map = HashMap::new();
+    for (parameter, argument) in item.generics.iter().zip(arguments) {
+        let name = parameter.split(':').next().unwrap_or(parameter).trim();
+        if !name.is_empty() && name != "Self" {
+            map.insert(name.to_owned(), argument);
+        }
+    }
+    map
+}
+
+/// Extracts top-level arguments from a rendered generic type.
+fn generic_arguments(display: &str) -> Vec<String> {
+    let Some(open) = display.find('<') else {
+        return Vec::new();
+    };
+    let inner = &display[open + 1..];
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, character) in inner.char_indices() {
+        match character {
+            '<' | '(' | '[' => depth += 1,
+            '>' if depth == 0 => {
+                let argument = inner[start..index].trim();
+                if !argument.is_empty() {
+                    args.push(argument.to_owned());
+                }
+                return args;
+            }
+            '>' | ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let argument = inner[start..index].trim();
+                if !argument.is_empty() {
+                    args.push(argument.to_owned());
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    Vec::new()
+}
+
+/// Replaces whole identifier tokens using `map`, skipping a member's own
+/// generic parameters.
+pub(crate) fn substitute_text(text: &str, map: &HashMap<String, String>, own: &[String]) -> String {
+    if map.is_empty() {
+        return text.to_owned();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut token = String::new();
+    let flush = |token: &mut String, output: &mut String| {
+        if token.is_empty() {
+            return;
+        }
+        if !own.iter().any(|name| name == token) {
+            if let Some(replacement) = map.get(token) {
+                output.push_str(replacement);
+                token.clear();
+                return;
+            }
+        }
+        output.push_str(token);
+        token.clear();
+    };
+    for character in text.chars() {
+        if seal_unicode::is_ident_continue(character) {
+            token.push(character);
+        } else {
+            flush(&mut token, &mut output);
+            output.push(character);
+        }
+    }
+    flush(&mut token, &mut output);
+    output
+}
+
+/// Returns the method catalog family of a rendered type, when it has one.
+pub(super) fn method_owner(display: &str) -> Option<MethodOwner> {
+    let ty = display.trim();
+    if ty.starts_with("*raw") {
+        return Some(MethodOwner::RawPtr);
+    }
+    let ty = strip_references(ty);
+    match ty {
+        "str" => Some(MethodOwner::Str),
+        "bool" => Some(MethodOwner::Bool),
+        "char" => Some(MethodOwner::Char),
+        _ if ty.starts_with('[') && ty.ends_with(']') => {
+            if ty.contains(';') {
+                Some(MethodOwner::Array)
+            } else {
+                Some(MethodOwner::Slice)
+            }
+        }
+        _ if is_integer(ty) => {
+            if ty.starts_with('i') || ty == "isize" {
+                Some(MethodOwner::Int)
+            } else {
+                Some(MethodOwner::Uint)
+            }
+        }
+        _ if ty == "f32" || ty == "f64" => Some(MethodOwner::Float),
+        _ => None,
+    }
+}
+
+/// Renders one intrinsic signature.
+pub(super) fn intrinsic_signature(
+    method: &seal_methods::MethodDef,
+    receiver: &str,
+    owner: MethodOwner,
+) -> String {
+    let parameters = method
+        .params
+        .iter()
+        .map(|parameter| param_name(*parameter, receiver, owner))
+        .collect::<Vec<_>>();
+    let ret = return_name(method.ret, receiver);
+    let ret = if ret == "()" {
+        String::new()
+    } else {
+        format!(" -> {ret}")
+    };
+    format!("func {}({}){ret}", method.name, parameters.join(", "))
+}
+
+fn param_name(parameter: ParamKind, receiver: &str, owner: MethodOwner) -> String {
+    match parameter {
+        ParamKind::SelfValue => receiver.to_owned(),
+        ParamKind::Element => match owner {
+            MethodOwner::Array | MethodOwner::Slice => element_type(receiver).to_owned(),
+            _ => receiver.to_owned(),
+        },
+        ParamKind::Usize => "usize".to_owned(),
+        ParamKind::I32 => "i32".to_owned(),
+        ParamKind::U32 => "u32".to_owned(),
+        ParamKind::Isize => "isize".to_owned(),
+        ParamKind::Pointer => format!("*raw {receiver}"),
+        ParamKind::Bool => "bool".to_owned(),
+    }
+}
+
+fn return_name(kind: ReturnKind, receiver: &str) -> String {
+    match kind {
+        ReturnKind::Same => receiver.to_owned(),
+        ReturnKind::Bool => "bool".to_owned(),
+        ReturnKind::Usize => "usize".to_owned(),
+        ReturnKind::I32 => "i32".to_owned(),
+        ReturnKind::U32 => "u32".to_owned(),
+        ReturnKind::Isize => "isize".to_owned(),
+        ReturnKind::Unit => "()".to_owned(),
+        ReturnKind::Pointer => format!("*raw {receiver}"),
+        ReturnKind::SlicePointer => format!("*raw {}", element_type(receiver)),
+        ReturnKind::StrPointer => "*raw str".to_owned(),
+        ReturnKind::StrReference => "*str".to_owned(),
+        ReturnKind::SliceReference => format!("*[{}]", element_type(receiver)),
+        ReturnKind::Char => "char".to_owned(),
+    }
+}
+
+/// Extracts the element type of an array or slice display.
+fn element_type(display: &str) -> &str {
+    let inner = display
+        .trim()
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(display);
+    inner
+        .split_once(';')
+        .map_or(inner, |(element, _)| element)
+        .trim()
+}
+
+/// Parses a tuple display into its top-level element types.
+pub(super) fn tuple_elements(display: &str) -> Option<Vec<String>> {
+    let inner = display.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let mut elements = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, character) in inner.char_indices() {
+        match character {
+            '(' | '[' | '<' => depth += 1,
+            ')' | ']' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let element = inner[start..index].trim();
+                if !element.is_empty() {
+                    elements.push(element.to_owned());
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        elements.push(tail.to_owned());
+    }
+    Some(elements)
+}

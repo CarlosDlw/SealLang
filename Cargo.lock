@@ -2052,6 +2052,7 @@ dependencies = [
  "seal-diagnostics",
  "seal-ide-db",
  "seal-lexer",
+ "seal-methods",
  "seal-span",
  "seal-symbol",
  "seal-unicode",

@@ -263,18 +263,7 @@ fn item_size(facts: &ItemFacts) -> usize {
             .iter()
             .map(|value| value.capacity())
             .sum::<usize>()
-        + facts
-            .members
-            .iter()
-            .map(|member| {
-                std::mem::size_of::<MemberFacts>()
-                    + member.name.capacity()
-                    + member.ty.as_ref().map_or(0, String::capacity)
-                    + member.signature.as_ref().map_or(0, String::capacity)
-                    + member.cfg.as_ref().map_or(0, String::capacity)
-                    + member.deprecation.as_ref().map_or(0, deprecation_size)
-            })
-            .sum::<usize>()
+        + facts.members.iter().map(member_size).sum::<usize>()
         + facts.cfg.as_ref().map_or(0, String::capacity)
         + facts.deprecation.as_ref().map_or(0, deprecation_size)
         + facts
@@ -282,6 +271,29 @@ fn item_size(facts: &ItemFacts) -> usize {
             .iter()
             .map(|value| value.capacity())
             .sum::<usize>()
+        + facts
+            .supertraits
+            .iter()
+            .map(|value| value.capacity())
+            .sum::<usize>()
+        + facts.deref_target.as_ref().map_or(0, String::capacity)
+}
+
+fn member_size(member: &MemberFacts) -> usize {
+    std::mem::size_of::<MemberFacts>()
+        + member.name.capacity()
+        + member.ty.as_ref().map_or(0, String::capacity)
+        + member.signature.as_ref().map_or(0, String::capacity)
+        + member.cfg.as_ref().map_or(0, String::capacity)
+        + member.deprecation.as_ref().map_or(0, deprecation_size)
+        + member.return_ty.as_ref().map_or(0, String::capacity)
+        + member
+            .params
+            .iter()
+            .map(|param| param.name.capacity() + param.ty.capacity())
+            .sum::<usize>()
+        + member.generics.iter().map(String::capacity).sum::<usize>()
+        + member.fields.iter().map(member_size).sum::<usize>()
 }
 
 fn deprecation_size(deprecation: &super::DeprecationFacts) -> usize {
@@ -449,6 +461,7 @@ mod tests {
                 range: TextRange::new(0, 1),
                 position: 0,
                 ty: Some(text.clone()),
+                ty_key: None,
                 declared: false,
                 kind: ReturnKind::Function,
                 generated: false,

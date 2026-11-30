@@ -279,11 +279,33 @@ fn an_item_prefix_offers_item_declarations() {
 
 #[test]
 fn a_parameter_list_offers_parameter_snippets() {
-    let result = at(r#"func main(<|>) {}
+    let result = at(r#"struct Point {}
+impl Point {
+  func shift(<|>) {}
+}
 "#);
     assert_eq!(find(&result, "self").kind, CompletionKind::Keyword);
     assert_eq!(find(&result, "name").kind, CompletionKind::Snippet);
+    assert!(
+        result
+            .items
+            .iter()
+            .any(|item| item.insert.text() == "self: *${1:Self}"),
+        "the shared receiver snippet is offered"
+    );
+    assert!(
+        result
+            .items
+            .iter()
+            .any(|item| item.insert.text() == "self: *mut ${1:Self}"),
+        "the exclusive receiver snippet is offered"
+    );
     assert!(!labels(&result).contains(&"len"));
+
+    let free = at(r#"func plain(<|>) {}
+"#);
+    assert!(!labels(&free).contains(&"self"));
+    assert_eq!(find(&free, "name").kind, CompletionKind::Snippet);
 }
 
 #[test]
@@ -521,7 +543,6 @@ fn unsupported_contexts_answer_an_empty_complete_list() {
         "func main() {\n  value.<|>\n}\n",
         "use app::<|>;\n",
         "@<|>\nfunc main() {}\n",
-        "func main() {\n  let <|>\n}\n",
         "func main() {\n  let value = Point { <|> };\n}\n",
         "func main() {\n  run!<|>\n}\n",
     ] {
@@ -533,6 +554,437 @@ fn unsupported_contexts_answer_an_empty_complete_list() {
         );
         assert!(!result.is_incomplete);
     }
+}
+
+#[test]
+fn a_struct_receiver_offers_its_fields_and_receiver_methods() {
+    let result = at(r#"struct Point {
+  x: i32,
+  y: i32,
+}
+impl Point {
+  func sum(self: *Point, delta: i32) -> i32 { (*self).x + delta }
+  func origin() -> i32 { 0 }
+}
+func main(point: *Point) {
+  point.<|>
+}
+"#);
+    assert_eq!(find(&result, "x").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "y").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "sum").kind, CompletionKind::Method);
+    assert!(
+        !labels(&result).contains(&"origin"),
+        "an associated function is not offered after `.`: {:?}",
+        labels(&result)
+    );
+    assert!(!labels(&result).contains(&"main"));
+    let field = find(&result, "x");
+    assert_eq!(field.insert.text(), "x: $0");
+    assert_eq!(field.detail.as_deref(), Some("x: i32"));
+    let method = find(&result, "sum");
+    assert!(
+        method
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("delta: i32")),
+        "the method signature is shown: {method:?}"
+    );
+    assert!(
+        index_of(&result, "x") < index_of(&result, "sum"),
+        "fields rank before methods"
+    );
+}
+
+#[test]
+fn a_generic_receiver_substitutes_its_arguments_but_not_the_members_own_generics() {
+    let result = at(r#"struct Pair<T, U> {
+  first: T,
+  second: U,
+}
+impl<T, U> Pair<T, U> {
+  func combine<V>(self: *Pair<T, U>, extra: V) -> Pair<U, T> {
+    Pair { first: (*self).first, second: (*self).second }
+  }
+}
+func main(pair: Pair<i32, bool>) {
+  pair.<|>
+}
+"#);
+    assert_eq!(find(&result, "first").detail.as_deref(), Some("first: i32"));
+    assert_eq!(
+        find(&result, "second").detail.as_deref(),
+        Some("second: bool")
+    );
+    let method = find(&result, "combine");
+    let detail = method.detail.as_deref().expect("the method has a detail");
+    assert!(detail.contains("extra: V"), "{detail}");
+    assert!(detail.contains("Pair<bool, i32>"), "{detail}");
+}
+
+#[test]
+fn tuple_receivers_offer_numeric_fields() {
+    let result = at(r#"func main(value: (i32, bool)) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&result, "0").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "1").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "1").detail.as_deref(), Some("1: bool"));
+}
+
+#[test]
+fn primitive_array_slice_string_and_raw_pointer_receivers_use_the_intrinsic_catalog() {
+    let array = at(r#"func main(value: [i32; 3]) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&array, "len").kind, CompletionKind::Method);
+    assert_eq!(find(&array, "reverse").kind, CompletionKind::Method);
+
+    let slice = at(r#"func main(value: *[i32]) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&slice, "is_empty").kind, CompletionKind::Method);
+
+    let text = at(r#"func main(value: *str) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&text, "len").origin, CompletionOrigin::Intrinsic);
+
+    let raw = at(r#"func main(value: *raw i32) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&raw, "add").kind, CompletionKind::Method);
+    assert!(
+        find(&raw, "add")
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.starts_with("unsafe")),
+        "an unsafe intrinsic keeps its contract"
+    );
+}
+
+#[test]
+fn a_call_result_and_a_deref_target_expose_their_members() {
+    let result = at(r#"struct Point {
+  x: i32,
+}
+impl Point {
+  func make() -> Point { Point { x: 1 } }
+}
+func main() {
+  Point::make().<|>
+}
+"#);
+    assert_eq!(find(&result, "x").kind, CompletionKind::Field);
+
+    let method = at(r#"struct Point {
+  x: i32,
+}
+impl Point {
+  func duplicate(self: *Point) -> Point { *self }
+}
+func main(point: *Point) {
+  point.duplicate().<|>
+}
+"#);
+    assert_eq!(find(&method, "x").kind, CompletionKind::Field);
+
+    let deref = at(r#"struct Content {
+  value: i32,
+}
+impl Content {
+  func read(self: *Content) -> i32 { (*self).value }
+}
+struct Wrapper {
+  content: Content,
+}
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+func main(wrapper: Wrapper) {
+  wrapper.<|>
+}
+"#);
+    assert_eq!(find(&deref, "content").kind, CompletionKind::Field);
+    assert_eq!(find(&deref, "read").kind, CompletionKind::Method);
+}
+
+#[test]
+fn a_trait_object_and_a_bounded_type_parameter_offer_their_bound_methods() {
+    let object = at(r#"trait Area {
+  func area(self: *Self) -> i32;
+}
+func main(shape: *dyn Area) {
+  shape.<|>
+}
+"#);
+    assert_eq!(find(&object, "area").kind, CompletionKind::Method);
+    assert!(!labels(&object).contains(&"len"));
+
+    let bounded = at(r#"trait Area {
+  func area(self: *Self) -> i32;
+}
+func read<T: Area>(value: *T) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&bounded, "area").kind, CompletionKind::Method);
+}
+
+#[test]
+fn a_trait_default_is_present_and_an_override_wins_once() {
+    let result = at(r#"trait Area {
+  func area(self: *Self) -> i32;
+  func twice(self: *Self) -> i32 { self.area() * 2 }
+  func name(self: *Self) -> i32 { 1 }
+}
+struct Square { side: i32 }
+impl Area for Square {
+  func area(self: *Square) -> i32 { (*self).side }
+  func name(self: *Square) -> i32 { 9 }
+}
+func main(square: Square) {
+  square.<|>
+}
+"#);
+    assert_eq!(find(&result, "twice").kind, CompletionKind::Method);
+    assert_eq!(
+        result
+            .items
+            .iter()
+            .filter(|item| item.label == "name")
+            .count(),
+        1,
+        "the override replaces the default: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
+fn associated_functions_and_types_follow_a_type_alias() {
+    let result = at(r#"struct Point { x: i32 }
+impl Point {
+  func origin() -> Point { Point { x: 0 } }
+  func get(self: *Point) -> i32 { (*self).x }
+}
+type Alias = Point;
+func main() {
+  Alias::<|>
+}
+"#);
+    assert_eq!(find(&result, "origin").kind, CompletionKind::Function);
+    assert!(!labels(&result).contains(&"get"));
+    assert!(!labels(&result).contains(&"x"));
+}
+
+#[test]
+fn a_struct_literal_offers_only_fields_not_already_written() {
+    let empty = at(r#"struct Point {
+  x: i32,
+  y: i32,
+}
+func main() {
+  let point = Point { <|> };
+}
+"#);
+    assert_eq!(find(&empty, "x").kind, CompletionKind::Field);
+    assert_eq!(find(&empty, "y").kind, CompletionKind::Field);
+    assert_eq!(find(&empty, "x").insert.text(), "x: $0");
+
+    let partial = at(r#"struct Point {
+  x: i32,
+  y: i32,
+}
+func main() {
+  let point = Point { x: 1, <|> };
+}
+"#);
+    assert!(!labels(&partial).contains(&"x"));
+    assert_eq!(find(&partial, "y").kind, CompletionKind::Field);
+}
+
+#[test]
+fn a_match_pattern_offers_the_scrutinee_variants() {
+    let result = at(r#"enum Shape {
+  Circle { radius: i32 },
+  Empty,
+}
+func main(shape: Shape) {
+  match shape {
+    <|>
+  }
+}
+"#);
+    assert_eq!(find(&result, "Circle").kind, CompletionKind::Variant);
+    assert_eq!(find(&result, "Empty").kind, CompletionKind::Variant);
+    assert_eq!(find(&result, "_").kind, CompletionKind::Keyword);
+    assert_eq!(find(&result, "true").kind, CompletionKind::Keyword);
+}
+
+#[test]
+fn a_variant_pattern_offers_its_unwritten_fields() {
+    let result = at(r#"enum Shape {
+  Circle { radius: i32, label: bool },
+  Empty,
+}
+func main(shape: Shape) {
+  match shape {
+    Shape::Circle { radius: 1, <|> } => {}
+    Shape::Empty => {}
+  }
+}
+"#);
+    assert!(!labels(&result).contains(&"radius"));
+    assert_eq!(find(&result, "label").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "label").insert.text(), "label: $0");
+}
+
+#[test]
+fn if_let_and_while_let_patterns_offer_the_scrutinee_variants() {
+    for source in [
+        r#"enum Shape { Circle, Empty }
+func main(shape: Shape) {
+  if let <|> = shape {}
+}
+"#,
+        r#"enum Shape { Circle, Empty }
+func main(shape: Shape) {
+  while let <|> = shape {}
+}
+"#,
+    ] {
+        let result = at(source);
+        assert!(
+            labels(&result).contains(&"Circle") && labels(&result).contains(&"Empty"),
+            "the variants are offered: {:?}",
+            labels(&result)
+        );
+    }
+}
+
+#[test]
+fn a_let_offers_only_the_irrefutable_patterns() {
+    let result = at(r#"func main() {
+  let <|> = true;
+}
+"#);
+    assert!(labels(&result).contains(&"_"));
+    assert!(labels(&result).contains(&"true"));
+    assert!(labels(&result).contains(&"false"));
+}
+
+#[test]
+fn a_tuple_variant_is_offered_in_a_pattern() {
+    let result = at(r#"enum Shape {
+  Circle(i32),
+  Empty,
+}
+func main(shape: Shape) {
+  match shape {
+    <|>
+  }
+}
+"#);
+    assert_eq!(find(&result, "Circle").kind, CompletionKind::Variant);
+    assert_eq!(find(&result, "Empty").kind, CompletionKind::Variant);
+}
+
+#[test]
+fn a_variant_literal_offers_its_unwritten_fields() {
+    let result = at(r#"enum Shape {
+  Circle { radius: i32, label: bool },
+  Empty,
+}
+func main() {
+  let shape = Shape::Circle { radius: 1, <|> };
+}
+"#);
+    assert!(!labels(&result).contains(&"radius"));
+    assert_eq!(find(&result, "label").kind, CompletionKind::Field);
+}
+
+#[test]
+fn every_scalar_family_uses_the_intrinsic_catalog() {
+    for ty in [
+        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+        "f32", "f64", "bool", "char",
+    ] {
+        let source = format!("func main(value: {ty}) {{\n  value.<|>\n}}\n");
+        let result = at(&source);
+        assert!(
+            result
+                .items
+                .iter()
+                .any(|item| item.kind == CompletionKind::Method),
+            "{ty} has intrinsic methods: {:?}",
+            labels(&result)
+        );
+    }
+}
+
+#[test]
+fn a_private_member_from_another_module_is_absent() {
+    let (main_text, offset) = split(
+        r#"module app;
+use other::Point;
+func main(point: Point) {
+  point.<|>
+}
+"#,
+    );
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let main = open(&mut host, "/ws/main.sl", &main_text);
+    let other = open(
+        &mut host,
+        "/ws/other.sl",
+        "module other;\npublic struct Point {\n  public x: i32,\n  internal y: i32,\n  secret: i32,\n}\npublic trait Area { func area(self: *Self) -> i32; }\nimpl Area for Point { func area(self: *Point) -> i32 { (*self).x } }\n",
+    );
+    host.set_project(Project {
+        packages: vec![package("app", &[main, other])],
+        primary: 0,
+    })
+    .expect("the project is valid");
+    let result = host
+        .snapshot()
+        .completion(
+            main,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the file has text");
+    assert_eq!(find(&result, "x").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "y").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "area").kind, CompletionKind::Method);
+    assert!(
+        !labels(&result).contains(&"secret"),
+        "a private member of another module is hidden: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
+fn an_unknown_pattern_scrutinee_offers_no_variants() {
+    let result = at(r#"func main() {
+  match unknown {
+    <|>
+  }
+}
+"#);
+    assert!(
+        !result
+            .items
+            .iter()
+            .any(|item| item.kind == CompletionKind::Variant)
+    );
+    assert_eq!(find(&result, "_").kind, CompletionKind::Keyword);
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //! parse: a token scan supplies the context for unfinished imports, attributes,
 //! item prefixes, and broken expressions.
 
-use seal_ast::{Ast, ExprKind, ItemKind};
+use seal_ast::{Ast, ExprKind, ItemKind, PatternKind, VariantPatternFields};
 use seal_ide_db::Parse;
 use seal_lexer::{Lexed, Token, TokenKind};
 use seal_span::Span;
@@ -64,20 +64,29 @@ pub(crate) struct TypePosition {
 }
 
 /// A pattern position.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PatternPosition {
     /// Whether the pattern is a `match` arm.
     pub(crate) match_arm: bool,
+    /// The scrutinee or initializer expression, when the pattern has one.
+    pub(crate) scrutinee: Option<TextRange>,
+    /// Whether the caret is at a named field of a struct or variant pattern.
+    pub(crate) fields: bool,
+    /// The field names already written in that pattern.
+    pub(crate) written: Vec<String>,
+    /// The variant written before the field list, when there is one.
+    pub(crate) variant: Option<String>,
 }
 
 /// What a path after `::` is expected to produce.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathContext {
-    /// A value path.
-    Value,
-    /// A type path.
-    Type,
+    /// A path whose base is a type name.
+    Associated {
+        /// The range of the base type name.
+        base: TextRange,
+    },
     /// A path whose base could not be classified.
     Unknown,
 }
@@ -107,6 +116,10 @@ pub(crate) enum AttributeContext {
 pub(crate) struct StructFieldContext {
     /// The fields already written.
     pub(crate) written: Vec<String>,
+    /// The range of the struct or enum type name.
+    pub(crate) owner: Option<TextRange>,
+    /// The variant written before the field list, when there is one.
+    pub(crate) variant: Option<String>,
 }
 
 /// A declaration parameter position.
@@ -172,7 +185,8 @@ pub(crate) fn classify<'a>(parse: &Parse, lexed: &Lexed, text: &'a str, offset: 
             replace,
         };
     }
-    let previous = previous_token(lexed, offset, token_index);
+    let previous_index = previous_token_index(lexed, offset, token_index);
+    let previous = previous_index.map(|index| &lexed.tokens[index]);
     let ast = &parse.ast;
 
     if in_attribute(lexed, offset, previous) {
@@ -199,8 +213,12 @@ pub(crate) fn classify<'a>(parse: &Parse, lexed: &Lexed, text: &'a str, offset: 
         };
     }
     if previous.is_some_and(|token| token.kind == TokenKind::ColonColon) {
+        let base = path_base(lexed, previous_index.unwrap_or(0));
+        let context = base.map_or(PathContext::Unknown, |base| PathContext::Associated {
+            base,
+        });
         return Cursor {
-            context: CursorContext::Path(PathContext::Unknown),
+            context: CursorContext::Path(context),
             prefix,
             replace,
         };
@@ -208,7 +226,9 @@ pub(crate) fn classify<'a>(parse: &Parse, lexed: &Lexed, text: &'a str, offset: 
     if previous.is_some_and(|token| token.kind == TokenKind::Dot) {
         return Cursor {
             context: CursorContext::Member {
-                receiver: TextRange::empty(offset),
+                receiver: previous_index
+                    .and_then(|index| receiver_before(ast, lexed, index))
+                    .unwrap_or_else(|| TextRange::empty(offset)),
             },
             prefix,
             replace,
@@ -221,16 +241,16 @@ pub(crate) fn classify<'a>(parse: &Parse, lexed: &Lexed, text: &'a str, offset: 
             replace,
         };
     }
-    if pattern_at(ast, offset, previous) {
+    if let Some(pattern) = pattern_context(ast, offset, previous, text) {
         return Cursor {
-            context: CursorContext::Pattern(PatternPosition::default()),
+            context: CursorContext::Pattern(pattern),
             prefix,
             replace,
         };
     }
-    if in_struct_literal(ast, offset) {
+    if let Some(field) = struct_field(ast, lexed, offset, previous, text) {
         return Cursor {
-            context: CursorContext::StructField(StructFieldContext::default()),
+            context: CursorContext::StructField(field),
             prefix,
             replace,
         };
@@ -305,8 +325,8 @@ fn prefix_at<'a>(lexed: &Lexed, text: &'a str, offset: u32) -> (&'a str, TextRan
     }
 }
 
-/// Returns the token before the prefix.
-fn previous_token(lexed: &Lexed, offset: u32, prefix_token: Option<usize>) -> Option<&Token> {
+/// Returns the index of the token before the prefix.
+fn previous_token_index(lexed: &Lexed, offset: u32, prefix_token: Option<usize>) -> Option<usize> {
     let end = prefix_token.unwrap_or_else(|| {
         lexed
             .tokens
@@ -316,8 +336,7 @@ fn previous_token(lexed: &Lexed, offset: u32, prefix_token: Option<usize>) -> Op
     });
     lexed.tokens[..end]
         .iter()
-        .rev()
-        .find(|token| token.kind != TokenKind::Eof)
+        .rposition(|token| token.kind != TokenKind::Eof)
 }
 
 /// Returns whether the token is an identifier or a keyword.
@@ -435,29 +454,304 @@ fn is_macro_name(lexed: &Lexed, offset: u32) -> bool {
         .is_some_and(|token| matches!(token.kind, TokenKind::Ident(_)))
 }
 
-/// Returns whether the caret is inside a pattern.
+/// Returns the pattern position when the caret is inside a pattern.
 ///
 /// The pattern arena covers every pattern the parser recovered. The keyword
 /// check catches the empty pattern that starts a `let`, `if let`, `while let`,
 /// or `for` before the parser can build a node.
-fn pattern_at(ast: &Ast, offset: u32, previous: Option<&Token>) -> bool {
-    if previous.is_some_and(|token| matches!(token.kind, TokenKind::Let | TokenKind::For)) {
-        return true;
-    }
-    ast.pattern_arena()
+fn pattern_context(
+    ast: &Ast,
+    offset: u32,
+    previous: Option<&Token>,
+    text: &str,
+) -> Option<PatternPosition> {
+    let pattern = ast
+        .pattern_arena()
         .iter()
-        .any(|pattern| pattern.span.lo().to_u32() <= offset && offset <= pattern.span.hi().to_u32())
+        .filter(|pattern| contains(pattern.span, offset))
+        .min_by_key(|pattern| pattern.span.len());
+    let empty_match_arm = pattern.is_none()
+        && previous.is_some_and(|token| token.kind == TokenKind::LBrace)
+        && pattern_scrutinee(ast, offset).1.is_some();
+    if pattern.is_none()
+        && !empty_match_arm
+        && !previous.is_some_and(|token| matches!(token.kind, TokenKind::Let | TokenKind::For))
+    {
+        return None;
+    }
+    let (match_arm, scrutinee) = pattern_scrutinee(ast, offset);
+    let mut position = PatternPosition {
+        match_arm,
+        scrutinee,
+        ..PatternPosition::default()
+    };
+    let Some(pattern) = pattern else {
+        return Some(position);
+    };
+    if !matches!(
+        previous.map(|token| token.kind),
+        Some(TokenKind::LBrace | TokenKind::Comma)
+    ) {
+        return Some(position);
+    }
+    let (written, variant) = match &pattern.kind {
+        PatternKind::Struct { fields, .. } => (
+            fields
+                .iter()
+                .map(|field| slice(text, field.name_span))
+                .collect(),
+            None,
+        ),
+        PatternKind::Variant {
+            name_span,
+            fields: VariantPatternFields::Named { fields, .. },
+            ..
+        } => (
+            fields
+                .iter()
+                .map(|field| slice(text, field.name_span))
+                .collect(),
+            Some(slice(text, *name_span)),
+        ),
+        _ => return Some(position),
+    };
+    position.fields = true;
+    position.written = written;
+    position.variant = variant;
+    Some(position)
 }
 
-/// Returns whether the caret is inside a struct or enum literal.
-fn in_struct_literal(ast: &Ast, offset: u32) -> bool {
-    ast.expr_arena().iter().any(|expression| {
-        matches!(
-            expression.kind,
-            ExprKind::Struct { .. } | ExprKind::StructMulti { .. }
-        ) && expression.span.lo().to_u32() <= offset
-            && offset <= expression.span.hi().to_u32()
+/// Returns whether the pattern is a match arm and its scrutinee.
+fn pattern_scrutinee(ast: &Ast, offset: u32) -> (bool, Option<TextRange>) {
+    let mut best: Option<(u32, bool, TextRange)> = None;
+    for expression in ast.expr_arena().iter() {
+        let (applicable, match_arm, scrutinee) = match &expression.kind {
+            ExprKind::Match { scrutinee, arms } => (
+                contains(expression.span, offset),
+                arms.iter().any(|arm| contains(arm.span, offset)),
+                *scrutinee,
+            ),
+            ExprKind::IfLet {
+                pattern,
+                scrutinee,
+                then_branch,
+                ..
+            } => (
+                contains(ast.pattern(*pattern).span, offset)
+                    || (contains(expression.span, offset)
+                        && offset < ast.block(*then_branch).span.lo().to_u32()),
+                false,
+                *scrutinee,
+            ),
+            _ => continue,
+        };
+        if !applicable {
+            continue;
+        }
+        let len = expression.span.len();
+        if best.is_none_or(|(best, _, _)| len < best) {
+            best = Some((len, match_arm, range(ast.expr(scrutinee).span)));
+        }
+    }
+    for statement in ast.stmt_arena().iter() {
+        if let seal_ast::StmtKind::WhileLet {
+            pattern,
+            scrutinee,
+            body,
+        } = &statement.kind
+        {
+            let applicable = contains(ast.pattern(*pattern).span, offset)
+                || (contains(statement.span, offset)
+                    && offset < ast.block(*body).span.lo().to_u32());
+            if applicable {
+                let len = statement.span.len();
+                if best.is_none_or(|(best, _, _)| len < best) {
+                    best = Some((len, false, range(ast.expr(*scrutinee).span)));
+                }
+            }
+        }
+    }
+    best.map_or((false, None), |(_, arm, scrutinee)| (arm, Some(scrutinee)))
+}
+
+/// Returns the struct-literal field position when the caret starts a field.
+fn struct_field(
+    ast: &Ast,
+    lexed: &Lexed,
+    offset: u32,
+    previous: Option<&Token>,
+    text: &str,
+) -> Option<StructFieldContext> {
+    if !matches!(
+        previous.map(|token| token.kind),
+        Some(TokenKind::LBrace | TokenKind::Comma)
+    ) {
+        return None;
+    }
+    let expression = ast
+        .expr_arena()
+        .iter()
+        .filter(|expression| {
+            matches!(
+                expression.kind,
+                ExprKind::Struct { .. } | ExprKind::StructMulti { .. } | ExprKind::Variant { .. }
+            ) && contains(expression.span, offset)
+        })
+        .min_by_key(|expression| expression.span.len())?;
+    let open = lexed.tokens.iter().find(|token| {
+        token.kind == TokenKind::LBrace
+            && token.span.lo().to_u32() >= expression.span.lo().to_u32()
+            && token.span.hi().to_u32() < offset
+    })?;
+    if offset >= expression.span.hi().to_u32() {
+        return None;
+    }
+    let (written, owner, variant) = match &expression.kind {
+        ExprKind::Struct {
+            name_span, fields, ..
+        } => (
+            fields
+                .iter()
+                .map(|field| slice(text, field.name_span))
+                .collect(),
+            Some(range(*name_span)),
+            None,
+        ),
+        ExprKind::StructMulti {
+            root_span, fields, ..
+        } => (
+            fields
+                .iter()
+                .map(|field| slice(text, field.name_span))
+                .collect(),
+            Some(range(*root_span)),
+            None,
+        ),
+        ExprKind::Variant {
+            type_span,
+            name_span,
+            fields,
+            ..
+        } => (
+            fields
+                .iter()
+                .map(|field| slice(text, field.name_span))
+                .collect(),
+            Some(range(*type_span)),
+            Some(slice(text, *name_span)),
+        ),
+        _ => return None,
+    };
+    let _ = open;
+    Some(StructFieldContext {
+        written,
+        owner,
+        variant,
     })
+}
+
+/// Returns the base name immediately before a `::` token.
+fn path_base(lexed: &Lexed, colon_index: usize) -> Option<TextRange> {
+    lexed.tokens[..colon_index]
+        .iter()
+        .rev()
+        .find(|token| is_word(token.kind))
+        .map(|token| range(token.span))
+}
+
+/// Returns the receiver expression ending at the dot at `dot_index`.
+fn receiver_before(ast: &Ast, lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
+    let dot = lexed.tokens.get(dot_index)?;
+    let dot_start = dot.span.lo().to_u32();
+    let mut best: Option<TextRange> = None;
+    for expression in ast.expr_arena().iter() {
+        if expression.span.hi().to_u32() > dot_start {
+            continue;
+        }
+        let candidate = range(expression.span);
+        let separated = lexed.tokens.iter().any(|token| {
+            token.kind != TokenKind::Eof
+                && token.span.lo().to_u32() >= candidate.end
+                && token.span.hi().to_u32() <= dot_start
+        });
+        if separated {
+            continue;
+        }
+        if best.is_none_or(|best| {
+            candidate.end > best.end || (candidate.end == best.end && candidate.start < best.start)
+        }) {
+            best = Some(candidate);
+        }
+    }
+    best.or_else(|| receiver_from_tokens(lexed, dot_index))
+}
+
+/// Returns a receiver range from tokens when the expression arena has none.
+fn receiver_from_tokens(lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
+    let mut index = dot_index.checked_sub(1)?;
+    while lexed.tokens.get(index)?.kind == TokenKind::Eof {
+        index = index.checked_sub(1)?;
+    }
+    let last = &lexed.tokens[index];
+    if matches!(
+        last.kind,
+        TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace
+    ) {
+        let open = matching_open(lexed, index)?;
+        let mut start = open;
+        if start > 0 && is_word(lexed.tokens[start - 1].kind) {
+            start -= 1;
+        }
+        return Some(TextRange::new(
+            lexed.tokens[start].span.lo().to_u32(),
+            last.span.hi().to_u32(),
+        ));
+    }
+    if is_word(last.kind) {
+        let mut start = index;
+        while start >= 2
+            && lexed.tokens[start - 1].kind == TokenKind::ColonColon
+            && is_word(lexed.tokens[start - 2].kind)
+        {
+            start -= 2;
+        }
+        return Some(TextRange::new(
+            lexed.tokens[start].span.lo().to_u32(),
+            last.span.hi().to_u32(),
+        ));
+    }
+    None
+}
+
+/// Returns the index of the opening delimiter matching `close`.
+fn matching_open(lexed: &Lexed, close: usize) -> Option<usize> {
+    let close_kind = lexed.tokens[close].kind;
+    let open_kind = match close_kind {
+        TokenKind::RParen => TokenKind::LParen,
+        TokenKind::RBracket => TokenKind::LBracket,
+        TokenKind::RBrace => TokenKind::LBrace,
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    for index in (0..=close).rev() {
+        let kind = lexed.tokens[index].kind;
+        if kind == close_kind {
+            depth += 1;
+        } else if kind == open_kind {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+/// Returns a symbol's source text.
+fn slice(text: &str, span: Span) -> String {
+    text.get(span.lo().to_usize()..span.hi().to_usize())
+        .unwrap_or("")
+        .to_owned()
 }
 
 /// Returns whether the caret is inside an attribute form.
@@ -627,7 +921,7 @@ fn aggregate_at(ast: &Ast, lexed: &Lexed, offset: u32) -> Option<AggregateBodyCo
         }) else {
             continue;
         };
-        if offset <= open.span.hi().to_u32() || offset >= item.span.hi().to_u32() {
+        if offset < open.span.hi().to_u32() || offset >= item.span.hi().to_u32() {
             continue;
         }
         let len = item.span.len();
@@ -857,7 +1151,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_after_colons_is_a_path() {
+    fn a_path_after_colons_is_associated() {
         let source = "use app::";
         assert!(matches!(
             context(source, source.len()),
@@ -867,7 +1161,7 @@ mod tests {
         let offset = source.find("app::").expect("path") + 5;
         assert!(matches!(
             context(source, offset),
-            CursorContext::Path(PathContext::Unknown)
+            CursorContext::Path(PathContext::Associated { .. })
         ));
     }
 

@@ -13,8 +13,12 @@ use seal_ty::TyKind;
 use seal_typeck::TypeckResults;
 use seal_vfs::{FileId, TextRange};
 
+use super::declaration::DeclKey;
 use super::facts::SpanFiles;
-use super::snapshot::{LayoutFacts, display_ty, hir_display_name, layout_of_ty, span_range};
+use super::snapshot::{
+    DeclarationKeys, LayoutFacts, display_ty, hir_display_name, layout_of_ty, nominal_ty_key,
+    span_range,
+};
 
 /// The closed category of an expression or expression-like statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +178,8 @@ pub struct ExpressionFacts {
     pub range: TextRange,
     /// The checked type, when the expression has a concrete one.
     pub ty: Option<String>,
+    /// The nominal identity of `ty` after references and raw pointers.
+    pub ty_key: Option<DeclKey>,
     /// What the expression is.
     pub category: ExpressionCategory,
     /// The source type of a cast, when it was checked.
@@ -192,6 +198,7 @@ pub(crate) fn collect(
     files: &SpanFiles,
     results: &TypeckResults,
     file: FileId,
+    keys: &DeclarationKeys,
     interner: &Interner,
 ) -> Vec<ExpressionFacts> {
     let mut expressions = Vec::new();
@@ -237,6 +244,7 @@ pub(crate) fn collect(
             expressions.push(ExpressionFacts {
                 range: span_range(expr.span),
                 ty,
+                ty_key: checked.and_then(|ty| nominal_ty_key(hir, keys, ty)),
                 category,
                 cast_from,
                 literal,
@@ -251,6 +259,7 @@ pub(crate) fn collect(
             expressions.push(ExpressionFacts {
                 range: span_range(stmt.span),
                 ty: None,
+                ty_key: None,
                 category: ExpressionCategory::Return,
                 cast_from: None,
                 literal: None,

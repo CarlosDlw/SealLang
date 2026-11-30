@@ -15,8 +15,12 @@ use seal_ty::RefKind;
 use seal_typeck::{BindingMode, CaptureStorage, TypeckResults};
 use seal_vfs::{FileId, TextRange};
 
+use super::declaration::DeclKey;
 use super::facts::SpanFiles;
-use super::snapshot::{LayoutFacts, display_ty, hir_display_name, layout_of_ty, span_range};
+use super::snapshot::{
+    DeclarationKeys, LayoutFacts, display_ty, hir_display_name, layout_of_ty, nominal_ty_key,
+    span_range,
+};
 
 /// What introduced a local binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +83,8 @@ pub struct LocalFacts {
     pub kind: LocalKind,
     /// The checked type, or the declared type when checking did not run.
     pub ty: Option<String>,
+    /// The nominal identity of `ty` after references and raw pointers.
+    pub ty_key: Option<DeclKey>,
     /// The type annotation written at the declaration, when present.
     pub declared_ty: Option<String>,
     /// Whether the binding may be assigned to.
@@ -116,6 +122,7 @@ pub(crate) fn collect(
     files: &SpanFiles,
     results: &TypeckResults,
     file: FileId,
+    keys: &DeclarationKeys,
     interner: &Interner,
 ) -> Vec<LocalFacts> {
     let mut locals: HashMap<DefId, LocalFacts> = HashMap::new();
@@ -137,6 +144,7 @@ pub(crate) fn collect(
                 name: hir_display_name(interner, data.name),
                 kind,
                 ty: checked.and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty)),
+                ty_key: checked.and_then(|ty| nominal_ty_key(hir, keys, ty)),
                 declared_ty: None,
                 mutable: data.mutable,
                 initializer: None,
@@ -185,7 +193,7 @@ pub(crate) fn collect(
                     }
                 }
                 StmtKind::Const { def } | StmtKind::Static { def } => {
-                    let Some(facts) = block_value(hir, interner, *def) else {
+                    let Some(facts) = block_value(hir, keys, interner, *def) else {
                         continue;
                     };
                     locals.insert(*def, facts);
@@ -241,6 +249,7 @@ pub(crate) fn collect(
                             name: origin.name.clone(),
                             kind: LocalKind::Capture,
                             ty,
+                            ty_key: checked.and_then(|ty| nominal_ty_key(hir, keys, ty)),
                             declared_ty: None,
                             mutable: origin.mutable,
                             initializer: None,
@@ -270,7 +279,12 @@ pub(crate) fn collect(
 ///
 /// A declaration without a parent function belongs to a module and is answered
 /// by the declaration path, not by the body facts.
-fn block_value(hir: &Hir, interner: &Interner, def: DefId) -> Option<LocalFacts> {
+fn block_value(
+    hir: &Hir,
+    keys: &DeclarationKeys,
+    interner: &Interner,
+    def: DefId,
+) -> Option<LocalFacts> {
     let data = hir.definitions().get(def);
     let parent = data.parent?;
     let body = hir.body_of(def)?;
@@ -281,6 +295,7 @@ fn block_value(hir: &Hir, interner: &Interner, def: DefId) -> Option<LocalFacts>
     let ty = body
         .ret
         .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
+    let ty_key = body.ret.and_then(|ty| nominal_ty_key(hir, keys, ty));
     let layout = body.ret.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty));
     Some(LocalFacts {
         range: span_range(data.name_span),
@@ -291,6 +306,7 @@ fn block_value(hir: &Hir, interner: &Interner, def: DefId) -> Option<LocalFacts>
             _ => LocalKind::Const,
         },
         ty,
+        ty_key,
         declared_ty: None,
         mutable: data.mutable,
         initializer,

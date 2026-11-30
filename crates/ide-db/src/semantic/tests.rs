@@ -722,6 +722,148 @@ fn call_facts_record_parameters_generics_and_return_omission() {
 }
 
 #[test]
+fn semantic_identity_and_member_structure_are_recorded() {
+    let text = "module app;\n\
+        public struct Point { public x: i32 }\n\
+        impl Point { func read(self: *Point) -> i32 { (*self).x } }\n\
+        public enum Pair { Both(i32, bool), Empty }\n\
+        public trait Area {\n\
+            func area(self: *Self) -> i32;\n\
+            func twice(self: *Self) -> i32 { self.area() * 2 }\n\
+        }\n\
+        impl Area for Point {\n\
+            func area(self: *Point) -> i32 { (*self).x }\n\
+        }\n\
+        public type Alias = Point;\n\
+        public struct Wrapper { public point: Point }\n\
+        impl Deref for Wrapper {\n\
+            type Target = Point;\n\
+            func deref(self: *Wrapper) -> *Point { &(*self).point }\n\
+        }\n\
+        public func make() -> Point { Point { x: 1 } }\n\
+        public func main(wrapper: Wrapper, point: Point) -> Point {\n\
+            let result = make();\n\
+            let read = point.x;\n\
+            let area = point.area();\n\
+            let direct = point.read();\n\
+            result\n\
+        }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+    let point = snapshot
+        .package
+        .items()
+        .find(|(_, item)| item.name == "Point")
+        .map(|(key, _)| *key)
+        .expect("Point has facts");
+    let alias = snapshot
+        .package
+        .items()
+        .find(|(_, item)| item.name == "Alias")
+        .map(|(key, item)| (*key, item))
+        .expect("Alias has facts");
+    assert_eq!(alias.1.kind, DefKind::TypeAlias);
+    assert_eq!(alias.1.type_target, Some(point));
+
+    let wrapper = snapshot
+        .package
+        .items()
+        .find(|(_, item)| item.name == "Wrapper")
+        .map(|(_, item)| item)
+        .expect("Wrapper has facts");
+    assert_eq!(wrapper.deref_target.as_deref(), Some("Point"));
+    assert_eq!(wrapper.deref_target_key, Some(point));
+
+    let point_item = snapshot
+        .package
+        .item(&point)
+        .expect("Point facts are addressable");
+    let twice = point_item
+        .members
+        .iter()
+        .find(|member| member.name == "twice")
+        .expect("the trait default is included");
+    assert!(twice.has_receiver);
+    assert!(twice.has_body);
+    assert_eq!(twice.return_ty.as_deref(), Some("i32"));
+
+    let pair = snapshot
+        .package
+        .items()
+        .find(|(_, item)| item.name == "Pair")
+        .map(|(_, item)| item)
+        .expect("Pair has facts");
+    let both = pair
+        .members
+        .iter()
+        .find(|member| member.name == "Both")
+        .expect("the tuple variant is included");
+    assert_eq!(
+        both.fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["0", "1"]
+    );
+    assert_eq!(both.fields[0].ty.as_deref(), Some("i32"));
+
+    let parameter = snapshot
+        .file
+        .locals()
+        .iter()
+        .find(|local| local.name == "point")
+        .expect("the parameter is recorded");
+    assert_eq!(parameter.ty_key, Some(point));
+    assert!(
+        snapshot
+            .file
+            .expressions()
+            .iter()
+            .any(|expression| expression.ty_key == Some(point)),
+        "an expression keeps the nominal identity"
+    );
+    let field = snapshot
+        .file
+        .fields()
+        .iter()
+        .find(|field| field.name == "x")
+        .expect("the field access is recorded");
+    assert_eq!(field.owner_key, Some(point));
+    let method = snapshot
+        .file
+        .methods()
+        .iter()
+        .find(|method| method.name == "read")
+        .expect("the method call is recorded");
+    assert_eq!(method.receiver_key, Some(point), "{method:?}");
+    let call = snapshot
+        .file
+        .calls()
+        .iter()
+        .find(|call| call.name == "make")
+        .expect("the call is recorded");
+    assert_eq!(call.return_key, Some(point));
+    let ret = snapshot
+        .file
+        .returns()
+        .iter()
+        .find(|ret| {
+            ret.kind == ReturnKind::Function
+                && ret.ty.as_deref() == Some("Point")
+                && ret.ty_key == Some(point)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "the return identity is recorded: {:?}",
+                snapshot.file.returns()
+            )
+        });
+    assert_eq!(ret.ty.as_deref(), Some("Point"));
+}
+
+#[test]
 fn macro_generated_locals_are_marked_generated() {
     let text = "module app;\n\
         macro two_bindings -> stmt { () => { let left = 3; let right = 4; } }\n\

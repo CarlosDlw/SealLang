@@ -31,12 +31,21 @@ pub(crate) fn collect(
         CursorContext::Type(_) => {
             push(keyword_candidate("dyn"));
         }
-        CursorContext::Parameter(_) => {
-            push(keyword_candidate("self"));
+        CursorContext::Parameter(context) => {
+            if context.method {
+                push(keyword_candidate("self"));
+            }
             if options.snippets {
                 for snippet in PARAMETER_SNIPPETS {
                     if snippet_allowed(cursor.prefix, snippet.label) {
                         push(snippet_candidate(*snippet));
+                    }
+                }
+                if context.method {
+                    for snippet in RECEIVER_SNIPPETS {
+                        if snippet_allowed(cursor.prefix, snippet.label) {
+                            push(snippet_candidate(*snippet));
+                        }
                     }
                 }
             }
@@ -130,9 +139,12 @@ const EXPRESSION_SNIPPETS: &[Snippet] = &[
 ];
 
 /// The snippets legal in a declaration parameter list.
-const PARAMETER_SNIPPETS: &[Snippet] = &[
-    Snippet::new("name", "${1:name}: ${2:Type}"),
+const PARAMETER_SNIPPETS: &[Snippet] = &[Snippet::new("name", "${1:name}: ${2:Type}")];
+
+/// The methods' receiver snippets, offered only inside an `impl` or `trait`.
+const RECEIVER_SNIPPETS: &[Snippet] = &[
     Snippet::new("self", "self: *${1:Self}"),
+    Snippet::new("self mut", "self: *mut ${1:Self}"),
 ];
 
 /// Returns the snippets legal at an item prefix.

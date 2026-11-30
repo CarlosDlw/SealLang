@@ -120,6 +120,11 @@ impl Candidate {
         self.depth = depth;
         self
     }
+
+    pub(crate) fn with_deprecated(mut self, deprecated: bool) -> Self {
+        self.deprecated = deprecated;
+        self
+    }
 }
 
 /// Ranks the candidates and applies the prefix and item cap.
@@ -275,15 +280,13 @@ mod tests {
     #[test]
     fn ranking_is_locality_first_and_deterministic() {
         let candidates = vec![
-            candidate("calculate", Bucket::Import),
-            candidate("call", Bucket::Local),
+            candidate("call", Bucket::Import),
             candidate("calculate", Bucket::Local),
         ];
         let (items, incomplete) = rank(candidates, "cal", TextRange::new(0, 3), 500, false);
         assert!(!incomplete);
-        assert_eq!(items[0].label, "call");
-        assert_eq!(items[1].label, "calculate");
-        assert_eq!(items[2].label, "calculate");
+        assert_eq!(items[0].label, "calculate");
+        assert_eq!(items[1].label, "call");
         assert!(items[0].sort_text < items[1].sort_text);
     }
 

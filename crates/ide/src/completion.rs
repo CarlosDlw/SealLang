@@ -7,6 +7,8 @@
 mod builtins;
 mod context;
 mod keywords;
+mod members;
+mod patterns;
 mod ranking;
 mod scope;
 
@@ -251,6 +253,20 @@ pub(crate) fn completion(
         cancel,
         &mut scope_push,
     )?;
+    members::collect(
+        db,
+        file,
+        &parse,
+        text,
+        offset,
+        &cursor.context,
+        options,
+        cancel,
+        &mut push,
+    )?;
+    if let CursorContext::Pattern(position) = &cursor.context {
+        patterns::collect(db, file, text, offset, position, options, cancel, &mut push)?;
+    }
     keywords::collect(&cursor, options, &mut push);
     builtins::collect(&cursor, options, &mut |candidate| {
         if !shadowed.contains(&candidate.label) {

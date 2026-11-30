@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use seal_def::{DefId, DefKind, PackageId};
 use seal_diagnostics::DiagCtxt;
-use seal_hir::{BodyKind, ExprKind, Hir, Res, lower_package_headers};
+use seal_hir::{BodyKind, ExprKind, Hir, Protocol, Res, lower_package_headers};
 use seal_index::Idx;
 use seal_layout::LayoutCtxt;
 use seal_span::SourceMap;
@@ -93,6 +93,13 @@ pub struct ItemFacts {
     pub traits: Vec<String>,
     /// Supertraits declared by this trait.
     pub supertraits: Vec<String>,
+    /// The nominal target of a type alias, when its target is a declaration.
+    pub type_target: Option<DeclKey>,
+    /// The rendered `Deref::Target` of a nominal type, when it implements the
+    /// compiler's `Deref` protocol.
+    pub deref_target: Option<String>,
+    /// The nominal declaration the rendered `deref_target` names, when known.
+    pub deref_target_key: Option<DeclKey>,
     /// The expansion that generated this declaration, when it is generated.
     pub expanded_from: Option<ExpansionFacts>,
 }
@@ -129,11 +136,32 @@ pub struct MemberFacts {
     pub ty: Option<String>,
     /// A semantic signature, when the member is a function.
     pub signature: Option<String>,
+    /// The parameter names and types after an explicit receiver.
+    pub params: Vec<MemberParamFacts>,
+    /// The rendered return type, when the member is a function.
+    pub return_ty: Option<String>,
+    /// The member's own generic parameter names, without bounds.
+    pub generics: Vec<String>,
+    /// The fields of a variant, in declaration order.
+    pub fields: Vec<MemberFacts>,
+    /// The visibility a caller may use to reach the member.
+    pub effective_visibility: Visibility,
+    /// Whether the member takes an explicit receiver.
+    pub has_receiver: bool,
     /// Whether the member declares a body.
     ///
     /// A trait method without a body is required; one with a body is a
     /// default implementation.
     pub has_body: bool,
+}
+
+/// One parameter of a method or associated function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberParamFacts {
+    /// The parameter name, or `arg` when the declaration has no body.
+    pub name: String,
+    /// The rendered parameter type.
+    pub ty: String,
 }
 
 /// Compact byte layout.
@@ -290,6 +318,8 @@ pub struct MethodFacts {
     pub name: String,
     /// The concrete receiver type.
     pub receiver: Option<String>,
+    /// The nominal receiver identity after references and raw pointers.
+    pub receiver_key: Option<DeclKey>,
     /// Argument types after the receiver.
     pub arguments: Vec<String>,
     /// The result type.
@@ -378,6 +408,8 @@ pub struct FieldFacts {
     pub owner: String,
     /// The field's declared type.
     pub ty: String,
+    /// The nominal owner identity after references and raw pointers.
+    pub owner_key: Option<DeclKey>,
     /// The layout of the concrete owner type.
     pub owner_layout: Option<LayoutFacts>,
 }
@@ -395,6 +427,8 @@ pub struct CallFacts {
     pub arguments: Vec<String>,
     /// The result type.
     pub return_ty: Option<String>,
+    /// The nominal identity of the result type after references.
+    pub return_key: Option<DeclKey>,
     /// Concrete substitutions recorded for the call.
     pub substitutions: Vec<String>,
     /// Parameter names after an explicit receiver, in source order.
@@ -431,6 +465,8 @@ pub struct ReturnFacts {
     pub position: u32,
     /// The checked return type, when it is concrete.
     pub ty: Option<String>,
+    /// The nominal identity of the return type after references.
+    pub ty_key: Option<DeclKey>,
     /// Whether the source wrote a return type.
     pub declared: bool,
     /// What kind of callable this is.
@@ -732,6 +768,13 @@ fn build_item(
     let ty = item_type(hir, def, interner, ctxt);
     let layout = item_layout(hir, def, ctxt);
     let (members, traits, supertraits) = item_members(hir, results, def, keys, interner);
+    let type_target = if data.kind == DefKind::TypeAlias {
+        hir.type_alias_target(def)
+            .and_then(|target| nominal_ty_key(hir, keys, target))
+    } else {
+        None
+    };
+    let (deref_target, deref_target_key) = item_deref_target(hir, def, keys, interner);
     ItemFacts {
         key,
         name,
@@ -746,10 +789,58 @@ fn build_item(
         members,
         traits,
         supertraits,
+        type_target,
+        deref_target,
+        deref_target_key,
         expanded_from: data
             .expansion
             .and_then(|trace| expansion_facts(hir, files, trace, interner)),
     }
+}
+
+/// Returns the nominal declaration a type names after references and raw
+/// pointers.
+///
+/// A pointer, a reference, and an array are transparent here because member
+/// lookup follows the pointee before applying its own array or slice rules.
+pub(super) fn nominal_ty_key(hir: &Hir, keys: &DeclarationKeys, ty: TyId) -> Option<DeclKey> {
+    let ctxt = hir.ty_ctxt();
+    match ctxt.kind(ty) {
+        TyKind::Adt { adt, .. } => keys.get(&ctxt.adt(adt).def).copied(),
+        TyKind::Opaque { def, .. } => keys.get(&def).copied(),
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+            nominal_ty_key(hir, keys, pointee)
+        }
+        _ => None,
+    }
+}
+
+/// Returns the rendered target and nominal identity of a `Deref` impl.
+fn item_deref_target(
+    hir: &Hir,
+    def: DefId,
+    keys: &DeclarationKeys,
+    interner: &Interner,
+) -> (Option<String>, Option<DeclKey>) {
+    let ctxt = hir.ty_ctxt();
+    let deref = hir.protocol_trait(Protocol::Deref);
+    let target_assoc = hir.protocol_defs().target();
+    for implementation in ctxt.trait_impls() {
+        if implementation.trait_ref.trait_def != deref {
+            continue;
+        }
+        if adt_def_of(ctxt, implementation.trait_ref.self_ty) != Some(def) {
+            continue;
+        }
+        let Some(target) = implementation.assoc_ty(target_assoc) else {
+            continue;
+        };
+        return (
+            display_ty(interner, ctxt, target),
+            nominal_ty_key(hir, keys, target),
+        );
+    }
+    (None, None)
 }
 
 /// Returns the compact expansion origin of a generated declaration.
@@ -806,7 +897,14 @@ fn item_members(
             }
         }
         for variant in &data.variants {
-            if let Some(facts) = member_facts(hir, results, variant.def, keys, None, interner) {
+            if let Some(mut facts) = member_facts(hir, results, variant.def, keys, None, interner) {
+                facts.fields = variant
+                    .fields
+                    .iter()
+                    .filter_map(|field| {
+                        member_facts(hir, results, field.def, keys, Some(field.ty), interner)
+                    })
+                    .collect();
                 members.push(facts);
             }
         }
@@ -827,26 +925,59 @@ fn item_members(
             if let Some(trait_facts) = trait_name(hir, &implementation, interner) {
                 traits.push(trait_facts);
             }
+            let trait_visibility = hir
+                .definitions()
+                .get(implementation.trait_ref.trait_def)
+                .visibility;
             for (_, method) in &implementation.methods {
-                if let Some(facts) = member_facts(hir, results, *method, keys, None, interner) {
+                if let Some(mut facts) = member_facts(hir, results, *method, keys, None, interner) {
+                    facts.effective_visibility =
+                        stronger_visibility(facts.effective_visibility, trait_visibility);
                     members.push(facts);
                 }
             }
+            let mut overridden: Vec<Symbol> = implementation
+                .methods
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
             for (assoc, ty) in &implementation.assoc_types {
-                if let Some(facts) = member_facts(hir, results, *assoc, keys, Some(*ty), interner) {
+                if let Some(mut facts) =
+                    member_facts(hir, results, *assoc, keys, Some(*ty), interner)
+                {
+                    facts.effective_visibility =
+                        stronger_visibility(facts.effective_visibility, trait_visibility);
                     members.push(facts);
+                }
+            }
+            if let Some(trait_data) = ctxt.trait_def(implementation.trait_ref.trait_def) {
+                overridden.sort_unstable();
+                for method in &trait_data.methods {
+                    if overridden.contains(&method.name) {
+                        continue;
+                    }
+                    if let Some(mut facts) =
+                        member_facts(hir, results, method.def, keys, None, interner)
+                    {
+                        facts.effective_visibility =
+                            stronger_visibility(facts.effective_visibility, trait_visibility);
+                        members.push(facts);
+                    }
                 }
             }
         }
     }
     if let Some(trait_data) = hir.trait_definition(def) {
+        let trait_visibility = hir.definitions().get(def).visibility;
         for reference in &trait_data.supertraits {
             if let Some(text) = render_trait_ref(hir, reference, interner) {
                 supertraits.push(text);
             }
         }
         for method in &trait_data.methods {
-            if let Some(facts) = member_facts(hir, results, method.def, keys, None, interner) {
+            if let Some(mut facts) = member_facts(hir, results, method.def, keys, None, interner) {
+                facts.effective_visibility =
+                    stronger_visibility(facts.effective_visibility, trait_visibility);
                 members.push(facts);
             }
         }
@@ -869,7 +1000,12 @@ fn member_facts(
 ) -> Option<MemberFacts> {
     let key = *keys.get(&def)?;
     let data = hir.definitions().get(def);
-    let name = hir_display_name(interner, data.name);
+    let mut name = hir_display_name(interner, data.name);
+    if data.kind == DefKind::Field
+        && let Some(positional) = name.strip_prefix('#')
+    {
+        name = positional.to_owned();
+    }
     let kind = match key.kind {
         super::declaration::DeclKind::Member(kind) => kind,
         super::declaration::DeclKind::Item(_) => return None,
@@ -879,12 +1015,101 @@ fn member_facts(
         name: name.clone(),
         kind,
         visibility: data.visibility,
+        effective_visibility: data.visibility,
         deprecation: deprecation_facts(data.deprecated, interner),
         cfg: data.cfg.map(|cfg| hir_display_name(interner, cfg)),
         ty: ty.map(|ty| display(interner, hir.ty_ctxt(), ty)),
         signature: semantic_signature(hir, results, def, &name, data.kind, interner),
+        params: member_params(hir, results, def, interner),
+        return_ty: results
+            .signature(def)
+            .and_then(|signature| display_ty(interner, hir.ty_ctxt(), signature.ret)),
+        generics: member_generics(hir, results, def, interner),
+        fields: Vec::new(),
+        has_receiver: member_has_receiver(hir, def, interner),
         has_body: hir.body_of(def).is_some(),
     })
+}
+
+/// Returns whether a function takes an explicit receiver.
+///
+/// Trait declarations keep their receiver in the semantic trait definition,
+/// and a default method has a body whose first parameter is `self`. The HIR
+/// receiver table covers implementation methods, so both paths are needed.
+fn member_has_receiver(hir: &Hir, def: DefId, interner: &Interner) -> bool {
+    if hir.receiver(def).is_some() {
+        return true;
+    }
+    if let Some(body) = hir.body_of(def) {
+        if let Some(param) = body.params.first() {
+            if hir_display_name(interner, hir.definitions().get(param.def).name) == "self" {
+                return true;
+            }
+        }
+    }
+    let data = hir.definitions().get(def);
+    let Some(parent) = data.parent else {
+        return false;
+    };
+    hir.trait_definition(parent).is_some_and(|trait_data| {
+        trait_data
+            .methods
+            .iter()
+            .any(|method| method.def == def && method.receiver.is_some())
+    })
+}
+
+/// Returns the visible parameters of a function after its receiver.
+fn member_params(
+    hir: &Hir,
+    results: &TypeckResults,
+    def: DefId,
+    interner: &Interner,
+) -> Vec<MemberParamFacts> {
+    let Some(signature) = results.signature(def) else {
+        return Vec::new();
+    };
+    let body = hir.body_of(def);
+    let skip = usize::from(member_has_receiver(hir, def, interner));
+    signature
+        .params
+        .iter()
+        .enumerate()
+        .skip(skip)
+        .map(|(index, ty)| MemberParamFacts {
+            name: body
+                .and_then(|body| body.params.get(index))
+                .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+                .unwrap_or_else(|| "arg".to_owned()),
+            ty: display(interner, hir.ty_ctxt(), *ty),
+        })
+        .collect()
+}
+
+/// Returns the member's own generic parameter names, without bounds.
+fn member_generics(
+    hir: &Hir,
+    results: &TypeckResults,
+    def: DefId,
+    interner: &Interner,
+) -> Vec<String> {
+    let _ = results;
+    render_generics(hir.ty_ctxt(), hir, def, interner)
+        .into_iter()
+        .filter_map(|generic| {
+            let name = generic.split(':').next()?.trim();
+            (!name.is_empty() && name != "Self").then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// Returns the stronger of two visibility levels.
+fn stronger_visibility(left: Visibility, right: Visibility) -> Visibility {
+    match (left, right) {
+        (Visibility::Public, _) | (_, Visibility::Public) => Visibility::Public,
+        (Visibility::Internal, _) | (_, Visibility::Internal) => Visibility::Internal,
+        _ => Visibility::Private,
+    }
 }
 
 fn item_type(hir: &Hir, def: DefId, interner: &Interner, ctxt: &TyCtxt) -> Option<String> {
@@ -1007,7 +1232,7 @@ fn semantic_signature(
                 .and_then(|body| body.params.get(index))
                 .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
                 .unwrap_or_else(|| "self".to_owned());
-            if index == 0 && hir.receiver(def).is_some() {
+            if index == 0 && member_has_receiver(hir, def, interner) {
                 params.push(format!("self: {}", display(interner, ctxt, *ty)));
             } else {
                 params.push(format!("{param_name}: {}", display(interner, ctxt, *ty)));
@@ -1162,6 +1387,7 @@ fn build_file(
                     let target_def = resolved_method_def(resolved);
                     let target = target_def.and_then(|def| keys.get(&def).copied());
                     let receiver_ty = results.expr_ty(body, *receiver);
+                    let receiver_key = nominal_ty_key(hir, keys, resolved.receiver_ty);
                     let argument_ranges = args
                         .iter()
                         .map(|arg| span_range(body.expr(*arg).span))
@@ -1175,6 +1401,7 @@ fn build_file(
                                 name: hir_display_name(interner, *name),
                                 receiver: receiver_ty
                                     .map(|ty| display(interner, hir.ty_ctxt(), ty)),
+                                receiver_key,
                                 arguments: resolved
                                     .arg_tys
                                     .iter()
@@ -1203,6 +1430,7 @@ fn build_file(
                         target: Some(target),
                         name: hir_display_name(interner, *name),
                         receiver: receiver_ty.map(|ty| display(interner, hir.ty_ctxt(), ty)),
+                        receiver_key,
                         arguments: resolved
                             .arg_tys
                             .iter()
@@ -1258,6 +1486,7 @@ fn build_file(
                         name: hir_display_name(interner, *name),
                         owner: owner_name,
                         ty: display(interner, hir.ty_ctxt(), ty),
+                        owner_key: nominal_ty_key(hir, keys, owner_ty),
                         owner_layout,
                     });
                 }
@@ -1336,6 +1565,9 @@ fn build_file(
                         return_ty: results
                             .expr_ty(body, expr_id)
                             .map(|ty| display(interner, hir.ty_ctxt(), ty)),
+                        return_key: results
+                            .expr_ty(body, expr_id)
+                            .and_then(|ty| nominal_ty_key(hir, keys, ty)),
                         substitutions: instance_arguments(hir, interner, instance),
                         parameter_names: parameter_names(hir, interner, *def),
                         argument_ranges,
@@ -1383,9 +1615,9 @@ fn build_file(
     fields.sort_by_key(|fact| (fact.range.start, fact.range.end));
     calls.sort_by_key(|fact| (fact.range.start, fact.range.end));
     expansions.sort_by_key(|fact| (fact.range.start, fact.range.end));
-    let locals = locals::collect(hir, files, results, file, interner);
-    let expressions = expressions::collect(hir, files, results, file, interner);
-    let returns = collect_returns(hir, files, results, file, interner);
+    let locals = locals::collect(hir, files, results, file, keys, interner);
+    let expressions = expressions::collect(hir, files, results, file, keys, interner);
+    let returns = collect_returns(hir, files, results, file, keys, interner);
     FileSemantics {
         methods,
         fields,
@@ -1415,6 +1647,7 @@ fn collect_returns(
     files: &SpanFiles,
     results: &TypeckResults,
     file: FileId,
+    keys: &DeclarationKeys,
     interner: &Interner,
 ) -> Vec<ReturnFacts> {
     let mut returns = Vec::new();
@@ -1450,6 +1683,9 @@ fn collect_returns(
             ty: results
                 .signature(owner)
                 .and_then(|signature| display_ty(interner, hir.ty_ctxt(), signature.ret)),
+            ty_key: results
+                .signature(owner)
+                .and_then(|signature| nominal_ty_key(hir, keys, signature.ret)),
             declared: body.ret.is_some(),
             kind,
             generated: data.expansion.is_some(),
