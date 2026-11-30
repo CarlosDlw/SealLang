@@ -9,7 +9,9 @@ use seal_vfs::{Change, ChangeBatch, FileId, FileState, Vfs, VfsPath};
 
 use crate::db::ProjectModel;
 use crate::project::{Dependency, Package, PackageFile, Project};
-use crate::{Db, ExpressionCategory, LocalCaptureStorage, LocalKind, Namespace, RootDatabase};
+use crate::{
+    Db, ExpressionCategory, LocalCaptureStorage, LocalKind, Namespace, ReturnKind, RootDatabase,
+};
 
 thread_local! {
     static DEPENDENT_RUNS: Cell<usize> = const { Cell::new(0) };
@@ -636,4 +638,102 @@ fn a_snapshot_records_members_methods_and_calls() {
     assert_eq!(variants.len(), 1, "{variants:?}");
     assert_eq!(variants[0].name, "A");
     assert!(snapshot.package.item(&variants[0].target).is_some());
+}
+
+#[test]
+fn call_facts_record_parameters_generics_and_return_omission() {
+    let text = "module app;\n\
+        public struct Pair<T, U> { public first: T, public second: U }\n\
+        impl<T> Pair<T, T> {\n\
+            public func mixed<U>(self: *Pair<T, T>, second: U) -> Pair<T, U> {\n\
+                Pair { first: (*self).first, second: second }\n\
+            }\n\
+        }\n\
+        public func identity<T>(value: T) -> T { value }\n\
+        public func unit() {}\n\
+        public func main() -> i32 {\n\
+            let base = 1;\n\
+            let inferred = identity(base);\n\
+            let explicit = identity::<i32>(2);\n\
+            let pair = Pair { first: base, second: base };\n\
+            let combined = pair.mixed(3);\n\
+            let closure = |value: i32| value + base;\n\
+            inferred + explicit + combined.second + closure(1)\n\
+        }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+
+    let identity_calls = snapshot
+        .file
+        .calls()
+        .iter()
+        .filter(|call| call.name == "identity")
+        .collect::<Vec<_>>();
+    assert_eq!(identity_calls.len(), 2, "{identity_calls:?}");
+    let inferred = identity_calls
+        .iter()
+        .find(|call| !call.explicit_generics)
+        .expect("the inferred call is recorded");
+    assert_eq!(inferred.parameter_names, vec!["value"]);
+    assert_eq!(inferred.argument_ranges.len(), 1);
+    assert_eq!(inferred.generic_arguments.len(), 1);
+    assert_eq!(inferred.generic_arguments[0].parameter, "T");
+    assert_eq!(inferred.generic_arguments[0].ty, "i32");
+    assert!(!inferred.generated);
+    let explicit = identity_calls
+        .iter()
+        .find(|call| call.explicit_generics)
+        .expect("the explicit call is recorded");
+    assert!(explicit.explicit_generics);
+
+    let mixed = snapshot
+        .file
+        .methods()
+        .iter()
+        .find(|method| method.name == "mixed")
+        .expect("the method call is recorded");
+    assert_eq!(mixed.parameter_names, vec!["second"]);
+    assert_eq!(mixed.argument_ranges.len(), 1);
+    assert_eq!(mixed.generic_arguments.len(), 1);
+    assert_eq!(mixed.generic_arguments[0].parameter, "U");
+    assert_eq!(mixed.generic_arguments[0].ty, "i32");
+    assert!(!mixed.explicit_generics);
+
+    let returns = snapshot.file.returns();
+    let closure = returns
+        .iter()
+        .find(|fact| fact.kind == ReturnKind::Closure)
+        .expect("the closure return is recorded");
+    assert!(!closure.declared);
+    assert_eq!(closure.ty.as_deref(), Some("i32"));
+    let unit = returns
+        .iter()
+        .find(|fact| &text[fact.range.start as usize..fact.range.end as usize] == "unit")
+        .expect("the unit function return is recorded");
+    assert!(!unit.declared);
+    assert_eq!(unit.ty.as_deref(), Some("()"));
+}
+
+#[test]
+fn macro_generated_locals_are_marked_generated() {
+    let text = "module app;\n\
+        macro two_bindings -> stmt { () => { let left = 3; let right = 4; } }\n\
+        public func main() { two_bindings!(); }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+    let generated = snapshot
+        .file
+        .locals()
+        .iter()
+        .filter(|local| local.name == "left" || local.name == "right")
+        .collect::<Vec<_>>();
+    assert!(!generated.is_empty(), "the generated bindings are recorded");
+    assert!(
+        generated.iter().all(|local| local.generated),
+        "generated bindings carry the expansion marker: {generated:?}"
+    );
 }

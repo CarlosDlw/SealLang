@@ -7,6 +7,7 @@ use seal_workspace::Workspace;
 
 use crate::folding::{self, FoldingRange};
 use crate::hover::{self, Hover};
+use crate::inlay_hints::{self, InlayHints};
 use crate::navigation::{self, NavigationTarget};
 use crate::scopes::module_scope;
 use crate::selection;
@@ -325,6 +326,48 @@ impl Analysis {
     ) -> Cancellable<Option<NavigationTarget>> {
         self.navigate(cancel, || {
             navigation::type_definition(&self.db, file, offset)
+        })
+    }
+
+    /// Returns the inlay hints of a file at this revision.
+    ///
+    /// `None` means the file has no text. A file outside the project answers a
+    /// complete empty list because no package can prove inferred facts for it;
+    /// a project file whose package is incomplete answers `complete: false` so
+    /// the caller can retry instead of clearing the editor.
+    pub fn inlay_hints(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<InlayHints>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            self.check(cancel)?;
+            let Some(text) = self.file_text(file) else {
+                return Ok(None);
+            };
+            if text.is_empty() {
+                return Ok(None);
+            }
+            let in_project = self
+                .db
+                .project()
+                .and_then(|project| project.package_of_file(file))
+                .is_some();
+            if !in_project {
+                return Ok(Some(InlayHints {
+                    hints: Vec::new(),
+                    complete: true,
+                }));
+            }
+            let Some(snapshot) = self.db.semantic_snapshot(file) else {
+                return Ok(Some(InlayHints {
+                    hints: Vec::new(),
+                    complete: false,
+                }));
+            };
+            self.check(cancel)?;
+            inlay_hints::build(&snapshot, &text, cancel).map(Some)
         })
     }
 

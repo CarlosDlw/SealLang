@@ -95,9 +95,9 @@ pub use seal_version::Edition;
 pub use semantic::{
     CallExpansionFacts, CallFacts, DeclKey, DeclKind, Declaration, DeprecationFacts, Dispatch,
     ExpansionFacts, ExpressionCategory, ExpressionFacts, FieldFacts, FileBodyDiagnostics,
-    FileImports, FileSemantics, HeaderDiagnostics, HeaderFacts, Import, Imported, ItemFacts,
-    ItemKey, LayoutFacts, LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind,
-    LocatedDiagnostic, MemberFacts, MemberKind, MethodFacts, ModuleFacts, ModuleRef, ModuleScope,
-    Namespace, Origin, PackageSemantics, SemanticCache, SemanticCacheStats, SemanticSnapshot,
-    VariantFacts,
+    FileImports, FileSemantics, GenericArgumentFacts, HeaderDiagnostics, HeaderFacts, Import,
+    Imported, ItemFacts, ItemKey, LayoutFacts, LocalBindingMode, LocalCaptureStorage, LocalFacts,
+    LocalKind, LocatedDiagnostic, MemberFacts, MemberKind, MethodFacts, ModuleFacts, ModuleRef,
+    ModuleScope, Namespace, Origin, PackageSemantics, ReturnFacts, ReturnKind, SemanticCache,
+    SemanticCacheStats, SemanticSnapshot, VariantFacts,
 };

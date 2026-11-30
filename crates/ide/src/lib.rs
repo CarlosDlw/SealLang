@@ -52,6 +52,7 @@ mod diagnostics;
 mod folding;
 mod host;
 mod hover;
+mod inlay_hints;
 mod language;
 mod lex;
 mod local_scopes;
@@ -76,6 +77,7 @@ pub use hover::{
     HoverEntry, HoverFact, HoverKind, HoverSection, HoverSubject, LayoutFact, Mutability, Origin,
     Resolution, SectionTitle,
 };
+pub use inlay_hints::{InlayHint, InlayHintCategory, InlayHintKind, InlayHints};
 pub use navigation::NavigationTarget;
 pub use scopes::{ModuleScope, Namespace, ScopeEntry};
 pub use seal_ide_db::{

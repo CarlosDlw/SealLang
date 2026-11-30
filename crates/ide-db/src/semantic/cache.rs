@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use seal_vfs::{FileId, TextRange};
 
 use super::{
-    DeclKey, ExpressionFacts, FileSemantics, ItemFacts, LocalFacts, MemberFacts, PackageSemantics,
-    SemanticSnapshot,
+    CallFacts, DeclKey, ExpressionFacts, FileSemantics, GenericArgumentFacts, ItemFacts,
+    LocalFacts, MemberFacts, MethodFacts, PackageSemantics, ReturnFacts, SemanticSnapshot,
 };
 
 /// The default number of cached file snapshots.
@@ -293,25 +293,7 @@ fn deprecation_size(deprecation: &super::DeprecationFacts) -> usize {
 
 fn file_size(file: &FileSemantics) -> usize {
     std::mem::size_of::<FileSemantics>()
-        + file
-            .methods()
-            .iter()
-            .map(|method| {
-                method.name.capacity()
-                    + method.receiver.as_ref().map_or(0, String::capacity)
-                    + method
-                        .arguments
-                        .iter()
-                        .map(|value| value.capacity())
-                        .sum::<usize>()
-                    + method.return_ty.as_ref().map_or(0, String::capacity)
-                    + method
-                        .substitutions
-                        .iter()
-                        .map(|value| value.capacity())
-                        .sum::<usize>()
-            })
-            .sum::<usize>()
+        + file.methods().iter().map(method_size).sum::<usize>()
         + file
             .fields()
             .iter()
@@ -322,30 +304,71 @@ fn file_size(file: &FileSemantics) -> usize {
             .iter()
             .map(|variant| variant.name.capacity())
             .sum::<usize>()
-        + file
-            .calls()
-            .iter()
-            .map(|call| {
-                call.name.capacity()
-                    + call
-                        .arguments
-                        .iter()
-                        .map(|value| value.capacity())
-                        .sum::<usize>()
-                    + call.return_ty.as_ref().map_or(0, String::capacity)
-                    + call
-                        .substitutions
-                        .iter()
-                        .map(|value| value.capacity())
-                        .sum::<usize>()
-            })
-            .sum::<usize>()
+        + file.calls().iter().map(call_size).sum::<usize>()
         + file.locals().iter().map(local_size).sum::<usize>()
+        + file.returns().iter().map(return_size).sum::<usize>()
         + file
             .expressions()
             .iter()
             .map(expression_size)
             .sum::<usize>()
+}
+
+fn method_size(method: &MethodFacts) -> usize {
+    std::mem::size_of::<MethodFacts>()
+        + method.name.capacity()
+        + method.receiver.as_ref().map_or(0, String::capacity)
+        + method.arguments.iter().map(String::capacity).sum::<usize>()
+        + method.return_ty.as_ref().map_or(0, String::capacity)
+        + method
+            .substitutions
+            .iter()
+            .map(String::capacity)
+            .sum::<usize>()
+        + method
+            .parameter_names
+            .iter()
+            .map(String::capacity)
+            .sum::<usize>()
+        + method.argument_ranges.capacity() * std::mem::size_of::<TextRange>()
+        + method
+            .generic_arguments
+            .iter()
+            .map(generic_argument_size)
+            .sum::<usize>()
+}
+
+fn call_size(call: &CallFacts) -> usize {
+    std::mem::size_of::<CallFacts>()
+        + call.name.capacity()
+        + call.arguments.iter().map(String::capacity).sum::<usize>()
+        + call.return_ty.as_ref().map_or(0, String::capacity)
+        + call
+            .substitutions
+            .iter()
+            .map(String::capacity)
+            .sum::<usize>()
+        + call
+            .parameter_names
+            .iter()
+            .map(String::capacity)
+            .sum::<usize>()
+        + call.argument_ranges.capacity() * std::mem::size_of::<TextRange>()
+        + call
+            .generic_arguments
+            .iter()
+            .map(generic_argument_size)
+            .sum::<usize>()
+}
+
+fn generic_argument_size(argument: &GenericArgumentFacts) -> usize {
+    std::mem::size_of::<GenericArgumentFacts>()
+        + argument.parameter.capacity()
+        + argument.ty.capacity()
+}
+
+fn return_size(fact: &ReturnFacts) -> usize {
+    std::mem::size_of::<ReturnFacts>() + fact.ty.as_ref().map_or(0, String::capacity)
 }
 
 fn local_size(local: &LocalFacts) -> usize {
@@ -370,10 +393,13 @@ mod tests {
     use std::sync::Arc;
 
     use seal_symbol::Interner;
-    use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
+    use seal_vfs::{Change, ChangeBatch, FileId, TextRange, Vfs, VfsPath};
 
     use super::{BYTE_CAPACITY, FILE_CAPACITY, PACKAGE_CAPACITY, SemanticCache};
-    use crate::semantic::{DeclKey, ItemKey, PackageSemantics, SemanticSnapshot};
+    use crate::semantic::{
+        DeclKey, FileSemantics, ItemKey, PackageSemantics, ReturnFacts, ReturnKind,
+        SemanticSnapshot,
+    };
 
     fn files(count: usize) -> Vec<FileId> {
         let vfs = Vfs::new();
@@ -411,6 +437,33 @@ mod tests {
         let stats = cache.stats();
         assert_eq!(stats.packages, PACKAGE_CAPACITY, "{stats:?}");
         assert!(stats.bytes <= BYTE_CAPACITY, "{stats:?}");
+    }
+
+    #[test]
+    fn fact_bytes_cover_new_vectors_and_strings() {
+        let cache = SemanticCache::new();
+        let ids = files(8);
+        let text = "x".repeat(5 * 1024 * 1024);
+        for file in &ids {
+            let fact = ReturnFacts {
+                range: TextRange::new(0, 1),
+                position: 0,
+                ty: Some(text.clone()),
+                declared: false,
+                kind: ReturnKind::Function,
+                generated: false,
+            };
+            let snapshot = SemanticSnapshot {
+                package: Arc::new(PackageSemantics::default()),
+                file: Arc::new(FileSemantics::test_with_returns(vec![fact])),
+            };
+            cache.insert_file(*file, Arc::new(snapshot));
+        }
+        let stats = cache.stats();
+        assert!(stats.bytes <= BYTE_CAPACITY, "{stats:?}");
+        assert!(stats.files < ids.len(), "{stats:?}");
+        assert!(cache.file(ids[0]).is_none());
+        assert!(cache.file(*ids.last().expect("a file")).is_some());
     }
 
     #[test]

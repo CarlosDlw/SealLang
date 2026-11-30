@@ -93,6 +93,8 @@ pub struct LocalFacts {
     pub capture_storage: Option<LocalCaptureStorage>,
     /// The layout of the checked type, when it is concrete.
     pub layout: Option<LayoutFacts>,
+    /// Whether a macro expansion generated this binding.
+    pub generated: bool,
 }
 
 impl LocalFacts {
@@ -142,6 +144,7 @@ pub(crate) fn collect(
                 binding_mode: results.binding_mode(def).map(binding_mode),
                 capture_storage: None,
                 layout: checked.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty)),
+                generated: data.expansion.is_some(),
             },
         );
     }
@@ -245,6 +248,7 @@ pub(crate) fn collect(
                             binding_mode: None,
                             capture_storage: storage,
                             layout: checked.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty)),
+                            generated: hir.definitions().get(*closure).expansion.is_some(),
                         });
                     facts.uses.push(span_range(expr.span));
                 }
@@ -294,6 +298,7 @@ fn block_value(hir: &Hir, interner: &Interner, def: DefId) -> Option<LocalFacts>
         binding_mode: None,
         capture_storage: None,
         layout,
+        generated: data.expansion.is_some(),
     })
 }
 
