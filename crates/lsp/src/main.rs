@@ -18,6 +18,7 @@ mod capabilities;
 mod checker;
 mod config;
 mod convert;
+mod inlay_hints;
 mod logging;
 mod project;
 mod semantic;

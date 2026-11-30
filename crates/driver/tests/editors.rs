@@ -179,6 +179,42 @@ fn the_grammar_snapshot_is_stable() {
 }
 
 #[test]
+fn the_editor_exposes_all_inlay_hint_settings_with_true_defaults() {
+    let package: serde_json::Value =
+        serde_json::from_str(&read("package.json")).expect("the manifest is valid JSON");
+    let properties = &package["contributes"]["configuration"]["properties"];
+    for key in [
+        "seal.inlayHints.enable",
+        "seal.inlayHints.typeHints",
+        "seal.inlayHints.parameterHints",
+        "seal.inlayHints.genericHints",
+        "seal.inlayHints.returnTypeHints",
+    ] {
+        assert_eq!(properties[key]["type"], "boolean", "{key} is a boolean");
+        assert_eq!(properties[key]["default"], true, "{key} defaults to true");
+        assert_eq!(properties[key]["scope"], "window", "{key} is window scoped");
+    }
+
+    let extension = read("src/extension.ts");
+    assert!(
+        extension.contains("'seal.inlayHints'"),
+        "the client synchronizes the inlay-hint section"
+    );
+    for key in [
+        "enable",
+        "typeHints",
+        "parameterHints",
+        "genericHints",
+        "returnTypeHints",
+    ] {
+        assert!(
+            extension.contains(&format!("inlayHints.get<boolean>('{key}', true)")),
+            "the client reads the `{key}` default"
+        );
+    }
+}
+
+#[test]
 fn the_grammar_does_not_claim_proc_macros() {
     let grammar = grammar().to_lowercase();
     assert!(

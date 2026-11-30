@@ -113,7 +113,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     traceOutputChannel: traceOutput,
     initializationOptions: configurationOptions(),
     synchronize: {
-      configurationSection: ['seal.diagnostics', 'seal.check'],
+      configurationSection: ['seal.diagnostics', 'seal.check', 'seal.inlayHints'],
       fileEvents: fileWatchers,
     },
   };
@@ -287,6 +287,7 @@ function renderCheckStatus(status: CheckStatus | undefined): void {
 function configurationOptions(): unknown {
   const diagnostics = vscode.workspace.getConfiguration('seal.diagnostics');
   const check = vscode.workspace.getConfiguration('seal.check');
+  const inlayHints = vscode.workspace.getConfiguration('seal.inlayHints');
   return {
     seal: {
       hoverActions: true,
@@ -300,6 +301,13 @@ function configurationOptions(): unknown {
         path: check.get<string>('path', ''),
         timeoutSeconds: check.get<number>('timeoutSeconds', 30),
         offline: check.get<boolean>('offline', false),
+      },
+      inlayHints: {
+        enable: inlayHints.get<boolean>('enable', true),
+        typeHints: inlayHints.get<boolean>('typeHints', true),
+        parameterHints: inlayHints.get<boolean>('parameterHints', true),
+        genericHints: inlayHints.get<boolean>('genericHints', true),
+        returnTypeHints: inlayHints.get<boolean>('returnTypeHints', true),
       },
     },
   };

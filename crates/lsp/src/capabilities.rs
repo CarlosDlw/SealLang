@@ -1,12 +1,13 @@
 use lsp_types::{
     ClientCapabilities, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
     DeclarationCapability, DiagnosticOptions, DiagnosticServerCapabilities,
-    FoldingRangeProviderCapability, HoverProviderCapability, OneOf, PositionEncodingKind,
-    SaveOptions, SelectionRangeProviderCapability, SemanticTokensFullOptions,
-    SemanticTokensOptions, SemanticTokensServerCapabilities, ServerCapabilities,
-    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability, WorkDoneProgressOptions,
-    WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
+    FoldingRangeProviderCapability, HoverProviderCapability, InlayHintOptions,
+    InlayHintServerCapabilities, OneOf, PositionEncodingKind, SaveOptions,
+    SelectionRangeProviderCapability, SemanticTokensFullOptions, SemanticTokensOptions,
+    SemanticTokensServerCapabilities, ServerCapabilities, TextDocumentSyncCapability,
+    TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
+    TypeDefinitionProviderCapability, WorkDoneProgressOptions, WorkspaceFoldersServerCapabilities,
+    WorkspaceServerCapabilities,
 };
 use seal_vfs::PositionEncoding;
 use serde_json::value::RawValue;
@@ -76,6 +77,28 @@ pub(crate) fn hover_command_links(params: Option<&RawValue>) -> bool {
             .unwrap_or(false)
 }
 
+/// Reads the inlay-hint client support flags from the raw initialize params.
+///
+/// The typed capabilities in `lsp-types` 0.97 do not expose the refresh flag
+/// for this namespace, so the raw object is the source of truth for both
+/// `textDocument.inlayHint` and `workspace.inlayHint.refreshSupport`.
+pub(crate) fn inlay_hint_support(params: Option<&RawValue>) -> (bool, bool) {
+    let Some(params) = params else {
+        return (false, false);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(params.get()) else {
+        return (false, false);
+    };
+    let hints = value
+        .pointer("/capabilities/textDocument/inlayHint")
+        .is_some_and(|hint| !hint.is_null());
+    let refresh = value
+        .pointer("/capabilities/workspace/inlayHint/refreshSupport")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    (hints, refresh)
+}
+
 /// Returns the protocol value for an encoding.
 pub(crate) fn position_encoding(encoding: PositionEncoding) -> PositionEncodingKind {
     match encoding {
@@ -90,7 +113,10 @@ pub(crate) fn position_encoding(encoding: PositionEncoding) -> PositionEncodingK
 /// A capability is advertised only when its feature exists: the server does not
 /// list hover, completion, or pull diagnostics until those handlers answer real
 /// results.
-pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
+pub(crate) fn server_capabilities(
+    encoding: PositionEncoding,
+    inlay_hints: bool,
+) -> ServerCapabilities {
     ServerCapabilities {
         position_encoding: Some(position_encoding(encoding)),
         text_document_sync: Some(TextDocumentSyncCapability::Options(
@@ -107,6 +133,12 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
+        inlay_hint_provider: inlay_hints.then_some(OneOf::Right(
+            InlayHintServerCapabilities::Options(InlayHintOptions {
+                work_done_progress_options: WorkDoneProgressOptions::default(),
+                resolve_provider: Some(false),
+            }),
+        )),
         definition_provider: Some(OneOf::Left(true)),
         declaration_provider: Some(DeclarationCapability::Simple(true)),
         type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
@@ -144,13 +176,14 @@ pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilit
 mod tests {
     use lsp_types::{
         ClientCapabilities, DiagnosticServerCapabilities, FoldingRangeProviderCapability,
-        GeneralClientCapabilities, PositionEncodingKind, SelectionRangeProviderCapability,
-        SemanticTokensFullOptions, SemanticTokensServerCapabilities,
+        GeneralClientCapabilities, InlayHintServerCapabilities, PositionEncodingKind,
+        SelectionRangeProviderCapability, SemanticTokensFullOptions,
+        SemanticTokensServerCapabilities,
     };
     use seal_vfs::PositionEncoding;
 
     use super::{
-        hover_command_links, negotiate, position_encoding, server_capabilities,
+        hover_command_links, inlay_hint_support, negotiate, position_encoding, server_capabilities,
         workspace_refresh_support,
     };
 
@@ -203,6 +236,30 @@ mod tests {
     }
 
     #[test]
+    fn inlay_hint_support_reads_both_capabilities() {
+        let params = |body: &str| {
+            serde_json::value::RawValue::from_string(body.to_owned()).expect("valid raw params")
+        };
+        assert_eq!(inlay_hint_support(None), (false, false));
+        assert_eq!(
+            inlay_hint_support(Some(&params(r#"{"capabilities":{}}"#))),
+            (false, false)
+        );
+        assert_eq!(
+            inlay_hint_support(Some(&params(
+                r#"{"capabilities":{"textDocument":{"inlayHint":{}}}}"#
+            ))),
+            (true, false)
+        );
+        assert_eq!(
+            inlay_hint_support(Some(&params(
+                r#"{"capabilities":{"textDocument":{"inlayHint":{}},"workspace":{"inlayHint":{"refreshSupport":true}}}}"#
+            ))),
+            (true, true)
+        );
+    }
+
+    #[test]
     fn refresh_support_accepts_both_section_spellings() {
         let params = |body: String| {
             serde_json::value::RawValue::from_string(body).expect("valid raw params")
@@ -224,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_result_reports_the_negotiated_encoding_and_incremental_sync() {
-        let capabilities = server_capabilities(PositionEncoding::Utf8);
+        let capabilities = server_capabilities(PositionEncoding::Utf8, false);
         assert_eq!(
             capabilities.position_encoding,
             Some(position_encoding(PositionEncoding::Utf8))
@@ -259,6 +316,14 @@ mod tests {
             capabilities.selection_range_provider,
             Some(SelectionRangeProviderCapability::Simple(true))
         ));
+        assert!(capabilities.inlay_hint_provider.is_none());
+        let with_hints = server_capabilities(PositionEncoding::Utf8, true);
+        let Some(lsp_types::OneOf::Right(InlayHintServerCapabilities::Options(options))) =
+            with_hints.inlay_hint_provider
+        else {
+            panic!("inlay hints are advertised when the client supports them");
+        };
+        assert_eq!(options.resolve_provider, Some(false));
         let Some(DiagnosticServerCapabilities::Options(options)) = capabilities.diagnostic_provider
         else {
             panic!("pull diagnostics are advertised");

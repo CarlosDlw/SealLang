@@ -87,6 +87,36 @@
           "scope": "window",
           "description": "Maximum number of diagnostics published for one file."
         },
+        "seal.inlayHints.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Shows Seal inlay hints for inferred types, parameter names, generic arguments, and non-unit return types."
+        },
+        "seal.inlayHints.typeHints": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Shows inferred types for bindings, patterns, and closure parameters."
+        },
+        "seal.inlayHints.parameterHints": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Shows parameter names before call and method arguments."
+        },
+        "seal.inlayHints.genericHints": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Shows inferred generic arguments at calls."
+        },
+        "seal.inlayHints.returnTypeHints": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Shows inferred non-unit return types where the source omitted the return annotation."
+        },
         "seal.check.onSave": {
           "type": "string",
           "enum": [

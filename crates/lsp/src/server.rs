@@ -26,15 +26,15 @@ use lsp_types::{
     DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
     DocumentSymbolParams, DocumentSymbolResponse, FileChangeType, FoldingRangeParams,
     FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover, HoverContents,
-    HoverParams, InitializeParams, InitializeResult, Location, MarkupContent, MarkupKind,
-    NumberOrString, PublishDiagnosticsParams, RelatedFullDocumentDiagnosticReport,
-    RelatedUnchangedDocumentDiagnosticReport, SelectionRangeParams, SemanticTokens,
-    SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams,
-    ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
+    HoverParams, InitializeParams, InitializeResult, InlayHint as LspInlayHint, InlayHintParams,
+    Location, MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams,
+    RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
+    SelectionRangeParams, SemanticTokens, SemanticTokensDelta, SemanticTokensDeltaParams,
+    SemanticTokensEdit, SemanticTokensParams, ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol,
-    FoldingRange, Hover, NavigationTarget, ProjectError,
+    FoldingRange, Hover, InlayHints, NavigationTarget, ProjectError,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -70,6 +70,8 @@ const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
 const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one hover request.
 const HOVER_DEADLINE: Duration = Duration::from_millis(100);
+/// The budget of one inlay-hint request.
+const INLAY_HINT_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one full semantic-tokens request.
 const TOKEN_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one semantic-token delta request.
@@ -234,6 +236,25 @@ pub(crate) enum TaskOutcome {
         /// When the request arrived, for the status duration.
         started: Instant,
     },
+    /// Inlay hints for a file range.
+    InlayHints {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the hints describe.
+        file: FileId,
+        /// The VFS snapshot used for conversion.
+        vfs: Arc<Vfs>,
+        /// The byte range the client requested.
+        request: TextRange,
+        /// The feature result.
+        result: Cancellable<Option<InlayHints>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+        /// When the request arrived, for the status duration.
+        started: Instant,
+    },
     /// A hover request for one position.
     Hover {
         /// The request being answered.
@@ -385,6 +406,20 @@ struct Server {
     pull_diagnostics: bool,
     /// Whether the client answers `workspace/diagnostic/refresh`.
     refresh_support: bool,
+    /// Whether the client supports `textDocument/inlayHint`.
+    inlay_hint_support: bool,
+    /// Whether the client answers `workspace/inlayHint/refresh`.
+    inlay_refresh_support: bool,
+    /// How many inlay-hint requests arrived.
+    inlay_hint_requests: u64,
+    /// How many hints the last successful request returned.
+    inlay_hint_hints: u64,
+    /// How long the last inlay-hint request took, in milliseconds.
+    last_inlay_hint_ms: u64,
+    /// How many inlay-hint requests found an incomplete package.
+    inlay_not_ready: u64,
+    /// How many inlay-hint requests retried a stale or incomplete revision.
+    inlay_stale_retries: u64,
     /// The documents currently open in the editor, including files the model
     /// dropped after a disk deletion.
     open_files: BTreeSet<FileId>,
@@ -549,6 +584,13 @@ impl Server {
             initialized: false,
             pull_diagnostics: false,
             refresh_support: false,
+            inlay_hint_support: false,
+            inlay_refresh_support: false,
+            inlay_hint_requests: 0,
+            inlay_hint_hints: 0,
+            last_inlay_hint_ms: 0,
+            inlay_not_ready: 0,
+            inlay_stale_retries: 0,
             open_files: BTreeSet::new(),
             token_requests: 0,
             last_token_ms: 0,
@@ -759,6 +801,7 @@ impl Server {
                 self.navigation_request(id, params, NavigationFeature::TypeDefinition)
             }
             "textDocument/hover" => self.hover_request(id, params),
+            "textDocument/inlayHint" => self.inlay_hint_request(id, params),
             "textDocument/codeAction" => self.code_action_request(id, params),
             "textDocument/diagnostic" => self.document_diagnostic(id, params),
             "seal/status" => self.status(id),
@@ -808,6 +851,8 @@ impl Server {
     fn initialize(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let refresh_support = capabilities::workspace_refresh_support(params.as_deref());
         let hover_actions = capabilities::hover_command_links(params.as_deref());
+        let (inlay_hint_support, inlay_refresh_support) =
+            capabilities::inlay_hint_support(params.as_deref());
         let params: InitializeParams = match parse_params(params) {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
@@ -827,6 +872,8 @@ impl Server {
             .and_then(|hover| hover.content_format.as_ref())
             .is_none_or(|formats| formats.contains(&MarkupKind::Markdown));
         self.hover_actions_supported = hover_actions;
+        self.inlay_hint_support = inlay_hint_support;
+        self.inlay_refresh_support = inlay_refresh_support;
         self.pull_diagnostics = params
             .capabilities
             .text_document
@@ -865,7 +912,7 @@ impl Server {
         self.host.set_workspace(workspace);
         self.lifecycle = Lifecycle::Running;
         let result = InitializeResult {
-            capabilities: server_capabilities(self.encoding),
+            capabilities: server_capabilities(self.encoding, self.inlay_hint_support),
             server_info: Some(ServerInfo {
                 name: "seal-lsp".to_owned(),
                 version: Some(env!("CARGO_PKG_VERSION").to_owned()),
@@ -1185,6 +1232,80 @@ impl Server {
                     }
                 }
             }
+            TaskOutcome::InlayHints {
+                id,
+                file,
+                vfs,
+                request,
+                result,
+                revision,
+                attempts,
+                started,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                self.last_inlay_hint_ms = started.elapsed().as_millis() as u64;
+                match result {
+                    Ok(Some(hints)) if hints.complete => {
+                        let Some(index) = vfs.line_index(file) else {
+                            self.inlay_hint_hints = 0;
+                            return self.respond_empty_inlay_hints(&id);
+                        };
+                        let converted = crate::inlay_hints::response(
+                            &index,
+                            self.encoding,
+                            request,
+                            &hints.hints,
+                            &self.config.inlay_hints,
+                        );
+                        self.inlay_hint_hints = converted.len() as u64;
+                        self.respond(id, converted);
+                    }
+                    Ok(Some(_)) => {
+                        self.inlay_not_ready += 1;
+                        let retry = attempts == 0
+                            && entry
+                                .as_ref()
+                                .is_some_and(|entry| !entry.token.is_cancelled());
+                        if retry {
+                            self.inlay_stale_retries += 1;
+                            let token = CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE);
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
+                            self.spawn_inlay_hints(id, file, request, token, attempts + 1, started);
+                        } else {
+                            self.respond_error(
+                                &id,
+                                error_codes::CONTENT_MODIFIED,
+                                "the document analysis is not ready; retry after the project settles",
+                            );
+                        }
+                    }
+                    Ok(None) => {
+                        self.inlay_hint_hints = 0;
+                        self.respond_empty_inlay_hints(&id);
+                    }
+                    Err(reason) => {
+                        // A cold semantic snapshot can outlive the first 100 ms
+                        // budget while the initial sweep is still running. The
+                        // snapshot cache is populated by that attempt, so one
+                        // fresh retry usually answers without repeating the
+                        // lowering work. Client cancellation is never retried.
+                        let deadline_retry = attempts == 0
+                            && entry
+                                .as_ref()
+                                .is_some_and(|entry| entry.token.deadline_expired());
+                        if self.should_retry(entry.as_ref(), attempts, revision) || deadline_retry {
+                            self.inlay_stale_retries += 1;
+                            let token = CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE);
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
+                            self.spawn_inlay_hints(id, file, request, token, attempts + 1, started);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
+                }
+            }
             TaskOutcome::Navigation {
                 id,
                 feature,
@@ -1440,6 +1561,10 @@ impl Server {
 
     fn respond_empty_symbols(&self, id: &RequestId) {
         self.respond(id.clone(), DocumentSymbolResponse::Nested(Vec::new()));
+    }
+
+    fn respond_empty_inlay_hints(&self, id: &RequestId) {
+        self.respond(id.clone(), Vec::<LspInlayHint>::new());
     }
 
     fn respond_empty_folding(&self, id: &RequestId) {
@@ -1743,6 +1868,99 @@ impl Server {
             .insert(id.clone(), InFlight::new(file, token.clone()));
         self.hover_requests += 1;
         self.spawn_hover(id.clone(), file, offset, token, 0);
+    }
+
+    fn inlay_hint_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: InlayHintParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
+            Ok(path) => path,
+            Err(error) => {
+                return self.respond_error(
+                    id,
+                    error_codes::REQUEST_FAILED,
+                    format!("unsupported document URI: {error}"),
+                );
+            }
+        };
+        let Some(file) = self.host.vfs().file_id(&path) else {
+            return self.respond_empty_inlay_hints(id);
+        };
+        let Some(index) = self.host.vfs().line_index(file) else {
+            return self.respond_empty_inlay_hints(id);
+        };
+        let Some(text) = self.host.vfs().text(file) else {
+            return self.respond_empty_inlay_hints(id);
+        };
+        if text.is_empty() {
+            return self.respond_empty_inlay_hints(id);
+        }
+        self.inlay_hint_requests += 1;
+        if !self.config.inlay_hints.enable {
+            self.inlay_hint_hints = 0;
+            return self.respond_empty_inlay_hints(id);
+        }
+        let request = TextRange::new(
+            index.offset(
+                params.range.start.line,
+                params.range.start.character,
+                self.encoding,
+            ),
+            index.offset(
+                params.range.end.line,
+                params.range.end.character,
+                self.encoding,
+            ),
+        );
+        let token = CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE);
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
+        self.spawn_inlay_hints(id.clone(), file, request, token, 0, Instant::now());
+    }
+
+    fn spawn_inlay_hints(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        request: TextRange,
+        token: CancellationToken,
+        attempts: u32,
+        started: Instant,
+    ) {
+        let snapshot = self.host.snapshot();
+        let vfs = Arc::clone(snapshot.vfs());
+        let revision = snapshot.revision();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                snapshot.inlay_hints(file, &token)
+            })) {
+                Ok(result) => TaskOutcome::InlayHints {
+                    id: task_id,
+                    file,
+                    vfs,
+                    request,
+                    result,
+                    revision,
+                    attempts,
+                    started,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
     }
 
     fn code_action_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
@@ -2203,6 +2421,20 @@ impl Server {
                 "markdown": self.hover_markdown,
                 "cacheHits": cache.hits,
                 "deadlineExpired": self.last_hover_deadline,
+            },
+            "inlayHints": {
+                "enabled": self.config.inlay_hints.enable,
+                "supported": self.inlay_hint_support,
+                "refreshSupport": self.inlay_refresh_support,
+                "requests": self.inlay_hint_requests,
+                "hints": self.inlay_hint_hints,
+                "lastMs": self.last_inlay_hint_ms,
+                "cacheHits": 0,
+                "staleRetries": self.inlay_stale_retries,
+                "notReady": self.inlay_not_ready,
+                "refreshRequests": 0,
+                "cachedFiles": 0,
+                "cachedBytes": 0,
             },
             "semanticCache": {
                 "files": cache.files,
@@ -3056,15 +3288,17 @@ impl Server {
         if previous == self.config {
             return;
         }
-        if !self.config.diagnostics.enable {
-            self.generation = self.generation.wrapping_add(1);
-            self.pending_diagnostics.clear();
-            self.sweep = None;
-            self.header_pass_due = None;
-            self.header_pass_running = false;
-            self.clear_published();
-        } else if self.initialized {
-            self.restart_diagnostics();
+        if previous.diagnostics != self.config.diagnostics {
+            if !self.config.diagnostics.enable {
+                self.generation = self.generation.wrapping_add(1);
+                self.pending_diagnostics.clear();
+                self.sweep = None;
+                self.header_pass_due = None;
+                self.header_pass_running = false;
+                self.clear_published();
+            } else if self.initialized {
+                self.restart_diagnostics();
+            }
         }
         self.notify_check_status();
     }

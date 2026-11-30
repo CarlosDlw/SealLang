@@ -2972,6 +2972,325 @@ fn the_status_reports_the_syntax_family_and_watched_counters() {
     finish(&mut client, 5);
 }
 
+fn inlay_source() -> &'static str {
+    r#"func add(left: i32, right: i32) -> i32 { left + right }
+func identity<T>(value: T) -> T { value }
+func apply<F: Fn(i32) -> i32>(f: F) -> i32 { f(1) }
+struct Pair<T, U> { first: T, second: U }
+impl<T> Pair<T, T> {
+  func mixed<U>(self: *Pair<T, T>, second: U) -> Pair<T, U> {
+    Pair { first: (*self).first, second: second }
+  }
+}
+func main() -> i32 {
+  let base = 1;
+  let total = add(base, 2);
+  let inferred = identity(base);
+  let explicit: i32 = identity::<i32>(3);
+  let pair = Pair { first: base, second: base };
+  let combined = pair.mixed(4);
+  let related = apply(|value| value + base);
+  total + inferred + explicit + combined.second + related
+}
+"#
+}
+
+fn full_range(source: &str) -> Value {
+    let line = source.matches('\n').count();
+    json!({
+        "start": {"line": 0, "character": 0},
+        "end": {"line": line, "character": 0},
+    })
+}
+
+fn wait_for_sweep(client: &mut Client) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut id = 100_000;
+    loop {
+        let status = client.request(id, "seal/status", json!({}));
+        id += 1;
+        let result = &status["result"];
+        if result["sweepRemaining"] == json!(0) && result["pendingDiagnostics"] == json!(0) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the initial sweep did not finish"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // A running background task may have left the queue just before it
+    // finished; give it a chance to release the analysis workers.
+    thread::sleep(Duration::from_millis(50));
+}
+
+fn request_hints(client: &mut Client, id: i64, uri: &str, range: Value) -> Vec<Value> {
+    let response = client.request(
+        id,
+        "textDocument/inlayHint",
+        json!({"textDocument": {"uri": uri}, "range": range}),
+    );
+    response["result"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("inlay hints answer an array: {response}"))
+}
+
+fn hint_labels(hints: &[Value]) -> Vec<&str> {
+    hints
+        .iter()
+        .filter_map(|hint| hint["label"].as_str())
+        .collect()
+}
+
+#[test]
+fn inlay_hints_are_not_advertised_without_client_support() {
+    let scratch = Scratch::new("inlay-unsupported");
+    scratch.file("main.sl", "func main() {}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    let initialize = client.initialize_at(1, &scratch.uri());
+    assert!(
+        initialize["result"]["capabilities"]
+            .get("inlayHintProvider")
+            .is_none(),
+        "{initialize}"
+    );
+    client.notify("initialized", json!({}));
+    let hints = request_hints(&mut client, 2, &main_uri, full_range("func main() {}\n"));
+    assert!(hints.is_empty(), "{hints:?}");
+    finish(&mut client, 3);
+}
+
+#[test]
+fn inlay_hints_cover_categories_and_capability_negotiation() {
+    let scratch = Scratch::new("inlay-categories");
+    let source = inlay_source();
+    scratch.file("main.sl", source);
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    let initialize = client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"inlayHint": {}},
+            "workspace": {"inlayHint": {"refreshSupport": true}},
+        }),
+        json!(null),
+    );
+    let provider = &initialize["result"]["capabilities"]["inlayHintProvider"];
+    assert!(provider.is_object(), "{initialize}");
+    assert_eq!(provider["resolveProvider"], false, "{initialize}");
+    client.notify("initialized", json!({}));
+
+    let hints = request_hints(&mut client, 2, &main_uri, full_range(source));
+    let labels = hint_labels(&hints);
+    assert!(labels.contains(&": i32"), "{hints:?}");
+    assert!(labels.contains(&"left:"), "{hints:?}");
+    assert!(labels.contains(&"::<i32>"), "{hints:?}");
+    assert!(labels.contains(&"-> i32"), "{hints:?}");
+    assert!(
+        labels.iter().all(|label| {
+            !label.contains(['\n', '\r', '\t'])
+                && !label.starts_with('/')
+                && !label.contains("SealError")
+        }),
+        "{hints:?}"
+    );
+    let parameter = hints
+        .iter()
+        .find(|hint| hint["label"] == "left:")
+        .expect("the left parameter hint");
+    assert_eq!(parameter["kind"], 2, "{parameter}");
+    assert_eq!(parameter["paddingRight"], true, "{parameter}");
+    let type_hint = hints
+        .iter()
+        .find(|hint| hint["label"] == ": i32")
+        .expect("a type hint");
+    assert_eq!(type_hint["kind"], 1, "{type_hint}");
+
+    let status = client.request(3, "seal/status", json!({}));
+    let status = &status["result"]["inlayHints"];
+    assert_eq!(status["supported"], true, "{status}");
+    assert_eq!(status["refreshSupport"], true, "{status}");
+    assert!(status["requests"].as_u64().is_some_and(|count| count >= 1));
+    assert_eq!(status["hints"], hints.len(), "{status}");
+    assert!(status["lastMs"].is_u64(), "{status}");
+    finish(&mut client, 4);
+}
+
+#[test]
+fn inlay_hint_categories_can_be_disabled_independently() {
+    let scratch = Scratch::new("inlay-config");
+    let source = inlay_source();
+    scratch.file("main.sl", source);
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"seal": {"inlayHints": {"typeHints": false}}}}),
+    );
+    let hints = request_hints(&mut client, 2, &main_uri, full_range(source));
+    let labels = hint_labels(&hints);
+    assert!(
+        !labels.iter().any(|label| label.starts_with(": ")),
+        "{hints:?}"
+    );
+    assert!(labels.contains(&"left:"), "{hints:?}");
+
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"seal": {"inlayHints": {
+            "typeHints": true, "parameterHints": false
+        }}}}),
+    );
+    let hints = request_hints(&mut client, 3, &main_uri, full_range(source));
+    let labels = hint_labels(&hints);
+    assert!(labels.contains(&": i32"), "{hints:?}");
+    assert!(
+        !labels.iter().any(|label| label.ends_with(':')),
+        "{hints:?}"
+    );
+
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"seal": {"inlayHints": {
+            "parameterHints": true, "genericHints": false
+        }}}}),
+    );
+    let hints = request_hints(&mut client, 4, &main_uri, full_range(source));
+    let labels = hint_labels(&hints);
+    assert!(labels.contains(&"left:"), "{hints:?}");
+    assert!(
+        !labels.iter().any(|label| label.starts_with("::<")),
+        "{hints:?}"
+    );
+
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"seal": {"inlayHints": {
+            "genericHints": true, "returnTypeHints": false
+        }}}}),
+    );
+    let hints = request_hints(&mut client, 5, &main_uri, full_range(source));
+    let labels = hint_labels(&hints);
+    assert!(labels.contains(&"::<i32>"), "{hints:?}");
+    assert!(
+        !labels.iter().any(|label| label.starts_with("-> ")),
+        "{hints:?}"
+    );
+
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"seal": {"inlayHints": {
+            "returnTypeHints": true, "enable": false
+        }}}}),
+    );
+    let hints = request_hints(&mut client, 6, &main_uri, full_range(source));
+    assert!(
+        hints.is_empty(),
+        "the master switch removes every hint: {hints:?}"
+    );
+    let status = client.request(7, "seal/status", json!({}));
+    assert_eq!(status["result"]["inlayHints"]["enabled"], false);
+    finish(&mut client, 8);
+}
+
+#[test]
+fn inlay_hint_requests_handle_unknown_empty_and_unsupported_documents() {
+    let scratch = Scratch::new("inlay-empty");
+    scratch.file("main.sl", "func main() {}\n");
+    scratch.file("empty.sl", "");
+    let main_uri = file_uri(&scratch, "main.sl");
+    let empty_uri = file_uri(&scratch, "empty.sl");
+    let missing_uri = file_uri(&scratch, "missing.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({"textDocument": {"inlayHint": {}}}),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let missing = request_hints(&mut client, 2, &missing_uri, full_range(""));
+    assert!(
+        missing.is_empty(),
+        "an unknown file has no hints: {missing:?}"
+    );
+    let empty = request_hints(&mut client, 3, &empty_uri, full_range(""));
+    assert!(empty.is_empty(), "an empty file has no hints: {empty:?}");
+    let unsupported = client.request(
+        4,
+        "textDocument/inlayHint",
+        json!({
+            "textDocument": {"uri": "untitled:main.sl"},
+            "range": full_range(""),
+        }),
+    );
+    assert!(unsupported.get("error").is_some(), "{unsupported}");
+    let real = request_hints(&mut client, 5, &main_uri, full_range("func main() {}\n"));
+    assert!(
+        real.is_empty(),
+        "a valid document with no subjects is empty: {real:?}"
+    );
+    finish(&mut client, 6);
+}
+
+#[test]
+fn inlay_hint_positions_use_the_negotiated_encoding_and_crlf() {
+    let scratch = Scratch::new("inlay-encoding");
+    let source = "func consume(label: *str, value: i32) {}\r\n\
+                  func main() { consume(\"a🦀é\", 2); }\r\n";
+    scratch.file("main.sl", source);
+    let main_uri = file_uri(&scratch, "main.sl");
+    let line = "func main() { consume(\"a🦀é\", 2); }";
+    let start = line.find("2);").expect("the second argument") as u32;
+    let expected_utf8 = start as u64;
+    let expected_utf16 = line[..start as usize].encode_utf16().count() as u64;
+    assert_ne!(
+        expected_utf8, expected_utf16,
+        "the fixture contains an astral char"
+    );
+
+    let position_for = |encoding: &str, id: i64| -> (u64, u64) {
+        let mut client = Client::start();
+        client.initialize_with_capabilities(
+            id,
+            &scratch.uri(),
+            json!({
+                "general": {"positionEncodings": [encoding]},
+                "textDocument": {"inlayHint": {}},
+            }),
+            json!(null),
+        );
+        client.notify("initialized", json!({}));
+        wait_for_sweep(&mut client);
+        let hints = request_hints(&mut client, id + 1, &main_uri, full_range(source));
+        let hint = hints
+            .iter()
+            .find(|hint| hint["label"] == "value:")
+            .expect("the second parameter hint");
+        let line = hint["position"]["line"].as_u64().expect("a line");
+        let character = hint["position"]["character"].as_u64().expect("a character");
+        finish(&mut client, id + 2);
+        (line, character)
+    };
+
+    assert_eq!(position_for("utf-8", 1), (1, expected_utf8));
+    assert_eq!(position_for("utf-16", 10), (1, expected_utf16));
+}
+
 fn performance_stats(label: &str, samples: &mut [Duration], budget: Option<Duration>) {
     samples.sort_unstable();
     let p50 = samples[samples.len() / 2];

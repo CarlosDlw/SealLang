@@ -5,8 +5,8 @@ Declarative language support for the Seal programming language (`.sl`).
 This extension provides:
 
 - Language server integration: diagnostics, document symbols, hover,
-  go-to-definition, go-to-declaration, go-to-type-definition, and semantic
-  highlighting.
+  go-to-definition, go-to-declaration, go-to-type-definition, semantic
+  highlighting, and inlay hints.
 - TextMate syntax highlighting for the complete lexical and syntactic surface:
   modules and imports, visibility and configuration modifiers, functions,
   structs, enums, traits, implementations, type aliases, constants, statics,
@@ -107,6 +107,26 @@ and serves deltas: an edit usually arrives as one small token-array replacement,
 and a change too large for a useful diff falls back to a full array. The server
 answers from its own copy of the last array, so it never edits against a state
 the client did not receive.
+
+### Inlay hints
+
+The server shows four categories of inlay hints in `.sl` files:
+
+- inferred types for bindings and closure parameters;
+- parameter names at calls and method calls;
+- inferred generic arguments at calls;
+- inferred non-unit return types where the source omitted `-> T`.
+
+Hints are read-only and are filtered by the requested editor range. The server
+only advertises `textDocument/inlayHint` when the client supports it, and every
+category is enabled by default. A file outside the project, an empty file, or a
+range with no eligible subject answers an empty list without inventing facts.
+
+`seal.inlayHints.enable` is the master switch. The category settings are
+`seal.inlayHints.typeHints`, `seal.inlayHints.parameterHints`,
+`seal.inlayHints.genericHints`, and `seal.inlayHints.returnTypeHints`; each
+defaults to `true`. VS Code's native `editor.inlayHints.enabled` remains the
+presentation master, so disabling it in the editor also hides the Seal hints.
 
 ### Folding and smart selection
 

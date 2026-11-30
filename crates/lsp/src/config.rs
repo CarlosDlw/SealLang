@@ -10,7 +10,11 @@
 //! ```json
 //! {"seal": {
 //!   "diagnostics": {"enable": true, "initialSweep": true, "maxPerFile": 500},
-//!   "check": {"onSave": "analysis", "path": "", "timeoutSeconds": 30, "offline": false}
+//!   "check": {"onSave": "analysis", "path": "", "timeoutSeconds": 30, "offline": false},
+//!   "inlayHints": {
+//!     "enable": true, "typeHints": true, "parameterHints": true,
+//!     "genericHints": true, "returnTypeHints": true
+//!   }
 //! }}
 //! ```
 //!
@@ -99,6 +103,33 @@ impl Default for CheckConfig {
     }
 }
 
+/// The inlay-hint categories and the master switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InlayHintsConfig {
+    /// Whether any inlay hint is returned.
+    pub(crate) enable: bool,
+    /// Whether inferred binding and closure-parameter types are returned.
+    pub(crate) type_hints: bool,
+    /// Whether call parameter names are returned.
+    pub(crate) parameter_hints: bool,
+    /// Whether inferred generic arguments are returned.
+    pub(crate) generic_hints: bool,
+    /// Whether inferred non-unit return types are returned.
+    pub(crate) return_type_hints: bool,
+}
+
+impl Default for InlayHintsConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            type_hints: true,
+            parameter_hints: true,
+            generic_hints: true,
+            return_type_hints: true,
+        }
+    }
+}
+
 /// The complete server configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Config {
@@ -106,6 +137,8 @@ pub(crate) struct Config {
     pub(crate) diagnostics: DiagnosticsConfig,
     /// The on-save checker configuration.
     pub(crate) check: CheckConfig,
+    /// The inlay-hint configuration.
+    pub(crate) inlay_hints: InlayHintsConfig,
 }
 
 impl Config {
@@ -150,6 +183,9 @@ impl Config {
         }
         if let Some(check) = check_section(section, warnings) {
             apply_check(check, &mut self.check, warnings);
+        }
+        if let Some(inlay_hints) = inlay_hints_section(section, warnings) {
+            apply_inlay_hints(inlay_hints, &mut self.inlay_hints, warnings);
         }
     }
 }
@@ -210,6 +246,22 @@ fn check_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Option<&
     }
 }
 
+/// Returns the `inlayHints` section.
+fn inlay_hints_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Option<&'a Value> {
+    let object = section.as_object()?;
+    match object.get("inlayHints") {
+        Some(inlay_hints) => {
+            if inlay_hints.is_object() {
+                Some(inlay_hints)
+            } else {
+                warnings.push("seal.inlayHints must be an object; keeping the defaults".to_owned());
+                None
+            }
+        }
+        None => None,
+    }
+}
+
 fn apply_check(section: &Value, target: &mut CheckConfig, warnings: &mut Vec<String>) {
     if let Some(value) = section.get("onSave") {
         match value.as_str() {
@@ -259,6 +311,37 @@ fn apply_check(section: &Value, target: &mut CheckConfig, warnings: &mut Vec<Str
     }
 }
 
+fn apply_inlay_hints(section: &Value, target: &mut InlayHintsConfig, warnings: &mut Vec<String>) {
+    apply_inlay_bool(section, "enable", &mut target.enable, warnings);
+    apply_inlay_bool(section, "typeHints", &mut target.type_hints, warnings);
+    apply_inlay_bool(
+        section,
+        "parameterHints",
+        &mut target.parameter_hints,
+        warnings,
+    );
+    apply_inlay_bool(section, "genericHints", &mut target.generic_hints, warnings);
+    apply_inlay_bool(
+        section,
+        "returnTypeHints",
+        &mut target.return_type_hints,
+        warnings,
+    );
+}
+
+fn apply_inlay_bool(section: &Value, key: &str, target: &mut bool, warnings: &mut Vec<String>) {
+    let Some(value) = section.get(key) else {
+        return;
+    };
+    match value.as_bool() {
+        Some(value) => *target = value,
+        None => warnings.push(format!(
+            "seal.inlayHints.{key} must be a boolean; keeping {}",
+            *target
+        )),
+    }
+}
+
 fn apply_bool(section: &Value, key: &str, target: &mut bool, warnings: &mut Vec<String>) {
     let Some(value) = section.get(key) else {
         return;
@@ -299,7 +382,7 @@ mod tests {
 
     use super::{
         CheckConfig, CheckMode, Config, DEFAULT_CHECK_TIMEOUT, DEFAULT_MAX_PER_FILE,
-        DiagnosticsConfig,
+        DiagnosticsConfig, InlayHintsConfig,
     };
 
     #[test]
@@ -312,6 +395,12 @@ mod tests {
         assert!(config.check.path.is_empty());
         assert_eq!(config.check.timeout, DEFAULT_CHECK_TIMEOUT);
         assert!(!config.check.offline);
+        assert_eq!(config.inlay_hints, InlayHintsConfig::default());
+        assert!(config.inlay_hints.enable);
+        assert!(config.inlay_hints.type_hints);
+        assert!(config.inlay_hints.parameter_hints);
+        assert!(config.inlay_hints.generic_hints);
+        assert!(config.inlay_hints.return_type_hints);
     }
 
     #[test]
@@ -433,6 +522,85 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(config.check.mode, CheckMode::Codegen);
         assert!(config.check.offline);
+    }
+
+    #[test]
+    fn inlay_hint_settings_are_parsed_independently() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({
+            "seal": {"inlayHints": {
+                "enable": false,
+                "typeHints": false,
+                "parameterHints": false,
+                "genericHints": false,
+                "returnTypeHints": false,
+            }}
+        }));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.inlay_hints,
+            InlayHintsConfig {
+                enable: false,
+                type_hints: false,
+                parameter_hints: false,
+                generic_hints: false,
+                return_type_hints: false,
+            }
+        );
+
+        let warnings = config.apply_settings(&json!({
+            "seal": {"inlayHints": {"genericHints": true}}
+        }));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.inlay_hints.generic_hints);
+        assert!(!config.inlay_hints.type_hints);
+    }
+
+    #[test]
+    fn invalid_inlay_hint_settings_warn_and_keep_previous_values() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({
+            "seal": {"inlayHints": {
+                "enable": "yes",
+                "typeHints": 1,
+                "parameterHints": null,
+                "genericHints": [],
+                "returnTypeHints": {},
+            }}
+        }));
+        assert_eq!(warnings.len(), 5, "{warnings:?}");
+        assert_eq!(config.inlay_hints, InlayHintsConfig::default());
+    }
+
+    #[test]
+    fn a_non_object_inlay_hint_section_is_reported() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({"seal": {"inlayHints": true}}));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(config.inlay_hints, InlayHintsConfig::default());
+    }
+
+    #[test]
+    fn the_extension_defaults_match_the_server_defaults() {
+        let manifest = std::fs::read_to_string(format!(
+            "{}/../../editors/vscode/package.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("the extension manifest is readable");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&manifest).expect("the extension manifest is valid JSON");
+        let properties = &manifest["contributes"]["configuration"]["properties"];
+        for key in [
+            "seal.inlayHints.enable",
+            "seal.inlayHints.typeHints",
+            "seal.inlayHints.parameterHints",
+            "seal.inlayHints.genericHints",
+            "seal.inlayHints.returnTypeHints",
+        ] {
+            assert_eq!(properties[key]["type"], "boolean", "{key} is a boolean");
+            assert_eq!(properties[key]["default"], true, "{key} defaults to true");
+        }
+        assert!(InlayHintsConfig::default().enable);
     }
 
     #[test]
