@@ -272,6 +272,12 @@ func integration_uses_the_public_api() {
 }
 ```
 
+The first segment is the library package's import alias. For the package
+`fixture`, that is `fixture`; a package whose name contains a hyphen is
+normalized to underscores, so `lib-tests` is imported as `lib_tests`. Inside an
+integration test, `root` means the test package's own root (the target that
+contains the test file and its `include` helpers), not the library root.
+
 Importing a private item from an integration test is an ordinary visibility
 error (`E2070`/`E2072`); the test cannot bypass the package boundary. This is
 the contract to rely on when checking that a library is usable from outside.
@@ -279,7 +285,9 @@ the contract to rely on when checking that a library is usable from outside.
 The integration package receives its own `cfg(test)` configuration. The library
 it depends on does not. Consequently, `cfg(test)` items in the library are not
 available to an integration test; the test must use the stable public API or
-declare its own helpers.
+declare its own helpers. See
+[`../project/workspaces.md`](../project/workspaces.md#6-imports-aliases-and-integration-tests)
+for the workspace-level layout and alias rules.
 
 ## 6. Target discovery
 
@@ -300,7 +308,10 @@ skipped.
 
 A unit target is created only for a library package. A binary has no library
 target to merge, so its unit-style tests should live in `tests/*.sl` or in an
-explicitly declared test target.
+explicitly declared test target. A `tests/*.sl` file for a binary-only package
+is its own test package: it can declare its own modules, helpers, and tests,
+but it cannot import the binary package. Move reusable code to a library
+package when a test must call it.
 
 A test function in a binary's `src/main.sl` belongs to no target, so `seal test`
 fails with `E8100` and runs nothing. The shortest fix is a file under `tests/`.
@@ -326,6 +337,9 @@ A manifest that declares `[targets]` keeps full control of discovery. Declare
 the target explicitly and choose its sources:
 
 ```toml
+[targets.math]
+kind = "lib"
+
 [targets.math_unit]
 kind = "test"
 reuse = "math"
@@ -345,6 +359,12 @@ Without `reuse`, a test or benchmark target is an integration-style target: its
 own primary file is compiled as a separate package, and `include` adds helper
 files to that package. `include` is accepted only for test, benchmark, and
 example targets.
+
+A `[targets]` table replaces inference completely. The library target must be
+declared beside the test target; otherwise `src/lib.sl` no longer creates a
+library by itself and `reuse = "math"` names an unknown target. The same rule
+applies to a package that had an inferred binary target before a test target was
+added: declare the binary target explicitly and repeat its `entry`.
 
 ## 7. Running tests
 

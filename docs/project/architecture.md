@@ -53,7 +53,7 @@ rewriting a stale lockfile.
 
 ```text
 explicit -p / positional targets
-  -> --workspace or declared default-members
+  -> --workspace, declared default-members, or the root package
   -> --exclude
   -> package target filters (lib/bin/check, executable for run)
   -> declared generator dependencies

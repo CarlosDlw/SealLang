@@ -183,7 +183,17 @@ geometry = { path = "../geometry" }
 
 `seal build` at the root builds `default-members`; `--workspace` selects every
 member and `--exclude` removes one. `seal graph`, `seal tree`, `seal why`, and
-`seal affected` explain the resulting graph.
+`seal affected` explain the resulting graph. If the root manifest also has a
+`[package]` table, that root package is implicit and is selected by default
+when no `default-members` is declared; `--workspace` includes it. If there is
+no root package and no `default-members`, a bare build is `E8005` and needs
+`-p` or `--workspace`.
+
+Each package's targets use `package.sources` by default; a target's own
+`sources` replaces that set for the target. Explicit targets cannot share a
+file (`E8003`); move shared runtime code into a library package. The full
+layout and selection guide is
+[`project/workspaces.md`](project/workspaces.md).
 
 ## Move dependencies
 

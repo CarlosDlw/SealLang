@@ -81,6 +81,13 @@ Import paths are absolute. The first segment is one of:
 - a top-level module of the current package, such as `app`;
 - a dependency alias declared by the package plan, such as `geometry`.
 
+A dependency alias must be a valid identifier. The package's declared name may
+contain a hyphen, but the alias used by imports may not; declare an underscore
+alias for such a package. An integration test imports its library through the
+same package alias, and `root` inside that test is the test package's root, not
+the library root. See
+[`../project/workspaces.md`](../project/workspaces.md#6-imports-aliases-and-integration-tests).
+
 There is no relative import and no `self` or `super`. Every segment before the
 final name must be a module, except that an enum item may be the penultimate
 segment when the final name is one of its variants. The final name may name a
@@ -529,6 +536,8 @@ $ seal run --bin app
 ```
 
 See [`../project/manifest.md`](../project/manifest.md) for the manifest and
+[`../project/workspaces.md`](../project/workspaces.md) for package and target
+layout, source-set rules, and multi-app workspaces, and
 [`../project/cli.md`](../project/cli.md) for selection, profiles, and scripts.
 
 ## Complete example
@@ -564,6 +573,29 @@ $ sealc build --plan -o example main.sl util.sl
 other package can. No module declaration of `app` exists; it is created
 implicitly by `module app::util;`. The two files are fragments of one package,
 and the program exits with `62`.
+
+## Packages, targets, and tests
+
+This chapter stops at one package. The project layer decides which files a
+compilation sees:
+
+- a target compiles a source set from one package;
+- `target.sources` replaces the package's default `package.sources` for that
+target;
+- two targets may not explicitly claim the same source file (`E8003`); shared
+  runtime code belongs in a library package;
+- `include` adds helper files only to a test, bench, or example target;
+- a `[targets]` table replaces inference, so a package that adds a test target
+  must also declare its library or binary target explicitly;
+- an integration test is a separate package and imports the library through
+  its package alias.
+
+A workspace groups packages with `[project] members` and `default-members`. A
+root manifest may also have a `[package]`; that root package is implicit and is
+selected by default when no `default-members` is declared.
+
+See [`../project/workspaces.md`](../project/workspaces.md) for the complete
+workspace, multi-app, source-set, and integration-test guide.
 
 ## Configuration
 

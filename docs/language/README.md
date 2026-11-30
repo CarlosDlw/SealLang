@@ -59,6 +59,7 @@ that compiles, tests, documents, and publishes packages:
 | Chapter | Covers |
 |---------|--------|
 | [`../project/manifest.md`](../project/manifest.md) | `seal.toml`, members, targets, sources, profiles, features, dependencies, lockfile, and API exposure |
+| [`../project/workspaces.md`](../project/workspaces.md) | The package/module/target mental model, small module layouts, multi-app workspaces, shared libraries, source-set rules, integration tests, and selection recipes |
 | [`../project/cli.md`](../project/cli.md) | Every `seal` command, selection rules, metadata, doctor, and exit status |
 | [`../project/builds.md`](../project/builds.md) | Action graph, content-addressed cache, sandbox, generators, native libraries, tasks, and remote execution |
 | [`../project/dependencies.md`](../project/dependencies.md) | Resolution, lockfile v2, vendor, audit, SBOM, and license policy |

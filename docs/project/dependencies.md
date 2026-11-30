@@ -12,11 +12,13 @@ bar = { version = "^3", package = "bar-package", features = ["std"] }
 windows = { version = "0.9", when = { os = "windows" } }
 ```
 
-The key is the alias used by imports. A string is shorthand for the same
-registry package name; `package` selects a different published name. A
-dependency declares either `path` or `version`, never both and never `git`. An
-inactive `when` condition does not hide the requirement from the lockfile, but
-it keeps the edge out of the feature graph for that target.
+The key is the alias used by imports. It must be a valid Seal identifier. A
+package's declared name may contain a hyphen; in that case use an underscore
+alias in `[dependencies]` and the same alias in imports. A string is shorthand
+for the same registry package name; `package` selects a different published
+name. A dependency declares either `path` or `version`, never both and never
+`git`. An inactive `when` condition does not hide the requirement from the
+lockfile, but it keeps the edge out of the feature graph for that target.
 
 ## Path dependencies
 

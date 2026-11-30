@@ -32,6 +32,15 @@ root; a glob that matches no package is `E8004`, and a member without a
 `[package]` table is `E8005`. `default-members` selects the packages built by
 commands without `--workspace`.
 
+A root manifest may also contain a `[package]` table. That root package is
+implicit: it does not need to appear in `members`, it is built by default when
+`default-members` is absent, and `--workspace` includes it. A workspace can
+have no root package; in that case a command with no `-p`, no positional
+target, and no `default-members` is ambiguous (`E8005`) and must be given an
+explicit selection. `default-members` takes precedence over the root package
+for the default selection. See [`workspaces.md`](workspaces.md) for the full
+selection and layout guide.
+
 `[package]` requires a valid lowercase `name` and a semantic `version`.
 `edition` selects the package's compatibility line and is a four-digit year;
 when absent it is the current edition, `2026`. An edition is not a deprecation
@@ -67,9 +76,25 @@ default is `src/**/*.sl`. `package.exclude` removes matching files. Globs are
 validated before matching: absolute paths, `..`, and symlinks that leave the
 package are rejected. A glob that matches no file is `E8004`.
 
+`package.sources` is the default source set for every target that omits its own
+`sources`. A `test`, `bench`, or `example` target can add helper files with
+`include`; `include` is not accepted on other target kinds.
+
+`target.sources` is the complete source set of that one target and **replaces**
+the package default; it does not append to it. This is how a package with
+several applications can give each binary a different set of module files. The
+files can live outside `src`, as long as the glob stays inside the package.
+
 A file joins a module with a first-item `module app::util;` declaration. A file
 without one contributes to the package root. Several files may be fragments of
 one module.
+
+Two targets may not both explicitly claim the same source file (`E8003`). Put
+shared runtime code in a library package; `include` is only for test, bench, and
+example helper files. A target that omits `sources` uses the package set, so
+several such targets can compile the same files, but each target still compiles
+the whole set. See [`workspaces.md`](workspaces.md) for the trade-offs and a
+worked multi-application package.
 
 ## Targets
 
@@ -78,6 +103,13 @@ Without `[targets]`, the project infers one target:
 - `src/main.sl` produces a `bin` target with `entry = "root::main"`;
 - otherwise `src/lib.sl` produces a `lib` target;
 - otherwise loading fails with `E8003` and a pointer to `seal new`.
+
+A `[targets]` table disables inference completely. Once the table exists, a
+`src/main.sl` or `src/lib.sl` file does not create a target by itself; declare
+the `bin`, `lib`, or other target explicitly. This matters when a package adds
+a test target: declare the library target (`[targets.<name>] kind = "lib"`)
+beside the test, otherwise the package has no library for the test to reuse or
+depend on.
 
 `target.when` accepts a typed `cfg` table (`os`, `arch`, `env`,
 `pointer-width`, `any`, `all`, `not`). An inactive target stays in the project
@@ -90,10 +122,12 @@ process entry point for that target and follows the same contract as `main`: no
 parameters, no generic parameters, and a return type of `()`, `i32`, or a type
 implementing `EntryReturn` (`E6001`, `E7003`; see
 [`../language/entry-return.md`](../language/entry-return.md)). A `lib` target
-cannot name an entry. `sources` and `include` add globs; `include` is restricted to tests,
-benches, and examples. `reuse`, `profile`, `runtime`, `panic`, `linker`,
-`sysroot`, `linker-script`, `link-args`, and `output` are accepted by the
-manifest parser and carried into the target model. `runtime = "none"` is a
+cannot name an entry. `sources` replaces the package source set for that
+target; `include` adds helper files and is restricted to tests, benches, and
+examples. `reuse` names an existing library target for a unit-style test.
+`profile`, `runtime`, `panic`, `linker`, `sysroot`, `linker-script`,
+`link-args`, and `output` are accepted by the manifest parser and carried into
+the target model. `runtime = "none"` is a
 freestanding target: no runtime archive is linked, the entry becomes `_start`,
 and panics trap. A freestanding target must use `panic = "trap"`; the parser
 rejects the contradictory combination with `E8060`.
@@ -169,8 +203,10 @@ tasks first, in declaration order, and a cycle is rejected. Arguments after
 
 ## Dependencies and the lockfile
 
-The alias is the name imports use. A dependency is either a path inside the
-project or a registry package:
+The alias is the name imports use. It must be a valid Seal identifier, so a
+package whose declared name contains a hyphen needs an underscore alias (for
+example, `hyphen_lib = { path = "../hyphen-lib" }`). A dependency is either a
+path inside the project or a registry package:
 
 ```toml
 [dependencies]
@@ -211,6 +247,11 @@ windows = { path = "../windows", when = { os = "windows" } }
 loads the project. An inactive edge is not visited by feature resolution.
 
 ## Features
+
+Dependencies and features are declared per package. Seal has no workspace-level
+dependency-inheritance table: an internal workspace package declares its own
+`[dependencies]` path edges, and each package selects its own features. This
+keeps two applications free to use different feature sets of the same library.
 
 Features are additive inside one package instance but are never unified across
 the graph. Two dependents that request different sets receive two instances of

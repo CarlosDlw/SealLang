@@ -47,12 +47,18 @@ writes them under `seal/target/<profile>/`. `check` runs the same analysis and w
 `check --check-codegen` additionally emits LLVM code into a temporary object,
 reports the code generation diagnostics, and removes the object before exiting;
 nothing is linked and no project artifact is written.
-`-p` selects one package; without it, every declared `default-members` is
-selected (or the root package). `--workspace` selects every package and
-`--exclude <PACKAGE>` removes one from either selection. Dependencies of a
-selected package are still compiled inside its plan, so `-p app` builds the
-library chain `app` consumes. `--all-targets` adds tests, benches, and examples.
-A positional target name selects one target.
+`-p` selects one package. Without it, every declared `default-members` is
+selected; if there is no `default-members`, the root package is selected when
+the root manifest has `[package]`. A workspace with several packages and no
+root package or `default-members` is ambiguous (`E8005`); select with `-p` or
+`--workspace`. `--workspace` selects every package, including the implicit root
+package, and `--exclude <PACKAGE>` removes one by package name. Dependencies of
+a selected package are still compiled inside its plan, so `-p app` builds the
+library chain `app` consumes. `--all-targets` adds tests, benches, and
+examples. A positional target name selects one target.
+
+See [`workspaces.md`](workspaces.md) for the package/target decision guide and
+worked multi-app layouts.
 `--profile` chooses a declared profile and `--release` is shorthand for the
 built-in release profile. `-g/--debug` (alias `--debug-info`) overrides the
 selected profile's `debug` value, so `seal build --release -g` keeps release
@@ -136,12 +142,15 @@ $ seal run -p app example
 ```
 
 `run` needs exactly one executable target. A package with several binaries is
-ambiguous (`E8103`); `--bin` or an explicit target name selects one. Generators
-are excluded from the default executable selection, because they produce files
-rather than a program; naming one explicitly is allowed. A target that declares
-`generated` still runs its generators before the program is built. Arguments
-after `--` are forwarded unchanged, and the process exit status is `seal`'s
-status.
+ambiguous (`E8103`); `--bin` or an explicit target name selects one. A package
+with an inferred test target can also present more than one runnable target, so
+use `-p <package> --bin <target>` when the package has tests or several bins.
+`--bin` names a target inside the selected package; when no `-p` is given, that
+is the default package. Generators are excluded from the default executable
+selection, because they produce files rather than a program; naming one
+explicitly is allowed. A target that declares `generated` still runs its
+generators before the program is built. Arguments after `--` are forwarded
+unchanged, and the process exit status is `seal`'s status.
 
 ## Dependencies and registry
 
