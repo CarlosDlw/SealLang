@@ -122,6 +122,19 @@ only advertises `textDocument/inlayHint` when the client supports it, and every
 category is enabled by default. A file outside the project, an empty file, or a
 range with no eligible subject answers an empty list without inventing facts.
 
+Parameter names are deliberately filtered: a bare argument already named like
+the parameter, a one-character name, or a name contained in the function name
+is not labeled. Return hints appear only when the source omitted `-> T` and the
+result is not unit; an explicit annotation is never repeated. A label too wide
+for the editor's default hint width is skipped, never truncated.
+
+Hints are cached per revision and are not cleared just because an analysis is
+still running. When a file is incomplete or the analysis misses its budget, the
+server answers `ContentModified` and asks the client to refresh, so the current
+decorations stay until a complete answer replaces them. The same refresh runs
+after a settings change or a project reload, and the settings apply without
+restarting the server.
+
 `seal.inlayHints.enable` is the master switch. The category settings are
 `seal.inlayHints.typeHints`, `seal.inlayHints.parameterHints`,
 `seal.inlayHints.genericHints`, and `seal.inlayHints.returnTypeHints`; each
