@@ -3303,6 +3303,282 @@ fn performance_stats(label: &str, samples: &mut [Duration], budget: Option<Durat
 }
 
 #[test]
+fn inlay_hints_are_cached_per_revision_and_stable_across_ranges() {
+    let scratch = Scratch::new("inlay-cache");
+    let source = inlay_source();
+    scratch.file("main.sl", source);
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"inlayHint": {}},
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let first = request_hints(&mut client, 2, &main_uri, full_range(source));
+    assert!(!first.is_empty(), "{first:?}");
+    let second = request_hints(&mut client, 3, &main_uri, full_range(source));
+    assert_eq!(first, second, "the same revision returns identical data");
+
+    let status = client.request(4, "seal/status", json!({}));
+    let status = &status["result"]["inlayHints"];
+    assert!(
+        status["cacheHits"].as_u64().is_some_and(|hits| hits >= 1),
+        "{status}"
+    );
+    assert_eq!(status["cachedFiles"], 1, "{status}");
+    assert!(
+        status["cachedBytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0),
+        "{status}"
+    );
+
+    // VS Code requests several overlapping viewport ranges for one revision.
+    // Each answer must be the exact projection of the cached whole-file list.
+    let narrow = json!({
+        "start": {"line": 9, "character": 0},
+        "end": {"line": 11, "character": 0},
+    });
+    let narrow_hints = request_hints(&mut client, 5, &main_uri, narrow);
+    let expected: Vec<Value> = first
+        .iter()
+        .filter(|hint| matches!(hint["position"]["line"].as_u64(), Some(9 | 10)))
+        .cloned()
+        .collect();
+    assert_eq!(narrow_hints, expected, "a viewport range is a projection");
+    finish(&mut client, 6);
+}
+
+#[test]
+fn an_incomplete_package_answers_content_modified_and_refreshes() {
+    let scratch = Scratch::new("inlay-incomplete");
+    let source = inlay_source();
+    scratch.file("main.sl", source);
+    scratch.file("extra.sl", "func extra() {}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+    let extra_uri = file_uri(&scratch, "extra.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"inlayHint": {}},
+            "workspace": {"inlayHint": {"refreshSupport": true}},
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    // The initial-load refresh is a separate event from the failure refresh.
+    let initial_refresh = client
+        .wait_for(|message| message.get("method") == Some(&json!("workspace/inlayHint/refresh")));
+    client.send(json!({"jsonrpc": "2.0", "id": initial_refresh["id"], "result": null}));
+
+    // Remove a model file from disk without a model reload: the file is still
+    // planned, so the package cannot prove any inferred fact right now.
+    std::fs::remove_file(scratch.path("extra.sl")).expect("the file is removed");
+    client.notify("workspace/didChangeWatchedFiles", watched(&extra_uri, 2));
+    let refused = client.request(
+        2,
+        "textDocument/inlayHint",
+        json!({"textDocument": {"uri": main_uri}, "range": full_range(source)}),
+    );
+    assert_eq!(refused["error"]["code"], -32801, "{refused}");
+
+    let status = client.request(3, "seal/status", json!({}));
+    let status = &status["result"]["inlayHints"];
+    assert!(
+        status["notReady"].as_u64().is_some_and(|count| count >= 1),
+        "{status}"
+    );
+    let refresh = client
+        .wait_for(|message| message.get("method") == Some(&json!("workspace/inlayHint/refresh")));
+    client.send(json!({"jsonrpc": "2.0", "id": refresh["id"], "result": null}));
+
+    finish(&mut client, 4);
+}
+
+#[test]
+fn inlay_hints_refresh_only_for_capable_clients() {
+    let scratch = Scratch::new("inlay-refresh");
+    scratch.file("main.sl", "func main() {}\n");
+
+    let mut plain = Client::start();
+    plain.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"inlayHint": {}},
+        }),
+        json!(null),
+    );
+    plain.notify("initialized", json!({}));
+    plain.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"seal": {"inlayHints": {"typeHints": false}}}}),
+    );
+    plain.assert_no_match(Duration::from_millis(250), |message| {
+        message.get("method") == Some(&json!("workspace/inlayHint/refresh"))
+    });
+    finish(&mut plain, 2);
+
+    let mut capable = Client::start();
+    capable.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"inlayHint": {}},
+            "workspace": {"inlayHint": {"refreshSupport": true}},
+        }),
+        json!(null),
+    );
+    capable.notify("initialized", json!({}));
+    let first = capable
+        .wait_for(|message| message.get("method") == Some(&json!("workspace/inlayHint/refresh")));
+    capable.send(json!({"jsonrpc": "2.0", "id": first["id"], "result": null}));
+    capable.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"seal": {"inlayHints": {"typeHints": false}}}}),
+    );
+    let refresh = capable
+        .wait_for(|message| message.get("method") == Some(&json!("workspace/inlayHint/refresh")));
+    capable.send(json!({"jsonrpc": "2.0", "id": refresh["id"], "result": null}));
+    let status = capable.request(2, "seal/status", json!({}));
+    let status = &status["result"]["inlayHints"];
+    assert!(
+        status["refreshRequests"]
+            .as_u64()
+            .is_some_and(|count| count >= 2),
+        "{status}"
+    );
+    finish(&mut capable, 3);
+}
+
+fn send_storm_edit(client: &mut Client, uri: &str, edit: i32) -> String {
+    let latest = storm_source(if (edit + 1) % 2 == 0 { "\"text\"" } else { "1" });
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": uri, "version": edit + 2},
+            "contentChanges": [{"text": latest}],
+        }),
+    );
+    latest
+}
+
+fn storm_source(value: &str) -> String {
+    // Enough surrounding code that a revision is still being analyzed when the
+    // next edit arrives; a three-line file can finish before the storm starts.
+    let mut source = String::new();
+    for index in 0..60 {
+        source.push_str(&format!(
+            "func filler{index}(x: i32) -> i32 {{ x + {index} }}\n"
+        ));
+    }
+    source.push_str(&format!("func main() {{\n  let value = {value};\n}}\n"));
+    source
+}
+
+#[test]
+fn inlay_hints_never_answer_a_typing_storm_with_stale_empty_data() {
+    let scratch = Scratch::new("inlay-storm");
+    let initial = storm_source("1");
+    scratch.file("main.sl", &initial);
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"inlayHint": {}},
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": initial,
+            }
+        }),
+    );
+    wait_for_sweep(&mut client);
+    let warm = request_hints(&mut client, 2, &main_uri, full_range(&initial));
+    assert!(hint_labels(&warm).contains(&": i32"), "{warm:?}");
+
+    let mut latest = initial.clone();
+    for edit in 0..50 {
+        latest = send_storm_edit(&mut client, &main_uri, edit);
+    }
+
+    // The request starts on the revision the first half installed; the second
+    // half keeps moving the host while the task runs.
+    for id in [900, 901] {
+        client.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/inlayHint",
+            "params": {"textDocument": {"uri": main_uri}, "range": full_range(&initial)},
+        }));
+    }
+    client.notify("$/cancelRequest", json!({"id": 901}));
+    for edit in 50..100 {
+        latest = send_storm_edit(&mut client, &main_uri, edit);
+    }
+
+    let storm = client.wait_for(|message| message.get("id") == Some(&json!(900)));
+    if let Some(error) = storm.get("error") {
+        assert!(
+            matches!(error["code"].as_i64(), Some(-32800) | Some(-32801)),
+            "{storm}"
+        );
+    } else {
+        let hints = storm["result"].as_array().expect("an array or an error");
+        assert!(!hints.is_empty(), "a transient empty answer: {storm}");
+    }
+    let cancelled = client.wait_for(|message| message.get("id") == Some(&json!(901)));
+    assert!(
+        !cancelled["result"]
+            .as_array()
+            .is_some_and(|hints| hints.is_empty()),
+        "a cancelled request never answers an empty list: {cancelled}"
+    );
+
+    let barrier = client.request(902, "seal/status", json!({}));
+    assert!(barrier["result"].is_object(), "{barrier}");
+    assert!(
+        barrier["result"]["inlayHints"]["staleRetries"]
+            .as_u64()
+            .is_some_and(|count| count >= 1),
+        "the storm forced a stale retry: {barrier}"
+    );
+    let settled = request_hints(&mut client, 903, &main_uri, full_range(&latest));
+    assert!(
+        hint_labels(&settled).contains(&": *str"),
+        "the settled revision answers its own type: {settled:?}"
+    );
+    finish(&mut client, 904);
+}
+
+#[test]
 #[ignore = "performance evidence, run in release"]
 fn watched_batches_of_one_hundred_files_are_measured() {
     let scratch = Scratch::new("perf-watch");

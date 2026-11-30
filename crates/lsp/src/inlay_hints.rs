@@ -1,16 +1,175 @@
 //! Protocol projection for editor-neutral inlay hints.
 //!
-//! The IDE computes a complete whole-file list. This module applies the
-//! requested range and the current category configuration, then converts the
-//! surviving hints to protocol positions in the negotiated encoding.
+//! The IDE computes a complete whole-file list. This module caches that list
+//! per file revision, then applies the requested range and the current category
+//! configuration, and converts the surviving hints to protocol positions in the
+//! negotiated encoding.
+//!
+//! The cache stores the unfiltered facts for one revision: filtering is a pure
+//! projection, so overlapping viewport requests see the same list and a
+//! configuration change never invalidates the analysis.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use lsp_types::{
     InlayHint as LspInlayHint, InlayHintKind as LspInlayHintKind, InlayHintLabel, InlayHintTooltip,
 };
-use seal_ide::{InlayHint, InlayHintCategory};
-use seal_vfs::{LineIndex, PositionEncoding, TextRange};
+use seal_ide::{InlayHint, InlayHintCategory, InlayHints};
+use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange};
 
 use crate::config::InlayHintsConfig;
+
+/// The most hint bytes the server keeps across every cached file.
+pub(crate) const MAX_HINT_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
+/// How many files that are no longer open may keep a cached list.
+pub(crate) const MAX_CLOSED_HINT_FILES: usize = 16;
+
+/// The cached whole-file list of one file revision.
+struct CacheEntry {
+    /// The analysis revision the list describes.
+    revision: u64,
+    /// The text length the list was computed against.
+    text_len: usize,
+    /// The unfiltered hints, shared with the response that stored them.
+    hints: Arc<InlayHints>,
+}
+
+/// The counters `seal/status` reports for the hint cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InlayHintCacheStats {
+    /// How many files have a cached list.
+    pub(crate) files: usize,
+    /// How many bytes the cached lists occupy.
+    pub(crate) bytes: usize,
+    /// How many requests were answered from the cache.
+    pub(crate) hits: u64,
+}
+
+/// The revision-bound whole-file hint cache.
+///
+/// An entry is served only for its exact revision and text length. Insertion
+/// order is the eviction order; a hit moves the file to the back, so a file the
+/// editor keeps requesting survives a stream of closed ones.
+#[derive(Default)]
+pub(crate) struct InlayHintCache {
+    entries: HashMap<FileId, CacheEntry>,
+    order: VecDeque<FileId>,
+    bytes: usize,
+    hits: u64,
+}
+
+impl InlayHintCache {
+    /// Returns the cached list for exactly this revision and text length.
+    pub(crate) fn get(
+        &mut self,
+        file: FileId,
+        revision: u64,
+        text_len: usize,
+    ) -> Option<Arc<InlayHints>> {
+        let entry = self.entries.get(&file)?;
+        if entry.revision != revision || entry.text_len != text_len {
+            return None;
+        }
+        let hints = Arc::clone(&entry.hints);
+        self.order.retain(|cached| *cached != file);
+        self.order.push_back(file);
+        self.hits += 1;
+        Some(hints)
+    }
+
+    /// Stores one complete revision, replacing any older entry for the file.
+    pub(crate) fn insert(
+        &mut self,
+        file: FileId,
+        revision: u64,
+        text_len: usize,
+        hints: Arc<InlayHints>,
+        is_open: impl Fn(FileId) -> bool,
+    ) {
+        self.remove(file);
+        self.bytes += hint_bytes(&hints);
+        self.entries.insert(
+            file,
+            CacheEntry {
+                revision,
+                text_len,
+                hints,
+            },
+        );
+        self.order.push_back(file);
+        self.evict(is_open);
+    }
+
+    /// Drops one file's cached list.
+    pub(crate) fn remove(&mut self, file: FileId) {
+        if let Some(entry) = self.entries.remove(&file) {
+            self.bytes -= hint_bytes(&entry.hints);
+        }
+        self.order.retain(|cached| *cached != file);
+    }
+
+    /// Drops every cached list.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.bytes = 0;
+    }
+
+    /// Returns the size and hit counters.
+    pub(crate) fn stats(&self) -> InlayHintCacheStats {
+        InlayHintCacheStats {
+            files: self.entries.len(),
+            bytes: self.bytes,
+            hits: self.hits,
+        }
+    }
+
+    /// Evicts entries until both cache limits hold.
+    fn evict(&mut self, is_open: impl Fn(FileId) -> bool) {
+        while self.bytes > MAX_HINT_CACHE_BYTES {
+            let Some(file) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&file) {
+                self.bytes -= hint_bytes(&entry.hints);
+            }
+        }
+        loop {
+            let closed = self.entries.keys().filter(|file| !is_open(**file)).count();
+            if closed <= MAX_CLOSED_HINT_FILES {
+                break;
+            }
+            let Some(position) = self.order.iter().position(|file| !is_open(*file)) else {
+                break;
+            };
+            let Some(file) = self.order.remove(position) else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&file) {
+                self.bytes -= hint_bytes(&entry.hints);
+            }
+        }
+    }
+}
+
+/// Estimates the bytes a cached list occupies, including its label storage.
+fn hint_bytes(hints: &InlayHints) -> usize {
+    let hints_bytes = hints.hints.capacity() * std::mem::size_of::<InlayHint>();
+    hints_bytes
+        + hints
+            .hints
+            .iter()
+            .map(|hint| {
+                hint.label.capacity()
+                    + hint
+                        .tooltip
+                        .as_ref()
+                        .map_or(0, |tooltip| tooltip.capacity())
+            })
+            .sum::<usize>()
+}
 
 /// Returns whether a category is enabled by the current configuration.
 fn enabled(category: InlayHintCategory, config: &InlayHintsConfig) -> bool {
@@ -61,12 +220,51 @@ fn convert(index: &LineIndex, encoding: PositionEncoding, hint: &InlayHint) -> L
 
 #[cfg(test)]
 mod tests {
-    use lsp_types::InlayHintKind as LspInlayHintKind;
-    use seal_ide::{InlayHint, InlayHintCategory, InlayHintKind};
-    use seal_vfs::{LineIndex, PositionEncoding, TextRange};
+    use std::sync::Arc;
 
-    use super::{enabled, response};
+    use lsp_types::InlayHintKind as LspInlayHintKind;
+    use seal_ide::{InlayHint, InlayHintCategory, InlayHintKind, InlayHints};
+    use seal_vfs::{
+        Change, ChangeBatch, FileId, LineIndex, PositionEncoding, TextRange, Vfs, VfsPath,
+    };
+
+    use super::{InlayHintCache, MAX_CLOSED_HINT_FILES, MAX_HINT_CACHE_BYTES, enabled, response};
     use crate::config::InlayHintsConfig;
+
+    fn open_files(count: usize) -> Vec<FileId> {
+        let vfs = Vfs::new();
+        let mut batch = ChangeBatch::new();
+        let paths: Vec<VfsPath> = (0..count)
+            .map(|index| VfsPath::parse(format!("/ws/file{index}.sl")).expect("the path parses"))
+            .collect();
+        for path in &paths {
+            batch.push(Change::SetOverlay {
+                path: path.clone(),
+                text: Arc::from("func f() {}\n"),
+                version: 1,
+            });
+        }
+        let change = vfs.apply(&batch);
+        paths
+            .iter()
+            .map(|path| change.vfs.file_id(path).expect("the path is registered"))
+            .collect()
+    }
+
+    fn hints_with_label(label: String) -> Arc<InlayHints> {
+        Arc::new(InlayHints {
+            hints: vec![InlayHint {
+                offset: 0,
+                label,
+                category: InlayHintCategory::Type,
+                kind: InlayHintKind::Type,
+                padding_left: false,
+                padding_right: false,
+                tooltip: None,
+            }],
+            complete: true,
+        })
+    }
 
     fn hint(offset: u32, category: InlayHintCategory) -> InlayHint {
         InlayHint {
@@ -121,5 +319,109 @@ mod tests {
         );
         assert_eq!(all.len(), 3);
         assert_eq!(all[2].kind, Some(LspInlayHintKind::PARAMETER));
+    }
+
+    #[test]
+    fn a_cache_hit_requires_the_exact_revision_and_text_length() {
+        let files = open_files(1);
+        let file = files[0];
+        let mut cache = InlayHintCache::default();
+        assert!(cache.get(file, 3, 12).is_none());
+
+        cache.insert(file, 3, 12, hints_with_label(": i32".to_owned()), |_| true);
+        assert!(cache.get(file, 3, 12).is_some());
+        assert_eq!(cache.stats().hits, 1);
+        assert!(cache.get(file, 4, 12).is_none(), "a newer revision misses");
+        assert!(cache.get(file, 3, 13).is_none(), "a new length misses");
+        assert_eq!(cache.stats().hits, 1, "only a hit is counted");
+    }
+
+    #[test]
+    fn an_entry_is_replaced_when_its_revision_changes() {
+        let files = open_files(1);
+        let file = files[0];
+        let mut cache = InlayHintCache::default();
+        cache.insert(file, 1, 4, hints_with_label(": i32".to_owned()), |_| true);
+        cache.insert(file, 2, 4, hints_with_label(": str".to_owned()), |_| true);
+        assert_eq!(cache.stats().files, 1);
+        let hints = cache.get(file, 2, 4).expect("the new revision is served");
+        assert_eq!(hints.hints[0].label, ": str");
+        assert!(cache.get(file, 1, 4).is_none());
+    }
+
+    #[test]
+    fn removing_and_clearing_release_the_bytes() {
+        let files = open_files(2);
+        let mut cache = InlayHintCache::default();
+        cache.insert(files[0], 1, 4, hints_with_label(": i32".to_owned()), |_| {
+            true
+        });
+        cache.insert(files[1], 1, 4, hints_with_label(": i32".to_owned()), |_| {
+            true
+        });
+        assert!(cache.stats().bytes > 0);
+        cache.remove(files[0]);
+        assert_eq!(cache.stats().files, 1);
+        cache.clear();
+        assert_eq!(cache.stats(), super::InlayHintCacheStats::default());
+    }
+
+    #[test]
+    fn the_byte_cap_evicts_in_insertion_order() {
+        let files = open_files(3);
+        let payload = "x".repeat(MAX_HINT_CACHE_BYTES / 2);
+        let mut cache = InlayHintCache::default();
+        for file in &files {
+            cache.insert(*file, 1, 4, hints_with_label(payload.clone()), |_| true);
+        }
+        let stats = cache.stats();
+        assert!(stats.bytes <= MAX_HINT_CACHE_BYTES, "{stats:?}");
+        assert!(stats.files < files.len(), "{stats:?}");
+        assert!(
+            cache.get(files[0], 1, 4).is_none(),
+            "the oldest entry is evicted first"
+        );
+        assert!(cache.get(files[2], 1, 4).is_some());
+    }
+
+    #[test]
+    fn only_sixteen_closed_files_keep_a_list() {
+        let files = open_files(MAX_CLOSED_HINT_FILES + 4);
+        let mut cache = InlayHintCache::default();
+        for file in &files {
+            cache.insert(*file, 1, 4, hints_with_label(": i32".to_owned()), |_| false);
+        }
+        assert_eq!(cache.stats().files, MAX_CLOSED_HINT_FILES);
+        assert!(cache.get(files[0], 1, 4).is_none());
+
+        let mut open = InlayHintCache::default();
+        for file in &files {
+            open.insert(*file, 1, 4, hints_with_label(": i32".to_owned()), |_| true);
+        }
+        assert_eq!(open.stats().files, files.len(), "open files are kept");
+    }
+
+    #[test]
+    fn a_hit_moves_the_file_ahead_of_older_entries() {
+        let files = open_files(MAX_CLOSED_HINT_FILES + 2);
+        let mut cache = InlayHintCache::default();
+        for file in files.iter().take(MAX_CLOSED_HINT_FILES) {
+            cache.insert(*file, 1, 4, hints_with_label(": i32".to_owned()), |_| false);
+        }
+        let _ = cache
+            .get(files[0], 1, 4)
+            .expect("the first entry is cached");
+        cache.insert(
+            files[MAX_CLOSED_HINT_FILES],
+            1,
+            4,
+            hints_with_label(": i32".to_owned()),
+            |_| false,
+        );
+        assert!(
+            cache.get(files[0], 1, 4).is_some(),
+            "a recently used entry is not the first eviction"
+        );
+        assert!(cache.get(files[1], 1, 4).is_none());
     }
 }

@@ -28,9 +28,10 @@ use lsp_types::{
     FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover, HoverContents,
     HoverParams, InitializeParams, InitializeResult, InlayHint as LspInlayHint, InlayHintParams,
     Location, MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams,
-    RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
-    SelectionRangeParams, SemanticTokens, SemanticTokensDelta, SemanticTokensDeltaParams,
-    SemanticTokensEdit, SemanticTokensParams, ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
+    Range as LspRange, RelatedFullDocumentDiagnosticReport,
+    RelatedUnchangedDocumentDiagnosticReport, SelectionRangeParams, SemanticTokens,
+    SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams,
+    ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, Diagnostic, DocumentSymbol,
@@ -41,7 +42,8 @@ use seal_lsp_rpc::{
     FrameError, FrameReader, FrameWriter, Incoming, Outgoing, RequestId, RpcError, error_codes,
 };
 use seal_vfs::{
-    Change, ChangeBatch, FileId, FileState, PositionEncoding, TextRange, Vfs, VfsChange, VfsPath,
+    Change, ChangeBatch, FileId, FileState, LineIndex, PositionEncoding, TextRange, Vfs, VfsChange,
+    VfsPath,
 };
 use seal_workspace::{RootState, Workspace};
 use serde::Serialize;
@@ -72,6 +74,9 @@ const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
 const HOVER_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one inlay-hint request.
 const INLAY_HINT_DEADLINE: Duration = Duration::from_millis(100);
+/// How long a stale or incomplete hint result waits before the client is asked
+/// to request hints again.
+const INLAY_REFRESH_DELAY: Duration = Duration::from_millis(150);
 /// The budget of one full semantic-tokens request.
 const TOKEN_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one semantic-token delta request.
@@ -236,24 +241,29 @@ pub(crate) enum TaskOutcome {
         /// When the request arrived, for the status duration.
         started: Instant,
     },
-    /// Inlay hints for a file range.
+    /// Inlay hints for one file revision.
     InlayHints {
-        /// The request being answered.
-        id: RequestId,
         /// The file the hints describe.
         file: FileId,
         /// The VFS snapshot used for conversion.
         vfs: Arc<Vfs>,
-        /// The byte range the client requested.
-        request: TextRange,
+        /// The text length the task ran against.
+        text_len: usize,
         /// The feature result.
         result: Cancellable<Option<InlayHints>>,
         /// The revision the task started from.
         revision: u64,
-        /// How many attempts the request has had.
-        attempts: u32,
+        /// How many stale or deadline retries the request already spent.
+        retries: u32,
+        /// Whether the incomplete retry was already spent.
+        incomplete_retried: bool,
         /// When the request arrived, for the status duration.
         started: Instant,
+    },
+    /// An inlay-hint task panicked.
+    InlayPanicked {
+        /// The file whose waiters lose their answer.
+        file: FileId,
     },
     /// A hover request for one position.
     Hover {
@@ -328,6 +338,42 @@ struct PendingDiagnostics {
     due: Instant,
     version: Option<i32>,
     full: bool,
+}
+
+/// One client request waiting for a file's current hint analysis.
+struct InlayHintWaiter {
+    /// The request to answer.
+    id: RequestId,
+    /// The client range, resolved only when the answer's revision is known.
+    range: LspRange,
+    /// The client cancellation flag, which never cancels the shared task.
+    token: CancellationToken,
+}
+
+/// The single analysis task serving every request for one file revision.
+struct InlayHintGroup {
+    /// The revision the task reads.
+    revision: u64,
+    /// The text length the task reads.
+    text_len: usize,
+    /// The shared cancellation flag and deadline of the task.
+    token: CancellationToken,
+    /// The requests waiting for this task.
+    waiters: Vec<InlayHintWaiter>,
+    /// When the first request of the group arrived.
+    started: Instant,
+    /// How many stale or deadline retries the group already spent.
+    retries: u32,
+    /// Whether the one retry for an incomplete package was spent.
+    incomplete_retried: bool,
+}
+
+/// A refresh scheduled after a not-ready result.
+struct InlayRefresh {
+    /// When the refresh becomes due.
+    due: Instant,
+    /// The revision that must still be current when it is due.
+    revision: u64,
 }
 
 /// The converted diagnostics and digest of one pull request.
@@ -416,10 +462,23 @@ struct Server {
     inlay_hint_hints: u64,
     /// How long the last inlay-hint request took, in milliseconds.
     last_inlay_hint_ms: u64,
-    /// How many inlay-hint requests found an incomplete package.
+    /// How many inlay-hint requests could not be answered from a complete
+    /// analysis.
     inlay_not_ready: u64,
     /// How many inlay-hint requests retried a stale or incomplete revision.
     inlay_stale_retries: u64,
+    /// The analysis task and waiters of each file being computed.
+    inlay_groups: HashMap<FileId, InlayHintGroup>,
+    /// The revision-bound whole-file hint cache.
+    inlay_cache: crate::inlay_hints::InlayHintCache,
+    /// How many `workspace/inlayHint/refresh` requests were sent.
+    inlay_refresh_requests: u64,
+    /// The last revision a not-ready result asked the client to refresh.
+    inlay_failure_refresh: Option<u64>,
+    /// The coalesced refresh waiting for analysis to settle.
+    inlay_refresh_due: Option<InlayRefresh>,
+    /// Whether the missing refresh capability was already logged.
+    inlay_refresh_warned: bool,
     /// The documents currently open in the editor, including files the model
     /// dropped after a disk deletion.
     open_files: BTreeSet<FileId>,
@@ -591,6 +650,12 @@ impl Server {
             last_inlay_hint_ms: 0,
             inlay_not_ready: 0,
             inlay_stale_retries: 0,
+            inlay_groups: HashMap::new(),
+            inlay_cache: crate::inlay_hints::InlayHintCache::default(),
+            inlay_refresh_requests: 0,
+            inlay_failure_refresh: None,
+            inlay_refresh_due: None,
+            inlay_refresh_warned: false,
             open_files: BTreeSet::new(),
             token_requests: 0,
             last_token_ms: 0,
@@ -708,7 +773,11 @@ impl Server {
                 deadline
             }
         });
-        [diagnostics, header, sweep, checker]
+        let refresh = self
+            .inlay_refresh_due
+            .as_ref()
+            .map(|pending| pending.due.saturating_duration_since(now));
+        [diagnostics, header, sweep, checker, refresh]
             .into_iter()
             .flatten()
             .min()
@@ -720,6 +789,7 @@ impl Server {
         self.maybe_spawn_header_pass();
         self.pump_sweep();
         self.poll_checker();
+        self.run_due_inlay_refresh();
     }
 
     fn dispatch(&mut self, message: Incoming) {
@@ -783,6 +853,7 @@ impl Server {
                 self.shutdown_received = true;
                 self.cancel_all();
                 self.clear_tokens();
+                self.clear_inlay_hints();
                 self.stop_checker();
                 self.respond(id.clone(), serde_json::Value::Null);
             }
@@ -818,6 +889,7 @@ impl Server {
         if method == "exit" {
             self.stop_checker();
             self.clear_tokens();
+            self.clear_inlay_hints();
             self.exit_requested = true;
             return;
         }
@@ -831,6 +903,7 @@ impl Server {
                 self.initialized = true;
                 self.restart_diagnostics();
                 self.notify_check_status();
+                self.request_inlay_refresh();
             }
             "workspace/didChangeConfiguration" => self.change_configuration(params),
             "$/cancelRequest" => self.cancel_request(params),
@@ -1233,75 +1306,117 @@ impl Server {
                 }
             }
             TaskOutcome::InlayHints {
-                id,
                 file,
                 vfs,
-                request,
+                text_len,
                 result,
                 revision,
-                attempts,
+                retries,
+                incomplete_retried,
                 started,
             } => {
-                let entry = self.in_flight.remove(&id);
+                // An attempt for a revision a newer request already replaced is
+                // abandoned: its group is gone or describes other waiters.
+                let Some(group) = self.inlay_groups.get(&file) else {
+                    return;
+                };
+                if group.revision != revision {
+                    return;
+                }
+                let Some(group) = self.inlay_groups.remove(&file) else {
+                    return;
+                };
                 self.last_inlay_hint_ms = started.elapsed().as_millis() as u64;
+                let mut active = Vec::with_capacity(group.waiters.len());
+                for waiter in group.waiters {
+                    self.in_flight.remove(&waiter.id);
+                    if waiter.token.is_cancelled() {
+                        self.respond_cancelled(&waiter.id, Cancelled::Requested);
+                    } else {
+                        active.push(waiter);
+                    }
+                }
+                if self.shutdown_received || self.exit_requested {
+                    for waiter in active {
+                        self.respond_cancelled(&waiter.id, Cancelled::Requested);
+                    }
+                    return;
+                }
+                let current = self.host.revision();
                 match result {
-                    Ok(Some(hints)) if hints.complete => {
-                        let Some(index) = vfs.line_index(file) else {
-                            self.inlay_hint_hints = 0;
-                            return self.respond_empty_inlay_hints(&id);
-                        };
-                        let converted = crate::inlay_hints::response(
-                            &index,
-                            self.encoding,
-                            request,
-                            &hints.hints,
-                            &self.config.inlay_hints,
+                    Ok(Some(hints)) if hints.complete && revision == current => {
+                        let hints = Arc::new(hints);
+                        let host = &self.host;
+                        self.inlay_cache.insert(
+                            file,
+                            revision,
+                            text_len,
+                            Arc::clone(&hints),
+                            |file| host.vfs().is_open(file),
                         );
-                        self.inlay_hint_hints = converted.len() as u64;
-                        self.respond(id, converted);
+                        self.answer_inlay_hints(&vfs, file, &active, &hints);
+                    }
+                    Ok(Some(hints)) if hints.complete => {
+                        // The analysis is complete but describes a revision the
+                        // host left behind: answer only from the current one.
+                        if retries == 0 {
+                            self.inlay_stale_retries += 1;
+                            self.start_inlay_group(
+                                file,
+                                active,
+                                started,
+                                retries + 1,
+                                incomplete_retried,
+                            );
+                        } else {
+                            self.fail_inlay_hints(active);
+                        }
                     }
                     Ok(Some(_)) => {
                         self.inlay_not_ready += 1;
-                        let retry = attempts == 0
-                            && entry
-                                .as_ref()
-                                .is_some_and(|entry| !entry.token.is_cancelled());
-                        if retry {
+                        if !incomplete_retried && retries == 0 {
                             self.inlay_stale_retries += 1;
-                            let token = CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_inlay_hints(id, file, request, token, attempts + 1, started);
+                            self.start_inlay_group(file, active, started, retries, true);
                         } else {
-                            self.respond_error(
-                                &id,
-                                error_codes::CONTENT_MODIFIED,
-                                "the document analysis is not ready; retry after the project settles",
-                            );
+                            self.fail_inlay_hints(active);
                         }
                     }
                     Ok(None) => {
                         self.inlay_hint_hints = 0;
-                        self.respond_empty_inlay_hints(&id);
+                        for waiter in active {
+                            self.respond_empty_inlay_hints(&waiter.id);
+                        }
                     }
-                    Err(reason) => {
-                        // A cold semantic snapshot can outlive the first 100 ms
-                        // budget while the initial sweep is still running. The
-                        // snapshot cache is populated by that attempt, so one
-                        // fresh retry usually answers without repeating the
-                        // lowering work. Client cancellation is never retried.
-                        let deadline_retry = attempts == 0
-                            && entry
-                                .as_ref()
-                                .is_some_and(|entry| entry.token.deadline_expired());
-                        if self.should_retry(entry.as_ref(), attempts, revision) || deadline_retry {
+                    Err(Cancelled::Stale) => {
+                        if retries == 0 {
                             self.inlay_stale_retries += 1;
-                            let token = CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_inlay_hints(id, file, request, token, attempts + 1, started);
+                            self.start_inlay_group(
+                                file,
+                                active,
+                                started,
+                                retries + 1,
+                                incomplete_retried,
+                            );
                         } else {
-                            self.respond_cancelled(&id, reason);
+                            self.fail_inlay_hints(active);
+                        }
+                    }
+                    Err(Cancelled::Requested) => {
+                        // The shared deadline expired. A cold semantic snapshot
+                        // can outlive the first budget; the retry reuses the
+                        // snapshot the first attempt populated.
+                        self.inlay_not_ready += 1;
+                        if retries == 0 {
+                            self.inlay_stale_retries += 1;
+                            self.start_inlay_group(
+                                file,
+                                active,
+                                started,
+                                retries + 1,
+                                incomplete_retried,
+                            );
+                        } else {
+                            self.fail_inlay_hints(active);
                         }
                     }
                 }
@@ -1532,6 +1647,17 @@ impl Server {
                     }
                 }
                 self.pump_sweep();
+            }
+            TaskOutcome::InlayPanicked { file } => {
+                let Some(group) = self.inlay_groups.remove(&file) else {
+                    return;
+                };
+                self.logger.error("an inlay-hint task panicked");
+                for waiter in group.waiters {
+                    self.in_flight.remove(&waiter.id);
+                    self.respond_error(&waiter.id, error_codes::INTERNAL_ERROR, "internal error");
+                }
+                self.schedule_inlay_refresh();
             }
             TaskOutcome::Panicked { id } => {
                 if let Some(id) = id {
@@ -1902,65 +2028,184 @@ impl Server {
             self.inlay_hint_hints = 0;
             return self.respond_empty_inlay_hints(id);
         }
-        let request = TextRange::new(
-            index.offset(
-                params.range.start.line,
-                params.range.start.character,
+        let started = Instant::now();
+        let revision = self.host.revision();
+        let text_len = text.len();
+        if let Some(hints) = self.inlay_cache.get(file, revision, text_len) {
+            let request = inlay_range(&index, self.encoding, params.range);
+            let converted = crate::inlay_hints::response(
+                &index,
                 self.encoding,
-            ),
-            index.offset(
-                params.range.end.line,
-                params.range.end.character,
-                self.encoding,
-            ),
-        );
-        let token = CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE);
+                request,
+                &hints.hints,
+                &self.config.inlay_hints,
+            );
+            self.inlay_hint_hints = converted.len() as u64;
+            self.last_inlay_hint_ms = started.elapsed().as_millis() as u64;
+            return self.respond(id.clone(), converted);
+        }
+        // The waiter token carries only client cancellation; the shared group
+        // token owns the analysis deadline. A deadline on the waiter token
+        // would turn a slow analysis into a client cancellation.
+        let token = CancellationToken::new();
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
-        self.spawn_inlay_hints(id.clone(), file, request, token, 0, Instant::now());
+        let waiter = InlayHintWaiter {
+            id: id.clone(),
+            range: params.range,
+            token,
+        };
+        match self.inlay_groups.remove(&file) {
+            Some(mut group) if group.revision == revision => {
+                group.waiters.push(waiter);
+                self.inlay_groups.insert(file, group);
+            }
+            Some(mut group) => {
+                // The running task describes a revision this request cannot
+                // use. Its waiters move to the current revision with it.
+                group.token.cancel();
+                group.revision = revision;
+                group.text_len = text_len;
+                group.retries = 0;
+                group.incomplete_retried = false;
+                group.waiters.push(waiter);
+                self.start_inlay_group_for(file, group);
+            }
+            None => {
+                let group = InlayHintGroup {
+                    revision,
+                    text_len,
+                    token: CancellationToken::new(),
+                    waiters: vec![waiter],
+                    started,
+                    retries: 0,
+                    incomplete_retried: false,
+                };
+                self.start_inlay_group_for(file, group);
+            }
+        }
     }
 
-    fn spawn_inlay_hints(
+    /// Starts the analysis task of a group whose fields are already current.
+    fn start_inlay_group_for(&mut self, file: FileId, mut group: InlayHintGroup) {
+        group.token = CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE);
+        self.inlay_groups.insert(file, group);
+        self.spawn_inlay_hints(file);
+    }
+
+    /// Starts a retry group for the current revision.
+    fn start_inlay_group(
         &mut self,
-        id: RequestId,
         file: FileId,
-        request: TextRange,
-        token: CancellationToken,
-        attempts: u32,
+        waiters: Vec<InlayHintWaiter>,
         started: Instant,
+        retries: u32,
+        incomplete_retried: bool,
     ) {
+        let revision = self.host.revision();
+        let text_len = self.host.vfs().text(file).map_or(0, |text| text.len());
+        let group = InlayHintGroup {
+            revision,
+            text_len,
+            token: CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE),
+            waiters,
+            started,
+            retries,
+            incomplete_retried,
+        };
+        self.inlay_groups.insert(file, group);
+        self.spawn_inlay_hints(file);
+    }
+
+    /// Spawns the analysis task of the current group of `file`.
+    fn spawn_inlay_hints(&mut self, file: FileId) {
+        let Some(group) = self.inlay_groups.get(&file) else {
+            return;
+        };
         let snapshot = self.host.snapshot();
         let vfs = Arc::clone(snapshot.vfs());
-        let revision = snapshot.revision();
+        let revision = group.revision;
+        let text_len = group.text_len;
+        let retries = group.retries;
+        let incomplete_retried = group.incomplete_retried;
+        let started = group.started;
+        let token = group.token.clone();
         let events = self.events.clone();
-        let task_id = id.clone();
-        let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
                 snapshot.inlay_hints(file, &token)
             })) {
                 Ok(result) => TaskOutcome::InlayHints {
-                    id: task_id,
                     file,
                     vfs,
-                    request,
+                    text_len,
                     result,
                     revision,
-                    attempts,
+                    retries,
+                    incomplete_retried,
                     started,
                 },
-                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+                Err(_) => TaskOutcome::InlayPanicked { file },
             };
             let _ = events.send(Event::TaskFinished(outcome));
         });
         if !self.pool.spawn(Lane::Latency, task) {
-            self.in_flight.remove(&response_id);
+            let Some(group) = self.inlay_groups.remove(&file) else {
+                return;
+            };
+            for waiter in group.waiters {
+                self.in_flight.remove(&waiter.id);
+                self.respond_error(
+                    &waiter.id,
+                    error_codes::REQUEST_FAILED,
+                    "the server is busy; retry the request",
+                );
+            }
+        }
+    }
+
+    /// Answers every waiter from one complete, current hint list.
+    fn answer_inlay_hints(
+        &mut self,
+        vfs: &Vfs,
+        file: FileId,
+        waiters: &[InlayHintWaiter],
+        hints: &InlayHints,
+    ) {
+        let Some(index) = vfs.line_index(file) else {
+            self.inlay_hint_hints = 0;
+            for waiter in waiters {
+                self.respond_empty_inlay_hints(&waiter.id);
+            }
+            return;
+        };
+        for waiter in waiters {
+            let request = inlay_range(&index, self.encoding, waiter.range);
+            let converted = crate::inlay_hints::response(
+                &index,
+                self.encoding,
+                request,
+                &hints.hints,
+                &self.config.inlay_hints,
+            );
+            self.inlay_hint_hints = converted.len() as u64;
+            self.respond(waiter.id.clone(), converted);
+        }
+    }
+
+    /// Answers `ContentModified` without ever clearing the editor's hints.
+    fn fail_inlay_hints(&mut self, waiters: Vec<InlayHintWaiter>) {
+        if waiters.is_empty() {
+            return;
+        }
+        for waiter in waiters {
             self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
+                &waiter.id,
+                error_codes::CONTENT_MODIFIED,
+                "the document analysis is not ready; retry after the project settles",
             );
         }
+        self.schedule_inlay_refresh();
     }
 
     fn code_action_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
@@ -2360,6 +2605,7 @@ impl Server {
                 )
             });
         let cache = self.host.snapshot().semantic_cache_stats();
+        let hints = self.inlay_cache.stats();
         let payload = serde_json::json!({
             "server": "seal-lsp",
             "version": env!("CARGO_PKG_VERSION"),
@@ -2429,12 +2675,12 @@ impl Server {
                 "requests": self.inlay_hint_requests,
                 "hints": self.inlay_hint_hints,
                 "lastMs": self.last_inlay_hint_ms,
-                "cacheHits": 0,
+                "cacheHits": hints.hits,
                 "staleRetries": self.inlay_stale_retries,
                 "notReady": self.inlay_not_ready,
-                "refreshRequests": 0,
-                "cachedFiles": 0,
-                "cachedBytes": 0,
+                "refreshRequests": self.inlay_refresh_requests,
+                "cachedFiles": hints.files,
+                "cachedBytes": hints.bytes,
             },
             "semanticCache": {
                 "files": cache.files,
@@ -2827,6 +3073,99 @@ impl Server {
         }
     }
 
+    /// Asks a refresh-capable client to request inlay hints again.
+    fn request_inlay_refresh(&mut self) {
+        if !self.inlay_hint_support {
+            return;
+        }
+        if !self.inlay_refresh_support {
+            if !self.inlay_refresh_warned {
+                self.inlay_refresh_warned = true;
+                self.logger.info(
+                    "the client does not support workspace/inlayHint/refresh; hints update on \
+                     the next request",
+                );
+            }
+            return;
+        }
+        self.next_server_request = self.next_server_request.wrapping_add(1);
+        let id = RequestId::String(format!("seal/inlay-refresh/{}", self.next_server_request));
+        match Outgoing::request(id, "workspace/inlayHint/refresh", serde_json::Value::Null) {
+            Ok(message) => {
+                self.inlay_refresh_requests += 1;
+                self.send(message);
+            }
+            Err(error) => self
+                .logger
+                .error(format!("could not encode an inlay-hint refresh: {error}")),
+        }
+    }
+
+    /// Coalesces a refresh after a not-ready result, once per settled revision.
+    fn schedule_inlay_refresh(&mut self) {
+        if !self.inlay_hint_support || !self.inlay_refresh_support {
+            if self.inlay_hint_support && !self.inlay_refresh_warned {
+                self.inlay_refresh_warned = true;
+                self.logger.info(
+                    "the client does not support workspace/inlayHint/refresh; hints update on \
+                     the next request",
+                );
+            }
+            return;
+        }
+        let revision = self.host.revision();
+        if self.inlay_failure_refresh == Some(revision) {
+            return;
+        }
+        let due = Instant::now() + INLAY_REFRESH_DELAY;
+        match self.inlay_refresh_due.as_mut() {
+            Some(pending) => {
+                pending.due = pending.due.min(due);
+                pending.revision = revision;
+            }
+            None => {
+                self.inlay_refresh_due = Some(InlayRefresh { due, revision });
+            }
+        }
+    }
+
+    /// Sends a scheduled refresh once its revision has settled.
+    fn run_due_inlay_refresh(&mut self) {
+        let Some(pending) = self.inlay_refresh_due.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        if pending.due > now {
+            return;
+        }
+        let revision = pending.revision;
+        self.inlay_refresh_due = None;
+        if revision != self.host.revision() {
+            // Analysis is still moving; wait for the new state to settle so the
+            // client re-requests once instead of once per edit.
+            self.inlay_refresh_due = Some(InlayRefresh {
+                due: now + INLAY_REFRESH_DELAY,
+                revision: self.host.revision(),
+            });
+            return;
+        }
+        if self.inlay_failure_refresh == Some(revision) {
+            return;
+        }
+        self.inlay_failure_refresh = Some(revision);
+        self.request_inlay_refresh();
+    }
+
+    /// Drops the hint cache and abandons every running group.
+    fn clear_inlay_hints(&mut self) {
+        for group in self.inlay_groups.values() {
+            group.token.cancel();
+        }
+        self.inlay_groups.clear();
+        self.inlay_cache.clear();
+        self.inlay_refresh_due = None;
+    }
+
     /// Pushes the current on-save checker state to the client.
     fn notify_check_status(&self) {
         let diagnostics: usize = self.check_lists.values().map(Vec::len).sum();
@@ -2910,6 +3249,7 @@ impl Server {
             let _ = self.load_project(&workspace);
             if self.initialized {
                 self.restart_diagnostics();
+                self.request_inlay_refresh();
             }
             self.notify_check_status();
             return;
@@ -2995,6 +3335,7 @@ impl Server {
         self.host.set_workspace(workspace);
         if self.initialized {
             self.restart_diagnostics();
+            self.request_inlay_refresh();
         }
         self.notify_check_status();
     }
@@ -3008,6 +3349,7 @@ impl Server {
                     self.restart_diagnostics();
                 }
                 self.notify_check_status();
+                self.request_inlay_refresh();
                 self.respond(
                     id.clone(),
                     serde_json::json!({
@@ -3034,6 +3376,7 @@ impl Server {
     fn load_project(&mut self, workspace: &Workspace) -> Result<project::Installed, ProjectError> {
         let before = self.model_files();
         self.clear_tokens();
+        self.inlay_cache.clear();
         let result = project::install(&mut self.host, workspace);
         match &result {
             Ok(installed) => {
@@ -3111,7 +3454,9 @@ impl Server {
             return;
         }
         let workspace = self.host.workspace().clone();
-        let _ = self.load_project(&workspace);
+        if self.load_project(&workspace).is_ok() && self.initialized {
+            self.request_inlay_refresh();
+        }
     }
 
     fn schedule_diagnostics(&mut self, change: &VfsChange) {
@@ -3299,6 +3644,11 @@ impl Server {
             } else if self.initialized {
                 self.restart_diagnostics();
             }
+        }
+        if previous.inlay_hints != self.config.inlay_hints && self.initialized {
+            // The cache stores unfiltered facts, so only the client's view
+            // changes; ask it to re-request with the installed settings.
+            self.request_inlay_refresh();
         }
         self.notify_check_status();
     }
@@ -3707,6 +4057,14 @@ impl Server {
             self.logger.debug("the client channel is closed");
         }
     }
+}
+
+/// Converts a client inlay-hint range to byte offsets with the current index.
+fn inlay_range(index: &LineIndex, encoding: PositionEncoding, range: LspRange) -> TextRange {
+    TextRange::new(
+        index.offset(range.start.line, range.start.character, encoding),
+        index.offset(range.end.line, range.end.character, encoding),
+    )
 }
 
 /// The largest output accepted from one checker run.
