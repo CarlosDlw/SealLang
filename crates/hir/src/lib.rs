@@ -950,6 +950,14 @@ impl Hir {
         &self.expansions
     }
 
+    /// Returns one expansion by the trace identifier stored on its generated
+    /// definitions.
+    pub fn expansion(&self, trace: u32) -> Option<&macros::ExpansionRecord> {
+        self.expansions
+            .iter()
+            .find(|record| record.trace.as_u32() == trace)
+    }
+
     /// Returns the expansions a definition produced.
     pub fn expansions_of(
         &self,

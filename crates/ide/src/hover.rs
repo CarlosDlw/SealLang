@@ -224,6 +224,16 @@ pub enum HoverFact {
     ExpandedFrom(ExpansionFact),
     /// How a method call reaches its implementation.
     Dispatch(seal_ide_db::Dispatch),
+    /// What kind of macro this is.
+    Category(String),
+    /// The syntactic position a macro produces.
+    Output(String),
+    /// How many rules a macro declares.
+    Rules(usize),
+    /// The matcher of each rule, capped as a summary.
+    Matchers(Vec<String>),
+    /// The rule a selected macro call matched.
+    MatchedRule(String),
 }
 
 /// Whether a value can be assigned.
@@ -314,6 +324,10 @@ pub struct LayoutFact {
 pub struct ExpansionFact {
     /// The macro that produced the code.
     pub macro_name: String,
+    /// The source of the call, capped to one short line.
+    pub call: String,
+    /// The macros whose expansions contain the call, outermost first.
+    pub chain: Vec<String>,
 }
 
 /// One titled section.
@@ -344,6 +358,8 @@ pub enum SectionTitle {
     TraitImplementations,
     /// Associated types of a trait or implementation.
     AssociatedTypes,
+    /// Macro rules in declaration order.
+    Rules,
 }
 
 impl SectionTitle {
@@ -358,6 +374,7 @@ impl SectionTitle {
             Self::DefaultMethods => "Default methods",
             Self::TraitImplementations => "Trait implementations",
             Self::AssociatedTypes => "Associated types",
+            Self::Rules => "Rules",
         }
     }
 }
@@ -382,6 +399,10 @@ pub struct HoverAction {
     pub label: String,
     /// The subject the action targets.
     pub target: HoverSubject,
+    /// The file the action opens, when the target has one.
+    pub file: Option<FileId>,
+    /// The range the action reveals in `file`.
+    pub range: TextRange,
 }
 
 /// The closed set of hover actions.
@@ -424,6 +445,9 @@ pub(crate) fn hover(
         return Some(hover);
     }
     if let Some(hover) = module_hover_at(db, workspace, vfs, file, &parse, offset) {
+        return Some(hover);
+    }
+    if let Some(hover) = declaration::macro_call_hover(db, workspace, vfs, file, offset) {
         return Some(hover);
     }
     if let Some(hover) = declaration::semantic_member_hover(db, workspace, vfs, file, offset) {
@@ -526,9 +550,27 @@ pub(crate) fn module_ref_hover(
         .facts
         .push(HoverFact::Origin(origin(project, module.package)));
 
+    push_public_items_for(db, &mut hover, module);
+    if let Some((file, range)) = module_declaration_location(db, module) {
+        hover.actions.push(HoverAction {
+            kind: HoverActionKind::Definition,
+            label: "Go to definition".to_owned(),
+            target: HoverSubject::Module(module.clone()),
+            file: Some(file),
+            range,
+        });
+    }
+    Some(hover)
+}
+
+/// Appends the capped public-item summary of one module.
+fn push_public_items_for(db: &RootDatabase, hover: &mut Hover, module: &seal_ide_db::ModuleRef) {
+    let Some(facts) = db.package_facts(module.package) else {
+        return;
+    };
     let mut public = Vec::new();
     let mut hidden = 0usize;
-    if let Some(scope) = package_facts.scope(&module.path) {
+    if let Some(scope) = facts.scope(&module.path) {
         for (_, name, declaration) in scope.declarations() {
             if declaration.visibility != Visibility::Public {
                 continue;
@@ -544,20 +586,20 @@ pub(crate) fn module_ref_hover(
             });
         }
     }
-    if !public.is_empty() || hidden > 0 {
-        if hidden > 0 {
-            public.push(HoverEntry {
-                label: format!("+{hidden} more"),
-                kind: None,
-                visibility: None,
-            });
-        }
-        hover.sections.push(HoverSection {
-            title: SectionTitle::PublicItems,
-            entries: public,
+    if public.is_empty() && hidden == 0 {
+        return;
+    }
+    if hidden > 0 {
+        public.push(HoverEntry {
+            label: format!("+{hidden} more"),
+            kind: None,
+            visibility: None,
         });
     }
-    Some(hover)
+    hover.sections.push(HoverSection {
+        title: SectionTitle::PublicItems,
+        entries: public,
+    });
 }
 
 fn import_hover(
@@ -619,6 +661,30 @@ fn import_hover(
             if let Some(source) = source_path(workspace, vfs, target_file) {
                 hover.facts.push(HoverFact::Source(source));
             }
+        }
+        if let Some(project) = db.project()
+            && let Some(package) = import_target_package(project, target)
+        {
+            hover
+                .facts
+                .push(HoverFact::Origin(origin(project, package)));
+        }
+        if let seal_ide_db::Imported::Module(module) = target {
+            if let Some(facts) = db.package_facts(module.package) {
+                hover.facts.push(HoverFact::ItemCount(
+                    facts.scope(&module.path).map_or(0, |scope| scope.len()),
+                ));
+            }
+            push_public_items_for(db, &mut hover, module);
+        }
+        if let Some((target_file, target_range)) = import_target_location(db, target) {
+            hover.actions.push(HoverAction {
+                kind: HoverActionKind::Definition,
+                label: "Go to definition".to_owned(),
+                target: HoverSubject::Import,
+                file: Some(target_file),
+                range: target_range,
+            });
         }
     }
     hover.facts.push(HoverFact::Resolution(if target.is_some() {
@@ -1012,13 +1078,21 @@ fn target_docs(
                 .iter()
                 .find(|candidate| candidate.path == module.path)?;
             let file = *module_facts.files.first()?;
-            let parse = db.parse(file)?;
-            let text = db.text(file)?;
+            let Some(parse) = db.parse(file) else {
+                return Some((file, None));
+            };
+            let Some(text) = db.text(file) else {
+                return Some((file, None));
+            };
             Some((file, module_docs(&parse, text, module.path.segments())))
         }
         seal_ide_db::Imported::Variant { enum_key, variant } => {
-            let parse = db.parse(enum_key.file)?;
-            let text = db.text(enum_key.file)?;
+            let Some(parse) = db.parse(enum_key.file) else {
+                return Some((enum_key.file, None));
+            };
+            let Some(text) = db.text(enum_key.file) else {
+                return Some((enum_key.file, None));
+            };
             let item = declaration::item_at_key(&parse.ast, enum_key)?;
             let seal_ast::ItemKind::Enum(declaration) = &item.kind else {
                 return Some((enum_key.file, None));
@@ -1039,6 +1113,62 @@ fn target_docs(
             ))
         }
     }
+}
+
+fn import_target_package(project: &Project, target: &seal_ide_db::Imported) -> Option<usize> {
+    match target {
+        seal_ide_db::Imported::Module(module) => Some(module.package),
+        seal_ide_db::Imported::Item { key, .. } => project.package_of_file(key.file),
+        seal_ide_db::Imported::Variant { enum_key, .. } => project.package_of_file(enum_key.file),
+    }
+}
+
+fn import_target_location(
+    db: &RootDatabase,
+    target: &seal_ide_db::Imported,
+) -> Option<(FileId, TextRange)> {
+    match target {
+        seal_ide_db::Imported::Item { key, .. } => {
+            declaration::declaration_location(db, DeclKey::from_item(*key))
+        }
+        seal_ide_db::Imported::Module(module) => module_declaration_location(db, module),
+        seal_ide_db::Imported::Variant { enum_key, variant } => {
+            let parse = db.parse(enum_key.file)?;
+            let item = declaration::item_at_key(&parse.ast, enum_key)?;
+            let seal_ast::ItemKind::Enum(declaration) = &item.kind else {
+                return None;
+            };
+            let variant = declaration
+                .variants
+                .iter()
+                .map(|id| parse.ast.variant(*id))
+                .find(|declaration| declaration.name == *variant)?;
+            Some((enum_key.file, span_range(variant.name_span)))
+        }
+    }
+}
+
+fn module_declaration_location(
+    db: &RootDatabase,
+    module: &seal_ide_db::ModuleRef,
+) -> Option<(FileId, TextRange)> {
+    let facts = db.package_facts(module.package)?;
+    let file = *facts
+        .modules()
+        .iter()
+        .find(|candidate| candidate.path == module.path)?
+        .files
+        .first()?;
+    let parse = db.parse(file)?;
+    for id in parse.ast.program().items() {
+        let seal_ast::ItemKind::Module(declaration) = &parse.ast.item(*id).kind else {
+            continue;
+        };
+        if declaration.path.eq(module.path.segments()) {
+            return Some((file, span_range(declaration.path_span)));
+        }
+    }
+    None
 }
 
 fn import_target_label(db: &RootDatabase, target: &seal_ide_db::Imported) -> Option<String> {

@@ -49,8 +49,9 @@ pub use expressions::{ExpressionCategory, ExpressionFacts};
 pub use facts::{FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
 pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind};
 pub use snapshot::{
-    CallFacts, DeprecationFacts, Dispatch, FieldFacts, FileSemantics, ItemFacts, LayoutFacts,
-    MemberFacts, MethodFacts, Origin, PackageSemantics, SemanticSnapshot, VariantFacts,
+    CallExpansionFacts, CallFacts, DeprecationFacts, Dispatch, ExpansionFacts, FieldFacts,
+    FileSemantics, ItemFacts, LayoutFacts, MemberFacts, MethodFacts, Origin, PackageSemantics,
+    SemanticSnapshot, VariantFacts,
 };
 pub(crate) use snapshot::{file_semantics_query, package_semantics_query};
 

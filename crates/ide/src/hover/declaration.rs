@@ -20,9 +20,9 @@ use seal_workspace::Workspace;
 use crate::resolve::{self, Resolved, ResolvedDetail, span_range};
 
 use super::{
-    Hover, HoverAction, HoverCode, HoverDeprecation, HoverDocs, HoverEntry, HoverFact, HoverKind,
-    HoverSection, HoverSubject, LayoutFact, Mutability, Origin, SectionTitle, kind_of, origin,
-    source_path,
+    ExpansionFact, Hover, HoverAction, HoverActionKind, HoverCode, HoverDeprecation, HoverDocs,
+    HoverEntry, HoverFact, HoverKind, HoverSection, HoverSubject, LayoutFact, Mutability, Origin,
+    SectionTitle, kind_of, origin, source_path,
 };
 
 /// Builds hover for the declaration name at `offset`.
@@ -80,6 +80,83 @@ pub(crate) fn target_hover(
             )
         }
     }
+}
+
+/// Builds hover for a macro call path.
+///
+/// The declaration supplies docs and the definition action; the expansion
+/// supplies the selected rule and the original token range. A generated macro
+/// whose declaration has no source still answers with the expansion facts it
+/// does know.
+pub(crate) fn macro_call_hover(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    file: FileId,
+    offset: u32,
+) -> Option<Hover> {
+    let snapshot = db.semantic_snapshot(file)?;
+    let expansion = snapshot.file.expansion_at(offset)?;
+    let range = expansion.range;
+    let mut hover = hover_at_key(db, workspace, vfs, expansion.target, range)
+        .unwrap_or_else(|| macro_call_fallback(expansion));
+    hover.range = range;
+    hover.subject = HoverSubject::MacroCall;
+    hover.kind = HoverKind::Macro;
+    set_fact(&mut hover, HoverFact::Kind(HoverKind::Macro));
+    set_fact(
+        &mut hover,
+        HoverFact::MatchedRule(format!("rule {}: {}", expansion.rule_index, expansion.rule)),
+    );
+    if expansion.chain.len() > 1 {
+        hover.facts.push(HoverFact::ExpandedFrom(ExpansionFact {
+            macro_name: expansion.macro_name.clone(),
+            call: call_excerpt(db, file, expansion.call_range),
+            chain: expansion.chain.clone(),
+        }));
+    }
+    if !hover
+        .actions
+        .iter()
+        .any(|action| action.kind == HoverActionKind::Definition)
+        && let Some((target_file, target_range)) = declaration_location(db, expansion.target)
+    {
+        hover.actions.push(HoverAction {
+            kind: HoverActionKind::Definition,
+            label: "Go to definition".to_owned(),
+            target: HoverSubject::Declaration(expansion.target),
+            file: Some(target_file),
+            range: target_range,
+        });
+    }
+    hover.facts.sort_by_key(fact_rank);
+    Some(hover)
+}
+
+fn macro_call_fallback(expansion: &seal_ide_db::CallExpansionFacts) -> Hover {
+    Hover {
+        range: expansion.range,
+        subject: HoverSubject::MacroCall,
+        kind: HoverKind::Macro,
+        headline: expansion.macro_name.clone(),
+        signature: None,
+        docs: None,
+        facts: vec![
+            HoverFact::Kind(HoverKind::Macro),
+            HoverFact::Category("declarative".to_owned()),
+            HoverFact::Output(expansion.output.clone()),
+        ],
+        sections: Vec::new(),
+        actions: Vec::new(),
+        truncated: false,
+    }
+}
+
+pub(crate) fn declaration_location(db: &RootDatabase, key: DeclKey) -> Option<(FileId, TextRange)> {
+    let parse = db.parse(key.file)?;
+    let text = db.text(key.file)?;
+    let found = find_decl_by_key(db, &parse.ast, key.file, text, &key)?;
+    Some((key.file, span_range(found.selection_span())))
 }
 
 /// Returns the documentation attached to a stable declaration key.
@@ -308,6 +385,14 @@ fn build_found(
     } else {
         owner
     };
+    let selection_span = span_range(found.selection_span());
+    let macro_rules = match &found {
+        Found::Item { item, .. } => match &item.kind {
+            ItemKind::Macro(declaration) => Some(macro_presentation(declaration, text)),
+            _ => None,
+        },
+        Found::Field { .. } | Found::Variant { .. } => None,
+    };
 
     let (key, name, kind, signature, docs, visibility, attributes, deprecated, ty, init, mutable) =
         match found {
@@ -428,10 +513,14 @@ fn build_found(
             .push(HoverFact::Origin(origin(project, package)));
     }
     if let Some(facts) = semantic_item(db, &key) {
-        apply_semantics(&mut hover, &facts);
+        apply_semantics(db, &mut hover, &facts);
     } else if let Some(member) = semantic_member(db, &key) {
         apply_member_semantics(&mut hover, &member);
     }
+    if let Some(rules) = macro_rules {
+        apply_macro_rules(&mut hover, rules);
+    }
+    add_declaration_actions(&mut hover, key, kind, file, selection_span);
     if matches!(kind, HoverKind::Const | HoverKind::Static)
         && !mutable
         && let Some(value) = db.declaration_value(file, key)
@@ -668,7 +757,7 @@ fn apply_member_semantics(hover: &mut Hover, member: &MemberFacts) {
     }
 }
 
-fn apply_semantics(hover: &mut Hover, facts: &ItemFacts) {
+fn apply_semantics(db: &RootDatabase, hover: &mut Hover, facts: &ItemFacts) {
     if let Some(signature) = &facts.signature {
         // A declaration whose package cannot resolve every parameter keeps the
         // syntactic signature: mixing a resolved return type with an error
@@ -786,6 +875,13 @@ fn apply_semantics(hover: &mut Hover, facts: &ItemFacts) {
         hidden_defaults,
     );
     push_section(hover, SectionTitle::AssociatedTypes, assoc, hidden_assoc);
+    if let Some(expanded) = &facts.expanded_from {
+        hover.facts.push(HoverFact::ExpandedFrom(ExpansionFact {
+            macro_name: expanded.macro_name.clone(),
+            call: call_excerpt(db, expanded.call_file, expanded.call_range),
+            chain: expanded.chain.clone(),
+        }));
+    }
     if !facts.traits.is_empty() {
         let entries = facts
             .traits
@@ -803,6 +899,133 @@ fn apply_semantics(hover: &mut Hover, facts: &ItemFacts) {
 }
 
 const MAX_MEMBER_ITEMS: usize = 20;
+
+const MAX_MACRO_RULES: usize = 8;
+
+/// The parts of a macro declaration that hover presents.
+struct MacroPresentation {
+    output: String,
+    rules: usize,
+    matchers: Vec<String>,
+    entries: Vec<HoverEntry>,
+    hidden: usize,
+}
+
+fn macro_presentation(declaration: &seal_ast::MacroDecl, text: &str) -> MacroPresentation {
+    let mut matchers = Vec::new();
+    let mut entries = Vec::new();
+    let mut hidden = 0usize;
+    for (index, rule) in declaration.rules.iter().enumerate() {
+        let matcher = span_text(text, rule.matcher.span())
+            .map(one_line)
+            .unwrap_or_default();
+        let template = match (rule.template.first(), rule.template.last()) {
+            (Some(first), Some(last)) => span_text(text, first.span().cover(last.span()))
+                .map(one_line)
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        if matchers.len() < MAX_MACRO_RULES {
+            matchers.push(matcher.clone());
+        }
+        if entries.len() < MAX_MACRO_RULES {
+            entries.push(HoverEntry {
+                label: format!("rule {index}: {matcher} => {template}"),
+                kind: None,
+                visibility: None,
+            });
+        } else {
+            hidden += 1;
+        }
+    }
+    if declaration.rules.len() > MAX_MACRO_RULES {
+        matchers.push(format!(
+            "+{} more",
+            declaration.rules.len() - MAX_MACRO_RULES
+        ));
+    }
+    MacroPresentation {
+        output: declaration.kind.as_str().to_owned(),
+        rules: declaration.rules.len(),
+        matchers,
+        entries,
+        hidden,
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Returns a one-line excerpt of a macro call for the `Expanded from` fact.
+fn call_excerpt(db: &RootDatabase, file: FileId, range: TextRange) -> String {
+    let Some(text) = db.text(file) else {
+        return String::new();
+    };
+    let Some(call) = text.get(range.start as usize..range.end as usize) else {
+        return String::new();
+    };
+    let mut excerpt = call.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX_CALL_CHARS: usize = 120;
+    if excerpt.chars().count() > MAX_CALL_CHARS {
+        excerpt = excerpt.chars().take(MAX_CALL_CHARS).collect();
+        excerpt.push('…');
+    }
+    excerpt
+}
+
+fn apply_macro_rules(hover: &mut Hover, presentation: MacroPresentation) {
+    hover
+        .facts
+        .push(HoverFact::Category("declarative".to_owned()));
+    hover.facts.push(HoverFact::Output(presentation.output));
+    hover.facts.push(HoverFact::Rules(presentation.rules));
+    if !presentation.matchers.is_empty() {
+        hover.facts.push(HoverFact::Matchers(presentation.matchers));
+    }
+    push_section(
+        hover,
+        SectionTitle::Rules,
+        presentation.entries,
+        presentation.hidden,
+    );
+}
+
+fn add_declaration_actions(
+    hover: &mut Hover,
+    key: DeclKey,
+    kind: HoverKind,
+    file: FileId,
+    range: TextRange,
+) {
+    if range.is_empty() {
+        return;
+    }
+    let target = HoverSubject::Declaration(key);
+    hover.actions.push(HoverAction {
+        kind: HoverActionKind::Definition,
+        label: "Go to definition".to_owned(),
+        target: target.clone(),
+        file: Some(file),
+        range,
+    });
+    if matches!(
+        kind,
+        HoverKind::Struct
+            | HoverKind::Union
+            | HoverKind::Enum
+            | HoverKind::OpaqueType
+            | HoverKind::TypeAlias
+    ) {
+        hover.actions.push(HoverAction {
+            kind: HoverActionKind::TypeDefinition,
+            label: "Go to type definition".to_owned(),
+            target,
+            file: Some(file),
+            range,
+        });
+    }
+}
 
 fn push_section(
     hover: &mut Hover,
@@ -883,6 +1106,11 @@ fn fact_rank(fact: &HoverFact) -> usize {
         HoverFact::Trait(_) => 20,
         HoverFact::Supertraits(_) => 21,
         HoverFact::Dispatch(_) => 22,
+        HoverFact::Category(_) => 23,
+        HoverFact::Output(_) => 24,
+        HoverFact::Rules(_) => 25,
+        HoverFact::Matchers(_) => 26,
+        HoverFact::MatchedRule(_) => 27,
     }
 }
 

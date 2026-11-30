@@ -28,6 +28,13 @@ interface ReloadResult {
   files: number;
 }
 
+/// The target of a hover action link.
+interface HoverLocation {
+  uri: string;
+  line: number;
+  character: number;
+}
+
 let client: LanguageClient | undefined;
 let fileWatchers: vscode.FileSystemWatcher[] = [];
 let output: vscode.OutputChannel | undefined;
@@ -56,6 +63,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('seal.reloadProject', async () => {
       await reloadProject();
+    }),
+    vscode.commands.registerCommand('seal.showLocation', async (target: unknown) => {
+      await showLocation(target);
     }),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (event.affectsConfiguration('seal.server.path')) {
@@ -146,6 +156,38 @@ function watchedFiles(): vscode.FileSystemWatcher[] {
     }
   }
   return watchers;
+}
+
+async function showLocation(target: unknown): Promise<void> {
+  if (target === null || typeof target !== 'object') {
+    return;
+  }
+  const location = target as Partial<HoverLocation>;
+  if (
+    typeof location.uri !== 'string' ||
+    typeof location.line !== 'number' ||
+    typeof location.character !== 'number'
+  ) {
+    return;
+  }
+  try {
+    const document = await vscode.workspace.openTextDocument(
+      vscode.Uri.parse(location.uri, true),
+    );
+    const editor = await vscode.window.showTextDocument(document);
+    const position = new vscode.Position(
+      Math.max(0, Math.trunc(location.line)),
+      Math.max(0, Math.trunc(location.character)),
+    );
+    editor.selection = new vscode.Selection(position, position);
+    editor.revealRange(
+      new vscode.Range(position, position),
+      vscode.TextEditorRevealType.InCenterIfOutsideViewport,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`Seal location failed: ${message}`);
+  }
 }
 
 async function reloadProject(): Promise<void> {
@@ -247,6 +289,7 @@ function configurationOptions(): unknown {
   const check = vscode.workspace.getConfiguration('seal.check');
   return {
     seal: {
+      hoverActions: true,
       diagnostics: {
         enable: diagnostics.get<boolean>('enable', true),
         initialSweep: diagnostics.get<boolean>('initialSweep', true),

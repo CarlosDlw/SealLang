@@ -384,6 +384,7 @@ fn navigation_follows_an_import_and_hovers_it() {
     assert!(value.contains("A point."), "{value}");
     assert!(value.contains("**Kind:** import"), "{value}");
     assert!(value.contains("**Resolution:** resolved"), "{value}");
+    assert!(!value.contains("command:"), "{value}");
     assert_eq!(hover["result"]["range"]["start"]["line"], 0);
 
     let unanswered = client.request(
@@ -397,6 +398,53 @@ fn navigation_follows_an_import_and_hovers_it() {
     assert!(unanswered["result"].is_null(), "{unanswered}");
 
     let shutdown = client.request(7, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn hover_actions_follow_client_support() {
+    let scratch = Scratch::new("hover-actions");
+    scratch.file("main.sl", "module app;\nfunc main() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "window": {"showDocument": {"support": true}},
+            "textDocument": {"hover": {"contentFormat": ["markdown"]}}
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+
+    let hover = client.request(
+        2,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": {"line": 1, "character": 5},
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("markdown contents");
+    assert!(value.contains("**Actions:**"), "{value}");
+    assert!(
+        value.contains("[Go to definition](command:seal.showLocation?"),
+        "{value}"
+    );
+    assert!(value.contains("character%22%3A5"), "{value}");
+
+    let status = client.request(3, "seal/status", json!({}));
+    assert_eq!(status["result"]["hover"]["actionsSupported"], true);
+    assert_eq!(status["result"]["hover"]["actions"], 1, "{status}");
+
+    let shutdown = client.request(4, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));

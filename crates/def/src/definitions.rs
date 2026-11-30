@@ -69,6 +69,12 @@ pub struct DefData {
     /// definition so a later phase can tell a duplicate declared in one file
     /// from the same name declared by two fragments of one module.
     pub file: Option<FileId>,
+    /// The expansion that produced this definition, when it is generated.
+    ///
+    /// The value is the compiler's trace identifier, not a source location: it
+    /// names one completed expansion of the lowering that created the
+    /// definition. A definition written in source has no expansion.
+    pub expansion: Option<u32>,
 }
 
 impl DefData {
@@ -103,6 +109,7 @@ impl DefData {
             is_bench: false,
             deprecated: None,
             file: None,
+            expansion: None,
         }
     }
 }

@@ -125,8 +125,8 @@ mod tests {
     use seal_workspace::Workspace;
 
     use crate::{
-        AnalysisHost, CancellationToken, Cancelled, Edition, HoverKind, Namespace, Package,
-        PackageFile, Project, SymbolKind, Visibility,
+        AnalysisHost, CancellationToken, Cancelled, Dependency, Edition, HoverKind, Namespace,
+        Package, PackageFile, Project, SymbolKind, Visibility,
     };
 
     fn path(value: &str) -> VfsPath {
@@ -166,6 +166,43 @@ mod tests {
                 stdlib: false,
             }],
             primary: 0,
+        }
+    }
+
+    fn project_with_dependency(dependency: FileId, primary: FileId, stdlib: bool) -> Project {
+        Project {
+            packages: vec![
+                Package {
+                    name: "dep".to_owned(),
+                    edition: Edition::CURRENT,
+                    files: vec![PackageFile {
+                        file: dependency,
+                        primary: true,
+                    }],
+                    exposed: vec![vec!["util".to_owned()]],
+                    dependencies: Vec::new(),
+                    cfg: Default::default(),
+                    prelude: None,
+                    stdlib,
+                },
+                Package {
+                    name: "app".to_owned(),
+                    edition: Edition::CURRENT,
+                    files: vec![PackageFile {
+                        file: primary,
+                        primary: true,
+                    }],
+                    exposed: vec![Vec::new()],
+                    dependencies: vec![Dependency {
+                        alias: "dep".to_owned(),
+                        package: 0,
+                    }],
+                    cfg: Default::default(),
+                    prelude: None,
+                    stdlib: false,
+                },
+            ],
+            primary: 1,
         }
     }
 
@@ -1016,6 +1053,11 @@ mod tests {
                     crate::HoverFact::Trait(_) => "trait",
                     crate::HoverFact::Supertraits(_) => "supertraits",
                     crate::HoverFact::Dispatch(_) => "dispatch",
+                    crate::HoverFact::Category(_) => "category",
+                    crate::HoverFact::Output(_) => "output",
+                    crate::HoverFact::Rules(_) => "rules",
+                    crate::HoverFact::Matchers(_) => "matchers",
+                    crate::HoverFact::MatchedRule(_) => "matched-rule",
                 };
                 assert!(
                     !labels.contains(&label),
@@ -2024,6 +2066,233 @@ mod tests {
             )),
             "{count:?}"
         );
+    }
+
+    #[test]
+    fn macro_declarations_and_calls_show_rules_and_expansions() {
+        const SOURCE: &str = "module macros;\n/// Doubles a value.\npublic macro doubled -> expr {\n    ($value:expr) => $value + $value;\n    () => 0;\n}\nfunc main() -> i32 { doubled!(21) }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/macros.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let declaration = hover_at(&host, file, SOURCE, "doubled");
+        assert_eq!(declaration.kind, HoverKind::Macro);
+        assert_eq!(
+            declaration.docs.as_ref().map(|docs| docs.markdown.as_str()),
+            Some("Doubles a value.")
+        );
+        assert!(
+            declaration.facts.iter().any(
+                |fact| matches!(fact, crate::HoverFact::Category(category) if category == "declarative")
+            ),
+            "{declaration:?}"
+        );
+        assert!(
+            declaration
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Output(output) if output == "expr")),
+            "{declaration:?}"
+        );
+        assert!(
+            declaration
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Rules(2))),
+            "{declaration:?}"
+        );
+        let rules = declaration
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::Rules)
+            .expect("the rule section");
+        assert_eq!(rules.entries.len(), 2, "{declaration:?}");
+        assert!(rules.entries[0].label.contains("($value:expr)"));
+        assert!(
+            declaration
+                .actions
+                .iter()
+                .any(|action| action.kind == crate::HoverActionKind::Definition),
+            "{declaration:?}"
+        );
+
+        let call_offset = u32::try_from(SOURCE.rfind("doubled!").expect("the call"))
+            .expect("the source is small");
+        let call = hover_at_offset(&host, file, call_offset + 1);
+        assert_eq!(call.kind, HoverKind::Macro);
+        assert_eq!(call.subject, crate::HoverSubject::MacroCall);
+        assert_eq!(call.range.start, call_offset);
+        assert!(
+            call.facts.iter().any(
+                |fact| matches!(fact, crate::HoverFact::MatchedRule(rule) if rule.contains("rule 0") && rule.contains("$value + $value"))
+            ),
+            "{call:?}"
+        );
+        assert!(
+            call.actions
+                .iter()
+                .any(|action| action.kind == crate::HoverActionKind::Definition),
+            "{call:?}"
+        );
+    }
+
+    #[test]
+    fn nested_macro_calls_show_the_expansion_chain_and_original_range() {
+        const SOURCE: &str = "module nested;\nmacro inner -> expr { () => 1; }\nmacro outer -> expr { () => inner!() }\nfunc main() -> i32 { outer!() }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/nested.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let call_offset = u32::try_from(SOURCE.find("inner!(").expect("the nested call"))
+            .expect("the source is small");
+        let call = hover_at_offset(&host, file, call_offset + 1);
+        assert_eq!(call.subject, crate::HoverSubject::MacroCall);
+        assert_eq!(call.range.start, call_offset);
+        let expanded = call
+            .facts
+            .iter()
+            .find_map(|fact| match fact {
+                crate::HoverFact::ExpandedFrom(expansion) => Some(expansion),
+                _ => None,
+            })
+            .expect("the expansion chain");
+        assert_eq!(expanded.macro_name, "inner");
+        assert!(expanded.call.contains("inner!"));
+        assert_eq!(expanded.chain, vec!["outer", "inner"]);
+    }
+
+    #[test]
+    fn a_generated_call_does_not_become_a_source_declaration() {
+        const SOURCE: &str = "module generated;\nmacro make -> item {\n    () => { func generated() -> i32 { 1 } }\n}\nmake!();\nfunc main() -> i32 { generated() }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/generated.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let call_offset =
+            u32::try_from(SOURCE.find("make!").expect("the call")).expect("the source is small");
+        let call = hover_at_offset(&host, file, call_offset + 1);
+        assert_eq!(call.subject, crate::HoverSubject::MacroCall);
+        assert!(
+            call.facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Output(output) if output == "item")),
+            "{call:?}"
+        );
+
+        let generated = u32::try_from(SOURCE.rfind("generated()").expect("the use"))
+            .expect("the source is small");
+        let hover = host
+            .snapshot()
+            .hover(file, generated, &CancellationToken::new())
+            .expect("analysis succeeds");
+        assert!(
+            hover.is_none_or(|hover| !matches!(hover.subject, crate::HoverSubject::Declaration(_))),
+            "generated code must not resolve through the source map"
+        );
+    }
+
+    #[test]
+    fn type_declarations_offer_definition_actions() {
+        let (host, app, _) = hover_fixture();
+        let point = hover_at(&host, app, HOVER_APP, "Point");
+        let kinds: Vec<crate::HoverActionKind> =
+            point.actions.iter().map(|action| action.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                crate::HoverActionKind::Definition,
+                crate::HoverActionKind::TypeDefinition
+            ]
+        );
+        assert!(
+            point
+                .actions
+                .iter()
+                .all(|action| action.file == Some(app) && !action.range.is_empty()),
+            "{point:?}"
+        );
+    }
+
+    #[test]
+    fn dependency_and_stdlib_imports_keep_their_origin_and_modules() {
+        const DEPENDENCY: &str = "module util;\n/// A dependency point.\npublic struct Point { public x: i32 }\npublic macro make -> item { () => {} }\n";
+        const MAIN: &str = "module app;\nuse dep::util;\nuse dep::util::Point;\nfunc main(point: Point) -> i32 { point.x }\n";
+
+        for (stdlib, expected) in [
+            (false, crate::Origin::Dependency),
+            (true, crate::Origin::Stdlib),
+        ] {
+            let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+            let dependency = open(&mut host, &path("/ws/dep.sl"), DEPENDENCY, 1);
+            let main = open(&mut host, &path("/ws/app.sl"), MAIN, 1);
+            host.set_project(project_with_dependency(dependency, main, stdlib))
+                .expect("the project is valid");
+
+            let point = hover_at(&host, main, MAIN, "Point");
+            assert_eq!(point.kind, HoverKind::Import);
+            assert!(
+                point.facts.iter().any(|fact| matches!(
+                    fact,
+                    crate::HoverFact::Origin(origin) if *origin == expected
+                )),
+                "{point:?}"
+            );
+            assert_eq!(
+                point.docs.as_ref().map(|docs| docs.markdown.as_str()),
+                Some("A dependency point.")
+            );
+            assert!(
+                point.facts.iter().any(
+                    |fact| matches!(fact, crate::HoverFact::Source(source) if source == "dep.sl")
+                ),
+                "{point:?}"
+            );
+
+            let declaration = hover_at(&host, dependency, DEPENDENCY, "Point");
+            assert_eq!(declaration.kind, HoverKind::Struct);
+            assert!(
+                declaration
+                    .signature
+                    .as_ref()
+                    .is_some_and(|signature| signature.text == "public struct Point"),
+                "{declaration:?}"
+            );
+            assert!(
+                declaration.facts.iter().any(|fact| matches!(
+                    fact,
+                    crate::HoverFact::Origin(origin) if *origin == expected
+                )),
+                "{declaration:?}"
+            );
+            let fields = declaration
+                .sections
+                .iter()
+                .find(|section| section.title == crate::SectionTitle::Fields)
+                .expect("the dependency fields");
+            assert!(
+                fields.entries.iter().any(|entry| entry.label.contains("x")),
+                "{declaration:?}"
+            );
+
+            let module = hover_at(&host, main, MAIN, "util");
+            assert_eq!(module.kind, HoverKind::Import);
+            let public = module
+                .sections
+                .iter()
+                .find(|section| section.title == crate::SectionTitle::PublicItems)
+                .expect("the public items section");
+            assert!(
+                public.entries.iter().any(|entry| entry.label == "Point"),
+                "{module:?}"
+            );
+            assert!(
+                public.entries.iter().any(|entry| entry.label == "make"),
+                "{module:?}"
+            );
+        }
     }
 
     #[test]

@@ -271,6 +271,7 @@ impl<'a> Lowering<'a> {
         self.hir.push_expansion(crate::ExpansionRecord {
             definition,
             call_span: call.span,
+            call_path: call.path.span,
             ctx: expansion.ctx,
             mark: expansion.mark,
             trace: expansion.trace,

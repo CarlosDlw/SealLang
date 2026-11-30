@@ -93,6 +93,21 @@ pub struct ItemFacts {
     pub traits: Vec<String>,
     /// Supertraits declared by this trait.
     pub supertraits: Vec<String>,
+    /// The expansion that generated this declaration, when it is generated.
+    pub expanded_from: Option<ExpansionFacts>,
+}
+
+/// Where a generated declaration came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpansionFacts {
+    /// The macro that produced the declaration.
+    pub macro_name: String,
+    /// The file containing the call site.
+    pub call_file: FileId,
+    /// The range of the whole call at the call site.
+    pub call_range: TextRange,
+    /// The macros whose expansions contain the call, outermost first.
+    pub chain: Vec<String>,
 }
 
 /// A member of a declaration.
@@ -139,6 +154,7 @@ pub struct FileSemantics {
     calls: Vec<CallFacts>,
     locals: Vec<LocalFacts>,
     expressions: Vec<ExpressionFacts>,
+    expansions: Vec<CallExpansionFacts>,
 }
 
 impl FileSemantics {
@@ -211,6 +227,39 @@ impl FileSemantics {
     pub fn expressions(&self) -> &[ExpressionFacts] {
         &self.expressions
     }
+
+    /// Returns the macro call whose path covers `offset`.
+    pub fn expansion_at(&self, offset: u32) -> Option<&CallExpansionFacts> {
+        self.expansions
+            .iter()
+            .find(|expansion| expansion.range.contains(offset))
+    }
+
+    /// Returns every recorded macro call in source order.
+    pub fn expansions(&self) -> &[CallExpansionFacts] {
+        &self.expansions
+    }
+}
+
+/// One macro call that expanded in the requested file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallExpansionFacts {
+    /// The range of the macro path, which is the hover subject.
+    pub range: TextRange,
+    /// The range of the whole call, arguments included.
+    pub call_range: TextRange,
+    /// The macro declaration the call resolved to.
+    pub target: DeclKey,
+    /// The macro name.
+    pub macro_name: String,
+    /// The position the macro produces.
+    pub output: String,
+    /// The zero-based index of the rule that matched.
+    pub rule_index: usize,
+    /// The matched rule, rendered as `matcher => template`.
+    pub rule: String,
+    /// The macros whose expansions contain this call, outermost first.
+    pub chain: Vec<String>,
 }
 
 /// One resolved method call.
@@ -430,7 +479,14 @@ pub(crate) fn package_semantics_query(
     let results = seal_typeck::check_declarations(&hir, &dcx, db.symbols().as_ref(), POINTER_WIDTH);
     let _ = recorder.take();
     let keys = declarations_keys(&hir, &files);
-    Arc::new(build_package(&hir, &results, package, &keys, db.symbols()))
+    Arc::new(build_package(
+        &hir,
+        &results,
+        package,
+        &keys,
+        &files,
+        db.symbols(),
+    ))
 }
 
 /// Builds the compact semantic snapshot for one file.
@@ -487,7 +543,7 @@ pub(crate) fn build(
     }
 
     let keys = declarations_keys(&hir, &files);
-    let package = build_package(&hir, &results, package_index, &keys, db.symbols());
+    let package = build_package(&hir, &results, package_index, &keys, &files, db.symbols());
     let file_facts = build_file(&hir, &files, &results, file, &keys, model, db.symbols());
     SemanticSnapshot {
         package: Arc::new(package),
@@ -564,6 +620,7 @@ fn build_package(
     results: &TypeckResults,
     package_index: usize,
     keys: &DeclarationKeys,
+    files: &SpanFiles,
     interner: &Interner,
 ) -> PackageSemantics {
     let package = PackageId::from_usize(package_index);
@@ -575,7 +632,7 @@ fn build_package(
         let Some(&key) = keys.get(&def) else {
             continue;
         };
-        let facts = build_item(hir, results, def, key, keys, interner);
+        let facts = build_item(hir, results, def, key, keys, files, interner);
         items.insert(key, facts);
     }
     PackageSemantics {
@@ -590,6 +647,7 @@ fn build_item(
     def: DefId,
     key: DeclKey,
     keys: &DeclarationKeys,
+    files: &SpanFiles,
     interner: &Interner,
 ) -> ItemFacts {
     let data = hir.definitions().get(def);
@@ -614,7 +672,43 @@ fn build_item(
         members,
         traits,
         supertraits,
+        expanded_from: data
+            .expansion
+            .and_then(|trace| expansion_facts(hir, files, trace, interner)),
     }
+}
+
+/// Returns the compact expansion origin of a generated declaration.
+fn expansion_facts(
+    hir: &Hir,
+    files: &SpanFiles,
+    trace: u32,
+    interner: &Interner,
+) -> Option<ExpansionFacts> {
+    let record = hir.expansion(trace)?;
+    let data = hir.definitions().get(record.definition);
+    Some(ExpansionFacts {
+        macro_name: hir_display_name(interner, data.name),
+        call_file: files.get(record.call_span.file()),
+        call_range: span_range(record.call_span),
+        chain: expansion_chain(hir, trace, interner),
+    })
+}
+
+/// Returns the macro names of an expansion and its ancestors, outermost first.
+fn expansion_chain(hir: &Hir, trace: u32, interner: &Interner) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut current = Some(trace);
+    while let Some(trace) = current {
+        let Some(record) = hir.expansion(trace) else {
+            break;
+        };
+        let data = hir.definitions().get(record.definition);
+        chain.push(hir_display_name(interner, data.name));
+        current = record.parent;
+    }
+    chain.reverse();
+    chain
 }
 
 fn item_members(
@@ -1133,9 +1227,40 @@ fn build_file(
             }
         }
     }
+    let mut expansions = Vec::new();
+    for record in hir.expansions() {
+        if files.get(record.call_path.file()) != file {
+            continue;
+        }
+        let Some(&target) = keys.get(&record.definition) else {
+            continue;
+        };
+        let Some(macro_def) = hir.macro_def(record.definition) else {
+            continue;
+        };
+        let Some(rule) = macro_def.rules.get(record.rule_index) else {
+            continue;
+        };
+        let data = hir.definitions().get(record.definition);
+        expansions.push(CallExpansionFacts {
+            range: span_range(record.call_path),
+            call_range: span_range(record.call_span),
+            target,
+            macro_name: hir_display_name(interner, data.name),
+            output: record.kind.as_str().to_owned(),
+            rule_index: record.rule_index,
+            rule: format!(
+                "{} => {}",
+                one_line(&rule.matcher),
+                one_line(&rule.template)
+            ),
+            chain: expansion_chain(hir, record.trace.as_u32(), interner),
+        });
+    }
     methods.sort_by_key(|fact| (fact.range.start, fact.range.end));
     fields.sort_by_key(|fact| (fact.range.start, fact.range.end));
     calls.sort_by_key(|fact| (fact.range.start, fact.range.end));
+    expansions.sort_by_key(|fact| (fact.range.start, fact.range.end));
     let locals = locals::collect(hir, files, results, file, interner);
     let expressions = expressions::collect(hir, files, results, file, interner);
     FileSemantics {
@@ -1145,6 +1270,7 @@ fn build_file(
         calls,
         locals,
         expressions,
+        expansions,
     }
 }
 
@@ -1253,6 +1379,13 @@ fn field_target(
             _ => return None,
         }
     }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("$ ", "$")
 }
 
 fn origin_of(_hir: &Hir, model: &crate::Project, key: DeclKey) -> Origin {

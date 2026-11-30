@@ -2500,6 +2500,12 @@ impl<'a> Lowering<'a> {
         data.instance = self.current_instance;
         data.module = self.current_module;
         data.file = Some(self.files[self.current_unit].file);
+        data.expansion = self
+            .expansion_traces
+            .last()
+            .copied()
+            .or_else(|| self.item_call_trace(self.current_unit))
+            .map(seal_expand::TraceId::as_u32);
         let definition = self.hir.define(data);
         // A declaration of a unit an item call produced is generated, and every
         // tool that lists user code needs to know it.

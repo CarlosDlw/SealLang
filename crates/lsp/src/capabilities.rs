@@ -53,6 +53,29 @@ pub(crate) fn workspace_refresh_support(params: Option<&RawValue>) -> bool {
     })
 }
 
+/// Reads whether hover may render command links.
+///
+/// The protocol has no capability for Markdown command links. A client opts in
+/// by supporting `window/showDocument`, which is what the link ultimately does,
+/// or by setting `seal.hoverActions` in its initialization options, as the
+/// bundled VS Code client does.
+pub(crate) fn hover_command_links(params: Option<&RawValue>) -> bool {
+    let Some(params) = params else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(params.get()) else {
+        return false;
+    };
+    value
+        .pointer("/capabilities/window/showDocument/support")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+        || value
+            .pointer("/initializationOptions/seal/hoverActions")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+}
+
 /// Returns the protocol value for an encoding.
 pub(crate) fn position_encoding(encoding: PositionEncoding) -> PositionEncodingKind {
     match encoding {
@@ -126,7 +149,10 @@ mod tests {
     };
     use seal_vfs::PositionEncoding;
 
-    use super::{negotiate, position_encoding, server_capabilities, workspace_refresh_support};
+    use super::{
+        hover_command_links, negotiate, position_encoding, server_capabilities,
+        workspace_refresh_support,
+    };
 
     fn client(encodings: Vec<PositionEncodingKind>) -> ClientCapabilities {
         ClientCapabilities {
@@ -157,6 +183,23 @@ mod tests {
             negotiate(&client(vec![PositionEncodingKind::UTF16])),
             PositionEncoding::Utf16
         );
+    }
+
+    #[test]
+    fn hover_command_links_need_an_explicit_client_signal() {
+        let params = |body: &str| {
+            serde_json::value::RawValue::from_string(body.to_owned()).expect("valid raw params")
+        };
+        assert!(!hover_command_links(None));
+        assert!(!hover_command_links(Some(&params(
+            r#"{"capabilities":{}}"#
+        ))));
+        assert!(hover_command_links(Some(&params(
+            r#"{"capabilities":{"window":{"showDocument":{"support":true}}}}"#
+        ))));
+        assert!(hover_command_links(Some(&params(
+            r#"{"initializationOptions":{"seal":{"hoverActions":true}}}"#
+        ))));
     }
 
     #[test]

@@ -77,8 +77,10 @@ pub(crate) type MacroTable = FxHashMap<DefId, MacroDef>;
 pub struct ExpansionRecord {
     /// The macro that produced the tokens.
     pub definition: DefId,
-    /// The span of the call that triggered it.
+    /// The span of the call that triggered it, including its argument group.
     pub call_span: seal_span::Span,
+    /// The span of the macro path in the call, without the arguments.
+    pub call_path: seal_span::Span,
     /// The context every template token carries.
     pub ctx: seal_symbol::SyntaxContextId,
     /// The mark allocated for this expansion.

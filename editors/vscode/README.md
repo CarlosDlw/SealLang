@@ -43,11 +43,28 @@ generic instantiations show their size and alignment. Method call hovers
 classify inherent, trait-implementation, default, bound, dynamic, and
 intrinsic dispatch. Keywords, primitives, `true`/`false`, and operators have
 static language documentation.
+Declarative macros show their category, output position, rule count, matcher
+summary, and every rule with a `+N more` cap. A macro call shows the exact rule
+that matched; a call produced by another expansion also shows its chain and the
+original call range. Dependency and standard-library symbols use the same
+declaration, member, module, import, docs, and origin path as workspace code;
+module imports include the capped public-item list.
+
+Hover actions appear only when the client supports command links. The bundled
+client registers `seal.showLocation` and enables hover actions in its
+initialization options, so declarations offer **Go to definition** and types
+also offer **Go to type definition**. Clients without that support receive no
+action section and no dead links. References, implementations, macro-expansion
+windows, and documentation actions are not rendered because those features do
+not exist yet.
+
 The server negotiates `textDocument.hover.contentFormat`, falls back to
 plaintext when Markdown is not offered, removes inline HTML, drops unsafe
-Markdown links, and caps the result at 100 KiB with a closed fence. Hover runs
-under its own 100 ms deadline and reports request, duration, truncation,
-format, cache-hit, deadline, and semantic-cache counters in `seal/status`.
+Markdown links, and caps the result at 100 KiB with a closed fence. Documentation
+cannot supply `command:` links; only the server-generated action section can.
+Hover runs under its own 100 ms deadline and reports request, duration,
+truncation, format, rendered-action, cache-hit, deadline, and semantic-cache
+counters in `seal/status`.
 
 ### Disk changes and project reloads
 

@@ -385,18 +385,52 @@ pub(crate) struct RenderedHover {
     pub(crate) value: String,
     /// Whether the value was truncated.
     pub(crate) truncated: bool,
+    /// How many action links were rendered.
+    pub(crate) actions: usize,
 }
 
 /// Renders a hover model for the negotiated content format.
-pub(crate) fn render_hover(model: &Hover, format: &MarkupKind) -> RenderedHover {
-    let value = match format {
-        MarkupKind::Markdown => render_markdown(model),
-        MarkupKind::PlainText => render_plaintext(model),
+pub(crate) fn render_hover(
+    model: &Hover,
+    format: &MarkupKind,
+    vfs: &Vfs,
+    encoding: PositionEncoding,
+    command_links: bool,
+) -> RenderedHover {
+    let (body, actions) = match format {
+        MarkupKind::Markdown => render_markdown(model, vfs, encoding, command_links),
+        MarkupKind::PlainText => render_plaintext(model, vfs, encoding, command_links),
     };
-    cap_hover(value)
+    if actions.is_empty() {
+        return cap_hover(body, MAX_HOVER_BYTES);
+    }
+    let block = action_block(format, &actions);
+    let budget = MAX_HOVER_BYTES.saturating_sub(block.len() + 2);
+    let mut rendered = cap_hover(body, budget);
+    rendered.value.push_str(&block);
+    rendered.actions = actions.len();
+    rendered
 }
 
-fn render_markdown(model: &Hover) -> String {
+fn action_block(format: &MarkupKind, actions: &[String]) -> String {
+    let mut block = String::from("\n\n");
+    block.push_str(match format {
+        MarkupKind::Markdown => "**Actions:**\n",
+        MarkupKind::PlainText => "Actions:\n",
+    });
+    for action in actions {
+        block.push_str(action);
+        block.push('\n');
+    }
+    block
+}
+
+fn render_markdown(
+    model: &Hover,
+    vfs: &Vfs,
+    encoding: PositionEncoding,
+    command_links: bool,
+) -> (String, Vec<String>) {
     let mut output = format!("{}\n\n", inline_code(&model.headline));
     if let Some(signature) = &model.signature {
         let fence = fence_for(&signature.text);
@@ -430,7 +464,12 @@ fn render_markdown(model: &Hover) -> String {
             output.push('\n');
         }
     }
-    output.trim_end().to_owned()
+    let actions = if command_links {
+        markdown_actions(model, vfs, encoding)
+    } else {
+        Vec::new()
+    };
+    (output.trim_end().to_owned(), actions)
 }
 
 /// Wraps `text` in an inline code span that cannot be closed by its content.
@@ -457,7 +496,12 @@ fn inline_code(text: &str) -> String {
     }
 }
 
-fn render_plaintext(model: &Hover) -> String {
+fn render_plaintext(
+    model: &Hover,
+    vfs: &Vfs,
+    encoding: PositionEncoding,
+    command_links: bool,
+) -> (String, Vec<String>) {
     let mut lines = vec![model.headline.clone()];
     if let Some(signature) = &model.signature {
         lines.push(String::new());
@@ -492,7 +536,18 @@ fn render_plaintext(model: &Hover) -> String {
             lines.push(format!("- {value}"));
         }
     }
-    lines.join("\n").trim_end().to_owned()
+    let actions = if command_links {
+        model
+            .actions
+            .iter()
+            .filter(|action| action_available(action))
+            .map(|action| format!("- {}", action.label))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let _ = (vfs, encoding);
+    (lines.join("\n").trim_end().to_owned(), actions)
 }
 
 fn markdown_fact(fact: &HoverFact) -> Option<String> {
@@ -523,13 +578,29 @@ fn plain_fact(fact: &HoverFact) -> Option<(String, String)> {
             "Layout",
             format!("{} bytes, align {}", value.size, value.align),
         ),
-        HoverFact::ExpandedFrom(value) => ("Expanded from", value.macro_name.clone()),
+        HoverFact::ExpandedFrom(value) => ("Expanded from", expansion(value)),
         HoverFact::SelfType(value) => ("Self type", value.clone()),
         HoverFact::Trait(value) => ("Trait", value.clone()),
         HoverFact::Supertraits(values) => ("Supertraits", values.join(", ")),
         HoverFact::Dispatch(value) => ("Dispatch", value.label().to_owned()),
+        HoverFact::Category(value) => ("Category", value.clone()),
+        HoverFact::Output(value) => ("Output", value.clone()),
+        HoverFact::Rules(value) => ("Rule count", value.to_string()),
+        HoverFact::Matchers(values) => ("Matchers", values.join(", ")),
+        HoverFact::MatchedRule(value) => ("Matched rule", value.clone()),
     };
     (!value.is_empty()).then(|| (label.to_owned(), value))
+}
+
+fn expansion(value: &seal_ide::ExpansionFact) -> String {
+    let mut parts = vec![value.macro_name.clone()];
+    if !value.call.is_empty() {
+        parts.push(format!("call {}", value.call));
+    }
+    if !value.chain.is_empty() {
+        parts.push(format!("chain {}", value.chain.join(" -> ")));
+    }
+    parts.join("; ")
 }
 
 fn deprecation(value: &HoverDeprecation) -> String {
@@ -560,6 +631,63 @@ fn markdown_section(section: &HoverSection) -> Option<String> {
         output.push('\n');
     }
     Some(output.trim_end().to_owned())
+}
+
+fn action_supported(kind: seal_ide::HoverActionKind) -> bool {
+    matches!(
+        kind,
+        seal_ide::HoverActionKind::Definition | seal_ide::HoverActionKind::TypeDefinition
+    )
+}
+
+fn action_available(action: &seal_ide::HoverAction) -> bool {
+    action_supported(action.kind) && action.file.is_some()
+}
+
+fn markdown_actions(model: &Hover, vfs: &Vfs, encoding: PositionEncoding) -> Vec<String> {
+    let mut lines = Vec::new();
+    for action in &model.actions {
+        if !action_available(action) {
+            continue;
+        }
+        let Some(file) = action.file else {
+            continue;
+        };
+        let Some(path) = vfs.path(file) else {
+            continue;
+        };
+        let Some(uri) = path.to_uri().and_then(|uri| Uri::from_str(&uri).ok()) else {
+            continue;
+        };
+        let Some(index) = vfs.line_index(file) else {
+            continue;
+        };
+        let position = position(&index, action.range.start, encoding);
+        let arguments = serde_json::json!([{
+            "uri": uri.as_str(),
+            "line": position.line,
+            "character": position.character,
+        }]);
+        let encoded = percent_encode(&arguments.to_string());
+        lines.push(format!(
+            "- [{}](command:seal.showLocation?{encoded})",
+            action.label
+        ));
+    }
+    lines
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            output.push(byte as char);
+        } else {
+            output.push('%');
+            output.push_str(&format!("{byte:02X}"));
+        }
+    }
+    output
 }
 
 fn sanitize_markdown(text: &str) -> String {
@@ -633,10 +761,7 @@ fn sanitize_links(line: &str) -> String {
         };
         let destination = after[..end].trim();
         let lowercase = destination.to_ascii_lowercase();
-        if lowercase.starts_with("http://")
-            || lowercase.starts_with("https://")
-            || lowercase.starts_with("command:")
-        {
+        if lowercase.starts_with("http://") || lowercase.starts_with("https://") {
             output.push_str(&rest[start..start + 2 + end + 1]);
         } else {
             output.push(']');
@@ -663,15 +788,16 @@ fn strip_html(line: &str) -> String {
     output
 }
 
-fn cap_hover(mut value: String) -> RenderedHover {
-    if value.len() <= MAX_HOVER_BYTES {
+fn cap_hover(mut value: String, limit: usize) -> RenderedHover {
+    if value.len() <= limit {
         return RenderedHover {
             value,
             truncated: false,
+            actions: 0,
         };
     }
     let marker = "\n\n… (hover truncated)";
-    let mut budget = MAX_HOVER_BYTES.saturating_sub(marker.len() + 4);
+    let mut budget = limit.saturating_sub(marker.len() + 4);
     while budget > 0 && !value.is_char_boundary(budget) {
         budget -= 1;
     }
@@ -684,6 +810,7 @@ fn cap_hover(mut value: String) -> RenderedHover {
     RenderedHover {
         value,
         truncated: true,
+        actions: 0,
     }
 }
 
@@ -695,9 +822,10 @@ mod tests {
         DiagnosticSeverity, DocumentChanges, MarkupKind, OneOf, SymbolKind as LspSymbolKind,
     };
     use seal_ide::{
-        Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, Hover, HoverDocs, HoverEntry,
-        HoverFact, HoverKind, HoverSection, HoverSubject, RelatedDiagnostic, SectionTitle,
-        SemanticToken, Severity, Suggestion, SuggestionEdit, SymbolKind,
+        Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, ExpansionFact, Hover,
+        HoverAction, HoverActionKind, HoverDocs, HoverEntry, HoverFact, HoverKind, HoverSection,
+        HoverSubject, RelatedDiagnostic, SectionTitle, SemanticToken, Severity, Suggestion,
+        SuggestionEdit, SymbolKind,
     };
     use seal_vfs::{
         Change, ChangeBatch, FileId, LineIndex, PositionEncoding, TextRange, Vfs, VfsPath,
@@ -872,6 +1000,10 @@ mod tests {
         assert!(matches!(edits[0].edits[0], OneOf::Left(_)));
     }
 
+    fn render(model: &Hover, format: &MarkupKind) -> super::RenderedHover {
+        render_hover(model, format, &Vfs::new(), PositionEncoding::Utf8, false)
+    }
+
     fn hover_with_docs(markdown: String) -> Hover {
         Hover {
             range: TextRange::new(0, 0),
@@ -893,12 +1025,12 @@ mod tests {
     #[test]
     fn markdown_and_plaintext_render_the_same_facts() {
         let hover = hover_with_docs("A function.".to_owned());
-        let markdown = render_hover(&hover, &MarkupKind::Markdown);
+        let markdown = render(&hover, &MarkupKind::Markdown);
         assert!(markdown.value.contains("`func`"));
         assert!(markdown.value.contains("A function."));
         assert!(!markdown.truncated);
 
-        let plaintext = render_hover(&hover, &MarkupKind::PlainText);
+        let plaintext = render(&hover, &MarkupKind::PlainText);
         assert!(!plaintext.value.contains("**Kind:**"));
         assert!(plaintext.value.contains("Kind: keyword"));
         assert!(plaintext.value.contains("A function."));
@@ -907,7 +1039,7 @@ mod tests {
     #[test]
     fn a_large_hover_is_capped_on_a_utf8_boundary() {
         let hover = hover_with_docs("é".repeat(MAX_HOVER_BYTES));
-        let rendered = render_hover(&hover, &MarkupKind::Markdown);
+        let rendered = render(&hover, &MarkupKind::Markdown);
         assert!(rendered.truncated);
         assert!(
             rendered.value.len() <= MAX_HOVER_BYTES,
@@ -921,20 +1053,78 @@ mod tests {
     #[test]
     fn unsafe_links_are_demoted_to_text() {
         let hover = hover_with_docs(
-            "See [the docs](https://example.com), [bad](javascript:alert(1)), and [local](file:///etc/passwd)."
+            "See [the docs](https://example.com), [bad](javascript:alert(1)), [local](file:///etc/passwd), and [run](command:seal.showLocation?x)."
                 .to_owned(),
         );
-        let rendered = render_hover(&hover, &MarkupKind::Markdown);
+        let rendered = render(&hover, &MarkupKind::Markdown);
         assert!(rendered.value.contains("[the docs](https://example.com)"));
         assert!(rendered.value.contains("[bad]"), "{}", rendered.value);
         assert!(!rendered.value.contains("javascript:"));
         assert!(!rendered.value.contains("file:///etc/passwd"));
+        assert!(!rendered.value.contains("command:seal.showLocation?x"));
+    }
+
+    #[test]
+    fn action_links_need_client_support_and_a_location() {
+        let (vfs, file) = file("func main() {}\n");
+        let mut hover = hover_with_docs(String::new());
+        hover.actions = vec![
+            HoverAction {
+                kind: HoverActionKind::Definition,
+                label: "Go to definition".to_owned(),
+                target: HoverSubject::Import,
+                file: Some(file),
+                range: TextRange::new(0, 4),
+            },
+            HoverAction {
+                kind: HoverActionKind::References,
+                label: "Find references".to_owned(),
+                target: HoverSubject::Import,
+                file: Some(file),
+                range: TextRange::new(0, 4),
+            },
+        ];
+
+        let unsupported = render_hover(
+            &hover,
+            &MarkupKind::Markdown,
+            &vfs,
+            PositionEncoding::Utf8,
+            false,
+        );
+        assert_eq!(unsupported.actions, 0);
+        assert!(!unsupported.value.contains("command:"));
+
+        let supported = render_hover(
+            &hover,
+            &MarkupKind::Markdown,
+            &vfs,
+            PositionEncoding::Utf8,
+            true,
+        );
+        assert_eq!(supported.actions, 1, "{}", supported.value);
+        assert!(supported.value.contains("**Actions:**"));
+        assert!(
+            supported
+                .value
+                .contains("[Go to definition](command:seal.showLocation?")
+        );
+        assert!(
+            supported
+                .value
+                .contains("%22uri%22%3A%22file%3A%2F%2F%2Fws%2Fmain.sl%22"),
+            "{}",
+            supported.value
+        );
+        assert!(supported.value.contains("%22line%22%3A0"));
+        assert!(supported.value.contains("%22character%22%3A0"));
+        assert!(!supported.value.contains("Find references"));
     }
 
     #[test]
     fn an_unclosed_doc_fence_is_closed() {
         let hover = hover_with_docs("```seal\nfunc main()".to_owned());
-        let rendered = render_hover(&hover, &MarkupKind::Markdown);
+        let rendered = render(&hover, &MarkupKind::Markdown);
         assert_eq!(
             rendered.value.matches("```").count(),
             2,
@@ -976,7 +1166,7 @@ mod tests {
             }],
         });
 
-        let markdown = render_hover(&hover, &MarkupKind::Markdown);
+        let markdown = render(&hover, &MarkupKind::Markdown);
         assert!(markdown.value.contains("**Self type:** Point"));
         assert!(markdown.value.contains("**Trait:** Draw"));
         assert!(markdown.value.contains("**Supertraits:** Base"));
@@ -990,10 +1180,86 @@ mod tests {
     }
 
     #[test]
+    fn macro_facts_render_category_output_rules_and_expansions() {
+        let mut hover = hover_with_docs(String::new());
+        hover.facts.extend([
+            HoverFact::Category("declarative".to_owned()),
+            HoverFact::Output("expr".to_owned()),
+            HoverFact::Rules(2),
+            HoverFact::Matchers(vec!["($value:expr)".to_owned(), "()".to_owned()]),
+            HoverFact::MatchedRule("rule 0: ($value:expr) => $value".to_owned()),
+            HoverFact::ExpandedFrom(ExpansionFact {
+                macro_name: "inner".to_owned(),
+                call: "inner!()".to_owned(),
+                chain: vec!["outer".to_owned(), "inner".to_owned()],
+            }),
+        ]);
+        hover.sections.push(HoverSection {
+            title: SectionTitle::Rules,
+            entries: vec![HoverEntry {
+                label: "rule 0: ($value:expr) => $value".to_owned(),
+                kind: None,
+                visibility: None,
+            }],
+        });
+
+        let markdown = render(&hover, &MarkupKind::Markdown);
+        for expected in [
+            "**Category:** declarative",
+            "**Output:** expr",
+            "**Rule count:** 2",
+            "**Matchers:** ($value:expr), ()",
+            "**Matched rule:** rule 0:",
+            "**Expanded from:** inner; call inner!(); chain outer -> inner",
+            "**Rules:**",
+        ] {
+            assert!(
+                markdown.value.contains(expected),
+                "{expected}: {}",
+                markdown.value
+            );
+        }
+    }
+
+    #[test]
+    fn a_truncated_hover_keeps_its_action_block() {
+        let (vfs, file) = file("func main() {}\n");
+        let mut hover = hover_with_docs("word ".repeat(30_000));
+        hover.actions.push(HoverAction {
+            kind: HoverActionKind::Definition,
+            label: "Go to definition".to_owned(),
+            target: HoverSubject::Import,
+            file: Some(file),
+            range: TextRange::new(0, 4),
+        });
+
+        let rendered = render_hover(
+            &hover,
+            &MarkupKind::Markdown,
+            &vfs,
+            PositionEncoding::Utf8,
+            true,
+        );
+        assert!(rendered.truncated);
+        assert_eq!(rendered.actions, 1);
+        assert!(rendered.value.len() <= MAX_HOVER_BYTES);
+        assert!(
+            rendered.value.contains("**Actions:**"),
+            "{}",
+            rendered.value
+        );
+        assert!(
+            rendered
+                .value
+                .contains("[Go to definition](command:seal.showLocation?")
+        );
+    }
+
+    #[test]
     fn an_inline_headline_cannot_close_its_code_span() {
         let mut hover = hover_with_docs(String::new());
         hover.headline = "literal `a`".to_owned();
-        let rendered = render_hover(&hover, &MarkupKind::Markdown);
+        let rendered = render(&hover, &MarkupKind::Markdown);
         assert!(
             rendered.value.starts_with("`` literal `a` ``"),
             "{}",
@@ -1004,7 +1270,7 @@ mod tests {
     #[test]
     fn inline_html_is_removed_from_docs() {
         let hover = hover_with_docs("A <b>function</b>.\n\n```seal\n<T>\n```".to_owned());
-        let rendered = render_hover(&hover, &MarkupKind::Markdown);
+        let rendered = render(&hover, &MarkupKind::Markdown);
         assert!(rendered.value.contains("A function."));
         assert!(!rendered.value.contains("<b>"));
         assert!(rendered.value.contains("<T>"), "code fences are preserved");

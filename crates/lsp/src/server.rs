@@ -410,6 +410,10 @@ struct Server {
     last_hover_ms: u64,
     /// How many rendered hover values were truncated.
     hover_truncations: u64,
+    /// Whether the client accepts command links in hover Markdown.
+    hover_actions_supported: bool,
+    /// How many hover action links were rendered for the client.
+    hover_actions_rendered: u64,
     /// Whether the last hover request exhausted its deadline.
     last_hover_deadline: bool,
     /// How many watched-file notifications arrived.
@@ -557,6 +561,8 @@ impl Server {
             hover_requests: 0,
             last_hover_ms: 0,
             hover_truncations: 0,
+            hover_actions_supported: false,
+            hover_actions_rendered: 0,
             last_hover_deadline: false,
             watched_batches: 0,
             watched_changes: 0,
@@ -801,6 +807,7 @@ impl Server {
     #[allow(deprecated)]
     fn initialize(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let refresh_support = capabilities::workspace_refresh_support(params.as_deref());
+        let hover_actions = capabilities::hover_command_links(params.as_deref());
         let params: InitializeParams = match parse_params(params) {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
@@ -819,6 +826,7 @@ impl Server {
             .and_then(|document| document.hover.as_ref())
             .and_then(|hover| hover.content_format.as_ref())
             .is_none_or(|formats| formats.contains(&MarkupKind::Markdown));
+        self.hover_actions_supported = hover_actions;
         self.pull_diagnostics = params
             .capabilities
             .text_document
@@ -2079,10 +2087,17 @@ impl Server {
             } else {
                 MarkupKind::PlainText
             };
-            let rendered = convert::render_hover(&hover, &format);
+            let rendered = convert::render_hover(
+                &hover,
+                &format,
+                self.host.vfs(),
+                self.encoding,
+                self.hover_actions_supported,
+            );
             if rendered.truncated {
                 self.hover_truncations += 1;
             }
+            self.hover_actions_rendered += rendered.actions as u64;
             Some(LspHover {
                 contents: HoverContents::Markup(MarkupContent {
                     kind: format,
@@ -2183,6 +2198,8 @@ impl Server {
                 "requests": self.hover_requests,
                 "lastMs": self.last_hover_ms,
                 "truncations": self.hover_truncations,
+                "actions": self.hover_actions_rendered,
+                "actionsSupported": self.hover_actions_supported,
                 "markdown": self.hover_markdown,
                 "cacheHits": cache.hits,
                 "deadlineExpired": self.last_hover_deadline,
