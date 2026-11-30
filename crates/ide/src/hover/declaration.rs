@@ -10,7 +10,8 @@ use seal_ast::{
     VariantFieldList, Visibility as AstVisibility,
 };
 use seal_ide_db::{
-    DeclKey, DefKind, Deprecation, ItemFacts, ItemKey, MemberKind, Parse, RootDatabase, Visibility,
+    Db, DeclKey, DefKind, Deprecation, ItemFacts, ItemKey, MemberFacts, MemberKind, Parse,
+    RootDatabase, Visibility,
 };
 use seal_span::Span;
 use seal_vfs::{FileId, TextRange, Vfs};
@@ -34,6 +35,9 @@ pub(crate) fn declaration_hover(
     text: &str,
     offset: u32,
 ) -> Option<Hover> {
+    if let Some(hover) = impl_hover(db, workspace, vfs, file, parse, text, offset) {
+        return Some(hover);
+    }
     let found = find_decl_at(db, &parse.ast, file, text, offset)?;
     let selection = span_range(found.selection_span());
     build_found(db, workspace, vfs, file, text, found, selection)
@@ -295,6 +299,15 @@ fn build_found(
         Found::Item { owner, .. } => owner.clone().unwrap_or_else(|| module_owner.clone()),
         Found::Field { owner, .. } | Found::Variant { owner, .. } => owner.clone(),
     };
+    let nested = matches!(
+        &found,
+        Found::Item { owner: Some(_), .. } | Found::Field { .. } | Found::Variant { .. }
+    );
+    let owner = if nested {
+        qualify_owner(&module_owner, &owner)
+    } else {
+        owner
+    };
 
     let (key, name, kind, signature, docs, visibility, attributes, deprecated, ty, init, mutable) =
         match found {
@@ -400,7 +413,9 @@ fn build_found(
         hover.facts.push(HoverFact::Visibility(visibility));
     }
     hover.facts.push(HoverFact::DefinedIn(owner));
-    hover.facts.push(HoverFact::Source(source));
+    if let Some(source) = source {
+        hover.facts.push(HoverFact::Source(source));
+    }
     if let Some(deprecated) = deprecated {
         hover.facts.push(HoverFact::Deprecated(deprecated));
     }
@@ -414,14 +429,243 @@ fn build_found(
     }
     if let Some(facts) = semantic_item(db, &key) {
         apply_semantics(&mut hover, &facts);
+    } else if let Some(member) = semantic_member(db, &key) {
+        apply_member_semantics(&mut hover, &member);
+    }
+    if matches!(kind, HoverKind::Const | HoverKind::Static)
+        && !mutable
+        && let Some(value) = db.declaration_value(file, key)
+    {
+        hover
+            .facts
+            .retain(|fact| !matches!(fact, HoverFact::Initializer(_)));
+        set_fact(&mut hover, HoverFact::Value(value));
     }
     hover.facts.sort_by_key(fact_rank);
     Some(hover)
 }
 
+/// Builds hover for the `impl` keyword of an implementation block.
+fn impl_hover(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    file: FileId,
+    parse: &Parse,
+    text: &str,
+    offset: u32,
+) -> Option<Hover> {
+    for id in parse.ast.program().items() {
+        let item = parse.ast.item(*id);
+        let ItemKind::Impl(declaration) = &item.kind else {
+            continue;
+        };
+        let span = span_range(item.span);
+        if offset < span.start || offset >= span.start.saturating_add(4) {
+            continue;
+        }
+        if text.get(span.start as usize..span.start as usize + 4) != Some("impl") {
+            continue;
+        }
+        let key = impl_key(db, &parse.ast, file, item);
+        return Some(build_impl_hover(
+            db,
+            workspace,
+            vfs,
+            file,
+            parse,
+            text,
+            item,
+            declaration,
+            key,
+            TextRange::new(span.start, span.start + 4),
+        ));
+    }
+    None
+}
+
+fn impl_key(db: &RootDatabase, ast: &Ast, file: FileId, item: &Item) -> DeclKey {
+    let ordinal = ast
+        .program()
+        .items()
+        .iter()
+        .filter(|candidate| {
+            let candidate = ast.item(**candidate);
+            matches!(&candidate.kind, ItemKind::Impl(_)) && candidate.span.lo() < item.span.lo()
+        })
+        .count() as u32;
+    DeclKey::from_item(ItemKey {
+        file,
+        kind: DefKind::Impl,
+        name: db.symbols().intern("impl"),
+        ordinal,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_impl_hover(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    file: FileId,
+    parse: &Parse,
+    text: &str,
+    item: &Item,
+    declaration: &seal_ast::ImplDecl,
+    key: DeclKey,
+    selection: TextRange,
+) -> Hover {
+    let project = db.project();
+    let package = project
+        .as_ref()
+        .and_then(|project| project.package_of_file(file));
+    let module_owner = package.map_or_else(String::new, |package| module_owner(db, file, package));
+    let self_ty = span_text(text, parse.ast.ty(declaration.self_ty).span)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    let trait_ty = declaration.trait_ref.as_ref().and_then(|trait_ref| {
+        span_text(text, trait_ref.span)
+            .map(str::trim)
+            .map(str::to_owned)
+    });
+    let owner = match &trait_ty {
+        Some(trait_ty) => format!("impl {trait_ty} for {self_ty}"),
+        None => format!("impl {self_ty}"),
+    };
+    let headline = qualify_owner(&module_owner, &owner);
+    let mut hover = Hover {
+        range: selection,
+        subject: HoverSubject::Declaration(key),
+        kind: HoverKind::Impl,
+        headline,
+        signature: Some(HoverCode {
+            language: "seal",
+            text: item_signature(db, parse, text, item),
+        }),
+        docs: item
+            .docs
+            .and_then(|span| seal_lexer::docs::render(text, span))
+            .map(|markdown| HoverDocs {
+                markdown,
+                truncated: false,
+            }),
+        facts: Vec::new(),
+        sections: Vec::new(),
+        actions: Vec::new(),
+        truncated: false,
+    };
+    hover.facts.push(HoverFact::Kind(HoverKind::Impl));
+    hover.facts.push(HoverFact::SelfType(self_ty));
+    if let Some(trait_ty) = trait_ty {
+        hover.facts.push(HoverFact::Trait(trait_ty));
+    }
+    if let Some(deprecated) = deprecation(db, item.modifiers.deprecated, &item.attributes) {
+        hover.facts.push(HoverFact::Deprecated(deprecated));
+    }
+    let attributes = attributes(parse, text, &item.attributes, item_cfg(item));
+    if !attributes.is_empty() {
+        hover.facts.push(HoverFact::Attributes(attributes));
+    }
+    hover.facts.push(HoverFact::DefinedIn(module_owner));
+    if let Some(source) = source_path(workspace, vfs, file) {
+        hover.facts.push(HoverFact::Source(source));
+    }
+    if let (Some(project), Some(package)) = (project.as_ref(), package) {
+        hover
+            .facts
+            .push(HoverFact::Origin(origin(project, package)));
+    }
+
+    let mut methods = Vec::new();
+    let mut hidden_methods = 0;
+    for id in &declaration.functions {
+        if methods.len() == MAX_MEMBER_ITEMS {
+            hidden_methods += 1;
+            continue;
+        }
+        let member = parse.ast.item(*id);
+        methods.push(HoverEntry {
+            label: item_signature(db, parse, text, member),
+            kind: Some(HoverKind::Method),
+            visibility: Some(ast_visibility(member.modifiers.visibility)),
+        });
+    }
+    let mut assoc = Vec::new();
+    let mut hidden_assoc = 0;
+    for id in &declaration.assoc_types {
+        if assoc.len() == MAX_MEMBER_ITEMS {
+            hidden_assoc += 1;
+            continue;
+        }
+        let member = parse.ast.item(*id);
+        assoc.push(HoverEntry {
+            label: item_signature(db, parse, text, member),
+            kind: Some(HoverKind::AssociatedType),
+            visibility: Some(ast_visibility(member.modifiers.visibility)),
+        });
+    }
+    push_section(&mut hover, SectionTitle::Methods, methods, hidden_methods);
+    push_section(
+        &mut hover,
+        SectionTitle::AssociatedTypes,
+        assoc,
+        hidden_assoc,
+    );
+    hover.facts.sort_by_key(fact_rank);
+    hover
+}
+
+fn qualify_owner(module: &str, owner: &str) -> String {
+    if module.is_empty() {
+        owner.to_owned()
+    } else if owner.is_empty() {
+        module.to_owned()
+    } else {
+        format!("{module}::{owner}")
+    }
+}
+
 fn semantic_item(db: &RootDatabase, key: &DeclKey) -> Option<ItemFacts> {
     let package = db.project()?.package_of_file(key.file)?;
     db.package_semantics(package)?.item(key).cloned()
+}
+
+fn semantic_member(db: &RootDatabase, key: &DeclKey) -> Option<MemberFacts> {
+    let package = db.project()?.package_of_file(key.file)?;
+    db.package_semantics(package)?.member(key).cloned()
+}
+
+fn apply_member_semantics(hover: &mut Hover, member: &MemberFacts) {
+    if let Some(signature) = &member.signature
+        && !signature.contains("<error>")
+    {
+        hover.signature = Some(HoverCode {
+            language: "seal",
+            text: signature.clone(),
+        });
+    }
+    if let Some(ty) = &member.ty {
+        set_fact(hover, HoverFact::Type(ty.clone()));
+    }
+    if let Some(deprecation) = &member.deprecation {
+        set_fact(
+            hover,
+            HoverFact::Deprecated(HoverDeprecation {
+                since: deprecation.since.clone(),
+                note: deprecation.note.clone(),
+                replacement: deprecation.replacement.clone(),
+            }),
+        );
+    }
+    if let Some(cfg) = &member.cfg
+        && !hover
+            .facts
+            .iter()
+            .any(|fact| matches!(fact, HoverFact::Attributes(_)))
+    {
+        set_fact(hover, HoverFact::Attributes(vec![cfg.clone()]));
+    }
 }
 
 fn apply_semantics(hover: &mut Hover, facts: &ItemFacts) {
@@ -476,13 +720,20 @@ fn apply_semantics(hover: &mut Hover, facts: &ItemFacts) {
     ) {
         return;
     }
+    if !facts.supertraits.is_empty() {
+        set_fact(hover, HoverFact::Supertraits(facts.supertraits.clone()));
+    }
     let mut fields = Vec::new();
     let mut variants = Vec::new();
     let mut methods = Vec::new();
+    let mut required = Vec::new();
+    let mut defaults = Vec::new();
     let mut assoc = Vec::new();
     let mut hidden_fields = 0;
     let mut hidden_variants = 0;
     let mut hidden_methods = 0;
+    let mut hidden_required = 0;
+    let mut hidden_defaults = 0;
     let mut hidden_assoc = 0;
     for member in &facts.members {
         let entry = HoverEntry {
@@ -495,6 +746,20 @@ fn apply_semantics(hover: &mut Hover, facts: &ItemFacts) {
             MemberKind::Field => hidden_fields += 1,
             MemberKind::Variant if variants.len() < MAX_MEMBER_ITEMS => variants.push(entry),
             MemberKind::Variant => hidden_variants += 1,
+            MemberKind::TraitMethod if hover.kind == HoverKind::Trait && !member.has_body => {
+                if required.len() < MAX_MEMBER_ITEMS {
+                    required.push(entry);
+                } else {
+                    hidden_required += 1;
+                }
+            }
+            MemberKind::TraitMethod if hover.kind == HoverKind::Trait => {
+                if defaults.len() < MAX_MEMBER_ITEMS {
+                    defaults.push(entry);
+                } else {
+                    hidden_defaults += 1;
+                }
+            }
             MemberKind::TraitMethod | MemberKind::ImplMethod
                 if methods.len() < MAX_MEMBER_ITEMS =>
             {
@@ -508,6 +773,18 @@ fn apply_semantics(hover: &mut Hover, facts: &ItemFacts) {
     push_section(hover, SectionTitle::Fields, fields, hidden_fields);
     push_section(hover, SectionTitle::Variants, variants, hidden_variants);
     push_section(hover, SectionTitle::Methods, methods, hidden_methods);
+    push_section(
+        hover,
+        SectionTitle::RequiredMethods,
+        required,
+        hidden_required,
+    );
+    push_section(
+        hover,
+        SectionTitle::DefaultMethods,
+        defaults,
+        hidden_defaults,
+    );
     push_section(hover, SectionTitle::AssociatedTypes, assoc, hidden_assoc);
     if !facts.traits.is_empty() {
         let entries = facts
@@ -602,6 +879,10 @@ fn fact_rank(fact: &HoverFact) -> usize {
         HoverFact::Resolution(_) => 16,
         HoverFact::Layout(_) => 17,
         HoverFact::ExpandedFrom(_) => 18,
+        HoverFact::SelfType(_) => 19,
+        HoverFact::Trait(_) => 20,
+        HoverFact::Supertraits(_) => 21,
+        HoverFact::Dispatch(_) => 22,
     }
 }
 
@@ -628,6 +909,7 @@ pub(crate) fn semantic_member_hover(
                 HoverFact::InferredArguments(method.substitutions.clone()),
             );
         }
+        set_fact(&mut hover, HoverFact::Dispatch(method.dispatch));
         set_fact(
             &mut hover,
             HoverFact::Origin(match method.origin {
@@ -643,6 +925,15 @@ pub(crate) fn semantic_member_hover(
     if let Some(field) = snapshot.file.field_at(offset) {
         let mut hover = hover_at_key(db, workspace, vfs, field.target, field.range)?;
         set_fact(&mut hover, HoverFact::Type(field.ty.clone()));
+        if let Some(layout) = field.owner_layout {
+            set_fact(
+                &mut hover,
+                HoverFact::Layout(LayoutFact {
+                    size: layout.size,
+                    align: layout.align,
+                }),
+            );
+        }
         hover.headline = format!("{}::{}", field.owner, field.name);
         hover.facts.sort_by_key(fact_rank);
         return Some(hover);
@@ -987,7 +1278,16 @@ fn nested_owner(db: &RootDatabase, ast: &Ast, text: &str, item: &Item) -> Option
                     let self_ty = span_text(text, ast.ty(implementation.self_ty).span)
                         .map(str::trim)
                         .unwrap_or_default();
-                    return Some(format!("impl {self_ty}"));
+                    let owner = match &implementation.trait_ref {
+                        Some(trait_ref) => {
+                            let trait_ty = span_text(text, trait_ref.span)
+                                .map(str::trim)
+                                .unwrap_or_default();
+                            format!("impl {trait_ty} for {self_ty}")
+                        }
+                        None => format!("impl {self_ty}"),
+                    };
+                    return Some(owner);
                 }
             }
             ItemKind::ExternBlock(block)

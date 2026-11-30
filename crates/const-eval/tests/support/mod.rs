@@ -11,7 +11,7 @@ use seal_mir::Mir;
 use seal_span::{FileName, SourceFile, SourceMap};
 use seal_symbol::{Interner, Symbol};
 
-use seal_const_eval::{ConstProgram, EvalLimits, evaluate, evaluate_with_limits};
+use seal_const_eval::{ConstProgram, EvalLimits, evaluate, evaluate_def, evaluate_with_limits};
 
 #[derive(Clone, Default)]
 struct Recording(Arc<Mutex<Vec<Diagnostic>>>);
@@ -137,6 +137,19 @@ impl Fixture {
         self.program
             .value(def)
             .unwrap_or_else(|| panic!("`{name}` was not evaluated"))
+    }
+
+    /// Evaluates one value item without evaluating its siblings.
+    pub(crate) fn evaluate_single(&self, name: &str) -> ConstProgram {
+        let dcx = DiagCtxt::new(Box::new(self.recording.clone()), Arc::clone(&self.map));
+        evaluate_def(
+            &self.hir,
+            &self.mir,
+            &dcx,
+            &self.interner,
+            64,
+            self.definition(name),
+        )
     }
 }
 

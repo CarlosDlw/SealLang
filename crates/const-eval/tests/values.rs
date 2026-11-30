@@ -596,6 +596,41 @@ fn self_referential_statics_are_allowed() {
 }
 
 #[test]
+fn evaluating_one_definition_skips_unrelated_values() {
+    let fixture = Fixture::compile(
+        "const FIRST: i32 = 1; \
+         const SECOND: i32 = 2; \
+         const USES: i32 = FIRST + 1;",
+    );
+    let first = fixture.definition("FIRST");
+    let second = fixture.definition("SECOND");
+    let uses = fixture.definition("USES");
+    let program = fixture.evaluate_single("USES");
+    assert!(program.value(first).is_some());
+    assert!(program.value(second).is_none());
+    assert!(matches!(
+        program.value(uses),
+        Some(ConstValue::Int { bits: 2, .. })
+    ));
+}
+
+#[test]
+fn evaluating_a_non_value_definition_reports_an_error() {
+    let fixture = Fixture::compile("func helper() -> i32 { 1 } const VALUE: i32 = 1;");
+    let helper = fixture.definition("helper");
+    let program = fixture.evaluate_single("helper");
+    assert!(program.value(helper).is_none());
+    assert!(
+        fixture
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message().contains("not a value item")),
+        "{:?}",
+        fixture.diagnostics()
+    );
+}
+
+#[test]
 fn evaluation_is_deterministic() {
     let source = "static LIMIT: i32 = 3; const POINTER: *i32 = &LIMIT; \
                   const VALUES: [i32; 3] = [1, 2, 3];";

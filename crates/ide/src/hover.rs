@@ -198,6 +198,12 @@ pub enum HoverFact {
     Alias(String),
     /// The declaration that contains this one.
     DefinedIn(String),
+    /// The type an implementation block receives.
+    SelfType(String),
+    /// The trait an implementation block implements.
+    Trait(String),
+    /// Supertraits a trait requires of every implementor.
+    Supertraits(Vec<String>),
     /// The source file.
     Source(String),
     /// Deprecation metadata.
@@ -216,6 +222,8 @@ pub enum HoverFact {
     Layout(LayoutFact),
     /// The macro invocation that produced the declaration.
     ExpandedFrom(ExpansionFact),
+    /// How a method call reaches its implementation.
+    Dispatch(seal_ide_db::Dispatch),
 }
 
 /// Whether a value can be assigned.
@@ -328,6 +336,10 @@ pub enum SectionTitle {
     Variants,
     /// Methods of a type or trait.
     Methods,
+    /// Trait methods without a default body.
+    RequiredMethods,
+    /// Trait methods with a default body.
+    DefaultMethods,
     /// Trait implementations of a type.
     TraitImplementations,
     /// Associated types of a trait or implementation.
@@ -342,6 +354,8 @@ impl SectionTitle {
             Self::Fields => "Fields",
             Self::Variants => "Variants",
             Self::Methods => "Methods",
+            Self::RequiredMethods => "Required methods",
+            Self::DefaultMethods => "Default methods",
             Self::TraitImplementations => "Trait implementations",
             Self::AssociatedTypes => "Associated types",
         }
@@ -505,7 +519,9 @@ pub(crate) fn module_ref_hover(
             .scope(&module.path)
             .map_or(0, |scope| scope.len()),
     ));
-    hover.facts.push(HoverFact::Source(source));
+    if let Some(source) = source {
+        hover.facts.push(HoverFact::Source(source));
+    }
     hover
         .facts
         .push(HoverFact::Origin(origin(project, module.package)));
@@ -600,9 +616,9 @@ fn import_hover(
         }
         if let Some((target_file, docs)) = target_docs(db, target) {
             hover.docs = docs;
-            hover
-                .facts
-                .push(HoverFact::Source(source_path(workspace, vfs, target_file)));
+            if let Some(source) = source_path(workspace, vfs, target_file) {
+                hover.facts.push(HoverFact::Source(source));
+            }
         }
     }
     hover.facts.push(HoverFact::Resolution(if target.is_some() {
@@ -901,12 +917,19 @@ fn module_label(db: &RootDatabase, module: &ModuleRef) -> String {
         .join("::")
 }
 
-fn source_path(workspace: &Workspace, vfs: &Vfs, file: FileId) -> String {
-    let Some(path) = vfs.path(file) else {
-        return format!("file:{file:?}");
-    };
-    let path = path.as_str();
-    for root in workspace.roots() {
+fn source_path(workspace: &Workspace, vfs: &Vfs, file: FileId) -> Option<String> {
+    let path = vfs.path(file)?.as_str();
+    let roots = workspace.roots();
+    if roots.is_empty() {
+        return Some(
+            path.rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(path)
+                .to_owned(),
+        );
+    }
+    for root in roots {
         let root_path = root.path.as_str();
         if path == root_path {
             continue;
@@ -915,10 +938,10 @@ fn source_path(workspace: &Workspace, vfs: &Vfs, file: FileId) -> String {
             && let Some(relative) = relative.strip_prefix('/')
             && !relative.is_empty()
         {
-            return relative.to_owned();
+            return Some(relative.to_owned());
         }
     }
-    path.rsplit('/').next().unwrap_or(path).to_owned()
+    None
 }
 
 fn origin(project: &Project, package: usize) -> Origin {

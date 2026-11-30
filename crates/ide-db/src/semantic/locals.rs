@@ -16,7 +16,7 @@ use seal_typeck::{BindingMode, CaptureStorage, TypeckResults};
 use seal_vfs::{FileId, TextRange};
 
 use super::facts::SpanFiles;
-use super::snapshot::{display_ty, hir_display_name, span_range};
+use super::snapshot::{LayoutFacts, display_ty, hir_display_name, layout_of_ty, span_range};
 
 /// What introduced a local binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +91,8 @@ pub struct LocalFacts {
     pub binding_mode: Option<LocalBindingMode>,
     /// How a closure environment stores the captured value.
     pub capture_storage: Option<LocalCaptureStorage>,
+    /// The layout of the checked type, when it is concrete.
+    pub layout: Option<LayoutFacts>,
 }
 
 impl LocalFacts {
@@ -124,6 +126,7 @@ pub(crate) fn collect(
             DefKind::Binding => LocalKind::Binding,
             _ => continue,
         };
+        let checked = results.local_ty(def);
         locals.insert(
             def,
             LocalFacts {
@@ -131,13 +134,14 @@ pub(crate) fn collect(
                 uses: Vec::new(),
                 name: hir_display_name(interner, data.name),
                 kind,
-                ty: local_type(hir, results, interner, def),
+                ty: checked.and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty)),
                 declared_ty: None,
                 mutable: data.mutable,
                 initializer: None,
                 scope: scope_label(hir, interner, data.parent),
                 binding_mode: results.binding_mode(def).map(binding_mode),
                 capture_storage: None,
+                layout: checked.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty)),
             },
         );
     }
@@ -221,10 +225,10 @@ pub(crate) fn collect(
                     let info = results
                         .closure_info(*closure)
                         .and_then(|info| info.captures.get(*index as usize));
-                    let ty = info
+                    let checked = info
                         .map(|capture| capture.value_ty)
-                        .or_else(|| results.expr_ty(body, expr_id))
-                        .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
+                        .or_else(|| results.expr_ty(body, expr_id));
+                    let ty = checked.and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
                     let storage = info.map(|capture| capture_storage(capture.storage));
                     let facts = captures
                         .entry((*closure, *index))
@@ -240,6 +244,7 @@ pub(crate) fn collect(
                             scope: origin.scope.clone(),
                             binding_mode: None,
                             capture_storage: storage,
+                            layout: checked.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty)),
                         });
                     facts.uses.push(span_range(expr.span));
                 }
@@ -272,6 +277,7 @@ fn block_value(hir: &Hir, interner: &Interner, def: DefId) -> Option<LocalFacts>
     let ty = body
         .ret
         .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
+    let layout = body.ret.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty));
     Some(LocalFacts {
         range: span_range(data.name_span),
         uses: Vec::new(),
@@ -287,20 +293,8 @@ fn block_value(hir: &Hir, interner: &Interner, def: DefId) -> Option<LocalFacts>
         scope: scope_label(hir, interner, Some(parent)),
         binding_mode: None,
         capture_storage: None,
+        layout,
     })
-}
-
-/// Returns the checked type of `def`, or its parameter type when checking did
-/// not record one.
-fn local_type(
-    hir: &Hir,
-    results: &TypeckResults,
-    interner: &Interner,
-    def: DefId,
-) -> Option<String> {
-    results
-        .local_ty(def)
-        .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty))
 }
 
 fn binding_mode(mode: BindingMode) -> LocalBindingMode {

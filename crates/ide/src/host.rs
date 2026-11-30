@@ -934,7 +934,7 @@ mod tests {
         assert_eq!(host.revision(), before + 1);
     }
 
-    const HOVER_APP: &str = "//! Shape docs.\nmodule app;\n/// A point.\npublic struct Point {\n    /// The x coordinate.\n    public x: i32,\n}\npublic enum Shape { Circle }\npublic trait Draw {\n    /// Draws it.\n    func draw(self);\n    /// What draw returns.\n    type Output;\n}\nimpl Point {\n    /// Reads x.\n    func get(self) -> i32 { self.x }\n}\n/// Limit.\npublic const LIMIT: i32 = 3;\npublic static mut COUNT: i32 = 0;\n@deprecated(since: \"0.2.0\", note: \"use newer\")\npublic func old() {}\nfunc hidden() {}\n";
+    const HOVER_APP: &str = "//! Shape docs.\nmodule app;\n/// A point.\npublic struct Point {\n    /// The x coordinate.\n    public x: i32,\n}\npublic enum Shape { Circle }\npublic trait Draw {\n    /// Draws it.\n    func draw(self);\n    /// What draw returns.\n    type Output;\n}\nimpl Point {\n    /// Reads x.\n    func get(self) -> i32 { self.x }\n}\n/// Limit.\npublic const LIMIT: i32 = 3;\npublic const func doubled(value: i32) -> i32 { value * 2 }\npublic const DOUBLED: i32 = doubled(21);\npublic static mut COUNT: i32 = 0;\n@deprecated(since: \"0.2.0\", note: \"use newer\")\npublic func old() {}\nfunc hidden() {}\n";
     const HOVER_MAIN: &str = "module app::main;\nuse app::Point;\nuse app::Shape;\nuse app::Shape::Circle;\nuse app::Missing;\nfunc compute(point: Point) -> i32 { point.x }\nfunc shape() -> Shape { Shape::Circle }\n";
     const HOVER_KINDS: &str = "module kinds;\n/// A union.\npublic union Mixed { a: i32 }\n/// An alias.\npublic type Alias = i32;\n/// An opaque handle.\nextern type Handle;\nextern \"c\" {\n    /// A C function.\n    func c_func(value: i32) -> i32;\n    /// A C static.\n    static mut ERRNO: i32;\n}\n/// A macro.\npublic macro make -> item {\n    () => {}\n}\n/// An enum.\npublic enum Choice { A, B(i32) }\n@cfg(feature(\"extra\"))\npublic func gated() {}\n";
 
@@ -1012,6 +1012,10 @@ mod tests {
                     crate::HoverFact::Resolution(_) => "resolution",
                     crate::HoverFact::Layout(_) => "layout",
                     crate::HoverFact::ExpandedFrom(_) => "expanded-from",
+                    crate::HoverFact::SelfType(_) => "self-type",
+                    crate::HoverFact::Trait(_) => "trait",
+                    crate::HoverFact::Supertraits(_) => "supertraits",
+                    crate::HoverFact::Dispatch(_) => "dispatch",
                 };
                 assert!(
                     !labels.contains(&label),
@@ -1070,7 +1074,7 @@ mod tests {
         let (host, app, _) = hover_fixture();
         let field = hover_at(&host, app, HOVER_APP, "x: i32");
         assert_eq!(field.kind, HoverKind::Field);
-        assert!(field.headline.ends_with("Point::x"), "{field:?}");
+        assert_eq!(field.headline, "app::Point::x", "{field:?}");
         assert!(
             field
                 .docs
@@ -1079,16 +1083,15 @@ mod tests {
             "{field:?}"
         );
         assert!(
-            field
-                .facts
-                .iter()
-                .any(|fact| matches!(fact, crate::HoverFact::DefinedIn(owner) if owner == "Point")),
+            field.facts.iter().any(
+                |fact| matches!(fact, crate::HoverFact::DefinedIn(owner) if owner == "app::Point")
+            ),
             "{field:?}"
         );
 
         let method = hover_at(&host, app, HOVER_APP, "get");
         assert_eq!(method.kind, HoverKind::Method);
-        assert!(method.headline.contains("impl Point::get"), "{method:?}");
+        assert_eq!(method.headline, "app::impl Point::get", "{method:?}");
         assert!(
             method
                 .signature
@@ -1099,6 +1102,7 @@ mod tests {
 
         let trait_method = hover_at(&host, app, HOVER_APP, "draw");
         assert_eq!(trait_method.kind, HoverKind::TraitMethod);
+        assert_eq!(trait_method.headline, "app::Draw::draw", "{trait_method:?}");
         assert!(
             trait_method
                 .docs
@@ -1329,6 +1333,7 @@ mod tests {
         public func concrete(point: *Point) -> i32 { point.draw() }\n\
         public func bound<T: Draw>(value: *T) -> i32 { value.draw() }\n\
         public func default_bound<T: Draw>(value: *T) -> i32 { value.label() }\n\
+        public func default_concrete(point: *Point) -> i32 { point.label() }\n\
         public func dynamic(dyn_value: *dyn Draw) -> i32 { dyn_value.draw() }\n\
         public func length(text: *str) -> usize { text.len() }\n\
         public func identity<T>(value: T) -> T { value }\n\
@@ -1955,6 +1960,453 @@ mod tests {
                 .iter()
                 .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty.contains("error"))),
             "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn constants_show_proven_values_and_mutable_statics_do_not() {
+        let (host, app, _) = hover_fixture();
+        let limit = hover_at(&host, app, HOVER_APP, "LIMIT");
+        assert_eq!(limit.kind, HoverKind::Const);
+        assert!(
+            limit
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text == "public const LIMIT: i32"),
+            "{limit:?}"
+        );
+        assert!(has_type(&limit, "i32"), "{limit:?}");
+        assert!(
+            limit
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(value) if value == "3")),
+            "{limit:?}"
+        );
+        assert!(
+            !limit
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Initializer(_))),
+            "{limit:?}"
+        );
+
+        let doubled = hover_at(&host, app, HOVER_APP, "DOUBLED");
+        assert_eq!(doubled.kind, HoverKind::Const);
+        assert!(
+            doubled
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(value) if value == "42")),
+            "{doubled:?}"
+        );
+
+        let count = hover_at(&host, app, HOVER_APP, "COUNT");
+        assert_eq!(count.kind, HoverKind::Static);
+        assert!(
+            count
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text == "public static mut COUNT: i32"),
+            "{count:?}"
+        );
+        assert!(
+            !count
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(_))),
+            "{count:?}"
+        );
+        assert!(
+            count.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Initializer(value) if value == "0"
+            )),
+            "{count:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_constant_evaluation_shows_no_value() {
+        const SOURCE: &str = "module broken;\nconst BROKEN: i32 = 1 / 0;\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/broken_const.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let hover = hover_at(&host, file, SOURCE, "BROKEN");
+        assert_eq!(hover.kind, HoverKind::Const);
+        assert!(has_type(&hover, "i32"), "{hover:?}");
+        assert!(
+            !hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(_))),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn aggregate_values_are_capped() {
+        const SOURCE: &str =
+            "module values;\nconst MANY: [i32; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/value_cap.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let hover = hover_at(&host, file, SOURCE, "MANY");
+        let value = hover
+            .facts
+            .iter()
+            .find_map(|fact| match fact {
+                crate::HoverFact::Value(value) => Some(value),
+                _ => None,
+            })
+            .expect("the array value");
+        assert_eq!(value, "[0, 1, 2, 3, 4, 5, 6, 7, …]");
+    }
+
+    #[test]
+    fn pointer_values_render_their_type_not_an_address() {
+        const SOURCE: &str =
+            "module pointers;\nstatic LIMIT: i32 = 4;\nconst POINTER: *i32 = &LIMIT;\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/pointer_value.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let hover = hover_at(&host, file, SOURCE, "POINTER");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(value) if value == "*i32")),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn concrete_generic_instantiations_show_layout() {
+        let (host, file) = semantic_host();
+        let pair = hover_at_offset(&host, file, offset(SEMANTIC_APP, "value.left") + 6);
+        assert_eq!(pair.kind, HoverKind::Field);
+        assert!(
+            pair.facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Layout(layout) if layout.size == 8 && layout.align == 4)),
+            "{pair:?}"
+        );
+
+        let single = hover_at_offset(&host, file, offset(SEMANTIC_APP, "value.value") + 6);
+        assert_eq!(single.kind, HoverKind::Field);
+        assert!(
+            single
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Layout(layout) if layout.size == 4)),
+            "{single:?}"
+        );
+
+        let local = hover_at_offset(&host, file, offset(SEMANTIC_APP, "let third") + 4);
+        assert!(
+            local
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Layout(layout) if layout.size == 4)),
+            "{local:?}"
+        );
+    }
+
+    const TRAITS_APP: &str = "module traits;\n\
+        public trait Base { public func base(self: *Self) -> i32; }\n\
+        public trait Draw: Base {\n\
+            public func draw(self: *Self) -> i32;\n\
+            public func label(self: *Self) -> i32 { 7 }\n\
+            public type Output;\n\
+        }";
+
+    #[test]
+    fn a_trait_separates_required_and_default_methods_and_lists_supertraits() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/traits.sl"), TRAITS_APP, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let hover = hover_at(&host, file, TRAITS_APP, "Draw");
+        assert_eq!(hover.kind, HoverKind::Trait);
+        assert!(
+            hover.facts.iter().any(
+                |fact| matches!(fact, crate::HoverFact::Supertraits(values) if values == &["Base"])
+            ),
+            "{hover:?}"
+        );
+        let required = hover
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::RequiredMethods)
+            .expect("required methods");
+        assert!(
+            required
+                .entries
+                .iter()
+                .any(|entry| entry.label.contains("draw"))
+        );
+        assert!(
+            !required
+                .entries
+                .iter()
+                .any(|entry| entry.label.contains("label"))
+        );
+        let defaults = hover
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::DefaultMethods)
+            .expect("default methods");
+        assert!(
+            defaults
+                .entries
+                .iter()
+                .any(|entry| entry.label.contains("label"))
+        );
+        assert!(hover.sections.iter().any(|section| {
+            section.title == crate::SectionTitle::AssociatedTypes
+                && section
+                    .entries
+                    .iter()
+                    .any(|entry| entry.label.contains("Output"))
+        }));
+    }
+
+    const IMPLS_APP: &str = "module impls;\n\
+        public trait Draw {\n\
+            public func draw(self: *Self) -> i32;\n\
+            public type Output;\n\
+        }\n\
+        public struct Point { public x: i32 }\n\
+        impl Draw for Point {\n\
+            public func draw(self: *Point) -> i32 { 0 }\n\
+            public type Output = i32;\n\
+        }\n\
+        impl Point {\n\
+            public func get(self: *Self) -> i32 { 0 }\n\
+        }";
+
+    #[test]
+    fn an_impl_shows_its_trait_self_type_and_members() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/impls.sl"), IMPLS_APP, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let trait_impl = hover_at_offset(&host, file, offset(IMPLS_APP, "impl Draw for Point") + 1);
+        assert_eq!(trait_impl.kind, HoverKind::Impl);
+        assert!(
+            trait_impl
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::SelfType(value) if value == "Point")),
+            "{trait_impl:?}"
+        );
+        assert!(
+            trait_impl
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Trait(value) if value == "Draw")),
+            "{trait_impl:?}"
+        );
+        assert!(
+            trait_impl.sections.iter().any(|section| {
+                section.title == crate::SectionTitle::Methods
+                    && section
+                        .entries
+                        .iter()
+                        .any(|entry| entry.label.contains("draw"))
+            }),
+            "{trait_impl:?}"
+        );
+        assert!(
+            trait_impl.sections.iter().any(|section| {
+                section.title == crate::SectionTitle::AssociatedTypes
+                    && section
+                        .entries
+                        .iter()
+                        .any(|entry| entry.label.contains("Output"))
+            }),
+            "{trait_impl:?}"
+        );
+
+        let inherent = hover_at_offset(&host, file, offset(IMPLS_APP, "impl Point") + 1);
+        assert_eq!(inherent.kind, HoverKind::Impl);
+        assert!(
+            !inherent
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Trait(_))),
+            "{inherent:?}"
+        );
+        assert!(inherent.sections.iter().any(|section| {
+            section.title == crate::SectionTitle::Methods
+                && section
+                    .entries
+                    .iter()
+                    .any(|entry| entry.label.contains("get"))
+        }));
+    }
+
+    #[test]
+    fn method_dispatch_is_classified() {
+        let (host, file) = semantic_host();
+        let dispatch = |needle: &str, shift: u32| {
+            let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, needle) + shift);
+            hover
+                .facts
+                .iter()
+                .find_map(|fact| match fact {
+                    crate::HoverFact::Dispatch(value) => Some(*value),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{needle} has a dispatch: {hover:?}"))
+        };
+        assert_eq!(dispatch("point.get()", 6), seal_ide_db::Dispatch::Inherent);
+        assert_eq!(
+            dispatch("point.draw()", 6),
+            seal_ide_db::Dispatch::TraitImpl
+        );
+        assert_eq!(
+            dispatch("point.label()", 6),
+            seal_ide_db::Dispatch::DefaultTrait
+        );
+        assert_eq!(
+            dispatch("value.label()", 6),
+            seal_ide_db::Dispatch::TraitBound
+        );
+        assert_eq!(
+            dispatch("dyn_value.draw()", 10),
+            seal_ide_db::Dispatch::Dynamic
+        );
+        assert_eq!(dispatch("text.len()", 5), seal_ide_db::Dispatch::Intrinsic);
+    }
+
+    #[test]
+    fn a_source_outside_the_workspace_is_omitted() {
+        const SOURCE: &str = "module outside;\npublic func outside() {}\n";
+        let mut workspace = Workspace::new();
+        workspace.add_root(path("/ws"));
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), workspace);
+        let file = open(&mut host, &path("/other/outside.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let hover = hover_at_offset(&host, file, offset(SOURCE, "func outside") + 5);
+        assert_eq!(hover.kind, HoverKind::Function);
+        assert!(
+            !hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Source(_))),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn fields_variants_and_trait_implementations_are_capped() {
+        let mut source = "module capped;\npublic struct Many {\n".to_owned();
+        for index in 0..25 {
+            source.push_str(&format!("public field_{index}: i32,\n"));
+        }
+        source.push_str("}\npublic enum Choice {\n");
+        for index in 0..25 {
+            source.push_str(&format!("Variant_{index},\n"));
+        }
+        source.push_str("}\n");
+        for index in 0..25 {
+            source.push_str(&format!(
+                "public trait Trait_{index} {{}}\nimpl Trait_{index} for Many {{}}\n"
+            ));
+        }
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/capped_fields.sl"), &source, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let many = hover_at(&host, file, &source, "Many");
+        let fields = many
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::Fields)
+            .expect("fields");
+        assert_eq!(fields.entries.len(), 21, "{fields:?}");
+        assert_eq!(
+            fields.entries.last().expect("the field cap").label,
+            "+5 more"
+        );
+        let implementations = many
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::TraitImplementations)
+            .expect("trait implementations");
+        assert_eq!(implementations.entries.len(), 21, "{implementations:?}");
+        assert_eq!(
+            implementations
+                .entries
+                .last()
+                .expect("the implementation cap")
+                .label,
+            "+5 more"
+        );
+
+        let choice = hover_at(&host, file, &source, "Choice");
+        let variants = choice
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::Variants)
+            .expect("variants");
+        assert_eq!(variants.entries.len(), 21, "{variants:?}");
+        assert_eq!(
+            variants.entries.last().expect("the variant cap").label,
+            "+5 more"
+        );
+    }
+
+    #[test]
+    fn required_methods_and_impl_methods_are_capped() {
+        let mut source = "module capped;\npublic trait Wide {\n".to_owned();
+        for index in 0..25 {
+            source.push_str(&format!("public func method_{index}(self: *Self);\n"));
+        }
+        source.push_str("}\npublic struct Many {}\nimpl Many {\n");
+        for index in 0..25 {
+            source.push_str(&format!("public func impl_{index}(self: *Self) {{}}\n"));
+        }
+        source.push_str("}\n");
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/capped_phase4.sl"), &source, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let wide = hover_at(&host, file, &source, "Wide");
+        let required = wide
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::RequiredMethods)
+            .expect("required methods");
+        assert_eq!(required.entries.len(), 21, "{required:?}");
+        assert_eq!(
+            required.entries.last().expect("the cap marker").label,
+            "+5 more"
+        );
+
+        let implementation = hover_at_offset(&host, file, offset(&source, "impl Many") + 1);
+        let methods = implementation
+            .sections
+            .iter()
+            .find(|section| section.title == crate::SectionTitle::Methods)
+            .expect("impl methods");
+        assert_eq!(methods.entries.len(), 21, "{methods:?}");
+        assert_eq!(
+            methods.entries.last().expect("the cap marker").label,
+            "+5 more"
         );
     }
 

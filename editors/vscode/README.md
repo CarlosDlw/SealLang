@@ -30,10 +30,19 @@ reports. Completion and rename are not implemented yet.
 Hover is built from a structured model in the IDE and rendered by the server.
 It shows the declaration signature and docs, the source file and defined-in
 module, visibility, attributes, `cfg`, deprecation, and the package origin.
-Modules list their declared public items with a `+N more` cap; imports show
-the source, alias, target docs, and whether they resolved; fields, variants,
-trait methods, and associated types have their own signatures. Keywords,
-primitives, `true`/`false`, and operators have static language documentation.
+Headlines and owners are fully qualified with their module and trait or impl
+owner. Modules list their declared public items with a `+N more` cap; imports
+show the source, alias, target docs, and whether they resolved; fields,
+variants, trait methods, and associated types have their own signatures.
+Traits separate required and default methods, list supertraits and associated
+types, and an implementation block shows its trait, self type, methods, and
+associated-type definitions. A successfully evaluated `const` or immutable
+`static` shows its compiler value, while a `static mut` shows only its
+source initializer; failed evaluation shows no value. Concrete types and
+generic instantiations show their size and alignment. Method call hovers
+classify inherent, trait-implementation, default, bound, dynamic, and
+intrinsic dispatch. Keywords, primitives, `true`/`false`, and operators have
+static language documentation.
 The server negotiates `textDocument.hover.contentFormat`, falls back to
 plaintext when Markdown is not offered, removes inline HTML, drops unsafe
 Markdown links, and caps the result at 100 KiB with a closed fence. Hover runs

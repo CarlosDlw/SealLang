@@ -22,6 +22,7 @@ mod expressions;
 mod facts;
 mod locals;
 mod snapshot;
+pub(crate) mod values;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,8 +49,8 @@ pub use expressions::{ExpressionCategory, ExpressionFacts};
 pub use facts::{FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
 pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind};
 pub use snapshot::{
-    CallFacts, DeprecationFacts, FieldFacts, FileSemantics, ItemFacts, LayoutFacts, MemberFacts,
-    MethodFacts, Origin, PackageSemantics, SemanticSnapshot, VariantFacts,
+    CallFacts, DeprecationFacts, Dispatch, FieldFacts, FileSemantics, ItemFacts, LayoutFacts,
+    MemberFacts, MethodFacts, Origin, PackageSemantics, SemanticSnapshot, VariantFacts,
 };
 pub(crate) use snapshot::{file_semantics_query, package_semantics_query};
 
@@ -95,7 +96,7 @@ impl PackageFacts {
 }
 
 /// The plan, trees, and file tables shared by the header and body queries.
-struct Prepared {
+pub(crate) struct Prepared {
     plan: PackagePlan,
     asts: Vec<(seal_span::FileId, Ast)>,
     lengths: BTreeMap<FileId, u32>,
@@ -107,7 +108,7 @@ struct Prepared {
 ///
 /// Returns `None` when the database lacks the input of a planned file: lowering
 /// a subset would describe a program the project never named.
-fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
+pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
     let plan = model.to_plan(db.symbols());
     let mut asts: Vec<(seal_span::FileId, Ast)> = Vec::new();
     let mut span_files = Vec::new();

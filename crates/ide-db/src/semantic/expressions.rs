@@ -14,7 +14,7 @@ use seal_typeck::TypeckResults;
 use seal_vfs::{FileId, TextRange};
 
 use super::facts::SpanFiles;
-use super::snapshot::{display_ty, hir_display_name, span_range};
+use super::snapshot::{LayoutFacts, display_ty, hir_display_name, layout_of_ty, span_range};
 
 /// The closed category of an expression or expression-like statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +182,8 @@ pub struct ExpressionFacts {
     pub literal: Option<String>,
     /// The operator spelling, for operations with one.
     pub operation: Option<String>,
+    /// The layout of the checked type, when it is concrete.
+    pub layout: Option<LayoutFacts>,
 }
 
 /// Collects every expression fact of `file`, in source order.
@@ -207,6 +209,7 @@ pub(crate) fn collect(
             };
             let checked = results.expr_ty(body, expr_id);
             let ty = checked.and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
+            let layout = checked.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty));
             let mut literal = None;
             let mut operation = None;
             let mut cast_from = None;
@@ -238,6 +241,7 @@ pub(crate) fn collect(
                 cast_from,
                 literal,
                 operation,
+                layout,
             });
         }
         for stmt in body.stmts().iter() {
@@ -251,6 +255,7 @@ pub(crate) fn collect(
                 cast_from: None,
                 literal: None,
                 operation: None,
+                layout: None,
             });
         }
     }

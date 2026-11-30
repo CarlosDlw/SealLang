@@ -8,7 +8,7 @@
 use seal_ide_db::{ExpressionCategory, ExpressionFacts, LocalFacts, LocalKind, RootDatabase};
 use seal_vfs::{FileId, TextRange};
 
-use super::{Hover, HoverFact, HoverKind, HoverSubject, Mutability};
+use super::{Hover, HoverFact, HoverKind, HoverSubject, LayoutFact, Mutability};
 
 /// Builds hover for the local declaration or use covering `offset`.
 pub(crate) fn local_hover(
@@ -68,6 +68,12 @@ fn local_model(text: &str, local: &LocalFacts, range: TextRange) -> Hover {
         .filter(|initializer| !initializer.is_empty())
     {
         facts.push(HoverFact::Initializer(initializer.to_owned()));
+    }
+    if let Some(layout) = local.layout {
+        facts.push(HoverFact::Layout(LayoutFact {
+            size: layout.size,
+            align: layout.align,
+        }));
     }
     if matches!(
         local.kind,
@@ -132,6 +138,12 @@ fn expression_model(text: &str, expression: &ExpressionFacts) -> Hover {
     }
     if let Some(value) = &expression.literal {
         facts.push(HoverFact::Value(value.clone()));
+    }
+    if let Some(layout) = expression.layout {
+        facts.push(HoverFact::Layout(LayoutFact {
+            size: layout.size,
+            align: layout.align,
+        }));
     }
     Hover {
         range: expression.range,

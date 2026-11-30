@@ -10,12 +10,14 @@ workspace = true
 
 [dependencies]
 seal-ast.workspace = true
+seal-const-eval.workspace = true
 seal-def.workspace = true
 seal-diagnostics.workspace = true
 seal-hir.workspace = true
 seal-index.workspace = true
 seal-layout.workspace = true
 seal-lexer.workspace = true
+seal-mir.workspace = true
 seal-parser.workspace = true
 seal-span.workspace = true
 seal-symbol.workspace = true

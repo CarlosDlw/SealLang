@@ -524,6 +524,10 @@ fn plain_fact(fact: &HoverFact) -> Option<(String, String)> {
             format!("{} bytes, align {}", value.size, value.align),
         ),
         HoverFact::ExpandedFrom(value) => ("Expanded from", value.macro_name.clone()),
+        HoverFact::SelfType(value) => ("Self type", value.clone()),
+        HoverFact::Trait(value) => ("Trait", value.clone()),
+        HoverFact::Supertraits(values) => ("Supertraits", values.join(", ")),
+        HoverFact::Dispatch(value) => ("Dispatch", value.label().to_owned()),
     };
     (!value.is_empty()).then(|| (label.to_owned(), value))
 }
@@ -691,9 +695,9 @@ mod tests {
         DiagnosticSeverity, DocumentChanges, MarkupKind, OneOf, SymbolKind as LspSymbolKind,
     };
     use seal_ide::{
-        Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, Hover, HoverDocs, HoverFact,
-        HoverKind, HoverSubject, RelatedDiagnostic, SemanticToken, Severity, Suggestion,
-        SuggestionEdit, SymbolKind,
+        Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, Hover, HoverDocs, HoverEntry,
+        HoverFact, HoverKind, HoverSection, HoverSubject, RelatedDiagnostic, SectionTitle,
+        SemanticToken, Severity, Suggestion, SuggestionEdit, SymbolKind,
     };
     use seal_vfs::{
         Change, ChangeBatch, FileId, LineIndex, PositionEncoding, TextRange, Vfs, VfsPath,
@@ -944,6 +948,45 @@ mod tests {
         assert_eq!(fence_for("```\n"), "````");
         assert_eq!(fence_for("`````\n"), "``````");
         assert_eq!(fence_for("func main() {}"), "```");
+    }
+
+    #[test]
+    fn implementation_and_dispatch_facts_render() {
+        let mut hover = hover_with_docs(String::new());
+        hover.facts.extend([
+            HoverFact::SelfType("Point".to_owned()),
+            HoverFact::Trait("Draw".to_owned()),
+            HoverFact::Supertraits(vec!["Base".to_owned()]),
+            HoverFact::Dispatch(seal_ide_db::Dispatch::TraitImpl),
+        ]);
+        hover.sections.push(HoverSection {
+            title: SectionTitle::RequiredMethods,
+            entries: vec![HoverEntry {
+                label: "func draw(self: *Self)".to_owned(),
+                kind: Some(HoverKind::TraitMethod),
+                visibility: None,
+            }],
+        });
+        hover.sections.push(HoverSection {
+            title: SectionTitle::DefaultMethods,
+            entries: vec![HoverEntry {
+                label: "func label(self: *Self) -> i32".to_owned(),
+                kind: Some(HoverKind::TraitMethod),
+                visibility: None,
+            }],
+        });
+
+        let markdown = render_hover(&hover, &MarkupKind::Markdown);
+        assert!(markdown.value.contains("**Self type:** Point"));
+        assert!(markdown.value.contains("**Trait:** Draw"));
+        assert!(markdown.value.contains("**Supertraits:** Base"));
+        assert!(
+            markdown
+                .value
+                .contains("**Dispatch:** trait implementation")
+        );
+        assert!(markdown.value.contains("Required methods"));
+        assert!(markdown.value.contains("Default methods"));
     }
 
     #[test]

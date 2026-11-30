@@ -8,7 +8,7 @@ use seal_vfs::FileId;
 
 use crate::project::{Project, ProjectError};
 use crate::semantic::{
-    FileBodyDiagnostics, HeaderDiagnostics, HeaderFacts, PackageSemantics, SemanticCache,
+    DeclKey, FileBodyDiagnostics, HeaderDiagnostics, HeaderFacts, PackageSemantics, SemanticCache,
     SemanticCacheStats, SemanticSnapshot, file_semantics_query, package_semantics_query,
 };
 use crate::{Parse, compiler};
@@ -292,6 +292,27 @@ impl RootDatabase {
         }
         self.cache.insert_file(file, Arc::clone(&value));
         Some(value)
+    }
+
+    /// Returns the rendered value of a `const` or `static` declaration.
+    ///
+    /// Evaluation runs on demand for the selected declaration only, over MIR
+    /// built from a fully checked package. The rendered text is cached for the
+    /// revision. `None` means the declaration is not a value item, checking or
+    /// evaluation failed, or the result could not be rendered.
+    pub fn declaration_value(&self, file: FileId, key: DeclKey) -> Option<String> {
+        let key = DeclKey { file, ..key };
+        if let Some(value) = self.cache.value(file, key) {
+            // An empty entry records a failed evaluation for this revision; a
+            // rendered value is never empty because even unit renders as `()`.
+            return (!value.is_empty()).then_some(value);
+        }
+        let model = self.project()?;
+        let prepared = crate::semantic::prepare(self, model)?;
+        let value = crate::semantic::values::evaluate(self, prepared, &key);
+        self.cache
+            .insert_value(file, key, value.clone().unwrap_or_default());
+        value
     }
 
     /// Returns the size and hit count of the revision-bound semantic cache.

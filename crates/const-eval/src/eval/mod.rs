@@ -70,6 +70,44 @@ pub fn evaluate_with_limits(
     Interpreter::new(hir, mir, dcx, interner, pointer_width, limits).run()
 }
 
+/// Evaluates one `const` or `static` item.
+///
+/// Only `def` and the values it actually reads are evaluated. Later phases
+/// that need one value (hover, for example) therefore do not pay for the rest
+/// of the package. The returned program contains every value evaluated as a
+/// dependency, so a caller can inspect them too.
+pub fn evaluate_def(
+    hir: &Hir,
+    mir: &seal_mir::Mir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    def: DefId,
+) -> ConstProgram {
+    evaluate_def_with_limits(
+        hir,
+        mir,
+        dcx,
+        interner,
+        pointer_width,
+        def,
+        EvalLimits::default(),
+    )
+}
+
+/// Evaluates one value item with explicit resource limits.
+pub fn evaluate_def_with_limits(
+    hir: &Hir,
+    mir: &seal_mir::Mir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    def: DefId,
+    limits: EvalLimits,
+) -> ConstProgram {
+    Interpreter::new(hir, mir, dcx, interner, pointer_width, limits).run_def(def)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EvalState {
     Visiting,
@@ -158,6 +196,22 @@ impl<'a> Interpreter<'a> {
             if let Err(error) = self.eval_def(def) {
                 self.report(def, &error);
             }
+        }
+        self.finish()
+    }
+
+    fn run_def(mut self, def: DefId) -> ConstProgram {
+        let kind = self.hir.definitions().get(def).kind;
+        if !matches!(kind, DefKind::Const | DefKind::Static) {
+            let error = self.error(
+                EvalErrorKind::Internal("selected definition is not a value item".into()),
+                self.def_span(def),
+            );
+            self.report(def, &error);
+            return self.finish();
+        }
+        if let Err(error) = self.eval_def(def) {
+            self.report(def, &error);
         }
         self.finish()
     }

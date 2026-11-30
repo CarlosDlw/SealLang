@@ -18,7 +18,9 @@ use seal_index::Idx;
 use seal_layout::LayoutCtxt;
 use seal_span::SourceMap;
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{CAbiProperties, GenericParamDef, Instance, TraitImplDef, TyCtxt, TyId, TyKind};
+use seal_ty::{
+    CAbiProperties, GenericParamDef, Instance, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind,
+};
 use seal_typeck::{MethodKind, ResolvedMethod, TypeckResults};
 use seal_vfs::{FileId, TextRange};
 
@@ -28,7 +30,7 @@ use super::facts::{SpanFiles, collect_keys};
 use super::locals::{self, LocalFacts};
 use crate::Visibility;
 
-const POINTER_WIDTH: u8 = 64;
+pub(super) const POINTER_WIDTH: u8 = 64;
 
 /// The compact facts of every declaration in one package.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,6 +53,14 @@ impl PackageSemantics {
     /// Returns every declaration in stable key order.
     pub fn items(&self) -> impl Iterator<Item = (&DeclKey, &ItemFacts)> {
         self.items.iter()
+    }
+
+    /// Returns the facts of one member, when a declaration owns it.
+    pub fn member(&self, key: &DeclKey) -> Option<&MemberFacts> {
+        self.items
+            .values()
+            .flat_map(|item| item.members.iter())
+            .find(|member| member.key == *key)
     }
 }
 
@@ -81,6 +91,8 @@ pub struct ItemFacts {
     pub members: Vec<MemberFacts>,
     /// Traits implemented by this aggregate.
     pub traits: Vec<String>,
+    /// Supertraits declared by this trait.
+    pub supertraits: Vec<String>,
 }
 
 /// A member of a declaration.
@@ -102,6 +114,11 @@ pub struct MemberFacts {
     pub ty: Option<String>,
     /// A semantic signature, when the member is a function.
     pub signature: Option<String>,
+    /// Whether the member declares a body.
+    ///
+    /// A trait method without a body is required; one with a body is a
+    /// default implementation.
+    pub has_body: bool,
 }
 
 /// Compact byte layout.
@@ -228,6 +245,39 @@ pub struct MethodFacts {
     pub origin: Origin,
     /// Whether the call selects a compiler intrinsic.
     pub intrinsic: bool,
+    /// How the selected method is dispatched.
+    pub dispatch: Dispatch,
+}
+
+/// How a method call reaches its implementation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dispatch {
+    /// A method declared by an inherent implementation.
+    Inherent,
+    /// A method declared by a trait implementation.
+    TraitImpl,
+    /// The trait's default body, with no implementation override.
+    DefaultTrait,
+    /// A method reached through a type-parameter bound.
+    TraitBound,
+    /// A method called through a trait-object vtable.
+    Dynamic,
+    /// A method from the compiler-owned intrinsic catalog.
+    Intrinsic,
+}
+
+impl Dispatch {
+    /// Returns the display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Inherent => "inherent",
+            Self::TraitImpl => "trait implementation",
+            Self::DefaultTrait => "default trait method",
+            Self::TraitBound => "trait bound",
+            Self::Dynamic => "dynamic dispatch",
+            Self::Intrinsic => "intrinsic",
+        }
+    }
 }
 
 /// One resolved field access.
@@ -254,6 +304,8 @@ pub struct FieldFacts {
     pub owner: String,
     /// The field's declared type.
     pub ty: String,
+    /// The layout of the concrete owner type.
+    pub owner_layout: Option<LayoutFacts>,
 }
 
 /// One resolved direct call.
@@ -446,7 +498,7 @@ pub(crate) fn build(
 /// The stable key of every declaration and member.
 pub(crate) type DeclarationKeys = HashMap<DefId, DeclKey>;
 
-fn declarations_keys(hir: &Hir, files: &SpanFiles) -> DeclarationKeys {
+pub(super) fn declarations_keys(hir: &Hir, files: &SpanFiles) -> DeclarationKeys {
     let mut item_keys = collect_keys(hir, files);
     let mut impl_methods = std::collections::HashSet::new();
     for implementation in hir.inherent_impls() {
@@ -547,7 +599,7 @@ fn build_item(
     let signature = semantic_signature(hir, results, def, &name, data.kind, interner);
     let ty = item_type(hir, def, interner, ctxt);
     let layout = item_layout(hir, def, ctxt);
-    let (members, traits) = item_members(hir, results, def, keys, interner);
+    let (members, traits, supertraits) = item_members(hir, results, def, keys, interner);
     ItemFacts {
         key,
         name,
@@ -561,6 +613,7 @@ fn build_item(
         layout,
         members,
         traits,
+        supertraits,
     }
 }
 
@@ -570,9 +623,10 @@ fn item_members(
     def: DefId,
     keys: &DeclarationKeys,
     interner: &Interner,
-) -> (Vec<MemberFacts>, Vec<String>) {
+) -> (Vec<MemberFacts>, Vec<String>, Vec<String>) {
     let mut members = Vec::new();
     let mut traits = Vec::new();
+    let mut supertraits = Vec::new();
     let ctxt = hir.ty_ctxt();
     if let Some(adt) = hir.adt(def) {
         let data = ctxt.adt(adt);
@@ -618,6 +672,11 @@ fn item_members(
         }
     }
     if let Some(trait_data) = hir.trait_definition(def) {
+        for reference in &trait_data.supertraits {
+            if let Some(text) = render_trait_ref(hir, reference, interner) {
+                supertraits.push(text);
+            }
+        }
         for method in &trait_data.methods {
             if let Some(facts) = member_facts(hir, results, method.def, keys, None, interner) {
                 members.push(facts);
@@ -629,7 +688,7 @@ fn item_members(
             }
         }
     }
-    (members, traits)
+    (members, traits, supertraits)
 }
 
 fn member_facts(
@@ -656,6 +715,7 @@ fn member_facts(
         cfg: data.cfg.map(|cfg| hir_display_name(interner, cfg)),
         ty: ty.map(|ty| display(interner, hir.ty_ctxt(), ty)),
         signature: semantic_signature(hir, results, def, &name, data.kind, interner),
+        has_body: hir.body_of(def).is_some(),
     })
 }
 
@@ -702,13 +762,7 @@ fn item_layout(hir: &Hir, def: DefId, ctxt: &TyCtxt) -> Option<LayoutFacts> {
     if data.generic_count != 0 {
         return None;
     }
-    let layout = LayoutCtxt::new(ctxt, POINTER_WIDTH)
-        .layout_of(ctxt.adt_ty(adt))
-        .ok()?;
-    Some(LayoutFacts {
-        size: layout.size(),
-        align: layout.align(),
-    })
+    layout_of_ty(ctxt, ctxt.adt_ty(adt))
 }
 
 fn deprecation_facts(
@@ -765,6 +819,18 @@ fn semantic_signature(
     } else {
         format!("<{}>", generics.join(", "))
     };
+    if matches!(
+        kind,
+        DefKind::Const | DefKind::Static | DefKind::ExternStatic
+    ) {
+        let ty = item_type(hir, def, interner, ctxt).unwrap_or_else(|| "<error>".to_owned());
+        let keyword = match kind {
+            DefKind::Const => "const",
+            DefKind::Static if data.mutable => "static mut",
+            _ => "static",
+        };
+        return Some(format!("{prefix}{keyword} {name}{generic_suffix}: {ty}"));
+    }
     if let Some(signature) = signature {
         let body = hir.body_of(def);
         let mut params = Vec::with_capacity(signature.params.len());
@@ -843,6 +909,27 @@ fn trait_name(hir: &Hir, implementation: &TraitImplDef, interner: &Interner) -> 
     Some(hir_display_name(interner, data.name))
 }
 
+/// Renders a trait reference with its arguments and associated bindings.
+fn render_trait_ref(hir: &Hir, reference: &TraitRef, interner: &Interner) -> Option<String> {
+    let ctxt = hir.ty_ctxt();
+    let data = hir.definitions().get(reference.trait_def);
+    let name = hir_display_name(interner, data.name);
+    let mut arguments: Vec<String> = ctxt
+        .substs_args(reference.args)
+        .into_iter()
+        .map(|ty| display(interner, ctxt, ty))
+        .collect();
+    for (assoc, ty) in ctxt.bindings_entries(reference.bindings) {
+        let assoc = hir_display_name(interner, hir.definitions().get(assoc).name);
+        arguments.push(format!("{assoc} = {}", display(interner, ctxt, ty)));
+    }
+    if arguments.is_empty() {
+        Some(name)
+    } else {
+        Some(format!("{name}<{}>", arguments.join(", ")))
+    }
+}
+
 fn adt_def_of(ctxt: &TyCtxt, ty: TyId) -> Option<DefId> {
     match ctxt.kind(ty) {
         TyKind::Adt { adt, .. } => Some(ctxt.adt(adt).def),
@@ -902,14 +989,14 @@ fn build_file(
                         continue;
                     };
                     let target = method_target(hir, resolved, keys);
+                    let receiver_ty = results.expr_ty(body, *receiver);
                     let Some(target) = target else {
                         if matches!(resolved.kind, MethodKind::Intrinsic(_)) {
                             methods.push(MethodFacts {
                                 range: span_range(*name_span),
                                 target: None,
                                 name: hir_display_name(interner, *name),
-                                receiver: results
-                                    .expr_ty(body, *receiver)
+                                receiver: receiver_ty
                                     .map(|ty| display(interner, hir.ty_ctxt(), ty)),
                                 arguments: resolved
                                     .arg_tys
@@ -924,6 +1011,7 @@ fn build_file(
                                 ),
                                 origin: Origin::Intrinsic,
                                 intrinsic: true,
+                                dispatch: Dispatch::Intrinsic,
                             });
                         }
                         continue;
@@ -932,9 +1020,7 @@ fn build_file(
                         range: span_range(*name_span),
                         target: Some(target),
                         name: hir_display_name(interner, *name),
-                        receiver: results
-                            .expr_ty(body, *receiver)
-                            .map(|ty| display(interner, hir.ty_ctxt(), ty)),
+                        receiver: receiver_ty.map(|ty| display(interner, hir.ty_ctxt(), ty)),
                         arguments: resolved
                             .arg_tys
                             .iter()
@@ -948,6 +1034,7 @@ fn build_file(
                         ),
                         origin: origin_of(hir, model, target),
                         intrinsic: false,
+                        dispatch: dispatch_of(hir, resolved, receiver_ty),
                     });
                 }
                 ExprKind::Field {
@@ -958,19 +1045,22 @@ fn build_file(
                     let Some(base_ty) = results.expr_ty(body, *base) else {
                         continue;
                     };
-                    let Some((def, ty, owner_name)) = field_target(hir, interner, base_ty, *name)
+                    let Some((def, ty, owner_name, owner_ty)) =
+                        field_target(hir, interner, base_ty, *name)
                     else {
                         continue;
                     };
                     let Some(&target) = keys.get(&def) else {
                         continue;
                     };
+                    let owner_layout = layout_of_ty(hir.ty_ctxt(), owner_ty);
                     fields.push(FieldFacts {
                         range: span_range(*name_span),
                         target,
                         name: hir_display_name(interner, *name),
                         owner: owner_name,
                         ty: display(interner, hir.ty_ctxt(), ty),
+                        owner_layout,
                     });
                 }
                 ExprKind::Path {
@@ -1058,6 +1148,52 @@ fn build_file(
     }
 }
 
+fn dispatch_of(hir: &Hir, method: &ResolvedMethod, receiver: Option<TyId>) -> Dispatch {
+    let def = match method.kind {
+        MethodKind::Intrinsic(_) => return Dispatch::Intrinsic,
+        MethodKind::User { .. } => return Dispatch::Inherent,
+        MethodKind::Trait { function, .. } => function,
+        MethodKind::TraitBound { .. } => {
+            return if receiver.is_some_and(|receiver| is_concrete(hir, receiver)) {
+                Dispatch::DefaultTrait
+            } else {
+                Dispatch::TraitBound
+            };
+        }
+        MethodKind::Dynamic { .. } => return Dispatch::Dynamic,
+    };
+    if hir.definitions().get(def).kind == DefKind::TraitMethod {
+        Dispatch::DefaultTrait
+    } else {
+        Dispatch::TraitImpl
+    }
+}
+
+/// Returns whether a receiver type contains no type parameter or inference
+/// variable, so a missing impl function can only be the trait's default body.
+fn is_concrete(hir: &Hir, ty: TyId) -> bool {
+    let ctxt = hir.ty_ctxt();
+    match ctxt.kind(ty) {
+        TyKind::Param(_) | TyKind::Infer(_) => false,
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => is_concrete(hir, pointee),
+        TyKind::Array { element, .. } => is_concrete(hir, element),
+        TyKind::Adt { args, .. } => ctxt
+            .substs_args(args)
+            .into_iter()
+            .all(|argument| is_concrete(hir, argument)),
+        _ => true,
+    }
+}
+
+/// Returns the compact layout of a concrete type.
+pub(super) fn layout_of_ty(ctxt: &TyCtxt, ty: TyId) -> Option<LayoutFacts> {
+    let layout = LayoutCtxt::new(ctxt, POINTER_WIDTH).layout_of(ty).ok()?;
+    Some(LayoutFacts {
+        size: layout.size(),
+        align: layout.align(),
+    })
+}
+
 fn method_target(hir: &Hir, method: &ResolvedMethod, keys: &DeclarationKeys) -> Option<DeclKey> {
     let def = match method.kind {
         MethodKind::Intrinsic(_) => return None,
@@ -1085,7 +1221,7 @@ fn field_target(
     interner: &Interner,
     mut ty: TyId,
     name: Symbol,
-) -> Option<(DefId, TyId, String)> {
+) -> Option<(DefId, TyId, String, TyId)> {
     let ctxt = hir.ty_ctxt();
     loop {
         match ctxt.kind(ty) {
@@ -1093,7 +1229,7 @@ fn field_target(
                 let definition = ctxt.adt(adt);
                 if let Some(field) = definition.field_by_name(name) {
                     let field_ty = ctxt.substitute(field.ty, args);
-                    return Some((field.def, field_ty, display(interner, ctxt, ty)));
+                    return Some((field.def, field_ty, display(interner, ctxt, ty), ty));
                 }
                 for variant in &definition.variants {
                     if let Some(field) = variant.field_by_name(name) {
@@ -1106,6 +1242,7 @@ fn field_target(
                                 display(interner, ctxt, ty),
                                 hir_display_name(interner, variant.name)
                             ),
+                            ty,
                         ));
                     }
                 }

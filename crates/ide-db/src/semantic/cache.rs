@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use seal_vfs::{FileId, TextRange};
 
 use super::{
-    ExpressionFacts, FileSemantics, ItemFacts, LocalFacts, MemberFacts, PackageSemantics,
+    DeclKey, ExpressionFacts, FileSemantics, ItemFacts, LocalFacts, MemberFacts, PackageSemantics,
     SemanticSnapshot,
 };
 
@@ -25,6 +25,9 @@ const FILE_CAPACITY: usize = 16;
 
 /// The default number of cached package facts.
 const PACKAGE_CAPACITY: usize = 8;
+
+/// The default number of cached rendered constant values.
+const VALUE_CAPACITY: usize = 8;
 
 /// The observable size and hit count of a [`SemanticCache`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +55,8 @@ struct State {
     file_entries: HashMap<FileId, Cached<SemanticSnapshot>>,
     packages: VecDeque<usize>,
     package_entries: HashMap<usize, Cached<PackageSemantics>>,
+    value_order: VecDeque<(FileId, DeclKey)>,
+    values: HashMap<(FileId, DeclKey), Cached<String>>,
     bytes: usize,
 }
 
@@ -134,6 +139,49 @@ impl SemanticCache {
                 break;
             };
             if let Some(entry) = state.package_entries.remove(&evicted) {
+                state.bytes = state.bytes.saturating_sub(entry.bytes);
+            }
+        }
+    }
+
+    /// Returns a cached rendered value and records the hit.
+    pub fn value(&self, file: FileId, key: DeclKey) -> Option<String> {
+        let mut state = self.state.lock().ok()?;
+        let entry = state.values.get(&(file, key))?;
+        let value = entry.value.as_ref().clone();
+        touch(&mut state.value_order, (file, key));
+        drop(state);
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(value)
+    }
+
+    /// Inserts a rendered value, evicting the least recently used entry.
+    pub fn insert_value(&self, file: FileId, key: DeclKey, value: String) {
+        let bytes = std::mem::size_of::<String>() + value.capacity();
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(previous) = state.values.remove(&(file, key)) {
+            state.bytes = state.bytes.saturating_sub(previous.bytes);
+            state
+                .value_order
+                .retain(|candidate| *candidate != (file, key));
+        }
+        state.bytes = state.bytes.saturating_add(bytes);
+        state.value_order.push_back((file, key));
+        state.values.insert(
+            (file, key),
+            Cached {
+                value: Arc::new(value),
+                bytes,
+            },
+        );
+        while state.value_order.len() > VALUE_CAPACITY {
+            let Some(evicted) = state.value_order.pop_front() else {
+                break;
+            };
+            if let Some(entry) = state.values.remove(&evicted) {
                 state.bytes = state.bytes.saturating_sub(entry.bytes);
             }
         }
