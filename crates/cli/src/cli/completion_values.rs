@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::PathBuf;
 
 use clap_complete::engine::CompletionCandidate;
 use seal_manifest::TargetKind;
@@ -106,7 +106,30 @@ pub(crate) fn modules(current: &OsStr) -> Vec<CompletionCandidate> {
 }
 
 fn load() -> Option<Project> {
-    Project::load(Path::new(".")).ok()
+    Project::load(&project_root()).ok()
+}
+
+fn project_root() -> std::path::PathBuf {
+    let mut root = PathBuf::from(".");
+    let mut args = std::env::args_os().skip(1);
+    while let Some(argument) = args.next() {
+        if argument == "--" {
+            continue;
+        }
+        if argument == "--project" {
+            if let Some(path) = args.next() {
+                root = PathBuf::from(path);
+            }
+            continue;
+        }
+        if let Some(value) = argument
+            .to_str()
+            .and_then(|value| value.strip_prefix("--project="))
+        {
+            root = PathBuf::from(value);
+        }
+    }
+    root
 }
 
 fn candidates(

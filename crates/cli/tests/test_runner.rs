@@ -421,6 +421,17 @@ fn dynamic_completion_resolves_nested_commands_and_project_values() {
     assert_success(&package);
     assert!(String::from_utf8_lossy(&package.stdout).contains("demo"));
 
+    let external = output(
+        seal()
+            .env("COMPLETE", "zsh")
+            .env("_CLAP_COMPLETE_INDEX", "5")
+            .args(["--", "seal", "--project"])
+            .arg(&fixture.root)
+            .args(["build", "--package", ""]),
+    );
+    assert_success(&external);
+    assert!(String::from_utf8_lossy(&external.stdout).contains("demo"));
+
     let binary = output(
         seal()
             .env("COMPLETE", "zsh")
