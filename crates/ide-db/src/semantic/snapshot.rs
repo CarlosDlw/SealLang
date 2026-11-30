@@ -75,6 +75,8 @@ pub struct ItemFacts {
     pub kind: DefKind,
     /// A semantic signature rendered in source syntax.
     pub signature: Option<String>,
+    /// The rendered return type of a function, when it has one.
+    pub return_ty: Option<String>,
     /// A semantic type, for fields, variants, and value declarations.
     pub ty: Option<String>,
     /// Declared generic parameters with their bounds.
@@ -765,6 +767,9 @@ fn build_item(
     let name = hir_display_name(interner, data.name);
     let generics = render_generics(ctxt, hir, def, interner);
     let signature = semantic_signature(hir, results, def, &name, data.kind, interner);
+    let return_ty = results
+        .signature(def)
+        .and_then(|signature| display_ty(interner, ctxt, signature.ret));
     let ty = item_type(hir, def, interner, ctxt);
     let layout = item_layout(hir, def, ctxt);
     let (members, traits, supertraits) = item_members(hir, results, def, keys, interner);
@@ -780,6 +785,7 @@ fn build_item(
         name,
         kind: data.kind,
         signature,
+        return_ty,
         ty,
         generics,
         visibility: data.visibility,

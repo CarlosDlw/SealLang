@@ -8,6 +8,7 @@
 
 mod collector;
 mod details;
+mod fallback;
 mod resolve;
 mod types;
 
@@ -17,7 +18,7 @@ use seal_vfs::FileId;
 use crate::{Cancellable, CancellationToken};
 
 pub(crate) use details::{substitute_text, substitution_map};
-pub(crate) use resolve::{TypeInfo, item_facts, receiver_info};
+pub(crate) use resolve::{TypeInfo, item_facts, receiver_info, resolve_named_item};
 pub(crate) use types::member_visible;
 
 use super::CompletionOptions;
@@ -52,8 +53,11 @@ pub(crate) fn collect(
     };
     match context {
         CursorContext::Member { receiver } => collector.value_members(*receiver)?,
-        CursorContext::Path(PathContext::Associated { base }) => {
-            collector.associated_members(*base)?;
+        CursorContext::Path(PathContext::Associated {
+            base,
+            missing_separator,
+        }) => {
+            collector.associated_members(*base, *missing_separator)?;
         }
         CursorContext::StructField(field) => collector.literal_fields(field)?,
         _ => {}

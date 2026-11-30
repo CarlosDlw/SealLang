@@ -219,7 +219,7 @@ pub(crate) fn completion(
         return Ok(None);
     };
     let offset = offset.min(parse.text_len);
-    let cursor = context::classify(&parse, &lexed, text, offset);
+    let cursor = context::classify(db, file, &parse, &lexed, text, offset);
     if matches!(cursor.context, CursorContext::Suppressed) {
         return Ok(Some(CompletionResult {
             items: Vec::new(),

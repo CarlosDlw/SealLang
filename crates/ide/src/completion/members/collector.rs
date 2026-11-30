@@ -86,7 +86,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             self.cancel_if_requested();
             match member.kind {
                 MemberKind::Field => {
-                    self.push_field(member, &owner, None, map, seen);
+                    self.push_field(member, &owner, None, map, seen, false);
                 }
                 MemberKind::ImplMethod | MemberKind::TraitMethod if member.has_receiver => {
                     self.push_method(member, &owner, map, seen);
@@ -265,7 +265,15 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
     }
 
     /// Adds the associated items of a type path.
-    pub(super) fn associated_members(&mut self, base: TextRange) -> Cancellable<()> {
+    ///
+    /// `missing_separator` is set when the source wrote a single `:` before the
+    /// caret. Each item then inserts the second `:` with its name, so the
+    /// accepted text is a valid `::` path.
+    pub(super) fn associated_members(
+        &mut self,
+        base: TextRange,
+        missing_separator: bool,
+    ) -> Cancellable<()> {
         let Some(name) = self.text.get(base.start as usize..base.end as usize) else {
             return Ok(());
         };
@@ -287,13 +295,19 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         for member in &item.members {
             match member.kind {
                 MemberKind::Variant => {
-                    self.push_variant(member, &item.name, &mut seen);
+                    self.push_variant(member, &item.name, &mut seen, missing_separator);
                 }
                 MemberKind::ImplMethod | MemberKind::TraitMethod if !member.has_receiver => {
-                    self.push_associated_method(member, &item.name, &map, &mut seen);
+                    self.push_associated_method(
+                        member,
+                        &item.name,
+                        &map,
+                        &mut seen,
+                        missing_separator,
+                    );
                 }
                 MemberKind::AssocType => {
-                    self.push_associated_type(member, &item.name, &mut seen);
+                    self.push_associated_type(member, &item.name, &mut seen, missing_separator);
                 }
                 _ => {}
             }
@@ -330,7 +344,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             let owner = format!("{}::{}", item.name, variant.name);
             for field in &variant.fields {
                 if !written.contains(&field.name) {
-                    self.push_field(field, &owner, Some(&variant.name), &map, &mut seen);
+                    self.push_field(field, &owner, Some(&variant.name), &map, &mut seen, true);
                 }
             }
         } else {
@@ -340,7 +354,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
                 .filter(|member| member.kind == MemberKind::Field)
             {
                 if !written.contains(&field.name) {
-                    self.push_field(field, &item.name, None, &map, &mut seen);
+                    self.push_field(field, &item.name, None, &map, &mut seen, true);
                 }
             }
         }
@@ -348,6 +362,10 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
     }
 
     /// Pushes one field candidate.
+    ///
+    /// A field access inserts only the name. A struct literal or pattern field
+    /// inserts the `name: value` form instead.
+    #[allow(clippy::too_many_arguments)]
     fn push_field(
         &mut self,
         member: &MemberFacts,
@@ -355,6 +373,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         variant: Option<&str>,
         map: &HashMap<String, String>,
         seen: &mut HashSet<(String, CompletionKind)>,
+        literal: bool,
     ) {
         if !self.member_visible(member) {
             return;
@@ -367,7 +386,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             .as_deref()
             .map(|ty| substitute_text(ty, map, &member.generics))
             .unwrap_or_else(|| "()".to_owned());
-        let insert = if self.options.snippets {
+        let insert = if literal && self.options.snippets {
             CompletionInsert::Snippet(format!("{}: $0", member.name))
         } else {
             CompletionInsert::Text(member.name.clone())
@@ -438,6 +457,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         owner: &str,
         map: &HashMap<String, String>,
         seen: &mut HashSet<(String, CompletionKind)>,
+        missing_separator: bool,
     ) {
         if !self.member_visible(member) {
             return;
@@ -450,21 +470,20 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             .as_deref()
             .map(|signature| substitute_text(signature, map, &member.generics))
             .unwrap_or_else(|| format!("func {}", member.name));
-        self.push_candidate(
-            Candidate::new(
-                member.name.clone(),
-                CompletionKind::Function,
-                Bucket::Associated,
-                CompletionOrigin::CurrentFile,
-            )
-            .with_detail(signature)
-            .with_label_detail(CompletionLabelDetail {
-                detail: None,
-                description: Some(format!("associated function of {owner}")),
-            })
-            .with_scope(format!("member:{owner}:{}:associated", member.name))
-            .with_deprecated(member.deprecation.is_some()),
-        );
+        let candidate = Candidate::new(
+            member.name.clone(),
+            CompletionKind::Function,
+            Bucket::Associated,
+            CompletionOrigin::CurrentFile,
+        )
+        .with_detail(signature)
+        .with_label_detail(CompletionLabelDetail {
+            detail: None,
+            description: Some(format!("associated function of {owner}")),
+        })
+        .with_scope(format!("member:{owner}:{}:associated", member.name))
+        .with_deprecated(member.deprecation.is_some());
+        self.push_candidate(with_separator(candidate, &member.name, missing_separator));
     }
 
     /// Pushes one associated type candidate.
@@ -473,6 +492,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         member: &MemberFacts,
         owner: &str,
         seen: &mut HashSet<(String, CompletionKind)>,
+        missing_separator: bool,
     ) {
         if !self.member_visible(member) {
             return;
@@ -480,20 +500,19 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         if !seen.insert((member.name.clone(), CompletionKind::TypeAlias)) {
             return;
         }
-        self.push_candidate(
-            Candidate::new(
-                member.name.clone(),
-                CompletionKind::TypeAlias,
-                Bucket::Associated,
-                CompletionOrigin::CurrentFile,
-            )
-            .with_detail(member.name.clone())
-            .with_label_detail(CompletionLabelDetail {
-                detail: None,
-                description: Some(format!("associated type of {owner}")),
-            })
-            .with_scope(format!("member:{owner}:{}:associated-type", member.name)),
-        );
+        let candidate = Candidate::new(
+            member.name.clone(),
+            CompletionKind::TypeAlias,
+            Bucket::Associated,
+            CompletionOrigin::CurrentFile,
+        )
+        .with_detail(member.name.clone())
+        .with_label_detail(CompletionLabelDetail {
+            detail: None,
+            description: Some(format!("associated type of {owner}")),
+        })
+        .with_scope(format!("member:{owner}:{}:associated-type", member.name));
+        self.push_candidate(with_separator(candidate, &member.name, missing_separator));
     }
 
     /// Pushes one enum variant candidate.
@@ -502,6 +521,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         member: &MemberFacts,
         owner: &str,
         seen: &mut HashSet<(String, CompletionKind)>,
+        missing_separator: bool,
     ) {
         if !self.member_visible(member) {
             return;
@@ -509,20 +529,19 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         if !seen.insert((member.name.clone(), CompletionKind::Variant)) {
             return;
         }
-        self.push_candidate(
-            Candidate::new(
-                member.name.clone(),
-                CompletionKind::Variant,
-                Bucket::Variant,
-                CompletionOrigin::CurrentFile,
-            )
-            .with_detail(format!("variant of {owner}"))
-            .with_label_detail(CompletionLabelDetail {
-                detail: None,
-                description: Some(format!("variant of {owner}")),
-            })
-            .with_scope(format!("member:{owner}:{}:variant", member.name)),
-        );
+        let candidate = Candidate::new(
+            member.name.clone(),
+            CompletionKind::Variant,
+            Bucket::Variant,
+            CompletionOrigin::CurrentFile,
+        )
+        .with_detail(format!("variant of {owner}"))
+        .with_label_detail(CompletionLabelDetail {
+            detail: None,
+            description: Some(format!("variant of {owner}")),
+        })
+        .with_scope(format!("member:{owner}:{}:variant", member.name));
+        self.push_candidate(with_separator(candidate, &member.name, missing_separator));
     }
 
     /// Returns whether the current file may name `member`.
@@ -537,4 +556,12 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
     fn cancel_if_requested(&self) {
         let _ = self.cancel.check();
     }
+}
+
+/// Prepends the missing `::` separator to an associated item's insertion.
+fn with_separator(mut candidate: Candidate, name: &str, missing: bool) -> Candidate {
+    if missing {
+        candidate = candidate.with_insert(CompletionInsert::Text(format!("::{name}")));
+    }
+    candidate
 }

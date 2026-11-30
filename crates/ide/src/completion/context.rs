@@ -6,7 +6,7 @@
 //! item prefixes, and broken expressions.
 
 use seal_ast::{Ast, ExprKind, ItemKind, PatternKind, VariantPatternFields};
-use seal_ide_db::Parse;
+use seal_ide_db::{Namespace, Parse, RootDatabase};
 use seal_lexer::{Lexed, Token, TokenKind};
 use seal_span::Span;
 use seal_vfs::TextRange;
@@ -86,6 +86,8 @@ pub(crate) enum PathContext {
     Associated {
         /// The range of the base type name.
         base: TextRange,
+        /// Whether the source stopped after the first `:` of the separator.
+        missing_separator: bool,
     },
     /// A path whose base could not be classified.
     Unknown,
@@ -175,9 +177,16 @@ pub(crate) struct Cursor<'a> {
 }
 
 /// Classifies the caret at `offset`.
-pub(crate) fn classify<'a>(parse: &Parse, lexed: &Lexed, text: &'a str, offset: u32) -> Cursor<'a> {
+pub(crate) fn classify<'a>(
+    db: &RootDatabase,
+    file: seal_vfs::FileId,
+    parse: &Parse,
+    lexed: &Lexed,
+    text: &'a str,
+    offset: u32,
+) -> Cursor<'a> {
     let offset = offset.min(parse.text_len);
-    let (prefix, replace, token_index) = prefix_at(lexed, text, offset);
+    let (prefix, mut replace, token_index) = prefix_at(lexed, text, offset);
     if suppressed(lexed, text, offset) {
         return Cursor {
             context: CursorContext::Suppressed,
@@ -216,12 +225,40 @@ pub(crate) fn classify<'a>(parse: &Parse, lexed: &Lexed, text: &'a str, offset: 
         let base = path_base(lexed, previous_index.unwrap_or(0));
         let context = base.map_or(PathContext::Unknown, |base| PathContext::Associated {
             base,
+            missing_separator: false,
         });
         return Cursor {
             context: CursorContext::Path(context),
             prefix,
             replace,
         };
+    }
+    if previous.is_some_and(|token| token.kind == TokenKind::Colon) {
+        if literal_field_value(ast, lexed, previous_index) {
+            return Cursor {
+                context: CursorContext::Expression(ExpressionPosition {
+                    statement_start: false,
+                }),
+                prefix,
+                replace,
+            };
+        }
+        if !declaration_colon(ast, lexed, offset, previous_index)
+            && let Some(base) = incomplete_path(db, file, lexed, text, offset, previous_index)
+        {
+            replace = TextRange::new(
+                lexed.tokens[previous_index.unwrap_or(0)].span.lo().to_u32(),
+                replace.end,
+            );
+            return Cursor {
+                context: CursorContext::Path(PathContext::Associated {
+                    base,
+                    missing_separator: true,
+                }),
+                prefix,
+                replace,
+            };
+        }
     }
     if previous.is_some_and(|token| token.kind == TokenKind::Dot) {
         return Cursor {
@@ -650,6 +687,112 @@ fn struct_field(
     })
 }
 
+/// Returns whether the caret is at a struct-literal field value.
+///
+/// The colon must follow the field name that starts the current field, and the
+/// enclosing expression must be a struct or variant literal. A colon in a type
+/// annotation or a declaration has no such literal.
+fn literal_field_value(ast: &Ast, lexed: &Lexed, colon_index: Option<usize>) -> bool {
+    let Some(colon_index) = colon_index else {
+        return false;
+    };
+    let Some(colon) = lexed.tokens.get(colon_index) else {
+        return false;
+    };
+    if colon.kind != TokenKind::Colon {
+        return false;
+    }
+    let Some(ident_index) = colon_index.checked_sub(1) else {
+        return false;
+    };
+    let Some(ident) = lexed.tokens.get(ident_index) else {
+        return false;
+    };
+    if !is_word(ident.kind) {
+        return false;
+    }
+    let Some(before) = ident_index
+        .checked_sub(1)
+        .and_then(|index| lexed.tokens.get(index))
+    else {
+        return false;
+    };
+    if !matches!(before.kind, TokenKind::LBrace | TokenKind::Comma) {
+        return false;
+    }
+    ast.expr_arena().iter().any(|expression| {
+        matches!(
+            expression.kind,
+            ExprKind::Struct { .. } | ExprKind::StructMulti { .. } | ExprKind::Variant { .. }
+        ) && expression.span.lo().to_u32() <= ident.span.lo().to_u32()
+            && colon.span.hi().to_u32() <= expression.span.hi().to_u32()
+    })
+}
+
+/// Returns whether the colon belongs to a declaration's type annotation.
+///
+/// A binding, parameter, or aggregate field may share its name with a visible
+/// type; the type namespace resolution alone must not turn its annotation into
+/// a path.
+fn declaration_colon(ast: &Ast, lexed: &Lexed, offset: u32, colon_index: Option<usize>) -> bool {
+    if aggregate_at(ast, lexed, offset).is_some() || parameter_at(ast, lexed, offset).is_some() {
+        return true;
+    }
+    let Some(ident_index) = colon_index.and_then(|index| index.checked_sub(1)) else {
+        return false;
+    };
+    let Some(before) = ident_index
+        .checked_sub(1)
+        .and_then(|index| lexed.tokens.get(index))
+    else {
+        return false;
+    };
+    matches!(
+        before.kind,
+        TokenKind::Let | TokenKind::Mut | TokenKind::Const | TokenKind::Static
+    )
+}
+
+/// Returns the base of a path whose second `:` was not written yet.
+///
+/// A single `:` after an identifier that names a visible type is a written
+/// prefix of `::`, not a type annotation. A pending prefix, punctuation, or a
+/// statement boundary disqualifies it.
+fn incomplete_path(
+    db: &RootDatabase,
+    file: seal_vfs::FileId,
+    lexed: &Lexed,
+    text: &str,
+    offset: u32,
+    previous_index: Option<usize>,
+) -> Option<TextRange> {
+    let colon_index = previous_index?;
+    let colon = lexed.tokens.get(colon_index)?;
+    if colon.kind != TokenKind::Colon {
+        return None;
+    }
+    let ident = colon_index
+        .checked_sub(1)
+        .and_then(|index| lexed.tokens.get(index))?;
+    if !matches!(ident.kind, TokenKind::Ident(_)) {
+        return None;
+    }
+    if ident.span.hi().to_u32() != colon.span.lo().to_u32() {
+        return None;
+    }
+    let between = text.get(colon.span.hi().to_usize()..offset as usize)?;
+    if between.contains(['\n', ';', '{', '}']) {
+        return None;
+    }
+    let name = text.get(ident.span.lo().to_usize()..ident.span.hi().to_usize())?;
+    if name.is_empty() {
+        return None;
+    }
+    super::members::resolve_named_item(db, file, name, Namespace::Type)
+        .or_else(|| super::members::resolve_named_item(db, file, name, Namespace::Trait))?;
+    Some(range(ident.span))
+}
+
 /// Returns the base name immediately before a `::` token.
 fn path_base(lexed: &Lexed, colon_index: usize) -> Option<TextRange> {
     lexed.tokens[..colon_index]
@@ -706,6 +849,16 @@ fn receiver_from_tokens(lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
             lexed.tokens[start].span.lo().to_u32(),
             last.span.hi().to_u32(),
         ));
+    }
+    if matches!(
+        last.kind,
+        TokenKind::Float { .. }
+            | TokenKind::Int { .. }
+            | TokenKind::Str(_)
+            | TokenKind::CStr(_)
+            | TokenKind::Char(_)
+    ) {
+        return Some(range(last.span));
     }
     if is_word(last.kind) {
         let mut start = index;
@@ -1130,7 +1283,7 @@ mod tests {
         let (db, file) = parse(source);
         let parse = db.parse(file).expect("parse");
         let lexed = lex::lex(&db, file, source).expect("lex");
-        classify(&parse, &lexed, source, offset as u32).context
+        classify(&db, file, &parse, &lexed, source, offset as u32).context
     }
 
     #[test]

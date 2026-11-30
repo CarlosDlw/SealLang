@@ -151,7 +151,7 @@ fn param_name(parameter: ParamKind, receiver: &str, owner: MethodOwner) -> Strin
     }
 }
 
-fn return_name(kind: ReturnKind, receiver: &str) -> String {
+pub(super) fn return_name(kind: ReturnKind, receiver: &str) -> String {
     match kind {
         ReturnKind::Same => receiver.to_owned(),
         ReturnKind::Bool => "bool".to_owned(),
@@ -183,16 +183,22 @@ fn element_type(display: &str) -> &str {
 }
 
 /// Parses a tuple display into its top-level element types.
+///
+/// Parentheses without a top-level comma are a grouped type, not a one-element
+/// tuple; indexing them as position `0` would offer a field the language does
+/// not have.
 pub(super) fn tuple_elements(display: &str) -> Option<Vec<String>> {
     let inner = display.trim().strip_prefix('(')?.strip_suffix(')')?;
     let mut elements = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
+    let mut separated = false;
     for (index, character) in inner.char_indices() {
         match character {
             '(' | '[' | '<' => depth += 1,
             ')' | ']' | '>' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
+                separated = true;
                 let element = inner[start..index].trim();
                 if !element.is_empty() {
                     elements.push(element.to_owned());
@@ -201,6 +207,9 @@ pub(super) fn tuple_elements(display: &str) -> Option<Vec<String>> {
             }
             _ => {}
         }
+    }
+    if !separated {
+        return None;
     }
     let tail = inner[start..].trim();
     if !tail.is_empty() {

@@ -257,6 +257,7 @@ fn package_size(package: &PackageSemantics) -> usize {
 fn item_size(facts: &ItemFacts) -> usize {
     facts.name.capacity()
         + facts.signature.as_ref().map_or(0, String::capacity)
+        + facts.return_ty.as_ref().map_or(0, String::capacity)
         + facts.ty.as_ref().map_or(0, String::capacity)
         + facts
             .generics

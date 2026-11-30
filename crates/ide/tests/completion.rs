@@ -580,7 +580,7 @@ func main(point: *Point) {
     );
     assert!(!labels(&result).contains(&"main"));
     let field = find(&result, "x");
-    assert_eq!(field.insert.text(), "x: $0");
+    assert_eq!(field.insert.text(), "x");
     assert_eq!(field.detail.as_deref(), Some("x: i32"));
     let method = find(&result, "sum");
     assert!(
@@ -1007,6 +1007,222 @@ fn a_file_outside_the_project_still_gets_syntactic_names() {
     assert!(labels(&result).contains(&"len"));
     assert!(labels(&result).contains(&"if"));
     assert!(!result.is_incomplete);
+}
+
+#[test]
+fn a_chained_method_call_keeps_the_receiver_type() {
+    let first = at(r#"func main(x: u8) {
+  x.max(1).<|>
+}
+"#);
+    assert_eq!(find(&first, "clamp").kind, CompletionKind::Method);
+    assert!(
+        find(&first, "clamp")
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("u8")),
+        "the next receiver is the call's result"
+    );
+    assert!(!labels(&first).contains(&"0"));
+
+    let second = at(r#"func main(x: u8) {
+  x.max(1).clamp(0, 2).<|>
+}
+"#);
+    assert_eq!(find(&second, "wrapping_add").kind, CompletionKind::Method);
+
+    let parenthesized = at(r#"func main(x: u8) {
+  (x.max(1)).<|>
+}
+"#);
+    assert_eq!(
+        find(&parenthesized, "wrapping_add").kind,
+        CompletionKind::Method
+    );
+}
+
+#[test]
+fn a_chained_field_read_keeps_its_type() {
+    let result = at(r#"struct Address { city: *str }
+struct User { address: Address }
+func main(user: User) {
+  user.address.<|>
+}
+"#);
+    assert_eq!(find(&result, "city").kind, CompletionKind::Field);
+}
+
+#[test]
+fn a_chained_user_method_call_keeps_the_receiver_type() {
+    let result = at(r#"struct Counter { value: i32 }
+impl Counter {
+  func bump(self: *Counter) -> Counter { *self }
+  func read(self: *Counter) -> i32 { (*self).value }
+}
+func main(counter: Counter) {
+  counter.bump().bump().<|>
+}
+"#);
+    assert_eq!(find(&result, "read").kind, CompletionKind::Method);
+    assert_eq!(find(&result, "value").kind, CompletionKind::Field);
+}
+
+#[test]
+fn a_free_function_call_result_offers_its_members() {
+    let result = at(r#"func make() -> u8 { 1 }
+func main() {
+  make().<|>
+}
+"#);
+    assert_eq!(find(&result, "max").kind, CompletionKind::Method);
+}
+
+#[test]
+fn a_single_colon_after_a_type_completes_the_path_separator() {
+    let source = r#"enum Color { Red, Green }
+func main() {
+  let color = Color:<|>
+}
+"#;
+    let result = at(source);
+    let item = find(&result, "Red");
+    assert_eq!(item.kind, CompletionKind::Variant);
+    assert_eq!(item.insert.text(), "::Red");
+    assert_eq!(
+        item.replace.end as usize,
+        source.find("<|>").expect("caret")
+    );
+    assert_eq!(
+        item.replace.start as usize,
+        source.find("Color:").expect("path") + "Color".len()
+    );
+
+    let prefixed = at(r#"enum Color { Red, Green }
+func main() {
+  let color = Color:Re<|>
+}
+"#);
+    assert_eq!(find(&prefixed, "Red").insert.text(), "::Red");
+
+    let pattern = at(r#"enum Color { Red, Green }
+func main(color: Color) {
+  match color {
+    Color:<|>
+  }
+}
+"#);
+    assert_eq!(find(&pattern, "Red").insert.text(), "::Red");
+    assert!(!labels(&pattern).contains(&"i32"));
+
+    let mid_identifier = at(r#"enum Color { Red, Green }
+func main() {
+  let color = Color:Re<|>d;
+}
+"#);
+    let item = find(&mid_identifier, "Red");
+    assert_eq!(item.insert.text(), "::Red");
+    let text = "enum Color { Red, Green }\nfunc main() {\n  let color = Color:Red;\n}\n";
+    assert_eq!(
+        item.replace.end as usize,
+        text.find("Color:Red").expect("path") + "Color:Red".len()
+    );
+}
+
+#[test]
+fn a_single_colon_declaration_still_offers_types() {
+    let result = at(r#"func main() {
+  let value:<|>
+}
+"#);
+    assert!(labels(&result).contains(&"i32"));
+    assert!(!labels(&result).contains(&"len"));
+}
+
+#[test]
+fn a_struct_literal_field_value_is_an_expression() {
+    let spaced = at(r#"struct Point { x: i32 }
+func main(local: i32) {
+  let point = Point { x: <|> };
+}
+"#);
+    assert!(labels(&spaced).contains(&"local"));
+    assert!(labels(&spaced).contains(&"len"));
+    assert!(!labels(&spaced).contains(&"i32"));
+    assert!(!labels(&spaced).contains(&"bool"));
+
+    let attached = at(r#"struct Point { x: i32 }
+func main(local: i32) {
+  let point = Point { x:<|> };
+}
+"#);
+    assert!(labels(&attached).contains(&"local"));
+    assert!(!labels(&attached).contains(&"i32"));
+}
+
+#[test]
+fn a_parenthesized_integer_offers_its_methods_and_no_tuple_field() {
+    let integer = at(r#"func main() {
+  let value = (1).<|>
+}
+"#);
+    assert_eq!(find(&integer, "clamp").kind, CompletionKind::Method);
+    assert!(!labels(&integer).contains(&"0"));
+
+    let float = at(r#"func main() {
+  let value = (1.0).<|>
+}
+"#);
+    assert_eq!(find(&float, "ceil").kind, CompletionKind::Method);
+
+    let suffixed = at(r#"func main() {
+  let value = (1u8).<|>
+}
+"#);
+    assert_eq!(find(&suffixed, "max").kind, CompletionKind::Method);
+}
+
+#[test]
+fn literal_receivers_offer_their_methods() {
+    for (expression, method) in [
+        ("1u8", "max"),
+        ("1.0", "ceil"),
+        ("'a'", "is_ascii"),
+        ("\"text\"", "char_at"),
+        ("true", "not"),
+    ] {
+        let source = format!("func main() {{\n  let value = {expression}.<|>\n}}\n");
+        let result = at(&source);
+        assert_eq!(
+            find(&result, method).kind,
+            CompletionKind::Method,
+            "{expression} offers {method}"
+        );
+    }
+}
+
+#[test]
+fn only_a_tuple_type_offers_positional_fields() {
+    let tuple = at(r#"func main(value: (i32,)) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&tuple, "0").kind, CompletionKind::Field);
+
+    let grouped = at(r#"func main(value: (i32)) {
+  value.<|>
+}
+"#);
+    assert!(
+        !labels(&grouped).contains(&"0"),
+        "a grouped type is not a tuple: {:?}",
+        labels(&grouped)
+    );
+
+    let literal = at(r#"func main() {
+  let value = (1,).<|>
+}
+"#);
+    assert_eq!(find(&literal, "0").kind, CompletionKind::Field);
 }
 
 #[test]
