@@ -2,7 +2,7 @@
 
 use seal_project::GraphKind;
 
-use super::{load, monorepo};
+use super::{fixture, load, monorepo, write};
 
 #[test]
 fn package_graphs_are_deterministic_and_contain_dependency_edges() {
@@ -61,4 +61,46 @@ fn module_graphs_link_imports() {
             .iter()
             .any(|edge| edge.from == "beta::root" && edge.to == "alpha::root")
     );
+}
+
+#[test]
+fn module_graphs_link_local_module_imports() {
+    let fixture = fixture("graph-local-modules");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "use math::double;\n\npublic func answer() -> i32 { double(21) }\n",
+    );
+    write(
+        &fixture.root.join("src/math.sl"),
+        "module math;\n\npublic func double(value: i32) -> i32 { value * 2 }\n",
+    );
+    write(
+        &fixture.root.join("src/text.sl"),
+        "module text;\n\nuse math::double;\n\ninternal func scaled(value: i32) -> i32 { double(value) + 1 }\n",
+    );
+    write(
+        &fixture.root.join("src/app/util.sl"),
+        "module app::util;\n\nuse math::double;\n\ninternal func helper() -> i32 { double(1) }\n",
+    );
+    write(
+        &fixture.root.join("src/other.sl"),
+        "module other;\n\nuse root::app::util::helper;\n\ninternal func use_helper() -> i32 { helper() }\n",
+    );
+    let project = load(&fixture);
+    let graph = project.graph(GraphKind::Modules);
+    let has_edge = |from: &str, to: &str| {
+        graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == from && edge.to == to)
+    };
+    assert!(has_edge("demo::root", "demo::math"));
+    assert!(has_edge("demo::text", "demo::math"));
+    assert!(has_edge("demo::app::util", "demo::math"));
+    // `root::app::util::helper` names an item, so the edge reaches `app::util`.
+    assert!(has_edge("demo::other", "demo::app::util"));
 }

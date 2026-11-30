@@ -340,34 +340,25 @@ fn modules(project: &Project) -> ProjectGraph {
                 )
             })
             .collect();
+        let scanned: Vec<(String, Vec<String>)> = package
+            .files
+            .iter()
+            .filter_map(|file| module_info(file))
+            .collect();
         let mut modules: BTreeMap<String, String> = BTreeMap::new();
         modules.insert("root".to_owned(), format!("{owner}::root"));
-        for file in &package.files {
-            let Some((module, imports)) = module_info(file) else {
-                continue;
-            };
+        for (module, _) in &scanned {
+            modules.insert(module.clone(), format!("{owner}::{module}"));
+        }
+        for (module, imports) in &scanned {
             let id = format!("{owner}::{module}");
-            modules.insert(module.clone(), id.clone());
-            for parent in module_parents(&module) {
+            for parent in module_parents(module) {
                 let parent_id = format!("{owner}::{parent}");
                 edges.insert((parent_id, id.clone()));
             }
             for import in imports {
-                let local = import
-                    .strip_prefix("root::")
-                    .or_else(|| import.strip_prefix("root"));
-                if let Some(local) = local {
-                    let local = if local.is_empty() { "root" } else { local };
-                    if local != module {
-                        edges.insert((id.clone(), format!("{owner}::{local}")));
-                    }
-                } else {
-                    let root = import.split("::").next().unwrap_or_default();
-                    if let Some(dependency) = aliases.get(root) {
-                        // An import can name a function directly, so the graph
-                        // links the package root rather than inventing a module
-                        // that may not exist.
-                        let target = format!("{dependency}::root");
+                if let Some(target) = import_target(&owner, import, &modules, &aliases) {
+                    if target != id {
                         edges.insert((id.clone(), target));
                     }
                 }
@@ -397,6 +388,54 @@ fn modules(project: &Project) -> ProjectGraph {
                 label: None,
             })
             .collect(),
+    }
+}
+
+/// Resolves one absolute import path to the module node it reaches.
+///
+/// The first segment is `root`, a dependency alias, or a top-level module of
+/// the current package. The remaining segments may name a nested module or an
+/// item, so the longest declared module prefix wins; an import of an item still
+/// links the module that declares it.
+fn import_target(
+    owner: &str,
+    import: &str,
+    modules: &BTreeMap<String, String>,
+    aliases: &BTreeMap<String, String>,
+) -> Option<String> {
+    let (first, rest) = match import.split_once("::") {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (import, None),
+    };
+    if first == "root" {
+        return Some(local_target(owner, rest.unwrap_or("root"), modules));
+    }
+    if let Some(dependency) = aliases.get(first) {
+        // An import can name a function directly, so the graph links the
+        // package root rather than inventing a module that may not exist.
+        return Some(format!("{dependency}::root"));
+    }
+    if modules.contains_key(first) {
+        let path = match rest {
+            Some(rest) => format!("{first}::{rest}"),
+            None => first.to_owned(),
+        };
+        return Some(local_target(owner, &path, modules));
+    }
+    None
+}
+
+/// Returns the innermost declared module named by a local import path.
+fn local_target(owner: &str, path: &str, modules: &BTreeMap<String, String>) -> String {
+    let mut candidate = path;
+    loop {
+        if let Some(id) = modules.get(candidate) {
+            return id.clone();
+        }
+        match candidate.rsplit_once("::") {
+            Some((parent, _)) => candidate = parent,
+            None => return format!("{owner}::root"),
+        }
     }
 }
 
