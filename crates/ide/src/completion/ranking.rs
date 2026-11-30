@@ -1,0 +1,307 @@
+//! Filtering, ranking, deduplication, and the item cap.
+
+use std::collections::HashSet;
+
+use seal_vfs::TextRange;
+
+use super::{
+    CompletionInsert, CompletionItem, CompletionKind, CompletionLabelDetail, CompletionOrigin,
+    CompletionTarget, CompletionTextEdit,
+};
+
+/// A source bucket. Lower values rank first.
+///
+/// The member and auto-import buckets exist for the later phases; only the
+/// scope, builtin, keyword, snippet, and module buckets are constructed in
+/// Phase 1.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Bucket {
+    Local,
+    Field,
+    Method,
+    Associated,
+    Import,
+    Module,
+    Prelude,
+    Builtin,
+    Variant,
+    Keyword,
+    Snippet,
+    AutoImport,
+}
+
+impl Bucket {
+    /// Returns the two-digit source rank.
+    const fn code(self) -> u8 {
+        match self {
+            Self::Local => 0,
+            Self::Field => 10,
+            Self::Method => 11,
+            Self::Associated => 12,
+            Self::Import => 20,
+            Self::Module => 21,
+            Self::Prelude => 22,
+            Self::Builtin => 23,
+            Self::Variant => 24,
+            Self::Keyword => 30,
+            Self::Snippet => 40,
+            Self::AutoImport => 50,
+        }
+    }
+}
+
+/// One unranked candidate from a source collector.
+#[derive(Clone, Debug)]
+pub(crate) struct Candidate {
+    pub(crate) label: String,
+    pub(crate) kind: CompletionKind,
+    pub(crate) bucket: Bucket,
+    pub(crate) depth: usize,
+    pub(crate) detail: Option<String>,
+    pub(crate) label_detail: Option<CompletionLabelDetail>,
+    pub(crate) documentation: Option<String>,
+    pub(crate) insert: CompletionInsert,
+    pub(crate) filter_text: String,
+    pub(crate) deprecated: bool,
+    pub(crate) additional_edits: Vec<CompletionTextEdit>,
+    pub(crate) target: Option<CompletionTarget>,
+    pub(crate) origin: CompletionOrigin,
+    pub(crate) dedupe_scope: Option<String>,
+}
+
+impl Candidate {
+    pub(crate) fn new(
+        label: impl Into<String>,
+        kind: CompletionKind,
+        bucket: Bucket,
+        origin: CompletionOrigin,
+    ) -> Self {
+        let label = label.into();
+        Self {
+            filter_text: label.clone(),
+            insert: CompletionInsert::Text(label.clone()),
+            label,
+            kind,
+            bucket,
+            depth: 0,
+            detail: None,
+            label_detail: None,
+            documentation: None,
+            deprecated: false,
+            additional_edits: Vec::new(),
+            target: None,
+            origin,
+            dedupe_scope: None,
+        }
+    }
+
+    pub(crate) fn with_insert(mut self, insert: CompletionInsert) -> Self {
+        self.insert = insert;
+        self
+    }
+
+    pub(crate) fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub(crate) fn with_label_detail(mut self, detail: CompletionLabelDetail) -> Self {
+        self.label_detail = Some(detail);
+        self
+    }
+
+    pub(crate) fn with_scope(mut self, scope: impl Into<String>) -> Self {
+        self.dedupe_scope = Some(scope.into());
+        self
+    }
+
+    pub(crate) fn with_depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
+        self
+    }
+}
+
+/// Ranks the candidates and applies the prefix and item cap.
+///
+/// The result is deterministic: the sort key is total and the deduplication
+/// step keeps the first candidate in that order.
+pub(crate) fn rank(
+    candidates: Vec<Candidate>,
+    prefix: &str,
+    replace: TextRange,
+    max_items: usize,
+    candidates_truncated: bool,
+) -> (Vec<CompletionItem>, bool) {
+    let mut ranked = Vec::with_capacity(candidates.len().min(max_items));
+    for candidate in candidates {
+        let Some(score) = match_score(&candidate.filter_text, prefix) else {
+            continue;
+        };
+        let sort_text = sort_text(&candidate, score);
+        ranked.push((sort_text, candidate));
+    }
+    ranked.sort_by(|(left_sort, left), (right_sort, right)| {
+        left_sort
+            .cmp(right_sort)
+            .then_with(|| left.label.cmp(&right.label))
+            .then_with(|| left.detail.cmp(&right.detail))
+            .then_with(|| left.kind.cmp(&right.kind))
+            .then_with(|| left.insert.text().cmp(right.insert.text()))
+    });
+
+    let mut seen = HashSet::new();
+    let mut items = Vec::with_capacity(ranked.len().min(max_items));
+    for (sort_text, candidate) in ranked {
+        let key = (
+            candidate.label.clone(),
+            candidate.kind,
+            candidate.insert.text().to_owned(),
+            candidate.dedupe_scope.clone(),
+        );
+        if !seen.insert(key) {
+            continue;
+        }
+        items.push(CompletionItem {
+            label: candidate.label,
+            kind: candidate.kind,
+            detail: candidate.detail,
+            label_detail: candidate.label_detail,
+            documentation: candidate.documentation,
+            insert: candidate.insert,
+            replace,
+            sort_text,
+            filter_text: candidate.filter_text,
+            deprecated: candidate.deprecated,
+            additional_edits: candidate.additional_edits,
+            target: candidate.target,
+            origin: candidate.origin,
+        });
+    }
+
+    let truncated = items.len() > max_items;
+    items.truncate(max_items);
+    (items, candidates_truncated || truncated)
+}
+
+/// Returns the ranking text of one candidate.
+fn sort_text(candidate: &Candidate, score: u8) -> String {
+    let bucket = match candidate.bucket {
+        Bucket::Local => format!(
+            "00{:02}",
+            99u8.saturating_sub(candidate.depth.min(99) as u8)
+        ),
+        bucket => format!("{:02}", bucket.code()),
+    };
+    let mut text = String::with_capacity(bucket.len() + 1 + candidate.label.len());
+    text.push_str(&bucket);
+    text.push(char::from(b'0' + score));
+    text.extend(candidate.label.chars().flat_map(char::to_lowercase));
+    text
+}
+
+/// Scores `text` against `prefix`.
+///
+/// `0` is an exact case-sensitive prefix, `1` a case-insensitive prefix, `2` a
+/// subsequence whose characters all start a word, and `3` any other
+/// subsequence.
+fn match_score(text: &str, prefix: &str) -> Option<u8> {
+    if prefix.is_empty() {
+        return Some(0);
+    }
+    if text.starts_with(prefix) {
+        return Some(0);
+    }
+    if starts_with_ignore_case(text, prefix) {
+        return Some(1);
+    }
+    let mut target = prefix.chars();
+    let mut wanted = target.next()?;
+    let mut previous: Option<char> = None;
+    let mut all_boundaries = true;
+    for character in text.chars() {
+        if chars_equal(character, wanted) {
+            let boundary = previous.is_none_or(|previous| {
+                !previous.is_alphanumeric() || (character.is_uppercase() && previous.is_lowercase())
+            });
+            all_boundaries &= boundary;
+            match target.next() {
+                Some(next) => wanted = next,
+                None => return Some(if all_boundaries { 2 } else { 3 }),
+            }
+        }
+        previous = Some(character);
+    }
+    None
+}
+
+/// Returns whether `text` starts with `prefix`, ignoring case.
+fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
+    let mut text = text.chars();
+    prefix
+        .chars()
+        .all(|wanted| text.next().is_some_and(|found| chars_equal(found, wanted)))
+}
+
+/// Compares two characters case-insensitively.
+fn chars_equal(left: char, right: char) -> bool {
+    left == right || left.to_lowercase().eq(right.to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use seal_vfs::TextRange;
+
+    use super::{Bucket, Candidate, match_score, rank};
+    use crate::{CompletionKind, CompletionOrigin};
+
+    fn candidate(label: &str, bucket: Bucket) -> Candidate {
+        Candidate::new(
+            label,
+            CompletionKind::Function,
+            bucket,
+            CompletionOrigin::CurrentFile,
+        )
+    }
+
+    #[test]
+    fn prefixes_outrank_subsequences() {
+        assert_eq!(match_score("calculate", "cal"), Some(0));
+        assert_eq!(match_score("Calculate", "cal"), Some(1));
+        assert_eq!(match_score("calculate", "clc"), Some(3));
+        assert_eq!(match_score("calculate", "xyz"), None);
+    }
+
+    #[test]
+    fn ranking_is_locality_first_and_deterministic() {
+        let candidates = vec![
+            candidate("calculate", Bucket::Import),
+            candidate("call", Bucket::Local),
+            candidate("calculate", Bucket::Local),
+        ];
+        let (items, incomplete) = rank(candidates, "cal", TextRange::new(0, 3), 500, false);
+        assert!(!incomplete);
+        assert_eq!(items[0].label, "call");
+        assert_eq!(items[1].label, "calculate");
+        assert_eq!(items[2].label, "calculate");
+        assert!(items[0].sort_text < items[1].sort_text);
+    }
+
+    #[test]
+    fn the_item_cap_marks_the_result_incomplete() {
+        let candidates = vec![candidate("a", Bucket::Local), candidate("b", Bucket::Local)];
+        let (items, incomplete) = rank(candidates, "", TextRange::new(0, 0), 1, false);
+        assert_eq!(items.len(), 1);
+        assert!(incomplete);
+    }
+
+    #[test]
+    fn duplicates_with_the_same_scope_are_collapsed() {
+        let mut first = candidate("same", Bucket::Local);
+        first.dedupe_scope = Some("scope".to_owned());
+        let mut second = candidate("same", Bucket::Local);
+        second.dedupe_scope = Some("scope".to_owned());
+        let (items, _) = rank(vec![first, second], "", TextRange::new(0, 0), 500, false);
+        assert_eq!(items.len(), 1);
+    }
+}

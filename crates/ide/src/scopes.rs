@@ -6,7 +6,7 @@
 //! boundary, and returns plain strings. The conversion is not cached: it is a
 //! cheap walk of one scope, and the values it reads are already memoized.
 
-use seal_ide_db::{Db, RootDatabase, Visibility};
+use seal_ide_db::{Db, DeclKey, Imported, RootDatabase, Visibility};
 use seal_vfs::FileId;
 
 use crate::SymbolKind;
@@ -36,6 +36,59 @@ pub struct ScopeEntry {
     pub namespace: Namespace,
     /// Whether the declaration is private, internal, or public.
     pub visibility: Visibility,
+    /// The stable identity of the declaration, for joining it with its
+    /// semantic facts.
+    pub key: DeclKey,
+}
+
+/// What one import binding introduces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileImportKind {
+    /// A module, usable as the first segment of a path.
+    Module,
+    /// One item of a module.
+    Item,
+    /// One enum variant, imported as a value.
+    Variant,
+}
+
+/// What the local name of an import denotes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileImportTarget {
+    /// A module of another package or of this one.
+    Module {
+        /// The package that declares the module.
+        package: usize,
+        /// The module path inside that package.
+        path: Vec<String>,
+    },
+    /// One item of a module.
+    Item {
+        /// The namespace the item occupies.
+        namespace: Namespace,
+        /// The stable identity of the item.
+        key: DeclKey,
+    },
+    /// One enum variant imported as a value.
+    Variant {
+        /// The stable identity of the declaring enum.
+        enum_key: DeclKey,
+        /// The variant's declared name.
+        variant: String,
+    },
+}
+
+/// One resolved import binding of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileImport {
+    /// The local name the binding introduces.
+    pub name: String,
+    /// What the binding introduces.
+    pub kind: FileImportKind,
+    /// What the local name denotes.
+    pub target: FileImportTarget,
+    /// The visibility written on the import.
+    pub visibility: Visibility,
 }
 
 /// Builds the scope of the module `file` belongs to.
@@ -63,7 +116,62 @@ pub(crate) fn module_scope(db: &RootDatabase, file: FileId) -> Option<ModuleScop
                 kind: declaration.kind.into(),
                 namespace,
                 visibility: declaration.visibility,
+                key: DeclKey::from_item(declaration.key),
             })
             .collect(),
     })
+}
+
+/// Returns the resolved imports of `file`, in name order.
+///
+/// Returns `None` when the file is not part of the project, the package facts
+/// are unavailable, or the file has no input.
+pub(crate) fn file_imports(db: &RootDatabase, file: FileId) -> Option<Vec<FileImport>> {
+    let project = db.project()?;
+    let package = project.package_of_file(file)?;
+    let facts = db.package_facts(package)?;
+    let interner = db.symbols();
+    let imports = facts.imports(file)?;
+    Some(
+        imports
+            .bindings()
+            .iter()
+            .map(|binding| {
+                let (kind, target) = match &binding.target {
+                    Imported::Module(module) => (
+                        FileImportKind::Module,
+                        FileImportTarget::Module {
+                            package: module.package,
+                            path: module
+                                .path
+                                .segments()
+                                .iter()
+                                .map(|segment| interner.resolve(*segment).to_owned())
+                                .collect(),
+                        },
+                    ),
+                    Imported::Item { namespace, key } => (
+                        FileImportKind::Item,
+                        FileImportTarget::Item {
+                            namespace: *namespace,
+                            key: DeclKey::from_item(*key),
+                        },
+                    ),
+                    Imported::Variant { enum_key, variant } => (
+                        FileImportKind::Variant,
+                        FileImportTarget::Variant {
+                            enum_key: DeclKey::from_item(*enum_key),
+                            variant: interner.resolve(*variant).to_owned(),
+                        },
+                    ),
+                };
+                FileImport {
+                    name: interner.resolve(binding.name).to_owned(),
+                    kind,
+                    target,
+                    visibility: binding.visibility,
+                }
+            })
+            .collect(),
+    )
 }

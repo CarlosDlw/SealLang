@@ -87,6 +87,32 @@
           "scope": "window",
           "description": "Maximum number of diagnostics published for one file."
         },
+        "seal.completion.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Offers Seal completion for names, keywords, snippets, and builtins."
+        },
+        "seal.completion.autoImport": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Adds the import edit for a name declared in another module."
+        },
+        "seal.completion.snippets": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Offers structural snippets when the client supports snippet insertion."
+        },
+        "seal.completion.maxItems": {
+          "type": "number",
+          "default": 500,
+          "minimum": 50,
+          "maximum": 2000,
+          "scope": "window",
+          "description": "Maximum number of completion items returned for one request."
+        },
         "seal.inlayHints.enable": {
           "type": "boolean",
           "default": true,

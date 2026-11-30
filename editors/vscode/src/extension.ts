@@ -113,7 +113,12 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     traceOutputChannel: traceOutput,
     initializationOptions: configurationOptions(),
     synchronize: {
-      configurationSection: ['seal.diagnostics', 'seal.check', 'seal.inlayHints'],
+      configurationSection: [
+        'seal.diagnostics',
+        'seal.check',
+        'seal.inlayHints',
+        'seal.completion',
+      ],
       fileEvents: fileWatchers,
     },
   };
@@ -288,6 +293,7 @@ function configurationOptions(): unknown {
   const diagnostics = vscode.workspace.getConfiguration('seal.diagnostics');
   const check = vscode.workspace.getConfiguration('seal.check');
   const inlayHints = vscode.workspace.getConfiguration('seal.inlayHints');
+  const completion = vscode.workspace.getConfiguration('seal.completion');
   return {
     seal: {
       hoverActions: true,
@@ -308,6 +314,12 @@ function configurationOptions(): unknown {
         parameterHints: inlayHints.get<boolean>('parameterHints', true),
         genericHints: inlayHints.get<boolean>('genericHints', true),
         returnTypeHints: inlayHints.get<boolean>('returnTypeHints', true),
+      },
+      completion: {
+        enable: completion.get<boolean>('enable', true),
+        autoImport: completion.get<boolean>('autoImport', true),
+        snippets: completion.get<boolean>('snippets', true),
+        maxItems: completion.get<number>('maxItems', 500),
       },
     },
   };

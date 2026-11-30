@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 
 use seal_ast::{
-    Ast, BlockId, ExprId, ExprKind, ForSource, ItemKind, PatternId, PatternKind, StmtKind,
+    Ast, BlockId, ExprId, ExprKind, ForSource, ItemKind, PatternId, PatternKind, StmtKind, TypeId,
     VariantPatternFields,
 };
 use seal_ide_db::{Namespace, RootDatabase};
@@ -50,11 +50,41 @@ pub(crate) struct LocalRole {
     pub(crate) modifiers: TokenModifiers,
 }
 
+/// One binding visible at an offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VisibleBinding {
+    /// The declared name.
+    pub(crate) name: String,
+    /// What the name denotes.
+    pub(crate) kind: SemanticTokenKind,
+    /// Whether the binding can be reassigned.
+    pub(crate) mutable: bool,
+    /// The nesting depth, where a larger value is a more local scope.
+    pub(crate) depth: usize,
+    /// The start of the binding's name.
+    pub(crate) declaration_start: u32,
+    /// The type written on the declaration, when there is one.
+    pub(crate) declared_type: Option<String>,
+}
+
+/// One binding recorded for the visibility query.
+struct CollectedBinding {
+    name: Symbol,
+    kind: SemanticTokenKind,
+    mutable: bool,
+    depth: usize,
+    visible_from: u32,
+    visible_to: u32,
+    declaration_start: u32,
+    declared_type: Option<TypeId>,
+}
+
 /// The local bindings and uses of one file, keyed by the start of the name.
 #[derive(Default)]
 pub(crate) struct LocalScopes {
     definitions: HashMap<u32, LocalRole>,
     uses: HashMap<u32, LocalRole>,
+    visible: Vec<CollectedBinding>,
 }
 
 impl LocalScopes {
@@ -67,6 +97,7 @@ impl LocalScopes {
             scopes: Vec::new(),
             definitions: HashMap::new(),
             uses: HashMap::new(),
+            visible: Vec::new(),
         };
         for id in ast.program().items() {
             builder.item(*id);
@@ -74,7 +105,52 @@ impl LocalScopes {
         Self {
             definitions: builder.definitions,
             uses: builder.uses,
+            visible: builder.visible,
         }
+    }
+
+    /// Returns the bindings visible at `offset`, innermost and latest first.
+    ///
+    /// The result resolves names through the interner and renders declared
+    /// types from `text`. A name shadowed by a more local binding appears only
+    /// once, with the binding that wins.
+    pub(crate) fn visible_at(
+        &self,
+        db: &RootDatabase,
+        ast: &Ast,
+        text: &str,
+        offset: u32,
+    ) -> Vec<VisibleBinding> {
+        let mut bindings: Vec<&CollectedBinding> = self
+            .visible
+            .iter()
+            .filter(|binding| binding.visible_from <= offset && offset < binding.visible_to)
+            .collect();
+        bindings.sort_by(|left, right| {
+            right
+                .depth
+                .cmp(&left.depth)
+                .then_with(|| right.declaration_start.cmp(&left.declaration_start))
+        });
+        let mut visible = Vec::with_capacity(bindings.len());
+        let mut seen = std::collections::HashSet::new();
+        for binding in bindings {
+            let name = db.symbol_name(binding.name);
+            if !seen.insert(name) {
+                continue;
+            }
+            visible.push(VisibleBinding {
+                name: name.to_owned(),
+                kind: binding.kind,
+                mutable: binding.mutable,
+                depth: binding.depth,
+                declaration_start: binding.declaration_start,
+                declared_type: binding
+                    .declared_type
+                    .and_then(|id| type_text(ast, text, id)),
+            });
+        }
+        visible
     }
 
     /// Returns the role of the binding declared at `start`.
@@ -114,6 +190,8 @@ struct Binding {
     readonly: bool,
     /// Whether a use also carries the `static` modifier.
     is_static: bool,
+    /// The index in `Builder::visible`, for closing the binding's scope.
+    visible: usize,
 }
 
 /// Builds [`LocalScopes`] by walking the tree in source order.
@@ -124,6 +202,7 @@ struct Builder<'a> {
     scopes: Vec<Vec<Binding>>,
     definitions: HashMap<u32, LocalRole>,
     uses: HashMap<u32, LocalRole>,
+    visible: Vec<CollectedBinding>,
 }
 
 impl Builder<'_> {
@@ -131,8 +210,14 @@ impl Builder<'_> {
         self.scopes.push(Vec::new());
     }
 
-    fn pop_scope(&mut self) {
-        self.scopes.pop();
+    /// Pops the current scope and closes every binding in it at `end`.
+    fn pop_scope(&mut self, end: u32) {
+        let Some(scope) = self.scopes.pop() else {
+            return;
+        };
+        for binding in scope {
+            self.visible[binding.visible].visible_to = end;
+        }
     }
 
     /// Adds a binding to the current scope and records its definition.
@@ -140,6 +225,7 @@ impl Builder<'_> {
     /// `definition` is `false` for function parameters, whose names the
     /// declaration pass already classifies, and `true` for names introduced by
     /// a body statement or pattern.
+    #[allow(clippy::too_many_arguments)]
     fn bind(
         &mut self,
         name: Symbol,
@@ -148,10 +234,23 @@ impl Builder<'_> {
         kind: SemanticTokenKind,
         modifiers: TokenModifiers,
         definition: bool,
+        visible_from: u32,
+        declared_type: Option<TypeId>,
     ) {
         if !ctx.is_root() {
             return;
         }
+        let visible = self.visible.len();
+        self.visible.push(CollectedBinding {
+            name,
+            kind,
+            mutable: !modifiers.contains(TokenModifiers::READONLY),
+            depth: self.scopes.len(),
+            visible_from,
+            visible_to: u32::MAX,
+            declaration_start: span.lo().to_u32(),
+            declared_type,
+        });
         self.scopes
             .last_mut()
             .expect("every name is bound inside a scope")
@@ -160,6 +259,7 @@ impl Builder<'_> {
                 kind,
                 readonly: modifiers.contains(TokenModifiers::READONLY),
                 is_static: modifiers.contains(TokenModifiers::STATIC),
+                visible,
             });
         if definition {
             self.definitions.insert(
@@ -208,15 +308,17 @@ impl Builder<'_> {
             ItemKind::Func(function) => {
                 self.push_scope();
                 self.params(&function.params);
+                let end = self.ast.block(function.body).span.hi().to_u32();
                 self.block(function.body);
-                self.pop_scope();
+                self.pop_scope(end);
             }
             ItemKind::TraitMethod(method) => {
                 if let Some(body) = method.body {
                     self.push_scope();
                     self.params(&method.params);
+                    let end = self.ast.block(body).span.hi().to_u32();
                     self.block(body);
-                    self.pop_scope();
+                    self.pop_scope(end);
                 }
             }
             ItemKind::Const(constant) => self.expr(constant.init),
@@ -268,6 +370,8 @@ impl Builder<'_> {
                 SemanticTokenKind::Parameter,
                 TokenModifiers::READONLY,
                 false,
+                parameter.name_span.hi().to_u32(),
+                Some(parameter.ty),
             );
         }
     }
@@ -281,7 +385,8 @@ impl Builder<'_> {
         if let Some(tail) = block.tail {
             self.expr(tail);
         }
-        self.pop_scope();
+        let end = block.span.hi().to_u32();
+        self.pop_scope(end);
     }
 
     fn stmt(&mut self, id: seal_ast::StmtId) {
@@ -291,6 +396,11 @@ impl Builder<'_> {
                 if let Some(init) = binding.init {
                     self.expr(init);
                 }
+                let visible_from = binding
+                    .init
+                    .map_or(binding.name_span.hi().to_u32(), |init| {
+                        self.ast.expr(init).span.hi().to_u32()
+                    });
                 self.bind(
                     binding.name,
                     binding.name_span,
@@ -298,6 +408,8 @@ impl Builder<'_> {
                     SemanticTokenKind::Variable,
                     immutability(binding.mutable),
                     true,
+                    visible_from,
+                    binding.ty,
                 );
             }
             StmtKind::Const(constant) => {
@@ -309,6 +421,8 @@ impl Builder<'_> {
                     SemanticTokenKind::Variable,
                     TokenModifiers::READONLY,
                     true,
+                    self.ast.expr(constant.init).span.hi().to_u32(),
+                    Some(constant.ty),
                 );
             }
             StmtKind::Static(stat) => {
@@ -320,6 +434,8 @@ impl Builder<'_> {
                     SemanticTokenKind::Variable,
                     immutability(stat.mutable) | TokenModifiers::STATIC,
                     true,
+                    self.ast.expr(stat.init).span.hi().to_u32(),
+                    Some(stat.ty),
                 );
             }
             StmtKind::Return(value) => {
@@ -339,8 +455,9 @@ impl Builder<'_> {
                 self.expr(*scrutinee);
                 self.push_scope();
                 self.pattern(*pattern);
+                let end = self.ast.block(*body).span.hi().to_u32();
                 self.block(*body);
-                self.pop_scope();
+                self.pop_scope(end);
             }
             StmtKind::For {
                 pattern,
@@ -356,8 +473,9 @@ impl Builder<'_> {
                 }
                 self.push_scope();
                 self.pattern(*pattern);
+                let end = self.ast.block(*body).span.hi().to_u32();
                 self.block(*body);
-                self.pop_scope();
+                self.pop_scope(end);
             }
             StmtKind::Expr(expression) => self.expr(*expression),
             StmtKind::Break | StmtKind::Continue | StmtKind::Error => {}
@@ -439,10 +557,13 @@ impl Builder<'_> {
                         SemanticTokenKind::Parameter,
                         TokenModifiers::READONLY,
                         true,
+                        parameter.name_span.hi().to_u32(),
+                        parameter.ty,
                     );
                 }
                 self.expr(*body);
-                self.pop_scope();
+                let end = expression.span.hi().to_u32();
+                self.pop_scope(end);
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(*scrutinee);
@@ -453,7 +574,8 @@ impl Builder<'_> {
                         self.expr(guard);
                     }
                     self.expr(arm.body);
-                    self.pop_scope();
+                    let end = arm.span.hi().to_u32();
+                    self.pop_scope(end);
                 }
             }
             ExprKind::Block(block) | ExprKind::Unsafe(block) => self.block(*block),
@@ -477,8 +599,9 @@ impl Builder<'_> {
                 self.expr(*scrutinee);
                 self.push_scope();
                 self.pattern(*pattern);
+                let end = self.ast.block(*then_branch).span.hi().to_u32();
                 self.block(*then_branch);
-                self.pop_scope();
+                self.pop_scope(end);
                 if let Some(else_branch) = else_branch {
                     self.block(*else_branch);
                 }
@@ -507,6 +630,8 @@ impl Builder<'_> {
                     SemanticTokenKind::Variable,
                     TokenModifiers::READONLY,
                     true,
+                    pattern.span.hi().to_u32(),
+                    None,
                 );
                 if let Some(subpattern) = subpattern {
                     self.pattern(*subpattern);
@@ -526,6 +651,8 @@ impl Builder<'_> {
                         SemanticTokenKind::Variable,
                         TokenModifiers::READONLY,
                         true,
+                        pattern.span.hi().to_u32(),
+                        None,
                     );
                 }
                 self.pattern_fields(fields);
@@ -580,5 +707,103 @@ impl Builder<'_> {
             resolve::resolve_reference(self.db, self.file, name, &[Namespace::Value]),
             Some(Reference::Variant { .. })
         )
+    }
+}
+
+/// Renders the declared type written at `id`.
+fn type_text(ast: &Ast, text: &str, id: TypeId) -> Option<String> {
+    let span = ast.ty(id).span;
+    let rendered = text.get(span.lo().to_usize()..span.hi().to_usize())?.trim();
+    (!rendered.is_empty()).then(|| rendered.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use seal_ide_db::RootDatabase;
+    use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
+
+    use super::LocalScopes;
+
+    fn fixture(source: &str) -> (RootDatabase, FileId) {
+        let mut db = RootDatabase::new();
+        let path = VfsPath::parse("/ws/main.sl").expect("path");
+        let mut batch = ChangeBatch::new();
+        batch.push(Change::SetOverlay {
+            path: path.clone(),
+            text: Arc::from(source),
+            version: 1,
+        });
+        let change = Vfs::new().apply(&batch);
+        let file = change.vfs.file_id(&path).expect("the path is registered");
+        db.set_file_text(file, Arc::from(source));
+        (db, file)
+    }
+
+    fn names(source: &str, offset: usize) -> Vec<String> {
+        let (db, file) = fixture(source);
+        let parse = db.parse(file).expect("parse");
+        let scopes = LocalScopes::collect(&db, file, &parse.ast);
+        scopes
+            .visible_at(&db, &parse.ast, source, offset as u32)
+            .into_iter()
+            .map(|binding| binding.name)
+            .collect()
+    }
+
+    #[test]
+    fn the_latest_binding_wins_shadowing() {
+        let source =
+            "func main() {\n  let value: i32 = 1;\n  let value: bool = true;\n  value\n}\n";
+        let offset = source.rfind("value").expect("the use");
+        let (db, file) = fixture(source);
+        let parse = db.parse(file).expect("parse");
+        let scopes = LocalScopes::collect(&db, file, &parse.ast);
+        let visible = scopes.visible_at(&db, &parse.ast, source, offset as u32);
+        assert_eq!(
+            visible
+                .iter()
+                .filter(|binding| binding.name == "value")
+                .count(),
+            1,
+            "the inner binding hides the outer one: {visible:?}"
+        );
+        assert_eq!(
+            visible
+                .iter()
+                .find(|binding| binding.name == "value")
+                .and_then(|binding| binding.declared_type.as_deref()),
+            Some("bool")
+        );
+    }
+
+    #[test]
+    fn a_block_binding_is_not_visible_after_the_block() {
+        let source = "func main() {\n  {\n    let inner = 1;\n  }\n  \n}\n";
+        let offset = source.rfind("  \n}").expect("the block end") + 2;
+        assert!(!names(source, offset).iter().any(|name| name == "inner"));
+    }
+
+    #[test]
+    fn a_binding_is_not_visible_in_its_initializer() {
+        let source = "func main() {\n  let value = ;\n}\n";
+        let offset = source.find(" = ;").expect("the initializer") + 3;
+        assert!(!names(source, offset).iter().any(|name| name == "value"));
+    }
+
+    #[test]
+    fn a_parameter_is_visible_with_its_declared_type() {
+        let source = "func main(value: i32) {\n  \n}\n";
+        let offset = source.rfind("  \n}").expect("the body end") + 2;
+        let (db, file) = fixture(source);
+        let parse = db.parse(file).expect("parse");
+        let scopes = LocalScopes::collect(&db, file, &parse.ast);
+        let visible = scopes.visible_at(&db, &parse.ast, source, offset as u32);
+        let parameter = visible
+            .iter()
+            .find(|binding| binding.name == "value")
+            .expect("the parameter is visible");
+        assert_eq!(parameter.declared_type.as_deref(), Some("i32"));
     }
 }

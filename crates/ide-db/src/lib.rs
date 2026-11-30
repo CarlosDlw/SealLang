@@ -91,6 +91,7 @@ pub use diagnostic::{
 pub use parse::Parse;
 pub use project::{Dependency, Package, PackageFile, Prelude, Project, ProjectError};
 pub use seal_def::{DefKind, Deprecation, Visibility};
+pub use seal_hir::ModulePath;
 pub use seal_version::Edition;
 pub use semantic::{
     CallExpansionFacts, CallFacts, DeclKey, DeclKind, Declaration, DeprecationFacts, Dispatch,

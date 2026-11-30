@@ -2054,6 +2054,7 @@ dependencies = [
  "seal-lexer",
  "seal-span",
  "seal-symbol",
+ "seal-unicode",
  "seal-vfs",
  "seal-workspace",
 ]

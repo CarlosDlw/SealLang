@@ -3619,3 +3619,301 @@ fn watched_batches_of_one_hundred_files_are_measured() {
     performance_stats("watched batch, 100 files", &mut samples, None);
     finish(&mut client, next);
 }
+
+fn request_completion(client: &mut Client, id: i64, uri: &str, line: u32, character: u32) -> Value {
+    client.request(
+        id,
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character},
+        }),
+    )
+}
+
+fn completion_labels(response: &Value) -> Vec<&str> {
+    response["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("completion answers a list: {response}"))
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect()
+}
+
+#[test]
+fn completion_is_advertised_with_trigger_characters() {
+    let scratch = Scratch::new("completion-capabilities");
+    scratch.file("main.sl", "func main() {}\n");
+    let mut client = Client::start();
+    let initialize = client.initialize_at(1, &scratch.uri());
+    let completion = &initialize["result"]["capabilities"]["completionProvider"];
+    assert_eq!(completion["resolveProvider"], json!(false), "{initialize}");
+    assert_eq!(
+        completion["triggerCharacters"],
+        json!([".", ":", "@"]),
+        "{initialize}"
+    );
+    finish(&mut client, 2);
+}
+
+#[test]
+fn completion_returns_ranked_items_with_edits_and_snippets() {
+    let scratch = Scratch::new("completion-items");
+    let source = "func helper() -> i32 { 1 }\nfunc main() {\n  let local = 1;\n  \n}\n";
+    scratch.file("main.sl", source);
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {
+                "completion": {
+                    "completionItem": {
+                        "snippetSupport": true,
+                        "labelDetailsSupport": true,
+                        "documentationFormat": ["markdown"]
+                    }
+                }
+            }
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let response = request_completion(&mut client, 2, &main_uri, 3, 2);
+    let labels = completion_labels(&response);
+    assert!(labels.contains(&"local"), "{response}");
+    assert!(labels.contains(&"helper"), "{response}");
+    assert!(labels.contains(&"len"), "{response}");
+    assert!(labels.contains(&"if"), "{response}");
+    let items = response["result"]["items"].as_array().expect("items");
+    let local = items
+        .iter()
+        .find(|item| item["label"] == "local")
+        .expect("the local is offered");
+    assert_eq!(local["kind"], json!(6), "the local is a variable: {local}");
+    assert_eq!(
+        local["textEdit"]["range"],
+        json!({
+            "start": {"line": 3, "character": 2},
+            "end": {"line": 3, "character": 2},
+        }),
+        "{local}"
+    );
+    assert_eq!(local["textEdit"]["newText"], "local");
+    let helper = items
+        .iter()
+        .find(|item| item["label"] == "helper")
+        .expect("the module function is offered");
+    assert!(
+        local["sortText"].as_str().unwrap_or("") < helper["sortText"].as_str().unwrap_or(""),
+        "the local ranks before the module function: {local} / {helper}"
+    );
+    assert_eq!(helper["labelDetails"]["description"], "root", "{helper}");
+    assert!(helper.get("detail").is_none_or(Value::is_null), "{helper}");
+    let snippet = items
+        .iter()
+        .find(|item| item["label"] == "match" && item["kind"] == json!(15))
+        .expect("the match snippet is offered");
+    assert_eq!(snippet["insertTextFormat"], json!(2), "{snippet}");
+    assert!(
+        snippet["textEdit"]["newText"]
+            .as_str()
+            .is_some_and(|text| text.contains("$0")),
+        "{snippet}"
+    );
+    assert_eq!(response["result"]["isIncomplete"], json!(false));
+
+    let status = client.request(3, "seal/status", json!({}));
+    let status = &status["result"]["completion"];
+    assert_eq!(status["enable"], json!(true), "{status}");
+    assert_eq!(status["snippets"], json!(true), "{status}");
+    assert_eq!(status["resolve"], json!(false), "{status}");
+    assert!(
+        status["requests"].as_u64().is_some_and(|count| count >= 1),
+        "{status}"
+    );
+    assert!(
+        status["items"].as_u64().is_some_and(|count| count > 0),
+        "{status}"
+    );
+    finish(&mut client, 4);
+}
+
+#[test]
+fn a_client_without_snippet_support_gets_plain_text_items() {
+    let scratch = Scratch::new("completion-plain");
+    scratch.file("main.sl", "func main() {\n  \n}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({"general": {"positionEncodings": ["utf-8"]}}),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    let response = request_completion(&mut client, 2, &main_uri, 1, 2);
+    let items = response["result"]["items"].as_array().expect("items");
+    assert!(
+        items
+            .iter()
+            .all(|item| item["insertTextFormat"] != json!(2)),
+        "no item is a snippet: {response}"
+    );
+    assert!(
+        items.iter().all(|item| item["kind"] != json!(15)),
+        "no snippet item is offered: {response}"
+    );
+    finish(&mut client, 3);
+}
+
+#[test]
+fn a_client_without_label_details_gets_the_description_folded_into_detail() {
+    let scratch = Scratch::new("completion-labels");
+    scratch.file("main.sl", "func helper() {}\nfunc main() {\n  \n}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({"general": {"positionEncodings": ["utf-8"]}}),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    let response = request_completion(&mut client, 2, &main_uri, 2, 2);
+    let helper = response["result"]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["label"] == "helper")
+        .expect("the module function is offered");
+    assert_eq!(helper["detail"], "root", "{helper}");
+    assert!(
+        helper.get("labelDetails").is_none_or(Value::is_null),
+        "{helper}"
+    );
+    finish(&mut client, 3);
+}
+
+#[test]
+fn completion_ranges_use_the_negotiated_encoding() {
+    let scratch = Scratch::new("completion-encoding");
+    let line = "  let crab = \"🦀\"; hel";
+    let source = format!("func helper() {{}}\nfunc main() {{\n{line}\n}}\n");
+    scratch.file("main.sl", &source);
+    let main_uri = file_uri(&scratch, "main.sl");
+    let utf8 = line.find("hel").expect("the prefix") as u32;
+    let utf16 = line[..utf8 as usize].encode_utf16().count() as u32;
+
+    for (encoding, character) in [("utf-8", utf8), ("utf-16", utf16)] {
+        let mut client = Client::start();
+        client.initialize_with_capabilities(
+            1,
+            &scratch.uri(),
+            json!({"general": {"positionEncodings": [encoding]}}),
+            json!(null),
+        );
+        client.notify("initialized", json!({}));
+        wait_for_sweep(&mut client);
+        let response = request_completion(&mut client, 2, &main_uri, 2, character + 3);
+        let helper = response["result"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["label"] == "helper")
+            .expect("the module function is offered");
+        assert_eq!(
+            helper["textEdit"]["range"]["start"],
+            json!({"line": 2, "character": character}),
+            "{encoding}: {response}"
+        );
+        assert_eq!(
+            helper["textEdit"]["range"]["end"],
+            json!({"line": 2, "character": character + 3}),
+            "{encoding}: {response}"
+        );
+        finish(&mut client, 3);
+    }
+}
+
+#[test]
+fn completion_answers_an_empty_list_for_an_unknown_document() {
+    let scratch = Scratch::new("completion-unknown");
+    scratch.file("main.sl", "func main() {}\n");
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    for uri in [
+        "untitled:main.sl".to_owned(),
+        file_uri(&scratch, "missing.sl"),
+    ] {
+        let response = request_completion(&mut client, 2, &uri, 0, 0);
+        assert_eq!(response["result"]["items"], json!([]), "{uri}: {response}");
+        assert_eq!(response["result"]["isIncomplete"], json!(false));
+    }
+    finish(&mut client, 3);
+}
+
+#[test]
+fn completion_can_be_disabled_by_configuration() {
+    let scratch = Scratch::new("completion-disabled");
+    scratch.file("main.sl", "func main() {\n  \n}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"completion": {"enable": false, "maxItems": 50}}}),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    let response = request_completion(&mut client, 2, &main_uri, 1, 2);
+    assert_eq!(response["result"]["items"], json!([]), "{response}");
+    assert_eq!(response["result"]["isIncomplete"], json!(false));
+    let status = client.request(3, "seal/status", json!({}));
+    assert_eq!(status["result"]["completion"]["enable"], json!(false));
+    assert_eq!(status["result"]["completion"]["maxItems"], json!(50));
+    finish(&mut client, 4);
+}
+
+#[test]
+fn completion_clamps_a_position_outside_the_document() {
+    let scratch = Scratch::new("completion-position");
+    scratch.file("main.sl", "func main() {}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    let response = client.request(
+        2,
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": {"line": 99, "character": 0},
+        }),
+    );
+    let range = &response["result"]["items"][0]["textEdit"]["range"];
+    assert_eq!(
+        range["start"],
+        json!({"line": 1, "character": 0}),
+        "{response}"
+    );
+    assert_eq!(
+        range["end"],
+        json!({"line": 1, "character": 0}),
+        "{response}"
+    );
+    finish(&mut client, 3);
+}

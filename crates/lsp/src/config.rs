@@ -26,6 +26,12 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+/// The default completion item cap.
+pub(crate) const DEFAULT_COMPLETION_MAX_ITEMS: usize = 500;
+/// The smallest accepted completion item cap.
+pub(crate) const MIN_COMPLETION_MAX_ITEMS: usize = 50;
+/// The largest accepted completion item cap.
+pub(crate) const MAX_COMPLETION_MAX_ITEMS: usize = 2_000;
 /// The default cap on published diagnostics per file.
 pub(crate) const DEFAULT_MAX_PER_FILE: usize = 500;
 /// The largest accepted per-file cap.
@@ -130,6 +136,30 @@ impl Default for InlayHintsConfig {
     }
 }
 
+/// The completion section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CompletionConfig {
+    /// Whether completion runs at all.
+    pub(crate) enable: bool,
+    /// Whether names from other modules may add an import edit.
+    pub(crate) auto_import: bool,
+    /// Whether structural snippets are offered.
+    pub(crate) snippets: bool,
+    /// The maximum number of items one response carries.
+    pub(crate) max_items: usize,
+}
+
+impl Default for CompletionConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            auto_import: true,
+            snippets: true,
+            max_items: DEFAULT_COMPLETION_MAX_ITEMS,
+        }
+    }
+}
+
 /// The complete server configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Config {
@@ -139,6 +169,8 @@ pub(crate) struct Config {
     pub(crate) check: CheckConfig,
     /// The inlay-hint configuration.
     pub(crate) inlay_hints: InlayHintsConfig,
+    /// The completion configuration.
+    pub(crate) completion: CompletionConfig,
 }
 
 impl Config {
@@ -186,6 +218,9 @@ impl Config {
         }
         if let Some(inlay_hints) = inlay_hints_section(section, warnings) {
             apply_inlay_hints(inlay_hints, &mut self.inlay_hints, warnings);
+        }
+        if let Some(completion) = completion_section(section, warnings) {
+            apply_completion(completion, &mut self.completion, warnings);
         }
     }
 }
@@ -246,6 +281,22 @@ fn check_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Option<&
     }
 }
 
+/// Returns the `completion` section.
+fn completion_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Option<&'a Value> {
+    let object = section.as_object()?;
+    match object.get("completion") {
+        Some(completion) => {
+            if completion.is_object() {
+                Some(completion)
+            } else {
+                warnings.push("seal.completion must be an object; keeping the defaults".to_owned());
+                None
+            }
+        }
+        None => None,
+    }
+}
+
 /// Returns the `inlayHints` section.
 fn inlay_hints_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Option<&'a Value> {
     let object = section.as_object()?;
@@ -260,6 +311,43 @@ fn inlay_hints_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Op
         }
         None => None,
     }
+}
+
+fn apply_completion(section: &Value, target: &mut CompletionConfig, warnings: &mut Vec<String>) {
+    for (key, field) in [
+        ("enable", &mut target.enable),
+        ("autoImport", &mut target.auto_import),
+        ("snippets", &mut target.snippets),
+    ] {
+        let Some(value) = section.get(key) else {
+            continue;
+        };
+        match value.as_bool() {
+            Some(value) => *field = value,
+            None => warnings.push(format!(
+                "seal.completion.{key} must be a boolean; keeping {}",
+                *field
+            )),
+        }
+    }
+    let Some(value) = section.get("maxItems") else {
+        return;
+    };
+    let Some(number) = value.as_u64() else {
+        warnings.push(format!(
+            "seal.completion.maxItems must be an integer; keeping {}",
+            target.max_items
+        ));
+        return;
+    };
+    if !(MIN_COMPLETION_MAX_ITEMS as u64..=MAX_COMPLETION_MAX_ITEMS as u64).contains(&number) {
+        warnings.push(format!(
+            "seal.completion.maxItems must be between {MIN_COMPLETION_MAX_ITEMS} and {MAX_COMPLETION_MAX_ITEMS}; keeping {}",
+            target.max_items
+        ));
+        return;
+    }
+    target.max_items = number as usize;
 }
 
 fn apply_check(section: &Value, target: &mut CheckConfig, warnings: &mut Vec<String>) {
@@ -381,8 +469,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        CheckConfig, CheckMode, Config, DEFAULT_CHECK_TIMEOUT, DEFAULT_MAX_PER_FILE,
-        DiagnosticsConfig, InlayHintsConfig,
+        CheckConfig, CheckMode, CompletionConfig, Config, DEFAULT_CHECK_TIMEOUT,
+        DEFAULT_COMPLETION_MAX_ITEMS, DEFAULT_MAX_PER_FILE, DiagnosticsConfig, InlayHintsConfig,
     };
 
     #[test]
@@ -401,6 +489,11 @@ mod tests {
         assert!(config.inlay_hints.parameter_hints);
         assert!(config.inlay_hints.generic_hints);
         assert!(config.inlay_hints.return_type_hints);
+        assert_eq!(config.completion, CompletionConfig::default());
+        assert!(config.completion.enable);
+        assert!(config.completion.auto_import);
+        assert!(config.completion.snippets);
+        assert_eq!(config.completion.max_items, DEFAULT_COMPLETION_MAX_ITEMS);
     }
 
     #[test]
@@ -581,6 +674,64 @@ mod tests {
     }
 
     #[test]
+    fn completion_settings_are_parsed_independently() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({
+            "seal": {"completion": {
+                "enable": false,
+                "autoImport": false,
+                "snippets": false,
+                "maxItems": 250,
+            }}
+        }));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.completion,
+            CompletionConfig {
+                enable: false,
+                auto_import: false,
+                snippets: false,
+                max_items: 250,
+            }
+        );
+        let warnings = config.apply_settings(&json!({
+            "seal": {"completion": {"snippets": true}}
+        }));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.completion.snippets);
+        assert!(!config.completion.enable);
+    }
+
+    #[test]
+    fn invalid_completion_settings_warn_and_keep_previous_values() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({
+            "seal": {"completion": {
+                "enable": "yes",
+                "autoImport": 1,
+                "snippets": null,
+                "maxItems": 0,
+            }}
+        }));
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert_eq!(config.completion, CompletionConfig::default());
+
+        let warnings = config.apply_settings(&json!({
+            "seal": {"completion": {"maxItems": 10_000}}
+        }));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(config.completion.max_items, DEFAULT_COMPLETION_MAX_ITEMS);
+    }
+
+    #[test]
+    fn a_non_object_completion_section_is_reported() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({"seal": {"completion": true}}));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(config.completion, CompletionConfig::default());
+    }
+
+    #[test]
     fn the_extension_defaults_match_the_server_defaults() {
         let manifest = std::fs::read_to_string(format!(
             "{}/../../editors/vscode/package.json",
@@ -596,11 +747,25 @@ mod tests {
             "seal.inlayHints.parameterHints",
             "seal.inlayHints.genericHints",
             "seal.inlayHints.returnTypeHints",
+            "seal.completion.enable",
+            "seal.completion.autoImport",
+            "seal.completion.snippets",
         ] {
             assert_eq!(properties[key]["type"], "boolean", "{key} is a boolean");
             assert_eq!(properties[key]["default"], true, "{key} defaults to true");
         }
         assert!(InlayHintsConfig::default().enable);
+        assert_eq!(properties["seal.completion.maxItems"]["type"], "number");
+        assert_eq!(
+            properties["seal.completion.maxItems"]["default"],
+            DEFAULT_COMPLETION_MAX_ITEMS
+        );
+        assert_eq!(properties["seal.completion.maxItems"]["minimum"], 50);
+        assert_eq!(properties["seal.completion.maxItems"]["maximum"], 2_000);
+        assert_eq!(
+            CompletionConfig::default().max_items,
+            DEFAULT_COMPLETION_MAX_ITEMS
+        );
     }
 
     #[test]

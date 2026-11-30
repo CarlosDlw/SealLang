@@ -21,7 +21,7 @@ use seal_vfs::FileId;
 pub use seal_hir::Namespace;
 
 /// The stable identity of one top-level declaration inside one file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemKey {
     /// The file that declares the item.
     pub file: FileId,

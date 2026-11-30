@@ -215,6 +215,42 @@ fn the_editor_exposes_all_inlay_hint_settings_with_true_defaults() {
 }
 
 #[test]
+fn the_editor_exposes_the_completion_settings() {
+    let package: serde_json::Value =
+        serde_json::from_str(&read("package.json")).expect("the manifest is valid JSON");
+    let properties = &package["contributes"]["configuration"]["properties"];
+    for key in [
+        "seal.completion.enable",
+        "seal.completion.autoImport",
+        "seal.completion.snippets",
+    ] {
+        assert_eq!(properties[key]["type"], "boolean", "{key} is a boolean");
+        assert_eq!(properties[key]["default"], true, "{key} defaults to true");
+        assert_eq!(properties[key]["scope"], "window", "{key} is window scoped");
+    }
+    assert_eq!(properties["seal.completion.maxItems"]["type"], "number");
+    assert_eq!(properties["seal.completion.maxItems"]["default"], 500);
+    assert_eq!(properties["seal.completion.maxItems"]["minimum"], 50);
+    assert_eq!(properties["seal.completion.maxItems"]["maximum"], 2000);
+
+    let extension = read("src/extension.ts");
+    assert!(
+        extension.contains("'seal.completion'"),
+        "the client synchronizes the completion section"
+    );
+    for key in ["enable", "autoImport", "snippets"] {
+        assert!(
+            extension.contains(&format!("completion.get<boolean>('{key}', true)")),
+            "the client reads the `{key}` default"
+        );
+    }
+    assert!(
+        extension.contains("completion.get<number>('maxItems', 500)"),
+        "the client reads the maxItems default"
+    );
+}
+
+#[test]
 fn the_grammar_does_not_claim_proc_macros() {
     let grammar = grammar().to_lowercase();
     assert!(

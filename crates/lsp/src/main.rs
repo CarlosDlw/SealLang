@@ -16,6 +16,7 @@
 mod args;
 mod capabilities;
 mod checker;
+mod completion;
 mod config;
 mod convert;
 mod inlay_hints;

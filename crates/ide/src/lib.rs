@@ -48,6 +48,7 @@
 
 mod analysis;
 mod cancel;
+mod completion;
 mod diagnostics;
 mod folding;
 mod host;
@@ -66,6 +67,11 @@ mod tokens;
 
 pub use analysis::Analysis;
 pub use cancel::{Cancellable, CancellationToken, Cancelled};
+pub use completion::{
+    CANDIDATE_LIMIT, CompletionInsert, CompletionItem, CompletionKind, CompletionLabelDetail,
+    CompletionOptions, CompletionOrigin, CompletionResult, CompletionTarget, CompletionTextEdit,
+    DEFAULT_MAX_ITEMS, MAX_ITEMS,
+};
 pub use diagnostics::{
     Applicability, Diagnostic, DiagnosticTag, Expansion, RelatedDiagnostic, Severity, Suggestion,
     SuggestionEdit,
@@ -79,7 +85,9 @@ pub use hover::{
 };
 pub use inlay_hints::{InlayHint, InlayHintCategory, InlayHintKind, InlayHints};
 pub use navigation::NavigationTarget;
-pub use scopes::{ModuleScope, Namespace, ScopeEntry};
+pub use scopes::{
+    FileImport, FileImportKind, FileImportTarget, ModuleScope, Namespace, ScopeEntry,
+};
 pub use seal_ide_db::{
     Dependency, Edition, Package, PackageFile, Prelude, Project, ProjectError, Visibility,
 };

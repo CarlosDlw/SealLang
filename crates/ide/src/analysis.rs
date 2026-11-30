@@ -5,6 +5,7 @@ use seal_ide_db::{Diagnostic, Parse, RootDatabase, SemanticCacheStats};
 use seal_vfs::{FileId, TextRange, Vfs};
 use seal_workspace::Workspace;
 
+use crate::completion::{self, CompletionOptions, CompletionResult};
 use crate::folding::{self, FoldingRange};
 use crate::hover::{self, Hover};
 use crate::inlay_hints::{self, InlayHints};
@@ -368,6 +369,25 @@ impl Analysis {
             };
             self.check(cancel)?;
             inlay_hints::build(&snapshot, &text, cancel).map(Some)
+        })
+    }
+
+    /// Returns the completion items at `offset`.
+    ///
+    /// A suppressed context answers a complete empty list; a file outside the
+    /// project still gets syntactic names and static catalogs. The result is
+    /// `None` only when the file has no text.
+    pub fn completion(
+        &self,
+        file: FileId,
+        offset: u32,
+        options: CompletionOptions,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<CompletionResult>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            self.check(cancel)?;
+            completion::completion(&self.db, file, offset, options, cancel)
         })
     }
 

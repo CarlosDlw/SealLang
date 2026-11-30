@@ -317,6 +317,11 @@ fn imports_are_resolved_and_position_free() {
     assert_eq!(key.file, files[0]);
     assert_eq!(key.name, present);
     assert_eq!(binding.visibility, Visibility::Internal);
+    let declaration = facts
+        .declaration(*key)
+        .expect("the key names a declaration");
+    assert_eq!(declaration.kind, crate::DefKind::Function);
+    assert_eq!(declaration.visibility, Visibility::Internal);
 
     // The import table is part of the facts: removing it changes the value.
     let mut db = db;

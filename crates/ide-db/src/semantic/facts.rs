@@ -29,6 +29,7 @@ pub struct HeaderFacts {
     modules: Vec<ModuleFacts>,
     file_modules: BTreeMap<FileId, ModulePath>,
     scopes: BTreeMap<ModulePath, ModuleScope>,
+    items: BTreeMap<ItemKey, Declaration>,
     imports: BTreeMap<FileId, FileImports>,
     complete: bool,
 }
@@ -126,6 +127,7 @@ impl HeaderFacts {
             modules: Vec::new(),
             file_modules: BTreeMap::new(),
             scopes: BTreeMap::new(),
+            items: BTreeMap::new(),
             imports: BTreeMap::new(),
             complete,
         }
@@ -163,6 +165,13 @@ impl HeaderFacts {
     /// scope" stay distinguishable.
     pub fn scope(&self, module: &ModulePath) -> Option<&ModuleScope> {
         self.scopes.get(module)
+    }
+
+    /// Returns the declaration an item key names, when the package declares
+    /// it. The kind and visibility travel with the key, so a consumer can
+    /// describe an imported item without lowering the package's bodies.
+    pub fn declaration(&self, key: ItemKey) -> Option<&Declaration> {
+        self.items.get(&key)
     }
 
     /// Returns every module that declares at least one name, in path order.
@@ -253,12 +262,13 @@ pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool
         .collect();
     modules.sort_by(|left, right| left.path.cmp(&right.path));
 
-    let scopes = translate_scopes(hir, owner, &keys);
+    let (scopes, items) = translate_scopes(hir, owner, &keys);
     let imports = collect_imports(hir, owner, files, &keys);
     HeaderFacts {
         modules,
         file_modules,
         scopes,
+        items,
         imports,
         complete,
     }
@@ -307,8 +317,12 @@ fn translate_scopes(
     hir: &Hir,
     owner: PackageId,
     keys: &HashMap<DefId, ItemKey>,
-) -> BTreeMap<ModulePath, ModuleScope> {
+) -> (
+    BTreeMap<ModulePath, ModuleScope>,
+    BTreeMap<ItemKey, Declaration>,
+) {
     let mut scopes = BTreeMap::new();
+    let mut items = BTreeMap::new();
     for (module, scope) in hir.module_scopes() {
         if hir.module(module).package != owner {
             continue;
@@ -322,20 +336,18 @@ fn translate_scopes(
                     debug_assert!(false, "every scope entry receives a key");
                     continue;
                 };
-                translated.insert(
-                    namespace,
-                    name,
-                    Declaration {
-                        key,
-                        kind: data.kind,
-                        visibility: data.visibility,
-                    },
-                );
+                let declaration = Declaration {
+                    key,
+                    kind: data.kind,
+                    visibility: data.visibility,
+                };
+                translated.insert(namespace, name, declaration);
+                items.insert(key, declaration);
             }
         }
         scopes.insert(hir.module(module).path.clone(), translated);
     }
-    scopes
+    (scopes, items)
 }
 
 /// Translates the imports of the owner's files.

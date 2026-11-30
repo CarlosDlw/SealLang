@@ -5,8 +5,8 @@ Declarative language support for the Seal programming language (`.sl`).
 This extension provides:
 
 - Language server integration: diagnostics, document symbols, hover,
-  go-to-definition, go-to-declaration, go-to-type-definition, semantic
-  highlighting, and inlay hints.
+  completion, go-to-definition, go-to-declaration, go-to-type-definition,
+  semantic highlighting, and inlay hints.
 - TextMate syntax highlighting for the complete lexical and syntactic surface:
   modules and imports, visibility and configuration modifiers, functions,
   structs, enums, traits, implementations, type aliases, constants, statics,
@@ -24,8 +24,8 @@ syntax, header, HIR, and type-checking diagnostics for open documents and for
 every project file during the initial sweep. A diagnostic carries its related
 labels, notes, helps, tags, and quick fixes when the compiler provides them.
 The server answers document symbols, hover, definition, declaration, type
-definition, code actions, semantic tokens, and both push and pull diagnostic
-reports. Completion and rename are not implemented yet.
+definition, code actions, completion, semantic tokens, and both push and pull
+diagnostic reports. Rename is not implemented yet.
 
 Hover is built from a structured model in the IDE and rendered by the server.
 It shows the declaration signature and docs, the source file and defined-in
@@ -65,6 +65,37 @@ cannot supply `command:` links; only the server-generated action section can.
 Hover runs under its own 100 ms deadline and reports request, duration,
 truncation, format, rendered-action, cache-hit, deadline, and semantic-cache
 counters in `seal/status`.
+
+### Completion
+
+The server answers `textDocument/completion` with names visible at the cursor:
+locals, parameters, captures, imports, the current module, the prelude, generic
+parameters, `Self`, container declarations, builtins, keywords, and structural
+snippets. A type position offers types and primitives instead of values. A
+declaration parameter list and a struct, union, or enum body offer their own
+keywords and snippets. A local or module name suppresses a builtin with the same
+spelling, and the first ranked source wins. Broken input uses the tokens and the
+recovered tree, so an unfinished expression still offers its scope.
+
+Ranking is locality first: locals and parameters, fields and members, imports
+and module declarations, prelude names, builtins, keywords, then snippets, with
+a prefix match ahead of a case-insensitive prefix and a word-boundary
+subsequence. The server owns `sortText`, filters by `filterText`, deduplicates
+identical insertions, and caps the response at 500 items by default. The cap
+marks the answer incomplete instead of silently truncating it.
+
+Member access, paths after `::`, `use` trees, attributes, patterns, and struct
+literal fields are recognized and deliberately answer an empty list until their
+sources land. The server advertises `.`, `:`, and `@` as trigger characters and
+does not use `completionItem/resolve`.
+
+Snippets are offered only when the client advertises snippet support; otherwise
+the same items insert plain text. `seal.completion.enable` is the master switch,
+`seal.completion.autoImport` reserves the auto-import edit for names declared in
+another module, `seal.completion.snippets` controls structural snippets, and
+`seal.completion.maxItems` bounds one response between 50 and 2000 items. The
+status payload reports completion requests, the last item count and duration,
+incomplete answers, and the effective settings.
 
 ### Disk changes and project reloads
 
