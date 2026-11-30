@@ -1222,6 +1222,53 @@ mod tests {
     }
 
     #[test]
+    fn the_markdown_safety_corpus_never_emits_html_or_unsafe_links() {
+        let (vfs, file) = file("func main() {}\n");
+        let mut hover = hover_with_docs(
+            "<script>alert(1)</script>\r\n\
+             [bad](javascript:alert(1))\r\n\
+             [command](command:seal.showLocation?x)\r\n\
+             [ok](https://example.com)\r\n\
+             astral 😀 and combining e\u{301}\r\n\
+             ```\nunclosed fence\n"
+                .to_owned(),
+        );
+        hover.actions.push(HoverAction {
+            kind: HoverActionKind::Definition,
+            label: "Go to definition".to_owned(),
+            target: HoverSubject::Import,
+            file: Some(file),
+            range: TextRange::new(0, 4),
+        });
+
+        let rendered = render_hover(
+            &hover,
+            &MarkupKind::Markdown,
+            &vfs,
+            PositionEncoding::Utf8,
+            true,
+        );
+        assert!(!rendered.value.contains('<'), "{}", rendered.value);
+        assert!(!rendered.value.contains("javascript:"));
+        assert!(!rendered.value.contains("command:seal.showLocation?x"));
+        assert!(rendered.value.contains("[ok](https://example.com)"));
+        assert!(rendered.value.contains("astral 😀"));
+        assert!(!rendered.value.contains('\r'));
+        assert_eq!(
+            rendered.value.matches("```").count(),
+            2,
+            "{}",
+            rendered.value
+        );
+        assert_eq!(rendered.actions, 1);
+        assert!(
+            rendered
+                .value
+                .contains("[Go to definition](command:seal.showLocation?")
+        );
+    }
+
+    #[test]
     fn a_truncated_hover_keeps_its_action_block() {
         let (vfs, file) = file("func main() {}\n");
         let mut hover = hover_with_docs("word ".repeat(30_000));

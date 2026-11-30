@@ -29,6 +29,9 @@ const PACKAGE_CAPACITY: usize = 8;
 /// The default number of cached rendered constant values.
 const VALUE_CAPACITY: usize = 8;
 
+/// The accounted bytes all cached values may retain.
+const BYTE_CAPACITY: usize = 32 * 1024 * 1024;
+
 /// The observable size and hit count of a [`SemanticCache`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SemanticCacheStats {
@@ -105,6 +108,7 @@ impl SemanticCache {
                 state.bytes = state.bytes.saturating_sub(entry.bytes);
             }
         }
+        evict_to_byte_cap(&mut state);
     }
 
     /// Returns cached package facts and records the hit.
@@ -142,6 +146,7 @@ impl SemanticCache {
                 state.bytes = state.bytes.saturating_sub(entry.bytes);
             }
         }
+        evict_to_byte_cap(&mut state);
     }
 
     /// Returns a cached rendered value and records the hit.
@@ -185,6 +190,7 @@ impl SemanticCache {
                 state.bytes = state.bytes.saturating_sub(entry.bytes);
             }
         }
+        evict_to_byte_cap(&mut state);
     }
 
     /// Returns the current size and hit count.
@@ -198,6 +204,29 @@ impl SemanticCache {
             packages: state.package_entries.len(),
             bytes: state.bytes,
             hits: self.hits.load(Ordering::Relaxed),
+        }
+    }
+}
+
+fn evict_to_byte_cap(state: &mut State) {
+    while state.bytes > BYTE_CAPACITY {
+        if let Some(evicted) = state.files.pop_front() {
+            if let Some(entry) = state.file_entries.remove(&evicted) {
+                state.bytes = state.bytes.saturating_sub(entry.bytes);
+            }
+            continue;
+        }
+        if let Some(evicted) = state.packages.pop_front() {
+            if let Some(entry) = state.package_entries.remove(&evicted) {
+                state.bytes = state.bytes.saturating_sub(entry.bytes);
+            }
+            continue;
+        }
+        let Some(evicted) = state.value_order.pop_front() else {
+            break;
+        };
+        if let Some(entry) = state.values.remove(&evicted) {
+            state.bytes = state.bytes.saturating_sub(entry.bytes);
         }
     }
 }
@@ -334,4 +363,79 @@ fn expression_size(expression: &ExpressionFacts) -> usize {
         + expression.cast_from.as_ref().map_or(0, String::capacity)
         + expression.literal.as_ref().map_or(0, String::capacity)
         + expression.operation.as_ref().map_or(0, String::capacity)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use seal_symbol::Interner;
+    use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
+
+    use super::{BYTE_CAPACITY, FILE_CAPACITY, PACKAGE_CAPACITY, SemanticCache};
+    use crate::semantic::{DeclKey, ItemKey, PackageSemantics, SemanticSnapshot};
+
+    fn files(count: usize) -> Vec<FileId> {
+        let vfs = Vfs::new();
+        let mut batch = ChangeBatch::new();
+        let mut paths = Vec::new();
+        for index in 0..count {
+            let path = VfsPath::parse(format!("/ws/cache{index}.sl")).expect("path parses");
+            batch.push(Change::SetOverlay {
+                path: path.clone(),
+                text: Arc::from("func main() {}"),
+                version: 1,
+            });
+            paths.push(path);
+        }
+        let change = vfs.apply(&batch);
+        paths
+            .iter()
+            .map(|path| change.vfs.file_id(path).expect("the file exists"))
+            .collect()
+    }
+
+    #[test]
+    fn file_and_package_counts_evict_the_oldest() {
+        let cache = SemanticCache::new();
+        for file in files(50) {
+            cache.insert_file(file, Arc::new(SemanticSnapshot::empty()));
+        }
+        let stats = cache.stats();
+        assert_eq!(stats.files, FILE_CAPACITY, "{stats:?}");
+        assert!(stats.bytes > 0);
+
+        for package in 0..50 {
+            cache.insert_package(package, Arc::new(PackageSemantics::default()));
+        }
+        let stats = cache.stats();
+        assert_eq!(stats.packages, PACKAGE_CAPACITY, "{stats:?}");
+        assert!(stats.bytes <= BYTE_CAPACITY, "{stats:?}");
+    }
+
+    #[test]
+    fn byte_capacity_evicts_the_oldest_values() {
+        let cache = SemanticCache::new();
+        let file = files(1)[0];
+        let interner = Interner::new();
+        let keys: Vec<DeclKey> = (0..8)
+            .map(|ordinal| {
+                DeclKey::from_item(ItemKey {
+                    file,
+                    kind: seal_def::DefKind::Const,
+                    name: interner.intern(&format!("VALUE_{ordinal}")),
+                    ordinal,
+                })
+            })
+            .collect();
+        let value = "x".repeat(5 * 1024 * 1024);
+        for key in &keys {
+            cache.insert_value(file, *key, value.clone());
+        }
+        let stats = cache.stats();
+        assert!(stats.bytes <= BYTE_CAPACITY, "{stats:?}");
+        assert!(cache.value(file, keys[0]).is_none());
+        assert!(cache.value(file, keys[1]).is_none());
+        assert_eq!(cache.value(file, keys[7]), Some(value));
+    }
 }

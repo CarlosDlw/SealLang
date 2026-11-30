@@ -329,6 +329,12 @@ pub(crate) struct Lowering<'a> {
     /// twice. A call that failed or deferred is marked when its outcome is
     /// final.
     expanded_item_calls: FxHashSet<(usize, ItemId)>,
+    /// Whether any collected unit has an item-position macro call.
+    has_item_calls: bool,
+    /// Whether any collected unit has an extern item or block.
+    has_extern_items: bool,
+    /// Whether any collected unit has an implementation block.
+    has_impls: bool,
     /// The expansion each item call produced, keyed by its item. The parent
     /// chain of a nested call reads it to detect recursion.
     item_call_expansions: FxHashMap<(usize, ItemId), ItemExpansion>,
@@ -609,6 +615,9 @@ impl<'a> Lowering<'a> {
         Self {
             files,
             expanded_item_calls: FxHashSet::default(),
+            has_item_calls: false,
+            has_extern_items: false,
+            has_impls: false,
             item_call_expansions: FxHashMap::default(),
             graph,
             ast,
@@ -703,11 +712,17 @@ impl<'a> Lowering<'a> {
         self.collect_items();
         // Item calls append units before any body is lowered, so a generated
         // declaration is indistinguishable from a source one afterwards.
-        self.expand_item_calls();
+        if self.has_item_calls {
+            self.expand_item_calls();
+        }
         self.finish_generated_reexports();
-        self.collect_extern_items();
+        if self.has_extern_items {
+            self.collect_extern_items();
+        }
         self.lower_pending_defaults();
-        self.collect_impls();
+        if self.has_impls {
+            self.collect_impls();
+        }
         // Impl and method parameters are registered after the first defaults
         // pass. They cannot declare defaults, but their syntax still has to be
         // reported, so the pass runs once more for the newly queued owners.

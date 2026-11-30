@@ -5,6 +5,8 @@
 //! found by walking the arena, including fields, variants, trait methods,
 //! associated types, and implementation methods.
 
+use std::collections::HashSet;
+
 use seal_ast::{
     Ast, AttributeArg, AttributeValueKind, FieldDecl, Item, ItemKind, Literal, TypeId, VariantDecl,
     VariantFieldList, Visibility as AstVisibility,
@@ -262,17 +264,14 @@ fn find_decl_at<'a>(
             });
         }
     }
-    let top_level: Vec<seal_ast::ItemId> = ast.program().items().to_vec();
-    for item in ast.item_arena().iter() {
+    let top_level: HashSet<seal_ast::ItemId> = ast.program().items().iter().copied().collect();
+    for (id, item) in ast.item_arena().iter_enumerated() {
         let Some((kind, _, name_span)) = item_identity(item) else {
             continue;
         };
         // Top-level items were already considered, and skipping them keeps a
         // nested item's key from counting itself twice.
-        if top_level
-            .iter()
-            .any(|candidate| std::ptr::eq(ast.item(*candidate), item))
-        {
+        if top_level.contains(&id) {
             continue;
         }
         if !span_range(name_span).contains(offset) {
@@ -330,12 +329,9 @@ fn find_decl_by_key<'a>(
             });
         }
     }
-    let top_level: Vec<seal_ast::ItemId> = ast.program().items().to_vec();
-    for item in ast.item_arena().iter() {
-        if top_level
-            .iter()
-            .any(|candidate| std::ptr::eq(ast.item(*candidate), item))
-        {
+    let top_level: HashSet<seal_ast::ItemId> = ast.program().items().iter().copied().collect();
+    for (id, item) in ast.item_arena().iter_enumerated() {
+        if top_level.contains(&id) {
             continue;
         }
         let Some((kind, _, _)) = item_identity(item) else {
@@ -370,7 +366,8 @@ fn build_found(
     let package = project
         .as_ref()
         .and_then(|project| project.package_of_file(file));
-    let module_owner = package.map_or_else(String::new, |package| module_owner(db, file, package));
+    let module_owner =
+        package.map_or_else(String::new, |package| module_owner(db, &parse, package));
     let source = source_path(workspace, vfs, file);
     let owner = match &found {
         Found::Item { owner, .. } => owner.clone().unwrap_or_else(|| module_owner.clone()),
@@ -608,7 +605,7 @@ fn build_impl_hover(
     let package = project
         .as_ref()
         .and_then(|project| project.package_of_file(file));
-    let module_owner = package.map_or_else(String::new, |package| module_owner(db, file, package));
+    let module_owner = package.map_or_else(String::new, |package| module_owner(db, parse, package));
     let self_ty = span_text(text, parse.ast.ty(declaration.self_ty).span)
         .map(str::trim)
         .unwrap_or_default()
@@ -1237,24 +1234,20 @@ fn hover_at_key(
     build_found(db, workspace, vfs, key.file, text, found, selection)
 }
 
-fn module_owner(db: &RootDatabase, file: FileId, package: usize) -> String {
-    let Some(facts) = db.package_facts(package) else {
+fn module_owner(db: &RootDatabase, parse: &Parse, package: usize) -> String {
+    let path = parse.ast.program().items().iter().find_map(|id| {
+        let seal_ast::ItemKind::Module(declaration) = &parse.ast.item(*id).kind else {
+            return None;
+        };
+        Some(&declaration.path)
+    });
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
         return db
             .project()
             .and_then(|project| project.packages.get(package))
             .map_or_else(String::new, |package| package.name.clone());
     };
-    let Some(path) = facts.file_module(file) else {
-        return String::new();
-    };
-    if path.segments().is_empty() {
-        return db
-            .project()
-            .and_then(|project| project.packages.get(package))
-            .map_or_else(String::new, |package| package.name.clone());
-    }
-    path.segments()
-        .iter()
+    path.iter()
         .map(|segment| db.symbol_name(*segment))
         .collect::<Vec<_>>()
         .join("::")
@@ -1360,14 +1353,10 @@ fn member_ordinal(ast: &Ast, item: &Item, kind: MemberKind) -> u32 {
     let Some(name) = item_name(item) else {
         return 0;
     };
-    let top_level: Vec<seal_ast::ItemId> = ast.program().items().to_vec();
+    let top_level: HashSet<seal_ast::ItemId> = ast.program().items().iter().copied().collect();
     let mut ordinal = 0u32;
-    for candidate in ast.item_arena().iter() {
-        if kind == MemberKind::ImplMethod
-            && top_level
-                .iter()
-                .any(|id| std::ptr::eq(ast.item(*id), candidate))
-        {
+    for (id, candidate) in ast.item_arena().iter_enumerated() {
+        if kind == MemberKind::ImplMethod && top_level.contains(&id) {
             continue;
         }
         let Some((candidate_kind, candidate_name, _)) = item_identity(candidate) else {

@@ -120,9 +120,42 @@ impl Lowering<'_> {
     /// so a generated declaration is defined before the next round resolves the
     /// calls that follow it.
     pub(super) fn collect_items_of(&mut self, items: &[ItemRef]) {
+        // Record the passes that would find work before their scans run. The
+        // scans are cheap per item but dominate a large package when every
+        // item is a function, so a package without impls, externs, or item
+        // calls skips them entirely.
+        let mut has_structs = false;
+        let mut has_unions = false;
+        let mut has_opaque_types = false;
+        let mut has_enums = false;
+        let mut has_aliases = false;
+        let mut has_traits = false;
+        let mut has_functions = false;
+        let mut has_values = false;
+        let mut has_macros = false;
+        for item in items {
+            self.enter_unit(item.unit);
+            match &self.ast.item(item.id).kind {
+                ItemKind::Struct(_) => has_structs = true,
+                ItemKind::Union(_) => has_unions = true,
+                ItemKind::OpaqueType(_) => has_opaque_types = true,
+                ItemKind::Enum(_) => has_enums = true,
+                ItemKind::TypeAlias(_) => has_aliases = true,
+                ItemKind::Trait(_) => has_traits = true,
+                ItemKind::Func(_) => has_functions = true,
+                ItemKind::Const(_) | ItemKind::Static(_) => has_values = true,
+                ItemKind::Macro(_) => has_macros = true,
+                ItemKind::MacroCall(_) => self.has_item_calls = true,
+                ItemKind::Impl(_) => self.has_impls = true,
+                ItemKind::ExternFunc(_) | ItemKind::ExternStatic(_) | ItemKind::ExternBlock(_) => {
+                    self.has_extern_items = true;
+                }
+                _ => {}
+            }
+        }
         // `Module` and `Use` are syntax only here: the module graph already
         // consumed them, and every collection loop below skips them.
-        for item in items {
+        for item in items.iter().filter(|_| has_structs) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Struct(declaration) = &self.ast.item(item_id).kind else {
@@ -138,7 +171,7 @@ impl Lowering<'_> {
             );
         }
 
-        for item in items {
+        for item in items.iter().filter(|_| has_unions) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Union(declaration) = &self.ast.item(item_id).kind else {
@@ -154,7 +187,7 @@ impl Lowering<'_> {
             );
         }
 
-        for item in items {
+        for item in items.iter().filter(|_| has_opaque_types) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::OpaqueType(declaration) = &self.ast.item(item_id).kind else {
@@ -170,7 +203,7 @@ impl Lowering<'_> {
             );
         }
 
-        for item in items {
+        for item in items.iter().filter(|_| has_enums) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Enum(declaration) = &self.ast.item(item_id).kind else {
@@ -186,7 +219,7 @@ impl Lowering<'_> {
             );
         }
 
-        for item in items {
+        for item in items.iter().filter(|_| has_aliases) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::TypeAlias(declaration) = &self.ast.item(item_id).kind else {
@@ -202,7 +235,7 @@ impl Lowering<'_> {
             );
         }
 
-        for item in items {
+        for item in items.iter().filter(|_| has_traits) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Trait(declaration) = &self.ast.item(item_id).kind else {
@@ -218,7 +251,7 @@ impl Lowering<'_> {
             );
         }
 
-        for item in items {
+        for item in items.iter().filter(|_| has_functions) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Func(declaration) = &self.ast.item(item_id).kind else {
@@ -234,7 +267,7 @@ impl Lowering<'_> {
             );
         }
 
-        for item in items {
+        for item in items.iter().filter(|_| has_values) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let (kind, name, name_span, name_ctx, mutable, span) =
@@ -260,7 +293,7 @@ impl Lowering<'_> {
             self.collect_value(item_id, kind, name, name_span, name_ctx, mutable, span);
         }
 
-        for item in items {
+        for item in items.iter().filter(|_| has_macros) {
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Macro(declaration) = &self.ast.item(item_id).kind else {

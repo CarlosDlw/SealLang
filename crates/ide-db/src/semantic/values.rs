@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use seal_const_eval::{ConstValue, evaluate_def};
 use seal_def::{DefId, DefKind};
-use seal_diagnostics::DiagCtxt;
-use seal_hir::{Hir, lower_package_headers};
-use seal_span::SourceMap;
+use seal_diagnostics::{DiagCtxt, Level};
+use seal_hir::{ExprKind, Hir, lower_package_headers};
+use seal_span::{SourceMap, Span};
 use seal_symbol::Interner;
 use seal_ty::{CAbiProperties, FloatTy, IntTy, RefKind, TraitRef, TyCtxt, TyKind, UintTy};
 
@@ -40,11 +40,27 @@ pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) ->
         db.symbols().as_ref(),
         CAbiProperties::default(),
     );
-    let _ = recorder.take();
     let hir = headers.finish();
+    let keys = declarations_keys(&hir, &files);
+    let def = keys
+        .iter()
+        .find_map(|(def, candidate)| (*candidate == *key).then_some(*def))?;
+    if !matches!(
+        hir.definitions().get(def).kind,
+        DefKind::Const | DefKind::Static
+    ) {
+        return None;
+    }
+    let body = hir.body_id_of(def)?;
+    let target = {
+        let body = hir.body(body);
+        body.block(body.root).span
+    };
     let mut results =
         seal_typeck::check_declarations(&hir, &dcx, db.symbols().as_ref(), POINTER_WIDTH);
-    let _ = recorder.take();
+    if has_errors(&recorder.take(), target) {
+        return None;
+    }
 
     // Only value bodies and the constant functions they may call need checks
     // and MIR. Checking an ordinary body here would either do work evaluation
@@ -73,7 +89,21 @@ pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) ->
         results.merge(checked);
         bodies.push(body_id);
     }
-    let _ = recorder.take();
+    if has_errors(&recorder.take(), target) {
+        return None;
+    }
+    // MIR lowering requires every method call to have a resolved target. An
+    // incomplete package can leave a call unresolved without an error inside
+    // the value body (for example when an import is missing), so the evaluator
+    // declines instead of reaching the compiler's invariant.
+    for body_id in &bodies {
+        let body = hir.body(*body_id);
+        if body.exprs().iter_enumerated().any(|(expr, data)| {
+            matches!(data.kind, ExprKind::MethodCall { .. }) && results.method(body, expr).is_none()
+        }) {
+            return None;
+        }
+    }
     let mut mir = seal_mir::Mir::new();
     for body_id in bodies {
         mir.push_body(seal_mir::lower_body(&hir, &results, hir.body(body_id)));
@@ -81,20 +111,22 @@ pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) ->
     seal_mir::elaborate_drops(&hir, &mut mir).ok()?;
     mir.validate_with(&hir).ok()?;
 
-    let keys = declarations_keys(&hir, &files);
-    let def = keys
-        .iter()
-        .find_map(|(def, candidate)| (*candidate == *key).then_some(*def))?;
-    if !matches!(
-        hir.definitions().get(def).kind,
-        DefKind::Const | DefKind::Static
-    ) {
+    let program = evaluate_def(&hir, &mir, &dcx, db.symbols().as_ref(), POINTER_WIDTH, def);
+    if has_errors(&recorder.take(), target) {
         return None;
     }
-    let program = evaluate_def(&hir, &mir, &dcx, db.symbols().as_ref(), POINTER_WIDTH, def);
-    let _ = recorder.take();
     let value = program.value(def)?;
     Some(render(&hir, db.symbols().as_ref(), value))
+}
+
+fn has_errors(diagnostics: &[seal_diagnostics::Diagnostic], target: Span) -> bool {
+    diagnostics.iter().any(|diagnostic| {
+        matches!(diagnostic.level(), Level::Bug | Level::Fatal | Level::Error)
+            && diagnostic.labels().iter().any(|label| {
+                let span = label.span;
+                span.file() == target.file() && span.lo() >= target.lo() && span.hi() <= target.hi()
+            })
+    })
 }
 
 /// Renders one evaluated value in source syntax.

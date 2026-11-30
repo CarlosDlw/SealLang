@@ -1763,6 +1763,45 @@ mod tests {
         assert_eq!(fresh.hits, 0, "{fresh:?}");
     }
 
+    #[test]
+    fn a_cancelled_hover_returns_no_partial_model() {
+        let (host, file) = semantic_host();
+        let token = CancellationToken::new();
+        token.cancel();
+        assert_eq!(
+            host.snapshot()
+                .hover(file, offset(SEMANTIC_APP, "point.x") + 6, &token),
+            Err(Cancelled::Requested)
+        );
+    }
+
+    #[test]
+    fn a_revision_storm_keeps_the_cache_bounded_and_never_serves_stale_facts() {
+        let (mut host, file) = semantic_host();
+        for revision in 0..50u32 {
+            let ty = if revision % 2 == 0 { "u64" } else { "i32" };
+            let source = SEMANTIC_APP.replace("public x: i32", &format!("public x: {ty}"));
+            open(
+                &mut host,
+                &path("/ws/semantic.sl"),
+                &source,
+                2 + revision as i32,
+            );
+            let hover = hover_at_offset(&host, file, offset(&source, "point.x") + 6);
+            assert!(
+                hover
+                    .facts
+                    .iter()
+                    .any(|fact| matches!(fact, crate::HoverFact::Type(value) if value == ty)),
+                "{revision}: {hover:?}"
+            );
+            let stats = host.snapshot().semantic_cache_stats();
+            assert!(stats.files <= 16, "{revision}: {stats:?}");
+            assert!(stats.packages <= 8, "{revision}: {stats:?}");
+            assert!(stats.bytes > 0, "{revision}: {stats:?}");
+        }
+    }
+
     fn has_type(hover: &crate::Hover, expected: &str) -> bool {
         hover
             .facts

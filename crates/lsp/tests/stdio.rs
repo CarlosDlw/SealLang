@@ -512,6 +512,12 @@ fn hover_negotiates_plaintext_and_reports_status() {
             .is_some_and(|files| files >= 1),
         "{status}"
     );
+    assert!(
+        status["result"]["semanticCache"]["bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0),
+        "{status}"
+    );
 
     let shutdown = client.request(5, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
