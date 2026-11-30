@@ -307,7 +307,8 @@ explicitly drops values before panicking.
 
 [`examples/stdlib/tests/vec.sl`](../../../examples/stdlib/tests/vec.sl) covers
 construction, growth, insertion and removal, copying constructors, resizing,
-rotation, indexing, deref coercion, split views, spare capacity, raw round
-trips, shrinking, custom allocator accounting, deterministic allocation
+rotation, indexing, deref coercion, split views, split-off tails, spare
+capacity, raw round trips, shrinking, custom allocator accounting,
+deterministic allocation
 failure, zero-sized elements, retain, and drop order. The stdlib prelude test
 also proves that `Vec` is implicit in a hosted package.

@@ -364,7 +364,7 @@ impl<T, A: Allocator> Vec<T, A> {
     if tail != 0 {
       unsafe {
         other.pointer.as_ptr().copy_nonoverlapping(
-          (*self).pointer.as_ptr() as *raw T,
+          ((*self).pointer.as_ptr() as *raw T).add(at),
           tail,
         );
       }

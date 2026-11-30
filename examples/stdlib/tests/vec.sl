@@ -297,6 +297,22 @@ test func vec_index_deref_and_split_views_work() {
   assert_eq(right[0], 5);
 }
 
+test func vec_split_off_keeps_the_tail_from_the_split_index() {
+  let mut values = Vec::<i32>::new();
+  values.push(10);
+  values.push(20);
+  values.push(30);
+  values.push(40);
+
+  let tail = values.split_off(2);
+  assert_eq(values.len(), 2);
+  assert_eq(values[0], 10);
+  assert_eq(values[1], 20);
+  assert_eq(tail.len(), 2);
+  assert_eq(tail[0], 30);
+  assert_eq(tail[1], 40);
+}
+
 test func vec_spare_capacity_and_raw_parts_round_trip() {
   let mut values = Vec::<u8>::with_capacity(2);
   let mut spare = values.spare_capacity_mut();
