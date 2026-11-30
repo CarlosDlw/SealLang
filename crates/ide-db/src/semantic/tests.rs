@@ -9,7 +9,7 @@ use seal_vfs::{Change, ChangeBatch, FileId, FileState, Vfs, VfsPath};
 
 use crate::db::ProjectModel;
 use crate::project::{Dependency, Package, PackageFile, Project};
-use crate::{Db, Namespace, RootDatabase};
+use crate::{Db, ExpressionCategory, LocalCaptureStorage, LocalKind, Namespace, RootDatabase};
 
 thread_local! {
     static DEPENDENT_RUNS: Cell<usize> = const { Cell::new(0) };
@@ -534,6 +534,74 @@ fn compact_semantic_values_are_send_sync() {
     assert_send_sync::<crate::SemanticSnapshot>();
     assert_send_sync::<crate::PackageSemantics>();
     assert_send_sync::<crate::FileSemantics>();
+}
+
+#[test]
+fn body_facts_record_locals_captures_and_expressions() {
+    let text = "module app;\n\
+        public func compute(flag: bool) -> i32 {\n\
+            const LIMIT: i32 = 2;\n\
+            let base: i32 = 1;\n\
+            let by_ref = |value: i32| value + base + LIMIT;\n\
+            let mut total: i32 = by_ref(1);\n\
+            total\n\
+        }\n\
+        public func cast() -> i64 { 1 as i64 }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+    let locals = snapshot.file.locals();
+    let flag = locals
+        .iter()
+        .find(|local| local.name == "flag")
+        .expect("the parameter is recorded");
+    assert_eq!(flag.kind, LocalKind::Parameter);
+    assert_eq!(flag.ty.as_deref(), Some("bool"));
+    assert_eq!(flag.scope, "compute");
+    let base = locals
+        .iter()
+        .find(|local| local.name == "base" && local.kind == LocalKind::Binding)
+        .expect("the binding is recorded");
+    assert_eq!(base.ty.as_deref(), Some("i32"));
+    assert_eq!(base.declared_ty.as_deref(), Some("i32"));
+    assert!(base.initializer.is_some());
+    let limit = locals
+        .iter()
+        .find(|local| local.name == "LIMIT")
+        .expect("the block-scope constant is recorded");
+    assert_eq!(limit.kind, LocalKind::Const);
+    assert_eq!(limit.ty.as_deref(), Some("i32"));
+    let capture = locals
+        .iter()
+        .find(|local| local.kind == LocalKind::Capture)
+        .expect("the capture is recorded");
+    assert_eq!(capture.name, "base");
+    assert_eq!(capture.ty.as_deref(), Some("i32"));
+    assert_eq!(capture.scope, "compute");
+    assert_eq!(capture.capture_storage, Some(LocalCaptureStorage::Shared));
+
+    let expressions = snapshot.file.expressions();
+    assert!(
+        expressions.iter().any(|expression| {
+            expression.category == ExpressionCategory::Binary
+                && expression.operation.as_deref() == Some("+")
+        }),
+        "{expressions:?}"
+    );
+    assert!(
+        expressions.iter().any(|expression| {
+            expression.category == ExpressionCategory::Literal
+                && expression.literal.as_deref() == Some("1")
+        }),
+        "{expressions:?}"
+    );
+    let cast = expressions
+        .iter()
+        .find(|expression| expression.category == ExpressionCategory::Cast)
+        .expect("the cast is recorded");
+    assert_eq!(cast.cast_from.as_deref(), Some("i32"));
+    assert_eq!(cast.ty.as_deref(), Some("i64"));
 }
 
 #[test]

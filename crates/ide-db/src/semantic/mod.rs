@@ -18,7 +18,9 @@ mod bodies;
 mod cache;
 mod declaration;
 mod diagnostics;
+mod expressions;
 mod facts;
+mod locals;
 mod snapshot;
 
 use std::collections::BTreeMap;
@@ -42,7 +44,9 @@ pub use declaration::{
     DeclKey, DeclKind, Declaration, ItemKey, MemberKind, ModuleScope, Namespace,
 };
 pub use diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
+pub use expressions::{ExpressionCategory, ExpressionFacts};
 pub use facts::{FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
+pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind};
 pub use snapshot::{
     CallFacts, DeprecationFacts, FieldFacts, FileSemantics, ItemFacts, LayoutFacts, MemberFacts,
     MethodFacts, Origin, PackageSemantics, SemanticSnapshot, VariantFacts,

@@ -1,0 +1,345 @@
+//! Compact facts about local bindings and block-scoped values.
+//!
+//! A local is identified by its source range, never by a compiler `DefId`. The
+//! extraction walks one file's bodies in two passes: declarations first, then
+//! every use that resolves to one of them and the capture slots a closure reads
+//! it through. The value is revision-bound: a `DefId` keys the collection only
+//! inside this function and never leaves the module.
+
+use std::collections::HashMap;
+
+use seal_def::{DefId, DefKind};
+use seal_hir::{ExprKind, Hir, Res, StmtKind};
+use seal_symbol::Interner;
+use seal_ty::RefKind;
+use seal_typeck::{BindingMode, CaptureStorage, TypeckResults};
+use seal_vfs::{FileId, TextRange};
+
+use super::facts::SpanFiles;
+use super::snapshot::{display_ty, hir_display_name, span_range};
+
+/// What introduced a local binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalKind {
+    /// A function or closure parameter.
+    Parameter,
+    /// A `let` binding or pattern binding.
+    Binding,
+    /// A value stored in a closure environment.
+    Capture,
+    /// A block-scope constant.
+    Const,
+    /// A block-scope static.
+    Static,
+}
+
+/// How a pattern binding receives its payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalBindingMode {
+    /// The binding owns the payload or copies a `Copy` payload.
+    Value,
+    /// The binding holds a shared reference to the payload.
+    Shared,
+    /// The binding holds an exclusive reference to the payload.
+    Exclusive,
+}
+
+/// How a closure environment stores one captured value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalCaptureStorage {
+    /// The environment owns the value.
+    Value,
+    /// The environment stores a shared borrow.
+    Shared,
+    /// The environment stores an exclusive borrow.
+    Exclusive,
+}
+
+impl LocalCaptureStorage {
+    /// Returns the display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Value => "by value",
+            Self::Shared => "by shared borrow",
+            Self::Exclusive => "by exclusive borrow",
+        }
+    }
+}
+
+/// One local binding and every source range that names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalFacts {
+    /// The range of the declaration name.
+    pub range: TextRange,
+    /// Every use of the binding in the file, in source order.
+    pub uses: Vec<TextRange>,
+    /// The declared name.
+    pub name: String,
+    /// What introduced the binding.
+    pub kind: LocalKind,
+    /// The checked type, or the declared type when checking did not run.
+    pub ty: Option<String>,
+    /// The type annotation written at the declaration, when present.
+    pub declared_ty: Option<String>,
+    /// Whether the binding may be assigned to.
+    pub mutable: bool,
+    /// The initializer expression, when the declaration has one.
+    pub initializer: Option<TextRange>,
+    /// The function or closure the binding belongs to.
+    pub scope: String,
+    /// How a pattern binding receives its payload, when recorded.
+    pub binding_mode: Option<LocalBindingMode>,
+    /// How a closure environment stores the captured value.
+    pub capture_storage: Option<LocalCaptureStorage>,
+}
+
+impl LocalFacts {
+    /// Returns the declaration or use range that covers `offset`.
+    pub fn range_at(&self, offset: u32) -> Option<TextRange> {
+        if self.range.contains(offset) {
+            return Some(self.range);
+        }
+        self.uses
+            .iter()
+            .copied()
+            .find(|range| range.contains(offset))
+    }
+}
+
+/// Collects every local fact declared or used in `file`.
+pub(crate) fn collect(
+    hir: &Hir,
+    files: &SpanFiles,
+    results: &TypeckResults,
+    file: FileId,
+    interner: &Interner,
+) -> Vec<LocalFacts> {
+    let mut locals: HashMap<DefId, LocalFacts> = HashMap::new();
+    for (def, data) in hir.definitions().iter_enumerated() {
+        if files.get(data.span.file()) != file {
+            continue;
+        }
+        let kind = match data.kind {
+            DefKind::Param => LocalKind::Parameter,
+            DefKind::Binding => LocalKind::Binding,
+            _ => continue,
+        };
+        locals.insert(
+            def,
+            LocalFacts {
+                range: span_range(data.name_span),
+                uses: Vec::new(),
+                name: hir_display_name(interner, data.name),
+                kind,
+                ty: local_type(hir, results, interner, def),
+                declared_ty: None,
+                mutable: data.mutable,
+                initializer: None,
+                scope: scope_label(hir, interner, data.parent),
+                binding_mode: results.binding_mode(def).map(binding_mode),
+                capture_storage: None,
+            },
+        );
+    }
+
+    let mut captures: HashMap<(DefId, u32), LocalFacts> = HashMap::new();
+    for (owner, data) in hir.definitions().iter_enumerated() {
+        if files.get(data.span.file()) != file {
+            continue;
+        }
+        let Some(body_id) = hir.body_id_of(owner) else {
+            continue;
+        };
+        let body = hir.body(body_id);
+        for param in &body.params {
+            if let Some(facts) = locals.get_mut(&param.def) {
+                let declared = display_ty(interner, hir.ty_ctxt(), param.ty);
+                if facts.ty.is_none() {
+                    facts.ty.clone_from(&declared);
+                }
+                facts.declared_ty = declared;
+            }
+        }
+        for stmt in body.stmts().iter() {
+            match &stmt.kind {
+                StmtKind::Let { local, ty, init } => {
+                    let Some(facts) = locals.get_mut(local) else {
+                        continue;
+                    };
+                    if let Some(init) = init {
+                        facts.initializer = Some(span_range(body.expr(*init).span));
+                    }
+                    if let Some(ty) = ty {
+                        let declared = display_ty(interner, hir.ty_ctxt(), *ty);
+                        if facts.ty.is_none() {
+                            facts.ty.clone_from(&declared);
+                        }
+                        facts.declared_ty = declared;
+                    }
+                }
+                StmtKind::Const { def } | StmtKind::Static { def } => {
+                    let Some(facts) = block_value(hir, interner, *def) else {
+                        continue;
+                    };
+                    locals.insert(*def, facts);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Uses run after every declaration exists, so a binding declared later in
+    // arena order still resolves to its use in an earlier body.
+    for (owner, data) in hir.definitions().iter_enumerated() {
+        if files.get(data.span.file()) != file {
+            continue;
+        }
+        let Some(body_id) = hir.body_id_of(owner) else {
+            continue;
+        };
+        let body = hir.body(body_id);
+        for (expr_id, expr) in body.exprs().iter_enumerated() {
+            match &expr.kind {
+                ExprKind::Path {
+                    res: Res::Local(def) | Res::Const(def) | Res::Static(def),
+                    ..
+                } => {
+                    if let Some(facts) = locals.get_mut(def) {
+                        facts.uses.push(span_range(expr.span));
+                    }
+                }
+                ExprKind::Capture { closure, index } => {
+                    let Some(definition) = hir.closure(*closure) else {
+                        continue;
+                    };
+                    let Some(capture) = definition.captures.get(*index as usize) else {
+                        continue;
+                    };
+                    let Some(origin) = locals.get(&capture.origin) else {
+                        continue;
+                    };
+                    let info = results
+                        .closure_info(*closure)
+                        .and_then(|info| info.captures.get(*index as usize));
+                    let ty = info
+                        .map(|capture| capture.value_ty)
+                        .or_else(|| results.expr_ty(body, expr_id))
+                        .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
+                    let storage = info.map(|capture| capture_storage(capture.storage));
+                    let facts = captures
+                        .entry((*closure, *index))
+                        .or_insert_with(|| LocalFacts {
+                            range: span_range(expr.span),
+                            uses: Vec::new(),
+                            name: origin.name.clone(),
+                            kind: LocalKind::Capture,
+                            ty,
+                            declared_ty: None,
+                            mutable: origin.mutable,
+                            initializer: None,
+                            scope: origin.scope.clone(),
+                            binding_mode: None,
+                            capture_storage: storage,
+                        });
+                    facts.uses.push(span_range(expr.span));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut facts: Vec<LocalFacts> = locals.into_values().chain(captures.into_values()).collect();
+    for local in &mut facts {
+        local.uses.sort_by_key(|range| (range.start, range.end));
+        local.uses.dedup();
+    }
+    facts.sort_by_key(|local| (local.range.start, local.range.end, local.name.clone()));
+    facts
+}
+
+/// Builds the facts of a block-scope constant or static.
+///
+/// A declaration without a parent function belongs to a module and is answered
+/// by the declaration path, not by the body facts.
+fn block_value(hir: &Hir, interner: &Interner, def: DefId) -> Option<LocalFacts> {
+    let data = hir.definitions().get(def);
+    let parent = data.parent?;
+    let body = hir.body_of(def)?;
+    let initializer = body
+        .block(body.root)
+        .tail
+        .map(|expr| span_range(body.expr(expr).span));
+    let ty = body
+        .ret
+        .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
+    Some(LocalFacts {
+        range: span_range(data.name_span),
+        uses: Vec::new(),
+        name: hir_display_name(interner, data.name),
+        kind: match data.kind {
+            DefKind::Static => LocalKind::Static,
+            _ => LocalKind::Const,
+        },
+        ty,
+        declared_ty: None,
+        mutable: data.mutable,
+        initializer,
+        scope: scope_label(hir, interner, Some(parent)),
+        binding_mode: None,
+        capture_storage: None,
+    })
+}
+
+/// Returns the checked type of `def`, or its parameter type when checking did
+/// not record one.
+fn local_type(
+    hir: &Hir,
+    results: &TypeckResults,
+    interner: &Interner,
+    def: DefId,
+) -> Option<String> {
+    results
+        .local_ty(def)
+        .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty))
+}
+
+fn binding_mode(mode: BindingMode) -> LocalBindingMode {
+    match mode {
+        BindingMode::Value => LocalBindingMode::Value,
+        BindingMode::Ref(RefKind::Shared) => LocalBindingMode::Shared,
+        BindingMode::Ref(RefKind::Exclusive) => LocalBindingMode::Exclusive,
+    }
+}
+
+fn capture_storage(storage: CaptureStorage) -> LocalCaptureStorage {
+    match storage {
+        CaptureStorage::Value => LocalCaptureStorage::Value,
+        CaptureStorage::Shared => LocalCaptureStorage::Shared,
+        CaptureStorage::Exclusive => LocalCaptureStorage::Exclusive,
+    }
+}
+
+/// Returns the function label a local belongs to.
+///
+/// Lowering parents a parameter or binding to the nearest function or closure.
+/// A closure is named after the function that creates it, with a stable depth
+/// suffix, so two closures in one function stay distinguishable without a
+/// compiler identity.
+fn scope_label(hir: &Hir, interner: &Interner, mut owner: Option<DefId>) -> String {
+    let mut closures = 0u32;
+    while let Some(def) = owner {
+        let data = hir.definitions().get(def);
+        if data.kind == DefKind::Closure {
+            closures += 1;
+            owner = data.parent;
+            continue;
+        }
+        let name = hir_display_name(interner, data.name);
+        return match closures {
+            0 => name,
+            1 => format!("{name} closure"),
+            depth => format!("{name} closure{depth}"),
+        };
+    }
+    String::new()
+}

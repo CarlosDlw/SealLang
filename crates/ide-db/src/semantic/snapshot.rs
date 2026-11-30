@@ -7,6 +7,7 @@
 
 #![allow(clippy::incompatible_msrv)]
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -22,7 +23,9 @@ use seal_typeck::{MethodKind, ResolvedMethod, TypeckResults};
 use seal_vfs::{FileId, TextRange};
 
 use super::declaration::{DeclKey, MemberKind};
+use super::expressions::{self, ExpressionFacts};
 use super::facts::{SpanFiles, collect_keys};
+use super::locals::{self, LocalFacts};
 use crate::Visibility;
 
 const POINTER_WIDTH: u8 = 64;
@@ -117,6 +120,8 @@ pub struct FileSemantics {
     fields: Vec<FieldFacts>,
     variants: Vec<VariantFacts>,
     calls: Vec<CallFacts>,
+    locals: Vec<LocalFacts>,
+    expressions: Vec<ExpressionFacts>,
 }
 
 impl FileSemantics {
@@ -160,6 +165,34 @@ impl FileSemantics {
     /// Returns every recorded direct call.
     pub fn calls(&self) -> &[CallFacts] {
         &self.calls
+    }
+
+    /// Returns the local declaration or use whose range covers `offset`.
+    pub fn local_at(&self, offset: u32) -> Option<(&LocalFacts, TextRange)> {
+        self.locals
+            .iter()
+            .find_map(|local| local.range_at(offset).map(|range| (local, range)))
+    }
+
+    /// Returns every local declaration in source order.
+    pub fn locals(&self) -> &[LocalFacts] {
+        &self.locals
+    }
+
+    /// Returns the smallest expression whose range covers `offset`.
+    ///
+    /// An expression end is exclusive, so an offset at the end of an expression
+    /// selects the enclosing expression instead of the one that just ended.
+    pub fn expression_at(&self, offset: u32) -> Option<&ExpressionFacts> {
+        self.expressions
+            .iter()
+            .filter(|expression| expression.range.contains(offset))
+            .min_by_key(|expression| (expression.range.len(), Reverse(expression.range.start)))
+    }
+
+    /// Returns every expression fact in source order.
+    pub fn expressions(&self) -> &[ExpressionFacts] {
+        &self.expressions
     }
 }
 
@@ -821,7 +854,15 @@ fn display(interner: &Interner, ctxt: &TyCtxt, ty: TyId) -> String {
     ctxt.display_with(ty, interner).to_string()
 }
 
-fn hir_display_name(interner: &Interner, symbol: Symbol) -> String {
+/// Renders a type, or returns `None` for an error or unresolved type.
+pub(super) fn display_ty(interner: &Interner, ctxt: &TyCtxt, ty: TyId) -> Option<String> {
+    match ctxt.kind(ty) {
+        TyKind::Error | TyKind::Infer(_) => None,
+        _ => Some(display(interner, ctxt, ty)),
+    }
+}
+
+pub(super) fn hir_display_name(interner: &Interner, symbol: Symbol) -> String {
     interner.resolve(symbol).to_owned()
 }
 
@@ -1005,11 +1046,15 @@ fn build_file(
     methods.sort_by_key(|fact| (fact.range.start, fact.range.end));
     fields.sort_by_key(|fact| (fact.range.start, fact.range.end));
     calls.sort_by_key(|fact| (fact.range.start, fact.range.end));
+    let locals = locals::collect(hir, files, results, file, interner);
+    let expressions = expressions::collect(hir, files, results, file, interner);
     FileSemantics {
         methods,
         fields,
         variants,
         calls,
+        locals,
+        expressions,
     }
 }
 
@@ -1095,6 +1140,6 @@ fn name_range(span: seal_span::Span, name: &str) -> TextRange {
     TextRange::new(range.end.saturating_sub(length), range.end)
 }
 
-fn span_range(span: seal_span::Span) -> TextRange {
+pub(super) fn span_range(span: seal_span::Span) -> TextRange {
     TextRange::new(span.lo().to_u32(), span.hi().to_u32())
 }

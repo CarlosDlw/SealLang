@@ -5,10 +5,12 @@
 //! The model carries no compiler `DefId`, `TyId`, HIR value, or absolute host
 //! path, so it is safe to cache across workers of one revision.
 //!
-//! The header phase answers declarations, modules, imports, resolved uses, and
-//! language syntax. Bodies and inference are deliberately absent; a name that
-//! needs them keeps whatever safe facts its syntax provides.
+//! Declaration facts answer items, modules, and imports; the semantic snapshot
+//! answers members, locals, literals, and expressions; the language catalog
+//! covers syntax with no declaration. A subject the compiler cannot describe
+//! keeps whatever facts its syntax still provides.
 
+mod body;
 mod declaration;
 
 use seal_ide_db::{DeclKey, ModuleRef, Project, RootDatabase, Visibility};
@@ -413,12 +415,47 @@ pub(crate) fn hover(
     if let Some(hover) = declaration::semantic_member_hover(db, workspace, vfs, file, offset) {
         return Some(hover);
     }
+    if let Some(hover) = body::local_hover(db, file, text, offset) {
+        return Some(hover);
+    }
+    if let Some(hover) = body::literal_hover(db, file, text, offset) {
+        return Some(hover);
+    }
     if let Some(resolved) = resolve::resolve(db, file, offset) {
         if let Some(hover) = declaration::target_hover(db, workspace, vfs, &resolved) {
             return Some(hover);
         }
     }
-    language_hover(text, offset)
+    if let Some((spelling, _)) = token_at(text, offset) {
+        let operator = matches!(
+            language::lookup(&spelling),
+            Some(entry) if entry.kind == HoverKind::Operator
+        );
+        if operator {
+            if let Some(hover) = body::expression_hover(db, file, text, offset) {
+                return Some(hover);
+            }
+            return language_hover(text, offset);
+        }
+        if let Some(hover) = language_hover(text, offset) {
+            return Some(hover);
+        }
+        return body::expression_hover(db, file, text, offset);
+    }
+    if is_whitespace_at(text, offset) {
+        return body::expression_hover(db, file, text, offset);
+    }
+    None
+}
+
+/// Returns whether the byte at `offset` begins whitespace.
+///
+/// An offset that is not a UTF-8 boundary is not whitespace, and neither is the
+/// end of the file.
+fn is_whitespace_at(text: &str, offset: u32) -> bool {
+    text.get(offset as usize..)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(char::is_whitespace)
 }
 
 /// Builds module hover from a stable module reference.

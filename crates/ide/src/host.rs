@@ -1335,7 +1335,56 @@ mod tests {
         public func call() -> i32 { identity(1) }\n\
         public func kind() -> Kind { Kind::A }\n\
         public func generic_field(value: *Generic<i32>) -> i32 { value.value }\n\
-        public func generic_pair(value: *Pair<i32, bool>) -> i32 { value.left }\n";
+        public func generic_pair(value: *Pair<i32, bool>) -> i32 { value.left }\n\
+        public func locals(flag: bool) -> i32 {\n\
+            let second: i32 = 7;\n\
+            let third: i32 = 2;\n\
+            let mut total: i32 = second * third;\n\
+            if flag {\n\
+                total = total + 1;\n\
+            }\n\
+            total\n\
+        }\n\
+        public func shadowing() -> i32 {\n\
+            let shadow: i32 = 1;\n\
+            {\n\
+                let shadow: i32 = shadow + 1;\n\
+                shadow\n\
+            }\n\
+        }\n\
+        public func patterns(flag: bool) -> i32 {\n\
+            let mut sum: i32 = 0;\n\
+            for value in 0..3 {\n\
+                sum = sum + value;\n\
+            }\n\
+            match (1, 2) {\n\
+                (left, _) => sum = sum + left,\n\
+            }\n\
+            if flag {\n\
+                return sum;\n\
+            }\n\
+            sum\n\
+        }\n\
+        public func capture() -> i32 {\n\
+            let base: i32 = 10;\n\
+            let by_ref = |value: i32| value + base;\n\
+            by_ref(1)\n\
+        }\n\
+        public func indexing(values: *[i32]) -> i32 { values[ 1] }\n\
+        public func cast() -> i64 { 1 as i64 }\n\
+        public func values() -> i32 {\n\
+            let small: u8 = 255u8;\n\
+            let ratio: f64 = 1.5f64;\n\
+            let text: *str = \"hi\";\n\
+            let letter: char = 'a';\n\
+            let flag: bool = true;\n\
+            0\n\
+        }\n\
+        public func unicode() -> i32 {\n\
+            // 🦀 café before the cursor\n\
+            let wide: i32 = 3;\n\
+            wide + 4\n\
+        }";
 
     fn semantic_host() -> (AnalysisHost, FileId) {
         let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
@@ -1665,6 +1714,248 @@ mod tests {
         let fresh = host.snapshot().semantic_cache_stats();
         assert_eq!(fresh.files, 0, "{fresh:?}");
         assert_eq!(fresh.hits, 0, "{fresh:?}");
+    }
+
+    fn has_type(hover: &crate::Hover, expected: &str) -> bool {
+        hover
+            .facts
+            .iter()
+            .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == expected))
+    }
+
+    fn initializer(hover: &crate::Hover) -> Option<&str> {
+        hover.facts.iter().find_map(|fact| match fact {
+            crate::HoverFact::Initializer(value) => Some(value.as_str()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_local_use_hovers_its_type_initializer_and_scope() {
+        let (host, file) = semantic_host();
+        let start = offset(SEMANTIC_APP, "second * third");
+        let hover = hover_at_offset(&host, file, start);
+        assert_eq!(hover.kind, HoverKind::Local);
+        assert_eq!(hover.headline, "second");
+        assert_eq!(hover.range, TextRange::new(start, start + 6));
+        assert!(has_type(&hover, "i32"), "{hover:?}");
+        assert_eq!(initializer(&hover), Some("7"));
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Scope(scope) if scope == "locals")),
+            "{hover:?}"
+        );
+        assert!(
+            hover.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Mutability(crate::Mutability::Immutable)
+            )),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn an_operator_hovers_the_smallest_expression() {
+        let (host, file) = semantic_host();
+        let start = offset(SEMANTIC_APP, "second * third");
+        let hover = hover_at_offset(&host, file, start + 7);
+        assert_eq!(hover.kind, HoverKind::Expression);
+        assert_eq!(hover.headline, "binary expression *");
+        assert_eq!(hover.range, TextRange::new(start, start + 14));
+        assert!(has_type(&hover, "i32"), "{hover:?}");
+    }
+
+    #[test]
+    fn a_parameter_hovers_its_declared_type_and_function_scope() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "flag: bool"));
+        assert_eq!(hover.kind, HoverKind::Parameter);
+        assert_eq!(hover.headline, "flag");
+        assert!(has_type(&hover, "bool"), "{hover:?}");
+        assert!(initializer(&hover).is_none(), "{hover:?}");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Scope(scope) if scope == "locals")),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn an_initializer_use_resolves_the_outer_binding() {
+        let (host, file) = semantic_host();
+        let outer = hover_at_offset(&host, file, offset(SEMANTIC_APP, "shadow + 1"));
+        assert_eq!(outer.kind, HoverKind::Local);
+        assert_eq!(outer.headline, "shadow");
+        assert_eq!(initializer(&outer), Some("1"));
+        assert!(has_type(&outer, "i32"), "{outer:?}");
+    }
+
+    #[test]
+    fn a_use_after_the_inner_binding_resolves_the_shadowing_local() {
+        let (host, file) = semantic_host();
+        let start = offset(SEMANTIC_APP, "shadow + 1;\nshadow");
+        let inner = start + "shadow + 1;\n".len() as u32;
+        let hover = hover_at_offset(&host, file, inner);
+        assert_eq!(hover.kind, HoverKind::Local);
+        assert_eq!(hover.headline, "shadow");
+        assert_eq!(initializer(&hover), Some("shadow + 1"));
+        assert_eq!(hover.range, TextRange::new(inner, inner + 6));
+    }
+
+    #[test]
+    fn a_match_binding_hovers_its_pattern_type() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "(left, _)") + 1);
+        assert_eq!(hover.kind, HoverKind::Local);
+        assert_eq!(hover.headline, "left");
+        assert!(has_type(&hover, "i32"), "{hover:?}");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Scope(scope) if scope == "patterns")),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn a_loop_binding_hovers_its_element_type() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "sum + value") + 6);
+        assert_eq!(hover.kind, HoverKind::Local);
+        assert_eq!(hover.headline, "value");
+        assert!(has_type(&hover, "i32"), "{hover:?}");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Scope(scope) if scope == "patterns")),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn a_closure_capture_hovers_its_storage() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "value + base") + 8);
+        assert_eq!(hover.kind, HoverKind::Capture);
+        assert_eq!(hover.headline, "base (captured by shared borrow)");
+        assert!(has_type(&hover, "i32"), "{hover:?}");
+        assert!(
+            hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Scope(scope) if scope == "capture")),
+            "{hover:?}"
+        );
+    }
+
+    #[test]
+    fn an_index_expression_shows_the_element_type() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "values[ 1]") + 7);
+        assert_eq!(hover.kind, HoverKind::Expression);
+        assert_eq!(hover.headline, "index expression");
+        assert!(has_type(&hover, "i32"), "{hover:?}");
+    }
+
+    #[test]
+    fn a_cast_shows_the_source_and_target_types() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "1 as i64") + 1);
+        assert_eq!(hover.kind, HoverKind::Expression);
+        assert_eq!(hover.headline, "cast from i32 to i64");
+        assert!(has_type(&hover, "i64"), "{hover:?}");
+    }
+
+    #[test]
+    fn a_conditional_and_a_block_hover_as_expressions() {
+        let (host, file) = semantic_host();
+        let conditional = hover_at_offset(&host, file, offset(SEMANTIC_APP, "if flag {") + 2);
+        assert_eq!(conditional.kind, HoverKind::Expression);
+        assert_eq!(conditional.headline, "conditional expression");
+
+        let block = hover_at_offset(&host, file, offset(SEMANTIC_APP, "= 1;\n{\n") + 6);
+        assert_eq!(block.kind, HoverKind::Expression);
+        assert_eq!(block.headline, "block expression");
+    }
+
+    #[test]
+    fn a_return_statement_hovers_as_its_category() {
+        let (host, file) = semantic_host();
+        let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "return sum") + 6);
+        assert_eq!(hover.kind, HoverKind::Expression);
+        assert_eq!(hover.headline, "return statement");
+    }
+
+    #[test]
+    fn literals_hover_their_type_suffix_and_value() {
+        let (host, file) = semantic_host();
+        let cases = [
+            ("255u8", "u8", "255u8"),
+            ("1.5f64", "f64", "1.5f64"),
+            ("\"hi\"", "*str", "\"hi\""),
+            ("'a'", "char", "'a'"),
+            ("true", "bool", "true"),
+        ];
+        for (needle, ty, value) in cases {
+            let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, needle));
+            assert_eq!(hover.kind, HoverKind::Literal, "{needle}: {hover:?}");
+            assert_eq!(hover.headline, needle, "{hover:?}");
+            assert!(has_type(&hover, ty), "{needle}: {hover:?}");
+            assert!(
+                hover
+                    .facts
+                    .iter()
+                    .any(|fact| matches!(fact, crate::HoverFact::Value(found) if found == value)),
+                "{needle}: {hover:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn utf8_text_before_the_cursor_keeps_the_local_range() {
+        let (host, file) = semantic_host();
+        let start = offset(SEMANTIC_APP, "3;\nwide") + 3;
+        let hover = hover_at_offset(&host, file, start);
+        assert_eq!(hover.kind, HoverKind::Local);
+        assert_eq!(hover.headline, "wide");
+        assert_eq!(hover.range, TextRange::new(start, start + 4));
+        assert!(has_type(&hover, "i32"), "{hover:?}");
+
+        let expression_start = offset(SEMANTIC_APP, "wide + 4");
+        let expression = hover_at_offset(&host, file, expression_start + 5);
+        assert_eq!(expression.kind, HoverKind::Expression);
+        assert_eq!(expression.headline, "binary expression +");
+        assert_eq!(
+            expression.range,
+            TextRange::new(expression_start, expression_start + 8)
+        );
+        assert!(has_type(&expression, "i32"), "{expression:?}");
+    }
+
+    const BROKEN_BODY: &str = "module broken;\npublic func broken() -> i32 { 1 + }\n";
+
+    #[test]
+    fn an_incomplete_binary_expression_keeps_the_operator_subject() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/broken.sl"), BROKEN_BODY, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+        let hover = hover_at_offset(&host, file, offset(BROKEN_BODY, "1 + }") + 2);
+        assert_eq!(hover.kind, HoverKind::Expression);
+        assert_eq!(hover.headline, "binary expression +");
+        assert!(
+            !hover
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty.contains("error"))),
+            "{hover:?}"
+        );
     }
 
     #[test]

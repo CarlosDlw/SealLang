@@ -397,7 +397,7 @@ pub(crate) fn render_hover(model: &Hover, format: &MarkupKind) -> RenderedHover 
 }
 
 fn render_markdown(model: &Hover) -> String {
-    let mut output = format!("`{}`\n\n", model.headline);
+    let mut output = format!("{}\n\n", inline_code(&model.headline));
     if let Some(signature) = &model.signature {
         let fence = fence_for(&signature.text);
         output.push_str(&fence);
@@ -431,6 +431,30 @@ fn render_markdown(model: &Hover) -> String {
         }
     }
     output.trim_end().to_owned()
+}
+
+/// Wraps `text` in an inline code span that cannot be closed by its content.
+///
+/// A literal's spelling and an expression headline are untrusted, so the fence
+/// is one backtick longer than the longest run inside the text. Padding keeps
+/// a leading or trailing backtick from joining the fence.
+fn inline_code(text: &str) -> String {
+    let mut longest = 0usize;
+    let mut current = 0usize;
+    for character in text.chars() {
+        if character == '`' {
+            current += 1;
+            longest = longest.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    if text.starts_with('`') || text.ends_with('`') {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
 }
 
 fn render_plaintext(model: &Hover) -> String {
@@ -920,6 +944,18 @@ mod tests {
         assert_eq!(fence_for("```\n"), "````");
         assert_eq!(fence_for("`````\n"), "``````");
         assert_eq!(fence_for("func main() {}"), "```");
+    }
+
+    #[test]
+    fn an_inline_headline_cannot_close_its_code_span() {
+        let mut hover = hover_with_docs(String::new());
+        hover.headline = "literal `a`".to_owned();
+        let rendered = render_hover(&hover, &MarkupKind::Markdown);
+        assert!(
+            rendered.value.starts_with("`` literal `a` ``"),
+            "{}",
+            rendered.value
+        );
     }
 
     #[test]

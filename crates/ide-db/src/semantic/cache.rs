@@ -13,9 +13,12 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use seal_vfs::FileId;
+use seal_vfs::{FileId, TextRange};
 
-use super::{ItemFacts, MemberFacts, PackageSemantics, SemanticSnapshot};
+use super::{
+    ExpressionFacts, FileSemantics, ItemFacts, LocalFacts, MemberFacts, PackageSemantics,
+    SemanticSnapshot,
+};
 
 /// The default number of cached file snapshots.
 const FILE_CAPACITY: usize = 16;
@@ -211,8 +214,8 @@ fn deprecation_size(deprecation: &super::DeprecationFacts) -> usize {
         + deprecation.replacement.as_ref().map_or(0, String::capacity)
 }
 
-fn file_size(file: &super::FileSemantics) -> usize {
-    std::mem::size_of::<super::FileSemantics>()
+fn file_size(file: &FileSemantics) -> usize {
+    std::mem::size_of::<FileSemantics>()
         + file
             .methods()
             .iter()
@@ -260,4 +263,27 @@ fn file_size(file: &super::FileSemantics) -> usize {
                         .sum::<usize>()
             })
             .sum::<usize>()
+        + file.locals().iter().map(local_size).sum::<usize>()
+        + file
+            .expressions()
+            .iter()
+            .map(expression_size)
+            .sum::<usize>()
+}
+
+fn local_size(local: &LocalFacts) -> usize {
+    std::mem::size_of::<LocalFacts>()
+        + local.name.capacity()
+        + local.scope.capacity()
+        + local.ty.as_ref().map_or(0, String::capacity)
+        + local.declared_ty.as_ref().map_or(0, String::capacity)
+        + local.uses.capacity() * std::mem::size_of::<TextRange>()
+}
+
+fn expression_size(expression: &ExpressionFacts) -> usize {
+    std::mem::size_of::<ExpressionFacts>()
+        + expression.ty.as_ref().map_or(0, String::capacity)
+        + expression.cast_from.as_ref().map_or(0, String::capacity)
+        + expression.literal.as_ref().map_or(0, String::capacity)
+        + expression.operation.as_ref().map_or(0, String::capacity)
 }
