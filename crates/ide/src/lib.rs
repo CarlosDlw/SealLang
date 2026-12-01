@@ -47,6 +47,7 @@
 #![warn(missing_docs)]
 
 mod analysis;
+mod cache;
 mod cancel;
 mod completion;
 mod diagnostics;

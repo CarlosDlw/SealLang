@@ -23,7 +23,7 @@ use seal_ide_db::RootDatabase;
 use seal_vfs::{FileId, TextRange, Vfs};
 
 use crate::lex;
-use crate::{Cancellable, CancellationToken};
+use crate::{Cancellable, CancellationToken, Cancelled};
 
 use self::context::{CursorContext, PathContext};
 use self::ranking::Candidate;
@@ -179,7 +179,7 @@ pub struct CompletionResult {
 }
 
 /// The options one completion request uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CompletionOptions {
     /// Whether snippets may be offered.
     pub snippets: bool,
@@ -216,14 +216,42 @@ fn call_position(context: &CursorContext) -> bool {
     )
 }
 
+/// Turns one source's cancellation into the soft-deadline flag.
+///
+/// A deadline keeps the candidates the source pushed before it stopped; an
+/// explicit client cancellation stops the request with no response.
+fn stopped(result: Cancellable<()>, cancel: &CancellationToken) -> Cancellable<bool> {
+    match result {
+        Ok(()) => Ok(false),
+        Err(Cancelled::Requested) if !cancel.is_requested() => Ok(true),
+        Err(reason) => Err(reason),
+    }
+}
+
+/// Returns whether the file's package has no complete header facts.
+///
+/// A file outside the project, and a database without a project, are complete
+/// by definition: the syntactic sources are the whole answer there.
+fn package_facts_incomplete(db: &RootDatabase, file: FileId) -> bool {
+    let Some(project) = db.project() else {
+        return false;
+    };
+    project
+        .package_of_file(file)
+        .is_some_and(|package| db.package_facts(package).is_none())
+}
+
 /// Computes completion at `offset`.
 ///
 /// Returns `None` only when the file has no text. A suppressed context answers
 /// a complete empty list; a file outside the project still gets syntactic
-/// names, keywords, snippets, primitives, and builtins.
+/// names, keywords, snippets, primitives, and builtins. The deadline is soft:
+/// the collectors stop at the next source boundary and the partial list is
+/// marked incomplete.
 pub(crate) fn completion(
     db: &RootDatabase,
     vfs: &Vfs,
+    cache: &crate::cache::AnalysisCache,
     file: FileId,
     offset: u32,
     options: CompletionOptions,
@@ -247,6 +275,7 @@ pub(crate) fn completion(
         }));
     }
 
+    let mut deadline = cancel.deadline_expired();
     let mut candidates = Vec::new();
     let mut truncated = false;
     let mut push = |candidate: Candidate| {
@@ -262,43 +291,71 @@ pub(crate) fn completion(
         shadowed.insert(candidate.label.clone());
         push(candidate);
     };
-    scope::collect(
-        db,
-        file,
-        &parse,
-        text,
-        offset,
-        &cursor,
-        options,
-        cancel,
-        &mut scope_push,
-    )?;
-    members::collect(
-        db,
-        file,
-        &parse,
-        text,
-        offset,
-        &cursor.context,
-        options,
-        cancel,
-        &mut push,
-    )?;
-    paths::collect(db, file, &cursor, options, cancel, &mut push)?;
-    attributes::collect(db, file, &cursor.context, options, &mut push);
-    if let CursorContext::Pattern(position) = &cursor.context {
-        patterns::collect(db, file, text, offset, position, options, cancel, &mut push)?;
+    if !deadline {
+        deadline = stopped(
+            scope::collect(
+                db,
+                cache,
+                file,
+                &parse,
+                text,
+                offset,
+                &cursor,
+                options,
+                cancel,
+                &mut scope_push,
+            ),
+            cancel,
+        )?;
     }
-    keywords::collect(&cursor, options, &mut push);
-    builtins::collect(&cursor, options, &mut |candidate| {
-        if !shadowed.contains(&candidate.label) {
-            push(candidate);
+    if !deadline {
+        deadline = stopped(
+            members::collect(
+                db,
+                file,
+                &parse,
+                text,
+                offset,
+                &cursor.context,
+                options,
+                cancel,
+                &mut push,
+            ),
+            cancel,
+        )?;
+    }
+    if !deadline {
+        deadline = stopped(
+            paths::collect(db, file, &cursor, options, cancel, &mut push),
+            cancel,
+        )?;
+    }
+    if !deadline {
+        attributes::collect(db, file, &cursor.context, options, &mut push);
+        if let CursorContext::Pattern(position) = &cursor.context {
+            deadline = stopped(
+                patterns::collect(db, file, text, offset, position, options, cancel, &mut push),
+                cancel,
+            )?;
         }
-    });
-    imports::collect(
-        db, file, &parse, text, &cursor, options, &shadowed, cancel, &mut push,
-    )?;
-    if options.snippets && call_position(&cursor.context) {
+    }
+    let mut scan_capped = false;
+    if !deadline {
+        keywords::collect(&cursor, options, &mut push);
+        builtins::collect(&cursor, options, &mut |candidate| {
+            if !shadowed.contains(&candidate.label) {
+                push(candidate);
+            }
+        });
+        match imports::collect(
+            db, file, &parse, text, &cursor, options, &shadowed, cancel, &mut push,
+        ) {
+            Ok(capped) => scan_capped = capped,
+            Err(Cancelled::Requested) if !cancel.is_requested() => deadline = true,
+            Err(reason) => return Err(reason),
+        }
+    }
+    if options.snippets && call_position(&cursor.context) && !deadline {
         for candidate in &mut candidates {
             candidate.push_call_snippet();
         }
@@ -310,11 +367,19 @@ pub(crate) fn completion(
         cursor.replace,
         options.max_items.clamp(1, MAX_ITEMS),
         truncated,
-        |candidate| metadata::enrich(db, vfs, file, options.inline_docs, candidate),
-    );
+        cancel,
+        |candidate| {
+            metadata::enrich(db, cache, vfs, file, options.inline_docs, candidate);
+        },
+    )?;
+    let facts_incomplete = !deadline && package_facts_incomplete(db, file);
     Ok(Some(CompletionResult {
         items,
-        is_incomplete: truncated || ranking_truncated,
+        is_incomplete: truncated
+            || ranking_truncated
+            || scan_capped
+            || facts_incomplete
+            || deadline,
     }))
 }
 

@@ -4143,6 +4143,175 @@ fn completion_clamps_a_position_outside_the_document() {
 }
 
 #[test]
+fn completion_repeats_a_request_from_the_revision_cache() {
+    let scratch = Scratch::new("completion-cache");
+    let source = "func helper() {}\nfunc main() {\n  let alpha = 1;\n  \n}\n";
+    scratch.file("main.sl", source);
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let first = request_completion(&mut client, 2, &main_uri, 3, 2);
+    assert!(completion_labels(&first).contains(&"alpha"), "{first}");
+    let status = client.request(3, "seal/status", json!({}));
+    let hits_before = status["result"]["completion"]["cacheHits"]
+        .as_u64()
+        .expect("a counter");
+    assert_eq!(hits_before, 0, "the first request is a miss: {status}");
+
+    let second = request_completion(&mut client, 4, &main_uri, 3, 2);
+    assert_eq!(
+        completion_labels(&second),
+        completion_labels(&first),
+        "the cached answer is the same list"
+    );
+    let status = client.request(5, "seal/status", json!({}));
+    let completion = &status["result"]["completion"];
+    assert_eq!(completion["cacheHits"], json!(1), "{status}");
+    assert_eq!(completion["cacheEntries"], json!(1), "{status}");
+
+    let edited = "func helper() {}\nfunc main() {\n  let bravo = 2;\n  \n}\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main_uri, "version": 2},
+            "contentChanges": [{"text": edited}],
+        }),
+    );
+    let edited_result = request_completion(&mut client, 6, &main_uri, 3, 2);
+    let labels = completion_labels(&edited_result);
+    assert!(
+        labels.contains(&"bravo"),
+        "the new revision answers: {edited_result}"
+    );
+    assert!(!labels.contains(&"alpha"), "no stale name: {edited_result}");
+    let status = client.request(7, "seal/status", json!({}));
+    assert_eq!(
+        status["result"]["completion"]["cacheHits"],
+        json!(hits_before + 1),
+        "a new revision is a miss: {status}"
+    );
+
+    client.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let status = client.request(8, "seal/status", json!({}));
+    assert_eq!(
+        status["result"]["completion"]["cacheEntries"],
+        json!(0),
+        "closing the document drops its results: {status}"
+    );
+    finish(&mut client, 9);
+}
+
+fn completion_storm_source(value: &str) -> String {
+    let mut source = String::from("func helper() {}\n");
+    for index in 0..60 {
+        source.push_str(&format!(
+            "func filler{index}(x: i32) -> i32 {{ x + {index} }}\n"
+        ));
+    }
+    source.push_str(&format!(
+        "func main() {{\n  let alpha = {value};\n  hel\n}}\n"
+    ));
+    source
+}
+
+#[test]
+fn completion_never_answers_a_typing_storm_with_stale_empty_data() {
+    let scratch = Scratch::new("completion-storm");
+    let initial = completion_storm_source("1");
+    scratch.file("main.sl", &initial);
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": initial,
+            }
+        }),
+    );
+    wait_for_sweep(&mut client);
+    let warm = request_completion(&mut client, 2, &main_uri, 63, 5);
+    assert!(completion_labels(&warm).contains(&"helper"), "{warm}");
+
+    for edit in 0..50 {
+        let value = if edit % 2 == 0 { "2" } else { "1" };
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": {"uri": main_uri, "version": edit + 2},
+                "contentChanges": [{"text": completion_storm_source(value)}],
+            }),
+        );
+    }
+
+    // Both requests start on the revision the first half installed; the second
+    // half keeps moving the host while the tasks run.
+    for id in [900, 901] {
+        client.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "position": {"line": 63, "character": 5},
+            },
+        }));
+    }
+    client.notify("$/cancelRequest", json!({"id": 901}));
+    for edit in 50..100 {
+        let value = if edit % 2 == 0 { "2" } else { "1" };
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": {"uri": main_uri, "version": edit + 2},
+                "contentChanges": [{"text": completion_storm_source(value)}],
+            }),
+        );
+    }
+
+    let storm = client.wait_for(|message| message.get("id") == Some(&json!(900)));
+    if let Some(error) = storm.get("error") {
+        assert!(
+            matches!(error["code"].as_i64(), Some(-32800) | Some(-32801)),
+            "{storm}"
+        );
+    } else {
+        assert!(
+            !completion_labels(&storm).is_empty(),
+            "a transient empty answer: {storm}"
+        );
+    }
+    let cancelled = client.wait_for(|message| message.get("id") == Some(&json!(901)));
+    assert!(
+        !cancelled["result"]["items"]
+            .as_array()
+            .is_some_and(|items| items.is_empty()),
+        "a cancelled request never answers an empty list: {cancelled}"
+    );
+
+    let settled = request_completion(&mut client, 902, &main_uri, 63, 5);
+    let labels = completion_labels(&settled);
+    assert!(
+        labels.contains(&"helper"),
+        "the settled revision answers: {settled}"
+    );
+    finish(&mut client, 903);
+}
+
+#[test]
 fn completion_resolve_returns_the_declaration_docs() {
     let scratch = Scratch::new("completion-resolve");
     scratch.file(

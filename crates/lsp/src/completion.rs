@@ -1,4 +1,11 @@
 //! Protocol conversion for completion and its resolve request.
+//!
+//! The module also owns the revision-bound result cache: the editor-neutral
+//! list is expensive to compute, and repeating a request at the same position
+//! on the same revision must not lower the package again.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use lsp_types::{
     ClientCapabilities, CompletionItem as LspCompletionItem, CompletionItemKind,
@@ -6,9 +13,10 @@ use lsp_types::{
     InsertTextFormat, MarkupContent, MarkupKind, TextEdit,
 };
 use seal_ide::{
-    CompletionInsert, CompletionItem, CompletionKind, CompletionResult, CompletionTarget,
+    CompletionInsert, CompletionItem, CompletionKind, CompletionOptions, CompletionResult,
+    CompletionTarget,
 };
-use seal_vfs::{LineIndex, PositionEncoding, TextRange};
+use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange};
 use serde::{Deserialize, Serialize};
 
 use crate::convert;
@@ -29,6 +37,14 @@ pub(crate) struct CompletionClient {
 }
 
 impl CompletionClient {
+    /// Packs the presentation flags into the smallest cache-key form.
+    pub(crate) fn presentation(self) -> u8 {
+        u8::from(self.label_details)
+            | (u8::from(self.markdown) << 1)
+            | (u8::from(self.tags) << 2)
+            | (u8::from(self.resolve) << 3)
+    }
+
     /// Reads the completion capabilities of a client.
     pub(crate) fn from_capabilities(capabilities: &ClientCapabilities) -> Self {
         let Some(item) = capabilities
@@ -70,6 +86,179 @@ struct TargetData {
 
 /// The `data` version this server writes and accepts.
 const DATA_VERSION: u8 = 1;
+
+/// The most completion results the server keeps at once.
+pub(crate) const MAX_COMPLETION_CACHE_ENTRIES: usize = 64;
+/// The most bytes the cached results may occupy.
+pub(crate) const MAX_COMPLETION_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Everything one cached result depends on.
+///
+/// The word range is not repeated: it is a function of the file text, which
+/// the revision and the text length already pin down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CompletionKey {
+    file: FileId,
+    revision: u64,
+    text_len: u64,
+    offset: u32,
+    options: CompletionOptions,
+    presentation: u8,
+}
+
+impl CompletionKey {
+    /// Builds the key of one request.
+    pub(crate) fn new(
+        file: FileId,
+        revision: u64,
+        text_len: u64,
+        offset: u32,
+        options: CompletionOptions,
+        presentation: u8,
+    ) -> Self {
+        Self {
+            file,
+            revision,
+            text_len,
+            offset,
+            options,
+            presentation,
+        }
+    }
+}
+
+/// One cached result and its accounted size.
+struct CacheEntry {
+    result: Arc<CompletionResult>,
+    bytes: usize,
+}
+
+/// The counters `seal/status` reports for the completion cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CompletionCacheStats {
+    /// How many results are cached.
+    pub(crate) entries: usize,
+    /// How many bytes the results occupy.
+    pub(crate) bytes: usize,
+    /// How many requests were answered from the cache.
+    pub(crate) hits: u64,
+}
+
+/// The revision- and option-bound completion cache.
+///
+/// Insertion order is the eviction order; a hit moves the key to the back, so
+/// the position the editor keeps asking about survives a stream of others.
+#[derive(Default)]
+pub(crate) struct CompletionCache {
+    entries: HashMap<CompletionKey, CacheEntry>,
+    order: VecDeque<CompletionKey>,
+    bytes: usize,
+    hits: u64,
+}
+
+impl CompletionCache {
+    /// Returns the cached result for exactly this key.
+    pub(crate) fn get(&mut self, key: &CompletionKey) -> Option<Arc<CompletionResult>> {
+        let entry = self.entries.get(key)?;
+        let result = Arc::clone(&entry.result);
+        self.order.retain(|cached| cached != key);
+        self.order.push_back(*key);
+        self.hits += 1;
+        Some(result)
+    }
+
+    /// Stores one result, dropping any older entry for the same key.
+    pub(crate) fn insert(&mut self, key: CompletionKey, result: Arc<CompletionResult>) {
+        self.remove(&key);
+        let bytes = result_bytes(&result);
+        self.bytes += bytes;
+        self.entries.insert(key, CacheEntry { result, bytes });
+        self.order.push_back(key);
+        self.evict();
+    }
+
+    /// Drops one key's cached result.
+    fn remove(&mut self, key: &CompletionKey) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.bytes -= entry.bytes;
+        }
+        self.order.retain(|cached| cached != key);
+    }
+
+    /// Drops every cached result of one file.
+    pub(crate) fn remove_file(&mut self, file: FileId) {
+        let keys: Vec<CompletionKey> = self
+            .entries
+            .keys()
+            .filter(|key| key.file == file)
+            .copied()
+            .collect();
+        for key in keys {
+            self.remove(&key);
+        }
+    }
+
+    /// Drops every cached result.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.bytes = 0;
+    }
+
+    /// Returns the size and hit counters.
+    pub(crate) fn stats(&self) -> CompletionCacheStats {
+        CompletionCacheStats {
+            entries: self.entries.len(),
+            bytes: self.bytes,
+            hits: self.hits,
+        }
+    }
+
+    /// Evicts the least recently used results until both limits hold.
+    fn evict(&mut self) {
+        while self.entries.len() > MAX_COMPLETION_CACHE_ENTRIES
+            || self.bytes > MAX_COMPLETION_CACHE_BYTES
+        {
+            let Some(key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&key) {
+                self.bytes -= entry.bytes;
+            }
+        }
+    }
+}
+
+/// Estimates the bytes one cached result occupies.
+fn result_bytes(result: &CompletionResult) -> usize {
+    let items = result.items.capacity() * std::mem::size_of::<CompletionItem>();
+    items
+        + result
+            .items
+            .iter()
+            .map(|item| {
+                item.label.capacity()
+                    + item.sort_text.capacity()
+                    + item.filter_text.capacity()
+                    + item.detail.as_ref().map_or(0, String::capacity)
+                    + item.documentation.as_ref().map_or(0, String::capacity)
+                    + item.insert.text().len()
+                    + item.label_detail.as_ref().map_or(0, |detail| {
+                        detail.detail.as_ref().map_or(0, String::capacity)
+                            + detail.description.as_ref().map_or(0, String::capacity)
+                    })
+                    + item
+                        .additional_edits
+                        .iter()
+                        .map(|edit| edit.text.capacity())
+                        .sum::<usize>()
+                    + item
+                        .target
+                        .as_ref()
+                        .map_or(0, |target| target.path.capacity())
+            })
+            .sum::<usize>()
+}
 
 /// Converts one completion result into the protocol list.
 pub(crate) fn response(
@@ -339,7 +528,63 @@ mod tests {
         CompletionItemCapabilityResolveSupport, MarkupKind, TextDocumentClientCapabilities,
     };
 
-    use super::{CompletionClient, plaintext};
+    use std::sync::Arc;
+
+    use seal_ide::{
+        CompletionInsert, CompletionItem, CompletionKind, CompletionOptions, CompletionOrigin,
+        CompletionResult,
+    };
+    use seal_vfs::{Change, ChangeBatch, FileId, TextRange, Vfs, VfsPath};
+
+    use super::{
+        CompletionCache, CompletionCacheStats, CompletionClient, CompletionKey,
+        MAX_COMPLETION_CACHE_BYTES, MAX_COMPLETION_CACHE_ENTRIES, plaintext,
+    };
+
+    fn files(count: usize) -> Vec<FileId> {
+        let vfs = Vfs::new();
+        let mut batch = ChangeBatch::new();
+        let paths: Vec<VfsPath> = (0..count)
+            .map(|index| VfsPath::parse(format!("/ws/file{index}.sl")).expect("the path parses"))
+            .collect();
+        for path in &paths {
+            batch.push(Change::SetOverlay {
+                path: path.clone(),
+                text: Arc::from("func main() {}\n"),
+                version: 1,
+            });
+        }
+        let change = vfs.apply(&batch);
+        paths
+            .iter()
+            .map(|path| change.vfs.file_id(path).expect("the path is registered"))
+            .collect()
+    }
+
+    fn key(file: FileId, revision: u64, offset: u32) -> CompletionKey {
+        CompletionKey::new(file, revision, 15, offset, CompletionOptions::default(), 0)
+    }
+
+    fn result(payload: usize) -> Arc<CompletionResult> {
+        Arc::new(CompletionResult {
+            items: vec![CompletionItem {
+                label: "local".to_owned(),
+                kind: CompletionKind::Variable,
+                detail: Some("x".repeat(payload)),
+                label_detail: None,
+                documentation: None,
+                insert: CompletionInsert::Text("local".to_owned()),
+                replace: TextRange::new(0, 3),
+                sort_text: "000local".to_owned(),
+                filter_text: "local".to_owned(),
+                deprecated: false,
+                additional_edits: Vec::new(),
+                target: None,
+                origin: CompletionOrigin::CurrentFile,
+            }],
+            is_incomplete: false,
+        })
+    }
 
     #[test]
     fn a_client_without_completion_support_gets_no_optional_fields() {
@@ -403,5 +648,102 @@ mod tests {
         assert!(!text.contains("```"));
         assert!(!text.contains("**"));
         assert!(!text.contains("https://example.com"));
+    }
+
+    #[test]
+    fn a_hit_requires_the_exact_revision_offset_options_and_presentation() {
+        let files = files(1);
+        let file = files[0];
+        let mut cache = CompletionCache::default();
+        assert!(cache.get(&key(file, 3, 2)).is_none());
+        cache.insert(key(file, 3, 2), result(0));
+        assert!(cache.get(&key(file, 3, 2)).is_some());
+        assert_eq!(cache.stats().hits, 1);
+        assert!(
+            cache.get(&key(file, 4, 2)).is_none(),
+            "a new revision misses"
+        );
+        assert!(cache.get(&key(file, 3, 3)).is_none(), "a new offset misses");
+        let mut other_options = key(file, 3, 2);
+        other_options.options = CompletionOptions {
+            snippets: false,
+            ..CompletionOptions::default()
+        };
+        assert!(
+            cache.get(&other_options).is_none(),
+            "a new option set misses"
+        );
+        let mut other_client = key(file, 3, 2);
+        other_client.presentation = 1;
+        assert!(
+            cache.get(&other_client).is_none(),
+            "a new presentation misses"
+        );
+        assert_eq!(cache.stats().hits, 1, "only a hit is counted");
+    }
+
+    #[test]
+    fn a_repeated_key_replaces_its_old_result() {
+        let files = files(1);
+        let file = files[0];
+        let mut cache = CompletionCache::default();
+        cache.insert(key(file, 1, 0), result(0));
+        cache.insert(key(file, 2, 0), result(1));
+        assert_eq!(cache.stats().entries, 2);
+        cache.insert(key(file, 2, 0), result(2));
+        assert_eq!(cache.stats().entries, 2, "the key is replaced, not added");
+    }
+
+    #[test]
+    fn removing_a_file_and_clearing_release_the_bytes() {
+        let files = files(2);
+        let mut cache = CompletionCache::default();
+        cache.insert(key(files[0], 1, 0), result(0));
+        cache.insert(key(files[1], 1, 0), result(0));
+        assert!(cache.stats().bytes > 0);
+        cache.remove_file(files[0]);
+        assert_eq!(cache.stats().entries, 1);
+        cache.clear();
+        assert_eq!(cache.stats(), CompletionCacheStats::default());
+    }
+
+    #[test]
+    fn the_entry_cap_evicts_the_least_recently_used() {
+        let files = files(1);
+        let file = files[0];
+        let mut cache = CompletionCache::default();
+        for offset in 0..MAX_COMPLETION_CACHE_ENTRIES {
+            cache.insert(key(file, 1, offset as u32), result(0));
+        }
+        let first = key(file, 1, 0);
+        assert!(cache.get(&first).is_some(), "the first entry is cached");
+        cache.insert(key(file, 1, MAX_COMPLETION_CACHE_ENTRIES as u32), result(0));
+        assert_eq!(cache.stats().entries, MAX_COMPLETION_CACHE_ENTRIES);
+        assert!(
+            cache.get(&first).is_some(),
+            "a recently used entry is not the first eviction"
+        );
+        assert!(
+            cache.get(&key(file, 1, 1)).is_none(),
+            "the oldest untouched entry is evicted"
+        );
+    }
+
+    #[test]
+    fn the_byte_cap_evicts_in_insertion_order() {
+        let files = files(3);
+        let payload = MAX_COMPLETION_CACHE_BYTES / 2;
+        let mut cache = CompletionCache::default();
+        for file in &files {
+            cache.insert(key(*file, 1, 0), result(payload));
+        }
+        let stats = cache.stats();
+        assert!(stats.bytes <= MAX_COMPLETION_CACHE_BYTES, "{stats:?}");
+        assert!(stats.entries < files.len(), "{stats:?}");
+        assert!(
+            cache.get(&key(files[0], 1, 0)).is_none(),
+            "the oldest entry is evicted first"
+        );
+        assert!(cache.get(&key(files[2], 1, 0)).is_some());
     }
 }

@@ -5,7 +5,7 @@
 //! found by walking the arena, including fields, variants, trait methods,
 //! associated types, and implementation methods.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use seal_ast::{
     Ast, AttributeArg, AttributeValueKind, FieldDecl, Item, ItemKind, Literal, TypeId, VariantDecl,
@@ -173,27 +173,139 @@ pub(crate) struct DeclarationSummary {
     pub deprecated: Option<HoverDeprecation>,
 }
 
-/// Returns the completion metadata of a stable declaration key.
-pub(crate) fn completion_summary(db: &RootDatabase, key: &DeclKey) -> Option<DeclarationSummary> {
-    let parse = db.parse(key.file)?;
-    let text = db.text(key.file)?;
-    let found = find_decl_by_key(db, &parse.ast, key.file, text, key)?;
+/// Builds the summary of one declaration the index located.
+fn summarize(
+    db: &RootDatabase,
+    parse: &Parse,
+    text: &str,
+    found: &Found<'_>,
+) -> DeclarationSummary {
     let name_range = span_range(found.selection_span());
-    let signature = match &found {
-        Found::Item { item, .. } => Some(item_signature(db, &parse, text, item)),
+    let signature = match found {
+        Found::Item { item, .. } => Some(item_signature(db, parse, text, item)),
         Found::Field { field, .. } => Some(field_signature(text, field)),
         Found::Variant { variant, .. } => Some(variant_signature(text, variant)),
     };
-    let deprecated = match &found {
+    let deprecated = match found {
         Found::Item { item, .. } => deprecation(db, item.modifiers.deprecated, &item.attributes),
         Found::Field { field, .. } => deprecation(db, field.deprecated, &field.attributes),
         Found::Variant { variant, .. } => deprecation(db, variant.deprecated, &variant.attributes),
     };
-    Some(DeclarationSummary {
+    DeclarationSummary {
         name_range,
         signature,
         deprecated,
-    })
+    }
+}
+
+/// The arena node a declaration key names inside one file.
+#[derive(Clone, Copy, Debug)]
+enum FoundId {
+    /// A top-level or nested item.
+    Item(seal_ast::ItemId),
+    /// A struct, union, or variant field.
+    Field(seal_ast::FieldDeclId),
+    /// An enum variant.
+    Variant(seal_ast::VariantDeclId),
+}
+
+/// A per-file index from declaration keys to their arena nodes.
+///
+/// Completion enriches every matching candidate, and looking a key up by
+/// scanning the whole tree once per candidate is quadratic on a large module.
+/// The index scans each file once and answers in constant time; the signature
+/// is still rendered only for the keys the caller asks about.
+pub(crate) struct DeclarationIndex {
+    entries: HashMap<DeclKey, FoundId>,
+}
+
+impl DeclarationIndex {
+    /// Indexes every declaration of `file`.
+    pub(crate) fn build(db: &RootDatabase, file: FileId) -> Option<Self> {
+        let parse = db.parse(file)?;
+        let ast = &parse.ast;
+        let top_level: HashSet<seal_ast::ItemId> = ast.program().items().iter().copied().collect();
+        let mut entries = HashMap::new();
+        for id in ast.program().items() {
+            let item = ast.item(*id);
+            if item_identity(item).is_none() {
+                continue;
+            }
+            if let Some(key) = item_key(ast, file, item) {
+                entries.insert(DeclKey::from_item(key), FoundId::Item(*id));
+            }
+        }
+        for (id, field) in ast.field_arena().iter_enumerated() {
+            entries
+                .entry(field_key(ast, file, field))
+                .or_insert(FoundId::Field(id));
+        }
+        for (id, variant) in ast.variant_arena().iter_enumerated() {
+            entries
+                .entry(variant_key(ast, file, variant))
+                .or_insert(FoundId::Variant(id));
+        }
+        for (id, item) in ast.item_arena().iter_enumerated() {
+            if top_level.contains(&id) {
+                continue;
+            }
+            let Some((kind, _, _)) = item_identity(item) else {
+                continue;
+            };
+            let Some(key) = nested_item_key(ast, file, item, kind) else {
+                continue;
+            };
+            entries.entry(key).or_insert(FoundId::Item(id));
+        }
+        Some(Self { entries })
+    }
+
+    /// Returns the summary of the declaration the key names in `file`.
+    pub(crate) fn summary(
+        &self,
+        db: &RootDatabase,
+        file: FileId,
+        key: &DeclKey,
+    ) -> Option<DeclarationSummary> {
+        let parse = db.parse(file)?;
+        let text = db.text(file)?;
+        let ast = &parse.ast;
+        let found = match self.entries.get(key)? {
+            FoundId::Item(id) => {
+                let item = ast.item(*id);
+                let owner = if ast.program().items().contains(id) {
+                    None
+                } else {
+                    Some(nested_owner(db, ast, text, item)?)
+                };
+                Found::Item {
+                    item,
+                    key: *key,
+                    owner,
+                }
+            }
+            FoundId::Field(id) => {
+                let field = ast.field(*id);
+                Found::Field {
+                    field,
+                    key: *key,
+                    owner: field_owner(db, ast, field)?,
+                    visibility: field.visibility,
+                }
+            }
+            FoundId::Variant(id) => {
+                let variant = ast.variant(*id);
+                let (owner, visibility) = variant_owner(db, ast, variant)?;
+                Found::Variant {
+                    variant,
+                    key: *key,
+                    owner,
+                    visibility,
+                }
+            }
+        };
+        Some(summarize(db, &parse, text, &found))
+    }
 }
 
 /// Returns the documentation of the declaration whose name occupies `range`.

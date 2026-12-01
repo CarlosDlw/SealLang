@@ -308,7 +308,7 @@ pub(crate) fn classify<'a>(
     if previous.is_some_and(|token| token.kind == TokenKind::ColonColon) {
         let index = previous_index.unwrap_or(0);
         let (segments, start) = path_segments(lexed, text, index);
-        let wanted = path_wanted(ast, lexed, offset, start, previous, text);
+        let wanted = path_wanted(ast, lexed, previous_index, offset, start, previous, text);
         let base = path_base(lexed, index);
         let associated = base.is_some_and(|base| {
             let name = text
@@ -359,7 +359,15 @@ pub(crate) fn classify<'a>(
                 lexed.tokens[previous_index.unwrap_or(0)].span.lo().to_u32(),
                 replace.end,
             );
-            let wanted = path_wanted(ast, lexed, offset, base.start, previous, text);
+            let wanted = path_wanted(
+                ast,
+                lexed,
+                previous_index,
+                offset,
+                base.start,
+                previous,
+                text,
+            );
             return Cursor {
                 context: CursorContext::Path(PathContext::Associated {
                     base,
@@ -389,7 +397,7 @@ pub(crate) fn classify<'a>(
             replace,
         };
     }
-    if let Some(pattern) = pattern_context(ast, offset, previous, text) {
+    if let Some(pattern) = pattern_context(ast, lexed, previous_index, offset, previous, text) {
         return Cursor {
             context: CursorContext::Pattern(pattern),
             prefix,
@@ -611,6 +619,8 @@ fn is_macro_name(lexed: &Lexed, offset: u32) -> bool {
 /// or `for` before the parser can build a node.
 fn pattern_context(
     ast: &Ast,
+    lexed: &Lexed,
+    previous_index: Option<usize>,
     offset: u32,
     previous: Option<&Token>,
     text: &str,
@@ -620,16 +630,21 @@ fn pattern_context(
         .iter()
         .filter(|pattern| contains(pattern.span, offset))
         .min_by_key(|pattern| pattern.span.len());
-    let empty_match_arm = pattern.is_none()
-        && previous.is_some_and(|token| token.kind == TokenKind::LBrace)
-        && pattern_scrutinee(ast, offset).1.is_some();
+    let braces = pattern.is_none() && previous.is_some_and(|token| token.kind == TokenKind::LBrace);
+    let (match_arm, mut scrutinee) = pattern_scrutinee(ast, offset);
+    if braces && scrutinee.is_none() {
+        // The match body may still be open, so the parser has no expression
+        // node to search. The tokens before the brace still prove which
+        // expression the arm matches.
+        scrutinee = previous_index.and_then(|index| token_match_scrutinee(lexed, text, index));
+    }
+    let empty_match_arm = braces && scrutinee.is_some();
     if pattern.is_none()
         && !empty_match_arm
         && !previous.is_some_and(|token| matches!(token.kind, TokenKind::Let | TokenKind::For))
     {
         return None;
     }
-    let (match_arm, scrutinee) = pattern_scrutinee(ast, offset);
     let mut position = PatternPosition {
         match_arm,
         scrutinee,
@@ -669,6 +684,42 @@ fn pattern_context(
     position.written = written;
     position.variant = variant;
     Some(position)
+}
+
+/// Returns the scrutinee of the `match` whose body starts at `brace_index`.
+///
+/// This is the token-scan fallback for an unfinished match: without a closing
+/// brace the parser may not build the expression, but the `match` keyword and
+/// the expression between it and the brace are still in the token stream.
+fn token_match_scrutinee(lexed: &Lexed, text: &str, brace_index: usize) -> Option<TextRange> {
+    let mut depth = 0usize;
+    let mut scrutinee = None;
+    for index in (0..brace_index).rev() {
+        match lexed.tokens[index].kind {
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => depth += 1,
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            TokenKind::Match if depth == 0 => {
+                scrutinee = Some(index + 1);
+                break;
+            }
+            TokenKind::Semicolon if depth == 0 => break,
+            _ => {}
+        }
+    }
+    let first = scrutinee?;
+    let start = lexed.tokens.get(first)?.span.lo().to_u32();
+    let end = lexed.tokens[brace_index].span.lo().to_u32();
+    let expression = text.get(start as usize..end as usize)?;
+    let leading = expression.len() - expression.trim_start().len();
+    let trailing = expression.len() - expression.trim_end().len();
+    let start = start + leading as u32;
+    let end = end.saturating_sub(trailing as u32);
+    (start < end).then(|| TextRange::new(start, end))
 }
 
 /// Returns whether the pattern is a match arm and its scrutinee.
@@ -1162,6 +1213,7 @@ fn path_segments(lexed: &Lexed, text: &str, colon_index: usize) -> (Vec<String>,
 fn path_wanted(
     ast: &Ast,
     lexed: &Lexed,
+    previous_index: Option<usize>,
     offset: u32,
     start: u32,
     previous: Option<&Token>,
@@ -1176,7 +1228,7 @@ fn path_wanted(
     {
         return PathWanted::TYPES;
     }
-    if pattern_context(ast, offset, previous, text).is_some() {
+    if pattern_context(ast, lexed, previous_index, offset, previous, text).is_some() {
         return PathWanted::PATTERN;
     }
     PathWanted::VALUES

@@ -74,6 +74,22 @@ const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
 const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one hover request.
 const HOVER_DEADLINE: Duration = Duration::from_millis(100);
+/// One completion attempt: its position, options, and budget.
+struct CompletionAttempt {
+    /// The file the request names.
+    file: FileId,
+    /// The byte offset the request names.
+    offset: u32,
+    /// The presentation and source options.
+    options: CompletionOptions,
+    /// The cancellation handle, with its deadline.
+    token: CancellationToken,
+    /// How many attempts the request has had.
+    attempts: u32,
+    /// When the first attempt started, for the status duration.
+    started: Instant,
+}
+
 /// The budget of one completion request.
 const COMPLETION_DEADLINE: Duration = Duration::from_millis(150);
 /// The budget of one completion resolve request.
@@ -279,6 +295,8 @@ pub(crate) enum TaskOutcome {
         file: FileId,
         /// The byte offset the request names.
         offset: u32,
+        /// The cache key the task computed against.
+        key: completion_protocol::CompletionKey,
         /// The feature result.
         result: Cancellable<Option<CompletionResult>>,
         /// The revision the task started from.
@@ -540,6 +558,12 @@ struct Server {
     completion_incomplete: u64,
     /// How many completion items were resolved with documentation.
     completion_resolved: u64,
+    /// How many offered items carried an auto-import edit.
+    completion_auto_imports: u64,
+    /// Whether the last completion request exhausted its deadline.
+    last_completion_deadline: bool,
+    /// The revision- and option-bound completion result cache.
+    completion_cache: completion_protocol::CompletionCache,
     /// Whether the client accepts Markdown hover content.
     hover_markdown: bool,
     /// How many hover requests arrived.
@@ -714,6 +738,9 @@ impl Server {
             last_completion_ms: 0,
             completion_incomplete: 0,
             completion_resolved: 0,
+            completion_auto_imports: 0,
+            last_completion_deadline: false,
+            completion_cache: completion_protocol::CompletionCache::default(),
             hover_markdown: true,
             hover_requests: 0,
             last_hover_ms: 0,
@@ -904,6 +931,7 @@ impl Server {
                 self.cancel_all();
                 self.clear_tokens();
                 self.clear_inlay_hints();
+                self.completion_cache.clear();
                 self.stop_checker();
                 self.respond(id.clone(), serde_json::Value::Null);
             }
@@ -942,6 +970,7 @@ impl Server {
             self.stop_checker();
             self.clear_tokens();
             self.clear_inlay_hints();
+            self.completion_cache.clear();
             self.exit_requested = true;
             return;
         }
@@ -1502,6 +1531,7 @@ impl Server {
                 id,
                 file,
                 offset,
+                key,
                 result,
                 revision,
                 attempts,
@@ -1509,16 +1539,47 @@ impl Server {
             } => {
                 let entry = self.in_flight.remove(&id);
                 self.last_completion_ms = started.elapsed().as_millis() as u64;
+                self.last_completion_deadline = entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.token.deadline_expired());
                 match result {
                     Ok(result) if revision == self.host.revision() => {
-                        self.respond_completion(id, file, result);
+                        self.last_completion_deadline = self.last_completion_deadline
+                            && result.as_ref().is_some_and(|result| result.is_incomplete);
+                        match result {
+                            Some(result) => {
+                                let result = Arc::new(result);
+                                // A partial list depends on where the deadline
+                                // stopped the collectors; serving it again at
+                                // the same position would keep answering less
+                                // than the warmed analysis can offer.
+                                if !result.is_incomplete {
+                                    self.completion_cache.insert(key, Arc::clone(&result));
+                                }
+                                self.respond_completion(id, file, &result);
+                            }
+                            None => {
+                                self.completion_items = 0;
+                                self.respond_empty_completion(&id);
+                            }
+                        }
                     }
                     Ok(_) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token = CancellationToken::new().with_deadline(COMPLETION_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_completion(id, file, offset, token, attempts + 1, started);
+                            self.spawn_completion(
+                                id,
+                                CompletionAttempt {
+                                    file,
+                                    offset,
+                                    options: self.completion_options(),
+                                    token,
+                                    attempts: attempts + 1,
+                                    started,
+                                },
+                            );
                         } else {
                             self.respond_cancelled(&id, Cancelled::Stale);
                         }
@@ -1528,7 +1589,17 @@ impl Server {
                             let token = CancellationToken::new().with_deadline(COMPLETION_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_completion(id, file, offset, token, attempts + 1, started);
+                            self.spawn_completion(
+                                id,
+                                CompletionAttempt {
+                                    file,
+                                    offset,
+                                    options: self.completion_options(),
+                                    token,
+                                    attempts: attempts + 1,
+                                    started,
+                                },
+                            );
                         } else {
                             self.respond_cancelled(&id, reason);
                         }
@@ -2085,6 +2156,16 @@ impl Server {
         self.spawn_navigation(id.clone(), feature, file, offset, token, 0);
     }
 
+    /// Returns the completion options of the current configuration and client.
+    fn completion_options(&self) -> CompletionOptions {
+        CompletionOptions {
+            snippets: self.config.completion.snippets && self.completion_client.snippets,
+            auto_import: self.config.completion.auto_import,
+            max_items: self.config.completion.max_items,
+            inline_docs: !self.completion_client.resolve,
+        }
+    }
+
     fn completion_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: CompletionParams = match parse_params(params) {
             Ok(params) => params,
@@ -2098,36 +2179,68 @@ impl Server {
         let Some((file, offset)) = self.position(&params.text_document_position) else {
             return self.respond_empty_completion(id);
         };
-        if self.host.vfs().text(file).is_none() {
+        let Some(text_len) = self.host.vfs().text(file).map(|text| text.len() as u64) else {
             return self.respond_empty_completion(id);
+        };
+        let options = self.completion_options();
+        let key = completion_protocol::CompletionKey::new(
+            file,
+            self.host.revision(),
+            text_len,
+            offset,
+            options,
+            self.completion_client.presentation(),
+        );
+        if let Some(result) = self.completion_cache.get(&key) {
+            self.last_completion_deadline = false;
+            self.respond_completion(id.clone(), file, &result);
+            return;
         }
         let token = CancellationToken::new().with_deadline(COMPLETION_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
-        self.spawn_completion(id.clone(), file, offset, token, 0, Instant::now());
+        self.spawn_completion(
+            id.clone(),
+            CompletionAttempt {
+                file,
+                offset,
+                options,
+                token,
+                attempts: 0,
+                started: Instant::now(),
+            },
+        );
     }
 
-    fn spawn_completion(
-        &mut self,
-        id: RequestId,
-        file: FileId,
-        offset: u32,
-        token: CancellationToken,
-        attempts: u32,
-        started: Instant,
-    ) {
+    fn spawn_completion(&mut self, id: RequestId, attempt: CompletionAttempt) {
+        let CompletionAttempt {
+            file,
+            offset,
+            options,
+            token,
+            attempts,
+            started,
+        } = attempt;
         let snapshot = self.host.snapshot();
         let revision = snapshot.revision();
-        let options = CompletionOptions {
-            snippets: self.config.completion.snippets && self.completion_client.snippets,
-            auto_import: self.config.completion.auto_import,
-            max_items: self.config.completion.max_items,
-            inline_docs: !self.completion_client.resolve,
-        };
+        let text_len = self
+            .host
+            .vfs()
+            .text(file)
+            .map_or(0, |text| text.len() as u64);
+        let presentation = self.completion_client.presentation();
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
+            let key = completion_protocol::CompletionKey::new(
+                file,
+                revision,
+                text_len,
+                offset,
+                options,
+                presentation,
+            );
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
                 snapshot.completion(file, offset, options, &token)
             })) {
@@ -2135,6 +2248,7 @@ impl Server {
                     id: task_id,
                     file,
                     offset,
+                    key,
                     result,
                     revision,
                     attempts,
@@ -2779,25 +2893,21 @@ impl Server {
         );
     }
 
-    fn respond_completion(
-        &mut self,
-        id: RequestId,
-        file: FileId,
-        result: Option<CompletionResult>,
-    ) {
+    fn respond_completion(&mut self, id: RequestId, file: FileId, result: &CompletionResult) {
         let Some(index) = self.host.vfs().line_index(file) else {
             return self.respond_empty_completion(&id);
         };
-        let Some(result) = result else {
-            self.completion_items = 0;
-            return self.respond_empty_completion(&id);
-        };
         self.completion_items = result.items.len() as u64;
+        self.completion_auto_imports += result
+            .items
+            .iter()
+            .filter(|item| !item.additional_edits.is_empty())
+            .count() as u64;
         if result.is_incomplete {
             self.completion_incomplete += 1;
         }
         let response =
-            completion_protocol::response(&index, self.encoding, self.completion_client, &result);
+            completion_protocol::response(&index, self.encoding, self.completion_client, result);
         self.respond(id, response);
     }
 
@@ -2865,6 +2975,7 @@ impl Server {
             });
         let cache = self.host.snapshot().semantic_cache_stats();
         let hints = self.inlay_cache.stats();
+        let completions = self.completion_cache.stats();
         let payload = serde_json::json!({
             "server": "seal-lsp",
             "version": env!("CARGO_PKG_VERSION"),
@@ -2927,9 +3038,12 @@ impl Server {
                 "items": self.completion_items,
                 "lastMs": self.last_completion_ms,
                 "resolved": self.completion_resolved,
-                "cacheHits": 0,
+                "cacheHits": completions.hits,
+                "cacheEntries": completions.entries,
+                "cacheBytes": completions.bytes,
                 "incomplete": self.completion_incomplete,
-                "autoImports": 0,
+                "autoImports": self.completion_auto_imports,
+                "deadlineExpired": self.last_completion_deadline,
             },
             "hover": {
                 "requests": self.hover_requests,
@@ -3069,6 +3183,7 @@ impl Server {
             self.open_files.remove(&changed.id);
             self.pending_diagnostics.remove(&changed.id);
             self.remove_tokens(changed.id);
+            self.completion_cache.remove_file(changed.id);
             self.clear_diagnostics(changed.id, None);
         }
         self.logger.debug(format!("closed {path}"));
@@ -3650,6 +3765,7 @@ impl Server {
         let before = self.model_files();
         self.clear_tokens();
         self.inlay_cache.clear();
+        self.completion_cache.clear();
         let result = project::install(&mut self.host, workspace);
         match &result {
             Ok(installed) => {
@@ -3906,6 +4022,10 @@ impl Server {
         if previous == self.config {
             return;
         }
+        // The options are part of every cache key, but a client change can
+        // still alter presentation; dropping the results keeps both sides in
+        // step without relying on the key alone.
+        self.completion_cache.clear();
         if previous.diagnostics != self.config.diagnostics {
             if !self.config.diagnostics.enable {
                 self.generation = self.generation.wrapping_add(1);

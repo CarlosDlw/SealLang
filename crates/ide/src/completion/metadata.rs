@@ -8,6 +8,7 @@
 use seal_ide_db::RootDatabase;
 use seal_vfs::{FileId, Vfs};
 
+use crate::cache::AnalysisCache;
 use crate::{CompletionKind, CompletionLabelDetail, CompletionTarget};
 
 use super::ranking::Candidate;
@@ -20,8 +21,13 @@ pub(crate) const DETAIL_LIMIT: usize = 200;
 pub(crate) const INLINE_DOCS_LIMIT: usize = 64 * 1024;
 
 /// Adds the declaration metadata an item carries.
+///
+/// The declaration index is the host's per-revision cache: without it every
+/// candidate would scan its file's item arena and enrichment would be
+/// quadratic on a large module.
 pub(crate) fn enrich(
     db: &RootDatabase,
+    cache: &AnalysisCache,
     vfs: &Vfs,
     file: FileId,
     inline_docs: bool,
@@ -31,7 +37,10 @@ pub(crate) fn enrich(
     let Some(key) = candidate.decl_key else {
         return;
     };
-    let Some(summary) = crate::hover::completion_summary(db, &key) else {
+    let Some(summary) = cache
+        .declarations(db, key.file)
+        .and_then(|index| index.summary(db, key.file, &key))
+    else {
         return;
     };
     let Some(path) = vfs.path(key.file) else {

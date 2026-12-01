@@ -69,9 +69,29 @@ impl CancellationToken {
                 .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
+    /// Returns `true` only when the client cancelled the request.
+    ///
+    /// A deadline is a soft stop for features that can answer a partial
+    /// result; only an explicit cancellation must suppress the response.
+    pub fn is_requested(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
     /// Returns [`Cancelled::Requested`] when the token is cancelled.
     pub fn check(&self) -> Cancellable<()> {
         if self.is_cancelled() {
+            Err(Cancelled::Requested)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Returns [`Cancelled::Requested`] only when the client cancelled.
+    ///
+    /// This is the hard check for a feature that turns its deadline into a
+    /// partial answer.
+    pub fn check_requested(&self) -> Cancellable<()> {
+        if self.is_requested() {
             Err(Cancelled::Requested)
         } else {
             Ok(())

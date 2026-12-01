@@ -2488,3 +2488,186 @@ fn an_undocumented_declaration_resolves_to_nothing() {
     let docs = resolve_docs("func silent() {}\nfunc main() {\n  <|>\n}\n", "silent");
     assert!(docs.is_none(), "{docs:?}");
 }
+
+#[test]
+fn an_unclosed_block_still_offers_its_locals() {
+    let result = at(r#"func main() {
+  let local = 1;
+  <|>
+"#);
+    assert!(labels(&result).contains(&"local"), "{:?}", labels(&result));
+    assert!(labels(&result).contains(&"if"), "{:?}", labels(&result));
+}
+
+#[test]
+fn an_incomplete_package_keeps_the_syntactic_names_and_marks_the_list_incomplete() {
+    let (text, offset) = split("func main() {\n  let local = 1;\n  <|>\n}\n");
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let file = open(&mut host, "/ws/main.sl", &text);
+    let missing = open(&mut host, "/ws/missing.sl", "func gone() {}\n");
+    host.set_project(Project {
+        packages: vec![package("main", &[file, missing])],
+        primary: 0,
+    })
+    .expect("the project is valid");
+    let path = VfsPath::parse("/ws/missing.sl").expect("the path parses");
+    let mut batch = ChangeBatch::new();
+    batch.push(Change::CloseOverlay { path });
+    let change = host.vfs().apply(&batch);
+    host.apply_vfs_change(&change);
+
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    assert!(labels(&result).contains(&"local"), "{:?}", labels(&result));
+    assert!(labels(&result).contains(&"if"), "{:?}", labels(&result));
+    assert!(
+        result.is_incomplete,
+        "a package with a missing input is incomplete"
+    );
+}
+
+#[test]
+fn an_unfinished_use_uses_the_token_scan() {
+    let result = in_package(&[
+        "module app::util;\npublic func helper() {}\n",
+        "use app::util::<|>\n",
+    ]);
+    assert!(
+        labels(&result).contains(&"helper"),
+        "the unfinished import still resolves: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
+fn an_unfinished_field_access_offers_the_receiver_members() {
+    let result = at(r#"struct Point {
+  x: i32,
+}
+func main() {
+  let point = Point { x: 1 };
+  point.<|>
+}
+"#);
+    let field = find_kind(&result, "x", CompletionKind::Field);
+    assert_eq!(field.insert.text(), "x");
+    assert!(!labels(&result).contains(&"local"));
+}
+
+#[test]
+fn an_unclosed_match_still_offers_the_scrutinee_variants() {
+    let result = at(r#"enum Shape {
+  Circle,
+  Empty,
+}
+func main(shape: Shape) {
+  match shape {
+    <|>
+"#);
+    assert_eq!(find(&result, "Circle").kind, CompletionKind::Variant);
+    assert_eq!(find(&result, "Empty").kind, CompletionKind::Variant);
+}
+
+#[test]
+fn an_unterminated_string_is_suppressed() {
+    let result = at("func main() {\n  let value = \"abc<|>");
+    assert!(result.items.is_empty(), "{:?}", labels(&result));
+    assert!(!result.is_incomplete);
+}
+
+#[test]
+fn crlf_input_keeps_the_prefix_and_replacement() {
+    let source = "func helper() {}\r\nfunc main() {\r\n  let local = 1;\r\n  hel<|>\r\n}\r\n";
+    let result = at(source);
+    let (text, offset) = split(source);
+    let start = text.rfind("hel").expect("the prefix exists") as u32;
+    let helper = find(&result, "helper");
+    assert_eq!(helper.replace, seal_vfs::TextRange::new(start, offset));
+    assert!(helper.insert.text().starts_with("helper"));
+}
+
+#[test]
+fn astral_characters_keep_the_byte_replacement_range() {
+    let source = "func create() {}\nfunc main() {\n  let crab = \"🦀\";\n  cr<|>\n}\n";
+    let result = at(source);
+    let (text, offset) = split(source);
+    let start = text.rfind("cr").expect("the prefix exists") as u32;
+    let create = find(&result, "create");
+    assert_eq!(create.replace, seal_vfs::TextRange::new(start, offset));
+    assert!(create.insert.text().starts_with("create"));
+}
+
+#[test]
+fn completion_at_eof_uses_the_enclosing_scope() {
+    let result = at("func helper() {}\nfunc main() {\n  let local = 1;\n<|>");
+    assert!(labels(&result).contains(&"local"), "{:?}", labels(&result));
+    assert!(labels(&result).contains(&"helper"), "{:?}", labels(&result));
+}
+
+#[test]
+fn a_module_with_more_than_the_item_cap_is_truncated() {
+    let mut source = String::new();
+    for index in 0..600 {
+        source.push_str(&format!("func item{index}() {{}}\n"));
+    }
+    source.push_str("func main() {\n  <|>\n}\n");
+    let result = at(&source);
+    assert_eq!(result.items.len(), seal_ide::DEFAULT_MAX_ITEMS);
+    assert!(result.is_incomplete);
+}
+
+#[test]
+fn the_candidate_limit_marks_a_small_result_incomplete() {
+    let mut source = String::from("func only() {}\n");
+    for index in 0..seal_ide::CANDIDATE_LIMIT + 100 {
+        source.push_str(&format!("func item{index}() {{}}\n"));
+    }
+    source.push_str("func main() {\n  onl<|>\n}\n");
+    let result = at_with(
+        &source,
+        CompletionOptions {
+            max_items: seal_ide::MAX_ITEMS,
+            ..CompletionOptions::default()
+        },
+    );
+    assert!(labels(&result).contains(&"only"), "{:?}", labels(&result));
+    assert_eq!(result.items.len(), 1, "the prefix filters the list");
+    assert!(
+        result.is_incomplete,
+        "the candidate cap was reached before filtering"
+    );
+}
+
+#[test]
+fn an_expired_deadline_answers_a_partial_list() {
+    let (text, offset) = split("func main() {\n  let local = 1;\n  <|>\n}\n");
+    let (host, file) = host(&text);
+    let cancel = CancellationToken::new().with_deadline(std::time::Duration::ZERO);
+    let result = host
+        .snapshot()
+        .completion(file, offset, CompletionOptions::default(), &cancel)
+        .expect("a deadline is a partial answer, not an error")
+        .expect("the fixture has text");
+    assert!(result.items.is_empty(), "nothing ran before the deadline");
+    assert!(result.is_incomplete);
+}
+
+#[test]
+fn a_client_cancellation_stops_the_request() {
+    let (text, offset) = split("func main() {\n  <|>\n}\n");
+    let (host, file) = host(&text);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let result = host
+        .snapshot()
+        .completion(file, offset, CompletionOptions::default(), &cancel);
+    assert_eq!(result, Err(seal_ide::Cancelled::Requested));
+}

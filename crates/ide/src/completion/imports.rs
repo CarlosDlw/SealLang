@@ -25,6 +25,9 @@ use super::scope::{kind_of, module_display, origin_of};
 pub(crate) const AUTO_IMPORT_SCAN_LIMIT: usize = 10_000;
 
 /// Adds auto-import candidates for names that are not bound at the cursor.
+///
+/// Returns `true` when the scan stopped at [`AUTO_IMPORT_SCAN_LIMIT`]; the
+/// caller then marks the result incomplete because more names exist.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn collect(
     db: &RootDatabase,
@@ -36,9 +39,9 @@ pub(crate) fn collect(
     bound: &HashSet<String>,
     cancel: &CancellationToken,
     push: &mut impl FnMut(Candidate),
-) -> Cancellable<()> {
+) -> Cancellable<bool> {
     if !options.auto_import || cursor.prefix.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let wanted = match &cursor.context {
         CursorContext::Expression(_) => Wanted {
@@ -49,19 +52,19 @@ pub(crate) fn collect(
             values: false,
             types: true,
         },
-        _ => return Ok(()),
+        _ => return Ok(false),
     };
     let Some(project) = db.project() else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(current) = project.package_of_file(file) else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(current_facts) = db.package_facts(current) else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(current_module) = current_facts.file_module(file).cloned() else {
-        return Ok(());
+        return Ok(false);
     };
     let prelude_package = project.packages[current]
         .prelude
@@ -76,6 +79,7 @@ pub(crate) fn collect(
     let insertion = insertion_edit(parse, text);
 
     let mut chosen: BTreeMap<(String, CompletionKind), Chosen> = BTreeMap::new();
+    let mut capped = false;
     let mut visited = 0usize;
     let mut scan = |package: usize,
                     alias: Option<&str>,
@@ -96,6 +100,7 @@ pub(crate) fn collect(
             };
             for export in facts.exports(&module.path) {
                 if visited >= AUTO_IMPORT_SCAN_LIMIT {
+                    capped = true;
                     return Ok(());
                 }
                 visited += 1;
@@ -209,7 +214,7 @@ pub(crate) fn collect(
         push(chosen.candidate);
     }
     cancel.check()?;
-    Ok(())
+    Ok(capped)
 }
 
 /// The namespaces one context accepts.

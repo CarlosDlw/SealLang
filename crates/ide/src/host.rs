@@ -5,6 +5,7 @@ use seal_vfs::{Vfs, VfsChange};
 use seal_workspace::Workspace;
 
 use crate::Analysis;
+use crate::cache::AnalysisCache;
 
 /// The mutable world owned by the server's main loop.
 ///
@@ -16,6 +17,7 @@ pub struct AnalysisHost {
     db: RootDatabase,
     vfs: Arc<Vfs>,
     workspace: Arc<Workspace>,
+    cache: Arc<AnalysisCache>,
     revision: u64,
 }
 
@@ -26,6 +28,7 @@ impl AnalysisHost {
             db: RootDatabase::new(),
             vfs,
             workspace: Arc::new(workspace),
+            cache: Arc::new(AnalysisCache::default()),
             revision: 0,
         }
     }
@@ -82,6 +85,8 @@ impl AnalysisHost {
         }
         self.vfs = Arc::clone(&change.vfs);
         if wrote {
+            // Every cached syntax view describes the previous text.
+            self.cache.clear();
             self.revision += 1;
         }
     }
@@ -112,6 +117,7 @@ impl AnalysisHost {
             self.db.clone(),
             Arc::clone(&self.vfs),
             Arc::clone(&self.workspace),
+            Arc::clone(&self.cache),
             self.revision,
         )
     }

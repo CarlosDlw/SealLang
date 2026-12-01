@@ -24,6 +24,7 @@ pub struct Analysis {
     db: RootDatabase,
     vfs: Arc<Vfs>,
     workspace: Arc<Workspace>,
+    cache: Arc<crate::cache::AnalysisCache>,
     revision: u64,
 }
 
@@ -32,12 +33,14 @@ impl Analysis {
         db: RootDatabase,
         vfs: Arc<Vfs>,
         workspace: Arc<Workspace>,
+        cache: Arc<crate::cache::AnalysisCache>,
         revision: u64,
     ) -> Self {
         Self {
             db,
             vfs,
             workspace,
+            cache,
             revision,
         }
     }
@@ -384,11 +387,22 @@ impl Analysis {
         options: CompletionOptions,
         cancel: &CancellationToken,
     ) -> Cancellable<Option<CompletionResult>> {
-        cancel.check()?;
-        self.run(cancel, || {
-            self.check(cancel)?;
-            completion::completion(&self.db, &self.vfs, file, offset, options, cancel)
-        })
+        // Completion turns its deadline into a partial answer, so only an
+        // explicit client cancellation stops it before it starts.
+        cancel.check_requested()?;
+        salsa::Cancelled::catch(AssertUnwindSafe(|| {
+            self.db.unwind_if_cancelled();
+            completion::completion(
+                &self.db,
+                &self.vfs,
+                &self.cache,
+                file,
+                offset,
+                options,
+                cancel,
+            )
+        }))
+        .map_err(|_| Cancelled::Stale)?
     }
 
     /// Resolves the documentation of a completion item's declaration.

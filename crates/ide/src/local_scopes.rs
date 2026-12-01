@@ -121,10 +121,17 @@ impl LocalScopes {
         text: &str,
         offset: u32,
     ) -> Vec<VisibleBinding> {
+        // At the end of the file the last parsed item is the container, so a
+        // block whose span ends exactly at EOF still exposes its bindings.
+        // A closed block ends before the final brace, so it is not affected.
+        let at_eof = offset == text.len() as u32;
         let mut bindings: Vec<&CollectedBinding> = self
             .visible
             .iter()
-            .filter(|binding| binding.visible_from <= offset && offset < binding.visible_to)
+            .filter(|binding| {
+                binding.visible_from <= offset
+                    && (offset < binding.visible_to || (at_eof && offset == binding.visible_to))
+            })
             .collect();
         bindings.sort_by(|left, right| {
             right

@@ -13,11 +13,12 @@ use seal_ide_db::{
 };
 use seal_vfs::FileId;
 
-use crate::local_scopes::LocalScopes;
 use crate::scopes::{self, FileImportTarget};
 use crate::{
     Cancellable, CancellationToken, CompletionKind, CompletionLabelDetail, CompletionOrigin,
 };
+
+use crate::cache::AnalysisCache;
 
 use super::CompletionOptions;
 use super::context::{Cursor, CursorContext};
@@ -27,6 +28,7 @@ use super::ranking::{Bucket, Candidate};
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn collect(
     db: &RootDatabase,
+    cache: &AnalysisCache,
     file: FileId,
     parse: &seal_ide_db::Parse,
     text: &str,
@@ -39,7 +41,7 @@ pub(crate) fn collect(
     cancel.check()?;
     match &cursor.context {
         CursorContext::Expression(_) => {
-            collect_locals(db, file, parse, text, offset, push);
+            collect_locals(db, cache, file, parse, text, offset, push);
             cancel.check()?;
             if let Some(sources) = Sources::new(db, file) {
                 sources.collect(db, &cursor.context, push);
@@ -231,13 +233,16 @@ impl Wanted {
 /// Adds locals, parameters, captures, and block constants/statics.
 fn collect_locals(
     db: &RootDatabase,
+    cache: &AnalysisCache,
     file: FileId,
     parse: &seal_ide_db::Parse,
     text: &str,
     offset: u32,
     push: &mut impl FnMut(Candidate),
 ) {
-    let locals = LocalScopes::collect(db, file, &parse.ast);
+    let Some(locals) = cache.locals(db, file) else {
+        return;
+    };
     for binding in locals.visible_at(db, &parse.ast, text, offset) {
         let name = binding.name;
         let detail = binding

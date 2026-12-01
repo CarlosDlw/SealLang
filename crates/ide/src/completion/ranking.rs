@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use seal_ide_db::DeclKey;
 use seal_vfs::TextRange;
 
+use crate::{Cancellable, CancellationToken, Cancelled};
+
 use super::{
     CompletionInsert, CompletionItem, CompletionKind, CompletionLabelDetail, CompletionOrigin,
     CompletionTarget, CompletionTextEdit,
@@ -170,24 +172,42 @@ pub(crate) fn escape_snippet(text: &str) -> String {
     output
 }
 
+/// The number of candidates between two cancellation checks.
+const CHECK_STRIDE: usize = 256;
+
 /// Ranks the candidates and applies the prefix and item cap.
 ///
-/// The result is deterministic: the sort key is total and the deduplication
-/// step keeps the first candidate in that order.
+/// Enrichment can read a declaration's syntax and docs, so it runs only for the
+/// candidates that survive the prefix filter, the deduplication, and the item
+/// cap. Without that order a large module pays for signatures the response
+/// never carries. The final order is still the total key: `sortText`, label,
+/// detail, kind, and insert text.
+///
+/// The deadline is soft: an expired one keeps the candidates ranked so far and
+/// marks the result incomplete. An explicit client cancellation returns
+/// [`Cancelled::Requested`] so the server sends no response.
 pub(crate) fn rank(
     candidates: Vec<Candidate>,
     prefix: &str,
     replace: TextRange,
     max_items: usize,
     candidates_truncated: bool,
+    cancel: &CancellationToken,
     mut enrich: impl FnMut(&mut Candidate),
-) -> (Vec<CompletionItem>, bool) {
-    let mut ranked = Vec::with_capacity(candidates.len().min(max_items));
-    for mut candidate in candidates {
+) -> Cancellable<(Vec<CompletionItem>, bool)> {
+    let mut ranked = Vec::with_capacity(candidates.len());
+    let mut interrupted = false;
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        if index % CHECK_STRIDE == 0 && cancel.is_cancelled() {
+            if cancel.is_requested() {
+                return Err(Cancelled::Requested);
+            }
+            interrupted = true;
+            break;
+        }
         let Some(score) = match_score(&candidate.filter_text, prefix) else {
             continue;
         };
-        enrich(&mut candidate);
         let sort_text = sort_text(&candidate, score);
         ranked.push((sort_text, candidate));
     }
@@ -195,13 +215,10 @@ pub(crate) fn rank(
         left_sort
             .cmp(right_sort)
             .then_with(|| left.label.cmp(&right.label))
-            .then_with(|| left.detail.cmp(&right.detail))
-            .then_with(|| left.kind.cmp(&right.kind))
-            .then_with(|| left.insert.text().cmp(right.insert.text()))
     });
 
     let mut seen = HashSet::new();
-    let mut items = Vec::with_capacity(ranked.len().min(max_items));
+    let mut kept = Vec::with_capacity(ranked.len().min(max_items));
     for (sort_text, candidate) in ranked {
         let key = (
             candidate.label.clone(),
@@ -212,7 +229,26 @@ pub(crate) fn rank(
         if !seen.insert(key) {
             continue;
         }
-        items.push(CompletionItem {
+        kept.push((sort_text, candidate));
+    }
+
+    let truncated = kept.len() > max_items;
+    kept.truncate(max_items);
+    for (_, candidate) in &mut kept {
+        enrich(candidate);
+    }
+    kept.sort_by(|(left_sort, left), (right_sort, right)| {
+        left_sort
+            .cmp(right_sort)
+            .then_with(|| left.label.cmp(&right.label))
+            .then_with(|| left.detail.cmp(&right.detail))
+            .then_with(|| left.kind.cmp(&right.kind))
+            .then_with(|| left.insert.text().cmp(right.insert.text()))
+    });
+
+    let items = kept
+        .into_iter()
+        .map(|(sort_text, candidate)| CompletionItem {
             label: candidate.label,
             kind: candidate.kind,
             detail: candidate.detail,
@@ -226,12 +262,9 @@ pub(crate) fn rank(
             additional_edits: candidate.additional_edits,
             target: candidate.target,
             origin: candidate.origin,
-        });
-    }
-
-    let truncated = items.len() > max_items;
-    items.truncate(max_items);
-    (items, candidates_truncated || truncated)
+        })
+        .collect();
+    Ok((items, candidates_truncated || truncated || interrupted))
 }
 
 /// Returns the ranking text of one candidate.
@@ -303,7 +336,7 @@ mod tests {
     use seal_vfs::TextRange;
 
     use super::{Bucket, Candidate, escape_snippet, match_score, rank};
-    use crate::{CompletionKind, CompletionOrigin};
+    use crate::{CancellationToken, CompletionKind, CompletionOrigin};
 
     #[test]
     fn snippet_dynamic_parts_are_escaped() {
@@ -323,8 +356,10 @@ mod tests {
             TextRange::new(0, 3),
             500,
             false,
+            &CancellationToken::new(),
             |_| enriched += 1,
-        );
+        )
+        .expect("ranking succeeds");
         assert_eq!(items.len(), 1);
         assert_eq!(enriched, 1);
     }
@@ -352,7 +387,16 @@ mod tests {
             candidate("call", Bucket::Import),
             candidate("calculate", Bucket::Local),
         ];
-        let (items, incomplete) = rank(candidates, "cal", TextRange::new(0, 3), 500, false, |_| {});
+        let (items, incomplete) = rank(
+            candidates,
+            "cal",
+            TextRange::new(0, 3),
+            500,
+            false,
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .expect("ranking succeeds");
         assert!(!incomplete);
         assert_eq!(items[0].label, "calculate");
         assert_eq!(items[1].label, "call");
@@ -362,7 +406,16 @@ mod tests {
     #[test]
     fn the_item_cap_marks_the_result_incomplete() {
         let candidates = vec![candidate("a", Bucket::Local), candidate("b", Bucket::Local)];
-        let (items, incomplete) = rank(candidates, "", TextRange::new(0, 0), 1, false, |_| {});
+        let (items, incomplete) = rank(
+            candidates,
+            "",
+            TextRange::new(0, 0),
+            1,
+            false,
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .expect("ranking succeeds");
         assert_eq!(items.len(), 1);
         assert!(incomplete);
     }
@@ -379,8 +432,10 @@ mod tests {
             TextRange::new(0, 0),
             500,
             false,
+            &CancellationToken::new(),
             |_| {},
-        );
+        )
+        .expect("ranking succeeds");
         assert_eq!(items.len(), 1);
     }
 }
