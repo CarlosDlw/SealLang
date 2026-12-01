@@ -68,34 +68,52 @@ counters in `seal/status`.
 
 ### Completion
 
-The server answers `textDocument/completion` with names visible at the cursor:
-locals, parameters, captures, imports, the current module, the prelude, generic
-parameters, `Self`, container declarations, builtins, keywords, and structural
-snippets. A type position offers types and primitives instead of values. A
-declaration parameter list and a struct, union, or enum body offer their own
-keywords and snippets. A local or module name suppresses a builtin with the same
-spelling, and the first ranked source wins. Broken input uses the tokens and the
-recovered tree, so an unfinished expression still offers its scope.
+The server answers `textDocument/completion` in every position the language
+has: expressions and statements, types, patterns, member access, module and
+associated paths, `use` paths and groups, attributes, macro names, struct and
+variant literal fields, parameter lists, aggregate bodies, and item prefixes.
+Expression positions offer locals, parameters, captures, imports, the current
+module, the prelude, generic parameters, `Self`, enum variants, builtins,
+keywords, and structural snippets. A type position offers types, primitives,
+generic parameters, and `Self`. Strings, chars, comments, and `use ... as`
+aliases are suppressed instead of guessing.
 
-Ranking is locality first: locals and parameters, fields and members, imports
-and module declarations, prelude names, builtins, keywords, then snippets, with
-a prefix match ahead of a case-insensitive prefix and a word-boundary
-subsequence. The server owns `sortText`, filters by `filterText`, deduplicates
-identical insertions, and caps the response at 500 items by default. The cap
-marks the answer incomplete instead of silently truncating it.
+After `.` the server lists the receiver's fields, tuple fields, inherent and
+trait methods, trait defaults, intrinsic methods for every scalar family,
+arrays, slices, `str`, and raw pointers, plus `dyn Trait` and bounded type
+parameters; generic arguments are substituted into member details and the
+`Deref` chain is followed. After `::` on a type it lists associated functions
+and types, on an enum the variants and associated functions, and on a module
+the child modules and exported names, including re-exports and dependency
+aliases. A lone `:` after a visible type completes the missing `::`.
 
-Member access, paths after `::`, `use` trees, attributes, patterns, and struct
-literal fields are recognized and deliberately answer an empty list until their
-sources land. The server advertises `.`, `:`, and `@` as trigger characters and
-does not use `completionItem/resolve`.
+Ranking is locality first: locals and parameters, members, associated items,
+imports, module declarations, prelude names, builtins, variants, keywords,
+snippets, then auto-import candidates, with a prefix match ahead of a
+case-insensitive prefix and a word-boundary subsequence. The server owns
+`sortText`, filters by `filterText`, keeps visually distinct duplicates,
+replaces the whole identifier under the caret, and caps the response at 500
+items by default. The cap marks the answer incomplete instead of silently
+truncating it.
+
+Items carry their signature and owner in `detail`/`labelDetails`, mark
+deprecated declarations, and resolve documentation through
+`completionItem/resolve`. Clients without resolve support get docs embedded for
+the current file; clients without Markdown get plaintext. Auto-import adds one
+`use <shortest path>::<name>;` edit after the last import or module
+declaration, keeps LF and CRLF, and omits the edit when the name is already
+bound. Broken input still completes from the tokens and the recovered tree,
+and an expired 150 ms deadline returns the partial list marked incomplete.
 
 Snippets are offered only when the client advertises snippet support; otherwise
 the same items insert plain text. `seal.completion.enable` is the master switch,
 `seal.completion.autoImport` reserves the auto-import edit for names declared in
 another module, `seal.completion.snippets` controls structural snippets, and
 `seal.completion.maxItems` bounds one response between 50 and 2000 items. The
-status payload reports completion requests, the last item count and duration,
-incomplete answers, and the effective settings.
+server advertises `.`, `:`, and `@` as trigger characters. The status payload
+reports completion requests, the last item count and duration, resolved docs,
+cache hits and bytes, incomplete answers, auto-imports, deadline expirations,
+and the effective settings.
 
 ### Disk changes and project reloads
 
