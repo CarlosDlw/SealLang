@@ -374,72 +374,34 @@ fn prelude_scope(
 ) {
     let description = module_display(db, module);
     let origin = origin_of(db, current, package);
-    if let Some(scope) = facts.scope(module) {
-        for (namespace, name, declaration) in scope.declarations() {
-            if !declaration.visibility.is_public()
-                || !wanted.accepts(namespace, Some(declaration.kind))
-            {
-                continue;
-            }
-            push(
-                Candidate::new(
-                    db.symbol_name(name).to_owned(),
-                    kind_of(declaration.kind),
-                    Bucket::Prelude,
-                    origin,
-                )
-                .with_label_detail(CompletionLabelDetail {
-                    detail: None,
-                    description: Some(description.clone()),
-                })
-                .with_scope(format!("prelude:{description}")),
-            );
-        }
-    }
-    let Some(module_facts) = facts.modules().iter().find(|facts| facts.path == *module) else {
-        return;
-    };
-    for file in &module_facts.files {
-        let Some(imports) = facts.imports(*file) else {
+    for export in facts.exports(module) {
+        if !export.visibility.is_public() {
             continue;
-        };
-        for binding in imports.bindings() {
-            if !binding.visibility.is_public() {
-                continue;
-            }
-            match &binding.target {
-                Imported::Item { namespace, key } => {
-                    let Some(declaration) = facts.declaration(*key) else {
-                        continue;
-                    };
-                    if !wanted.accepts(*namespace, Some(declaration.kind)) {
-                        continue;
-                    }
-                    push(
-                        Candidate::new(
-                            db.symbol_name(binding.name).to_owned(),
-                            kind_of(declaration.kind),
-                            Bucket::Prelude,
-                            origin,
-                        )
+        }
+        let label = db.symbol_name(export.name).to_owned();
+        match &export.target {
+            Imported::Item { namespace, key } => {
+                let Some(declaration) = facts.declaration(*key) else {
+                    continue;
+                };
+                if !wanted.accepts(*namespace, Some(declaration.kind)) {
+                    continue;
+                }
+                push(
+                    Candidate::new(label, kind_of(declaration.kind), Bucket::Prelude, origin)
                         .with_label_detail(CompletionLabelDetail {
                             detail: None,
                             description: Some(description.clone()),
                         })
                         .with_scope(format!("prelude:{description}")),
-                    );
+                );
+            }
+            Imported::Variant { enum_key, variant } => {
+                if !wanted.values {
+                    continue;
                 }
-                Imported::Variant { enum_key, variant } => {
-                    if !wanted.values {
-                        continue;
-                    }
-                    push(
-                        Candidate::new(
-                            db.symbol_name(binding.name).to_owned(),
-                            CompletionKind::Variant,
-                            Bucket::Prelude,
-                            origin,
-                        )
+                push(
+                    Candidate::new(label, CompletionKind::Variant, Bucket::Prelude, origin)
                         .with_detail(format!(
                             "{}::{}",
                             db.symbol_name(enum_key.name),
@@ -450,25 +412,24 @@ fn prelude_scope(
                             description: Some(description.clone()),
                         })
                         .with_scope(format!("prelude:{description}")),
-                    );
-                }
-                Imported::Module(module) => {
-                    let description = module_display(db, &module.path);
-                    push(
-                        Candidate::new(
-                            db.symbol_name(binding.name).to_owned(),
-                            CompletionKind::Module,
-                            Bucket::Prelude,
-                            origin_of(db, current, module.package),
-                        )
-                        .with_detail(description.clone())
-                        .with_label_detail(CompletionLabelDetail {
-                            detail: None,
-                            description: Some(description.clone()),
-                        })
-                        .with_scope(format!("prelude:{description}")),
-                    );
-                }
+                );
+            }
+            Imported::Module(module) => {
+                let description = module_display(db, &module.path);
+                push(
+                    Candidate::new(
+                        label,
+                        CompletionKind::Module,
+                        Bucket::Prelude,
+                        origin_of(db, current, module.package),
+                    )
+                    .with_detail(description.clone())
+                    .with_label_detail(CompletionLabelDetail {
+                        detail: None,
+                        description: Some(description.clone()),
+                    })
+                    .with_scope(format!("prelude:{description}")),
+                );
             }
         }
     }
@@ -483,7 +444,7 @@ fn item_definition(kind: DeclKind) -> Option<DefKind> {
 }
 
 /// Maps a definition kind to a completion kind.
-fn kind_of(kind: DefKind) -> CompletionKind {
+pub(crate) fn kind_of(kind: DefKind) -> CompletionKind {
     match kind {
         DefKind::Function | DefKind::ExternFunction | DefKind::TraitMethod => {
             CompletionKind::Function
@@ -521,7 +482,7 @@ fn kind_of_decl(kind: DeclKind) -> CompletionKind {
 }
 
 /// Returns where a package's names rank.
-fn origin_of(db: &RootDatabase, current: usize, package: usize) -> CompletionOrigin {
+pub(crate) fn origin_of(db: &RootDatabase, current: usize, package: usize) -> CompletionOrigin {
     let Some(project) = db.project() else {
         return CompletionOrigin::Workspace;
     };
@@ -558,7 +519,7 @@ fn file_scope(db: &RootDatabase, file: FileId) -> Option<String> {
 }
 
 /// Renders a module path written as strings.
-fn path_display(path: &[String]) -> String {
+pub(crate) fn path_display(path: &[String]) -> String {
     if path.is_empty() {
         "root".to_owned()
     } else {
@@ -567,7 +528,7 @@ fn path_display(path: &[String]) -> String {
 }
 
 /// Renders a module path for a label detail.
-fn module_display(db: &RootDatabase, module: &ModulePath) -> String {
+pub(crate) fn module_display(db: &RootDatabase, module: &ModulePath) -> String {
     if module.is_root() {
         return "root".to_owned();
     }
@@ -580,7 +541,7 @@ fn module_display(db: &RootDatabase, module: &ModulePath) -> String {
 }
 
 /// Interns a path written as strings.
-fn module_path(db: &RootDatabase, segments: &[String]) -> ModulePath {
+pub(crate) fn module_path(db: &RootDatabase, segments: &[String]) -> ModulePath {
     ModulePath::new(
         segments
             .iter()

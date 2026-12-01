@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use seal_ast::BoundKind;
+use seal_ast::{BoundKind, ItemKind};
 use seal_ide_db::{DeclKey, DefKind, ItemFacts, MemberFacts, MemberKind, Namespace, RootDatabase};
+use seal_span::Span;
 use seal_vfs::{FileId, TextRange};
 
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
 };
 
 use super::super::CompletionOptions;
-use super::super::context::StructFieldContext;
+use super::super::context::{PathWanted, StructFieldContext};
 use super::super::ranking::{Bucket, Candidate};
 use super::details::{
     intrinsic_signature, method_owner, substitute_text, substitution_map, tuple_elements,
@@ -273,14 +274,13 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         &mut self,
         base: TextRange,
         missing_separator: bool,
+        wanted: PathWanted,
     ) -> Cancellable<()> {
         let Some(name) = self.text.get(base.start as usize..base.end as usize) else {
             return Ok(());
         };
-        let Some(key) = resolve_named_item(self.db, self.file, name.trim(), Namespace::Type) else {
-            return Ok(());
-        };
-        let Some(mut item) = item_facts(self.db, key) else {
+        let name = name.trim();
+        let Some(mut item) = self.associated_item(name) else {
             return Ok(());
         };
         if item.kind == DefKind::TypeAlias {
@@ -294,10 +294,12 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         self.cancel.check()?;
         for member in &item.members {
             match member.kind {
-                MemberKind::Variant => {
+                MemberKind::Variant if wanted.values => {
                     self.push_variant(member, &item.name, &mut seen, missing_separator);
                 }
-                MemberKind::ImplMethod | MemberKind::TraitMethod if !member.has_receiver => {
+                MemberKind::ImplMethod | MemberKind::TraitMethod
+                    if !member.has_receiver && wanted.values && !wanted.variants_only =>
+                {
                     self.push_associated_method(
                         member,
                         &item.name,
@@ -306,13 +308,67 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
                         missing_separator,
                     );
                 }
-                MemberKind::AssocType => {
+                MemberKind::AssocType if wanted.types && !wanted.variants_only => {
                     self.push_associated_type(member, &item.name, &mut seen, missing_separator);
                 }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Returns the declaration a `::` base names, including `Self`.
+    fn associated_item(&self, name: &str) -> Option<ItemFacts> {
+        if name != "Self" {
+            let key = resolve_named_item(self.db, self.file, name, Namespace::Type)
+                .or_else(|| resolve_named_item(self.db, self.file, name, Namespace::Trait))?;
+            let mut item = item_facts(self.db, key)?;
+            if item.kind == DefKind::TypeAlias {
+                item = item.type_target.and_then(|key| item_facts(self.db, key))?;
+            }
+            return Some(item);
+        }
+        // `Self` names the implementation's type, or the trait being declared.
+        let mut best: Option<(u32, DeclKey)> = None;
+        for (_, item) in self.parse.ast.item_arena().iter_enumerated() {
+            if item.span.lo().to_u32() > self.offset || self.offset > item.span.hi().to_u32() {
+                continue;
+            }
+            let key = match &item.kind {
+                ItemKind::Trait(declaration) => resolve_named_item(
+                    self.db,
+                    self.file,
+                    &self.slice(declaration.name_span),
+                    Namespace::Trait,
+                ),
+                ItemKind::Impl(declaration) => {
+                    let ty = &self.parse.ast.ty(declaration.self_ty);
+                    resolve_named_item(
+                        self.db,
+                        self.file,
+                        &simple_type_name(&self.slice(ty.span)),
+                        Namespace::Type,
+                    )
+                }
+                _ => None,
+            };
+            let Some(key) = key else {
+                continue;
+            };
+            let len = item.span.len();
+            if best.as_ref().is_none_or(|(best, _)| len < *best) {
+                best = Some((len, key));
+            }
+        }
+        best.and_then(|(_, key)| item_facts(self.db, key))
+    }
+
+    /// Returns a span's source text.
+    fn slice(&self, span: Span) -> String {
+        self.text
+            .get(span.lo().to_usize()..span.hi().to_usize())
+            .unwrap_or_default()
+            .to_owned()
     }
 
     /// Adds the fields of a struct or variant literal not already written.

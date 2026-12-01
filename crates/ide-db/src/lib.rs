@@ -95,7 +95,7 @@ pub use seal_hir::ModulePath;
 pub use seal_version::Edition;
 pub use semantic::{
     CallExpansionFacts, CallFacts, DeclKey, DeclKind, Declaration, DeprecationFacts, Dispatch,
-    ExpansionFacts, ExpressionCategory, ExpressionFacts, FieldFacts, FileBodyDiagnostics,
+    ExpansionFacts, Export, ExpressionCategory, ExpressionFacts, FieldFacts, FileBodyDiagnostics,
     FileImports, FileSemantics, GenericArgumentFacts, HeaderDiagnostics, HeaderFacts, Import,
     Imported, ItemFacts, ItemKey, LayoutFacts, LocalBindingMode, LocalCaptureStorage, LocalFacts,
     LocalKind, LocatedDiagnostic, MemberFacts, MemberKind, MemberParamFacts, MethodFacts,

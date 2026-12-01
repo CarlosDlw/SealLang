@@ -1,0 +1,157 @@
+//! Attribute names and their configuration catalogs.
+//!
+//! The compiler owns the attribute table, so names, named arguments, and the
+//! `cfg` keys come from `seal-attributes` instead of a second list here. The
+//! values of a `cfg` string come from the package's own configuration.
+
+use seal_attributes::{ArgumentSpec, BUILTIN_ATTRIBUTES};
+use seal_ide_db::RootDatabase;
+use seal_vfs::FileId;
+
+use crate::{CompletionInsert, CompletionKind, CompletionLabelDetail, CompletionOrigin};
+
+use super::CompletionOptions;
+use super::context::{AttributeContext, CfgValueKind, CursorContext};
+use super::ranking::{Bucket, Candidate};
+
+/// The keys a `cfg(...)` condition accepts.
+const CFG_ATOMS: [&str; 6] = [
+    "feature",
+    "env",
+    "target",
+    "debug_assertions",
+    "test",
+    "bench",
+];
+
+/// The keys written after `target.`.
+const CFG_TARGET_KEYS: [&str; 4] = ["os", "arch", "env", "pointer_width"];
+
+/// Adds the attribute, condition, and value names legal at the cursor.
+pub(crate) fn collect(
+    db: &RootDatabase,
+    file: FileId,
+    context: &CursorContext,
+    options: CompletionOptions,
+    push: &mut impl FnMut(Candidate),
+) {
+    let CursorContext::Attribute(context) = context else {
+        return;
+    };
+    match context {
+        AttributeContext::Name => {
+            for spec in BUILTIN_ATTRIBUTES {
+                push(
+                    Candidate::new(
+                        spec.name,
+                        CompletionKind::Keyword,
+                        Bucket::Module,
+                        CompletionOrigin::Intrinsic,
+                    )
+                    .with_detail("attribute")
+                    .with_label_detail(CompletionLabelDetail {
+                        detail: None,
+                        description: Some("builtin attribute".to_owned()),
+                    })
+                    .with_scope("attribute"),
+                );
+            }
+        }
+        AttributeContext::CfgAtom => {
+            for atom in CFG_ATOMS {
+                push(catalog_candidate(
+                    atom,
+                    "configuration key",
+                    "cfg",
+                    CompletionOrigin::Intrinsic,
+                ));
+            }
+        }
+        AttributeContext::CfgTargetKey => {
+            for key in CFG_TARGET_KEYS {
+                push(catalog_candidate(
+                    key,
+                    "target key",
+                    "cfg",
+                    CompletionOrigin::Intrinsic,
+                ));
+            }
+        }
+        AttributeContext::CfgValue(kind) => {
+            for value in cfg_values(db, file, *kind) {
+                push(
+                    Candidate::new(
+                        value.clone(),
+                        CompletionKind::Constant,
+                        Bucket::Module,
+                        CompletionOrigin::Workspace,
+                    )
+                    .with_detail(value.clone())
+                    .with_insert(CompletionInsert::Text(value))
+                    .with_scope("cfg-value"),
+                );
+            }
+        }
+        AttributeContext::DeprecatedArgument => {
+            let Some(spec) = seal_attributes::lookup("deprecated") else {
+                return;
+            };
+            let ArgumentSpec::Named(arguments) = spec.arguments else {
+                return;
+            };
+            for argument in arguments {
+                let insert = if options.snippets {
+                    CompletionInsert::Snippet(format!("{} = \"$0\"", argument.name))
+                } else {
+                    CompletionInsert::Text(argument.name.to_owned())
+                };
+                push(
+                    Candidate::new(
+                        argument.name,
+                        CompletionKind::Field,
+                        Bucket::Import,
+                        CompletionOrigin::Intrinsic,
+                    )
+                    .with_insert(insert)
+                    .with_scope("deprecated-argument"),
+                );
+            }
+        }
+        AttributeContext::Arguments => {}
+    }
+}
+
+/// Returns the values of one configuration catalog.
+fn cfg_values(db: &RootDatabase, file: FileId, kind: CfgValueKind) -> Vec<String> {
+    let Some(project) = db.project() else {
+        return Vec::new();
+    };
+    let Some(package) = project.package_of_file(file) else {
+        return Vec::new();
+    };
+    let cfg = &project.packages[package].cfg;
+    match kind {
+        CfgValueKind::Feature => cfg.features.iter().cloned().collect(),
+        CfgValueKind::Env => cfg.env.keys().cloned().collect(),
+        CfgValueKind::Os => vec![cfg.target_os.clone()],
+        CfgValueKind::Arch => vec![cfg.target_arch.clone()],
+        CfgValueKind::TargetEnv => vec![cfg.target_env.clone()],
+        CfgValueKind::PointerWidth => vec![cfg.pointer_width.to_string()],
+    }
+}
+
+/// Builds the candidate for one catalog entry.
+fn catalog_candidate(
+    label: &str,
+    detail: &str,
+    scope: &str,
+    origin: CompletionOrigin,
+) -> Candidate {
+    Candidate::new(label, CompletionKind::Keyword, Bucket::Module, origin)
+        .with_detail(detail)
+        .with_label_detail(CompletionLabelDetail {
+            detail: None,
+            description: Some(detail.to_owned()),
+        })
+        .with_scope(scope)
+}

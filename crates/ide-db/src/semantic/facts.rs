@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use seal_def::{DefId, DefKind, PackageId};
-use seal_hir::{Hir, ImportTarget, ModulePath, Namespace};
+use seal_hir::{ExportTarget, Hir, ImportTarget, ModulePath, Namespace};
 use seal_index::Idx;
 use seal_symbol::Symbol;
 use seal_vfs::FileId;
@@ -31,6 +31,7 @@ pub struct HeaderFacts {
     scopes: BTreeMap<ModulePath, ModuleScope>,
     items: BTreeMap<ItemKey, Declaration>,
     imports: BTreeMap<FileId, FileImports>,
+    reexports: BTreeMap<ModulePath, Vec<Export>>,
     complete: bool,
 }
 
@@ -89,6 +90,21 @@ pub struct Import {
     pub visibility: seal_def::Visibility,
 }
 
+/// One name a module exports.
+///
+/// An export is either a declaration of the module or a visible `use` binding
+/// of one of its files. Re-exports carry the visibility written on the import,
+/// so a consumer can keep only the names that are visible at its own layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    /// The exported name.
+    pub name: Symbol,
+    /// What the name denotes.
+    pub target: Imported,
+    /// The visibility the export was declared with.
+    pub visibility: seal_def::Visibility,
+}
+
 /// The imports of one file, in name order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileImports {
@@ -129,6 +145,7 @@ impl HeaderFacts {
             scopes: BTreeMap::new(),
             items: BTreeMap::new(),
             imports: BTreeMap::new(),
+            reexports: BTreeMap::new(),
             complete,
         }
     }
@@ -177,6 +194,58 @@ impl HeaderFacts {
     /// Returns every module that declares at least one name, in path order.
     pub fn scopes(&self) -> impl Iterator<Item = (&ModulePath, &ModuleScope)> + '_ {
         self.scopes.iter()
+    }
+
+    /// Returns the names `module` exports: its declarations and the visible
+    /// `use` bindings of its files.
+    ///
+    /// This is the module API a path completes from. `scope` alone misses
+    /// `public use Option::{Some, None}` and every re-exported item, so the two
+    /// sources are merged here (D-C8). Declarations come first, then re-exports
+    /// in file and name order.
+    pub fn exports(&self, module: &ModulePath) -> Vec<Export> {
+        let mut exports = Vec::new();
+        if let Some(scope) = self.scope(module) {
+            for (namespace, name, declaration) in scope.declarations() {
+                exports.push(Export {
+                    name,
+                    target: Imported::Item {
+                        namespace,
+                        key: declaration.key,
+                    },
+                    visibility: declaration.visibility,
+                });
+            }
+        }
+        if let Some(reexports) = self.reexports.get(module) {
+            exports.extend(reexports.iter().cloned());
+        }
+        let Some(module_facts) = self.modules.iter().find(|facts| facts.path == *module) else {
+            return exports;
+        };
+        for file in &module_facts.files {
+            let Some(imports) = self.imports(*file) else {
+                continue;
+            };
+            for binding in imports.bindings() {
+                exports.push(Export {
+                    name: binding.name,
+                    target: binding.target.clone(),
+                    visibility: binding.visibility,
+                });
+            }
+        }
+        exports
+    }
+
+    /// Returns the modules declared directly below `module`, in path order.
+    pub fn children<'a>(
+        &'a self,
+        module: &'a ModulePath,
+    ) -> impl Iterator<Item = &'a ModuleFacts> + 'a {
+        self.modules
+            .iter()
+            .filter(move |facts| facts.path.parent().as_ref() == Some(module))
     }
 }
 
@@ -264,12 +333,14 @@ pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool
 
     let (scopes, items) = translate_scopes(hir, owner, &keys);
     let imports = collect_imports(hir, owner, files, &keys);
+    let reexports = collect_reexports(hir, owner, &keys);
     HeaderFacts {
         modules,
         file_modules,
         scopes,
         items,
         imports,
+        reexports,
         complete,
     }
 }
@@ -415,6 +486,78 @@ fn collect_imports(
         imports.insert(files.get(span_file), FileImports { bindings });
     }
     imports
+}
+
+/// Translates the re-exports of the owner's modules.
+///
+/// A `public use` or `internal use` binding is not an import of the declaring
+/// file: the compiler records it in the module's export table, so it reaches
+/// this value from there rather than from [`collect_imports`].
+fn collect_reexports(
+    hir: &Hir,
+    owner: PackageId,
+    keys: &HashMap<DefId, ItemKey>,
+) -> BTreeMap<ModulePath, Vec<Export>> {
+    let mut reexports: BTreeMap<ModulePath, Vec<Export>> = BTreeMap::new();
+    for (module_id, module) in hir.modules().iter_enumerated() {
+        if module.package != owner {
+            continue;
+        }
+        let mut reexports_of_module: Vec<_> = hir
+            .module_exports()
+            .filter(|(parent, _, _)| *parent == module_id)
+            .map(|(_, name, binding)| (name, binding))
+            .collect();
+        reexports_of_module.sort_by_key(|(name, _)| *name);
+        for (name, binding) in reexports_of_module {
+            let target = match binding.target {
+                ExportTarget::Module {
+                    module: target_module,
+                } => {
+                    let target = &hir.modules()[target_module];
+                    Imported::Module(ModuleRef {
+                        package: target.package.index() as usize,
+                        path: target.path.clone(),
+                    })
+                }
+                ExportTarget::Item {
+                    module,
+                    name: target,
+                    namespace,
+                } => {
+                    let Some(key) = item_key(hir, keys, module, namespace, target) else {
+                        debug_assert!(false, "a resolved re-export names a declared item");
+                        continue;
+                    };
+                    Imported::Item { namespace, key }
+                }
+                ExportTarget::Variant {
+                    module,
+                    enum_name,
+                    variant_name,
+                } => {
+                    let Some(enum_key) = item_key(hir, keys, module, Namespace::Type, enum_name)
+                    else {
+                        debug_assert!(false, "a resolved variant re-export names an enum");
+                        continue;
+                    };
+                    Imported::Variant {
+                        enum_key,
+                        variant: variant_name,
+                    }
+                }
+            };
+            reexports
+                .entry(module.path.clone())
+                .or_default()
+                .push(Export {
+                    name,
+                    target,
+                    visibility: binding.visibility,
+                });
+        }
+    }
+    reexports
 }
 
 /// Returns the key of `name` declared in `module` under `namespace`.

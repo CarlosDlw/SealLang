@@ -54,6 +54,10 @@ pub(crate) enum CursorContext {
 pub(crate) struct ExpressionPosition {
     /// Whether the expression starts a statement.
     pub(crate) statement_start: bool,
+    /// Whether the caret follows the block of an `if` without an `else`.
+    pub(crate) after_if: bool,
+    /// Whether the caret follows the pattern of a `for` header.
+    pub(crate) after_for: bool,
 }
 
 /// A type position.
@@ -78,30 +82,103 @@ pub(crate) struct PatternPosition {
     pub(crate) variant: Option<String>,
 }
 
-/// What a path after `::` is expected to produce.
-#[allow(dead_code)]
+/// The namespaces a path position accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PathWanted {
+    /// Values: functions, constants, statics, and variants.
+    pub(crate) values: bool,
+    /// Types and traits.
+    pub(crate) types: bool,
+    /// Macros, which only `use` paths import.
+    pub(crate) macros: bool,
+    /// Pattern positions accept variants only.
+    pub(crate) variants_only: bool,
+}
+
+impl PathWanted {
+    /// Both namespaces, as an expression or a `use` path accepts.
+    pub(crate) const ALL: Self = Self {
+        values: true,
+        types: true,
+        macros: true,
+        variants_only: false,
+    };
+    /// Values only.
+    pub(crate) const VALUES: Self = Self {
+        values: true,
+        types: false,
+        macros: false,
+        variants_only: false,
+    };
+    /// Types and traits only.
+    pub(crate) const TYPES: Self = Self {
+        values: false,
+        types: true,
+        macros: false,
+        variants_only: false,
+    };
+    /// Variants only, as a pattern accepts.
+    pub(crate) const PATTERN: Self = Self {
+        values: true,
+        types: false,
+        macros: false,
+        variants_only: true,
+    };
+}
+
+/// What a path after `::` is expected to produce.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PathContext {
+    /// A path whose base is a module path, resolved from the first segment.
+    Module {
+        /// The segments written before the caret, outermost first.
+        segments: Vec<String>,
+        /// The namespaces the position accepts.
+        wanted: PathWanted,
+    },
     /// A path whose base is a type name.
     Associated {
         /// The range of the base type name.
         base: TextRange,
         /// Whether the source stopped after the first `:` of the separator.
         missing_separator: bool,
+        /// The namespaces the position accepts.
+        wanted: PathWanted,
     },
-    /// A path whose base could not be classified.
-    Unknown,
 }
 
 /// The part of a `use` item the caret is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UseContext {
     /// The first segment.
     Start,
     /// A segment after `::`.
-    Segments,
+    Segments {
+        /// The module prefix written before the caret.
+        prefix: Vec<String>,
+    },
     /// A `{...}` group.
-    Group,
+    Group {
+        /// The module prefix written before the group.
+        prefix: Vec<String>,
+    },
+}
+
+/// Which catalog a configuration string belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CfgValueKind {
+    /// A Cargo-style feature name.
+    Feature,
+    /// An environment variable name.
+    Env,
+    /// A target operating system.
+    Os,
+    /// A target architecture.
+    Arch,
+    /// A target environment.
+    TargetEnv,
+    /// A target pointer width.
+    PointerWidth,
 }
 
 /// The part of an attribute the caret is in.
@@ -109,8 +186,16 @@ pub(crate) enum UseContext {
 pub(crate) enum AttributeContext {
     /// The attribute name.
     Name,
-    /// The argument list.
+    /// The argument list, where no catalog applies.
     Arguments,
+    /// A `cfg(...)` condition key.
+    CfgAtom,
+    /// The key after `target.` in a `cfg(...)` condition.
+    CfgTargetKey,
+    /// A string literal in a `cfg(...)` condition.
+    CfgValue(CfgValueKind),
+    /// A named argument of `deprecated(...)`.
+    DeprecatedArgument,
 }
 
 /// A struct-literal field position.
@@ -187,6 +272,17 @@ pub(crate) fn classify<'a>(
 ) -> Cursor<'a> {
     let offset = offset.min(parse.text_len);
     let (prefix, mut replace, token_index) = prefix_at(lexed, text, offset);
+    let previous_index = previous_token_index(lexed, offset, token_index);
+    let previous = previous_index.map(|index| &lexed.tokens[index]);
+    let ast = &parse.ast;
+
+    if let Some(context) = attribute_context(lexed, text, offset, previous) {
+        return Cursor {
+            context: CursorContext::Attribute(context),
+            prefix,
+            replace,
+        };
+    }
     if suppressed(lexed, text, offset) {
         return Cursor {
             context: CursorContext::Suppressed,
@@ -194,39 +290,48 @@ pub(crate) fn classify<'a>(
             replace,
         };
     }
-    let previous_index = previous_token_index(lexed, offset, token_index);
-    let previous = previous_index.map(|index| &lexed.tokens[index]);
-    let ast = &parse.ast;
-
-    if in_attribute(lexed, offset, previous) {
-        let context = AttributeContext::Arguments;
-        return Cursor {
-            context: CursorContext::Attribute(context),
-            prefix,
-            replace,
-        };
-    }
     if in_use_item(ast, offset) || unfinished_use(text, offset) {
-        let context = use_context(lexed, offset, previous);
+        if suppressed_use_alias(lexed, text, offset) {
+            return Cursor {
+                context: CursorContext::Suppressed,
+                prefix,
+                replace,
+            };
+        }
+        let context = use_context(lexed, text, offset, previous);
         return Cursor {
             context: CursorContext::UsePath(context),
             prefix,
             replace,
         };
     }
-    if previous.is_some_and(|token| token.kind == TokenKind::At) {
-        return Cursor {
-            context: CursorContext::Attribute(AttributeContext::Name),
-            prefix,
-            replace,
-        };
-    }
     if previous.is_some_and(|token| token.kind == TokenKind::ColonColon) {
-        let base = path_base(lexed, previous_index.unwrap_or(0));
-        let context = base.map_or(PathContext::Unknown, |base| PathContext::Associated {
-            base,
-            missing_separator: false,
+        let index = previous_index.unwrap_or(0);
+        let (segments, start) = path_segments(lexed, text, index);
+        let wanted = path_wanted(ast, lexed, offset, start, previous, text);
+        let base = path_base(lexed, index);
+        let associated = base.is_some_and(|base| {
+            let name = text
+                .get(base.start as usize..base.end as usize)
+                .unwrap_or_default();
+            if name == "Self"
+                || super::members::resolve_named_item(db, file, name, Namespace::Type).is_some()
+                || super::members::resolve_named_item(db, file, name, Namespace::Trait).is_some()
+            {
+                return true;
+            }
+            // Without a project there is no module tree to consult, so a
+            // capitalized base is the only available signal for a type.
+            db.project().is_none() && name.starts_with(char::is_uppercase)
         });
+        let context = match (associated, base) {
+            (true, Some(base)) => PathContext::Associated {
+                base,
+                missing_separator: false,
+                wanted,
+            },
+            _ => PathContext::Module { segments, wanted },
+        };
         return Cursor {
             context: CursorContext::Path(context),
             prefix,
@@ -238,6 +343,7 @@ pub(crate) fn classify<'a>(
             return Cursor {
                 context: CursorContext::Expression(ExpressionPosition {
                     statement_start: false,
+                    ..ExpressionPosition::default()
                 }),
                 prefix,
                 replace,
@@ -250,10 +356,12 @@ pub(crate) fn classify<'a>(
                 lexed.tokens[previous_index.unwrap_or(0)].span.lo().to_u32(),
                 replace.end,
             );
+            let wanted = path_wanted(ast, lexed, offset, base.start, previous, text);
             return Cursor {
                 context: CursorContext::Path(PathContext::Associated {
                     base,
                     missing_separator: true,
+                    wanted,
                 }),
                 prefix,
                 replace,
@@ -337,6 +445,8 @@ pub(crate) fn classify<'a>(
     Cursor {
         context: CursorContext::Expression(ExpressionPosition {
             statement_start: statement_start(ast, lexed, offset, previous),
+            after_if: after_if_block(ast, text, offset),
+            after_for: after_for_pattern(lexed, text, offset),
         }),
         prefix,
         replace,
@@ -907,34 +1017,6 @@ fn slice(text: &str, span: Span) -> String {
         .to_owned()
 }
 
-/// Returns whether the caret is inside an attribute form.
-fn in_attribute(lexed: &Lexed, offset: u32, previous: Option<&Token>) -> bool {
-    if previous.is_some_and(|token| token.kind == TokenKind::At) {
-        return true;
-    }
-    let mut depth = 0usize;
-    for token in lexed.tokens.iter().rev() {
-        if token.span.lo().to_u32() >= offset {
-            continue;
-        }
-        match token.kind {
-            TokenKind::LParen | TokenKind::LBracket => depth += 1,
-            TokenKind::RParen | TokenKind::RBracket => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return false;
-                }
-            }
-            TokenKind::At => return true,
-            TokenKind::Semicolon | TokenKind::LBrace | TokenKind::RBrace if depth == 0 => {
-                return false;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 /// Returns whether the caret is inside a `use` item.
 fn in_use_item(ast: &Ast, offset: u32) -> bool {
     ast.program().items().iter().any(|id| {
@@ -952,30 +1034,365 @@ fn unfinished_use(text: &str, offset: u32) -> bool {
     !line.contains(';')
 }
 
-/// Classifies the current `use` component.
-fn use_context(lexed: &Lexed, offset: u32, previous: Option<&Token>) -> UseContext {
-    if previous.is_some_and(|token| token.kind == TokenKind::LBrace) {
-        return UseContext::Group;
+/// Classifies the current `use` component and its module prefix.
+fn use_context(lexed: &Lexed, text: &str, offset: u32, _previous: Option<&Token>) -> UseContext {
+    let Some(use_index) = use_start(lexed, text, offset) else {
+        return UseContext::Start;
+    };
+    let mut depth = 0usize;
+    let mut open_brace = None;
+    let mut last_separator = None;
+    for (index, token) in lexed.tokens.iter().enumerate().skip(use_index + 1) {
+        if token.span.lo().to_u32() >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::LBrace => {
+                depth += 1;
+                if depth == 1 {
+                    open_brace = Some(index);
+                }
+            }
+            TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    open_brace = None;
+                }
+            }
+            TokenKind::ColonColon if depth == 0 => last_separator = Some(index),
+            _ => {}
+        }
     }
-    if previous.is_some_and(|token| token.kind == TokenKind::ColonColon) {
-        return UseContext::Segments;
+    if depth > 0 {
+        let end = open_brace.unwrap_or(use_index + 1);
+        return UseContext::Group {
+            prefix: segments_between(lexed, text, use_index + 1, end),
+        };
     }
-    let mut seen_colon = false;
-    for token in lexed.tokens.iter().rev() {
+    match last_separator {
+        Some(index) => UseContext::Segments {
+            prefix: segments_between(lexed, text, use_index + 1, index),
+        },
+        None => UseContext::Start,
+    }
+}
+
+/// Returns the index of the `use` keyword that starts the current item.
+fn use_start(lexed: &Lexed, text: &str, offset: u32) -> Option<usize> {
+    let mut found = None;
+    for (index, token) in lexed.tokens.iter().enumerate() {
+        if token.span.lo().to_u32() >= offset {
+            break;
+        }
+        if matches!(token.kind, TokenKind::Ident(_)) && slice(text, token.span) == "use" {
+            found = Some(index);
+        }
+    }
+    found
+}
+
+/// Returns whether the caret follows the `as` of a `use` alias.
+fn suppressed_use_alias(lexed: &Lexed, text: &str, offset: u32) -> bool {
+    let Some(use_index) = use_start(lexed, text, offset) else {
+        return false;
+    };
+    lexed.tokens[use_index + 1..]
+        .iter()
+        .take_while(|token| token.span.lo().to_u32() < offset)
+        .any(|token| token.kind == TokenKind::As)
+}
+
+/// Collects the path segments written between two token indexes.
+fn segments_between(lexed: &Lexed, text: &str, start: usize, end: usize) -> Vec<String> {
+    let mut segments = Vec::new();
+    for index in start..end {
+        let Some(token) = lexed.tokens.get(index) else {
+            break;
+        };
+        if !matches!(token.kind, TokenKind::Ident(_)) {
+            continue;
+        }
+        let followed_by_separator = lexed
+            .tokens
+            .get(index + 1)
+            .is_some_and(|next| next.kind == TokenKind::ColonColon);
+        if followed_by_separator {
+            segments.push(slice(text, token.span));
+        }
+    }
+    segments
+}
+
+/// Collects the path segments that end at the `::` at `colon_index`.
+fn path_segments(lexed: &Lexed, text: &str, colon_index: usize) -> (Vec<String>, u32) {
+    let mut segments = Vec::new();
+    let mut index = colon_index;
+    let mut start = lexed
+        .tokens
+        .get(colon_index)
+        .map_or(0, |token| token.span.lo().to_u32());
+    while let Some(ident_index) = index.checked_sub(1) {
+        let Some(ident) = lexed.tokens.get(ident_index) else {
+            break;
+        };
+        if !matches!(ident.kind, TokenKind::Ident(_)) {
+            break;
+        }
+        segments.push(slice(text, ident.span));
+        start = ident.span.lo().to_u32();
+        let Some(separator) = ident_index
+            .checked_sub(1)
+            .and_then(|index| lexed.tokens.get(index))
+        else {
+            break;
+        };
+        if separator.kind != TokenKind::ColonColon {
+            break;
+        }
+        index = ident_index - 1;
+    }
+    segments.reverse();
+    (segments, start)
+}
+
+/// Returns the namespaces a path starting at `start` accepts.
+fn path_wanted(
+    ast: &Ast,
+    lexed: &Lexed,
+    offset: u32,
+    start: u32,
+    previous: Option<&Token>,
+    text: &str,
+) -> PathWanted {
+    if path_in_struct_literal(ast, start) {
+        return PathWanted::ALL;
+    }
+    if type_at(ast, start).is_some()
+        || type_at(ast, offset).is_some()
+        || preceded_by_type_token(lexed, start)
+    {
+        return PathWanted::TYPES;
+    }
+    if pattern_context(ast, offset, previous, text).is_some() {
+        return PathWanted::PATTERN;
+    }
+    PathWanted::VALUES
+}
+
+/// Returns whether a type-introducing token precedes the path.
+fn preceded_by_type_token(lexed: &Lexed, start: u32) -> bool {
+    lexed
+        .tokens
+        .iter()
+        .rev()
+        .find(|token| token.span.hi().to_u32() <= start && token.kind != TokenKind::Eof)
+        .is_some_and(|token| {
+            matches!(
+                token.kind,
+                TokenKind::Colon
+                    | TokenKind::Arrow
+                    | TokenKind::As
+                    | TokenKind::Dyn
+                    | TokenKind::Lt
+            )
+        })
+}
+
+/// Returns whether the path is the type of a struct or variant literal.
+fn path_in_struct_literal(ast: &Ast, start: u32) -> bool {
+    ast.expr_arena()
+        .iter()
+        .any(|expression| match &expression.kind {
+            ExprKind::Struct { name_span, .. } => contains(*name_span, start),
+            ExprKind::StructMulti {
+                root_span,
+                segments,
+                ..
+            } => {
+                contains(*root_span, start)
+                    || segments
+                        .iter()
+                        .any(|segment| contains(segment.name_span, start))
+            }
+            ExprKind::Variant {
+                type_span,
+                name_span,
+                ..
+            } => contains(*type_span, start) || contains(*name_span, start),
+            _ => false,
+        })
+}
+
+/// Classifies the attribute or argument the caret is in, when there is one.
+fn attribute_context(
+    lexed: &Lexed,
+    text: &str,
+    offset: u32,
+    previous: Option<&Token>,
+) -> Option<AttributeContext> {
+    if previous.is_some_and(|token| token.kind == TokenKind::At) {
+        return Some(AttributeContext::Name);
+    }
+    let (name, at_index) = enclosing_attribute(lexed, text, offset)?;
+    Some(match name.as_str() {
+        "cfg" => cfg_context(lexed, text, offset, previous, at_index),
+        "deprecated" => deprecated_context(previous),
+        _ => AttributeContext::Arguments,
+    })
+}
+
+/// Returns the attribute name that encloses the caret and its `@` index.
+fn enclosing_attribute(lexed: &Lexed, text: &str, offset: u32) -> Option<(String, usize)> {
+    let mut at = None;
+    for (index, token) in lexed.tokens.iter().enumerate().rev() {
         if token.span.lo().to_u32() >= offset {
             continue;
         }
         match token.kind {
-            TokenKind::ColonColon => seen_colon = true,
-            TokenKind::LBrace => return UseContext::Group,
-            TokenKind::Semicolon | TokenKind::RBrace => break,
+            TokenKind::At => {
+                at = Some(index);
+                break;
+            }
+            TokenKind::Semicolon | TokenKind::LBrace | TokenKind::RBrace => return None,
             _ => {}
         }
     }
-    if seen_colon {
-        UseContext::Segments
+    let at = at?;
+    let name = lexed.tokens.get(at + 1)?;
+    if !matches!(name.kind, TokenKind::Ident(_)) {
+        return None;
+    }
+    Some((slice(text, name.span), at))
+}
+
+/// Classifies the part of a `cfg(...)` condition.
+fn cfg_context(
+    lexed: &Lexed,
+    text: &str,
+    offset: u32,
+    previous: Option<&Token>,
+    _at_index: usize,
+) -> AttributeContext {
+    if let Some(kind) = cfg_string_value(lexed, text, offset) {
+        return AttributeContext::CfgValue(kind);
+    }
+    if let Some(kind) = cfg_scalar_value(lexed, text, offset, previous) {
+        return AttributeContext::CfgValue(kind);
+    }
+    if previous.is_some_and(|token| token.kind == TokenKind::Dot) {
+        return AttributeContext::CfgTargetKey;
+    }
+    if previous.is_some_and(|token| {
+        matches!(
+            token.kind,
+            TokenKind::LParen | TokenKind::Comma | TokenKind::AndAnd | TokenKind::OrOr
+        )
+    }) {
+        return AttributeContext::CfgAtom;
+    }
+    AttributeContext::Arguments
+}
+
+/// Returns which configuration catalog a bare value belongs to.
+///
+/// Only `target.pointer_width` takes a number, so the comparison before the
+/// caret names the catalog on its own.
+fn cfg_scalar_value(
+    lexed: &Lexed,
+    text: &str,
+    offset: u32,
+    previous: Option<&Token>,
+) -> Option<CfgValueKind> {
+    let comparison =
+        match previous.filter(|token| matches!(token.kind, TokenKind::EqEq | TokenKind::NotEq)) {
+            Some(token) => lexed
+                .tokens
+                .iter()
+                .position(|candidate| candidate.span == token.span)?,
+            None => {
+                let number = lexed.tokens.iter().position(|candidate| {
+                    matches!(candidate.kind, TokenKind::Int { .. })
+                        && candidate.span.lo().to_u32() < offset
+                        && offset <= candidate.span.hi().to_u32()
+                })?;
+                let before = number.checked_sub(1)?;
+                if !matches!(
+                    lexed.tokens[before].kind,
+                    TokenKind::EqEq | TokenKind::NotEq
+                ) {
+                    return None;
+                }
+                before
+            }
+        };
+    let key = previous_word(lexed, text, comparison)?;
+    let dot = comparison
+        .checked_sub(2)
+        .and_then(|index| lexed.tokens.get(index))?;
+    let target = previous_word(lexed, text, comparison.checked_sub(2)?)?;
+    if dot.kind == TokenKind::Dot && target == "target" && key == "pointer_width" {
+        return Some(CfgValueKind::PointerWidth);
+    }
+    None
+}
+
+/// Returns which configuration catalog a string literal belongs to.
+fn cfg_string_value(lexed: &Lexed, text: &str, offset: u32) -> Option<CfgValueKind> {
+    let index = lexed.tokens.iter().position(|token| {
+        matches!(token.kind, TokenKind::Str(_))
+            && token.span.lo().to_u32() < offset
+            && offset <= token.span.hi().to_u32()
+    })?;
+    let mut before = index.checked_sub(1)?;
+    while before > 0 && lexed.tokens[before].kind == TokenKind::Eof {
+        before -= 1;
+    }
+    let token = lexed.tokens.get(before)?;
+    match token.kind {
+        TokenKind::LParen => {
+            let name = previous_word(lexed, text, before)?;
+            match name.as_str() {
+                "feature" => Some(CfgValueKind::Feature),
+                "env" => Some(CfgValueKind::Env),
+                _ => None,
+            }
+        }
+        TokenKind::EqEq | TokenKind::NotEq => {
+            let key = previous_word(lexed, text, before)?;
+            let dot = before
+                .checked_sub(2)
+                .and_then(|index| lexed.tokens.get(index))?;
+            let target = previous_word(lexed, text, before.checked_sub(2)?)?;
+            if dot.kind != TokenKind::Dot || target != "target" {
+                return None;
+            }
+            match key.as_str() {
+                "os" => Some(CfgValueKind::Os),
+                "arch" => Some(CfgValueKind::Arch),
+                "env" => Some(CfgValueKind::TargetEnv),
+                "pointer_width" => Some(CfgValueKind::PointerWidth),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Returns the word written immediately before `index`.
+fn previous_word(lexed: &Lexed, text: &str, index: usize) -> Option<String> {
+    lexed.tokens[..index]
+        .iter()
+        .rev()
+        .find(|token| matches!(token.kind, TokenKind::Ident(_)))
+        .map(|token| slice(text, token.span))
+}
+
+/// Classifies a `deprecated(...)` named argument.
+fn deprecated_context(previous: Option<&Token>) -> AttributeContext {
+    if previous.is_some_and(|token| matches!(token.kind, TokenKind::LParen | TokenKind::Comma)) {
+        AttributeContext::DeprecatedArgument
     } else {
-        UseContext::Start
+        AttributeContext::Arguments
     }
 }
 
@@ -1242,6 +1659,46 @@ fn line_start(text: &str, offset: u32) -> usize {
         .unwrap_or(0)
 }
 
+/// Returns whether the caret follows the block of an `if` without `else`.
+fn after_if_block(ast: &Ast, text: &str, offset: u32) -> bool {
+    ast.expr_arena()
+        .iter()
+        .any(|expression| match &expression.kind {
+            ExprKind::If {
+                then_branch,
+                else_branch: None,
+                ..
+            } => {
+                let end = ast.block(*then_branch).span.hi().to_u32();
+                end <= offset
+                    && text
+                        .get(end as usize..offset as usize)
+                        .is_some_and(|between| between.trim().is_empty())
+            }
+            _ => false,
+        })
+}
+
+/// Returns whether the caret follows the pattern of a `for` header.
+fn after_for_pattern(lexed: &Lexed, text: &str, offset: u32) -> bool {
+    let start = line_start(text, offset);
+    let line = text.get(start..offset as usize).unwrap_or("").trim();
+    if !line.starts_with("for ") || line.contains(" in ") {
+        return false;
+    }
+    lexed
+        .tokens
+        .iter()
+        .rev()
+        .find(|token| token.span.hi().to_u32() <= offset)
+        .is_some_and(|token| {
+            matches!(
+                token.kind,
+                TokenKind::Ident(_) | TokenKind::RParen | TokenKind::RBracket
+            )
+        })
+}
+
 /// Returns whether `offset` is strictly inside a span.
 fn strictly_contains(span: Span, offset: u32) -> bool {
     span.lo().to_u32() <= offset && offset < span.hi().to_u32()
@@ -1259,7 +1716,7 @@ fn range(span: Span) -> TextRange {
 
 #[cfg(test)]
 mod tests {
-    use super::{AggregateKind, CursorContext, PathContext, classify};
+    use super::{AggregateKind, AttributeContext, CursorContext, PathContext, classify};
     use crate::lex;
     use seal_ide_db::RootDatabase;
     use seal_vfs::{FileId, VfsPath};
@@ -1304,7 +1761,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_after_colons_is_associated() {
+    fn a_path_after_colons_is_associated_or_a_module() {
         let source = "use app::";
         assert!(matches!(
             context(source, source.len()),
@@ -1314,7 +1771,34 @@ mod tests {
         let offset = source.find("app::").expect("path") + 5;
         assert!(matches!(
             context(source, offset),
+            CursorContext::Path(PathContext::Module { .. })
+        ));
+        let source = "struct Point { x: i32 }\nfunc main() { Point:: }";
+        let offset = source.find("Point::").expect("path") + 7;
+        assert!(matches!(
+            context(source, offset),
             CursorContext::Path(PathContext::Associated { .. })
+        ));
+    }
+
+    #[test]
+    fn a_use_alias_and_a_cfg_value_are_classified() {
+        let source = "use app::util as ";
+        assert!(matches!(
+            context(source, source.len()),
+            CursorContext::Suppressed
+        ));
+        let source = r#"@cfg(target.os == "li") func main() {}"#;
+        let offset = source.find("li").expect("value") + 2;
+        assert!(matches!(
+            context(source, offset),
+            CursorContext::Attribute(AttributeContext::CfgValue(_))
+        ));
+        let source = "@cfg(target.) func main() {}";
+        let offset = source.find("target.").expect("key") + 7;
+        assert!(matches!(
+            context(source, offset),
+            CursorContext::Attribute(AttributeContext::CfgTargetKey)
         ));
     }
 

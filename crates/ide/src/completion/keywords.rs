@@ -13,12 +13,21 @@ pub(crate) fn collect(
     push: &mut impl FnMut(Candidate),
 ) {
     match &cursor.context {
-        CursorContext::Expression(_) => {
+        CursorContext::Expression(position) => {
             for spelling in [
                 "if", "match", "while", "for", "let", "const", "static", "return", "break",
                 "continue", "unsafe", "true", "false", "move",
             ] {
                 push(keyword_candidate(spelling));
+            }
+            if position.after_if {
+                push(keyword_candidate("else"));
+            }
+            if position.after_for {
+                push(keyword_candidate("in"));
+            }
+            if !position.statement_start {
+                push(keyword_candidate("as"));
             }
             if options.snippets {
                 for snippet in EXPRESSION_SNIPPETS {
@@ -101,8 +110,24 @@ fn keyword_candidate(label: &str) -> Candidate {
 fn item_keywords(container: ItemContainer) -> &'static [&'static str] {
     match container {
         ItemContainer::TopLevel => &[
-            "func", "const", "static", "struct", "enum", "union", "trait", "impl", "type", "use",
-            "module", "extern", "macro", "unsafe", "public", "internal", "private",
+            "func",
+            "const",
+            "const func",
+            "static",
+            "struct",
+            "enum",
+            "union",
+            "trait",
+            "impl",
+            "type",
+            "use",
+            "module",
+            "extern",
+            "macro",
+            "unsafe",
+            "public",
+            "internal",
+            "private",
         ],
         ItemContainer::Impl => &["func", "const", "type", "public", "internal", "private"],
         ItemContainer::Trait => &["func", "type", "public", "internal", "private"],

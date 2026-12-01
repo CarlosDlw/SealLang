@@ -68,9 +68,10 @@ pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::PackageHeaders;
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
 pub use module::{
-    ApiTable, ImportBinding, ImportTable, ImportTarget, ModuleData, ModuleFragment, ModulePath,
-    Namespace, PackageData, PackageDependency, PackagePlan, PackagePlanDependency,
-    PackagePlanEntry, PackagePlanFile, PreludeBinding, PreludeSource, PreludeTable,
+    ApiTable, ExportBinding, ExportTarget, ImportBinding, ImportTable, ImportTarget, ModuleData,
+    ModuleFragment, ModulePath, Namespace, PackageData, PackageDependency, PackagePlan,
+    PackagePlanDependency, PackagePlanEntry, PackagePlanFile, PreludeBinding, PreludeSource,
+    PreludeTable,
 };
 pub use module_scope::ModuleScope;
 pub use pattern::{MatchArm, Pattern, PatternKind};

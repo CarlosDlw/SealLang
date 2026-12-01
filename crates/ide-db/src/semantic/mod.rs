@@ -46,7 +46,7 @@ pub use declaration::{
 };
 pub use diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
 pub use expressions::{ExpressionCategory, ExpressionFacts};
-pub use facts::{FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
+pub use facts::{Export, FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
 pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind};
 pub use snapshot::{
     CallExpansionFacts, CallFacts, DeprecationFacts, Dispatch, ExpansionFacts, FieldFacts,

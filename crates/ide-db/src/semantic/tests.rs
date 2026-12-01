@@ -8,9 +8,10 @@ use seal_hir::ModulePath;
 use seal_vfs::{Change, ChangeBatch, FileId, FileState, Vfs, VfsPath};
 
 use crate::db::ProjectModel;
-use crate::project::{Dependency, Package, PackageFile, Project};
+use crate::project::{Dependency, Package, PackageFile, Prelude, Project};
 use crate::{
-    Db, ExpressionCategory, LocalCaptureStorage, LocalKind, Namespace, ReturnKind, RootDatabase,
+    Db, ExpressionCategory, Imported, LocalCaptureStorage, LocalKind, Namespace, ReturnKind,
+    RootDatabase,
 };
 
 thread_local! {
@@ -883,4 +884,95 @@ fn macro_generated_locals_are_marked_generated() {
         generated.iter().all(|local| local.generated),
         "generated bindings carry the expansion marker: {generated:?}"
     );
+}
+
+#[test]
+fn exports_merge_declarations_and_visible_reexports() {
+    let (mut db, files) = setup(&[
+        "public use shared::Thing;\n\
+         public use shared::Choice::Some as Selected;\n\
+         public struct Point { x: i32 }\n\
+         private func hidden() {}\n",
+        "module shared;\n\
+         public struct Thing { x: i32 }\n\
+         public enum Choice { Some(i32), None }\n",
+    ]);
+    let mut exposed = project(&files);
+    exposed.packages[0].exposed.push(vec!["shared".to_owned()]);
+    db.set_project(exposed).expect("the project is valid");
+    let facts = db.package_facts(0).expect("the package lowers");
+    let exports = facts.exports(&ModulePath::root());
+    let index = |label: &str| {
+        exports
+            .iter()
+            .position(|export| db.symbol_name(export.name) == label)
+            .unwrap_or_else(|| panic!("{label}: {:?}", names(&db, &exports)))
+    };
+    assert!(index("Point") < index("Thing"), "declarations come first");
+    assert_eq!(exports[index("Point")].visibility, Visibility::Public);
+    assert_eq!(exports[index("hidden")].visibility, Visibility::Private);
+    assert_eq!(exports[index("Thing")].visibility, Visibility::Public);
+    let selected = &exports[index("Selected")];
+    assert_eq!(selected.visibility, Visibility::Public);
+    assert!(matches!(selected.target, Imported::Variant { .. }));
+}
+
+/// Returns the labels of `exports`, for failure messages.
+fn names<'a>(db: &'a RootDatabase, exports: &[crate::semantic::Export]) -> Vec<&'a str> {
+    exports
+        .iter()
+        .map(|export| db.symbol_name(export.name))
+        .collect()
+}
+
+#[test]
+fn a_prelude_module_can_reexport_an_item() {
+    let files = allocate(3);
+    let mut db = RootDatabase::new();
+    db.set_file_text(
+        files[0],
+        Arc::from("module prelude;\npublic use support::answer;\n"),
+    );
+    db.set_file_text(
+        files[1],
+        Arc::from("module support;\npublic func answer() -> i32 { 42 }\n"),
+    );
+    db.set_file_text(files[2], Arc::from("func main() {}\n"));
+    let mut core = project(&files[..2]);
+    core.packages[0].name = "core".to_owned();
+    core.packages[0].exposed.push(vec!["support".to_owned()]);
+    core.packages[0].exposed.push(vec!["prelude".to_owned()]);
+    let mut app = project(&files[2..]);
+    app.packages[0].name = "app".to_owned();
+    app.packages[0].prelude = Some(Prelude {
+        package: 0,
+        module: vec!["prelude".to_owned()],
+    });
+    db.set_project(Project {
+        packages: vec![core.packages.remove(0), app.packages.remove(0)],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    let facts = db.package_facts(0).expect("the prelude package lowers");
+    let exports = facts.exports(&path(&db, &["prelude"]));
+    assert_eq!(names(&db, &exports), vec!["answer"]);
+}
+
+#[test]
+fn exports_exclude_names_a_child_module_declares() {
+    let (db, _files) = setup(&[
+        "module api;\npublic struct Point { x: i32 }\n",
+        "module api::detail;\npublic struct Detail { x: i32 }\n",
+    ]);
+    let facts = db.package_facts(0).expect("the package lowers");
+    let api = path(&db, &["api"]);
+    let detail = path(&db, &["api", "detail"]);
+    let labels = names(&db, &facts.exports(&api));
+    assert_eq!(labels, vec!["Point"]);
+    let children: Vec<_> = facts
+        .children(&api)
+        .map(|facts| facts.path.clone())
+        .collect();
+    assert_eq!(children, vec![detail.clone()]);
+    assert_eq!(names(&db, &facts.exports(&detail)), vec!["Detail"]);
 }

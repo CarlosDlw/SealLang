@@ -4,10 +4,12 @@
 //! that are legal there, ranks them once, and returns plain data. The protocol
 //! layer converts the result; nothing here knows `lsp_types`.
 
+mod attributes;
 mod builtins;
 mod context;
 mod keywords;
 mod members;
+mod paths;
 mod patterns;
 mod ranking;
 mod scope;
@@ -264,6 +266,8 @@ pub(crate) fn completion(
         cancel,
         &mut push,
     )?;
+    paths::collect(db, file, &cursor, options, cancel, &mut push)?;
+    attributes::collect(db, file, &cursor.context, options, &mut push);
     if let CursorContext::Pattern(position) = &cursor.context {
         patterns::collect(db, file, text, offset, position, options, cancel, &mut push)?;
     }

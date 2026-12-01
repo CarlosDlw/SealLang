@@ -542,7 +542,6 @@ fn unsupported_contexts_answer_an_empty_complete_list() {
         "func main() {\n  let value = Point::<|>\n}\n",
         "func main() {\n  value.<|>\n}\n",
         "use app::<|>;\n",
-        "@<|>\nfunc main() {}\n",
         "func main() {\n  let value = Point { <|> };\n}\n",
         "func main() {\n  run!<|>\n}\n",
     ] {
@@ -1230,5 +1229,412 @@ fn an_empty_file_offers_the_item_prefix() {
     let result = at("<|>");
     assert_eq!(find(&result, "func").kind, CompletionKind::Keyword);
     assert_eq!(find(&result, "func main").kind, CompletionKind::Snippet);
+    assert!(labels(&result).contains(&"const func"));
     assert!(!result.is_incomplete);
+}
+
+/// Opens several sources as one package and completes in the file with `<|>`.
+fn in_package(sources: &[&str]) -> CompletionResult {
+    in_package_with(sources, &[])
+}
+
+/// Opens several sources as one package with `exposed` module names, then
+/// completes in the file with `<|>`.
+fn in_package_with(sources: &[&str], exposed: &[&str]) -> CompletionResult {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let mut files = Vec::new();
+    let mut caret = None;
+    for (index, source) in sources.iter().enumerate() {
+        let path = format!("/ws/module{index}.sl");
+        let file = if source.contains("<|>") {
+            let (text, offset) = split(source);
+            let file = open(&mut host, &path, &text);
+            caret = Some((file, offset));
+            file
+        } else {
+            open(&mut host, &path, source)
+        };
+        files.push(file);
+    }
+    let mut package = package("app", &files);
+    for module in exposed {
+        package.exposed.push(vec![(*module).to_owned()]);
+    }
+    host.set_project(Project {
+        packages: vec![package],
+        primary: 0,
+    })
+    .expect("the project is valid");
+    let (file, offset) = caret.expect("one source carries the caret");
+    host.snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text")
+}
+
+#[test]
+fn a_use_path_offers_child_modules_and_exports() {
+    let result = in_package(&[
+        "module app;\npublic struct Point { x: i32 }\npublic func build() -> Point { Point { x: 0 } }\npublic const LIMIT: i32 = 1;\n",
+        "module app::util;\npublic func helper() {}\n",
+        "use app::<|>;\n",
+    ]);
+    let names = labels(&result);
+    for expected in ["util", "Point", "build", "LIMIT"] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+    assert_eq!(find(&result, "util").kind, CompletionKind::Module);
+    assert_eq!(find(&result, "Point").kind, CompletionKind::Struct);
+}
+
+#[test]
+fn a_use_group_offers_members_and_a_glob() {
+    let result = in_package(&[
+        "module app::util;\npublic func helper() {}\npublic struct Data { x: i32 }\nprivate func hidden() {}\n",
+        "use app::util::{<|>};\n",
+    ]);
+    let names = labels(&result);
+    assert!(names.contains(&"helper"), "{names:?}");
+    assert!(names.contains(&"Data"), "{names:?}");
+    assert!(names.contains(&"*"), "{names:?}");
+    assert!(!names.contains(&"hidden"), "{names:?}");
+}
+
+#[test]
+fn a_use_segment_offers_the_same_names_without_a_glob() {
+    let result = in_package(&[
+        "module app::util;\npublic func helper() {}\n",
+        "use app::util::<|>;\n",
+    ]);
+    let names = labels(&result);
+    assert!(names.contains(&"helper"), "{names:?}");
+    assert!(!names.contains(&"*"), "{names:?}");
+}
+
+#[test]
+fn a_use_alias_offers_nothing() {
+    let result = in_package(&[
+        "module app::util;\npublic func helper() {}\n",
+        "use app::util as <|>;\n",
+    ]);
+    assert!(result.items.is_empty(), "{:?}", labels(&result));
+}
+
+#[test]
+fn a_module_path_filters_namespaces() {
+    const APP: &str = "module app;\npublic struct Point { x: i32 }\npublic func build() {}\npublic trait Draw {}\n";
+    let expression = in_package(&[APP, "func main() {\n  app::<|>\n}\n"]);
+    let names = labels(&expression);
+    assert!(names.contains(&"build"), "{names:?}");
+    assert!(!names.contains(&"Point"), "{names:?}");
+
+    let annotation = in_package(&[APP, "func main() {\n  let value: app::<|>\n}\n"]);
+    let names = labels(&annotation);
+    assert!(names.contains(&"Point"), "{names:?}");
+    assert!(names.contains(&"Draw"), "{names:?}");
+    assert!(!names.contains(&"build"), "{names:?}");
+}
+
+#[test]
+fn an_associated_path_filters_variants_and_items() {
+    let body = "func main() {\n  let value = Shape::<|>\n}\n";
+    let result = at(&format!(
+        "enum Shape {{ Circle, Square }}\nimpl Shape {{\n  public func unit() -> Shape {{ Shape::Circle }}\n}}\n{body}"
+    ));
+    let names = labels(&result);
+    assert!(names.contains(&"Circle"), "{names:?}");
+    assert!(names.contains(&"unit"), "{names:?}");
+
+    let pattern =
+        at("enum Shape { Circle, Square }\nfunc main() {\n  match 1 {\n    Shape::<|>\n  }\n}\n");
+    let names = labels(&pattern);
+    assert!(names.contains(&"Circle"), "{names:?}");
+    assert!(!names.contains(&"unit"), "{names:?}");
+}
+
+#[test]
+fn self_in_an_impl_offers_associated_items() {
+    let result = at(
+        "struct Point { x: i32 }\nimpl Point {\n  public func unit() -> Point { Point { x: 0 } }\n  public func make() -> Point { Self::<|> }\n}\n",
+    );
+    assert!(labels(&result).contains(&"unit"), "{:?}", labels(&result));
+}
+
+#[test]
+fn a_macro_invocation_offers_macro_names() {
+    let result = at("macro log -> expr { () => {} }\nfunc main() {\n  log!<|>\n}\n");
+    assert!(labels(&result).contains(&"log"), "{:?}", labels(&result));
+}
+
+#[test]
+fn an_attribute_position_offers_its_names() {
+    let result = at("@<|>\nfunc main() {}\n");
+    let names = labels(&result);
+    for expected in ["test", "bench", "cfg", "track_caller", "deprecated"] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+}
+
+#[test]
+fn a_cfg_attribute_offers_atoms_keys_and_arguments() {
+    let atoms = at("@cfg(<|>)\nfunc main() {}\n");
+    let names = labels(&atoms);
+    for expected in [
+        "feature",
+        "env",
+        "target",
+        "debug_assertions",
+        "test",
+        "bench",
+    ] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+
+    let keys = at("@cfg(target.<|>)\nfunc main() {}\n");
+    let names = labels(&keys);
+    for expected in ["os", "arch", "env", "pointer_width"] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+
+    let arguments = at("@deprecated(<|>)\nfunc main() {}\n");
+    let names = labels(&arguments);
+    for expected in ["since", "note", "replacement"] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+}
+
+/// Completes `source` in a package whose configuration `configure` edits.
+fn with_cfg(source: &str, configure: impl FnOnce(&mut Package)) -> CompletionResult {
+    let (text, offset) = split(source);
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let file = open(&mut host, "/ws/main.sl", &text);
+    let mut package = package("app", &[file]);
+    configure(&mut package);
+    host.set_project(Project {
+        packages: vec![package],
+        primary: 0,
+    })
+    .expect("the project is valid");
+    host.snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text")
+}
+
+#[test]
+fn cfg_values_come_from_the_package() {
+    let os = with_cfg("@cfg(target.os == \"<|>\")\nfunc main() {}\n", |package| {
+        package.cfg.target_os = "linux".to_owned();
+    });
+    assert!(labels(&os).contains(&"linux"), "{:?}", labels(&os));
+
+    let arch = with_cfg(
+        "@cfg(target.arch == \"<|>\")\nfunc main() {}\n",
+        |package| {
+            package.cfg.target_arch = "x86_64".to_owned();
+        },
+    );
+    assert!(labels(&arch).contains(&"x86_64"), "{:?}", labels(&arch));
+
+    let target_env = with_cfg("@cfg(target.env == \"<|>\")\nfunc main() {}\n", |package| {
+        package.cfg.target_env = "musl".to_owned();
+    });
+    assert!(
+        labels(&target_env).contains(&"musl"),
+        "{:?}",
+        labels(&target_env)
+    );
+
+    let width = with_cfg(
+        "@cfg(target.pointer_width == <|>)\nfunc main() {}\n",
+        |package| {
+            package.cfg.pointer_width = 64;
+        },
+    );
+    assert!(labels(&width).contains(&"64"), "{:?}", labels(&width));
+
+    let features = with_cfg("@cfg(feature(\"<|>\"))\nfunc main() {}\n", |package| {
+        package.cfg.features.insert("std".to_owned());
+    });
+    assert!(
+        labels(&features).contains(&"std"),
+        "{:?}",
+        labels(&features)
+    );
+
+    let names = with_cfg("@cfg(env(\"<|>\"))\nfunc main() {}\n", |package| {
+        package.cfg.env.insert("HOME".to_owned(), "any".to_owned());
+    });
+    assert!(labels(&names).contains(&"HOME"), "{:?}", labels(&names));
+}
+
+#[test]
+fn a_generic_parameter_and_self_are_types() {
+    let generic = at("func identity<T>(value: <|>) -> T { value }\n");
+    assert!(labels(&generic).contains(&"T"), "{:?}", labels(&generic));
+
+    let self_type =
+        at("struct Point { x: i32 }\nimpl Point {\n  func make() -> <|> { Point { x: 0 } }\n}\n");
+    assert!(
+        labels(&self_type).contains(&"Self"),
+        "{:?}",
+        labels(&self_type)
+    );
+}
+
+#[test]
+fn generic_arguments_offer_types() {
+    for annotation in ["Holder::<i<|>>", "Holder<i<|>>"] {
+        let source = format!(
+            "struct Holder<T> {{ value: T }}\nfunc main() {{\n  let holder: {annotation}\n}}\n"
+        );
+        let result = at(&source);
+        assert!(
+            labels(&result).contains(&"i32"),
+            "{annotation}: {:?}",
+            labels(&result)
+        );
+    }
+}
+
+#[test]
+fn self_offers_a_trait_associated_type() {
+    let result = at("trait HasItem {\n  type Item;\n  func get() -> Self::<|>\n}\n");
+    assert!(labels(&result).contains(&"Item"), "{:?}", labels(&result));
+}
+
+#[test]
+fn root_names_the_current_package() {
+    let result = in_package(&[
+        "module app;\npublic func build() {}\n",
+        "func main() {\n  root::<|>\n}\n",
+    ]);
+    assert!(labels(&result).contains(&"app"), "{:?}", labels(&result));
+}
+
+#[test]
+fn a_dependency_alias_and_a_reexported_module_alias_resolve() {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let (text, offset) = split("func main() {\n  dep::<|>\n}\n");
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let dependency = open(&mut host, "/dep/lib.sl", "public func remote() {}\n");
+    let mut main_package = package("app", &[main]);
+    main_package.dependencies.push(Dependency {
+        alias: "dep".to_owned(),
+        package: 0,
+    });
+    host.set_project(Project {
+        packages: vec![package("dep", &[dependency]), main_package],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    let result = host
+        .snapshot()
+        .completion(
+            main,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    assert!(labels(&result).contains(&"remote"), "{:?}", labels(&result));
+
+    let reexported = in_package(&[
+        "module app::util;\npublic func helper() {}\n",
+        "use app::util as tools;\nfunc main() {\n  tools::<|>\n}\n",
+    ]);
+    assert!(
+        labels(&reexported).contains(&"helper"),
+        "{:?}",
+        labels(&reexported)
+    );
+}
+
+#[test]
+fn a_macro_invocation_in_item_position_offers_macro_names() {
+    let result = at("macro emit -> item { () => {} }\nemit!<|>\n");
+    assert!(labels(&result).contains(&"emit"), "{:?}", labels(&result));
+}
+
+#[test]
+fn a_reexport_appears_in_a_module_path() {
+    let result = in_package_with(
+        &[
+            "module shared;\npublic struct Thing { x: i32 }\n",
+            "module api;\npublic use shared::Thing as Alias;\n",
+            "use api::<|>;\n",
+        ],
+        &["api", "shared"],
+    );
+    assert_eq!(find(&result, "Alias").kind, CompletionKind::Struct);
+}
+
+#[test]
+fn a_prelude_reexport_is_in_scope() {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let (text, offset) = split("func main() {\n  <|>\n}\n");
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let prelude = open(
+        &mut host,
+        "/core/prelude.sl",
+        "module prelude;\npublic use support::answer;\n",
+    );
+    let support = open(
+        &mut host,
+        "/core/support.sl",
+        "module support;\npublic func answer() -> i32 { 42 }\n",
+    );
+    let mut core = package("core", &[prelude, support]);
+    core.exposed.push(vec!["support".to_owned()]);
+    core.exposed.push(vec!["prelude".to_owned()]);
+    let mut app = package("app", &[main]);
+    app.prelude = Some(Prelude {
+        package: 0,
+        module: vec!["prelude".to_owned()],
+    });
+    host.set_project(Project {
+        packages: vec![core, app],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    let result = host
+        .snapshot()
+        .completion(
+            main,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    assert!(labels(&result).contains(&"answer"), "{:?}", labels(&result));
+}
+
+#[test]
+fn keywords_follow_their_positions() {
+    let otherwise = at("func main() {\n  if true { }\n  <|>\n}\n");
+    assert!(
+        labels(&otherwise).contains(&"else"),
+        "{:?}",
+        labels(&otherwise)
+    );
+    let iteration = at("func main() {\n  for item <|>\n}\n");
+    assert!(
+        labels(&iteration).contains(&"in"),
+        "{:?}",
+        labels(&iteration)
+    );
+    let cast = at("func main() {\n  let value = item <|>\n}\n");
+    assert!(labels(&cast).contains(&"as"), "{:?}", labels(&cast));
 }

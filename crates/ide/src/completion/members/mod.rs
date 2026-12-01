@@ -56,8 +56,9 @@ pub(crate) fn collect(
         CursorContext::Path(PathContext::Associated {
             base,
             missing_separator,
+            wanted,
         }) => {
-            collector.associated_members(*base, *missing_separator)?;
+            collector.associated_members(*base, *missing_separator, *wanted)?;
         }
         CursorContext::StructField(field) => collector.literal_fields(field)?,
         _ => {}
