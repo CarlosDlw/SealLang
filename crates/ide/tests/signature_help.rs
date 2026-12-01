@@ -713,6 +713,41 @@ func main() {
 }
 
 #[test]
+fn an_auto_closed_argument_list_still_shows_the_signature() {
+    // An editor that closes brackets for the user leaves the caret after the
+    // `)` it inserted, with nothing typed between the pair.
+    let signature = help(
+        r#"func add(left: i32, right: i32) -> i32 { left }
+
+func main() {
+    add()<|>
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(
+        labels(&signature),
+        vec!["func add(left: i32, right: i32) -> i32"]
+    );
+    assert_eq!(signature.active_parameter, Some(0));
+    let method = help(
+        r#"struct Point { x: i32 }
+
+impl Point {
+    func move_to(self: *Point, x: i32) {}
+}
+
+func main() {
+    let mut point = Point { x: 0 };
+    point.move_to()<|>;
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&method), vec!["func move_to(x: i32)"]);
+}
+
+#[test]
 fn a_builtin_shows_its_named_parameters() {
     let help = help(
         r#"func main() {

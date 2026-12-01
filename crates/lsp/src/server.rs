@@ -1712,6 +1712,20 @@ impl Server {
                     .as_ref()
                     .is_some_and(|entry| entry.token.deadline_expired());
                 match result {
+                    // A null answer is not final while the document is still
+                    // moving: a client that reports the trigger character
+                    // before its own edit reaches the server scans a buffer
+                    // that has no call yet, and one more pass on the newer
+                    // revision sees the parenthesis that arrived late.
+                    Ok(help)
+                        if help.is_none()
+                            && self.should_retry(entry.as_ref(), attempts, revision) =>
+                    {
+                        let token = CancellationToken::new().with_deadline(SIGNATURE_HELP_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_signature_help(id, file, offset, previous, token, attempts + 1);
+                    }
                     Ok(help) => self.respond_signature_help(id, help),
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
@@ -2220,9 +2234,8 @@ impl Server {
     /// Only the first attempt retries, only when the client did not cancel it,
     /// and only when the host moved past the revision the task started from.
     fn should_retry(&self, entry: Option<&InFlight>, attempts: u32, revision: u64) -> bool {
-        attempts == 0
-            && entry.is_some_and(|entry| !entry.token.is_cancelled())
-            && self.host.revision() > revision
+        entry.is_some_and(|entry| !entry.token.is_cancelled())
+            && retry_on_a_newer_revision(attempts, self.host.revision() > revision)
     }
 
     fn navigation_request(
@@ -4806,6 +4819,17 @@ fn pull_result_id(version: Option<i32>, digest: u64) -> String {
     )
 }
 
+/// Returns whether an answer computed on an older revision is worth asking
+/// again.
+///
+/// A client reports a trigger character on the same tick as the edit that
+/// carries it, so the first pass can scan a buffer one keystroke behind. A
+/// newer revision is the only signal that the answer can differ, and the retry
+/// stays bounded to one attempt.
+fn retry_on_a_newer_revision(attempts: u32, revision_moved: bool) -> bool {
+    attempts == 0 && revision_moved
+}
+
 fn uri_of(path: &VfsPath) -> Option<Uri> {
     let uri = path.to_uri()?;
     Uri::from_str(&uri).ok()
@@ -4828,6 +4852,24 @@ fn parse_params<T: DeserializeOwned>(params: Option<Box<RawValue>>) -> Result<T,
             format!("invalid params: {error}"),
         )
     })
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::retry_on_a_newer_revision;
+
+    #[test]
+    fn an_answer_from_an_older_revision_is_asked_again_once() {
+        assert!(retry_on_a_newer_revision(0, true));
+        assert!(
+            !retry_on_a_newer_revision(1, true),
+            "the retry is bounded to one attempt"
+        );
+        assert!(
+            !retry_on_a_newer_revision(0, false),
+            "an unchanged document cannot answer differently"
+        );
+    }
 }
 
 #[cfg(test)]

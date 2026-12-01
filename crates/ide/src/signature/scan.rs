@@ -87,7 +87,16 @@ pub(crate) fn scan(lexed: &Lexed, ast: Option<&Ast>, offset: u32) -> Option<Call
                     depths.macro_invocation += 1;
                 }
             }
-            TokenKind::RParen => pop(&mut stack, TokenKind::LParen, &mut depths),
+            TokenKind::RParen => {
+                // An editor that closes brackets for the user reports the caret
+                // right after the `)` it inserted. Nothing was typed inside the
+                // pair, so the argument list the caret is filling is still
+                // open: consuming the closer would answer nothing exactly when
+                // the tooltip is due.
+                if !auto_closed_at(lexed, index, offset) {
+                    pop(&mut stack, TokenKind::LParen, &mut depths);
+                }
+            }
             TokenKind::RBracket => pop(&mut stack, TokenKind::LBracket, &mut depths),
             TokenKind::RBrace => pop(&mut stack, TokenKind::LBrace, &mut depths),
             _ => {}
@@ -102,6 +111,24 @@ pub(crate) fn scan(lexed: &Lexed, ast: Option<&Ast>, offset: u32) -> Option<Call
         }
     }
     None
+}
+
+/// Returns whether `index` is an empty `()` pair the editor inserted, with the
+/// caret sitting immediately after it.
+///
+/// Both halves are required: the caret must be exactly at the closer's end, and
+/// the parenthesis must be directly before it, so a list that already has an
+/// argument stays closed.
+fn auto_closed_at(lexed: &Lexed, index: usize, offset: u32) -> bool {
+    let closer = &lexed.tokens[index];
+    if closer.span.hi().to_u32() != offset {
+        return false;
+    }
+    let Some(open) = index.checked_sub(1) else {
+        return false;
+    };
+    let opener = &lexed.tokens[open];
+    opener.kind == TokenKind::LParen && opener.span.hi().to_u32() == closer.span.lo().to_u32()
 }
 
 /// Returns whether the group at `index` belongs to a macro invocation.
@@ -402,6 +429,20 @@ mod tests {
         let site = scan_of("func main() {\n  (handlers[0])(<|>)\n}\n").expect("the call is found");
         assert_eq!(site.callee.start, 16);
         assert_eq!(site.callee.end, 29);
+    }
+
+    #[test]
+    fn a_caret_after_an_auto_closed_pair_is_a_call() {
+        let site = scan_of("func main() {\n  add()<|>\n}\n").expect("the call is found");
+        assert_eq!(site.name.start, 16);
+        assert_eq!(site.name.end, 19);
+        // The tolerance keeps a nested auto-closed pair on the innermost call.
+        let site = scan_of("func main() {\n  add(one()<|>\n}\n").expect("the call is found");
+        assert_eq!(site.name.start, 20);
+        assert_eq!(site.name.end, 23);
+        // A pair that already holds an argument is a closed call.
+        assert!(scan_of("func main() {\n  add(1)<|>\n}\n").is_none());
+        assert!(scan_of("func main() {\n  add(one())<|>\n}\n").is_none());
     }
 
     #[test]

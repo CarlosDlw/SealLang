@@ -147,8 +147,11 @@ pub(crate) fn server_capabilities(
             }),
         )),
         signature_help_provider: Some(SignatureHelpOptions {
+            // `(` is a retrigger too: an editor that closes the bracket for
+            // the user inserts the pair on the same keystroke, and a client
+            // that does not re-ask on `(` never shows the tooltip.
             trigger_characters: Some(vec!["(".to_owned(), ",".to_owned()]),
-            retrigger_characters: Some(vec![",".to_owned()]),
+            retrigger_characters: Some(vec!["(".to_owned(), ",".to_owned()]),
             work_done_progress_options: WorkDoneProgressOptions::default(),
         }),
         definition_provider: Some(OneOf::Left(true)),
@@ -281,7 +284,10 @@ mod tests {
             options.trigger_characters,
             Some(vec!["(".to_owned(), ",".to_owned()])
         );
-        assert_eq!(options.retrigger_characters, Some(vec![",".to_owned()]));
+        assert_eq!(
+            options.retrigger_characters,
+            Some(vec!["(".to_owned(), ",".to_owned()])
+        );
     }
 
     #[test]
