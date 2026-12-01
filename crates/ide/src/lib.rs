@@ -62,6 +62,7 @@ mod navigation;
 mod resolve;
 mod scopes;
 mod selection;
+mod signature;
 mod symbol_kind;
 mod symbols;
 mod tokens;
@@ -92,6 +93,7 @@ pub use scopes::{
 pub use seal_ide_db::{
     Dependency, Edition, Package, PackageFile, Prelude, Project, ProjectError, Visibility,
 };
+pub use signature::{Parameter, Signature, SignatureHelp};
 pub use symbol_kind::SymbolKind;
 pub use symbols::DocumentSymbol;
 pub use tokens::{SemanticToken, SemanticTokenKind, TokenModifiers};

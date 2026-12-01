@@ -11,7 +11,7 @@
 //! keeps whatever facts its syntax still provides.
 
 mod body;
-mod declaration;
+pub(crate) mod declaration;
 
 pub(crate) use declaration::{
     DeclarationIndex, docs_at_name_range, enum_variant_names, item_docs, variant_key_in,

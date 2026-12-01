@@ -112,6 +112,52 @@ fn resolve(db: &RootDatabase, file: FileId, segments: &[String]) -> Option<Resol
     Some(Resolved { package, path })
 }
 
+/// Resolves a written value path to the declaration it names.
+///
+/// The last segment is the name and every earlier segment must name a module.
+/// A single-segment path is not handled here, because it depends on the local
+/// scope; callers resolve it through the module scope and the imports.
+pub(crate) fn resolve_value_path(
+    db: &RootDatabase,
+    file: FileId,
+    segments: &[&str],
+) -> Option<DeclKey> {
+    let (last, module_segments) = segments.split_last()?;
+    if module_segments.is_empty() {
+        return None;
+    }
+    let module_segments: Vec<String> = module_segments
+        .iter()
+        .map(|segment| (*segment).to_owned())
+        .collect();
+    let resolved = resolve(db, file, &module_segments)?;
+    let facts = db.package_facts(resolved.package)?;
+    let project = db.project()?;
+    let current = project.package_of_file(file)?;
+    let current_facts = db.package_facts(current)?;
+    let current_module = current_facts.file_module(file);
+    let symbol = db.symbols().intern(last);
+    for export in facts.exports(&resolved.path) {
+        if export.name != symbol {
+            continue;
+        }
+        let Imported::Item {
+            namespace: Namespace::Value,
+            key,
+        } = export.target
+        else {
+            continue;
+        };
+        let same_package = resolved.package == current;
+        let same_module = same_package && current_module == Some(&resolved.path);
+        if !visible(export.visibility, same_package, same_module) {
+            continue;
+        }
+        return Some(DeclKey::from_item(key));
+    }
+    None
+}
+
 /// Adds the children and exported names of the path's module.
 fn module_path_names(
     db: &RootDatabase,

@@ -12,6 +12,7 @@ use crate::inlay_hints::{self, InlayHints};
 use crate::navigation::{self, NavigationTarget};
 use crate::scopes::module_scope;
 use crate::selection;
+use crate::signature::{self, SignatureHelp};
 use crate::symbols::document_symbols;
 use crate::tokens::{self, SemanticToken};
 use crate::{Cancellable, CancellationToken, Cancelled, DocumentSymbol, ModuleScope};
@@ -426,6 +427,33 @@ impl Analysis {
             };
             Ok(completion::resolve(&self.db, file, target.range))
         })
+    }
+
+    /// Returns the signature help of the call at `offset`.
+    ///
+    /// `None` means the caret is not inside a call's argument list, the callee
+    /// resolves to no callable, or the file has no text. The result is never an
+    /// empty help object, because the protocol has no such value.
+    pub fn signature_help(
+        &self,
+        file: FileId,
+        offset: u32,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<SignatureHelp>> {
+        // A client cancellation stops the request before it starts; a soft
+        // deadline only degrades refinement, so it is not checked here.
+        cancel.check_requested()?;
+        salsa::Cancelled::catch(AssertUnwindSafe(|| {
+            self.db.unwind_if_cancelled();
+            let Some(text) = self.file_text(file) else {
+                return Ok(None);
+            };
+            if text.is_empty() {
+                return Ok(None);
+            }
+            signature::signature_help(&self.db, file, &text, offset, cancel)
+        }))
+        .map_err(|_| Cancelled::Stale)?
     }
 
     /// Returns the hover information of the name at `offset`.

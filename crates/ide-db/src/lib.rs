@@ -99,6 +99,7 @@ pub use semantic::{
     FileImports, FileSemantics, GenericArgumentFacts, HeaderDiagnostics, HeaderFacts, Import,
     Imported, ItemFacts, ItemKey, LayoutFacts, LocalBindingMode, LocalCaptureStorage, LocalFacts,
     LocalKind, LocatedDiagnostic, MemberFacts, MemberKind, MemberParamFacts, MethodFacts,
-    ModuleFacts, ModuleRef, ModuleScope, Namespace, Origin, PackageSemantics, ReturnFacts,
-    ReturnKind, SemanticCache, SemanticCacheStats, SemanticSnapshot, VariantFacts,
+    ModuleFacts, ModuleRef, ModuleScope, Namespace, Origin, PackageSemantics, RenderedSignature,
+    ReturnFacts, ReturnKind, SemanticCache, SemanticCacheStats, SemanticSnapshot, SignatureFacts,
+    SignatureParameterFacts, VariantFacts,
 };

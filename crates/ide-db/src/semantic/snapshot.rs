@@ -86,6 +86,8 @@ pub struct ItemFacts {
     pub kind: DefKind,
     /// A semantic signature rendered in source syntax.
     pub signature: Option<String>,
+    /// The structured signature of a callable declaration.
+    pub callable: Option<SignatureFacts>,
     /// The rendered return type of a function, when it has one.
     pub return_ty: Option<String>,
     /// A semantic type, for fields, variants, and value declarations.
@@ -149,6 +151,8 @@ pub struct MemberFacts {
     pub ty: Option<String>,
     /// A semantic signature, when the member is a function.
     pub signature: Option<String>,
+    /// The structured signature, when the member is a callable.
+    pub callable: Option<SignatureFacts>,
     /// The parameter names and types after an explicit receiver.
     pub params: Vec<MemberParamFacts>,
     /// The rendered return type, when the member is a function.
@@ -175,6 +179,99 @@ pub struct MemberParamFacts {
     pub name: String,
     /// The rendered parameter type.
     pub ty: String,
+}
+
+/// The structured signature of one callable declaration.
+///
+/// The parts are kept apart so a consumer can render the declaration form
+/// (receiver included) and the call-site form (receiver omitted, written names
+/// substituted) from one value, without parsing a rendered string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignatureFacts {
+    /// Everything before the parameter list: visibility, modifiers, `func`,
+    /// the name, and the generic parameters with their bounds.
+    pub header: String,
+    /// Parameters in declaration order, the receiver first.
+    pub parameters: Vec<SignatureParameterFacts>,
+    /// The rendered return type, or `None` when it is unit.
+    pub return_ty: Option<String>,
+}
+
+impl SignatureFacts {
+    /// Renders the declaration form: every parameter, receiver included.
+    pub fn declaration(&self) -> RenderedSignature {
+        self.render(false, None)
+    }
+
+    /// Renders the call-site form: the receiver is omitted.
+    ///
+    /// `names` is aligned with [`Self::parameters`]; a written name replaces
+    /// the declaration's own name for that position. A parameter whose name is
+    /// unknown keeps the declaration's stand-in so the two forms agree.
+    pub fn call_site(&self, names: &[Option<String>]) -> RenderedSignature {
+        self.render(true, Some(names))
+    }
+
+    fn render(&self, omit_receiver: bool, names: Option<&[Option<String>]>) -> RenderedSignature {
+        let mut text = String::with_capacity(self.header.len() + 2);
+        text.push_str(&self.header);
+        text.push('(');
+        let mut parameters = Vec::with_capacity(self.parameters.len());
+        let mut first = true;
+        for (index, parameter) in self.parameters.iter().enumerate() {
+            if omit_receiver && parameter.receiver {
+                continue;
+            }
+            if !first {
+                text.push_str(", ");
+            }
+            first = false;
+            let start = text.len();
+            let name = names
+                .and_then(|names| names.get(index))
+                .and_then(|name| name.as_deref())
+                .or(parameter.name.as_deref());
+            if parameter.receiver {
+                text.push_str("self: ");
+            } else {
+                // The stand-in keeps the stored signature byte-identical for a
+                // declaration whose body does not carry the names.
+                text.push_str(name.unwrap_or("self"));
+                text.push_str(": ");
+            }
+            text.push_str(&parameter.ty);
+            parameters.push(TextRange::new(
+                u32::try_from(start).unwrap_or(u32::MAX),
+                u32::try_from(text.len()).unwrap_or(u32::MAX),
+            ));
+        }
+        text.push(')');
+        if let Some(return_ty) = &self.return_ty {
+            text.push_str(" -> ");
+            text.push_str(return_ty);
+        }
+        RenderedSignature { text, parameters }
+    }
+}
+
+/// One parameter of a [`SignatureFacts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignatureParameterFacts {
+    /// The written name, when the declaration's body carries one.
+    pub name: Option<String>,
+    /// The rendered parameter type.
+    pub ty: String,
+    /// Whether this parameter is the explicit receiver.
+    pub receiver: bool,
+}
+
+/// A rendered signature label and the byte range of each parameter inside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedSignature {
+    /// The label text.
+    pub text: String,
+    /// The byte range of each rendered parameter inside `text`, in order.
+    pub parameters: Vec<TextRange>,
 }
 
 /// Compact byte layout.
@@ -863,7 +960,11 @@ fn build_item(
     let ctxt = hir.ty_ctxt();
     let name = hir_display_name(interner, data.name);
     let generics = render_generics(ctxt, hir, def, interner);
-    let signature = semantic_signature(hir, results, def, &name, data.kind, interner);
+    let callable = item_callable_facts(hir, results, def, &name, data.kind, interner);
+    let signature = callable
+        .as_ref()
+        .map(|facts| facts.declaration().text.clone())
+        .or_else(|| semantic_signature(hir, results, def, &name, data.kind, interner));
     let return_ty = results
         .signature(def)
         .and_then(|signature| display_ty(interner, ctxt, signature.ret));
@@ -882,6 +983,7 @@ fn build_item(
         name,
         kind: data.kind,
         signature,
+        callable,
         return_ty,
         ty,
         generics,
@@ -1113,6 +1215,11 @@ fn member_facts(
         super::declaration::DeclKind::Member(kind) => kind,
         super::declaration::DeclKind::Item(_) => return None,
     };
+    let callable = item_callable_facts(hir, results, def, &name, data.kind, interner);
+    let signature = callable
+        .as_ref()
+        .map(|facts| facts.declaration().text.clone())
+        .or_else(|| semantic_signature(hir, results, def, &name, data.kind, interner));
     Some(MemberFacts {
         key,
         name: name.clone(),
@@ -1122,7 +1229,8 @@ fn member_facts(
         deprecation: deprecation_facts(data.deprecated, interner),
         cfg: data.cfg.map(|cfg| hir_display_name(interner, cfg)),
         ty: ty.map(|ty| display(interner, hir.ty_ctxt(), ty)),
-        signature: semantic_signature(hir, results, def, &name, data.kind, interner),
+        signature,
+        callable,
         params: member_params(hir, results, def, interner),
         return_ty: results
             .signature(def)
@@ -1287,7 +1395,116 @@ fn semantic_signature(
 ) -> Option<String> {
     let data = hir.definitions().get(def);
     let ctxt = hir.ty_ctxt();
-    let signature = results.signature(def);
+    let prefix = signature_prefix(hir, def, kind);
+    let generic_suffix = generic_suffix(hir, def, interner);
+    if matches!(
+        kind,
+        DefKind::Const | DefKind::Static | DefKind::ExternStatic
+    ) {
+        let ty = item_type(hir, def, interner, ctxt).unwrap_or_else(|| "<error>".to_owned());
+        let keyword = match kind {
+            DefKind::Const => "const",
+            DefKind::Static if data.mutable => "static mut",
+            _ => "static",
+        };
+        return Some(format!("{prefix}{keyword} {name}{generic_suffix}: {ty}"));
+    }
+    if let Some(callable) = callable_facts(
+        hir,
+        results,
+        def,
+        name,
+        kind,
+        (&prefix, &generic_suffix),
+        interner,
+    ) {
+        return Some(callable.declaration().text);
+    }
+    match kind {
+        DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::OpaqueType => Some(format!(
+            "{prefix}{} {name}{generic_suffix}",
+            kind.description()
+        )),
+        DefKind::TypeAlias => Some(format!("{prefix}type {name}{generic_suffix}")),
+        _ => None,
+    }
+}
+
+/// Returns the structured signature of a callable declaration.
+///
+/// Returns `None` when the declaration has no checked signature, which is what
+/// makes a non-callable's signature come from the kind-specific branches.
+fn callable_facts(
+    hir: &Hir,
+    results: &TypeckResults,
+    def: DefId,
+    name: &str,
+    kind: DefKind,
+    label: (&str, &str),
+    interner: &Interner,
+) -> Option<SignatureFacts> {
+    let (prefix, generic_suffix) = label;
+    // A constant and a static also have a checked type signature, but their
+    // label is not a call.
+    if !matches!(
+        kind,
+        DefKind::Function | DefKind::ExternFunction | DefKind::TraitMethod | DefKind::Closure
+    ) {
+        return None;
+    }
+    let signature = results.signature(def)?;
+    let ctxt = hir.ty_ctxt();
+    let body = hir.body_of(def);
+    let has_receiver = member_has_receiver(hir, def, interner);
+    let mut parameters = Vec::with_capacity(signature.params.len());
+    for (index, ty) in signature.params.iter().enumerate() {
+        let name = body
+            .and_then(|body| body.params.get(index))
+            .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name));
+        parameters.push(SignatureParameterFacts {
+            name,
+            ty: display(interner, ctxt, *ty),
+            receiver: index == 0 && has_receiver,
+        });
+    }
+    let return_ty = display(interner, ctxt, signature.ret);
+    Some(SignatureFacts {
+        header: format!("{prefix}func {name}{generic_suffix}"),
+        parameters,
+        return_ty: if return_ty == "()" {
+            None
+        } else {
+            Some(return_ty)
+        },
+    })
+}
+
+/// Returns the structured signature of `def`, using its own kind for the
+/// modifiers that precede `func`.
+fn item_callable_facts(
+    hir: &Hir,
+    results: &TypeckResults,
+    def: DefId,
+    name: &str,
+    kind: DefKind,
+    interner: &Interner,
+) -> Option<SignatureFacts> {
+    let prefix = signature_prefix(hir, def, kind);
+    let generic_suffix = generic_suffix(hir, def, interner);
+    callable_facts(
+        hir,
+        results,
+        def,
+        name,
+        kind,
+        (&prefix, &generic_suffix),
+        interner,
+    )
+}
+
+/// Returns the visibility and modifiers written before `func`.
+fn signature_prefix(hir: &Hir, def: DefId, kind: DefKind) -> String {
+    let data = hir.definitions().get(def);
     let mut prefix = String::new();
     if data.visibility != Visibility::Private
         && !matches!(
@@ -1309,56 +1526,16 @@ fn semantic_signature(
     if hir.is_extern_function(def) {
         prefix.push_str("extern \"c\" ");
     }
-    let generics = render_generics(ctxt, hir, def, interner);
-    let generic_suffix = if generics.is_empty() {
+    prefix
+}
+
+/// Returns the rendered generic parameter list, brackets included.
+fn generic_suffix(hir: &Hir, def: DefId, interner: &Interner) -> String {
+    let generics = render_generics(hir.ty_ctxt(), hir, def, interner);
+    if generics.is_empty() {
         String::new()
     } else {
         format!("<{}>", generics.join(", "))
-    };
-    if matches!(
-        kind,
-        DefKind::Const | DefKind::Static | DefKind::ExternStatic
-    ) {
-        let ty = item_type(hir, def, interner, ctxt).unwrap_or_else(|| "<error>".to_owned());
-        let keyword = match kind {
-            DefKind::Const => "const",
-            DefKind::Static if data.mutable => "static mut",
-            _ => "static",
-        };
-        return Some(format!("{prefix}{keyword} {name}{generic_suffix}: {ty}"));
-    }
-    if let Some(signature) = signature {
-        let body = hir.body_of(def);
-        let mut params = Vec::with_capacity(signature.params.len());
-        for (index, ty) in signature.params.iter().enumerate() {
-            let param_name = body
-                .and_then(|body| body.params.get(index))
-                .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
-                .unwrap_or_else(|| "self".to_owned());
-            if index == 0 && member_has_receiver(hir, def, interner) {
-                params.push(format!("self: {}", display(interner, ctxt, *ty)));
-            } else {
-                params.push(format!("{param_name}: {}", display(interner, ctxt, *ty)));
-            }
-        }
-        let ret = display(interner, ctxt, signature.ret);
-        let ret = if ret == "()" {
-            String::new()
-        } else {
-            format!(" -> {ret}")
-        };
-        return Some(format!(
-            "{prefix}func {name}{generic_suffix}({}){ret}",
-            params.join(", ")
-        ));
-    }
-    match kind {
-        DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::OpaqueType => Some(format!(
-            "{prefix}{} {name}{generic_suffix}",
-            kind.description()
-        )),
-        DefKind::TypeAlias => Some(format!("{prefix}type {name}{generic_suffix}")),
-        _ => None,
     }
 }
 
@@ -1986,4 +2163,137 @@ fn name_range(span: seal_span::Span, name: &str) -> TextRange {
 
 pub(super) fn span_range(span: seal_span::Span) -> TextRange {
     TextRange::new(span.lo().to_u32(), span.hi().to_u32())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SignatureFacts, SignatureParameterFacts};
+
+    fn parameter(name: Option<&str>, ty: &str) -> SignatureParameterFacts {
+        SignatureParameterFacts {
+            name: name.map(str::to_owned),
+            ty: ty.to_owned(),
+            receiver: false,
+        }
+    }
+
+    fn receiver(ty: &str) -> SignatureParameterFacts {
+        SignatureParameterFacts {
+            name: Some("self".to_owned()),
+            ty: ty.to_owned(),
+            receiver: true,
+        }
+    }
+
+    fn labels(facts: &SignatureFacts) -> Vec<String> {
+        let rendered = facts.declaration();
+        rendered
+            .parameters
+            .iter()
+            .map(|range| rendered.text[range.start as usize..range.end as usize].to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_callable_signature_text_is_its_declaration_text() {
+        let facts = SignatureFacts {
+            header: "public func join".to_owned(),
+            parameters: vec![
+                parameter(Some("left"), "i32"),
+                parameter(Some("right"), "i32"),
+            ],
+            return_ty: Some("i32".to_owned()),
+        };
+        let rendered = facts.declaration();
+        assert_eq!(
+            rendered.text,
+            "public func join(left: i32, right: i32) -> i32"
+        );
+        assert_eq!(
+            labels(&facts),
+            vec!["left: i32".to_owned(), "right: i32".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_member_callable_keeps_the_receiver_parameter() {
+        let facts = SignatureFacts {
+            header: "func move_to".to_owned(),
+            parameters: vec![receiver("*Point"), parameter(Some("x"), "i32")],
+            return_ty: None,
+        };
+        assert_eq!(
+            facts.declaration().text,
+            "func move_to(self: *Point, x: i32)"
+        );
+        assert_eq!(
+            labels(&facts),
+            vec!["self: *Point".to_owned(), "x: i32".to_owned()]
+        );
+    }
+
+    #[test]
+    fn call_site_omits_the_receiver_and_shifts_parameter_ranges() {
+        let facts = SignatureFacts {
+            header: "func move_to".to_owned(),
+            parameters: vec![receiver("*Point"), parameter(Some("x"), "i32")],
+            return_ty: None,
+        };
+        let rendered = facts.call_site(&[None, None]);
+        assert_eq!(rendered.text, "func move_to(x: i32)");
+        assert_eq!(rendered.parameters.len(), 1);
+        let range = rendered.parameters[0];
+        assert_eq!(
+            &rendered.text[range.start as usize..range.end as usize],
+            "x: i32"
+        );
+    }
+
+    #[test]
+    fn a_written_name_replaces_the_declaration_name() {
+        let facts = SignatureFacts {
+            header: "func scale".to_owned(),
+            parameters: vec![parameter(None, "i32")],
+            return_ty: None,
+        };
+        assert_eq!(facts.declaration().text, "func scale(self: i32)");
+        let names = vec![Some("factor".to_owned())];
+        assert_eq!(facts.call_site(&names).text, "func scale(factor: i32)");
+    }
+
+    #[test]
+    fn a_unit_return_type_is_omitted() {
+        let facts = SignatureFacts {
+            header: "func run".to_owned(),
+            parameters: Vec::new(),
+            return_ty: None,
+        };
+        assert_eq!(facts.declaration().text, "func run()");
+    }
+
+    #[test]
+    fn a_generic_header_is_part_of_the_label() {
+        let facts = SignatureFacts {
+            header: "public func map<T: Draw>".to_owned(),
+            parameters: vec![parameter(Some("value"), "T")],
+            return_ty: Some("T".to_owned()),
+        };
+        assert_eq!(
+            facts.declaration().text,
+            "public func map<T: Draw>(value: T) -> T"
+        );
+    }
+
+    #[test]
+    fn a_bodyless_declaration_keeps_the_stand_in_name_in_its_signature() {
+        let facts = SignatureFacts {
+            header: "func area".to_owned(),
+            parameters: vec![parameter(None, "i32"), parameter(None, "i32")],
+            return_ty: Some("i32".to_owned()),
+        };
+        assert_eq!(
+            facts.declaration().text,
+            "func area(self: i32, self: i32) -> i32"
+        );
+    }
 }

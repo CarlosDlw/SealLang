@@ -385,7 +385,7 @@ pub(crate) fn item_at_key<'a>(ast: &'a Ast, key: &ItemKey) -> Option<&'a Item> {
 }
 
 /// A declaration found in the syntax tree.
-enum Found<'a> {
+pub(crate) enum Found<'a> {
     /// A module-level or nested item.
     Item {
         item: &'a Item,
@@ -496,7 +496,8 @@ fn find_decl_at<'a>(
     None
 }
 
-fn find_decl_by_key<'a>(
+/// Returns the declaration `key` names, across items and nested members.
+pub(crate) fn find_decl_by_key<'a>(
     db: &RootDatabase,
     ast: &'a Ast,
     file: FileId,

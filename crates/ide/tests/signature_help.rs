@@ -1,0 +1,379 @@
+//! Behavior tests for the editor-neutral signature help model.
+//!
+//! Every fixture marks the caret with `<|>`; the helper removes the marker and
+//! asks for help at the byte offset it occupied.
+
+use std::sync::Arc;
+
+use seal_ide::{
+    AnalysisHost, CancellationToken, Dependency, Edition, Package, PackageFile, Prelude, Project,
+    SignatureHelp,
+};
+use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
+use seal_workspace::Workspace;
+
+fn open(host: &mut AnalysisHost, path: &str, source: &str) -> FileId {
+    let path = VfsPath::parse(path).expect("path parses");
+    let mut batch = ChangeBatch::new();
+    batch.push(Change::SetOverlay {
+        path: path.clone(),
+        text: Arc::from(source),
+        version: 1,
+    });
+    let change = host.vfs().apply(&batch);
+    let file = change.vfs.file_id(&path).expect("the path is registered");
+    host.apply_vfs_change(&change);
+    file
+}
+
+fn package(name: &str, files: &[FileId]) -> Package {
+    Package {
+        name: name.to_owned(),
+        edition: Edition::CURRENT,
+        files: files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| PackageFile {
+                file: *file,
+                primary: index == 0,
+            })
+            .collect(),
+        exposed: vec![Vec::new()],
+        dependencies: Vec::new(),
+        cfg: Default::default(),
+        prelude: None,
+        stdlib: false,
+    }
+}
+
+fn split(source: &str) -> (String, u32) {
+    let offset = source.find("<|>").expect("the fixture has a caret marker");
+    let mut text = String::with_capacity(source.len() - 3);
+    text.push_str(&source[..offset]);
+    text.push_str(&source[offset + 3..]);
+    (text, offset as u32)
+}
+
+fn help_at(host: &AnalysisHost, file: FileId, offset: u32) -> Option<SignatureHelp> {
+    host.snapshot()
+        .signature_help(file, offset, &CancellationToken::new())
+        .expect("analysis succeeds")
+}
+
+fn help(source: &str) -> Option<SignatureHelp> {
+    let (text, offset) = split(source);
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let file = open(&mut host, "/ws/main.sl", &text);
+    host.set_project(Project {
+        packages: vec![package("main", &[file])],
+        primary: 0,
+    })
+    .expect("the project is valid");
+    help_at(&host, file, offset)
+}
+
+/// Opens several files of one package, one of which carries the caret.
+fn in_package(sources: &[&str]) -> Option<SignatureHelp> {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let mut files = Vec::new();
+    let mut caret = None;
+    for (index, source) in sources.iter().enumerate() {
+        let path = format!("/ws/file{index}.sl");
+        let file = if source.contains("<|>") {
+            let (text, offset) = split(source);
+            let file = open(&mut host, &path, &text);
+            caret = Some((file, offset));
+            file
+        } else {
+            open(&mut host, &path, source)
+        };
+        files.push(file);
+    }
+    host.set_project(Project {
+        packages: vec![package("app", &files)],
+        primary: 0,
+    })
+    .expect("the project is valid");
+    let (file, offset) = caret.expect("one source carries the caret");
+    help_at(&host, file, offset)
+}
+
+fn labels(help: &SignatureHelp) -> Vec<&str> {
+    help.signatures
+        .iter()
+        .map(|signature| signature.label.as_str())
+        .collect()
+}
+
+fn only(help: Option<SignatureHelp>) -> seal_ide::Signature {
+    let help = help.expect("the call has a signature");
+    assert_eq!(help.signatures.len(), 1, "{:?}", labels(&help));
+    help.signatures[0].clone()
+}
+
+#[test]
+fn a_free_function_shows_its_parameters_and_the_active_one() {
+    let help = help(
+        r#"func add(left: i32, right: i32) -> i32 {
+    left
+}
+
+func main() {
+    add(<|>) 
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(
+        labels(&help),
+        vec!["func add(left: i32, right: i32) -> i32"]
+    );
+    assert_eq!(help.active_signature, Some(0));
+    assert_eq!(help.active_parameter, Some(0));
+    let parameters: Vec<&str> = help.signatures[0]
+        .parameters
+        .iter()
+        .map(|parameter| parameter.label.as_str())
+        .collect();
+    assert_eq!(parameters, vec!["left: i32", "right: i32"]);
+}
+
+#[test]
+fn the_second_parameter_is_active_after_a_comma() {
+    let help = help(
+        r#"func add(left: i32, right: i32) -> i32 {
+    left
+}
+
+func main() {
+    add(1, <|>)
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(help.active_parameter, Some(1));
+}
+
+#[test]
+fn a_method_omits_the_receiver_from_its_call_site_parameters() {
+    let help = help(
+        r#"struct Point { x: i32 }
+
+impl Point {
+    func move_to(self: *Point, x: i32) {}
+}
+
+func main() {
+    let mut point = Point { x: 0 };
+    point.move_to(<|>1);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["func move_to(x: i32)"]);
+    assert_eq!(help.signatures[0].parameters.len(), 1);
+    assert_eq!(help.active_parameter, Some(0));
+}
+
+#[test]
+fn an_associated_function_shows_every_parameter() {
+    let help = help(
+        r#"struct Point { x: i32 }
+
+impl Point {
+    func at(x: i32, y: i32) -> Point {
+        Point { x: 0 }
+    }
+}
+
+func main() {
+    let point = Point::at(<|>1, 2);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["func at(x: i32, y: i32) -> Point"]);
+    assert_eq!(help.signatures[0].parameters.len(), 2);
+}
+
+#[test]
+fn a_trait_method_with_a_default_body_shows_its_written_parameter_names() {
+    let help = help(
+        r#"trait Shape {
+    func area(self: *Self, scale: i32) -> i32 { scale }
+}
+
+struct Square { side: i32 }
+
+impl Shape for Square {}
+
+func measure<T: Shape>(value: *T) {
+    value.area(<|>1);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    let label = labels(&help)[0].to_owned();
+    assert!(label.contains("(scale: i32)"), "{label}");
+    assert!(!label.contains("self"), "{label}");
+}
+
+#[test]
+fn an_extern_function_shows_its_written_parameter_names() {
+    let help = help(
+        r#"extern "c" {
+    func puts(text: *u8) -> i32;
+}
+
+func main() {
+    puts(<|>);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    let label = labels(&help)[0].to_owned();
+    assert!(label.contains("puts(text: *u8)"), "{label}");
+}
+
+#[test]
+fn a_trait_bound_call_picks_the_bound_traits_method() {
+    let help = help(
+        r#"trait Draw {
+    func draw(self: *Self, paint: i32) -> i32 { paint }
+}
+
+trait Paint {
+    func draw(self: *Self, colour: i32) -> i32 { colour }
+}
+
+struct Shape { side: i32 }
+
+impl Draw for Shape {}
+
+impl Paint for Shape {}
+
+func use_draw<T: Draw>(value: *T) {
+    value.draw(<|>1);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    let label = labels(&help)[0].to_owned();
+    assert!(label.contains("(paint: i32)"), "{label}");
+    assert!(!label.contains("colour"), "{label}");
+}
+
+#[test]
+fn a_call_from_another_module_resolves_through_its_path() {
+    let help = in_package(&[
+        "module app;\nfunc main() {\n    app::util::helper(<|>);\n}\n",
+        "module app::util;\npublic func helper(value: i32) -> i32 { value }\n",
+    ])
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["public func helper(value: i32) -> i32"]);
+}
+
+#[test]
+fn an_imported_function_is_resolved_through_its_import() {
+    let help = in_package(&[
+        "module app;\nuse app::util::helper;\nfunc main() {\n    helper(<|>);\n}\n",
+        "module app::util;\npublic func helper(value: i32) -> i32 { value }\n",
+    ])
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["public func helper(value: i32) -> i32"]);
+}
+
+#[test]
+fn a_prelude_function_is_resolved() {
+    let (text, offset) = split("module app;\nfunc main() {\n    from_prelude(<|>);\n}\n");
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let prelude = open(
+        &mut host,
+        "/ws/prelude.sl",
+        "public func from_prelude(value: i32) -> i32 { value }\n",
+    );
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let mut prelude_package = package("prelude", &[prelude]);
+    prelude_package.stdlib = false;
+    let mut app = package("app", &[main]);
+    app.prelude = Some(Prelude {
+        package: 0,
+        module: Vec::new(),
+    });
+    host.set_project(Project {
+        packages: vec![prelude_package, app],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    let help = help_at(&host, main, offset).expect("the call has a signature");
+    assert_eq!(
+        labels(&help),
+        vec!["public func from_prelude(value: i32) -> i32"]
+    );
+}
+
+#[test]
+fn the_documentation_of_the_declaration_is_attached() {
+    let signature = only(help(
+        r#"/// Adds the two values.
+///
+/// The result saturates.
+func add(left: i32, right: i32) -> i32 {
+    left
+}
+
+func main() {
+    add(<|>);
+}
+"#,
+    ));
+    let docs = signature
+        .documentation
+        .expect("the documentation is attached");
+    assert!(docs.contains("Adds the two values."), "{docs}");
+    assert!(docs.contains("The result saturates."), "{docs}");
+}
+
+#[test]
+fn no_signature_outside_a_call_argument_list() {
+    assert!(help("func main() {\n    let value = <|>1;\n}\n").is_none());
+    assert!(help("func main() {\n    add(1)<|>;\n}\n").is_none());
+    assert!(help("func main() {\n    unknown(<|>);\n}\n").is_none());
+}
+
+#[test]
+fn an_attribute_is_not_a_call() {
+    assert!(help("#[inline(<|>always)]\nfunc main() {}\n").is_none());
+}
+
+#[test]
+fn a_macro_invocation_is_not_a_call() {
+    assert!(help("func main() {\n    log!(<|>\"value\");\n}\n").is_none());
+}
+
+#[test]
+fn a_dependency_function_reports_its_origin() {
+    let (text, offset) = split("module app;\nfunc main() {\n    dep::add(<|>);\n}\n");
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let dependency = open(
+        &mut host,
+        "/dep/add.sl",
+        "public func add(value: i32) -> i32 { value }\n",
+    );
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let mut dependency_package = package("dep", &[dependency]);
+    dependency_package.exposed = vec![Vec::new()];
+    let mut app = package("app", &[main]);
+    app.dependencies = vec![Dependency {
+        alias: "dep".to_owned(),
+        package: 0,
+    }];
+    host.set_project(Project {
+        packages: vec![dependency_package, app],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    let help = help_at(&host, main, offset).expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["public func add(value: i32) -> i32"]);
+    assert_eq!(help.signatures[0].origin, seal_ide::Origin::Dependency);
+}

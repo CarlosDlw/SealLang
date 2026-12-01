@@ -18,6 +18,7 @@ use seal_vfs::{FileId, TextRange};
 use super::{
     CallFacts, DeclKey, ExpressionFacts, FileSemantics, GenericArgumentFacts, ItemFacts,
     LocalFacts, MemberFacts, MethodFacts, PackageSemantics, ReturnFacts, SemanticSnapshot,
+    SignatureFacts, SignatureParameterFacts,
 };
 
 /// The default number of cached file snapshots.
@@ -254,9 +255,25 @@ fn package_size(package: &PackageSemantics) -> usize {
             .sum::<usize>()
 }
 
+fn callable_size(callable: &SignatureFacts) -> usize {
+    std::mem::size_of::<SignatureFacts>()
+        + callable.header.capacity()
+        + callable
+            .parameters
+            .iter()
+            .map(|parameter| {
+                std::mem::size_of::<SignatureParameterFacts>()
+                    + parameter.name.as_ref().map_or(0, String::capacity)
+                    + parameter.ty.capacity()
+            })
+            .sum::<usize>()
+        + callable.return_ty.as_ref().map_or(0, String::capacity)
+}
+
 fn item_size(facts: &ItemFacts) -> usize {
     facts.name.capacity()
         + facts.signature.as_ref().map_or(0, String::capacity)
+        + facts.callable.as_ref().map_or(0, callable_size)
         + facts.return_ty.as_ref().map_or(0, String::capacity)
         + facts.ty.as_ref().map_or(0, String::capacity)
         + facts
@@ -285,6 +302,7 @@ fn member_size(member: &MemberFacts) -> usize {
         + member.name.capacity()
         + member.ty.as_ref().map_or(0, String::capacity)
         + member.signature.as_ref().map_or(0, String::capacity)
+        + member.callable.as_ref().map_or(0, callable_size)
         + member.cfg.as_ref().map_or(0, String::capacity)
         + member.deprecation.as_ref().map_or(0, deprecation_size)
         + member.return_ty.as_ref().map_or(0, String::capacity)

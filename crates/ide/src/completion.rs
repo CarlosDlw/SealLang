@@ -17,6 +17,9 @@ mod patterns;
 mod ranking;
 mod scope;
 
+pub(crate) use members::resolve_named_item;
+pub(crate) use paths::resolve_value_path;
+
 use std::collections::HashSet;
 
 use seal_ide_db::RootDatabase;
