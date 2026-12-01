@@ -315,6 +315,9 @@ pub(crate) fn classify<'a>(
                 .get(base.start as usize..base.end as usize)
                 .unwrap_or_default();
             if name == "Self"
+                // A primitive has no declaration, so `i32::default()` is an
+                // associated path even though the name resolves to nothing.
+                || super::members::primitive_or_intrinsic(name)
                 || super::members::resolve_named_item(db, file, name, Namespace::Type).is_some()
                 || super::members::resolve_named_item(db, file, name, Namespace::Trait).is_some()
             {

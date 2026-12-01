@@ -645,6 +645,117 @@ fn tuple_receivers_offer_numeric_fields() {
 }
 
 #[test]
+fn stdlib_impl_methods_on_a_primitive_appear_after_the_dot() {
+    let (host, file, offset) = stdlib_str_host("func main(text: *str) {\n  text.<|>\n}\n");
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let method = find(&result, "is_blank");
+    assert_eq!(method.kind, CompletionKind::Method);
+    assert_eq!(method.origin, CompletionOrigin::Stdlib);
+    assert!(
+        method
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("is_blank")),
+        "the method keeps its signature: {:?}",
+        method.detail
+    );
+    assert!(
+        !labels(&result).contains(&"hidden"),
+        "a private impl method is not offered: {:?}",
+        labels(&result)
+    );
+    assert_eq!(
+        find(&result, "len").kind,
+        CompletionKind::Method,
+        "the intrinsic catalog still applies"
+    );
+}
+
+#[test]
+fn stdlib_trait_impl_associated_function_appears_after_the_colons() {
+    let (host, file, offset) = stdlib_default_host("func main() {\n  i32::<|>\n}\n");
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let function = find(&result, "default");
+    assert_eq!(function.kind, CompletionKind::Function);
+    assert_eq!(function.origin, CompletionOrigin::Stdlib);
+    assert_eq!(function.insert.text(), "default($0)");
+    assert_eq!(function.filter_text, "default");
+    assert!(
+        function
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("default") && detail.contains("i32")),
+        "the associated function keeps its signature: {:?}",
+        function.detail
+    );
+    assert!(
+        !labels(&result).contains(&"increment"),
+        "a method with a receiver is not an associated function: {:?}",
+        labels(&result)
+    );
+}
+
+/// Opens a project whose core package implements several methods on `str`.
+fn stdlib_str_host(source: &str) -> (AnalysisHost, FileId, u32) {
+    stdlib_core_host(
+        "str",
+        "module str;\n\nimpl str {\n  /// Reports whether the text is blank.\n  public func is_blank(self: *str) -> bool { true }\n  func hidden(self: *str) -> bool { false }\n}\n",
+        source,
+    )
+}
+
+/// Opens a project whose core package implements `Default` for primitives.
+fn stdlib_default_host(source: &str) -> (AnalysisHost, FileId, u32) {
+    stdlib_core_host(
+        "default",
+        "module default;\n\npublic trait Default {\n  func default() -> Self;\n}\n\nimpl Default for i32 {\n  func default() -> i32 { 0 }\n}\n\npublic trait Increment {\n  func increment(self: i32, by: i32) -> i32;\n}\n\nimpl Increment for i32 {\n  func increment(self: i32, by: i32) -> i32 { self + by }\n}\n",
+        source,
+    )
+}
+
+/// Opens `source` in a new package next to a core package that declares
+/// `module` with `module_source`.
+fn stdlib_core_host(
+    module: &str,
+    module_source: &str,
+    source: &str,
+) -> (AnalysisHost, FileId, u32) {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let path = format!("/core/{module}.sl");
+    let declaration = open(&mut host, &path, module_source);
+    let mut core = package("core", &[declaration]);
+    core.exposed.push(vec![module.to_owned()]);
+    core.stdlib = true;
+    let (text, offset) = split(source);
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let app = package("app", &[main]);
+    host.set_project(Project {
+        packages: vec![core, app],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    (host, main, offset)
+}
+
+#[test]
 fn primitive_array_slice_string_and_raw_pointer_receivers_use_the_intrinsic_catalog() {
     let array = at(r#"func main(value: [i32; 3]) {
   value.<|>
@@ -1050,6 +1161,109 @@ fn a_chained_method_call_keeps_the_receiver_type() {
         find(&parenthesized, "wrapping_add").kind,
         CompletionKind::Method
     );
+}
+
+#[test]
+fn a_tuple_variant_constructor_result_offers_the_enum_members() {
+    let result = at(r#"use root::Option::Some;
+
+enum Option<T> {
+  None,
+  Some(T),
+}
+impl<T> Option<T> {
+  public func is_some(self: *Option<T>) -> bool { true }
+}
+func main() {
+  Some(10).<|>
+}
+"#);
+    let method = find(&result, "is_some");
+    assert_eq!(method.kind, CompletionKind::Method);
+    assert!(
+        method
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Option<i32>")),
+        "the payload argument instantiates the enum: {:?}",
+        method.detail
+    );
+    assert!(
+        !labels(&result).contains(&"0"),
+        "the receiver is not a tuple"
+    );
+
+    let qualified = at(r#"enum Option<T> {
+  None,
+  Some(T),
+}
+impl<T> Option<T> {
+  public func is_some(self: *Option<T>) -> bool { true }
+}
+func main() {
+  Option::Some("text").<|>
+}
+"#);
+    let method = find(&qualified, "is_some");
+    assert!(
+        method
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Option<*str>")),
+        "a literal payload instantiates the enum: {:?}",
+        method.detail
+    );
+}
+
+#[test]
+fn a_prelude_variant_constructor_result_offers_the_enum_members() {
+    let (host, file, offset) = in_prelude_option_host("func main() {\n  Some(10).<|>\n}\n");
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let method = find(&result, "is_some");
+    assert_eq!(method.kind, CompletionKind::Method);
+    assert_eq!(method.origin, CompletionOrigin::Stdlib);
+}
+
+/// Opens a project whose prelude re-exports an enum variant as a value.
+fn in_prelude_option_host(source: &str) -> (AnalysisHost, FileId, u32) {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let prelude = open(
+        &mut host,
+        "/core/prelude.sl",
+        "module prelude;\npublic use option::Option;\npublic use option::Option::{Some, None};\n",
+    );
+    let option = open(
+        &mut host,
+        "/core/option.sl",
+        "module option;\npublic enum Option<T> { None, Some(T) }\nimpl<T> Option<T> {\n  public func is_some(self: *Option<T>) -> bool { true }\n}\n",
+    );
+    let mut core = package("core", &[prelude, option]);
+    for module in ["prelude", "option"] {
+        core.exposed.push(vec![module.to_owned()]);
+    }
+    core.stdlib = true;
+    let (text, offset) = split(source);
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let mut app = package("app", &[main]);
+    app.prelude = Some(Prelude {
+        package: 0,
+        module: vec!["prelude".to_owned()],
+    });
+    host.set_project(Project {
+        packages: vec![core, app],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    (host, main, offset)
 }
 
 #[test]

@@ -3851,6 +3851,121 @@ fn completion_offers_stdlib_associated_functions_and_macros() {
 }
 
 #[test]
+fn completion_after_a_tuple_variant_constructor_uses_the_enum() {
+    let scratch = Scratch::new("completion-variant-receiver");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", "func main() {\n  let value = Some(10).\n}\n");
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({"general": {"positionEncodings": ["utf-8"]}}),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    // The first request pays for the standard library's semantic snapshot.
+    let _ = request_completion(&mut client, 2, &main_uri, 1, 23);
+    let response = request_completion(&mut client, 3, &main_uri, 1, 23);
+    let items = response["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the variant request answers a list: {response}"));
+    assert!(
+        items.iter().any(|item| item["label"] == "is_some"),
+        "Some(10). offers the Option methods: {response}"
+    );
+    assert!(
+        !items.iter().any(|item| item["label"] == "0"),
+        "the receiver is not a tuple: {response}"
+    );
+    finish(&mut client, 4);
+}
+
+#[test]
+fn completion_after_a_str_value_includes_the_stdlib_impl_methods() {
+    let scratch = Scratch::new("completion-str-impl");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", "func main(text: *str) {\n  text.\n}\n");
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({"general": {"positionEncodings": ["utf-8"]}}),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    // The first request pays for the standard library's semantic snapshot.
+    let _ = request_completion(&mut client, 2, &main_uri, 1, 7);
+    let response = request_completion(&mut client, 3, &main_uri, 1, 7);
+    let items = response["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the str request answers a list: {response}"));
+    let trim = items
+        .iter()
+        .find(|item| item["label"] == "trim")
+        .unwrap_or_else(|| panic!("the core impl str methods are offered: {response}"));
+    assert!(
+        trim["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("method of str")),
+        "the item describes the impl owner: {trim}"
+    );
+    finish(&mut client, 4);
+}
+
+#[test]
+fn completion_after_a_primitive_path_includes_the_stdlib_trait_impls() {
+    let scratch = Scratch::new("completion-primitive-associated");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", "func main() {\n  i32::\n}\n");
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({"general": {"positionEncodings": ["utf-8"]}}),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    // The first request pays for the standard library's semantic snapshot.
+    let _ = request_completion(&mut client, 2, &main_uri, 1, 7);
+    let response = request_completion(&mut client, 3, &main_uri, 1, 7);
+    let items = response["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the primitive request answers a list: {response}"));
+    let default = items
+        .iter()
+        .find(|item| item["label"] == "default")
+        .unwrap_or_else(|| panic!("the core Default impl is offered: {response}"));
+    assert!(
+        default["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("associated function of i32")),
+        "the item describes the impl owner: {default}"
+    );
+    finish(&mut client, 4);
+}
+
+#[test]
 fn a_client_without_snippet_support_gets_plain_text_items() {
     let scratch = Scratch::new("completion-plain");
     scratch.file("main.sl", "func main() {\n  \n}\n");

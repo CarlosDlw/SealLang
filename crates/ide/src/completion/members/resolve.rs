@@ -112,14 +112,17 @@ pub(crate) fn resolve_named_item(
             if import.name != name {
                 continue;
             }
-            if let FileImportTarget::Item {
-                namespace: imported,
-                key,
-            } = import.target
-            {
-                if imported == namespace {
-                    return Some(key);
+            match import.target {
+                FileImportTarget::Item {
+                    namespace: imported,
+                    key,
+                } if imported == namespace => return Some(key),
+                FileImportTarget::Variant { enum_key, variant }
+                    if namespace == Namespace::Value && variant == name =>
+                {
+                    return crate::hover::variant_key_in(db, &enum_key, name);
                 }
+                _ => {}
             }
         }
     }
@@ -138,13 +141,17 @@ pub(crate) fn resolve_named_item(
         if export.name != symbol || !export.visibility.is_public() {
             continue;
         }
-        if let Imported::Item {
-            namespace: exported,
-            key,
-        } = export.target
-            && exported == namespace
-        {
-            return Some(DeclKey::from_item(key));
+        match export.target {
+            Imported::Item {
+                namespace: exported,
+                key,
+            } if exported == namespace => return Some(DeclKey::from_item(key)),
+            Imported::Variant { enum_key, variant }
+                if namespace == Namespace::Value && variant == symbol =>
+            {
+                return crate::hover::variant_key_in(db, &DeclKey::from_item(enum_key), name);
+            }
+            _ => {}
         }
     }
     None

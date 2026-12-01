@@ -36,6 +36,7 @@ pub(super) const POINTER_WIDTH: u8 = 64;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PackageSemantics {
     items: BTreeMap<DeclKey, ItemFacts>,
+    primitive_impls: BTreeMap<String, Vec<MemberFacts>>,
     complete: bool,
 }
 
@@ -53,6 +54,16 @@ impl PackageSemantics {
     /// Returns every declaration in stable key order.
     pub fn items(&self) -> impl Iterator<Item = (&DeclKey, &ItemFacts)> {
         self.items.iter()
+    }
+
+    /// Returns the methods implemented directly on a primitive type.
+    ///
+    /// `str` has no declaration to own members, so its inherent impl methods
+    /// are stored under the rendered self type instead. Trait impls whose self
+    /// type is primitive are stored the same way, matching the members an
+    /// aggregate receives.
+    pub fn primitive_impls(&self, ty: &str) -> &[MemberFacts] {
+        self.primitive_impls.get(ty).map_or(&[], Vec::as_slice)
     }
 
     /// Returns the facts of one member, when a declaration owns it.
@@ -747,9 +758,95 @@ fn build_package(
         let facts = build_item(hir, results, def, key, keys, files, interner);
         items.insert(key, facts);
     }
+    let primitive_impls = build_primitive_impls(hir, results, package, keys, interner);
     PackageSemantics {
         items,
+        primitive_impls,
         complete: true,
+    }
+}
+
+/// Collects the members of impl blocks whose self type has no declaration.
+///
+/// An inherent `impl str` and a trait impl on a primitive attach their methods
+/// to a builtin type, which has no `ItemFacts` to own them. The methods are
+/// keyed by the rendered self type so member lookup can find them.
+fn build_primitive_impls(
+    hir: &Hir,
+    results: &TypeckResults,
+    package: PackageId,
+    keys: &DeclarationKeys,
+    interner: &Interner,
+) -> BTreeMap<String, Vec<MemberFacts>> {
+    let ctxt = hir.ty_ctxt();
+    let mut impls: BTreeMap<String, Vec<MemberFacts>> = BTreeMap::new();
+    for implementation in hir.inherent_impls() {
+        if hir.definitions().get(implementation.def).package != package {
+            continue;
+        }
+        let Some(ty) = primitive_self_ty(interner, ctxt, implementation.self_ty) else {
+            continue;
+        };
+        let members = impls.entry(ty).or_default();
+        for (_, method) in &implementation.methods {
+            if let Some(facts) = member_facts(hir, results, *method, keys, None, interner) {
+                members.push(facts);
+            }
+        }
+    }
+    for implementation in ctxt.trait_impls() {
+        if hir.definitions().get(implementation.def).package != package {
+            continue;
+        }
+        let Some(ty) = primitive_self_ty(interner, ctxt, implementation.trait_ref.self_ty) else {
+            continue;
+        };
+        let trait_visibility = hir
+            .definitions()
+            .get(implementation.trait_ref.trait_def)
+            .visibility;
+        let members = impls.entry(ty).or_default();
+        let mut overridden: Vec<Symbol> = implementation
+            .methods
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        for (_, method) in &implementation.methods {
+            if let Some(mut facts) = member_facts(hir, results, *method, keys, None, interner) {
+                facts.effective_visibility =
+                    stronger_visibility(facts.effective_visibility, trait_visibility);
+                members.push(facts);
+            }
+        }
+        if let Some(trait_data) = ctxt.trait_def(implementation.trait_ref.trait_def) {
+            overridden.sort_unstable();
+            for method in &trait_data.methods {
+                if overridden.contains(&method.name) {
+                    continue;
+                }
+                if let Some(mut facts) =
+                    member_facts(hir, results, method.def, keys, None, interner)
+                {
+                    facts.effective_visibility =
+                        stronger_visibility(facts.effective_visibility, trait_visibility);
+                    members.push(facts);
+                }
+            }
+        }
+    }
+    impls
+}
+
+/// Returns the rendered name of a self type that has no declaration.
+fn primitive_self_ty(interner: &Interner, ctxt: &TyCtxt, ty: TyId) -> Option<String> {
+    match ctxt.kind(ty) {
+        TyKind::Bool
+        | TyKind::Char
+        | TyKind::Str
+        | TyKind::Int(_)
+        | TyKind::Uint(_)
+        | TyKind::Float(_) => Some(display(interner, ctxt, ty)),
+        _ => None,
     }
 }
 

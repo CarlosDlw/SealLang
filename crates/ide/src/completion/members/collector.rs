@@ -69,6 +69,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             }
         }
         self.intrinsic_members(&info.display, &mut seen);
+        self.primitive_impl_members(&info.display, &mut seen);
         self.tuple_members(&info.display, &mut seen);
         self.dyn_members(&info.display, &mut seen);
         self.bound_members(&info.display, &mut seen)?;
@@ -162,6 +163,74 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             }
             self.push_candidate(candidate);
         }
+    }
+
+    /// Adds the methods declared by impl blocks on a primitive receiver.
+    fn primitive_impl_members(
+        &mut self,
+        display: &str,
+        seen: &mut HashSet<(String, CompletionKind)>,
+    ) {
+        let ty = strip_references(display.trim());
+        if !primitive_or_intrinsic(ty) {
+            return;
+        }
+        let map = HashMap::new();
+        for member in self.primitive_impl_facts(ty) {
+            if !member.has_receiver {
+                continue;
+            }
+            self.push_method(&member, ty, &map, seen);
+        }
+    }
+
+    /// Adds the associated functions declared by impl blocks on a primitive.
+    fn primitive_associated_members(
+        &mut self,
+        ty: &str,
+        missing_separator: bool,
+        wanted: PathWanted,
+        seen: &mut HashSet<(String, CompletionKind)>,
+    ) {
+        if !wanted.values || wanted.variants_only || !primitive_or_intrinsic(ty) {
+            return;
+        }
+        let map = HashMap::new();
+        for member in self.primitive_impl_facts(ty) {
+            if member.has_receiver {
+                continue;
+            }
+            self.push_associated_method(&member, ty, &map, seen, missing_separator);
+        }
+    }
+
+    /// Returns the members declared by impl blocks on a primitive.
+    ///
+    /// `str` has no declaration, so its inherent impl methods live in the core
+    /// package's primitive table rather than on a nominal type. The current
+    /// package is consulted first so a trait impl declared in the workspace is
+    /// visible, then the core package for the standard library's blocks.
+    fn primitive_impl_facts(&self, ty: &str) -> Vec<MemberFacts> {
+        let Some(project) = self.db.project() else {
+            return Vec::new();
+        };
+        let current = project.package_of_file(self.file);
+        let mut members = Vec::new();
+        // The current package's semantics are already part of this request's
+        // snapshot; reusing them avoids lowering the package a second time.
+        if let Some(snapshot) = self.db.semantic_snapshot(self.file) {
+            members.extend(snapshot.package.primitive_impls(ty).iter().cloned());
+        }
+        if let Some(core) = project
+            .packages
+            .iter()
+            .position(|package| package.name == "core")
+            && Some(core) != current
+            && let Some(semantics) = self.db.package_semantics(core)
+        {
+            members.extend(semantics.primitive_impls(ty).iter().cloned());
+        }
+        members
     }
 
     /// Adds the numeric fields of a tuple receiver.
@@ -281,7 +350,11 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             return Ok(());
         };
         let name = name.trim();
+        let mut seen = HashSet::new();
         let Some(mut item) = self.associated_item(name) else {
+            // A primitive has no declaration to hold its impl blocks, so the
+            // associated functions come from the package's primitive table.
+            self.primitive_associated_members(name, missing_separator, wanted, &mut seen);
             return Ok(());
         };
         if item.kind == DefKind::TypeAlias {
@@ -291,7 +364,6 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             item = target;
         }
         let map = HashMap::new();
-        let mut seen = HashSet::new();
         self.cancel.check()?;
         for member in &item.members {
             match member.kind {

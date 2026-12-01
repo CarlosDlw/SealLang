@@ -19,7 +19,7 @@ use crate::{Cancellable, CancellationToken};
 
 pub(crate) use details::{substitute_text, substitution_map};
 pub(crate) use resolve::{TypeInfo, item_facts, receiver_info, resolve_named_item};
-pub(crate) use types::member_visible;
+pub(crate) use types::{member_visible, primitive_or_intrinsic};
 
 use super::CompletionOptions;
 use super::context::{CursorContext, PathContext};

@@ -46,7 +46,7 @@ pub(super) fn is_integer(ty: &str) -> bool {
     )
 }
 
-pub(super) fn primitive_or_intrinsic(name: &str) -> bool {
+pub(crate) fn primitive_or_intrinsic(name: &str) -> bool {
     is_integer(name)
         || matches!(name, "bool" | "char" | "str" | "f32" | "f64")
         || PrimitiveType::ALL

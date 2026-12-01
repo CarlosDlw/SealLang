@@ -7,7 +7,9 @@
 //! fields, method calls, associated calls, and free-function calls, including
 //! chains built from any of them.
 
-use seal_ide_db::{MemberKind, Namespace, RootDatabase};
+use std::collections::HashMap;
+
+use seal_ide_db::{DeclKey, DefKind, ItemFacts, MemberKind, Namespace, RootDatabase};
 use seal_vfs::{FileId, TextRange};
 
 use super::details::{
@@ -95,10 +97,16 @@ fn call_type(
 ) -> Option<TypeInfo> {
     let open = matching_open(raw)?;
     let callee = raw[..open].trim();
+    let arguments = raw[open + 1..raw.len() - 1].trim();
     if let Some((owner, name)) = callee.rsplit_once("::") {
         let owner = owner.trim();
         let name = name.trim();
         if !owner.is_empty() && is_identifier(name) {
+            if let Some(info) =
+                variant_call(db, file, Some(owner), name, arguments, text, anchor, depth)
+            {
+                return Some(info);
+            }
             if let Some(info) = associated_return(db, file, owner, name) {
                 return Some(info);
             }
@@ -110,7 +118,205 @@ fn call_type(
     }
     let key = resolve_named_item(db, file, callee, Namespace::Value)?;
     let item = item_facts(db, key)?;
+    if item.kind == DefKind::Variant {
+        return variant_call(db, file, None, callee, arguments, text, anchor, depth);
+    }
     TypeInfo::new(db, file, item.return_ty.as_deref()?)
+}
+
+/// Resolves a tuple-variant constructor call to its enum type.
+///
+/// A variant is not a function declaration, so the package facts carry no
+/// return type for its constructor. The call's type is the enum that owns the
+/// variant, with the arguments inferred from the payload fields matched against
+/// the written call arguments. A parameter that cannot be inferred keeps its
+/// name in the rendered type instead of receiving a wrong argument.
+#[allow(clippy::too_many_arguments)]
+fn variant_call(
+    db: &RootDatabase,
+    file: FileId,
+    owner: Option<&str>,
+    name: &str,
+    arguments: &str,
+    text: &str,
+    anchor: u32,
+    depth: usize,
+) -> Option<TypeInfo> {
+    let (item, variant) = match owner {
+        Some(owner) => {
+            let base = owner.split('<').next().unwrap_or(owner).trim();
+            let key = resolve_named_item(db, file, base, Namespace::Type)
+                .or_else(|| resolve_named_item(db, file, base, Namespace::Trait))?;
+            let item = resolved_item_facts(db, key)?;
+            let variant = item
+                .members
+                .iter()
+                .find(|member| member.kind == MemberKind::Variant && member.name == name)?
+                .clone();
+            (item, variant)
+        }
+        None => {
+            let key = resolve_named_item(db, file, name, Namespace::Value)?;
+            let item = variant_owner(db, key)?;
+            let variant = item
+                .members
+                .iter()
+                .find(|member| member.key == key)?
+                .clone();
+            (item, variant)
+        }
+    };
+    let generics = generic_names(&item.generics);
+    let mut map = HashMap::new();
+    if let Some(parts) = split_top_level(arguments) {
+        for (field, argument) in variant.fields.iter().zip(parts) {
+            let Some(pattern) = field.ty.as_deref() else {
+                continue;
+            };
+            let argument = argument.trim();
+            if argument.is_empty() {
+                continue;
+            }
+            let Some(info) = resolve_text(db, file, text, anchor, argument, depth + 1) else {
+                continue;
+            };
+            unify_into(pattern, &info.display, &generics, &mut map);
+        }
+    }
+    let display = if generics.is_empty() {
+        item.name
+    } else {
+        let arguments = generics
+            .iter()
+            .map(|name| map.get(name).cloned().unwrap_or_else(|| name.clone()))
+            .collect::<Vec<_>>();
+        format!("{}<{}>", item.name, arguments.join(", "))
+    };
+    TypeInfo::new(db, file, &display)
+}
+
+/// Returns the enum that declares `key` as one of its variants.
+fn variant_owner(db: &RootDatabase, key: DeclKey) -> Option<ItemFacts> {
+    let package = db.project()?.package_of_file(key.file)?;
+    let semantics = db.package_semantics(package)?;
+    semantics
+        .items()
+        .map(|(_, item)| item)
+        .find(|item| {
+            item.kind == DefKind::Enum
+                && item
+                    .members
+                    .iter()
+                    .any(|member| member.key == key && member.kind == MemberKind::Variant)
+        })
+        .cloned()
+}
+
+/// Returns the declared generic parameter names, without their bounds.
+fn generic_names(generics: &[String]) -> Vec<String> {
+    generics
+        .iter()
+        .map(|generic| {
+            generic
+                .split(':')
+                .next()
+                .unwrap_or(generic)
+                .trim()
+                .to_owned()
+        })
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// Records the generic arguments of an enum from one payload field and the
+/// argument written at the call.
+///
+/// The matcher descends through references, arrays, slices, tuples, and generic
+/// argument lists. It binds a parameter the first time it sees it and records
+/// nothing on a mismatch.
+fn unify_into(pattern: &str, actual: &str, generics: &[String], map: &mut HashMap<String, String>) {
+    let pattern = pattern.trim();
+    let actual = actual.trim();
+    if pattern.is_empty() || actual.is_empty() {
+        return;
+    }
+    if generics.iter().any(|name| name == pattern) {
+        map.entry(pattern.to_owned())
+            .or_insert_with(|| actual.to_owned());
+        return;
+    }
+    if let Some(rest) = strip_pointer(pattern) {
+        if let Some(actual_rest) = strip_pointer(actual) {
+            unify_into(rest, actual_rest, generics, map);
+        }
+        return;
+    }
+    if let Some(inner) = strip_delimited(pattern, '[', ']') {
+        if let Some(actual_inner) = strip_delimited(actual, '[', ']') {
+            unify_into(
+                inner.split(';').next().unwrap_or(inner),
+                actual_inner.split(';').next().unwrap_or(actual_inner),
+                generics,
+                map,
+            );
+        }
+        return;
+    }
+    if let Some(inner) = strip_delimited(pattern, '(', ')') {
+        if let Some(actual_inner) = strip_delimited(actual, '(', ')') {
+            if let (Some(parts), Some(actual_parts)) =
+                (split_top_level(inner), split_top_level(actual_inner))
+            {
+                for (part, actual_part) in parts.iter().zip(actual_parts) {
+                    unify_into(part, actual_part, generics, map);
+                }
+            }
+        }
+        return;
+    }
+    let (head, arguments) = split_generic(pattern);
+    let (actual_head, actual_arguments) = split_generic(actual);
+    if head != actual_head {
+        return;
+    }
+    let (Some(arguments), Some(actual_arguments)) = (arguments, actual_arguments) else {
+        return;
+    };
+    let (Some(parts), Some(actual_parts)) = (
+        split_top_level(arguments),
+        split_top_level(actual_arguments),
+    ) else {
+        return;
+    };
+    for (part, actual_part) in parts.iter().zip(actual_parts) {
+        unify_into(part, actual_part, generics, map);
+    }
+}
+
+/// Splits `ty` into its head and the text inside its outermost `<...>`.
+fn split_generic(ty: &str) -> (&str, Option<&str>) {
+    let Some(open) = ty.find('<') else {
+        return (ty.trim(), None);
+    };
+    let Some(inner) = ty[open + 1..].strip_suffix('>') else {
+        return (ty.trim(), None);
+    };
+    (ty[..open].trim(), Some(inner))
+}
+
+/// Returns the text inside a matching delimiter pair.
+fn strip_delimited(ty: &str, open: char, close: char) -> Option<&str> {
+    ty.strip_prefix(open)?.strip_suffix(close)
+}
+
+/// Strips exactly one reference or raw pointer prefix.
+fn strip_pointer(ty: &str) -> Option<&str> {
+    for prefix in ["*raw mut ", "*raw ", "*mut ", "*", "&mut ", "&"] {
+        if let Some(rest) = ty.strip_prefix(prefix) {
+            return Some(rest.trim());
+        }
+    }
+    None
 }
 
 /// Resolves the return type of an associated function call.
