@@ -4,10 +4,10 @@ use lsp_types::{
     DiagnosticServerCapabilities, FoldingRangeProviderCapability, HoverProviderCapability,
     InlayHintOptions, InlayHintServerCapabilities, OneOf, PositionEncodingKind, SaveOptions,
     SelectionRangeProviderCapability, SemanticTokensFullOptions, SemanticTokensOptions,
-    SemanticTokensServerCapabilities, ServerCapabilities, TextDocumentSyncCapability,
-    TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
-    TypeDefinitionProviderCapability, WorkDoneProgressOptions, WorkspaceFoldersServerCapabilities,
-    WorkspaceServerCapabilities,
+    SemanticTokensServerCapabilities, ServerCapabilities, SignatureHelpOptions,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability, WorkDoneProgressOptions,
+    WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use seal_vfs::PositionEncoding;
 use serde_json::value::RawValue;
@@ -146,6 +146,11 @@ pub(crate) fn server_capabilities(
                 resolve_provider: Some(false),
             }),
         )),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".to_owned(), ",".to_owned()]),
+            retrigger_characters: Some(vec![",".to_owned()]),
+            work_done_progress_options: WorkDoneProgressOptions::default(),
+        }),
         definition_provider: Some(OneOf::Left(true)),
         declaration_provider: Some(DeclarationCapability::Simple(true)),
         type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
@@ -264,6 +269,19 @@ mod tests {
             ))),
             (true, true)
         );
+    }
+
+    #[test]
+    fn signature_help_is_advertised_with_trigger_and_retrigger_characters() {
+        let capabilities = server_capabilities(PositionEncoding::Utf8, false);
+        let options = capabilities
+            .signature_help_provider
+            .expect("signature help is advertised");
+        assert_eq!(
+            options.trigger_characters,
+            Some(vec!["(".to_owned(), ",".to_owned()])
+        );
+        assert_eq!(options.retrigger_characters, Some(vec![",".to_owned()]));
     }
 
     #[test]

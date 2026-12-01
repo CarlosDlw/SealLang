@@ -14,7 +14,8 @@
 //!   "inlayHints": {
 //!     "enable": true, "typeHints": true, "parameterHints": true,
 //!     "genericHints": true, "returnTypeHints": true
-//!   }
+//!   },
+//!   "signatureHelp": {"enable": true}
 //! }}
 //! ```
 //!
@@ -160,6 +161,19 @@ impl Default for CompletionConfig {
     }
 }
 
+/// The signature-help section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SignatureHelpConfig {
+    /// Whether a request computes anything at all.
+    pub(crate) enable: bool,
+}
+
+impl Default for SignatureHelpConfig {
+    fn default() -> Self {
+        Self { enable: true }
+    }
+}
+
 /// The complete server configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Config {
@@ -171,6 +185,8 @@ pub(crate) struct Config {
     pub(crate) inlay_hints: InlayHintsConfig,
     /// The completion configuration.
     pub(crate) completion: CompletionConfig,
+    /// The signature-help configuration.
+    pub(crate) signature_help: SignatureHelpConfig,
 }
 
 impl Config {
@@ -221,6 +237,9 @@ impl Config {
         }
         if let Some(completion) = completion_section(section, warnings) {
             apply_completion(completion, &mut self.completion, warnings);
+        }
+        if let Some(signature_help) = signature_help_section(section, warnings) {
+            apply_signature_help(signature_help, &mut self.signature_help, warnings);
         }
     }
 }
@@ -297,6 +316,23 @@ fn completion_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Opt
     }
 }
 
+/// Returns the `signatureHelp` section.
+fn signature_help_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Option<&'a Value> {
+    let object = section.as_object()?;
+    match object.get("signatureHelp") {
+        Some(signature_help) => {
+            if signature_help.is_object() {
+                Some(signature_help)
+            } else {
+                warnings
+                    .push("seal.signatureHelp must be an object; keeping the defaults".to_owned());
+                None
+            }
+        }
+        None => None,
+    }
+}
+
 /// Returns the `inlayHints` section.
 fn inlay_hints_section<'a>(section: &'a Value, warnings: &mut Vec<String>) -> Option<&'a Value> {
     let object = section.as_object()?;
@@ -348,6 +384,23 @@ fn apply_completion(section: &Value, target: &mut CompletionConfig, warnings: &m
         return;
     }
     target.max_items = number as usize;
+}
+
+fn apply_signature_help(
+    section: &Value,
+    target: &mut SignatureHelpConfig,
+    warnings: &mut Vec<String>,
+) {
+    let Some(value) = section.get("enable") else {
+        return;
+    };
+    match value.as_bool() {
+        Some(value) => target.enable = value,
+        None => warnings.push(format!(
+            "seal.signatureHelp.enable must be a boolean; keeping {}",
+            target.enable
+        )),
+    }
 }
 
 fn apply_check(section: &Value, target: &mut CheckConfig, warnings: &mut Vec<String>) {
@@ -471,6 +524,7 @@ mod tests {
     use super::{
         CheckConfig, CheckMode, CompletionConfig, Config, DEFAULT_CHECK_TIMEOUT,
         DEFAULT_COMPLETION_MAX_ITEMS, DEFAULT_MAX_PER_FILE, DiagnosticsConfig, InlayHintsConfig,
+        SignatureHelpConfig,
     };
 
     #[test]
@@ -750,11 +804,13 @@ mod tests {
             "seal.completion.enable",
             "seal.completion.autoImport",
             "seal.completion.snippets",
+            "seal.signatureHelp.enable",
         ] {
             assert_eq!(properties[key]["type"], "boolean", "{key} is a boolean");
             assert_eq!(properties[key]["default"], true, "{key} defaults to true");
         }
         assert!(InlayHintsConfig::default().enable);
+        assert!(SignatureHelpConfig::default().enable);
         assert_eq!(properties["seal.completion.maxItems"]["type"], "number");
         assert_eq!(
             properties["seal.completion.maxItems"]["default"],
@@ -766,6 +822,36 @@ mod tests {
             CompletionConfig::default().max_items,
             DEFAULT_COMPLETION_MAX_ITEMS
         );
+    }
+
+    #[test]
+    fn signature_help_can_be_disabled() {
+        let mut config = Config::default();
+        assert!(config.signature_help.enable);
+        let warnings = config.apply_settings(&json!({
+            "seal": {"signatureHelp": {"enable": false}}
+        }));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!config.signature_help.enable);
+        assert!(config.completion.enable, "other sections keep their values");
+    }
+
+    #[test]
+    fn a_non_boolean_signature_help_value_warns() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({
+            "seal": {"signatureHelp": {"enable": "no"}}
+        }));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(config.signature_help.enable);
+    }
+
+    #[test]
+    fn a_non_object_signature_help_section_is_reported() {
+        let mut config = Config::default();
+        let warnings = config.apply_settings(&json!({"seal": {"signatureHelp": 3}}));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(config.signature_help, SignatureHelpConfig::default());
     }
 
     #[test]

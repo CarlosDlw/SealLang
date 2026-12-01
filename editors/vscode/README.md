@@ -115,6 +115,32 @@ reports completion requests, the last item count and duration, resolved docs,
 cache hits and bytes, incomplete answers, auto-imports, deadline expirations,
 and the effective settings.
 
+### Signature help
+
+The server answers `textDocument/signatureHelp` while the caret is inside a
+call's argument list. The open call is found by scanning tokens, so an unclosed
+call, a half-typed argument, or a broken statement before it still answers. The
+callee resolves through the semantic body facts first (the instantiated
+receiver and the selected trait implementation), then through the module scope,
+imports, the prelude, and dependency aliases.
+
+Labels are the call-site form: the receiver is omitted, the parameters keep
+their written names, and the active parameter follows the caret's top-level
+comma. A bodyless declaration still shows the names written in its declaration.
+Documentation comes from the declaration's doc comment and is capped at 64 KiB;
+clients that do not offer Markdown get plaintext. Parameter labels are sent as
+UTF-16 offsets when the client advertises `labelOffsetSupport`, and as plain
+text otherwise; per-signature `activeParameter` is only sent when the client
+advertises `activeParameterSupport`.
+
+The server advertises `(` and `,` as trigger characters and `,` as a retrigger
+character, and runs the request under a 300 ms deadline; the first request of a
+session pays for the semantic facts and answers in about 190 ms in a debug
+build, and a request past the deadline answers `null` instead of an error.
+`seal.signatureHelp.enable` is the master switch. The status payload reports
+requests, the last signature count and duration, deadline expiration, and
+whether the client negotiated offsets and Markdown.
+
 ### Disk changes and project reloads
 
 The extension watches `**/*.sl` and `**/seal.toml` in every workspace folder and

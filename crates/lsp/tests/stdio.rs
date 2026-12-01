@@ -4525,3 +4525,323 @@ fn a_resolve_request_after_an_edit_still_answers() {
     );
     finish(&mut client, 4);
 }
+
+/// The source of a call whose second argument is being typed.
+const SIGNATURE_CALL: &str = "/// Adds two numbers.
+func add(left: i32, right: i32) -> i32 {
+    left
+}
+
+func main() {
+    let total = add(1, );
+    total;
+}
+";
+
+/// The position of the caret inside `add(1, )`, after the comma.
+const SIGNATURE_CALL_POSITION: (u32, u32) = (6, 23);
+
+/// The capabilities of a client that negotiates every signature-help option.
+fn signature_capabilities() -> Value {
+    json!({
+        "general": {"positionEncodings": ["utf-8"]},
+        "textDocument": {
+            "signatureHelp": {
+                "signatureInformation": {
+                    "documentationFormat": ["markdown", "plaintext"],
+                    "parameterInformation": {"labelOffsetSupport": true},
+                    "activeParameterSupport": true,
+                },
+                "contextSupport": true,
+            }
+        }
+    })
+}
+
+/// Asks for signature help at a position in an open document.
+fn request_signature_help(
+    client: &mut Client,
+    id: i64,
+    uri: &str,
+    (line, character): (u32, u32),
+) -> Value {
+    client.request(
+        id,
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character},
+            "context": {"triggerKind": 1, "isRetrigger": false},
+        }),
+    )
+}
+
+#[test]
+fn signature_help_is_answered_with_offsets_and_an_active_parameter() {
+    let scratch = Scratch::new("signature");
+    scratch.file("main.sl", SIGNATURE_CALL);
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(1, &scratch.uri(), signature_capabilities(), json!(null));
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SIGNATURE_CALL,
+            }
+        }),
+    );
+    // The semantic facts of the open file are computed by the sweep; a call
+    // made before it finishes would run against a cold database.
+    wait_for_sweep(&mut client);
+
+    let response = request_signature_help(&mut client, 2, &main_uri, SIGNATURE_CALL_POSITION);
+    let result = &response["result"];
+    let signature = &result["signatures"][0];
+    assert_eq!(
+        signature["label"], "func add(left: i32, right: i32) -> i32",
+        "{response}"
+    );
+    assert_eq!(result["activeParameter"], 1, "{response}");
+    assert_eq!(result["activeSignature"], 0, "{response}");
+    assert_eq!(
+        signature["parameters"],
+        json!([
+            {"label": [9, 18]},
+            {"label": [20, 30]},
+        ]),
+        "{response}"
+    );
+    assert!(
+        signature["documentation"]["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("Adds two numbers.")),
+        "{response}"
+    );
+    assert_eq!(signature["documentation"]["kind"], "markdown", "{response}");
+
+    finish(&mut client, 3);
+}
+
+#[test]
+fn signature_help_respects_the_client_capabilities() {
+    let scratch = Scratch::new("signature-plain");
+    scratch.file("main.sl", SIGNATURE_CALL);
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SIGNATURE_CALL,
+            }
+        }),
+    );
+    wait_for_sweep(&mut client);
+
+    let response = request_signature_help(&mut client, 2, &main_uri, SIGNATURE_CALL_POSITION);
+    let signature = &response["result"]["signatures"][0];
+    assert_eq!(
+        signature["parameters"],
+        json!([{"label": "left: i32"}, {"label": "right: i32"}]),
+        "a client without offsets gets the text: {response}"
+    );
+    assert_eq!(
+        signature["documentation"]["kind"], "plaintext",
+        "{response}"
+    );
+    assert_eq!(response["result"]["activeParameter"], 1, "{response}");
+    assert_eq!(
+        signature["activeParameter"],
+        Value::Null,
+        "a client without per-signature support gets only the top-level index: {response}"
+    );
+
+    finish(&mut client, 3);
+}
+
+#[test]
+fn signature_help_is_null_outside_a_call() {
+    let scratch = Scratch::new("signature-none");
+    scratch.file("main.sl", SIGNATURE_CALL);
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(1, &scratch.uri(), signature_capabilities(), json!(null));
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SIGNATURE_CALL,
+            }
+        }),
+    );
+
+    // The declaration of `add` names no call, and a position past the end of
+    // the file has nothing to show either.
+    let declaration = request_signature_help(&mut client, 2, &main_uri, (2, 6));
+    assert!(declaration["result"].is_null(), "{declaration}");
+    let past_end = request_signature_help(&mut client, 3, &main_uri, (400, 0));
+    assert!(past_end["result"].is_null(), "{past_end}");
+
+    finish(&mut client, 4);
+}
+
+#[test]
+fn signature_help_can_be_disabled() {
+    let scratch = Scratch::new("signature-off");
+    scratch.file("main.sl", SIGNATURE_CALL);
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        signature_capabilities(),
+        json!({"seal": {"signatureHelp": {"enable": false}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SIGNATURE_CALL,
+            }
+        }),
+    );
+
+    let response = request_signature_help(&mut client, 2, &main_uri, SIGNATURE_CALL_POSITION);
+    assert!(response["result"].is_null(), "{response}");
+    let status = client.request(3, "seal/status", json!({}));
+    assert_eq!(
+        status["result"]["signatureHelp"]["enabled"], false,
+        "{status}"
+    );
+    assert_eq!(status["result"]["signatureHelp"]["requests"], 1, "{status}");
+
+    finish(&mut client, 4);
+}
+
+#[test]
+fn the_status_reports_signature_help() {
+    let scratch = Scratch::new("signature-status");
+    scratch.file("main.sl", SIGNATURE_CALL);
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(1, &scratch.uri(), signature_capabilities(), json!(null));
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SIGNATURE_CALL,
+            }
+        }),
+    );
+    wait_for_sweep(&mut client);
+    request_signature_help(&mut client, 2, &main_uri, SIGNATURE_CALL_POSITION);
+
+    let status = client.request(3, "seal/status", json!({}));
+    let section = &status["result"]["signatureHelp"];
+    assert_eq!(section["requests"], 1, "{status}");
+    assert_eq!(section["signatures"], 1, "{status}");
+    assert_eq!(section["labelOffsets"], true, "{status}");
+    assert_eq!(section["markdown"], true, "{status}");
+    assert!(section["lastMs"].is_u64(), "{status}");
+    assert_eq!(section["deadlineExpired"], false, "{status}");
+
+    finish(&mut client, 4);
+}
+
+#[test]
+fn invalid_signature_help_params_are_a_request_error() {
+    let scratch = Scratch::new("signature-params");
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+
+    let response = client.request(2, "textDocument/signatureHelp", json!({}));
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+
+    finish(&mut client, 3);
+}
+
+#[test]
+fn a_cancelled_signature_help_request_is_answered_once() {
+    let scratch = Scratch::new("signature-cancel");
+    scratch.file("main.sl", SIGNATURE_CALL);
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(1, &scratch.uri(), signature_capabilities(), json!(null));
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SIGNATURE_CALL,
+            }
+        }),
+    );
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/signatureHelp",
+        "params": {
+            "textDocument": {"uri": main_uri},
+            "position": {
+                "line": SIGNATURE_CALL_POSITION.0,
+                "character": SIGNATURE_CALL_POSITION.1,
+            },
+        },
+    }));
+    client.notify("$/cancelRequest", json!({"id": 2}));
+
+    // The answer races the cancellation: a finished result, the degraded
+    // `null` an expired budget answers, or the cancellation error, never
+    // silence and never a second answer.
+    let answer = client.wait_for(|message| message.get("id") == Some(&json!(2)));
+    match answer.get("error") {
+        Some(error) => assert!(
+            matches!(error["code"].as_i64(), Some(-32800) | Some(-32801)),
+            "{answer}"
+        ),
+        None => assert!(
+            answer["result"].is_null()
+                || answer["result"]["signatures"]
+                    .as_array()
+                    .is_some_and(|signatures| !signatures.is_empty()),
+            "{answer}"
+        ),
+    }
+    client.assert_no_match(Duration::from_millis(200), |message| {
+        message.get("id") == Some(&json!(2))
+    });
+
+    finish(&mut client, 3);
+}

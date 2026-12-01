@@ -87,6 +87,12 @@
           "scope": "window",
           "description": "Maximum number of diagnostics published for one file."
         },
+        "seal.signatureHelp.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Shows the parameter list of the call under the caret."
+        },
         "seal.completion.enable": {
           "type": "boolean",
           "default": true,

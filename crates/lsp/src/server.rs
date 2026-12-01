@@ -31,12 +31,13 @@ use lsp_types::{
     MarkupKind, NumberOrString, PublishDiagnosticsParams, Range as LspRange,
     RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
     SelectionRangeParams, SemanticTokens, SemanticTokensDelta, SemanticTokensDeltaParams,
-    SemanticTokensEdit, SemanticTokensParams, ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
+    SemanticTokensEdit, SemanticTokensParams, ServerInfo, SignatureHelpParams,
+    UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions, CompletionResult,
     CompletionTarget, Diagnostic, DocumentSymbol, FoldingRange, Hover, InlayHints,
-    NavigationTarget, ProjectError,
+    NavigationTarget, ProjectError, SignatureHelp,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -74,6 +75,13 @@ const SYMBOL_DEADLINE: Duration = Duration::from_millis(300);
 const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one hover request.
 const HOVER_DEADLINE: Duration = Duration::from_millis(100);
+/// The budget of one signature-help request.
+///
+/// The first request after a start pays for the semantic snapshot of the file
+/// and the package facts of its dependencies; a debug build measures about
+/// 190 ms for that. Later requests are answered from the warm database in well
+/// under one millisecond, so the budget only has to cover the cold path.
+const SIGNATURE_HELP_DEADLINE: Duration = Duration::from_millis(300);
 /// One completion attempt: its position, options, and budget.
 struct CompletionAttempt {
     /// The file the request names.
@@ -332,6 +340,23 @@ pub(crate) enum TaskOutcome {
         /// When the request started, for the status duration.
         started: Instant,
     },
+    /// A signature-help request for one position.
+    SignatureHelp {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the request names.
+        file: FileId,
+        /// The byte offset the request names.
+        offset: u32,
+        /// The feature result.
+        result: Cancellable<Option<SignatureHelp>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+        /// When the request started, for the status duration.
+        started: Instant,
+    },
     /// Diagnostics for a document version.
     Diagnostics {
         /// The document.
@@ -564,6 +589,16 @@ struct Server {
     last_completion_deadline: bool,
     /// The revision- and option-bound completion result cache.
     completion_cache: completion_protocol::CompletionCache,
+    /// The signature-help capabilities the client advertised.
+    signature_client: crate::signature::SignatureClient,
+    /// How many signature-help requests arrived.
+    signature_help_requests: u64,
+    /// How many signatures the last successful request returned.
+    signature_help_signatures: u64,
+    /// How long the last signature-help request took, in milliseconds.
+    last_signature_help_ms: u64,
+    /// Whether the last signature-help request exhausted its deadline.
+    last_signature_help_deadline: bool,
     /// Whether the client accepts Markdown hover content.
     hover_markdown: bool,
     /// How many hover requests arrived.
@@ -741,6 +776,11 @@ impl Server {
             completion_auto_imports: 0,
             last_completion_deadline: false,
             completion_cache: completion_protocol::CompletionCache::default(),
+            signature_client: crate::signature::SignatureClient::default(),
+            signature_help_requests: 0,
+            signature_help_signatures: 0,
+            last_signature_help_ms: 0,
+            last_signature_help_deadline: false,
             hover_markdown: true,
             hover_requests: 0,
             last_hover_ms: 0,
@@ -953,6 +993,7 @@ impl Server {
             "completionItem/resolve" => self.completion_resolve(id, params),
             "textDocument/hover" => self.hover_request(id, params),
             "textDocument/inlayHint" => self.inlay_hint_request(id, params),
+            "textDocument/signatureHelp" => self.signature_help_request(id, params),
             "textDocument/codeAction" => self.code_action_request(id, params),
             "textDocument/diagnostic" => self.document_diagnostic(id, params),
             "seal/status" => self.status(id),
@@ -1019,6 +1060,8 @@ impl Server {
         self.config = config;
         self.encoding = negotiate(&params.capabilities);
         self.completion_client = CompletionClient::from_capabilities(&params.capabilities);
+        self.signature_client =
+            crate::signature::SignatureClient::from_capabilities(&params.capabilities);
         self.hover_markdown = params
             .capabilities
             .text_document
@@ -1645,6 +1688,41 @@ impl Server {
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_hover(id, file, offset, token, attempts + 1);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
+                }
+            }
+            TaskOutcome::SignatureHelp {
+                id,
+                file,
+                offset,
+                result,
+                revision,
+                attempts,
+                started,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                self.last_signature_help_ms = started.elapsed().as_millis() as u64;
+                self.last_signature_help_deadline = entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.token.deadline_expired());
+                match result {
+                    Ok(help) => self.respond_signature_help(id, help),
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token =
+                                CancellationToken::new().with_deadline(SIGNATURE_HELP_DEADLINE);
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
+                            self.spawn_signature_help(id, file, offset, token, attempts + 1);
+                        } else if entry.as_ref().is_some_and(|entry| {
+                            entry.token.deadline_expired() && !entry.token.is_requested()
+                        }) {
+                            // The budget ended the request, not the client: the
+                            // editor shows nothing instead of an error banner.
+                            self.respond_signature_help(id, None);
                         } else {
                             self.respond_cancelled(&id, reason);
                         }
@@ -2711,6 +2789,66 @@ impl Server {
         }
     }
 
+    fn signature_help_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: SignatureHelpParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let Some((file, offset)) = self.position(&params.text_document_position_params) else {
+            return self.respond(id.clone(), serde_json::Value::Null);
+        };
+        self.signature_help_requests += 1;
+        if !self.config.signature_help.enable {
+            self.signature_help_signatures = 0;
+            return self.respond(id.clone(), serde_json::Value::Null);
+        }
+        let token = CancellationToken::new().with_deadline(SIGNATURE_HELP_DEADLINE);
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
+        self.spawn_signature_help(id.clone(), file, offset, token, 0);
+    }
+
+    fn spawn_signature_help(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        offset: u32,
+        token: CancellationToken,
+        attempts: u32,
+    ) {
+        let snapshot = self.host.snapshot();
+        let revision = snapshot.revision();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let started = Instant::now();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                snapshot.signature_help(file, offset, &token)
+            })) {
+                Ok(result) => TaskOutcome::SignatureHelp {
+                    id: task_id,
+                    file,
+                    offset,
+                    result,
+                    revision,
+                    attempts,
+                    started,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
     fn spawn_code_actions(
         &mut self,
         id: RequestId,
@@ -2911,6 +3049,20 @@ impl Server {
         self.respond(id, response);
     }
 
+    fn respond_signature_help(&mut self, id: RequestId, help: Option<SignatureHelp>) {
+        match help {
+            Some(help) => {
+                self.signature_help_signatures = help.signatures.len() as u64;
+                let response = crate::signature::response(&help, self.signature_client);
+                self.respond(id, response);
+            }
+            None => {
+                self.signature_help_signatures = 0;
+                self.respond(id, serde_json::Value::Null);
+            }
+        }
+    }
+
     fn respond_hover(&mut self, id: RequestId, file: FileId, hover: Option<Hover>) {
         let response = hover.and_then(|hover| {
             let index = self.host.vfs().line_index(file)?;
@@ -3054,6 +3206,15 @@ impl Server {
                 "markdown": self.hover_markdown,
                 "cacheHits": cache.hits,
                 "deadlineExpired": self.last_hover_deadline,
+            },
+            "signatureHelp": {
+                "enabled": self.config.signature_help.enable,
+                "requests": self.signature_help_requests,
+                "signatures": self.signature_help_signatures,
+                "lastMs": self.last_signature_help_ms,
+                "deadlineExpired": self.last_signature_help_deadline,
+                "labelOffsets": self.signature_client.label_offsets,
+                "markdown": self.signature_client.markdown,
             },
             "inlayHints": {
                 "enabled": self.config.inlay_hints.enable,

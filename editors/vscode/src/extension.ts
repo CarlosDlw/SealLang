@@ -117,6 +117,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
         'seal.diagnostics',
         'seal.check',
         'seal.inlayHints',
+        'seal.signatureHelp',
         'seal.completion',
       ],
       fileEvents: fileWatchers,
@@ -294,6 +295,7 @@ function configurationOptions(): unknown {
   const check = vscode.workspace.getConfiguration('seal.check');
   const inlayHints = vscode.workspace.getConfiguration('seal.inlayHints');
   const completion = vscode.workspace.getConfiguration('seal.completion');
+  const signatureHelp = vscode.workspace.getConfiguration('seal.signatureHelp');
   return {
     seal: {
       hoverActions: true,
@@ -320,6 +322,9 @@ function configurationOptions(): unknown {
         autoImport: completion.get<boolean>('autoImport', true),
         snippets: completion.get<boolean>('snippets', true),
         maxItems: completion.get<number>('maxItems', 500),
+      },
+      signatureHelp: {
+        enable: signatureHelp.get<boolean>('enable', true),
       },
     },
   };

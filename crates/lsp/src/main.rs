@@ -24,6 +24,7 @@ mod logging;
 mod project;
 mod semantic;
 mod server;
+mod signature;
 mod sync;
 
 use std::process::ExitCode;

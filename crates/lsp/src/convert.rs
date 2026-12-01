@@ -699,7 +699,7 @@ fn percent_encode(input: &str) -> String {
     output
 }
 
-fn sanitize_markdown(text: &str) -> String {
+pub(crate) fn sanitize_markdown(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut output = Vec::new();
     let mut fence = None;
