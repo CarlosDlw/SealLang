@@ -1362,11 +1362,13 @@ fn a_pull_capable_client_gets_no_pushes() {
         json!({"textDocument": {"uri": main_uri}}),
     );
     assert_eq!(report["result"]["kind"], "full");
-    assert!(
-        report["result"]["items"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|item| item["code"] == "E3001")),
-        "{report}"
+    let mismatch = report["result"]["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["code"] == "E3001"))
+        .unwrap_or_else(|| panic!("an E3001 item: {report}"));
+    assert_eq!(
+        mismatch["message"], "mismatched types\nexpected `i32`, found `bool`",
+        "the message keeps the label that names the two types"
     );
 
     let shutdown = client.request(4, "shutdown", json!(null));
@@ -1453,6 +1455,10 @@ fi
                 .is_some_and(|items| items.iter().any(|item| item["code"] == "E9001"))
     });
     assert_eq!(published["params"]["diagnostics"][0]["source"], "seal");
+    assert_eq!(
+        published["params"]["diagnostics"][0]["message"], "check failed\nhere",
+        "the check record's primary label reaches the editor"
+    );
 
     scratch.file("code", "E9002");
     client.notify(

@@ -103,6 +103,12 @@ pub struct Diagnostic {
     pub lint: Option<String>,
     /// The primary message.
     pub message: String,
+    /// The primary label's text, which the compiler places at `range`.
+    ///
+    /// The message states the problem and the label carries its detail, such as
+    /// the expected and found types of a mismatch. Both are kept, so a consumer
+    /// that can show only one string decides how to join them.
+    pub label: String,
     /// The range the diagnostic points at.
     pub range: TextRange,
     /// Every label other than the primary one, in compiler order.

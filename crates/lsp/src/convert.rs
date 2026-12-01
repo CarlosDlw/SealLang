@@ -205,6 +205,10 @@ fn line_segments(
 
 /// Converts a diagnostic and every location it carries.
 ///
+/// The protocol carries one message per diagnostic, so the primary label is
+/// folded in on its own line before the notes and the helps. An editor then
+/// shows the detail that the command line prints under the headline.
+///
 /// Returns `None` when the primary file has no line index, because no protocol
 /// range can be produced without the current text.
 pub(crate) fn diagnostic(
@@ -215,6 +219,11 @@ pub(crate) fn diagnostic(
 ) -> Option<LspDiagnostic> {
     let index = vfs.line_index(file)?;
     let mut message = diagnostic.message.clone();
+    let label = diagnostic.label.trim();
+    if !label.is_empty() {
+        message.push('\n');
+        message.push_str(label);
+    }
     for note in &diagnostic.notes {
         message.push_str("\n\n");
         message.push_str(note);
@@ -941,6 +950,7 @@ mod tests {
             code: Some("E2083".to_owned()),
             lint: Some("deprecated".to_owned()),
             message: "the name is deprecated".to_owned(),
+            label: "expected `i32`, found `char`".to_owned(),
             range: TextRange::new(0, 15),
             related: vec![RelatedDiagnostic {
                 file,
@@ -963,7 +973,10 @@ mod tests {
         };
         let converted = diagnostic(&vfs, file, PositionEncoding::Utf8, &source)
             .expect("the file has a line index");
-        assert!(converted.message.ends_with("a note\n\na help"));
+        assert_eq!(
+            converted.message,
+            "the name is deprecated\nexpected `i32`, found `char`\n\na note\n\na help"
+        );
         let related = converted.related_information.expect("related information");
         assert_eq!(related.len(), 1);
         assert_eq!(related[0].message, "first defined here");

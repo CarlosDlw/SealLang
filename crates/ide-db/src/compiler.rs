@@ -105,6 +105,10 @@ impl Emitter for Recording {
 /// span to the file and text length it belongs to. A label in another file
 /// remains a related location, and every range is clamped to its own file, so
 /// an editor never receives an offset past the text it will apply it to.
+///
+/// The primary label's text is kept separate from the message: the compiler
+/// states the problem in the message and the detail in the label, and a
+/// consumer that has room for only one string joins them at its own boundary.
 pub(crate) fn convert(
     diagnostic: &CompilerDiagnostic,
     primary_len: u32,
@@ -121,6 +125,10 @@ pub(crate) fn convert(
         .iter()
         .position(|label| label.style == LabelStyle::Primary)
         .unwrap_or(0);
+    let label = labels
+        .get(primary_index)
+        .map(|label| label.message.trim().to_owned())
+        .unwrap_or_default();
     let range = labels
         .get(primary_index)
         .map(|label| {
@@ -193,6 +201,7 @@ pub(crate) fn convert(
         code: diagnostic.code().map(|code| code.to_string()),
         lint: diagnostic.lint().map(str::to_owned),
         message: diagnostic.message().to_owned(),
+        label,
         range,
         related,
         notes: diagnostic.notes().to_vec(),
@@ -284,6 +293,11 @@ mod tests {
         let converted = convert(&diagnostic, 3, |span| Some((files[span.as_usize()], 10)));
         assert_eq!(converted.code.as_deref(), Some("E2083"));
         assert_eq!(converted.lint.as_deref(), Some(UNUSED_IMPORT));
+        assert_eq!(converted.message, "the import is unused");
+        assert_eq!(
+            converted.label, "this import is unused",
+            "the primary label keeps the detail the message alone omits"
+        );
         assert_eq!(converted.range.end, 3, "the primary range is clamped");
         assert_eq!(converted.related.len(), 1);
         assert_eq!(converted.related[0].file, files[0]);

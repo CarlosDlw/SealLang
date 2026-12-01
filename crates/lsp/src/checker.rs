@@ -5,6 +5,12 @@
 //! converts the records into editor diagnostics. Every input is untrusted: a
 //! malformed line, an unknown schema, a missing label, and an oversized line
 //! are warnings, never panics.
+//!
+//! The compiler keeps the detail of a diagnostic in its primary label (`note`
+//! and `help` lines carry the rest), so the conversion folds the label, the
+//! notes, and the helps into the single message the protocol carries. Without
+//! it an editor shows only the headline, such as `mismatched types`, and loses
+//! what the command line prints under it.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -132,6 +138,10 @@ struct Record {
     message: String,
     #[serde(default)]
     labels: Vec<Label>,
+    #[serde(default)]
+    notes: Vec<String>,
+    #[serde(default)]
+    helps: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -225,13 +235,19 @@ fn convert(record: Record) -> Option<CheckDiagnostic> {
                 end: 0,
                 severity: severity(&record.level),
                 code: record.code,
-                message: record.message,
+                message: compose_message(&record.message, None, &record.notes, &record.helps),
                 related: Vec::new(),
             });
         }
         return None;
     };
     let primary = &record.labels[primary_index];
+    let message = compose_message(
+        &record.message,
+        Some(&primary.label),
+        &record.notes,
+        &record.helps,
+    );
     let file = primary.file.clone()?;
     let related = record
         .labels
@@ -257,9 +273,38 @@ fn convert(record: Record) -> Option<CheckDiagnostic> {
         end: primary.byte_end?,
         severity: severity(&record.level),
         code: record.code,
-        message: record.message,
+        message,
         related,
     })
+}
+
+/// Builds the one message the protocol carries for a check record.
+///
+/// The order matches the command-line renderer: the headline, the primary
+/// label, then the notes and the helps. Blank entries are dropped so a record
+/// without extra text keeps its message unchanged.
+fn compose_message(
+    message: &str,
+    label: Option<&str>,
+    notes: &[String],
+    helps: &[String],
+) -> String {
+    let mut composed = message.to_owned();
+    if let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) {
+        composed.push('\n');
+        composed.push_str(label);
+    }
+    for entry in notes
+        .iter()
+        .map(String::as_str)
+        .chain(helps.iter().map(String::as_str))
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        composed.push_str("\n\n");
+        composed.push_str(entry);
+    }
+    composed
 }
 
 fn severity(level: &str) -> DiagnosticSeverity {
@@ -341,6 +386,7 @@ mod tests {
         assert_eq!((diagnostic.start, diagnostic.end), (4, 8));
         assert_eq!(diagnostic.severity, DiagnosticSeverity::ERROR);
         assert_eq!(diagnostic.code.as_deref(), Some("E5001"));
+        assert_eq!(diagnostic.message, "moved value\nhere");
         assert_eq!(diagnostic.related.len(), 1);
         assert_eq!(diagnostic.related[0].message, "first move");
     }
@@ -368,6 +414,45 @@ mod tests {
         assert_eq!(
             (parsed.diagnostics[0].start, parsed.diagnostics[0].end),
             (0, 0)
+        );
+    }
+
+    #[test]
+    fn the_primary_label_is_folded_into_the_message() {
+        let parsed = parse(&[line(
+            r#"{"schema_version":1,"level":"error","code":"E3001","message":"mismatched types","labels":[{"file":"/ws/src/main.sl","byte_start":13,"byte_end":16,"is_primary":true,"label":"expected `i32`, found `char`"}]}"#,
+        )]);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(
+            parsed.diagnostics[0].message,
+            "mismatched types\nexpected `i32`, found `char`"
+        );
+    }
+
+    #[test]
+    fn empty_labels_and_blank_notes_leave_the_message_unchanged() {
+        let parsed = parse(&[
+            line(
+                r#"{"schema_version":1,"level":"error","code":"E1001","message":"the entry is missing","labels":[{"file":"/ws/src/main.sl","byte_start":0,"byte_end":1,"is_primary":true,"label":""}],"notes":["  "],"helps":[]}"#,
+            ),
+            line(
+                r#"{"schema_version":1,"level":"error","code":"E1002","message":"bad entry","labels":[]}"#,
+            ),
+        ]);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.diagnostics[0].message, "the entry is missing");
+        assert_eq!(parsed.diagnostics[1].message, "bad entry");
+    }
+
+    #[test]
+    fn notes_and_helps_follow_the_message() {
+        let parsed = parse(&[line(
+            r#"{"schema_version":1,"level":"error","code":"E3001","message":"mismatched types","labels":[{"file":"/ws/src/main.sl","byte_start":13,"byte_end":16,"is_primary":true,"label":"expected `i32`, found `char`"}],"notes":["a note"],"helps":["a `char` is a Unicode scalar value; write `'c' as i32`"]}"#,
+        )]);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(
+            parsed.diagnostics[0].message,
+            "mismatched types\nexpected `i32`, found `char`\n\na note\n\na `char` is a Unicode scalar value; write `'c' as i32`"
         );
     }
 
