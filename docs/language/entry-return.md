@@ -162,6 +162,9 @@ return type with no implementation is `E6001` at its definition.
   The wrapper adds no hidden drop of the converted value.
 - A `@test` or `@bench` harness keeps its own unit-return rule; the process
   entry contract does not apply to it.
+- A `seal check --check-codegen` emits the wrapper like a build, so it resolves
+  the same contract: it accepts exactly the returns a build accepts and rejects
+  the rest with the same `E6001`.
 - `?` works in the entry like in any other function: the return type is the
   propagation destination, so `main() -> Result<(), E>` accepts it and a scalar
   entry reports `E3112`.

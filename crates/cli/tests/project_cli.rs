@@ -126,6 +126,45 @@ fn a_new_binary_project_builds_checks_and_runs() {
 }
 
 #[test]
+fn the_codegen_check_accepts_a_result_entry() {
+    let fixture = fixture("check-codegen-result");
+    assert_success(&output(
+        seal()
+            .arg("new")
+            .arg(&fixture.root)
+            .arg("--vcs")
+            .arg("none")
+            .arg("--yes"),
+    ));
+    write(
+        &fixture.root.join("src/main.sl"),
+        "func main() -> Result<(), i32> {\n  Result::Ok(())\n}\n",
+    );
+
+    // A `Result` entry implements `EntryReturn`, so every mode accepts it: the
+    // codegen check must resolve the same contract the build resolves instead
+    // of falling back to the `i32`/`()` rule, which reported the declared type
+    // as an invalid return.
+    let build = output(seal().arg("build").arg("--project").arg(&fixture.root));
+    assert_success(&build);
+    let analysis = output(seal().arg("check").arg("--project").arg(&fixture.root));
+    assert_success(&analysis);
+    let checked = output(
+        seal()
+            .arg("check")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--check-codegen"),
+    );
+    assert_success(&checked);
+    assert!(
+        !String::from_utf8_lossy(&checked.stderr).contains("E6001"),
+        "stderr: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
+#[test]
 fn check_codegen_reports_entry_errors_and_leaves_no_artifact() {
     let fixture = fixture("check-codegen");
     assert_success(&output(

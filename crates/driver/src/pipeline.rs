@@ -17,7 +17,7 @@ use seal_codegen::{CodegenInput, CodegenOptions, Emit, EntryExit};
 use seal_def::{DefId, DefKind, PackageId, PackageInstanceId};
 use seal_index::Idx;
 use seal_metadata::read_archive_file;
-use seal_plan::{BuildMode, CompilePlan};
+use seal_plan::CompilePlan;
 use seal_session::Session;
 use seal_target::host_triple;
 
@@ -1203,20 +1203,26 @@ fn compile_hir(
     // masked by a return-type error.
     let plan_kind = plan.map(|plan| plan.metadata.kind.as_str());
     let harness = matches!(plan_kind, Some("test" | "bench"));
-    // A project check runs the same front end as a build but writes no wrapper,
-    // so it keeps its historical behavior and never rejects an entry return the
-    // build would reject.
-    let checking = matches!(&request, Request::Check { .. })
-        || plan.is_some_and(|plan| plan.mode == BuildMode::Check);
-    // Only output with a process entry point resolves the contract: only then
-    // is a wrapper emitted and the conversion needed as a root.
-    let needs_entry = !harness
-        && !checking
+    // The backend validates the entry whenever it emits the process wrapper: an
+    // executable, a mono artifact, or an object requested with an explicit
+    // entry. A codegen check emits such an object into a temporary directory,
+    // so it validates the entry too even though it writes no artifact.
+    let backend_emits = match &request {
+        Request::Build { .. } => true,
+        Request::Check { check_codegen } => *check_codegen,
+        _ => false,
+    };
+    let emits_entry = backend_emits
         && (entry.is_some()
             || matches!(
                 &request,
                 Request::Build { emit, .. } if matches!(emit, Emit::Executable | Emit::Mono)
             ));
+    // Only output with a process entry point resolves the contract: only then
+    // is a wrapper emitted, the conversion needed as a root, and the entry
+    // validated. Skipping it where the backend validates would make the legacy
+    // `i32`/`()` fallback reject an entry the build accepts.
+    let needs_entry = !harness && emits_entry;
     let entry_exit = if needs_entry {
         let resolved = resolve_entry_exit(session, hir, &typeck, entry);
         if session.diag().error_count() != errors {
