@@ -6,7 +6,7 @@ use seal_error_codes as codes;
 use seal_hash::FxHashSet;
 use seal_hir::{HirExprId, HirPatternId, MatchArm, PatternKind};
 use seal_span::Span;
-use seal_ty::{RefKind, TyId, TyKind};
+use seal_ty::{AdtId, RefKind, TyId, TyKind};
 
 use super::Checker;
 use super::flow::Flow;
@@ -185,10 +185,7 @@ impl Checker<'_> {
                 };
                 let pattern_ty = match args {
                     Some(args) => self.hir.ty_ctxt().adt_ty_with(adt_id, args),
-                    None if self.hir.ty_ctxt().adt_generic_count(adt_id) == 0 => {
-                        self.hir.ty_ctxt().adt_ty(adt_id)
-                    }
-                    None => self.error_ty(),
+                    None => self.pattern_adt_ty(adt_id),
                 };
                 if !self.is_compatible(expected, pattern_ty) {
                     self.mismatch(span, expected, pattern_ty);
@@ -237,10 +234,7 @@ impl Checker<'_> {
                 };
                 let pattern_ty = match args {
                     Some(args) => self.hir.ty_ctxt().adt_ty_with(adt_id, args),
-                    None if self.hir.ty_ctxt().adt_generic_count(adt_id) == 0 => {
-                        self.hir.ty_ctxt().adt_ty(adt_id)
-                    }
-                    None => self.error_ty(),
+                    None => self.pattern_adt_ty(adt_id),
                 };
                 if !self.is_compatible(expected, pattern_ty) {
                     self.mismatch(span, expected, pattern_ty);
@@ -377,6 +371,25 @@ impl Checker<'_> {
                 }
             }
         }
+    }
+
+    /// Builds the type of an aggregate pattern the expected type does not
+    /// determine.
+    ///
+    /// A generic aggregate gets fresh arguments, so a pattern used against a
+    /// value of another type reports one mismatch instead of becoming the
+    /// error type, which would hide the mismatch and leave code generation to
+    /// read a discriminant from an unrelated value.
+    fn pattern_adt_ty(&mut self, adt: AdtId) -> TyId {
+        let count = self.hir.ty_ctxt().adt_generic_count(adt);
+        if count == 0 {
+            return self.hir.ty_ctxt().adt_ty(adt);
+        }
+        let args: Vec<TyId> = (0..count)
+            .map(|_| self.infer.fresh_ty_var(self.hir.ty_ctxt()))
+            .collect();
+        let substs = self.hir.ty_ctxt().substs(&args);
+        self.hir.ty_ctxt().adt_ty_with(adt, substs)
     }
 
     /// Applies the union active-field and move rules to one pattern field.

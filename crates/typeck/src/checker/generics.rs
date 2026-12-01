@@ -694,13 +694,48 @@ impl Checker<'_> {
         } else {
             "parameters"
         };
-        self.error(
+        let call_site = self.expansion_call_site(span);
+        let mut diagnostic = self.error(
             codes::E3038,
-            span,
+            call_site.unwrap_or(span),
             format!("cannot infer type {noun} {names}"),
-        )
-        .help("annotate the value, pass a type argument, or supply an argument that determines it")
-        .emit();
+        );
+        if call_site.is_some() {
+            diagnostic =
+                diagnostic.note("the inference failure happens inside the macro expansion");
+        }
+        diagnostic
+            .help(
+                "annotate the value, pass a type argument, or supply an argument that determines it",
+            )
+            .emit();
+    }
+
+    /// Returns the call site when `span` belongs to a macro expansion.
+    ///
+    /// A template can mention a generic call whose arguments only the caller
+    /// determines, such as the empty `vec![]` arm. Its span lives in the macro
+    /// definition's file, which an editor does not have, so the diagnostic is
+    /// anchored at the unique call in the body instead of disappearing. When
+    /// the call cannot be identified, the original span is kept.
+    fn expansion_call_site(&self, span: Span) -> Option<Span> {
+        let body = self.body?;
+        let file = self.hir.definitions().file(body.owner)?;
+        if span.file() == file {
+            return None;
+        }
+        let mut matches = self.hir.expansions().iter().filter(|record| {
+            self.hir
+                .macro_def(record.definition)
+                .and_then(|definition| definition.file)
+                == Some(span.file())
+                && record.call_span.file() == file
+        });
+        let found = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(found.call_span)
     }
 
     /// Returns the impl definition that owns `function`, when it is a method.

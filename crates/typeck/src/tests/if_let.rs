@@ -52,6 +52,18 @@ fn if_let_branches_must_agree_and_match_the_pattern_type() {
 }
 
 #[test]
+fn a_generic_variant_pattern_against_another_type_is_a_mismatch() {
+    let fixture = Fixture::new(
+        "enum Option<T> { None, Some(T) } \
+         func main(value: i32) -> i32 { \
+           if let Option::Some(inner) = value { inner } else { 0 } \
+         }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
 fn if_let_accepts_slice_patterns() {
     let (_, _, _) = check_clean(
         "func main(values: *[i32]) -> i32 { \

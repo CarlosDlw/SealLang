@@ -11,6 +11,26 @@ mod support;
 use support::{SourceFile, reject};
 
 #[test]
+fn an_if_let_variant_pattern_against_an_integer_reports_a_mismatch() {
+    reject(
+        "if-let-variant-on-integer",
+        "func main() -> i32 {\n  if let Some(value) = 10 { value } else { 0 }\n}\n",
+        "E3001",
+        "expected `i32`, found `Option",
+    );
+}
+
+#[test]
+fn a_char_literal_in_an_integer_binding_names_the_cast() {
+    reject(
+        "char-into-integer",
+        "func main() -> i32 {\n  let value: i32 = 'c';\n  0\n}\n",
+        "E3001",
+        "a `char` is a Unicode scalar value",
+    );
+}
+
+#[test]
 fn importing_a_variant_from_a_struct_reports_e2108() {
     reject(
         "variant-import-struct",

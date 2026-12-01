@@ -469,7 +469,8 @@ impl<'a> Checker<'a> {
         }
         let expected = self.resolve(expected);
         let found = self.resolve(found);
-        self.dcx
+        let mut diagnostic = self
+            .dcx
             .error("mismatched types")
             .code(codes::E3001.diag_code())
             .primary(
@@ -479,8 +480,34 @@ impl<'a> Checker<'a> {
                     self.ty_text(expected),
                     self.ty_text(found)
                 ),
-            )
-            .emit();
+            );
+        if let Some(help) = self.mismatch_help(expected, found) {
+            diagnostic = diagnostic.help(help);
+        }
+        diagnostic.emit();
+    }
+
+    /// Returns the conversion hint for a scalar mismatch, when one applies.
+    ///
+    /// `char` is a Unicode scalar value with its own type, so assigning a
+    /// character literal to an integer is a type error rather than an implicit
+    /// conversion. Naming the explicit cast is what makes the error actionable.
+    fn mismatch_help(&self, expected: TyId, found: TyId) -> Option<String> {
+        let expected = self.hir.ty_ctxt().kind(expected);
+        let found = self.hir.ty_ctxt().kind(found);
+        let integer = |kind: &seal_ty::TyKind| {
+            matches!(kind, seal_ty::TyKind::Int(_) | seal_ty::TyKind::Uint(_))
+        };
+        match (&expected, &found) {
+            (kind, seal_ty::TyKind::Char) if integer(kind) => Some(
+                "a `char` is a Unicode scalar value, not an integer; write `'c' as i32` to convert it explicitly"
+                    .to_owned(),
+            ),
+            (seal_ty::TyKind::Char, kind) if integer(kind) => Some(
+                "an integer is not a `char`; convert the character with `as`, as in `'c'`".to_owned(),
+            ),
+            _ => None,
+        }
     }
 
     pub(super) fn report_unsized(&self, span: Span, ty: TyId, what: &str) {

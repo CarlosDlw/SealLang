@@ -104,6 +104,13 @@ fn a_suffixed_literal_does_not_adopt_the_context() {
 }
 
 #[test]
+fn a_char_literal_in_an_integer_binding_names_the_cast() {
+    let (fixture, _, _) = super::support::check_errors("func main() { let value: i32 = 'c'; }");
+    fixture.expect("E3001", "mismatched types");
+    fixture.expect_help("E3001", "a `char` is a Unicode scalar value");
+}
+
+#[test]
 fn the_fixture_keeps_lower_diagnostics_visible() {
     // A guard against silently treating a lowering error as a type error.
     let fixture = Fixture::new("func main() { missing }");

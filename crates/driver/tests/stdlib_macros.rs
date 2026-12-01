@@ -107,11 +107,20 @@ mod stdlib {
 
     #[test]
     fn vec_empty_type_is_annotated() {
-        reject(
+        let output = reject(
             "vec-empty-untyped",
             "func main() -> i32 {\n  let values = vec![];\n  0\n}\n",
             "E3038",
             "cannot infer type parameter",
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("vec-empty-untyped") && !stderr.contains("<stdlib>"),
+            "the inference error must be reported at the call site: {stderr}"
+        );
+        assert!(
+            stderr.contains("the inference failure happens inside the macro expansion"),
+            "the expansion must be named: {stderr}"
         );
     }
 
