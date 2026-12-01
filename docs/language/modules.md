@@ -541,10 +541,13 @@ layout, source-set rules, and multi-app workspaces, and
 [`../project/cli.md`](../project/cli.md) for selection, profiles, and scripts.
 
 `seal module list`, `show`, `graph`, `check`, and `explain` inspect the same
-graph without compiling. `seal module new`, `add`, `expose`, and `move` edit a
-module and its wiring with `--dry-run` and `--yes` safeguards. Creation and
-renaming use the source lexer, so a module name inside a comment or string is
-not treated as a declaration.
+graph without compiling. `seal module new`, `add`, `expose`, `move`, and `remove`
+edit a module and its wiring with `--dry-run` and `--yes` safeguards. Creation
+and renaming use the source lexer, so a module name inside a comment or string
+is not treated as a declaration. Removal is the inverse of creation: it deletes
+the module's files and wiring, reports the modules that still import it instead
+of breaking them, and rolls everything back unless the package loads and its
+module wiring still checks.
 
 ## Complete example
 

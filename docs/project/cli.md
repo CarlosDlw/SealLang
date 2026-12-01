@@ -290,6 +290,7 @@ $ seal module new app::billing -p shared --public --test --dry-run
 $ seal module add lib/helper.sl --module app::helper --target api --yes
 $ seal module expose app::billing -p shared --yes
 $ seal module move app::billing app::payments -p shared --yes
+$ seal module remove app::billing -p shared --yes
 ```
 
 `list` reports every local module, its files, targets, and API visibility;
@@ -308,8 +309,13 @@ files never overwrite an existing path. `--public` adds the module to
 target and `--public`. `add` registers an existing file, using
 `target.extra-sources` when the target has an explicit source set. `expose`
 changes the public API. `move` rewrites module declarations, local imports, and
-the API list while preserving the file path. Every mutating command accepts
-`--dry-run`; `add`, `expose`, and `move` require `--yes` before writing.
+the API list while preserving the file path. `remove` is the inverse of `new`:
+it deletes the module's files, its source wiring, and its `[package.api]`
+entries, keeps the files with `--keep-files`, and refuses to run while another
+module still imports the removed one. Every mutating command accepts
+`--dry-run`; `add`, `expose`, `move`, and `remove` require `--yes` before
+writing. `remove` is transactional: if the edited package no longer loads or
+the module wiring no longer checks, every change is rolled back.
 
 ## Documentation and API
 

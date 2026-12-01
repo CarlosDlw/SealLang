@@ -13,11 +13,11 @@ use super::inspect;
 use super::scan;
 use crate::cli::{ModuleAddArgs, ModuleExposeArgs, ModuleMoveArgs, ModuleNewArgs, ModuleSelection};
 
-/// A file that will be created or replaced.
-struct Change {
+/// A file that will be created, replaced, or deleted.
+pub(crate) struct Change {
     path: PathBuf,
     old: Option<String>,
-    new: String,
+    new: Option<String>,
     action: &'static str,
 }
 
@@ -26,17 +26,26 @@ impl Change {
         Self {
             path,
             old: None,
-            new: contents,
+            new: Some(contents),
             action: "create",
         }
     }
 
-    fn update(path: PathBuf, old: String, new: String) -> Self {
+    pub(crate) fn update(path: PathBuf, old: String, new: String) -> Self {
         Self {
             path,
             old: Some(old),
-            new,
+            new: Some(new),
             action: "update",
+        }
+    }
+
+    pub(crate) fn delete(path: PathBuf, old: String) -> Self {
+        Self {
+            path,
+            old: Some(old),
+            new: None,
+            action: "delete",
         }
     }
 }
@@ -121,15 +130,17 @@ pub(crate) fn create(project: &Project, args: &ModuleNewArgs) -> Result<Vec<Path
         print_changes(&changes);
         return Ok(Vec::new());
     }
-    apply(
-        project,
-        changes,
-        package_index,
-        args.selection
-            .target
-            .as_deref()
-            .map(|target| (target, relative.as_path())),
-    )
+    let expected = args
+        .selection
+        .target
+        .as_deref()
+        .map(|target| (target.to_owned(), relative.clone()));
+    apply(project, changes, |loaded| match expected.as_ref() {
+        Some((target_name, relative)) => {
+            check_target(loaded, project, package_index, target_name, relative)
+        }
+        None => Ok(()),
+    })
 }
 
 /// Registers an existing source file in a target/package source set.
@@ -188,15 +199,17 @@ pub(crate) fn add(project: &Project, args: &ModuleAddArgs) -> Result<Vec<PathBuf
         print_changes(&changes);
         return Ok(Vec::new());
     }
-    apply(
-        project,
-        changes,
-        package_index,
-        args.selection
-            .target
-            .as_deref()
-            .map(|target| (target, relative.as_path())),
-    )
+    let expected = args
+        .selection
+        .target
+        .as_deref()
+        .map(|target| (target.to_owned(), relative.clone()));
+    apply(project, changes, |loaded| match expected.as_ref() {
+        Some((target_name, relative)) => {
+            check_target(loaded, project, package_index, target_name, relative)
+        }
+        None => Ok(()),
+    })
 }
 
 /// Renames a module path in source declarations, local imports, and the API.
@@ -216,7 +229,7 @@ pub(crate) fn rename(project: &Project, args: &ModuleMoveArgs) -> Result<Vec<Pat
     if old == new {
         return Err(format!("module `{old}` already has that path"));
     }
-    let (package_index, package) = package(project, &args.selection)?;
+    let (_, package) = package(project, &args.selection)?;
     let existing = package
         .files
         .iter()
@@ -304,7 +317,7 @@ pub(crate) fn rename(project: &Project, args: &ModuleMoveArgs) -> Result<Vec<Pat
         print_changes(&changes);
         return Ok(Vec::new());
     }
-    apply(project, changes, package_index, None)
+    apply(project, changes, |_| Ok(()))
 }
 
 /// Adds a module to `[package.api] expose`.
@@ -339,10 +352,10 @@ pub(crate) fn expose(project: &Project, args: &ModuleExposeArgs) -> Result<Vec<P
         print_changes(&changes);
         return Ok(Vec::new());
     }
-    apply(project, changes, package_index, None)
+    apply(project, changes, |_| Ok(()))
 }
 
-fn package<'a>(
+pub(crate) fn package<'a>(
     project: &'a Project,
     selection: &ModuleSelection,
 ) -> Result<(usize, &'a Package), String> {
@@ -366,7 +379,7 @@ fn package<'a>(
     Ok((index, package))
 }
 
-fn validate_module(module: &str) -> Result<String, String> {
+pub(crate) fn validate_module(module: &str) -> Result<String, String> {
     let module = module.trim().trim_start_matches("root::");
     if module.is_empty() {
         return Err("the module path cannot be empty".to_owned());
@@ -604,35 +617,53 @@ fn append_array_in_table(
     Ok(true)
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub(crate) fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))
 }
 
-fn print_changes(changes: &[Change]) {
+pub(crate) fn print_changes(changes: &[Change]) {
     for change in changes {
         println!("would {} `{}`", change.action, change.path.display());
     }
 }
 
-fn apply(
+/// Writes every change, reloads the project, and rolls everything back unless
+/// `verify` accepts the result.
+pub(crate) fn apply<F>(
     project: &Project,
     changes: Vec<Change>,
-    package: usize,
-    expected: Option<(&str, &Path)>,
-) -> Result<Vec<PathBuf>, String> {
+    verify: F,
+) -> Result<Vec<PathBuf>, String>
+where
+    F: FnOnce(&Project) -> Result<(), String>,
+{
     let mut written = Vec::new();
     for change in &changes {
-        if let Some(parent) = change.path.parent()
-            && let Err(error) = std::fs::create_dir_all(parent)
-        {
-            rollback(&written, changes.as_slice());
-            return Err(format!("cannot create `{}`: {error}", parent.display()));
-        }
-        if let Err(error) = std::fs::write(&change.path, &change.new) {
-            written.push(change.path.clone());
-            rollback(&written, changes.as_slice());
-            return Err(format!("cannot write `{}`: {error}", change.path.display()));
+        match &change.new {
+            Some(new) => {
+                if let Some(parent) = change.path.parent()
+                    && let Err(error) = std::fs::create_dir_all(parent)
+                {
+                    rollback(&written, changes.as_slice());
+                    return Err(format!("cannot create `{}`: {error}", parent.display()));
+                }
+                if let Err(error) = std::fs::write(&change.path, new) {
+                    written.push(change.path.clone());
+                    rollback(&written, changes.as_slice());
+                    return Err(format!("cannot write `{}`: {error}", change.path.display()));
+                }
+            }
+            None => {
+                if let Err(error) = std::fs::remove_file(&change.path) {
+                    written.push(change.path.clone());
+                    rollback(&written, changes.as_slice());
+                    return Err(format!(
+                        "cannot remove `{}`: {error}",
+                        change.path.display()
+                    ));
+                }
+            }
         }
         written.push(change.path.clone());
     }
@@ -647,9 +678,7 @@ fn apply(
             ));
         }
     };
-    if let Some((target_name, relative)) = expected
-        && let Err(message) = check_target(&loaded, project, package, target_name, relative)
-    {
+    if let Err(message) = verify(&loaded) {
         rollback(&written, changes.as_slice());
         return Err(message);
     }

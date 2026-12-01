@@ -255,6 +255,158 @@ fn move_renames_declarations_imports_and_the_public_api() {
 }
 
 #[test]
+fn remove_deletes_a_module_and_its_api_entry() {
+    let fixture = library("remove");
+    let blocked = output(
+        seal()
+            .arg("module")
+            .arg("remove")
+            .arg("math")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert!(!blocked.status.success());
+    assert!(fixture.root.join("src/math.sl").is_file());
+
+    let dry = output(
+        seal()
+            .arg("module")
+            .arg("remove")
+            .arg("math")
+            .arg("--dry-run")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&dry);
+    assert!(
+        String::from_utf8_lossy(&dry.stdout).contains("would delete"),
+        "stdout: {}",
+        String::from_utf8_lossy(&dry.stdout)
+    );
+    assert!(fixture.root.join("src/math.sl").is_file());
+
+    let removed = output(
+        seal()
+            .arg("module")
+            .arg("remove")
+            .arg("math")
+            .arg("--yes")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&removed);
+    assert!(!fixture.root.join("src/math.sl").exists());
+    let manifest = std::fs::read_to_string(fixture.root.join("seal.toml")).expect("manifest");
+    assert!(!manifest.contains("math"), "manifest: {manifest}");
+    assert!(manifest.contains("root"), "manifest: {manifest}");
+}
+
+#[test]
+fn remove_refuses_a_module_that_is_still_imported() {
+    let fixture = library("remove-imported");
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "use math::double;\n\npublic func answer() -> i32 { double(21) }\n",
+    );
+    let result = output(
+        seal()
+            .arg("module")
+            .arg("remove")
+            .arg("math")
+            .arg("--yes")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("still imported"), "stderr: {stderr}");
+    assert!(stderr.contains("src/lib.sl"), "stderr: {stderr}");
+    assert!(fixture.root.join("src/math.sl").is_file());
+}
+
+#[test]
+fn remove_keep_files_strips_the_wiring_but_keeps_the_file() {
+    let fixture = fixture("remove-keep-files");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n\
+         [targets.app]\nkind = \"bin\"\nentry = \"root::main\"\nsources = [\"src/main.sl\"]\n",
+    );
+    write(
+        &fixture.root.join("src/main.sl"),
+        "func main() -> i32 { 1 }\n",
+    );
+    write(
+        &fixture.root.join("lib/helper.sl"),
+        "module app::helper;\n\nfunc value() -> i32 { 7 }\n",
+    );
+    let added = output(
+        seal()
+            .arg("module")
+            .arg("add")
+            .arg("lib/helper.sl")
+            .arg("--module")
+            .arg("app::helper")
+            .arg("--target")
+            .arg("app")
+            .arg("--yes")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&added);
+
+    let removed = output(
+        seal()
+            .arg("module")
+            .arg("remove")
+            .arg("app::helper")
+            .arg("--keep-files")
+            .arg("--yes")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&removed);
+    assert!(fixture.root.join("lib/helper.sl").is_file());
+    let manifest = std::fs::read_to_string(fixture.root.join("seal.toml")).expect("manifest");
+    assert!(!manifest.contains("helper"), "manifest: {manifest}");
+    assert!(manifest.contains("src/main.sl"), "manifest: {manifest}");
+}
+
+#[test]
+fn remove_rolls_back_when_the_public_api_no_longer_resolves() {
+    let fixture = fixture("remove-rollback");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n\
+         [package.api]\nexpose = [\"app\"]\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n",
+    );
+    write(
+        &fixture.root.join("src/app/helper.sl"),
+        "module app::helper;\n\npublic func value() -> i32 { 7 }\n",
+    );
+    let result = output(
+        seal()
+            .arg("module")
+            .arg("remove")
+            .arg("app::helper")
+            .arg("--yes")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("rolled back"), "stderr: {stderr}");
+    assert!(stderr.contains("exposes `app`"), "stderr: {stderr}");
+    assert!(fixture.root.join("src/app/helper.sl").is_file());
+    let manifest = std::fs::read_to_string(fixture.root.join("seal.toml")).expect("manifest");
+    assert!(manifest.contains("expose"), "manifest: {manifest}");
+}
+
+#[test]
 fn check_reports_an_exposed_module_that_does_not_exist() {
     let fixture = fixture("check-missing");
     write(

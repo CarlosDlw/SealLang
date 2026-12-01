@@ -916,6 +916,8 @@ pub(crate) enum ModuleCommand {
     Expose(ModuleExposeArgs),
     /// Rename a module and update local imports and the public API.
     Move(ModuleMoveArgs),
+    /// Remove a module, its wiring, its public API entry, and its files.
+    Remove(ModuleRemoveArgs),
 }
 
 /// Common package and target filters for module queries.
@@ -1082,6 +1084,29 @@ pub(crate) struct ModuleMoveArgs {
     pub(crate) selection: ModuleSelection,
 
     /// Confirm the source and API edits.
+    #[arg(long)]
+    pub(crate) yes: bool,
+
+    /// Show the changes without writing them.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+}
+
+/// `seal module remove`.
+#[derive(Debug, Args)]
+pub(crate) struct ModuleRemoveArgs {
+    /// Module path to remove, such as `app::billing`.
+    #[arg(add = ArgValueCompleter::new(completion_values::modules))]
+    pub(crate) module: String,
+
+    #[command(flatten)]
+    pub(crate) selection: ModuleSelection,
+
+    /// Keep the module's source files on disk.
+    #[arg(long)]
+    pub(crate) keep_files: bool,
+
+    /// Confirm the manifest and file removal.
     #[arg(long)]
     pub(crate) yes: bool,
 

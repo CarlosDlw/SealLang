@@ -3,6 +3,7 @@
 mod check;
 mod edit;
 mod inspect;
+mod remove;
 pub(crate) mod scan;
 
 use std::path::Path;
@@ -13,7 +14,7 @@ use seal_project::{GraphKind, Project};
 use crate::cli::{
     Cli, ModuleAddArgs, ModuleArgs, ModuleCheckArgs, ModuleCommand, ModuleExplainArgs,
     ModuleExposeArgs, ModuleGraphArgs, ModuleListArgs, ModuleMoveArgs, ModuleNewArgs,
-    ModuleShowArgs,
+    ModuleRemoveArgs, ModuleShowArgs,
 };
 use crate::ui;
 
@@ -33,6 +34,7 @@ pub(crate) fn run(cli: &Cli, root: &Path, args: &ModuleArgs) -> ExitCode {
         ModuleCommand::Add(args) => add(cli, &project, args),
         ModuleCommand::Expose(args) => expose(cli, &project, args),
         ModuleCommand::Move(args) => rename(cli, &project, args),
+        ModuleCommand::Remove(args) => delete(cli, &project, args),
     }
 }
 
@@ -244,6 +246,21 @@ fn rename(cli: &Cli, project: &Project, args: &ModuleMoveArgs) -> ExitCode {
         Ok(paths) => {
             for path in paths {
                 ui::status(cli, &format!("Updated {}", path.display()));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => ui::error("E8005", &message),
+    }
+}
+
+fn delete(cli: &Cli, project: &Project, args: &ModuleRemoveArgs) -> ExitCode {
+    match remove::remove(project, args) {
+        Ok(paths) => {
+            if !args.dry_run {
+                ui::status(cli, &format!("Removed module `{}`", args.module));
+                for path in paths {
+                    ui::detail(cli, &path.display().to_string());
+                }
             }
             ExitCode::SUCCESS
         }
