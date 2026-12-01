@@ -6,7 +6,10 @@
 //! package. The remaining segments walk child modules. Names come from
 //! [`HeaderFacts::exports`], which merges declarations and visible re-exports.
 
-use seal_ide_db::{Db, Imported, ModulePath, Namespace, RootDatabase, Visibility};
+use seal_ast::MacroKind;
+use seal_ide_db::{
+    Db, DeclKey, DeclKind, Imported, ItemKey, ModulePath, Namespace, RootDatabase, Visibility,
+};
 use seal_vfs::FileId;
 
 use crate::scopes::{self, FileImportTarget};
@@ -16,7 +19,7 @@ use crate::{
 };
 
 use super::context::{Cursor, CursorContext, PathContext, PathWanted, UseContext};
-use super::ranking::{Bucket, Candidate};
+use super::ranking::{Bucket, Candidate, escape_snippet};
 use super::scope::{kind_of, module_display, module_path, origin_of};
 
 /// Adds the names a module path, a `use` path, or a macro name offers.
@@ -24,7 +27,7 @@ pub(crate) fn collect(
     db: &RootDatabase,
     file: FileId,
     cursor: &Cursor<'_>,
-    _options: super::CompletionOptions,
+    options: super::CompletionOptions,
     cancel: &CancellationToken,
     push: &mut impl FnMut(Candidate),
 ) -> Cancellable<()> {
@@ -37,8 +40,20 @@ pub(crate) fn collect(
             use_path_names(db, file, context, push);
         }
         CursorContext::MacroName => {
-            macro_names(db, file, push);
+            macro_names(db, file, options, MacroPosition::Invocation, push);
         }
+        CursorContext::Expression(position) => macro_names(
+            db,
+            file,
+            options,
+            MacroPosition::Expression {
+                statement_start: position.statement_start,
+            },
+            push,
+        ),
+        CursorContext::Type(_) => macro_names(db, file, options, MacroPosition::Type, push),
+        CursorContext::Pattern(_) => macro_names(db, file, options, MacroPosition::Pattern, push),
+        CursorContext::ItemPrefix(_) => macro_names(db, file, options, MacroPosition::Item, push),
         _ => {}
     }
     cancel.check()?;
@@ -256,10 +271,7 @@ fn add_exports(
                 };
                 push(
                     Candidate::new(label, kind_of(declaration.kind), bucket, origin)
-                        .with_label_detail(CompletionLabelDetail {
-                            detail: None,
-                            description: Some(description.clone()),
-                        })
+                        .with_key(DeclKey::from_item(*key))
                         .with_scope(format!("path:{description}")),
                 );
             }
@@ -267,19 +279,21 @@ fn add_exports(
                 if !accepts(wanted, Namespace::Value, true) {
                     continue;
                 }
-                push(
+                let mut candidate =
                     Candidate::new(label, CompletionKind::Variant, Bucket::Variant, origin)
                         .with_detail(format!(
                             "{}::{}",
                             db.symbol_name(enum_key.name),
                             db.symbol_name(*variant)
                         ))
-                        .with_label_detail(CompletionLabelDetail {
-                            detail: None,
-                            description: Some(description.clone()),
-                        })
-                        .with_scope(format!("path:{description}")),
-                );
+                        .with_scope(format!("path:{description}"));
+                let key = DeclKey::from_item(*enum_key);
+                if let Some(variant_key) =
+                    crate::hover::variant_key_in(db, &key, db.symbol_name(*variant))
+                {
+                    candidate = candidate.with_key(variant_key);
+                }
+                push(candidate);
             }
         }
     }
@@ -309,8 +323,47 @@ fn accepts(wanted: PathWanted, namespace: Namespace, variant: bool) -> bool {
     }
 }
 
-/// Adds the macros visible at the cursor.
-fn macro_names(db: &RootDatabase, file: FileId, push: &mut impl FnMut(Candidate)) {
+/// The position a macro must produce to be offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MacroPosition {
+    /// The name after an existing `!`, where the delimiter is already typed.
+    Invocation,
+    /// A value position.
+    Expression {
+        /// Whether the expression starts a statement.
+        statement_start: bool,
+    },
+    /// A type annotation, return type, or generic argument.
+    Type,
+    /// A pattern.
+    Pattern,
+    /// The start of an item.
+    Item,
+}
+
+impl MacroPosition {
+    /// Returns whether a macro that produces `kind` is legal here.
+    fn accepts(self, kind: MacroKind) -> bool {
+        match self {
+            Self::Invocation => true,
+            Self::Expression { statement_start } => {
+                kind == MacroKind::Expr || (statement_start && kind == MacroKind::Stmt)
+            }
+            Self::Type => kind == MacroKind::Ty,
+            Self::Pattern => kind == MacroKind::Pat,
+            Self::Item => kind == MacroKind::Item,
+        }
+    }
+}
+
+/// Adds the macros visible at the cursor that produce the caret's position.
+fn macro_names(
+    db: &RootDatabase,
+    file: FileId,
+    options: super::CompletionOptions,
+    position: MacroPosition,
+    push: &mut impl FnMut(Candidate),
+) {
     let Some(project) = db.project() else {
         return;
     };
@@ -326,40 +379,37 @@ fn macro_names(db: &RootDatabase, file: FileId, push: &mut impl FnMut(Candidate)
     let description = module_display(db, module);
     if let Some(scope) = facts.scope(module) {
         for (namespace, name, declaration) in scope.declarations() {
-            if namespace != Namespace::Macro {
+            if namespace != Namespace::Macro || !macro_matches(declaration.macro_kind, position) {
                 continue;
             }
-            push(
-                Candidate::new(
-                    db.symbol_name(name).to_owned(),
-                    kind_of(declaration.kind),
-                    Bucket::Module,
-                    CompletionOrigin::CurrentFile,
-                )
-                .with_label_detail(CompletionLabelDetail {
-                    detail: None,
-                    description: Some(description.clone()),
-                })
-                .with_scope("macro"),
-            );
+            push(macro_candidate(
+                db.symbol_name(name).to_owned(),
+                position,
+                options,
+                Bucket::Module,
+                crate::completion::scope::origin_of_file(db, file, declaration.key.file),
+                Some(description.clone()),
+                Some(DeclKey::from_item(declaration.key)),
+            ));
         }
     }
     if let Some(imports) = scopes::file_imports(db, file) {
         for import in imports {
             if let FileImportTarget::Item {
                 namespace: Namespace::Macro,
-                ..
+                key,
             } = import.target
+                && macro_matches(macro_kind_of_import(db, key), position)
             {
-                push(
-                    Candidate::new(
-                        import.name,
-                        CompletionKind::Macro,
-                        Bucket::Import,
-                        CompletionOrigin::CurrentFile,
-                    )
-                    .with_scope("macro"),
-                );
+                push(macro_candidate(
+                    import.name,
+                    position,
+                    options,
+                    Bucket::Import,
+                    crate::completion::scope::origin_of_file(db, file, key.file),
+                    None,
+                    Some(key),
+                ));
             }
         }
     }
@@ -376,21 +426,92 @@ fn macro_names(db: &RootDatabase, file: FileId, push: &mut impl FnMut(Candidate)
         }
         if let Imported::Item {
             namespace: Namespace::Macro,
-            ..
+            key,
         } = export.target
+            && macro_matches(macro_kind_of_item(db, key), position)
         {
-            push(
-                Candidate::new(
-                    db.symbol_name(export.name).to_owned(),
-                    CompletionKind::Macro,
-                    Bucket::Prelude,
-                    origin_of(db, current, prelude.package),
-                )
-                .with_detail("macro")
-                .with_scope("macro"),
-            );
+            push(macro_candidate(
+                db.symbol_name(export.name).to_owned(),
+                position,
+                options,
+                Bucket::Prelude,
+                origin_of(db, current, prelude.package),
+                Some("macro".to_owned()),
+                Some(DeclKey::from_item(key)),
+            ));
         }
     }
+}
+
+/// Returns whether a declaration is a macro that produces `position`.
+///
+/// A declaration whose kind is unavailable is still offered after an existing
+/// `!`, where the invocation itself proves the position.
+fn macro_matches(kind: Option<MacroKind>, position: MacroPosition) -> bool {
+    match kind {
+        Some(kind) => position.accepts(kind),
+        None => position == MacroPosition::Invocation,
+    }
+}
+
+/// Returns the macro kind of an item from the facts of the package that
+/// declares it.
+///
+/// Header facts carry the kind; reading them never builds a semantic snapshot.
+/// A re-export in another package names the target's key, so the lookup starts
+/// from the key's own file instead of the exporting package.
+fn macro_kind_of_item(db: &RootDatabase, key: ItemKey) -> Option<MacroKind> {
+    let package = db.project()?.package_of_file(key.file)?;
+    let facts = db.package_facts(package)?;
+    facts.declaration(key)?.macro_kind
+}
+
+/// Returns the macro kind of an imported declaration.
+fn macro_kind_of_import(db: &RootDatabase, key: DeclKey) -> Option<MacroKind> {
+    let DeclKind::Item(kind) = key.kind else {
+        return None;
+    };
+    macro_kind_of_item(
+        db,
+        ItemKey {
+            file: key.file,
+            kind,
+            name: key.name,
+            ordinal: key.ordinal,
+        },
+    )
+}
+
+/// Builds the candidate for a macro in `position`.
+fn macro_candidate(
+    label: String,
+    position: MacroPosition,
+    options: super::CompletionOptions,
+    bucket: Bucket,
+    origin: CompletionOrigin,
+    description: Option<String>,
+    key: Option<DeclKey>,
+) -> Candidate {
+    let insert = match position {
+        MacroPosition::Invocation => CompletionInsert::Text(label.clone()),
+        _ if options.snippets => {
+            CompletionInsert::Snippet(format!("{}!($0)", escape_snippet(&label)))
+        }
+        _ => CompletionInsert::Text(format!("{label}!")),
+    };
+    let mut candidate = Candidate::new(label, CompletionKind::Macro, bucket, origin)
+        .with_insert(insert)
+        .with_scope("macro");
+    if let Some(key) = key {
+        candidate = candidate.with_key(key);
+    }
+    if let Some(description) = description {
+        candidate = candidate.with_label_detail(CompletionLabelDetail {
+            detail: None,
+            description: Some(description),
+        });
+    }
+    candidate
 }
 
 /// Builds the candidate for a module.

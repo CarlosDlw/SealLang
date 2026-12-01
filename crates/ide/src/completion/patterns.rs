@@ -20,7 +20,8 @@ use super::context::PatternPosition;
 use super::members::{
     self, TypeInfo, item_facts, member_visible, substitute_text, substitution_map,
 };
-use super::ranking::{Bucket, Candidate};
+use super::ranking::{Bucket, Candidate, escape_snippet};
+use super::scope::origin_of_file;
 
 /// Adds the variants or named fields legal in a pattern.
 #[allow(clippy::too_many_arguments)]
@@ -75,8 +76,9 @@ pub(crate) fn collect(
                 variant.name.clone(),
                 CompletionKind::Variant,
                 Bucket::Variant,
-                CompletionOrigin::CurrentFile,
+                origin_of_file(db, file, variant.key.file),
             )
+            .with_key(variant.key)
             .with_detail(format!("variant of {}", item.name))
             .with_label_detail(CompletionLabelDetail {
                 detail: None,
@@ -121,7 +123,7 @@ fn fields(
             .map(|ty| substitute_text(ty, &map, &field.generics))
             .unwrap_or_else(|| "()".to_owned());
         let insert = if options.snippets {
-            CompletionInsert::Snippet(format!("{}: $0", field.name))
+            CompletionInsert::Snippet(format!("{}: $0", escape_snippet(&field.name)))
         } else {
             CompletionInsert::Text(field.name.clone())
         };
@@ -130,8 +132,9 @@ fn fields(
                 field.name.clone(),
                 CompletionKind::Field,
                 Bucket::Field,
-                CompletionOrigin::CurrentFile,
+                origin_of_file(db, file, field.key.file),
             )
+            .with_key(field.key)
             .with_insert(insert)
             .with_detail(format!("{}: {ty}", field.name))
             .with_label_detail(CompletionLabelDetail {

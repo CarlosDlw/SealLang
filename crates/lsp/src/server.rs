@@ -20,22 +20,23 @@ use std::time::{Duration, Instant};
 
 use lsp_types::Diagnostic as LspDiagnostic;
 use lsp_types::{
-    CancelParams, CodeAction, CodeActionParams, CompletionList, CompletionParams,
-    DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DidSaveTextDocumentParams, DocumentDiagnosticParams, DocumentDiagnosticReport,
-    DocumentDiagnosticReportResult, DocumentSymbolParams, DocumentSymbolResponse, FileChangeType,
-    FoldingRangeParams, FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover,
-    HoverContents, HoverParams, InitializeParams, InitializeResult, InlayHint as LspInlayHint,
-    InlayHintParams, Location, MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams,
-    Range as LspRange, RelatedFullDocumentDiagnosticReport,
-    RelatedUnchangedDocumentDiagnosticReport, SelectionRangeParams, SemanticTokens,
-    SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams,
-    ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
+    CancelParams, CodeAction, CodeActionParams, CompletionItem as LspCompletionItem,
+    CompletionList, CompletionParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
+    DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
+    DocumentDiagnosticReport, DocumentDiagnosticReportResult, DocumentSymbolParams,
+    DocumentSymbolResponse, FileChangeType, FoldingRangeParams, FullDocumentDiagnosticReport,
+    GotoDefinitionParams, Hover as LspHover, HoverContents, HoverParams, InitializeParams,
+    InitializeResult, InlayHint as LspInlayHint, InlayHintParams, Location, MarkupContent,
+    MarkupKind, NumberOrString, PublishDiagnosticsParams, Range as LspRange,
+    RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
+    SelectionRangeParams, SemanticTokens, SemanticTokensDelta, SemanticTokensDeltaParams,
+    SemanticTokensEdit, SemanticTokensParams, ServerInfo, UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions, CompletionResult,
-    Diagnostic, DocumentSymbol, FoldingRange, Hover, InlayHints, NavigationTarget, ProjectError,
+    CompletionTarget, Diagnostic, DocumentSymbol, FoldingRange, Hover, InlayHints,
+    NavigationTarget, ProjectError,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -75,6 +76,8 @@ const NAVIGATION_DEADLINE: Duration = Duration::from_millis(300);
 const HOVER_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one completion request.
 const COMPLETION_DEADLINE: Duration = Duration::from_millis(150);
+/// The budget of one completion resolve request.
+const COMPLETION_RESOLVE_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one inlay-hint request.
 const INLAY_HINT_DEADLINE: Duration = Duration::from_millis(100);
 /// How long a stale or incomplete hint result waits before the client is asked
@@ -284,6 +287,15 @@ pub(crate) enum TaskOutcome {
         attempts: u32,
         /// When the request started, for the status duration.
         started: Instant,
+    },
+    /// A completion resolve request for one item.
+    CompletionResolve {
+        /// The request being answered.
+        id: RequestId,
+        /// The item the client sent back.
+        item: Box<LspCompletionItem>,
+        /// The documentation the declaration carries.
+        result: Cancellable<Option<String>>,
     },
     /// A hover request for one position.
     Hover {
@@ -526,6 +538,8 @@ struct Server {
     last_completion_ms: u64,
     /// How many completion responses were incomplete.
     completion_incomplete: u64,
+    /// How many completion items were resolved with documentation.
+    completion_resolved: u64,
     /// Whether the client accepts Markdown hover content.
     hover_markdown: bool,
     /// How many hover requests arrived.
@@ -699,6 +713,7 @@ impl Server {
             completion_items: 0,
             last_completion_ms: 0,
             completion_incomplete: 0,
+            completion_resolved: 0,
             hover_markdown: true,
             hover_requests: 0,
             last_hover_ms: 0,
@@ -907,6 +922,7 @@ impl Server {
                 self.navigation_request(id, params, NavigationFeature::TypeDefinition)
             }
             "textDocument/completion" => self.completion_request(id, params),
+            "completionItem/resolve" => self.completion_resolve(id, params),
             "textDocument/hover" => self.hover_request(id, params),
             "textDocument/inlayHint" => self.inlay_hint_request(id, params),
             "textDocument/codeAction" => self.code_action_request(id, params),
@@ -1519,6 +1535,20 @@ impl Server {
                     }
                 }
             }
+            TaskOutcome::CompletionResolve { id, item, result } => {
+                self.in_flight.remove(&id);
+                match result {
+                    Ok(docs) => {
+                        if docs.is_some() {
+                            self.completion_resolved += 1;
+                        }
+                        let mut item = *item;
+                        completion_protocol::apply_docs(self.completion_client, &mut item, docs);
+                        self.respond(id, item);
+                    }
+                    Err(reason) => self.respond_cancelled(&id, reason),
+                }
+            }
             TaskOutcome::Hover {
                 id,
                 file,
@@ -2092,7 +2122,7 @@ impl Server {
             snippets: self.config.completion.snippets && self.completion_client.snippets,
             auto_import: self.config.completion.auto_import,
             max_items: self.config.completion.max_items,
-            inline_docs: false,
+            inline_docs: !self.completion_client.resolve,
         };
         let events = self.events.clone();
         let task_id = id.clone();
@@ -2109,6 +2139,60 @@ impl Server {
                     revision,
                     attempts,
                     started,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    fn completion_resolve(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let item: LspCompletionItem = match parse_params(params) {
+            Ok(item) => item,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let Some(target) = completion_protocol::target(&item) else {
+            return self.respond(id.clone(), item);
+        };
+        let Ok(path) = VfsPath::parse(&target.path) else {
+            return self.respond(id.clone(), item);
+        };
+        let Some(file) = self.host.vfs().file_id(&path) else {
+            return self.respond(id.clone(), item);
+        };
+        let token = CancellationToken::new().with_deadline(COMPLETION_RESOLVE_DEADLINE);
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
+        self.spawn_completion_resolve(id.clone(), Box::new(item), target, token);
+    }
+
+    fn spawn_completion_resolve(
+        &mut self,
+        id: RequestId,
+        item: Box<LspCompletionItem>,
+        target: CompletionTarget,
+        token: CancellationToken,
+    ) {
+        let snapshot = self.host.snapshot();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                snapshot.resolve_completion(&target, &token)
+            })) {
+                Ok(result) => TaskOutcome::CompletionResolve {
+                    id: task_id,
+                    item,
+                    result,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
@@ -2838,11 +2922,11 @@ impl Server {
                 "autoImport": self.config.completion.auto_import,
                 "snippets": self.config.completion.snippets && self.completion_client.snippets,
                 "maxItems": self.config.completion.max_items,
-                "resolve": false,
+                "resolve": true,
                 "requests": self.completion_requests,
                 "items": self.completion_items,
                 "lastMs": self.last_completion_ms,
-                "resolved": 0,
+                "resolved": self.completion_resolved,
                 "cacheHits": 0,
                 "incomplete": self.completion_incomplete,
                 "autoImports": 0,

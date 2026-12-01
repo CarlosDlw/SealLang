@@ -2,10 +2,10 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use seal_ide_db::{Diagnostic, Parse, RootDatabase, SemanticCacheStats};
-use seal_vfs::{FileId, TextRange, Vfs};
+use seal_vfs::{FileId, TextRange, Vfs, VfsPath};
 use seal_workspace::Workspace;
 
-use crate::completion::{self, CompletionOptions, CompletionResult};
+use crate::completion::{self, CompletionOptions, CompletionResult, CompletionTarget};
 use crate::folding::{self, FoldingRange};
 use crate::hover::{self, Hover};
 use crate::inlay_hints::{self, InlayHints};
@@ -387,7 +387,30 @@ impl Analysis {
         cancel.check()?;
         self.run(cancel, || {
             self.check(cancel)?;
-            completion::completion(&self.db, file, offset, options, cancel)
+            completion::completion(&self.db, &self.vfs, file, offset, options, cancel)
+        })
+    }
+
+    /// Resolves the documentation of a completion item's declaration.
+    ///
+    /// The target names the declaration by VFS path and name range, so the
+    /// answer never depends on a stale cursor offset. An unknown path or range
+    /// answers `None` instead of an error.
+    pub fn resolve_completion(
+        &self,
+        target: &CompletionTarget,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<String>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            self.check(cancel)?;
+            let Ok(path) = VfsPath::parse(&target.path) else {
+                return Ok(None);
+            };
+            let Some(file) = self.vfs.file_id(&path) else {
+                return Ok(None);
+            };
+            Ok(completion::resolve(&self.db, file, target.range))
         })
     }
 

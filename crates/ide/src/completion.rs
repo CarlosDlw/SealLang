@@ -7,8 +7,11 @@
 mod attributes;
 mod builtins;
 mod context;
+mod docs;
+mod imports;
 mod keywords;
 mod members;
+mod metadata;
 mod paths;
 mod patterns;
 mod ranking;
@@ -17,12 +20,12 @@ mod scope;
 use std::collections::HashSet;
 
 use seal_ide_db::RootDatabase;
-use seal_vfs::{FileId, TextRange};
+use seal_vfs::{FileId, TextRange, Vfs};
 
 use crate::lex;
 use crate::{Cancellable, CancellationToken};
 
-use self::context::CursorContext;
+use self::context::{CursorContext, PathContext};
 use self::ranking::Candidate;
 
 /// The default number of items one response may carry.
@@ -199,6 +202,20 @@ impl Default for CompletionOptions {
     }
 }
 
+/// Returns whether the caret accepts a callable as a call.
+///
+/// A `use` path is a different context, and a type annotation never offers a
+/// function, so only the expression, member, and typed-path positions add the
+/// argument list.
+fn call_position(context: &CursorContext) -> bool {
+    matches!(
+        context,
+        CursorContext::Expression(_)
+            | CursorContext::Member { .. }
+            | CursorContext::Path(PathContext::Module { .. } | PathContext::Associated { .. })
+    )
+}
+
 /// Computes completion at `offset`.
 ///
 /// Returns `None` only when the file has no text. A suppressed context answers
@@ -206,6 +223,7 @@ impl Default for CompletionOptions {
 /// names, keywords, snippets, primitives, and builtins.
 pub(crate) fn completion(
     db: &RootDatabase,
+    vfs: &Vfs,
     file: FileId,
     offset: u32,
     options: CompletionOptions,
@@ -277,6 +295,14 @@ pub(crate) fn completion(
             push(candidate);
         }
     });
+    imports::collect(
+        db, file, &parse, text, &cursor, options, &shadowed, cancel, &mut push,
+    )?;
+    if options.snippets && call_position(&cursor.context) {
+        for candidate in &mut candidates {
+            candidate.push_call_snippet();
+        }
+    }
 
     let (items, ranking_truncated) = ranking::rank(
         candidates,
@@ -284,11 +310,17 @@ pub(crate) fn completion(
         cursor.replace,
         options.max_items.clamp(1, MAX_ITEMS),
         truncated,
+        |candidate| metadata::enrich(db, vfs, file, options.inline_docs, candidate),
     );
     Ok(Some(CompletionResult {
         items,
         is_incomplete: truncated || ranking_truncated,
     }))
+}
+
+/// Returns the docs of the declaration whose name occupies `range`.
+pub(crate) fn resolve(db: &RootDatabase, file: FileId, range: TextRange) -> Option<String> {
+    docs::resolve(db, file, range)
 }
 
 #[cfg(test)]

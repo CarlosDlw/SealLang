@@ -87,6 +87,18 @@ fn labels(result: &CompletionResult) -> Vec<&str> {
         .collect()
 }
 
+fn find_kind<'a>(
+    result: &'a CompletionResult,
+    label: &str,
+    kind: CompletionKind,
+) -> &'a CompletionItem {
+    result
+        .items
+        .iter()
+        .find(|item| item.label == label && item.kind == kind)
+        .unwrap_or_else(|| panic!("{label} ({kind:?}) is present: {:?}", labels(result)))
+}
+
 fn find<'a>(result: &'a CompletionResult, label: &str) -> &'a CompletionItem {
     result
         .items
@@ -478,7 +490,7 @@ func main() {
 }
 "#);
     let item = find(&result, "helper");
-    assert_eq!(item.insert.text(), "helper");
+    assert_eq!(item.insert.text(), "helper($0)");
     assert_eq!(item.replace.end - item.replace.start, 6);
     assert_eq!(item.filter_text, "helper");
 }
@@ -1241,6 +1253,24 @@ fn in_package(sources: &[&str]) -> CompletionResult {
 /// Opens several sources as one package with `exposed` module names, then
 /// completes in the file with `<|>`.
 fn in_package_with(sources: &[&str], exposed: &[&str]) -> CompletionResult {
+    in_package_full(sources, exposed, CompletionOptions::default())
+}
+
+/// Opens several sources as one package and completes with explicit options.
+fn in_package_full(
+    sources: &[&str],
+    exposed: &[&str],
+    options: CompletionOptions,
+) -> CompletionResult {
+    let (host, file, offset) = in_package_host(sources, exposed);
+    host.snapshot()
+        .completion(file, offset, options, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the fixture has text")
+}
+
+/// Opens several sources as one package and returns the host and caret.
+fn in_package_host(sources: &[&str], exposed: &[&str]) -> (AnalysisHost, FileId, u32) {
     let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
     let mut files = Vec::new();
     let mut caret = None;
@@ -1266,15 +1296,7 @@ fn in_package_with(sources: &[&str], exposed: &[&str]) -> CompletionResult {
     })
     .expect("the project is valid");
     let (file, offset) = caret.expect("one source carries the caret");
-    host.snapshot()
-        .completion(
-            file,
-            offset,
-            CompletionOptions::default(),
-            &CancellationToken::new(),
-        )
-        .expect("analysis succeeds")
-        .expect("the fixture has text")
+    (host, file, offset)
 }
 
 #[test]
@@ -1363,6 +1385,49 @@ fn self_in_an_impl_offers_associated_items() {
         "struct Point { x: i32 }\nimpl Point {\n  public func unit() -> Point { Point { x: 0 } }\n  public func make() -> Point { Self::<|> }\n}\n",
     );
     assert!(labels(&result).contains(&"unit"), "{:?}", labels(&result));
+}
+
+#[test]
+fn a_prelude_macro_is_offered_in_expression_position() {
+    let result = in_stdlib_prelude("func main() {\n  matc<|>\n}\n");
+    let item = find(&result, "matches");
+    assert_eq!(item.kind, CompletionKind::Macro);
+    assert_eq!(item.insert.text(), "matches!($0)");
+}
+
+#[test]
+fn macros_are_offered_only_where_their_output_position_is_valid() {
+    const DECLARATIONS: &str = "macro expression_only -> expr { () => 1 }\nmacro type_only -> ty { () => i32 }\nmacro statement_only -> stmt { () => { let inner = 1; } }\nmacro item_only -> item { () => func generated() {} }\n";
+
+    let statement = at(&format!("{DECLARATIONS}func main() {{\n  <|>\n}}\n"));
+    assert!(
+        labels(&statement).contains(&"expression_only"),
+        "{:?}",
+        labels(&statement)
+    );
+    assert!(
+        labels(&statement).contains(&"statement_only"),
+        "{:?}",
+        labels(&statement)
+    );
+    assert!(!labels(&statement).contains(&"type_only"));
+    assert!(!labels(&statement).contains(&"item_only"));
+
+    let value = at(&format!(
+        "{DECLARATIONS}func main() {{\n  let value = <|>\n}}\n"
+    ));
+    assert!(labels(&value).contains(&"expression_only"));
+    assert!(!labels(&value).contains(&"statement_only"));
+
+    let annotation = at(&format!(
+        "{DECLARATIONS}func main() {{\n  let value: <|>\n}}\n"
+    ));
+    assert!(labels(&annotation).contains(&"type_only"));
+    assert!(!labels(&annotation).contains(&"expression_only"));
+
+    let item = at(&format!("{DECLARATIONS}<|>\n"));
+    assert!(labels(&item).contains(&"item_only"));
+    assert!(!labels(&item).contains(&"expression_only"));
 }
 
 #[test]
@@ -1621,6 +1686,108 @@ fn a_prelude_reexport_is_in_scope() {
     assert!(labels(&result).contains(&"answer"), "{:?}", labels(&result));
 }
 
+/// Completes `source` in a package whose prelude re-exports a `String` type
+/// with an inherent constructor and a macro.
+fn in_stdlib_prelude(source: &str) -> CompletionResult {
+    in_stdlib_prelude_full(source, CompletionOptions::default())
+}
+
+/// Completes `source` in the standard-library prelude fixture.
+fn in_stdlib_prelude_full(source: &str, options: CompletionOptions) -> CompletionResult {
+    let (host, main, offset) = in_stdlib_prelude_host(source);
+    host.snapshot()
+        .completion(main, offset, options, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the fixture has text")
+}
+
+/// Opens the standard-library prelude fixture and returns the host and caret.
+fn in_stdlib_prelude_host(source: &str) -> (AnalysisHost, FileId, u32) {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let prelude = open(
+        &mut host,
+        "/core/prelude.sl",
+        "module prelude;\npublic use string::String;\npublic use matches::matches;\n",
+    );
+    let string = open(
+        &mut host,
+        "/core/string.sl",
+        "module string;\n/// The string type.\npublic struct String { bytes: usize }\nimpl String {\n  public func new() -> String { String { bytes: 0 } }\n}\n",
+    );
+    let matches = open(
+        &mut host,
+        "/core/matches.sl",
+        "module matches;\npublic macro matches -> expr {\n  ($value:expr, $pattern:pat) => match $value { $pattern => true, _ => false };\n}\n",
+    );
+    let mut core = package("core", &[prelude, string, matches]);
+    for module in ["prelude", "string", "matches"] {
+        core.exposed.push(vec![module.to_owned()]);
+    }
+    core.stdlib = true;
+    let (text, offset) = split(source);
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let mut app = package("app", &[main]);
+    app.prelude = Some(Prelude {
+        package: 0,
+        module: vec!["prelude".to_owned()],
+    });
+    host.set_project(Project {
+        packages: vec![core, app],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    (host, main, offset)
+}
+
+#[test]
+fn a_prelude_type_offers_the_associated_functions_of_its_impls() {
+    let result = in_stdlib_prelude("func main() {\n  String::<|>\n}\n");
+    assert_eq!(find(&result, "new").kind, CompletionKind::Function);
+}
+
+#[test]
+fn a_prelude_macro_is_offered_at_an_invocation() {
+    let result = in_stdlib_prelude("func main() {\n  matches!<|>\n}\n");
+    assert!(
+        labels(&result).contains(&"matches"),
+        "{:?}",
+        labels(&result)
+    );
+}
+
+#[test]
+fn a_callable_inserts_a_call_snippet() {
+    let free = at("func helper() {}\nfunc main() {\n  hel<|>\n}\n");
+    assert_eq!(find(&free, "helper").insert.text(), "helper($0)");
+
+    let associated = at(
+        "struct Point { x: i32 }\nimpl Point {\n  func origin() -> Point { Point { x: 0 } }\n}\nfunc main() {\n  Point::or<|>\n}\n",
+    );
+    assert_eq!(find(&associated, "origin").insert.text(), "origin($0)");
+
+    let method = at(
+        "struct Point { x: i32 }\nimpl Point {\n  func get(self: *Point) -> i32 { (*self).x }\n}\nfunc main(point: *Point) {\n  point.get<|>\n}\n",
+    );
+    assert_eq!(find(&method, "get").insert.text(), "get($0)");
+
+    let intrinsic = at("func main(value: *str) {\n  value.len<|>\n}\n");
+    assert_eq!(find(&intrinsic, "len").insert.text(), "len($0)");
+
+    let separator = at(
+        "struct Point { x: i32 }\nimpl Point {\n  func origin() -> Point { Point { x: 0 } }\n}\nfunc main() {\n  let point = Point:or<|>\n}\n",
+    );
+    assert_eq!(find(&separator, "origin").insert.text(), "::origin($0)");
+
+    let plain = at_with(
+        "func helper() {}\nfunc main() {\n  <|>\n}\n",
+        CompletionOptions {
+            snippets: false,
+            ..CompletionOptions::default()
+        },
+    );
+    assert_eq!(find(&plain, "helper").insert.text(), "helper");
+}
+
 #[test]
 fn keywords_follow_their_positions() {
     let otherwise = at("func main() {\n  if true { }\n  <|>\n}\n");
@@ -1637,4 +1804,473 @@ fn keywords_follow_their_positions() {
     );
     let cast = at("func main() {\n  let value = item <|>\n}\n");
     assert!(labels(&cast).contains(&"as"), "{:?}", labels(&cast));
+}
+
+/// Opens one source and returns the host, the caret file, and the offset.
+fn at_host(source: &str) -> (AnalysisHost, FileId, u32) {
+    let (text, offset) = split(source);
+    let (host, file) = host(&text);
+    (host, file, offset)
+}
+
+#[test]
+fn a_declaration_carries_detail_label_details_and_a_target() {
+    let source =
+        "/// Adds one.\nfunc helper(value: i32) -> i32 { value }\nfunc main() {\n  <|>\n}\n";
+    let (host, file, offset) = at_host(source);
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let helper = find(&result, "helper");
+    let detail = helper.detail.as_deref().expect("a signature is shown");
+    assert!(detail.starts_with("func helper"), "{detail}");
+    let label = helper
+        .label_detail
+        .as_ref()
+        .expect("label details are populated");
+    assert_eq!(label.detail.as_deref(), Some(detail));
+    assert_eq!(label.description.as_deref(), Some("function · root"));
+    let target = helper.target.as_ref().expect("resolve has a target");
+    assert!(target.path.ends_with("main.sl"), "{}", target.path);
+    let start = target.range.start as usize;
+    let end = target.range.end as usize;
+    assert_eq!(&source[start..end], "helper");
+    assert_eq!(helper.origin, CompletionOrigin::CurrentFile);
+}
+
+#[test]
+fn a_deprecated_declaration_is_marked_and_its_detail_names_the_release() {
+    let result =
+        at("@deprecated(since: \"1.0\")\npublic func old() {}\nfunc main() {\n  ol<|>\n}\n");
+    let item = find(&result, "old");
+    assert!(item.deprecated);
+    assert!(
+        item.detail
+            .as_deref()
+            .is_some_and(|detail| detail.starts_with("deprecated since 1.0")),
+        "{:?}",
+        item.detail
+    );
+}
+
+#[test]
+fn keywords_snippets_and_builtins_carry_their_kind_description() {
+    let result = at("func main() {\n  <|>\n}\n");
+    assert_eq!(
+        find(&result, "if")
+            .label_detail
+            .as_ref()
+            .and_then(|detail| detail.description.as_deref()),
+        Some("keyword")
+    );
+    assert_eq!(
+        find_kind(&result, "match", CompletionKind::Snippet)
+            .label_detail
+            .as_ref()
+            .and_then(|detail| detail.description.as_deref()),
+        Some("snippet")
+    );
+    assert_eq!(
+        find(&result, "len")
+            .label_detail
+            .as_ref()
+            .and_then(|detail| detail.description.as_deref()),
+        Some("builtin")
+    );
+}
+
+#[test]
+fn origins_distinguish_the_current_file_and_the_stdlib() {
+    let local = at("func helper() {}\nfunc main() {\n  <|>\n}\n");
+    assert_eq!(find(&local, "helper").origin, CompletionOrigin::CurrentFile);
+
+    let stdlib = in_stdlib_prelude("func main() {\n  Str<|>\n}\n");
+    assert_eq!(find(&stdlib, "String").origin, CompletionOrigin::Stdlib);
+}
+
+#[test]
+fn inline_docs_cover_the_current_file_only() {
+    let options = CompletionOptions {
+        inline_docs: true,
+        ..CompletionOptions::default()
+    };
+    let local = at_with(
+        "/// The local docs.\nfunc helper() {}\nfunc main() {\n  <|>\n}\n",
+        options,
+    );
+    assert!(
+        find(&local, "helper")
+            .documentation
+            .as_deref()
+            .is_some_and(|docs| docs.contains("The local docs."))
+    );
+
+    let stdlib = in_stdlib_prelude_full("func main() {\n  Str<|>\n}\n", options);
+    assert!(
+        find(&stdlib, "String").documentation.is_none(),
+        "a declaration outside the file is resolved, not embedded"
+    );
+}
+
+#[test]
+fn a_completion_target_resolves_the_declaration_docs() {
+    let (host, file, offset) = in_package_host(
+        &[
+            "module app::util;\n/// Adds one.\npublic func helper() -> i32 { 1 }\n",
+            "func main() {\n  hel<|>\n}\n",
+        ],
+        &[],
+    );
+    let snapshot = host.snapshot();
+    let result = snapshot
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let target = find(&result, "helper")
+        .target
+        .clone()
+        .expect("resolve has a target");
+    let docs = snapshot
+        .resolve_completion(&target, &CancellationToken::new())
+        .expect("resolve succeeds")
+        .expect("the declaration has docs");
+    assert!(docs.contains("Adds one."), "{docs}");
+
+    let mut wrong = target.clone();
+    wrong.range.start += 1;
+    assert!(
+        snapshot
+            .resolve_completion(&wrong, &CancellationToken::new())
+            .expect("resolve succeeds")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_field_target_resolves_its_docs() {
+    let (host, file, offset) = at_host(
+        "struct Point {\n  /// The x coordinate.\n  public x: i32,\n}\nfunc main() {\n  let point = Point { <|> }\n}\n",
+    );
+    let snapshot = host.snapshot();
+    let result = snapshot
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let target = find(&result, "x")
+        .target
+        .clone()
+        .expect("resolve has a target");
+    let docs = snapshot
+        .resolve_completion(&target, &CancellationToken::new())
+        .expect("resolve succeeds")
+        .expect("the field has docs");
+    assert!(docs.contains("The x coordinate."), "{docs}");
+}
+
+#[test]
+fn an_unknown_resolve_target_answers_nothing() {
+    let (host, _file, _) = at_host("func main() {\n  <|>\n}\n");
+    let snapshot = host.snapshot();
+    let missing = seal_ide::CompletionTarget {
+        path: "/ws/missing.sl".to_owned(),
+        range: seal_vfs::TextRange::new(0, 1),
+    };
+    assert!(
+        snapshot
+            .resolve_completion(&missing, &CancellationToken::new())
+            .expect("resolve succeeds")
+            .is_none()
+    );
+    let unknown_path = seal_ide::CompletionTarget {
+        path: "not an absolute path".to_owned(),
+        range: seal_vfs::TextRange::new(0, 1),
+    };
+    assert!(
+        snapshot
+            .resolve_completion(&unknown_path, &CancellationToken::new())
+            .expect("resolve succeeds")
+            .is_none()
+    );
+}
+
+#[test]
+fn an_unimported_name_adds_the_shortest_import_edit() {
+    let result = in_package(&[
+        "module app::util;\npublic func helper() {}\n",
+        "func main() {\n  hel<|>\n}\n",
+    ]);
+    let item = find(&result, "helper");
+    assert_eq!(item.origin, CompletionOrigin::Workspace);
+    assert_eq!(item.filter_text, "app::util::helper");
+    assert_eq!(
+        item.label_detail
+            .as_ref()
+            .and_then(|detail| detail.description.as_deref()),
+        Some("function · app::util")
+    );
+    let edit = item
+        .additional_edits
+        .first()
+        .expect("the item imports the name");
+    assert_eq!(edit.text, "use app::util::helper;\n");
+    assert_eq!(edit.range.start, 0);
+}
+
+#[test]
+fn a_shortest_and_lexicographic_path_wins() {
+    let shortest = in_package(&[
+        "module app::alpha;\npublic func helper() {}\n",
+        "module app::alpha::nested;\npublic func helper() {}\n",
+        "func main() {\n  hel<|>\n}\n",
+    ]);
+    assert_eq!(
+        find(&shortest, "helper")
+            .additional_edits
+            .first()
+            .map(|edit| edit.text.as_str()),
+        Some("use app::alpha::helper;\n")
+    );
+
+    let tie = in_package(&[
+        "module app::beta;\npublic func helper() {}\n",
+        "module app::alpha;\npublic func helper() {}\n",
+        "func main() {\n  hel<|>\n}\n",
+    ]);
+    assert_eq!(
+        find(&tie, "helper")
+            .additional_edits
+            .first()
+            .map(|edit| edit.text.as_str()),
+        Some("use app::alpha::helper;\n")
+    );
+}
+
+#[test]
+fn an_unimported_variant_adds_an_import_and_keeps_the_enum_qualifier() {
+    let result = in_package(&[
+        "module app::shape;\npublic enum Shape { Circle, Square }\n",
+        "func main() {\n  Circ<|>\n}\n",
+    ]);
+    let item = find(&result, "Circle");
+    assert_eq!(item.kind, CompletionKind::Variant);
+    assert_eq!(item.insert.text(), "Shape::Circle");
+    assert_eq!(item.filter_text, "app::shape::Circle");
+    assert_eq!(
+        item.additional_edits.first().map(|edit| edit.text.as_str()),
+        Some("use app::shape::Circle;\n"),
+        "{item:?}"
+    );
+}
+
+#[test]
+fn a_bound_name_does_not_produce_an_import_edit() {
+    let result = in_package(&[
+        "module app::util;\npublic func helper() {}\n",
+        "func main() {\n  let helper = 1;\n  hel<|>\n}\n",
+    ]);
+    let item = find(&result, "helper");
+    assert_eq!(item.origin, CompletionOrigin::CurrentFile);
+    assert!(item.additional_edits.is_empty(), "{item:?}");
+}
+
+#[test]
+fn private_names_are_not_auto_imported_and_internal_ones_are() {
+    let private = in_package(&[
+        "module app::util;\nprivate func hidden() {}\n",
+        "func main() {\n  hid<|>\n}\n",
+    ]);
+    assert!(
+        !labels(&private).contains(&"hidden"),
+        "{:?}",
+        labels(&private)
+    );
+
+    let internal = in_package(&[
+        "module app::util;\ninternal func shared() {}\n",
+        "func main() {\n  sha<|>\n}\n",
+    ]);
+    assert!(
+        labels(&internal).contains(&"shared"),
+        "{:?}",
+        labels(&internal)
+    );
+}
+
+#[test]
+fn a_dependency_name_uses_its_alias() {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let (text, offset) = split("func main() {\n  rem<|>\n}\n");
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let dependency = open(&mut host, "/dep/lib.sl", "public func remote() {}\n");
+    let mut main_package = package("app", &[main]);
+    main_package.dependencies.push(Dependency {
+        alias: "dep".to_owned(),
+        package: 0,
+    });
+    host.set_project(Project {
+        packages: vec![package("dep", &[dependency]), main_package],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    let result = host
+        .snapshot()
+        .completion(
+            main,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let item = find(&result, "remote");
+    assert_eq!(item.origin, CompletionOrigin::Dependency);
+    assert_eq!(
+        item.additional_edits.first().map(|edit| edit.text.as_str()),
+        Some("use dep::remote;\n")
+    );
+}
+
+#[test]
+fn an_imported_name_has_no_auto_import_edit() {
+    let result = in_package(&[
+        "module app::util;\npublic func helper() {}\n",
+        "use app::util::helper;\nfunc main() {\n  hel<|>\n}\n",
+    ]);
+    let item = find(&result, "helper");
+    assert!(item.additional_edits.is_empty(), "{item:?}");
+}
+
+#[test]
+fn the_import_lands_after_a_module_declaration() {
+    let source = "module app::main;\nfunc main() {\n  hel<|>\n}\n";
+    let result = in_package(&["module app::util;\npublic func helper() {}\n", source]);
+    let item = find(&result, "helper");
+    let edit = item
+        .additional_edits
+        .first()
+        .expect("the item imports the name");
+    let semicolon = source.find(';').expect("the module ends in a semicolon") as u32;
+    assert_eq!(edit.range.start, semicolon + 1);
+    assert_eq!(edit.text, "\nuse app::util::helper;");
+}
+
+#[test]
+fn crlf_imports_keep_the_file_newline() {
+    let result = in_package(&[
+        "module app::util;\npublic func helper() {}\n",
+        "func main() {\r\n  hel<|>\r\n}\r\n",
+    ]);
+    let item = find(&result, "helper");
+    assert_eq!(
+        item.additional_edits.first().map(|edit| edit.text.as_str()),
+        Some("use app::util::helper;\r\n")
+    );
+}
+
+/// Returns the docs a completion item resolves to.
+fn resolve_docs(source: &str, label: &str) -> Option<String> {
+    let (host, file, offset) = at_host(source);
+    let snapshot = host.snapshot();
+    let result = snapshot
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let target = find(&result, label).target.clone()?;
+    snapshot
+        .resolve_completion(&target, &CancellationToken::new())
+        .expect("resolve succeeds")
+}
+
+#[test]
+fn resolve_covers_every_declaration_shape() {
+    let method = resolve_docs(
+        "struct Point { x: i32 }\nimpl Point {\n  /// Reads x.\n  public func get(self: *Point) -> i32 { (*self).x }\n}\nfunc main(point: *Point) {\n  point.<|>\n}\n",
+        "get",
+    );
+    assert!(method.is_some_and(|docs| docs.contains("Reads x.")));
+
+    let variant = resolve_docs(
+        "enum Shape {\n  /// A circle.\n  Circle,\n}\nfunc main() {\n  let value = Shape::<|>\n}\n",
+        "Circle",
+    );
+    assert!(variant.is_some_and(|docs| docs.contains("A circle.")));
+
+    let trait_docs = resolve_docs(
+        "/// Draws shapes.\ntrait Draw {\n  func draw(self: *Self);\n}\nfunc main() {\n  <|>\n}\n",
+        "Draw",
+    );
+    assert!(trait_docs.is_some_and(|docs| docs.contains("Draws shapes.")));
+
+    let alias = resolve_docs(
+        "struct Point { x: i32 }\n/// A point alias.\ntype Alias = Point;\nfunc main() {\n  <|>\n}\n",
+        "Alias",
+    );
+    assert!(alias.is_some_and(|docs| docs.contains("A point alias.")));
+
+    let constant = resolve_docs(
+        "/// The limit.\nconst LIMIT: i32 = 3;\nfunc main() {\n  <|>\n}\n",
+        "LIMIT",
+    );
+    assert!(constant.is_some_and(|docs| docs.contains("The limit.")));
+
+    let stat = resolve_docs(
+        "/// The count.\nstatic COUNT: i32 = 0;\nfunc main() {\n  <|>\n}\n",
+        "COUNT",
+    );
+    assert!(stat.is_some_and(|docs| docs.contains("The count.")));
+
+    let macro_docs = resolve_docs(
+        "/// Emits.\nmacro emit -> expr { () => 1 }\nfunc main() {\n  <|>\n}\n",
+        "emit",
+    );
+    assert!(macro_docs.is_some_and(|docs| docs.contains("Emits.")));
+
+    let (host, file, offset) = in_stdlib_prelude_host("func main() {\n  Str<|>\n}\n");
+    let snapshot = host.snapshot();
+    let result = snapshot
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let target = find(&result, "String")
+        .target
+        .clone()
+        .expect("resolve has a target");
+    let docs = snapshot
+        .resolve_completion(&target, &CancellationToken::new())
+        .expect("resolve succeeds")
+        .expect("the stdlib declaration has docs");
+    assert!(docs.contains("The string type."), "{docs}");
+}
+
+#[test]
+fn an_undocumented_declaration_resolves_to_nothing() {
+    let docs = resolve_docs("func silent() {}\nfunc main() {\n  <|>\n}\n", "silent");
+    assert!(docs.is_none(), "{docs:?}");
 }

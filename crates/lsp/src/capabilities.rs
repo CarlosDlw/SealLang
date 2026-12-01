@@ -134,7 +134,7 @@ pub(crate) fn server_capabilities(
         selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         completion_provider: Some(LspCompletionOptions {
-            resolve_provider: Some(false),
+            resolve_provider: Some(true),
             trigger_characters: Some(vec![".".to_owned(), ":".to_owned(), "@".to_owned()]),
             all_commit_characters: None,
             work_done_progress_options: WorkDoneProgressOptions::default(),
@@ -296,6 +296,11 @@ mod tests {
         assert!(capabilities.document_symbol_provider.is_some());
         assert!(capabilities.text_document_sync.is_some());
         assert!(capabilities.code_action_provider.is_some());
+        let completion = capabilities
+            .completion_provider
+            .as_ref()
+            .expect("completion is advertised");
+        assert_eq!(completion.resolve_provider, Some(true));
         let Some(SemanticTokensServerCapabilities::SemanticTokensOptions(tokens)) =
             capabilities.semantic_tokens_provider
         else {

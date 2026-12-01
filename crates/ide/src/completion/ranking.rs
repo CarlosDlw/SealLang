@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use seal_ide_db::DeclKey;
 use seal_vfs::TextRange;
 
 use super::{
@@ -10,11 +11,6 @@ use super::{
 };
 
 /// A source bucket. Lower values rank first.
-///
-/// The member and auto-import buckets exist for the later phases; only the
-/// scope, builtin, keyword, snippet, and module buckets are constructed in
-/// Phase 1.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Bucket {
     Local,
@@ -68,6 +64,7 @@ pub(crate) struct Candidate {
     pub(crate) target: Option<CompletionTarget>,
     pub(crate) origin: CompletionOrigin,
     pub(crate) dedupe_scope: Option<String>,
+    pub(crate) decl_key: Option<DeclKey>,
 }
 
 impl Candidate {
@@ -93,6 +90,7 @@ impl Candidate {
             target: None,
             origin,
             dedupe_scope: None,
+            decl_key: None,
         }
     }
 
@@ -125,6 +123,51 @@ impl Candidate {
         self.deprecated = deprecated;
         self
     }
+
+    /// Records the declaration this candidate describes, for metadata and
+    /// resolve.
+    pub(crate) fn with_key(mut self, key: DeclKey) -> Self {
+        self.decl_key = Some(key);
+        self
+    }
+
+    /// Adds one edit that must accompany the accepted item.
+    pub(crate) fn with_additional_edit(mut self, edit: CompletionTextEdit) -> Self {
+        self.additional_edits.push(edit);
+        self
+    }
+
+    /// Turns a callable item's insertion into a call snippet.
+    ///
+    /// A function, a method, and a builtin are written as calls in the
+    /// positions that accept a call, so accepting one completes the argument
+    /// list. A path's separator prefix stays in front of the name.
+    pub(crate) fn push_call_snippet(&mut self) {
+        if !matches!(
+            self.kind,
+            CompletionKind::Function | CompletionKind::Method | CompletionKind::Builtin
+        ) {
+            return;
+        }
+        self.insert =
+            CompletionInsert::Snippet(format!("{}($0)", escape_snippet(self.insert.text())));
+    }
+}
+
+/// Escapes the characters a snippet body gives meaning to.
+///
+/// Every dynamic part of a snippet is a language identifier, which cannot
+/// contain these characters, but escaping at the boundary keeps the contract
+/// independent of that lexical guarantee.
+pub(crate) fn escape_snippet(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '\\' | '$' | '}') {
+            output.push('\\');
+        }
+        output.push(character);
+    }
+    output
 }
 
 /// Ranks the candidates and applies the prefix and item cap.
@@ -137,12 +180,14 @@ pub(crate) fn rank(
     replace: TextRange,
     max_items: usize,
     candidates_truncated: bool,
+    mut enrich: impl FnMut(&mut Candidate),
 ) -> (Vec<CompletionItem>, bool) {
     let mut ranked = Vec::with_capacity(candidates.len().min(max_items));
-    for candidate in candidates {
+    for mut candidate in candidates {
         let Some(score) = match_score(&candidate.filter_text, prefix) else {
             continue;
         };
+        enrich(&mut candidate);
         let sort_text = sort_text(&candidate, score);
         ranked.push((sort_text, candidate));
     }
@@ -257,8 +302,32 @@ fn chars_equal(left: char, right: char) -> bool {
 mod tests {
     use seal_vfs::TextRange;
 
-    use super::{Bucket, Candidate, match_score, rank};
+    use super::{Bucket, Candidate, escape_snippet, match_score, rank};
     use crate::{CompletionKind, CompletionOrigin};
+
+    #[test]
+    fn snippet_dynamic_parts_are_escaped() {
+        assert_eq!(escape_snippet("name"), "name");
+        assert_eq!(escape_snippet("a$b}c\\d"), "a\\$b\\}c\\\\d");
+    }
+
+    #[test]
+    fn enrichment_runs_only_for_matching_candidates() {
+        let mut enriched = 0;
+        let (items, _) = rank(
+            vec![
+                candidate("call", Bucket::Import),
+                candidate("other", Bucket::Local),
+            ],
+            "cal",
+            TextRange::new(0, 3),
+            500,
+            false,
+            |_| enriched += 1,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(enriched, 1);
+    }
 
     fn candidate(label: &str, bucket: Bucket) -> Candidate {
         Candidate::new(
@@ -283,7 +352,7 @@ mod tests {
             candidate("call", Bucket::Import),
             candidate("calculate", Bucket::Local),
         ];
-        let (items, incomplete) = rank(candidates, "cal", TextRange::new(0, 3), 500, false);
+        let (items, incomplete) = rank(candidates, "cal", TextRange::new(0, 3), 500, false, |_| {});
         assert!(!incomplete);
         assert_eq!(items[0].label, "calculate");
         assert_eq!(items[1].label, "call");
@@ -293,7 +362,7 @@ mod tests {
     #[test]
     fn the_item_cap_marks_the_result_incomplete() {
         let candidates = vec![candidate("a", Bucket::Local), candidate("b", Bucket::Local)];
-        let (items, incomplete) = rank(candidates, "", TextRange::new(0, 0), 1, false);
+        let (items, incomplete) = rank(candidates, "", TextRange::new(0, 0), 1, false, |_| {});
         assert_eq!(items.len(), 1);
         assert!(incomplete);
     }
@@ -304,7 +373,14 @@ mod tests {
         first.dedupe_scope = Some("scope".to_owned());
         let mut second = candidate("same", Bucket::Local);
         second.dedupe_scope = Some("scope".to_owned());
-        let (items, _) = rank(vec![first, second], "", TextRange::new(0, 0), 500, false);
+        let (items, _) = rank(
+            vec![first, second],
+            "",
+            TextRange::new(0, 0),
+            500,
+            false,
+            |_| {},
+        );
         assert_eq!(items.len(), 1);
     }
 }

@@ -161,6 +161,102 @@ pub(crate) fn declaration_location(db: &RootDatabase, key: DeclKey) -> Option<(F
     Some((key.file, span_range(found.selection_span())))
 }
 
+/// A declaration's completion metadata: its name range, signature, and
+/// deprecation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeclarationSummary {
+    /// The range of the declared name in its file.
+    pub name_range: TextRange,
+    /// The first source line of the declaration's header.
+    pub signature: Option<String>,
+    /// The deprecation the declaration carries, when it is deprecated.
+    pub deprecated: Option<HoverDeprecation>,
+}
+
+/// Returns the completion metadata of a stable declaration key.
+pub(crate) fn completion_summary(db: &RootDatabase, key: &DeclKey) -> Option<DeclarationSummary> {
+    let parse = db.parse(key.file)?;
+    let text = db.text(key.file)?;
+    let found = find_decl_by_key(db, &parse.ast, key.file, text, key)?;
+    let name_range = span_range(found.selection_span());
+    let signature = match &found {
+        Found::Item { item, .. } => Some(item_signature(db, &parse, text, item)),
+        Found::Field { field, .. } => Some(field_signature(text, field)),
+        Found::Variant { variant, .. } => Some(variant_signature(text, variant)),
+    };
+    let deprecated = match &found {
+        Found::Item { item, .. } => deprecation(db, item.modifiers.deprecated, &item.attributes),
+        Found::Field { field, .. } => deprecation(db, field.deprecated, &field.attributes),
+        Found::Variant { variant, .. } => deprecation(db, variant.deprecated, &variant.attributes),
+    };
+    Some(DeclarationSummary {
+        name_range,
+        signature,
+        deprecated,
+    })
+}
+
+/// Returns the documentation of the declaration whose name occupies `range`.
+///
+/// The lookup is an exact name-range match in the item, field, and variant
+/// arenas, so a stale or edited range answers `None` instead of another
+/// declaration's docs.
+pub(crate) fn docs_at_name_range(
+    db: &RootDatabase,
+    file: FileId,
+    range: TextRange,
+) -> Option<String> {
+    let parse = db.parse(file)?;
+    let text = db.text(file)?;
+    let found = find_decl_at(db, &parse.ast, file, text, range.start)?;
+    if span_range(found.selection_span()) != range {
+        return None;
+    }
+    found
+        .docs_span()
+        .and_then(|span| seal_lexer::docs::render(text, span))
+}
+
+/// Returns the stable key of the variant `name` of the enum `enum_key`.
+pub(crate) fn variant_key_in(db: &RootDatabase, enum_key: &DeclKey, name: &str) -> Option<DeclKey> {
+    let parse = db.parse(enum_key.file)?;
+    let text = db.text(enum_key.file)?;
+    let Found::Item { item, .. } = find_decl_by_key(db, &parse.ast, enum_key.file, text, enum_key)?
+    else {
+        return None;
+    };
+    let ItemKind::Enum(enumeration) = &item.kind else {
+        return None;
+    };
+    for id in &enumeration.variants {
+        let variant = parse.ast.variant(*id);
+        if db.symbol_name(variant.name) == name {
+            return Some(variant_key(&parse.ast, enum_key.file, variant));
+        }
+    }
+    None
+}
+
+/// Returns the names of an enum's variants, in declaration order.
+pub(crate) fn enum_variant_names(db: &RootDatabase, enum_key: &DeclKey) -> Option<Vec<String>> {
+    let parse = db.parse(enum_key.file)?;
+    let text = db.text(enum_key.file)?;
+    let Found::Item { item, .. } = find_decl_by_key(db, &parse.ast, enum_key.file, text, enum_key)?
+    else {
+        return None;
+    };
+    let ItemKind::Enum(enumeration) = &item.kind else {
+        return None;
+    };
+    Some(
+        enumeration
+            .variants
+            .iter()
+            .map(|id| db.symbol_name(parse.ast.variant(*id).name).to_owned())
+            .collect(),
+    )
+}
+
 /// Returns the documentation attached to a stable declaration key.
 pub(crate) fn item_docs(db: &RootDatabase, key: &DeclKey) -> Option<String> {
     let parse = db.parse(key.file)?;

@@ -12,7 +12,7 @@ use crate::{CompletionInsert, CompletionKind, CompletionLabelDetail, CompletionO
 
 use super::CompletionOptions;
 use super::context::{AttributeContext, CfgValueKind, CursorContext};
-use super::ranking::{Bucket, Candidate};
+use super::ranking::{Bucket, Candidate, escape_snippet};
 
 /// The keys a `cfg(...)` condition accepts.
 const CFG_ATOMS: [&str; 6] = [
@@ -101,7 +101,7 @@ pub(crate) fn collect(
             };
             for argument in arguments {
                 let insert = if options.snippets {
-                    CompletionInsert::Snippet(format!("{} = \"$0\"", argument.name))
+                    CompletionInsert::Snippet(format!("{} = \"$0\"", escape_snippet(argument.name)))
                 } else {
                     CompletionInsert::Text(argument.name.to_owned())
                 };

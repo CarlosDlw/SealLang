@@ -1,4 +1,4 @@
-use seal_ide_db::{Db, DeclKey, DefKind, ItemFacts, ModulePath, Namespace, RootDatabase};
+use seal_ide_db::{Db, DeclKey, DefKind, Imported, ItemFacts, ModulePath, Namespace, RootDatabase};
 use seal_vfs::{FileId, TextRange};
 
 use crate::local_scopes::LocalScopes;
@@ -132,12 +132,22 @@ pub(crate) fn resolve_named_item(
             .map(|segment| db.symbols().intern(segment))
             .collect(),
     );
-    let scope = prelude_facts.scope(&prelude_module)?;
-    let declaration = scope.get(namespace, symbol)?;
-    declaration
-        .visibility
-        .is_public()
-        .then(|| DeclKey::from_item(declaration.key))
+    // The prelude usually re-exports its names instead of declaring them, so
+    // the export table is the only place a prelude alias exists.
+    for export in prelude_facts.exports(&prelude_module) {
+        if export.name != symbol || !export.visibility.is_public() {
+            continue;
+        }
+        if let Imported::Item {
+            namespace: exported,
+            key,
+        } = export.target
+            && exported == namespace
+        {
+            return Some(DeclKey::from_item(key));
+        }
+    }
+    None
 }
 
 /// Returns the package facts of one declaration.

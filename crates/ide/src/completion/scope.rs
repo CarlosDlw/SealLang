@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use seal_ast::{Ast, GenericParams, ItemKind};
 use seal_ide_db::{
-    Db, DeclKind, DefKind, HeaderFacts, Imported, ModulePath, Namespace, RootDatabase,
+    Db, DeclKey, DeclKind, DefKind, HeaderFacts, Imported, ModulePath, Namespace, RootDatabase,
 };
 use seal_vfs::FileId;
 
@@ -121,12 +121,9 @@ impl Sources {
                     db.symbol_name(name).to_owned(),
                     kind_of(declaration.kind),
                     Bucket::Module,
-                    origin_of_file(db, self.current, declaration.key.file),
+                    origin_of_file(db, self.file, declaration.key.file),
                 )
-                .with_label_detail(CompletionLabelDetail {
-                    detail: None,
-                    description: Some(description.clone()),
-                })
+                .with_key(DeclKey::from_item(declaration.key))
                 .with_scope(format!("current:{description}")),
             );
         }
@@ -170,12 +167,9 @@ impl Sources {
                             import.name,
                             kind_of_decl(key.kind),
                             Bucket::Import,
-                            origin_of_file(db, self.current, key.file),
+                            origin_of_file(db, self.file, key.file),
                         )
-                        .with_label_detail(CompletionLabelDetail {
-                            detail: None,
-                            description: Some(description.clone()),
-                        })
+                        .with_key(*key)
                         .with_scope(format!("import:{description}")),
                     );
                 }
@@ -185,20 +179,18 @@ impl Sources {
                     }
                     let description =
                         file_scope(db, enum_key.file).unwrap_or_else(|| "import".to_owned());
-                    push(
-                        Candidate::new(
-                            import.name,
-                            CompletionKind::Variant,
-                            Bucket::Import,
-                            origin_of_file(db, self.current, enum_key.file),
-                        )
-                        .with_detail(format!("{}::{}", db.symbol_name(enum_key.name), variant))
-                        .with_label_detail(CompletionLabelDetail {
-                            detail: None,
-                            description: Some(description.clone()),
-                        })
-                        .with_scope(format!("import:{description}")),
-                    );
+                    let mut candidate = Candidate::new(
+                        import.name,
+                        CompletionKind::Variant,
+                        Bucket::Import,
+                        origin_of_file(db, self.file, enum_key.file),
+                    )
+                    .with_detail(format!("{}::{}", db.symbol_name(enum_key.name), variant))
+                    .with_scope(format!("import:{description}"));
+                    if let Some(key) = crate::hover::variant_key_in(db, enum_key, variant) {
+                        candidate = candidate.with_key(key);
+                    }
+                    push(candidate);
                 }
             }
         }
@@ -389,10 +381,7 @@ fn prelude_scope(
                 }
                 push(
                     Candidate::new(label, kind_of(declaration.kind), Bucket::Prelude, origin)
-                        .with_label_detail(CompletionLabelDetail {
-                            detail: None,
-                            description: Some(description.clone()),
-                        })
+                        .with_key(DeclKey::from_item(*key))
                         .with_scope(format!("prelude:{description}")),
                 );
             }
@@ -400,19 +389,21 @@ fn prelude_scope(
                 if !wanted.values {
                     continue;
                 }
-                push(
+                let mut candidate =
                     Candidate::new(label, CompletionKind::Variant, Bucket::Prelude, origin)
                         .with_detail(format!(
                             "{}::{}",
                             db.symbol_name(enum_key.name),
                             db.symbol_name(*variant)
                         ))
-                        .with_label_detail(CompletionLabelDetail {
-                            detail: None,
-                            description: Some(description.clone()),
-                        })
-                        .with_scope(format!("prelude:{description}")),
-                );
+                        .with_scope(format!("prelude:{description}"));
+                let enum_key = DeclKey::from_item(*enum_key);
+                if let Some(key) =
+                    crate::hover::variant_key_in(db, &enum_key, db.symbol_name(*variant))
+                {
+                    candidate = candidate.with_key(key);
+                }
+                push(candidate);
             }
             Imported::Module(module) => {
                 let description = module_display(db, &module.path);
@@ -481,6 +472,23 @@ fn kind_of_decl(kind: DeclKind) -> CompletionKind {
     }
 }
 
+/// Returns where a declaration's names rank relative to the request file.
+pub(crate) fn origin_of_file(db: &RootDatabase, request: FileId, file: FileId) -> CompletionOrigin {
+    let Some(project) = db.project() else {
+        return CompletionOrigin::Workspace;
+    };
+    if file == request {
+        return CompletionOrigin::CurrentFile;
+    }
+    let Some(current) = project.package_of_file(request) else {
+        return CompletionOrigin::Workspace;
+    };
+    let Some(package) = project.package_of_file(file) else {
+        return CompletionOrigin::Workspace;
+    };
+    origin_of(db, current, package)
+}
+
 /// Returns where a package's names rank.
 pub(crate) fn origin_of(db: &RootDatabase, current: usize, package: usize) -> CompletionOrigin {
     let Some(project) = db.project() else {
@@ -498,19 +506,8 @@ pub(crate) fn origin_of(db: &RootDatabase, current: usize, package: usize) -> Co
     }
 }
 
-/// Returns where a file's package ranks.
-fn origin_of_file(db: &RootDatabase, current: usize, file: FileId) -> CompletionOrigin {
-    let Some(package) = db
-        .project()
-        .and_then(|project| project.package_of_file(file))
-    else {
-        return CompletionOrigin::Workspace;
-    };
-    origin_of(db, current, package)
-}
-
 /// Returns the module path a file belongs to.
-fn file_scope(db: &RootDatabase, file: FileId) -> Option<String> {
+pub(crate) fn file_scope(db: &RootDatabase, file: FileId) -> Option<String> {
     let project = db.project()?;
     let package = project.package_of_file(file)?;
     let facts = db.package_facts(package)?;

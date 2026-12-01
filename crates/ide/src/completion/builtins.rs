@@ -1,6 +1,6 @@
 //! The compiler's expression builtins.
 
-use crate::{CompletionInsert, CompletionKind, CompletionOrigin};
+use crate::{CompletionKind, CompletionOrigin};
 
 use super::CompletionOptions;
 use super::context::{Cursor, CursorContext};
@@ -79,18 +79,15 @@ const BUILTINS: &[Builtin] = &[
 /// Adds the builtin catalog in expression position.
 pub(crate) fn collect(
     cursor: &Cursor<'_>,
-    options: CompletionOptions,
+    _options: CompletionOptions,
     push: &mut impl FnMut(Candidate),
 ) {
     if !matches!(cursor.context, CursorContext::Expression(_)) {
         return;
     }
     for builtin in BUILTINS {
-        let insert = if options.snippets {
-            CompletionInsert::Snippet(format!("{}($0)", builtin.name))
-        } else {
-            CompletionInsert::Text(builtin.name.to_owned())
-        };
+        // The central call pass adds the argument snippet; a client without
+        // snippet support keeps the bare name.
         push(
             Candidate::new(
                 builtin.name,
@@ -98,7 +95,6 @@ pub(crate) fn collect(
                 Bucket::Builtin,
                 CompletionOrigin::Intrinsic,
             )
-            .with_insert(insert)
             .with_detail(builtin.signature)
             .with_scope("builtin"),
         );

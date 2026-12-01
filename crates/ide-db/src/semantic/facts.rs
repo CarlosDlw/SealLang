@@ -411,6 +411,7 @@ fn translate_scopes(
                     key,
                     kind: data.kind,
                     visibility: data.visibility,
+                    macro_kind: hir.macro_def(def).map(|definition| definition.kind),
                 };
                 translated.insert(namespace, name, declaration);
                 items.insert(key, declaration);

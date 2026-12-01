@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use seal_ast::MacroKind;
 use seal_def::{DefKind, Visibility};
 use seal_symbol::Symbol;
 use seal_vfs::FileId;
@@ -136,6 +137,8 @@ pub struct Declaration {
     pub kind: DefKind,
     /// Whether the declaration is private, internal, or public.
     pub visibility: Visibility,
+    /// The output position a declarative macro promises, when it is one.
+    pub macro_kind: Option<MacroKind>,
 }
 
 /// The declarations of one module, one table per namespace.
@@ -257,6 +260,7 @@ mod tests {
             },
             kind: DefKind::Function,
             visibility: Visibility::Private,
+            macro_kind: None,
         }
     }
 

@@ -1,0 +1,380 @@
+//! Auto-import candidates and their insertion edits (D-C9).
+//!
+//! The scan walks the loaded project packages, not a workspace index: the
+//! current package and the direct dependencies it may name by alias. A name
+//! already bound in scope never produces an edit. The chosen path is the
+//! shortest one, and the lexicographically smallest among equals.
+
+use std::collections::{BTreeMap, HashSet};
+
+use seal_ast::ItemKind;
+use seal_ide_db::{DefKind, Imported, ItemKey, Namespace, RootDatabase, Visibility};
+use seal_vfs::FileId;
+
+use crate::{
+    Cancellable, CancellationToken, CompletionKind, CompletionLabelDetail, CompletionOrigin,
+    CompletionTextEdit,
+};
+
+use super::CompletionOptions;
+use super::context::{Cursor, CursorContext};
+use super::ranking::{Bucket, Candidate};
+use super::scope::{kind_of, module_display, origin_of};
+
+/// The maximum number of exported names one auto-import scan visits.
+pub(crate) const AUTO_IMPORT_SCAN_LIMIT: usize = 10_000;
+
+/// Adds auto-import candidates for names that are not bound at the cursor.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect(
+    db: &RootDatabase,
+    file: FileId,
+    parse: &seal_ide_db::Parse,
+    text: &str,
+    cursor: &Cursor<'_>,
+    options: CompletionOptions,
+    bound: &HashSet<String>,
+    cancel: &CancellationToken,
+    push: &mut impl FnMut(Candidate),
+) -> Cancellable<()> {
+    if !options.auto_import || cursor.prefix.is_empty() {
+        return Ok(());
+    }
+    let wanted = match &cursor.context {
+        CursorContext::Expression(_) => Wanted {
+            values: true,
+            types: true,
+        },
+        CursorContext::Type(_) => Wanted {
+            values: false,
+            types: true,
+        },
+        _ => return Ok(()),
+    };
+    let Some(project) = db.project() else {
+        return Ok(());
+    };
+    let Some(current) = project.package_of_file(file) else {
+        return Ok(());
+    };
+    let Some(current_facts) = db.package_facts(current) else {
+        return Ok(());
+    };
+    let Some(current_module) = current_facts.file_module(file).cloned() else {
+        return Ok(());
+    };
+    let prelude_package = project.packages[current]
+        .prelude
+        .as_ref()
+        .map(|prelude| prelude.package);
+    let aliases: BTreeMap<usize, String> = project.packages[current]
+        .dependencies
+        .iter()
+        .filter(|dependency| Some(dependency.package) != prelude_package)
+        .map(|dependency| (dependency.package, dependency.alias.clone()))
+        .collect();
+    let insertion = insertion_edit(parse, text);
+
+    let mut chosen: BTreeMap<(String, CompletionKind), Chosen> = BTreeMap::new();
+    let mut visited = 0usize;
+    let mut scan = |package: usize,
+                    alias: Option<&str>,
+                    facts: &seal_ide_db::HeaderFacts,
+                    cancel: &CancellationToken|
+     -> Cancellable<()> {
+        for module in facts.modules() {
+            cancel.check()?;
+            let same_package = package == current;
+            if !same_package && !module.exposed {
+                continue;
+            }
+            let module_text = module_display(db, &module.path);
+            let import_module = match alias {
+                Some(alias) if module.path.is_root() => alias.to_owned(),
+                Some(alias) => format!("{alias}::{module_text}"),
+                None => module_text.clone(),
+            };
+            for export in facts.exports(&module.path) {
+                if visited >= AUTO_IMPORT_SCAN_LIMIT {
+                    return Ok(());
+                }
+                visited += 1;
+                if !reachable(
+                    export.visibility,
+                    same_package,
+                    same_package && current_module == module.path,
+                ) {
+                    continue;
+                }
+                let name = db.symbol_name(export.name).to_owned();
+                if bound.contains(&name) || name == "*" {
+                    continue;
+                }
+                match &export.target {
+                    Imported::Item { namespace, key } => {
+                        let Some(kind) = item_kind(db, *key) else {
+                            continue;
+                        };
+                        if !wanted.accepts(*namespace) {
+                            continue;
+                        }
+                        let import_path = format!("{import_module}::{name}");
+                        let candidate = Candidate::new(
+                            name.clone(),
+                            kind_of(kind),
+                            Bucket::AutoImport,
+                            origin_of_key(db, current, *key),
+                        )
+                        .with_key(seal_ide_db::DeclKey::from_item(*key))
+                        .with_label_detail(CompletionLabelDetail {
+                            detail: None,
+                            description: None,
+                        })
+                        .with_additional_edit(CompletionTextEdit {
+                            range: insertion.range,
+                            text: insertion.text(&import_path),
+                        })
+                        .with_scope(format!("auto-import:{import_path}"));
+                        let mut candidate = candidate;
+                        candidate.filter_text = import_path.clone();
+                        choose(&mut chosen, candidate, &import_path);
+                        if kind == DefKind::Enum && wanted.values {
+                            variants(
+                                db,
+                                *key,
+                                &name,
+                                &import_module,
+                                current,
+                                bound,
+                                &insertion,
+                                &mut chosen,
+                            );
+                        }
+                    }
+                    Imported::Variant { enum_key, variant } => {
+                        if !wanted.values {
+                            continue;
+                        }
+                        let enum_name = db.symbol_name(enum_key.name).to_owned();
+                        if bound.contains(&enum_name) {
+                            continue;
+                        }
+                        let Some(kind) = item_kind(db, *enum_key) else {
+                            continue;
+                        };
+                        if kind != DefKind::Enum {
+                            continue;
+                        }
+                        let name = db.symbol_name(*variant).to_owned();
+                        let import_path = format!("{import_module}::{name}");
+                        let candidate = Candidate::new(
+                            name.clone(),
+                            CompletionKind::Variant,
+                            Bucket::AutoImport,
+                            origin_of_key(db, current, *enum_key),
+                        )
+                        .with_insert(crate::CompletionInsert::Text(format!(
+                            "{enum_name}::{name}"
+                        )))
+                        .with_detail(format!("variant of {enum_name}"))
+                        .with_label_detail(CompletionLabelDetail {
+                            detail: None,
+                            description: None,
+                        })
+                        .with_additional_edit(CompletionTextEdit {
+                            range: insertion.range,
+                            text: insertion.text(&import_path),
+                        })
+                        .with_scope(format!("auto-import:{import_path}"));
+                        let mut candidate = candidate;
+                        candidate.filter_text = format!("{import_module}::{name}");
+                        choose(&mut chosen, candidate, &import_path);
+                    }
+                    Imported::Module(_) => {}
+                }
+            }
+        }
+        Ok(())
+    };
+
+    scan(current, None, &current_facts, cancel)?;
+    for (package, alias) in &aliases {
+        cancel.check()?;
+        let Some(facts) = db.package_facts(*package) else {
+            continue;
+        };
+        scan(*package, Some(alias), &facts, cancel)?;
+    }
+    for ((_, _), chosen) in chosen {
+        push(chosen.candidate);
+    }
+    cancel.check()?;
+    Ok(())
+}
+
+/// The namespaces one context accepts.
+#[derive(Clone, Copy)]
+struct Wanted {
+    values: bool,
+    types: bool,
+}
+
+impl Wanted {
+    fn accepts(self, namespace: Namespace) -> bool {
+        match namespace {
+            Namespace::Value => self.values,
+            Namespace::Type | Namespace::Trait | Namespace::Macro => self.types,
+        }
+    }
+}
+
+/// The best path seen for one `(name, kind)`.
+struct Chosen {
+    path_len: usize,
+    path: String,
+    candidate: Candidate,
+}
+
+/// Keeps the candidate with the shortest import path, then the smallest path.
+fn choose(
+    chosen: &mut BTreeMap<(String, CompletionKind), Chosen>,
+    candidate: Candidate,
+    path: &str,
+) {
+    let key = (candidate.label.clone(), candidate.kind);
+    let path_len = path.matches("::").count();
+    let replace = chosen.get(&key).is_none_or(|current| {
+        path_len < current.path_len
+            || (path_len == current.path_len && path < current.path.as_str())
+    });
+    if replace {
+        chosen.insert(
+            key,
+            Chosen {
+                path_len,
+                path: path.to_owned(),
+                candidate,
+            },
+        );
+    }
+}
+
+/// Adds the variants of an imported enum as auto-import candidates.
+#[allow(clippy::too_many_arguments)]
+fn variants(
+    db: &RootDatabase,
+    enum_key: ItemKey,
+    enum_name: &str,
+    import_module: &str,
+    current: usize,
+    bound: &HashSet<String>,
+    insertion: &Insertion,
+    chosen: &mut BTreeMap<(String, CompletionKind), Chosen>,
+) {
+    let key = seal_ide_db::DeclKey::from_item(enum_key);
+    let Some(names) = crate::hover::enum_variant_names(db, &key) else {
+        return;
+    };
+    for name in names {
+        if bound.contains(&name) {
+            continue;
+        }
+        let variant_key = crate::hover::variant_key_in(db, &key, &name);
+        let import_path = format!("{import_module}::{name}");
+        let mut candidate = Candidate::new(
+            name.clone(),
+            CompletionKind::Variant,
+            Bucket::AutoImport,
+            origin_of_key(db, current, enum_key),
+        )
+        .with_insert(crate::CompletionInsert::Text(format!(
+            "{enum_name}::{name}"
+        )))
+        .with_detail(format!("variant of {enum_name}"))
+        .with_label_detail(CompletionLabelDetail {
+            detail: None,
+            description: None,
+        })
+        .with_additional_edit(CompletionTextEdit {
+            range: insertion.range,
+            text: insertion.text(&import_path),
+        })
+        .with_scope(format!("auto-import:{import_path}"));
+        if let Some(variant_key) = variant_key {
+            candidate = candidate.with_key(variant_key);
+        }
+        candidate.filter_text = format!("{import_module}::{name}");
+        choose(chosen, candidate, &import_path);
+    }
+}
+
+/// Returns the kind of an item from the facts of the package that owns it.
+fn item_kind(db: &RootDatabase, key: ItemKey) -> Option<DefKind> {
+    let package = db.project()?.package_of_file(key.file)?;
+    let facts = db.package_facts(package)?;
+    facts.declaration(key).map(|declaration| declaration.kind)
+}
+
+/// Returns where an item's package ranks.
+fn origin_of_key(db: &RootDatabase, current: usize, key: ItemKey) -> CompletionOrigin {
+    db.project()
+        .and_then(|project| project.package_of_file(key.file))
+        .map_or(CompletionOrigin::Workspace, |package| {
+            origin_of(db, current, package)
+        })
+}
+
+/// Returns whether a name with `visibility` is reachable from the cursor.
+fn reachable(visibility: Visibility, same_package: bool, same_module: bool) -> bool {
+    match visibility {
+        Visibility::Public => true,
+        Visibility::Internal => same_package,
+        Visibility::Private => same_package && same_module,
+    }
+}
+
+/// Where an import is inserted, and how.
+#[derive(Clone, Debug)]
+struct Insertion {
+    range: seal_vfs::TextRange,
+    newline: &'static str,
+    after: bool,
+}
+
+impl Insertion {
+    /// Returns the edit text for one import path.
+    fn text(&self, path: &str) -> String {
+        if self.after {
+            format!("{}use {path};", self.newline)
+        } else {
+            format!("use {path};{}", self.newline)
+        }
+    }
+}
+
+/// Computes the insertion slot after the last import or module declaration.
+fn insertion_edit(parse: &seal_ide_db::Parse, text: &str) -> Insertion {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut last_use = None;
+    let mut module = None;
+    for id in parse.ast.program().items() {
+        let item = parse.ast.item(*id);
+        match &item.kind {
+            ItemKind::Use(_) => last_use = Some(item.span.hi().to_u32()),
+            ItemKind::Module(_) => module = Some(item.span.hi().to_u32()),
+            _ => {}
+        }
+    }
+    if let Some(position) = last_use.or(module) {
+        return Insertion {
+            range: seal_vfs::TextRange::new(position, position),
+            newline,
+            after: true,
+        };
+    }
+    Insertion {
+        range: seal_vfs::TextRange::new(0, 0),
+        newline,
+        after: false,
+    }
+}

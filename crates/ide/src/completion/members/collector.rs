@@ -12,7 +12,8 @@ use crate::{
 
 use super::super::CompletionOptions;
 use super::super::context::{PathWanted, StructFieldContext};
-use super::super::ranking::{Bucket, Candidate};
+use super::super::ranking::{Bucket, Candidate, escape_snippet};
+use super::super::scope::origin_of_file;
 use super::details::{
     intrinsic_signature, method_owner, substitute_text, substitution_map, tuple_elements,
 };
@@ -443,7 +444,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             .map(|ty| substitute_text(ty, map, &member.generics))
             .unwrap_or_else(|| "()".to_owned());
         let insert = if literal && self.options.snippets {
-            CompletionInsert::Snippet(format!("{}: $0", member.name))
+            CompletionInsert::Snippet(format!("{}: $0", escape_snippet(&member.name)))
         } else {
             CompletionInsert::Text(member.name.clone())
         };
@@ -451,13 +452,15 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             Some(variant) => format!("field of {owner}::{variant}"),
             None => format!("field of {owner}"),
         };
+        let origin = origin_of_file(self.db, self.file, member.key.file);
         self.push_candidate(
             Candidate::new(
                 member.name.clone(),
                 CompletionKind::Field,
                 Bucket::Field,
-                CompletionOrigin::CurrentFile,
+                origin,
             )
+            .with_key(member.key)
             .with_insert(insert)
             .with_detail(format!("{}: {ty}", member.name))
             .with_label_detail(CompletionLabelDetail {
@@ -489,13 +492,15 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             .map(|signature| substitute_text(signature, map, &member.generics))
             .unwrap_or_else(|| format!("func {}", member.name));
         let description = format!("method of {owner}");
+        let origin = origin_of_file(self.db, self.file, member.key.file);
         self.push_candidate(
             Candidate::new(
                 member.name.clone(),
                 CompletionKind::Method,
                 Bucket::Method,
-                CompletionOrigin::CurrentFile,
+                origin,
             )
+            .with_key(member.key)
             .with_detail(signature)
             .with_label_detail(CompletionLabelDetail {
                 detail: None,
@@ -530,8 +535,9 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             member.name.clone(),
             CompletionKind::Function,
             Bucket::Associated,
-            CompletionOrigin::CurrentFile,
+            origin_of_file(self.db, self.file, member.key.file),
         )
+        .with_key(member.key)
         .with_detail(signature)
         .with_label_detail(CompletionLabelDetail {
             detail: None,
@@ -560,8 +566,9 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             member.name.clone(),
             CompletionKind::TypeAlias,
             Bucket::Associated,
-            CompletionOrigin::CurrentFile,
+            origin_of_file(self.db, self.file, member.key.file),
         )
+        .with_key(member.key)
         .with_detail(member.name.clone())
         .with_label_detail(CompletionLabelDetail {
             detail: None,
@@ -589,8 +596,9 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             member.name.clone(),
             CompletionKind::Variant,
             Bucket::Variant,
-            CompletionOrigin::CurrentFile,
+            origin_of_file(self.db, self.file, member.key.file),
         )
+        .with_key(member.key)
         .with_detail(format!("variant of {owner}"))
         .with_label_detail(CompletionLabelDetail {
             detail: None,
