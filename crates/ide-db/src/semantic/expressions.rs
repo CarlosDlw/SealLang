@@ -16,8 +16,8 @@ use seal_vfs::{FileId, TextRange};
 use super::declaration::DeclKey;
 use super::facts::SpanFiles;
 use super::snapshot::{
-    DeclarationKeys, LayoutFacts, display_ty, hir_display_name, layout_of_ty, nominal_ty_key,
-    span_range,
+    DeclarationKeys, LayoutFacts, SignatureFacts, display_ty, hir_display_name, layout_of_ty,
+    nominal_ty_key, span_range, value_callable,
 };
 
 /// The closed category of an expression or expression-like statement.
@@ -180,6 +180,9 @@ pub struct ExpressionFacts {
     pub ty: Option<String>,
     /// The nominal identity of `ty` after references and raw pointers.
     pub ty_key: Option<DeclKey>,
+    /// The signature of a callable value: a closure literal, or any expression
+    /// whose type is a function pointer, such as a field or a call result.
+    pub callable: Option<SignatureFacts>,
     /// What the expression is.
     pub category: ExpressionCategory,
     /// The source type of a cast, when it was checked.
@@ -245,6 +248,7 @@ pub(crate) fn collect(
                 range: span_range(expr.span),
                 ty,
                 ty_key: checked.and_then(|ty| nominal_ty_key(hir, keys, ty)),
+                callable: checked.and_then(|ty| value_callable(hir, results, ty, interner)),
                 category,
                 cast_from,
                 literal,
@@ -260,6 +264,7 @@ pub(crate) fn collect(
                 range: span_range(stmt.span),
                 ty: None,
                 ty_key: None,
+                callable: None,
                 category: ExpressionCategory::Return,
                 cast_from: None,
                 literal: None,

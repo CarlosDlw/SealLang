@@ -51,8 +51,8 @@ pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind};
 pub use snapshot::{
     CallExpansionFacts, CallFacts, DeprecationFacts, Dispatch, ExpansionFacts, FieldFacts,
     FileSemantics, GenericArgumentFacts, ItemFacts, LayoutFacts, MemberFacts, MemberParamFacts,
-    MethodFacts, Origin, PackageSemantics, RenderedSignature, ReturnFacts, ReturnKind,
-    SemanticSnapshot, SignatureFacts, SignatureParameterFacts, VariantFacts,
+    MethodFacts, Origin, PackageSemantics, ParameterBrackets, RenderedSignature, ReturnFacts,
+    ReturnKind, SemanticSnapshot, SignatureFacts, SignatureParameterFacts, VariantFacts,
 };
 pub(crate) use snapshot::{file_semantics_query, package_semantics_query};
 

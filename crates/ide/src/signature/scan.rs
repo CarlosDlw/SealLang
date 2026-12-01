@@ -154,14 +154,23 @@ fn call_at(lexed: &Lexed, ast: Option<&Ast>, index: usize) -> Option<CallSite> {
             callee: path_start(lexed, previous),
             receiver: receiver_of(lexed, ast, previous),
         }),
-        TokenKind::RParen | TokenKind::RBracket => Some(CallSite {
-            open_index: index,
-            open: open.start,
-            name_index: previous,
-            name: range_of(lexed, previous),
-            callee: range_of(lexed, previous),
-            receiver: None,
-        }),
+        // A closing bracket makes the callee an expression, not a name: the
+        // whole group is what the call applies to, so the range covers it. The
+        // candidate layer resolves the expression inside.
+        TokenKind::RParen | TokenKind::RBracket => {
+            let start = matching_open(lexed, previous, tokens[previous].kind)?;
+            Some(CallSite {
+                open_index: index,
+                open: open.start,
+                name_index: previous,
+                name: range_of(lexed, previous),
+                callee: TextRange::new(
+                    tokens[start].span.lo().to_u32(),
+                    tokens[previous].span.hi().to_u32(),
+                ),
+                receiver: None,
+            })
+        }
         TokenKind::Gt | TokenKind::Shr => turbofish_call(lexed, ast, index, open),
         _ => None,
     }
@@ -211,6 +220,33 @@ fn turbofish_call(
         callee: path_start(lexed, name_index),
         receiver: receiver_of(lexed, ast, name_index),
     })
+}
+
+/// Returns the index of the bracket that opens the group `close` ends.
+///
+/// The scan already knows every bracket before the caret balances on broken
+/// input only in the tolerant sense: an unmatched closer is ignored, and a
+/// group that never closes yields no callee expression.
+fn matching_open(lexed: &Lexed, close: usize, kind: TokenKind) -> Option<usize> {
+    let (open, closed) = match kind {
+        TokenKind::RParen => (TokenKind::LParen, TokenKind::RParen),
+        _ => (TokenKind::LBracket, TokenKind::RBracket),
+    };
+    let mut depth = 0usize;
+    let mut cursor = close;
+    while cursor > 0 {
+        cursor -= 1;
+        let kind = lexed.tokens[cursor].kind;
+        if kind == closed {
+            depth += 1;
+        } else if kind == open {
+            if depth == 0 {
+                return Some(cursor);
+            }
+            depth -= 1;
+        }
+    }
+    None
 }
 
 /// Returns the receiver expression of `receiver.name(`, if the dot is there.
@@ -356,6 +392,16 @@ mod tests {
             scan_of("func main() {\n  add::<Vec<i32>>(<|>)\n}\n").expect("the call is found");
         assert_eq!(site.name.start, 16);
         assert_eq!(site.name.end, 19);
+    }
+
+    #[test]
+    fn a_parenthesized_callee_covers_its_group() {
+        let site = scan_of("func main() {\n  (|| 1)(<|>)\n}\n").expect("the call is found");
+        assert_eq!(site.callee.start, 16);
+        assert_eq!(site.callee.end, 22);
+        let site = scan_of("func main() {\n  (handlers[0])(<|>)\n}\n").expect("the call is found");
+        assert_eq!(site.callee.start, 16);
+        assert_eq!(site.callee.end, 29);
     }
 
     #[test]

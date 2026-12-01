@@ -621,6 +621,24 @@ func main() {
 }
 
 #[test]
+fn a_primitive_receiver_without_the_method_answers_nothing() {
+    let signature = help(
+        r#"struct List { len: i32 }
+
+impl List {
+    func push(self: *List, value: i32) {}
+}
+
+func main() {
+    let mut values: [i32; 2] = [1, 2];
+    values.push(<|>1);
+}
+"#,
+    );
+    assert!(signature.is_none(), "{signature:?}");
+}
+
+#[test]
 fn a_non_callable_local_shadows_the_module_function() {
     let signature = help(
         r#"func add(left: i32) -> i32 { left }
@@ -692,6 +710,142 @@ func main() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn a_builtin_shows_its_named_parameters() {
+    let help = help(
+        r#"func main() {
+    assert(<|>true);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["assert(condition: bool)"]);
+    let parameters: Vec<&str> = help.signatures[0]
+        .parameters
+        .iter()
+        .map(|parameter| parameter.label.as_str())
+        .collect();
+    assert_eq!(parameters, vec!["condition: bool"]);
+    assert_eq!(help.active_parameter, Some(0));
+    assert_eq!(help.signatures[0].origin, seal_ide::Origin::Intrinsic);
+}
+
+#[test]
+fn a_builtin_without_parameters_has_no_active_parameter() {
+    let help = help(
+        r#"func main() -> usize {
+    size_of::<i32>(<|>)
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["size_of<T>() -> usize"]);
+    assert!(help.signatures[0].parameters.is_empty());
+    assert_eq!(help.active_parameter, None);
+}
+
+#[test]
+fn an_intrinsic_method_shows_its_parameter_types() {
+    let help = help(
+        r#"func main() {
+    let mut values: [i32; 2] = [1, 2];
+    values.swap(<|>0, 1);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["func swap(usize, usize)"]);
+    let parameters: Vec<&str> = help.signatures[0]
+        .parameters
+        .iter()
+        .map(|parameter| parameter.label.as_str())
+        .collect();
+    assert_eq!(parameters, vec!["usize", "usize"]);
+    assert_eq!(help.active_parameter, Some(0));
+    assert_eq!(help.signatures[0].origin, seal_ide::Origin::Intrinsic);
+}
+
+#[test]
+fn a_function_pointer_local_shows_its_signature() {
+    let help = help(
+        r#"func add(a: i32, b: i32) -> i32 { a + b }
+
+func main() {
+    let sum: func(i32, i32) -> i32 = add;
+    sum(<|>1, 2);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["func(i32, i32) -> i32"]);
+    let parameters: Vec<&str> = help.signatures[0]
+        .parameters
+        .iter()
+        .map(|parameter| parameter.label.as_str())
+        .collect();
+    assert_eq!(parameters, vec!["i32", "i32"]);
+    assert_eq!(help.active_parameter, Some(0));
+}
+
+#[test]
+fn an_unsafe_function_pointer_keeps_unsafe_in_the_label() {
+    let help = help(
+        r#"unsafe func bump(value: i32) -> i32 { value }
+
+func main() -> i32 {
+    let callback: unsafe func(i32) -> i32 = bump;
+    unsafe { callback(<|>1) }
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["unsafe func(i32) -> i32"]);
+    assert_eq!(help.signatures[0].parameters.len(), 1);
+}
+
+#[test]
+fn a_closure_local_shows_its_parameters_and_return() {
+    let help = help(
+        r#"func main() -> i32 {
+    let base = 10;
+    let by_ref = |value: i32| value + base;
+    by_ref(<|>5)
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["|value: i32| -> i32"]);
+    let parameter = &help.signatures[0].parameters[0];
+    assert_eq!(parameter.label, "value: i32");
+    assert_eq!(help.active_parameter, Some(0));
+}
+
+#[test]
+fn a_closure_literal_can_be_called_and_shows_its_parameters() {
+    let help = help(
+        r#"func main() -> i32 {
+    let base = 10;
+    (|value: i32| value + base)(<|>5)
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["|value: i32| -> i32"]);
+    assert_eq!(help.signatures[0].parameters.len(), 1);
+}
+
+#[test]
+fn a_callable_local_without_a_signature_answers_null() {
+    let signature = help(
+        r#"func main() {
+    let broken = missing_function();
+    broken(<|>1);
+}
+"#,
+    );
+    assert!(signature.is_none(), "{signature:?}");
 }
 
 #[test]

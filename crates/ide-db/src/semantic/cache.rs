@@ -407,6 +407,7 @@ fn local_size(local: &LocalFacts) -> usize {
         + local.name.capacity()
         + local.scope.capacity()
         + local.ty.as_ref().map_or(0, String::capacity)
+        + local.callable.as_ref().map_or(0, callable_size)
         + local.declared_ty.as_ref().map_or(0, String::capacity)
         + local.uses.capacity() * std::mem::size_of::<TextRange>()
 }
@@ -414,6 +415,7 @@ fn local_size(local: &LocalFacts) -> usize {
 fn expression_size(expression: &ExpressionFacts) -> usize {
     std::mem::size_of::<ExpressionFacts>()
         + expression.ty.as_ref().map_or(0, String::capacity)
+        + expression.callable.as_ref().map_or(0, callable_size)
         + expression.cast_from.as_ref().map_or(0, String::capacity)
         + expression.literal.as_ref().map_or(0, String::capacity)
         + expression.operation.as_ref().map_or(0, String::capacity)

@@ -181,7 +181,32 @@ pub struct MemberParamFacts {
     pub ty: String,
 }
 
-/// The structured signature of one callable declaration.
+/// The brackets a callable's parameter list is written with.
+///
+/// A function, a method, and a function pointer write `( ... )`; a closure
+/// writes `| ... |`. Keeping the form with the facts lets a label mirror the
+/// source spelling of the value instead of claiming a closure is a function
+/// pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParameterBrackets {
+    /// `func name(a: i32)` and `func(a: i32)`.
+    #[default]
+    Parentheses,
+    /// `|a: i32|`.
+    Pipes,
+}
+
+impl ParameterBrackets {
+    /// Returns the opening and closing characters.
+    const fn delimiters(self) -> (char, char) {
+        match self {
+            Self::Parentheses => ('(', ')'),
+            Self::Pipes => ('|', '|'),
+        }
+    }
+}
+
+/// The structured signature of one callable declaration or value.
 ///
 /// The parts are kept apart so a consumer can render the declaration form
 /// (receiver included) and the call-site form (receiver omitted, written names
@@ -189,8 +214,11 @@ pub struct MemberParamFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignatureFacts {
     /// Everything before the parameter list: visibility, modifiers, `func`,
-    /// the name, and the generic parameters with their bounds.
+    /// the name, and the generic parameters with their bounds. A closure has
+    /// no header: its parameter list starts the signature.
     pub header: String,
+    /// The brackets around the parameter list.
+    pub brackets: ParameterBrackets,
     /// Parameters in declaration order, the receiver first.
     pub parameters: Vec<SignatureParameterFacts>,
     /// The rendered return type, or `None` when it is unit.
@@ -230,9 +258,10 @@ impl SignatureFacts {
     }
 
     fn render(&self, omit_receiver: bool, names: Option<&[Option<String>]>) -> RenderedSignature {
+        let (open, close) = self.brackets.delimiters();
         let mut text = String::with_capacity(self.header.len() + 2);
         text.push_str(&self.header);
-        text.push('(');
+        text.push(open);
         let mut parameters = Vec::with_capacity(self.parameters.len());
         let mut first = true;
         for (index, parameter) in self.parameters.iter().enumerate() {
@@ -250,11 +279,16 @@ impl SignatureFacts {
                 .or(parameter.name.as_deref());
             if parameter.receiver {
                 text.push_str("self: ");
-            } else {
-                // The stand-in keeps the stored signature byte-identical for a
-                // declaration whose body does not carry the names.
-                text.push_str(name.unwrap_or("self"));
+            } else if let Some(name) = name {
+                text.push_str(name);
                 text.push_str(": ");
+            } else if !omit_receiver {
+                // The stand-in keeps the stored signature byte-identical for a
+                // declaration whose body does not carry the names. The
+                // call-site form has no name to stand in for and renders the
+                // type alone, which is how an intrinsic, a builtin, and a
+                // function pointer are written.
+                text.push_str("self: ");
             }
             text.push_str(&parameter.ty);
             parameters.push(TextRange::new(
@@ -262,7 +296,7 @@ impl SignatureFacts {
                 u32::try_from(text.len()).unwrap_or(u32::MAX),
             ));
         }
-        text.push(')');
+        text.push(close);
         if let Some(return_ty) = &self.return_ty {
             text.push_str(" -> ");
             text.push_str(return_ty);
@@ -1484,16 +1518,99 @@ fn callable_facts(
             receiver: index == 0 && has_receiver,
         });
     }
-    let return_ty = display(interner, ctxt, signature.ret);
     Some(SignatureFacts {
         header: format!("{prefix}func {name}{generic_suffix}"),
+        brackets: ParameterBrackets::Parentheses,
         parameters,
-        return_ty: if return_ty == "()" {
-            None
-        } else {
-            Some(return_ty)
-        },
+        return_ty: return_type(display(interner, ctxt, signature.ret)),
     })
+}
+
+/// Returns the structured signature of a callable value of type `ty`.
+///
+/// A callable value is either a function pointer or a closure. Neither has a
+/// declaration to read, so the checked type carries the parameters and the
+/// result; a closure additionally keeps its parameter names in its body.
+/// Returns `None` for every other type, which is what keeps a value local and
+/// an ordinary expression from claiming a signature.
+pub(super) fn value_callable(
+    hir: &Hir,
+    results: &TypeckResults,
+    ty: TyId,
+    interner: &Interner,
+) -> Option<SignatureFacts> {
+    let ctxt = hir.ty_ctxt();
+    match ctxt.kind(ty) {
+        TyKind::FnPtr(_) => fn_pointer_callable(ctxt, interner, ty),
+        TyKind::Adt { adt, .. } => {
+            let adt = ctxt.adt(adt);
+            if !adt.is_closure() {
+                return None;
+            }
+            closure_callable(hir, results, adt.def, interner)
+        }
+        _ => None,
+    }
+}
+
+/// Returns the signature a Seal function pointer type spells.
+fn fn_pointer_callable(ctxt: &TyCtxt, interner: &Interner, ty: TyId) -> Option<SignatureFacts> {
+    let definition = ctxt.fn_ptr_parts(ty)?;
+    let parameters = definition
+        .params
+        .iter()
+        .map(|ty| SignatureParameterFacts {
+            name: None,
+            ty: display(interner, ctxt, *ty),
+            receiver: false,
+        })
+        .collect();
+    Some(SignatureFacts {
+        // `unsafe` is part of the type, so it stays in the label.
+        header: if definition.is_unsafe {
+            "unsafe func".to_owned()
+        } else {
+            "func".to_owned()
+        },
+        brackets: ParameterBrackets::Parentheses,
+        parameters,
+        return_ty: return_type(display(interner, ctxt, definition.ret)),
+    })
+}
+
+/// Returns the signature of a closure, written as the closure itself is.
+fn closure_callable(
+    hir: &Hir,
+    results: &TypeckResults,
+    def: DefId,
+    interner: &Interner,
+) -> Option<SignatureFacts> {
+    let signature = results.signature(def)?;
+    let ctxt = hir.ty_ctxt();
+    let body = hir.body_of(def);
+    let parameters = signature
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| SignatureParameterFacts {
+            name: body
+                .and_then(|body| body.params.get(index))
+                .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name)),
+            ty: display(interner, ctxt, *ty),
+            receiver: false,
+        })
+        .collect();
+    Some(SignatureFacts {
+        header: String::new(),
+        brackets: ParameterBrackets::Pipes,
+        parameters,
+        return_ty: return_type(display(interner, ctxt, signature.ret)),
+    })
+}
+
+/// Returns the rendered return type, or `None` when it is unit.
+fn return_type(text: String) -> Option<String> {
+    (text != "()").then_some(text)
 }
 
 /// Returns the structured signature of `def`, using its own kind for the
@@ -2184,7 +2301,7 @@ pub(super) fn span_range(span: seal_span::Span) -> TextRange {
 
 #[cfg(test)]
 mod tests {
-    use super::{SignatureFacts, SignatureParameterFacts};
+    use super::{ParameterBrackets, SignatureFacts, SignatureParameterFacts};
 
     fn parameter(name: Option<&str>, ty: &str) -> SignatureParameterFacts {
         SignatureParameterFacts {
@@ -2215,6 +2332,7 @@ mod tests {
     fn a_callable_signature_text_is_its_declaration_text() {
         let facts = SignatureFacts {
             header: "public func join".to_owned(),
+            brackets: ParameterBrackets::Parentheses,
             parameters: vec![
                 parameter(Some("left"), "i32"),
                 parameter(Some("right"), "i32"),
@@ -2236,6 +2354,7 @@ mod tests {
     fn a_member_callable_keeps_the_receiver_parameter() {
         let facts = SignatureFacts {
             header: "func move_to".to_owned(),
+            brackets: ParameterBrackets::Parentheses,
             parameters: vec![receiver("*Point"), parameter(Some("x"), "i32")],
             return_ty: None,
         };
@@ -2253,6 +2372,7 @@ mod tests {
     fn call_site_omits_the_receiver_and_shifts_parameter_ranges() {
         let facts = SignatureFacts {
             header: "func move_to".to_owned(),
+            brackets: ParameterBrackets::Parentheses,
             parameters: vec![receiver("*Point"), parameter(Some("x"), "i32")],
             return_ty: None,
         };
@@ -2270,6 +2390,7 @@ mod tests {
     fn a_written_name_replaces_the_declaration_name() {
         let facts = SignatureFacts {
             header: "func scale".to_owned(),
+            brackets: ParameterBrackets::Parentheses,
             parameters: vec![parameter(None, "i32")],
             return_ty: None,
         };
@@ -2282,6 +2403,7 @@ mod tests {
     fn a_unit_return_type_is_omitted() {
         let facts = SignatureFacts {
             header: "func run".to_owned(),
+            brackets: ParameterBrackets::Parentheses,
             parameters: Vec::new(),
             return_ty: None,
         };
@@ -2292,6 +2414,7 @@ mod tests {
     fn a_generic_header_is_part_of_the_label() {
         let facts = SignatureFacts {
             header: "public func map<T: Draw>".to_owned(),
+            brackets: ParameterBrackets::Parentheses,
             parameters: vec![parameter(Some("value"), "T")],
             return_ty: Some("T".to_owned()),
         };
@@ -2302,15 +2425,55 @@ mod tests {
     }
 
     #[test]
-    fn a_bodyless_declaration_keeps_the_stand_in_name_in_its_signature() {
+    fn a_call_site_without_a_name_renders_the_type_alone() {
         let facts = SignatureFacts {
-            header: "func area".to_owned(),
-            parameters: vec![parameter(None, "i32"), parameter(None, "i32")],
+            header: "func scale".to_owned(),
+            brackets: ParameterBrackets::Parentheses,
+            parameters: vec![parameter(None, "i32")],
             return_ty: Some("i32".to_owned()),
         };
+        assert_eq!(facts.declaration().text, "func scale(self: i32) -> i32");
+        let rendered = facts.call_site(&[]);
+        assert_eq!(rendered.text, "func scale(i32) -> i32");
+        let range = rendered.parameters[0];
         assert_eq!(
-            facts.declaration().text,
-            "func area(self: i32, self: i32) -> i32"
+            &rendered.text[range.start as usize..range.end as usize],
+            "i32"
         );
+    }
+
+    #[test]
+    fn a_closure_signature_uses_pipes() {
+        let facts = SignatureFacts {
+            header: String::new(),
+            brackets: ParameterBrackets::Pipes,
+            parameters: vec![parameter(Some("value"), "i32")],
+            return_ty: Some("i32".to_owned()),
+        };
+        let rendered = facts.call_site(&[]);
+        assert_eq!(rendered.text, "|value: i32| -> i32");
+        let range = rendered.parameters[0];
+        assert_eq!(
+            &rendered.text[range.start as usize..range.end as usize],
+            "value: i32"
+        );
+    }
+
+    #[test]
+    fn a_function_pointer_parameter_range_covers_its_type() {
+        let facts = SignatureFacts {
+            header: "unsafe func".to_owned(),
+            brackets: ParameterBrackets::Parentheses,
+            parameters: vec![parameter(None, "i32"), parameter(None, "func(i32) -> i32")],
+            return_ty: None,
+        };
+        let rendered = facts.call_site(&[]);
+        assert_eq!(rendered.text, "unsafe func(i32, func(i32) -> i32)");
+        let labels: Vec<&str> = rendered
+            .parameters
+            .iter()
+            .map(|range| &rendered.text[range.start as usize..range.end as usize])
+            .collect();
+        assert_eq!(labels, vec!["i32", "func(i32) -> i32"]);
     }
 }

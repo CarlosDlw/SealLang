@@ -13,7 +13,7 @@ use seal_ide_db::{DeclKey, DefKind, ItemFacts, MemberKind, Namespace, RootDataba
 use seal_vfs::{FileId, TextRange};
 
 use super::details::{
-    method_owner, return_name, substitute_text, substitution_map, tuple_elements,
+    intrinsic_return, method_owner, substitute_text, substitution_map, tuple_elements,
 };
 use super::resolve::{
     TypeInfo, item_facts, resolve_named_item, resolve_type_key, resolved_item_facts,
@@ -359,7 +359,7 @@ fn member_return(db: &RootDatabase, file: FileId, info: &TypeInfo, name: &str) -
     let display = info.display.trim();
     let owner = method_owner(display)?;
     let (_, method) = seal_methods::methods_of(owner).find(|(_, method)| method.name == name)?;
-    TypeInfo::new(db, file, &return_name(method.ret, display))
+    TypeInfo::new(db, file, &intrinsic_return(method.ret, display))
 }
 
 /// Resolves a field read's type on a resolved receiver.

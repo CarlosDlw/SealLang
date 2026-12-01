@@ -1,80 +1,14 @@
-//! The compiler's expression builtins.
+//! The compiler's expression builtins in completion.
+//!
+//! The catalog itself lives in [`crate::builtins`], because signature help
+//! renders the same entries; this module only decides where completion offers
+//! them and what an item looks like.
 
 use crate::{CompletionKind, CompletionOrigin};
 
 use super::CompletionOptions;
 use super::context::{Cursor, CursorContext};
 use super::ranking::{Bucket, Candidate};
-
-/// One builtin and its documentation-shaped signature.
-struct Builtin {
-    name: &'static str,
-    signature: &'static str,
-}
-
-/// Every builtin offered in expression position.
-const BUILTINS: &[Builtin] = &[
-    Builtin {
-        name: "len",
-        signature: "len(value: T) -> usize",
-    },
-    Builtin {
-        name: "drop",
-        signature: "drop(value: T)",
-    },
-    Builtin {
-        name: "assert",
-        signature: "assert(condition: bool)",
-    },
-    Builtin {
-        name: "assert_eq",
-        signature: "assert_eq(left: T, right: T)",
-    },
-    Builtin {
-        name: "assert_ne",
-        signature: "assert_ne(left: T, right: T)",
-    },
-    Builtin {
-        name: "panic",
-        signature: "panic(message: *raw u8)",
-    },
-    Builtin {
-        name: "exit",
-        signature: "exit(code: i32)",
-    },
-    Builtin {
-        name: "type_name",
-        signature: "type_name<T>() -> *raw u8",
-    },
-    Builtin {
-        name: "type_of",
-        signature: "type_of(value: T) -> TypeId",
-    },
-    Builtin {
-        name: "size_of",
-        signature: "size_of<T>() -> usize",
-    },
-    Builtin {
-        name: "align_of",
-        signature: "align_of<T>() -> usize",
-    },
-    Builtin {
-        name: "size_of_val",
-        signature: "size_of_val(value: T) -> usize",
-    },
-    Builtin {
-        name: "align_of_val",
-        signature: "align_of_val(value: T) -> usize",
-    },
-    Builtin {
-        name: "needs_drop",
-        signature: "needs_drop<T>() -> bool",
-    },
-    Builtin {
-        name: "offset_of",
-        signature: "offset_of<T>(field: *raw u8) -> usize",
-    },
-];
 
 /// Adds the builtin catalog in expression position.
 pub(crate) fn collect(
@@ -85,7 +19,7 @@ pub(crate) fn collect(
     if !matches!(cursor.context, CursorContext::Expression(_)) {
         return;
     }
-    for builtin in BUILTINS {
+    for builtin in crate::builtins::BUILTINS {
         // The central call pass adds the argument snippet; a client without
         // snippet support keeps the bare name.
         push(

@@ -9,10 +9,13 @@
 //! rather than one guess, and a callee that no tier can resolve produces no
 //! candidate, so the feature answers `null`.
 
+use std::cmp::Reverse;
+
 use seal_ide_db::{
     DeclKey, MemberFacts, MemberKind, Namespace, Origin as DbOrigin, PackageSemantics,
-    RootDatabase, SignatureFacts,
+    ParameterBrackets, RootDatabase, SignatureFacts, SignatureParameterFacts,
 };
+use seal_methods::{MethodDef, MethodOwner};
 use seal_vfs::{FileId, TextRange};
 
 use crate::completion::{self, members};
@@ -58,6 +61,27 @@ impl Candidate {
             body: Body::Semantic(signature),
             origin,
             documentation_key: Some(key),
+            arity,
+            exact,
+        }
+    }
+
+    /// Builds a candidate for a callable value or a language catalog entry.
+    ///
+    /// A function pointer, a closure, an intrinsic method, and a builtin name
+    /// no declaration, so there is no key to deduplicate on and no
+    /// documentation to attach.
+    fn value(signature: SignatureFacts, origin: Origin, exact: bool) -> Self {
+        let arity = signature
+            .parameters
+            .iter()
+            .filter(|parameter| !parameter.receiver)
+            .count();
+        Self {
+            key: None,
+            body: Body::Semantic(signature),
+            origin,
+            documentation_key: None,
             arity,
             exact,
         }
@@ -153,10 +177,12 @@ fn receiver_candidates(
     if let Some(receiver) = site.receiver {
         if let Some(parse) = db.parse(file) {
             if let Some(info) = members::receiver_info(db, file, text, receiver) {
-                // A receiver with no nominal identity is an unresolved type
-                // parameter or a primitive; phase 4 adds the intrinsic catalog
-                // for the latter, so only the former reaches the name search.
-                unknown = info.key.is_none();
+                // A receiver with no nominal identity and no primitive family
+                // is an unresolved type parameter: only that case reaches the
+                // name search. A primitive's type is known, so its methods are
+                // exactly the impl blocks, the intrinsics, and nothing else.
+                let primitive = members::method_owner(&info.display).is_some();
+                unknown = info.key.is_none() && !primitive;
                 let found = members::receiver_members_named(
                     db, file, &parse, text, offset, &info, name, cancel,
                 )?;
@@ -166,6 +192,7 @@ fn receiver_candidates(
                         candidates.push(candidate);
                     }
                 }
+                candidates.extend(intrinsic_candidates(&info.display, name));
             }
         }
     }
@@ -216,7 +243,7 @@ fn named_members(db: &RootDatabase, file: FileId, name: &str) -> Vec<Candidate> 
     candidates
 }
 
-/// Returns the candidates a free or module-qualified callee names.
+/// Returns the candidates a written callee names.
 fn path_candidates(
     db: &RootDatabase,
     file: FileId,
@@ -224,6 +251,9 @@ fn path_candidates(
     site: &CallSite,
     offset: u32,
 ) -> Vec<Candidate> {
+    if let Some(candidate) = expression_callee(db, file, text, site) {
+        return vec![candidate];
+    }
     let name = slice(text, site.name);
     if name.is_empty() {
         return Vec::new();
@@ -232,17 +262,122 @@ fn path_candidates(
     // even when the local is not callable: the call means the local.
     if site.callee == site.name {
         if let Some(bindings) = members::visible_bindings(db, file, text, offset) {
-            if bindings.iter().any(|binding| binding.name == name) {
-                return Vec::new();
+            if let Some(binding) = bindings.iter().find(|binding| binding.name == name) {
+                return binding_candidate(db, file, name, binding.declaration_start)
+                    .into_iter()
+                    .collect();
             }
         }
     }
     let callee = slice(text, site.callee);
-    let Some(key) = resolve_written_callee(db, file, callee) else {
+    if let Some(key) = resolve_written_callee(db, file, callee) {
+        let origin = origin_of(db, key);
+        return candidate_of(db, key, origin, false).into_iter().collect();
+    }
+    // A builtin is a language catalog entry, so it answers only when nothing
+    // of that name is declared or bound.
+    crate::builtins::find(name)
+        .map(|builtin| Candidate::value(builtin.callable(), Origin::Intrinsic, false))
+        .into_iter()
+        .collect()
+}
+
+/// Returns the candidate a callable expression written as the callee offers.
+///
+/// A parenthesized or indexed callee is an expression, not a name: a closure
+/// literal, a field, or a call result. The widest expression inside the callee
+/// range answers, so an operand never stands in for the callee itself.
+fn expression_callee(
+    db: &RootDatabase,
+    file: FileId,
+    text: &str,
+    site: &CallSite,
+) -> Option<Candidate> {
+    // Only a group is an expression callee; a written name, including a
+    // module-qualified path, is resolved as a name by the caller.
+    if !slice(text, site.callee).starts_with(['(', '[']) {
+        return None;
+    }
+    let snapshot = db.semantic_snapshot(file)?;
+    let expression = snapshot
+        .file
+        .expressions()
+        .iter()
+        .filter(|expression| {
+            expression.callable.is_some()
+                && site.callee.start <= expression.range.start
+                && expression.range.end <= site.callee.end
+        })
+        .min_by_key(|expression| (expression.range.start, Reverse(expression.range.end)))?;
+    Some(Candidate::value(
+        expression.callable.clone()?,
+        Origin::Workspace,
+        false,
+    ))
+}
+
+/// Returns the candidate a visible binding offers.
+///
+/// The binding shadows the name it hides, so a value that is not callable
+/// answers nothing instead of falling back to the hidden declaration.
+fn binding_candidate(
+    db: &RootDatabase,
+    file: FileId,
+    name: &str,
+    declaration_start: u32,
+) -> Option<Candidate> {
+    let snapshot = db.semantic_snapshot(file)?;
+    let local = snapshot
+        .file
+        .locals()
+        .iter()
+        .find(|local| local.range.start == declaration_start && local.name == name)?;
+    Some(Candidate::value(
+        local.callable.clone()?,
+        Origin::Workspace,
+        false,
+    ))
+}
+
+/// Returns the intrinsic methods named `name` of a receiver type.
+fn intrinsic_candidates(display: &str, name: &str) -> Vec<Candidate> {
+    let Some(owner) = members::method_owner(display) else {
         return Vec::new();
     };
-    let origin = origin_of(db, key);
-    candidate_of(db, key, origin, false).into_iter().collect()
+    seal_methods::methods_of(owner)
+        .filter(|(_, method)| method.name == name)
+        .map(|(_, method)| intrinsic_candidate(method, owner, display))
+        .collect()
+}
+
+/// Builds the call-site signature of one intrinsic method.
+fn intrinsic_candidate(method: &MethodDef, owner: MethodOwner, display: &str) -> Candidate {
+    let parameters = method
+        .params
+        .iter()
+        .map(|parameter| SignatureParameterFacts {
+            // The catalog names no parameter, so the label writes the type.
+            name: None,
+            ty: members::intrinsic_parameter(*parameter, display, owner),
+            receiver: false,
+        })
+        .collect();
+    let header = if method.unsafe_op {
+        format!("unsafe func {}", method.name)
+    } else {
+        format!("func {}", method.name)
+    };
+    let return_ty = members::intrinsic_return(method.ret, display);
+    Candidate::value(
+        SignatureFacts {
+            header,
+            brackets: ParameterBrackets::Parentheses,
+            parameters,
+            return_ty: (return_ty != "()").then_some(return_ty),
+        },
+        Origin::Intrinsic,
+        false,
+    )
 }
 
 /// Builds the candidate a key names, from the package that declares it.

@@ -86,7 +86,7 @@ pub(crate) fn substitute_text(text: &str, map: &HashMap<String, String>, own: &[
 }
 
 /// Returns the method catalog family of a rendered type, when it has one.
-pub(super) fn method_owner(display: &str) -> Option<MethodOwner> {
+pub(crate) fn method_owner(display: &str) -> Option<MethodOwner> {
     let ty = display.trim();
     if ty.starts_with("*raw") {
         return Some(MethodOwner::RawPtr);
@@ -124,9 +124,9 @@ pub(super) fn intrinsic_signature(
     let parameters = method
         .params
         .iter()
-        .map(|parameter| param_name(*parameter, receiver, owner))
+        .map(|parameter| intrinsic_parameter(*parameter, receiver, owner))
         .collect::<Vec<_>>();
-    let ret = return_name(method.ret, receiver);
+    let ret = intrinsic_return(method.ret, receiver);
     let ret = if ret == "()" {
         String::new()
     } else {
@@ -135,7 +135,15 @@ pub(super) fn intrinsic_signature(
     format!("func {}({}){ret}", method.name, parameters.join(", "))
 }
 
-fn param_name(parameter: ParamKind, receiver: &str, owner: MethodOwner) -> String {
+/// Renders one intrinsic parameter as the catalog declares it.
+///
+/// An intrinsic method names no parameters: the receiver and the fixed operand
+/// types are all the catalog knows, so a label writes the type alone.
+pub(crate) fn intrinsic_parameter(
+    parameter: ParamKind,
+    receiver: &str,
+    owner: MethodOwner,
+) -> String {
     match parameter {
         ParamKind::SelfValue => receiver.to_owned(),
         ParamKind::Element => match owner {
@@ -151,7 +159,8 @@ fn param_name(parameter: ParamKind, receiver: &str, owner: MethodOwner) -> Strin
     }
 }
 
-pub(super) fn return_name(kind: ReturnKind, receiver: &str) -> String {
+/// Renders the result of an intrinsic method.
+pub(crate) fn intrinsic_return(kind: ReturnKind, receiver: &str) -> String {
     match kind {
         ReturnKind::Same => receiver.to_owned(),
         ReturnKind::Bool => "bool".to_owned(),

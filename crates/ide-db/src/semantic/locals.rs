@@ -18,8 +18,8 @@ use seal_vfs::{FileId, TextRange};
 use super::declaration::DeclKey;
 use super::facts::SpanFiles;
 use super::snapshot::{
-    DeclarationKeys, LayoutFacts, display_ty, hir_display_name, layout_of_ty, nominal_ty_key,
-    span_range,
+    DeclarationKeys, LayoutFacts, SignatureFacts, display_ty, hir_display_name, layout_of_ty,
+    nominal_ty_key, span_range, value_callable,
 };
 
 /// What introduced a local binding.
@@ -85,6 +85,8 @@ pub struct LocalFacts {
     pub ty: Option<String>,
     /// The nominal identity of `ty` after references and raw pointers.
     pub ty_key: Option<DeclKey>,
+    /// The signature of a callable value: a function pointer or a closure.
+    pub callable: Option<SignatureFacts>,
     /// The type annotation written at the declaration, when present.
     pub declared_ty: Option<String>,
     /// Whether the binding may be assigned to.
@@ -145,6 +147,7 @@ pub(crate) fn collect(
                 kind,
                 ty: checked.and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty)),
                 ty_key: checked.and_then(|ty| nominal_ty_key(hir, keys, ty)),
+                callable: checked.and_then(|ty| value_callable(hir, results, ty, interner)),
                 declared_ty: None,
                 mutable: data.mutable,
                 initializer: None,
@@ -250,6 +253,8 @@ pub(crate) fn collect(
                             kind: LocalKind::Capture,
                             ty,
                             ty_key: checked.and_then(|ty| nominal_ty_key(hir, keys, ty)),
+                            callable: checked
+                                .and_then(|ty| value_callable(hir, results, ty, interner)),
                             declared_ty: None,
                             mutable: origin.mutable,
                             initializer: None,
@@ -307,6 +312,9 @@ fn block_value(
         },
         ty,
         ty_key,
+        // A module-level constant or static that holds a function pointer or
+        // a closure is not callable: the language rejects the call.
+        callable: None,
         declared_ty: None,
         mutable: data.mutable,
         initializer,
