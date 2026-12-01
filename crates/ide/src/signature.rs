@@ -7,9 +7,11 @@
 //! converts the result; nothing here knows `lsp_types`.
 
 mod candidates;
+mod fallback;
 mod names;
 mod render;
 mod scan;
+mod text;
 
 use seal_ide_db::RootDatabase;
 use seal_vfs::{FileId, TextRange};
@@ -61,25 +63,32 @@ pub struct Parameter {
 }
 
 /// Returns the signature help at `offset`, or `None` outside a call.
+///
+/// `previous` is the label of the signature the client had selected; a
+/// retrigger keeps that selection when the new answer still carries it.
 pub(crate) fn signature_help(
     db: &RootDatabase,
     file: FileId,
     text: &str,
     offset: u32,
+    previous: Option<&str>,
     cancel: &CancellationToken,
 ) -> Cancellable<Option<SignatureHelp>> {
     cancel.check()?;
     let Some(lexed) = crate::lex::lex(db, file, text) else {
         return Ok(None);
     };
-    let Some(site) = scan::scan(&lexed, offset) else {
+    let offset = offset.min(text.len() as u32);
+    let parse = db.parse(file);
+    let ast = parse.as_ref().map(|parse| &parse.ast);
+    let Some(site) = scan::scan(&lexed, ast, offset) else {
         return Ok(None);
     };
     cancel.check()?;
-    let candidates = candidates::collect(db, file, text, &site, cancel)?;
+    let candidates = candidates::collect(db, file, text, &site, offset, cancel)?;
     if candidates.is_empty() {
         return Ok(None);
     }
     cancel.check()?;
-    render::help(db, &lexed, &site, offset, &candidates, cancel).map(Some)
+    render::help(db, &lexed, &site, offset, &candidates, previous, cancel).map(Some)
 }

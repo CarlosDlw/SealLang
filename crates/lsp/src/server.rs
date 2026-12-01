@@ -350,6 +350,8 @@ pub(crate) enum TaskOutcome {
         offset: u32,
         /// The feature result.
         result: Cancellable<Option<SignatureHelp>>,
+        /// The signature the client had selected before a retrigger.
+        previous: Option<String>,
         /// The revision the task started from.
         revision: u64,
         /// How many attempts the request has had.
@@ -1699,6 +1701,7 @@ impl Server {
                 file,
                 offset,
                 result,
+                previous,
                 revision,
                 attempts,
                 started,
@@ -1716,7 +1719,14 @@ impl Server {
                                 CancellationToken::new().with_deadline(SIGNATURE_HELP_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_signature_help(id, file, offset, token, attempts + 1);
+                            self.spawn_signature_help(
+                                id,
+                                file,
+                                offset,
+                                previous,
+                                token,
+                                attempts + 1,
+                            );
                         } else if entry.as_ref().is_some_and(|entry| {
                             entry.token.deadline_expired() && !entry.token.is_requested()
                         }) {
@@ -2802,10 +2812,27 @@ impl Server {
             self.signature_help_signatures = 0;
             return self.respond(id.clone(), serde_json::Value::Null);
         }
+        let previous = self.selected_signature(&params);
         let token = CancellationToken::new().with_deadline(SIGNATURE_HELP_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
-        self.spawn_signature_help(id.clone(), file, offset, token, 0);
+        self.spawn_signature_help(id.clone(), file, offset, previous, token, 0);
+    }
+
+    /// Returns the label of the signature the client had selected.
+    ///
+    /// A retrigger carries the previous answer so the tooltip keeps the same
+    /// signature while the user types; a client that does not advertise
+    /// `contextSupport` never sends it.
+    fn selected_signature(&self, params: &SignatureHelpParams) -> Option<String> {
+        if !self.signature_client.context_support {
+            return None;
+        }
+        let help = params.context.as_ref()?.active_signature_help.as_ref()?;
+        let index = help.active_signature.unwrap_or(0) as usize;
+        help.signatures
+            .get(index)
+            .map(|signature| signature.label.clone())
     }
 
     fn spawn_signature_help(
@@ -2813,6 +2840,7 @@ impl Server {
         id: RequestId,
         file: FileId,
         offset: u32,
+        previous: Option<String>,
         token: CancellationToken,
         attempts: u32,
     ) {
@@ -2824,13 +2852,14 @@ impl Server {
         let started = Instant::now();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.signature_help(file, offset, &token)
+                snapshot.signature_help(file, offset, previous.as_deref(), &token)
             })) {
                 Ok(result) => TaskOutcome::SignatureHelp {
                     id: task_id,
                     file,
                     offset,
                     result,
+                    previous,
                     revision,
                     attempts,
                     started,

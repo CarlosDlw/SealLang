@@ -10,13 +10,14 @@ mod context;
 mod docs;
 mod imports;
 mod keywords;
-mod members;
+pub(crate) mod members;
 mod metadata;
 mod paths;
 mod patterns;
 mod ranking;
 mod scope;
 
+pub(crate) use context::receiver_range;
 pub(crate) use members::resolve_named_item;
 pub(crate) use paths::resolve_value_path;
 

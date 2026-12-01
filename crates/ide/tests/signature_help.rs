@@ -55,12 +55,23 @@ fn split(source: &str) -> (String, u32) {
 }
 
 fn help_at(host: &AnalysisHost, file: FileId, offset: u32) -> Option<SignatureHelp> {
+    retriggered_at(host, file, offset, None)
+}
+
+/// Asks again with the label the client had selected.
+fn retriggered_at(
+    host: &AnalysisHost,
+    file: FileId,
+    offset: u32,
+    previous: Option<&str>,
+) -> Option<SignatureHelp> {
     host.snapshot()
-        .signature_help(file, offset, &CancellationToken::new())
+        .signature_help(file, offset, previous, &CancellationToken::new())
         .expect("analysis succeeds")
 }
 
-fn help(source: &str) -> Option<SignatureHelp> {
+/// Builds a one-file project and returns the host, the file, and the offset.
+fn project(source: &str) -> (AnalysisHost, FileId, u32) {
     let (text, offset) = split(source);
     let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
     let file = open(&mut host, "/ws/main.sl", &text);
@@ -69,6 +80,11 @@ fn help(source: &str) -> Option<SignatureHelp> {
         primary: 0,
     })
     .expect("the project is valid");
+    (host, file, offset)
+}
+
+fn help(source: &str) -> Option<SignatureHelp> {
+    let (host, file, offset) = project(source);
     help_at(&host, file, offset)
 }
 
@@ -376,4 +392,322 @@ fn a_dependency_function_reports_its_origin() {
     let help = help_at(&host, main, offset).expect("the call has a signature");
     assert_eq!(labels(&help), vec!["public func add(value: i32) -> i32"]);
     assert_eq!(help.signatures[0].origin, seal_ide::Origin::Dependency);
+}
+
+#[test]
+fn a_required_trait_method_shows_its_written_parameter_names() {
+    let help = help(
+        r#"trait Shape {
+    func area(self: *Self, scale: i32) -> i32;
+}
+
+struct Square { side: i32 }
+
+impl Shape for Square {
+    func area(self: *Square, scale: i32) -> i32 { scale }
+}
+
+func measure<T: Shape>(value: *T) {
+    value.area(<|>1);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["func area(scale: i32) -> i32"]);
+    assert_eq!(help.signatures[0].parameters.len(), 1);
+    assert_eq!(help.active_parameter, Some(0));
+}
+
+#[test]
+fn an_unclosed_call_still_shows_the_signature() {
+    let help = help(
+        r#"func add(left: i32, right: i32) -> i32 { left }
+
+func main() {
+    add(1, <|>
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(
+        labels(&help),
+        vec!["func add(left: i32, right: i32) -> i32"]
+    );
+    assert_eq!(help.signatures[0].parameters.len(), 2);
+}
+
+#[test]
+fn a_partial_argument_list_keeps_the_active_parameter() {
+    let help = help(
+        r#"func add(left: i32, right: i32) -> i32 { left }
+
+func main() {
+    add(1, <|>
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(help.active_parameter, Some(1));
+}
+
+#[test]
+fn a_broken_statement_before_the_call_does_not_lose_the_signature() {
+    let help = help(
+        r#"func add(left: i32, right: i32) -> i32 { left }
+
+func main() {
+    let broken = ;
+    add(<|>1, 2);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(
+        labels(&help),
+        vec!["func add(left: i32, right: i32) -> i32"]
+    );
+    assert_eq!(help.active_parameter, Some(0));
+}
+
+#[test]
+fn a_declaration_being_typed_ends_with_an_ellipsis() {
+    let signature = only(help(
+        r#"func add(left: Missing, right: i32 {
+    left
+}
+
+func main() {
+    add(<|>1, 2);
+}
+"#,
+    ));
+    assert!(signature.partial, "{}", signature.label);
+    assert!(signature.label.ends_with("...)"), "{}", signature.label);
+    assert!(!signature.label.contains("<error>"), "{}", signature.label);
+}
+
+#[test]
+fn a_declaration_with_an_error_type_falls_back_to_the_source() {
+    let signature = only(help(
+        r#"func scale(factor: Missing) -> i32 { 0 }
+
+func main() {
+    scale(<|>1);
+}
+"#,
+    ));
+    assert!(
+        signature.label.contains("factor: Missing"),
+        "{}",
+        signature.label
+    );
+    assert!(!signature.label.contains("<error>"), "{}", signature.label);
+    assert!(!signature.partial, "{}", signature.label);
+}
+
+#[test]
+fn an_unknown_receiver_lists_every_candidate() {
+    let help = help(
+        r#"trait Draw {
+    func draw(self: *Self, paint: i32) -> i32 { paint }
+}
+
+trait Paint {
+    func draw(self: *Self, colour: i32) -> i32 { colour }
+}
+
+func use<T>(value: *T) {
+    value.draw(<|>1);
+}
+"#,
+    )
+    .expect("the call has candidates");
+    assert_eq!(
+        labels(&help),
+        vec![
+            "func draw(paint: i32) -> i32",
+            "func draw(colour: i32) -> i32",
+        ]
+    );
+    assert_eq!(help.active_signature, Some(0));
+}
+
+#[test]
+fn candidates_are_ordered_by_arity_then_declaration() {
+    let help = help(
+        r#"trait Narrow {
+    func draw(self: *Self, one: i32) -> i32 { one }
+}
+
+trait Wide {
+    func draw(self: *Self, one: i32, two: i32) -> i32 { two }
+}
+
+func use<T>(value: *T) {
+    value.draw(1, <|>2);
+}
+"#,
+    )
+    .expect("the call has candidates");
+    assert_eq!(
+        labels(&help),
+        vec![
+            "func draw(one: i32, two: i32) -> i32",
+            "func draw(one: i32) -> i32",
+        ]
+    );
+    assert_eq!(help.active_signature, Some(0));
+    assert_eq!(help.active_parameter, Some(1));
+}
+
+#[test]
+fn a_method_receiver_resolves_from_a_local_with_a_written_type() {
+    let help = help(
+        r#"struct Point { x: i32 }
+
+impl Point {
+    func move_to(self: *Point, x: i32) {}
+}
+
+func use(value: Missing) {
+    let point: Point = Point { x: 1 };
+    point.move_to(<|>2);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["func move_to(x: i32)"]);
+    assert_eq!(help.active_parameter, Some(0));
+}
+
+#[test]
+fn a_chained_call_receiver_resolves_through_its_return_type() {
+    let help = help(
+        r#"struct Point { x: i32 }
+
+impl Point {
+    func origin() -> Point { Point { x: 0 } }
+    func move_to(self: *Point, x: i32) {}
+}
+
+func use(value: Missing) {
+    Point::origin().move_to(<|>2);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["func move_to(x: i32)"]);
+}
+
+#[test]
+fn a_known_receiver_without_the_method_answers_nothing() {
+    let signature = help(
+        r#"struct Point { x: i32 }
+struct Other { y: i32 }
+
+impl Point {
+    func move_to(self: *Point, x: i32) {}
+}
+
+impl Other {
+    func scale(self: *Other, by: i32) {}
+}
+
+func main() {
+    let point = Point { x: 0 };
+    point.scale(<|>1);
+}
+"#,
+    );
+    assert!(signature.is_none(), "{signature:?}");
+}
+
+#[test]
+fn a_non_callable_local_shadows_the_module_function() {
+    let signature = help(
+        r#"func add(left: i32) -> i32 { left }
+
+func main() {
+    let add = 3;
+    add(<|>);
+}
+"#,
+    );
+    assert!(signature.is_none(), "{signature:?}");
+}
+
+#[test]
+fn a_retrigger_keeps_the_active_signature() {
+    let (host, file, offset) = project(
+        r#"trait Draw {
+    func draw(self: *Self, paint: i32) -> i32 { paint }
+}
+
+trait Paint {
+    func draw(self: *Self, colour: i32) -> i32 { colour }
+}
+
+func use<T>(value: *T) {
+    value.draw(<|>1);
+}
+"#,
+    );
+    let first = help_at(&host, file, offset).expect("the call has candidates");
+    assert_eq!(first.active_signature, Some(0));
+    let previous = first.signatures[1].label.clone();
+    let retriggered =
+        retriggered_at(&host, file, offset, Some(&previous)).expect("the retrigger has candidates");
+    assert_eq!(retriggered.active_signature, Some(1));
+    let stale = retriggered_at(&host, file, offset, Some("func gone()"))
+        .expect("the retrigger has candidates");
+    assert_eq!(stale.active_signature, Some(0));
+}
+
+#[test]
+fn an_enum_variant_constructor_is_not_a_signature() {
+    let signature = help(
+        r#"enum Shape {
+    Circle(i32),
+    Empty,
+}
+
+use Shape::Circle;
+
+func main() {
+    let shape = Circle(<|>1);
+}
+"#,
+    );
+    assert!(signature.is_none(), "{signature:?}");
+}
+
+#[test]
+fn a_call_inside_a_macro_invocation_is_not_signature_help() {
+    assert!(
+        help(
+            r#"func add(left: i32, right: i32) -> i32 { left }
+
+func main() {
+    log!(add(<|>1, 2));
+}
+"#,
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn a_caret_inside_an_array_argument_answers_for_the_enclosing_call() {
+    let help = help(
+        r#"func add(left: [i32; 2], right: i32) -> i32 { right }
+
+func main() {
+    add([1, <|>2], 3);
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(
+        labels(&help),
+        vec!["func add(left: [i32; 2], right: i32) -> i32"]
+    );
+    assert_eq!(help.active_parameter, Some(0));
 }

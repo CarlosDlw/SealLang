@@ -1803,7 +1803,11 @@ fn deprecation(
     })
 }
 
-fn item_signature(db: &RootDatabase, parse: &Parse, text: &str, item: &Item) -> String {
+/// Returns the declaration's source spelling, without its body.
+///
+/// Hover and signature help share it: the text is the declaration's own syntax,
+/// so it stays readable exactly when the semantic signature is not.
+pub(crate) fn item_signature(db: &RootDatabase, parse: &Parse, text: &str, item: &Item) -> String {
     let mut prefix = String::new();
     if item.modifiers.has_visibility && allows_visibility(&item.kind) {
         prefix.push_str(item.modifiers.visibility.as_str());

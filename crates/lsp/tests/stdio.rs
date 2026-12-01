@@ -4559,11 +4559,23 @@ fn signature_capabilities() -> Value {
 }
 
 /// Asks for signature help at a position in an open document.
-fn request_signature_help(
+fn request_signature_help(client: &mut Client, id: i64, uri: &str, position: (u32, u32)) -> Value {
+    request_signature_help_with_context(
+        client,
+        id,
+        uri,
+        position,
+        json!({"triggerKind": 1, "isRetrigger": false}),
+    )
+}
+
+/// Asks for signature help with an explicit trigger context.
+fn request_signature_help_with_context(
     client: &mut Client,
     id: i64,
     uri: &str,
     (line, character): (u32, u32),
+    context: Value,
 ) -> Value {
     client.request(
         id,
@@ -4571,7 +4583,7 @@ fn request_signature_help(
         json!({
             "textDocument": {"uri": uri},
             "position": {"line": line, "character": character},
-            "context": {"triggerKind": 1, "isRetrigger": false},
+            "context": context,
         }),
     )
 }
@@ -4771,6 +4783,67 @@ fn the_status_reports_signature_help() {
     assert_eq!(section["markdown"], true, "{status}");
     assert!(section["lastMs"].is_u64(), "{status}");
     assert_eq!(section["deadlineExpired"], false, "{status}");
+
+    finish(&mut client, 4);
+}
+
+const AMBIGUOUS_CALL: &str = "trait Draw {\n    func draw(self: *Self, paint: i32) -> i32 { paint }\n}\n\ntrait Paint {\n    func draw(self: *Self, colour: i32) -> i32 { colour }\n}\n\nfunc use<T>(value: *T) {\n    value.draw(1, );\n}\n";
+
+/// The position of the caret inside `value.draw(1, )`, after the comma.
+const AMBIGUOUS_CALL_POSITION: (u32, u32) = (9, 17);
+
+#[test]
+fn a_signature_help_retrigger_keeps_the_selected_signature() {
+    let scratch = Scratch::new("signature-retrigger");
+    scratch.file("main.sl", AMBIGUOUS_CALL);
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(1, &scratch.uri(), signature_capabilities(), json!(null));
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": AMBIGUOUS_CALL,
+            }
+        }),
+    );
+    wait_for_sweep(&mut client);
+
+    // The receiver's type is unknown, so both traits answer and the first
+    // arity-compatible one is selected.
+    let response = request_signature_help(&mut client, 2, &main_uri, AMBIGUOUS_CALL_POSITION);
+    let signatures = response["result"]["signatures"]
+        .as_array()
+        .expect("the call has signatures");
+    assert_eq!(signatures.len(), 2, "{response}");
+    assert_eq!(response["result"]["activeSignature"], 0, "{response}");
+
+    // A retrigger echoes the previous answer; the selected signature must not
+    // jump back to the first one.
+    let retrigger = request_signature_help_with_context(
+        &mut client,
+        3,
+        &main_uri,
+        AMBIGUOUS_CALL_POSITION,
+        json!({
+            "triggerKind": 2,
+            "isRetrigger": true,
+            "activeSignatureHelp": {
+                "signatures": [
+                    {"label": signatures[0]["label"], "parameters": []},
+                    {"label": signatures[1]["label"], "parameters": []},
+                ],
+                "activeSignature": 1,
+                "activeParameter": 0,
+            },
+        }),
+    );
+    assert_eq!(retrigger["result"]["activeSignature"], 1, "{retrigger}");
 
     finish(&mut client, 4);
 }

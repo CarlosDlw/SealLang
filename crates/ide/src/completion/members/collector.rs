@@ -1,53 +1,108 @@
-use std::collections::{HashMap, HashSet};
+//! The member walk shared by completion and signature help.
+//!
+//! The walk resolves a receiver's type and traversal order — inherent members,
+//! `Deref` targets, trait impls, trait defaults, primitive impl blocks,
+//! tuples, `dyn Trait`, type-parameter bounds, and intrinsic catalogs — and
+//! reports each member it finds to a [`MemberSink`]. Discovery (what is
+//! reachable and visible, and in which order) lives here; representation and
+//! deduplication live in the sink, because completion wants one item per name
+//! while signature help wants every declaration named like the callee.
+
+use std::collections::HashMap;
 
 use seal_ast::{BoundKind, ItemKind};
 use seal_ide_db::{DeclKey, DefKind, ItemFacts, MemberFacts, MemberKind, Namespace, RootDatabase};
+use seal_methods::{MethodDef, MethodOwner};
 use seal_span::Span;
 use seal_vfs::{FileId, TextRange};
 
-use crate::{
-    Cancellable, CancellationToken, CompletionInsert, CompletionKind, CompletionLabelDetail,
-    CompletionOrigin,
-};
+use crate::{Cancellable, CancellationToken};
 
-use super::super::CompletionOptions;
 use super::super::context::{PathWanted, StructFieldContext};
-use super::super::ranking::{Bucket, Candidate, escape_snippet};
-use super::super::scope::origin_of_file;
-use super::details::{
-    intrinsic_signature, method_owner, substitute_text, substitution_map, tuple_elements,
-};
+use super::details::{method_owner, substitute_text, substitution_map, tuple_elements};
 use super::resolve::{TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_type_key};
-use super::types::{
-    item_generics, member_visible, primitive_or_intrinsic, simple_type_name, strip_references,
-};
+use super::types::{item_generics, primitive_or_intrinsic, simple_type_name, strip_references};
 
-/// Collects fields, methods, variants, and associated items for one request.
-pub(super) struct Collector<'a, F> {
+/// The substitutions of one receiver type's generic parameters.
+pub(crate) type Substitutions = HashMap<String, String>;
+
+/// Receives the members a receiver walk discovers.
+///
+/// Every method has a no-op default so a consumer implements only what it can
+/// represent. A sink also owns its own deduplication, keyed the way its output
+/// needs: a completion item per name, or one signature per declaration.
+pub(crate) trait MemberSink {
+    /// Starts a nested receiver level, which a `Deref` step does.
+    fn enter(&mut self) {}
+    /// Ends the current receiver level.
+    fn leave(&mut self) {}
+    /// A field, or a variant payload field when `variant` is set.
+    fn field(
+        &mut self,
+        _member: &MemberFacts,
+        _owner: &str,
+        _variant: Option<&str>,
+        _map: &Substitutions,
+        _literal: bool,
+    ) {
+    }
+    /// A method that takes a receiver.
+    fn method(&mut self, _member: &MemberFacts, _owner: &str, _map: &Substitutions) {}
+    /// An associated function of a type path.
+    fn associated_function(
+        &mut self,
+        _member: &MemberFacts,
+        _owner: &str,
+        _map: &Substitutions,
+        _missing_separator: bool,
+    ) {
+    }
+    /// An associated type of a type path.
+    fn associated_type(&mut self, _member: &MemberFacts, _owner: &str, _missing_separator: bool) {}
+    /// An enum variant of a type path.
+    fn variant(&mut self, _member: &MemberFacts, _owner: &str, _missing_separator: bool) {}
+    /// A tuple field.
+    fn tuple_field(&mut self, _index: usize, _ty: &str) {}
+    /// An intrinsic method of a primitive, array, slice, string, or pointer.
+    fn intrinsic(&mut self, _method: &MethodDef, _owner: MethodOwner, _display: &str) {}
+}
+
+/// Walks the members of receiver types for one request.
+pub(crate) struct Collector<'a, S> {
     pub(super) db: &'a RootDatabase,
     pub(super) file: FileId,
     pub(super) parse: &'a seal_ide_db::Parse,
     pub(super) text: &'a str,
     pub(super) offset: u32,
-    pub(super) options: CompletionOptions,
     pub(super) cancel: &'a CancellationToken,
-    pub(super) push: &'a mut F,
+    pub(super) sink: &'a mut S,
 }
 
-impl<F: FnMut(Candidate)> Collector<'_, F> {
+impl<S: MemberSink> Collector<'_, S> {
     /// Adds the members of the value receiver at `range`.
-    pub(super) fn value_members(&mut self, range: TextRange) -> Cancellable<()> {
+    pub(crate) fn value_members(&mut self, range: TextRange) -> Cancellable<()> {
         let Some(info) = receiver_info(self.db, self.file, self.text, range) else {
             return Ok(());
         };
         self.cancel.check()?;
-        self.value_type(&info, &mut Vec::new())
+        self.members_of(&info)
+    }
+
+    /// Adds the members of one resolved receiver type.
+    pub(crate) fn members_of(&mut self, info: &TypeInfo) -> Cancellable<()> {
+        self.value_type(info, &mut Vec::new())
     }
 
     /// Adds the members of a value type, following deref when present.
     fn value_type(&mut self, info: &TypeInfo, visited: &mut Vec<DeclKey>) -> Cancellable<()> {
         self.cancel.check()?;
-        let mut seen = HashSet::new();
+        self.sink.enter();
+        let result = self.value_type_inner(info, visited);
+        self.sink.leave();
+        result
+    }
+
+    fn value_type_inner(&mut self, info: &TypeInfo, visited: &mut Vec<DeclKey>) -> Cancellable<()> {
         if let Some(key) = info.key {
             if visited.contains(&key) {
                 return Ok(());
@@ -62,37 +117,31 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
                 if let Some(target) = target {
                     if let Some(target_item) = item_facts(self.db, target) {
                         let map = substitution_map(&target_item, &info.display);
-                        self.nominal_members(&target_item, &info.display, &map, &mut seen);
+                        self.nominal_members(&target_item, &map);
                         self.deref_members(&target_item, &info.display, &map, visited)?;
                     }
                 }
             }
         }
-        self.intrinsic_members(&info.display, &mut seen);
-        self.primitive_impl_members(&info.display, &mut seen);
-        self.tuple_members(&info.display, &mut seen);
-        self.dyn_members(&info.display, &mut seen);
-        self.bound_members(&info.display, &mut seen)?;
+        self.intrinsic_members(&info.display);
+        self.primitive_impl_members(&info.display);
+        self.tuple_members(&info.display);
+        self.dyn_members(&info.display);
+        self.bound_members(&info.display)?;
         Ok(())
     }
 
     /// Adds the fields and receiver methods of one nominal declaration.
-    fn nominal_members(
-        &mut self,
-        item: &ItemFacts,
-        display: &str,
-        map: &HashMap<String, String>,
-        seen: &mut HashSet<(String, CompletionKind)>,
-    ) {
+    fn nominal_members(&mut self, item: &ItemFacts, map: &Substitutions) {
         let owner = item.name.clone();
         for member in &item.members {
             self.cancel_if_requested();
             match member.kind {
                 MemberKind::Field => {
-                    self.push_field(member, &owner, None, map, seen, false);
+                    self.sink.field(member, &owner, None, map, false);
                 }
                 MemberKind::ImplMethod | MemberKind::TraitMethod if member.has_receiver => {
-                    self.push_method(member, &owner, map, seen);
+                    self.sink.method(member, &owner, map);
                 }
                 _ => {}
             }
@@ -100,11 +149,10 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         if item.kind == DefKind::Trait {
             for member in &item.members {
                 if matches!(member.kind, MemberKind::TraitMethod) && member.has_receiver {
-                    self.push_method(member, &owner, map, seen);
+                    self.sink.method(member, &owner, map);
                 }
             }
         }
-        let _ = display;
     }
 
     /// Adds the members reached through the `Deref` protocol.
@@ -112,7 +160,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         &mut self,
         item: &ItemFacts,
         display: &str,
-        map: &HashMap<String, String>,
+        map: &Substitutions,
         visited: &mut Vec<DeclKey>,
     ) -> Cancellable<()> {
         let Some(target) = item.deref_target.as_deref() else {
@@ -134,53 +182,28 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
 
     /// Adds the intrinsic methods of a primitive, array, slice, string, or
     /// raw-pointer receiver.
-    fn intrinsic_members(&mut self, display: &str, seen: &mut HashSet<(String, CompletionKind)>) {
+    fn intrinsic_members(&mut self, display: &str) {
         let Some(owner) = method_owner(display) else {
             return;
         };
-        let description = format!("method of {}", owner.as_str());
         for (_, method) in seal_methods::methods_of(owner) {
             self.cancel_if_requested();
-            let label = method.name.to_owned();
-            if !seen.insert((label.clone(), CompletionKind::Method)) {
-                continue;
-            }
-            let signature = intrinsic_signature(method, display, owner);
-            let mut candidate = Candidate::new(
-                label,
-                CompletionKind::Method,
-                Bucket::Method,
-                CompletionOrigin::Intrinsic,
-            )
-            .with_detail(signature.clone())
-            .with_label_detail(CompletionLabelDetail {
-                detail: None,
-                description: Some(description.clone()),
-            })
-            .with_scope(format!("member:intrinsic:{owner:?}:{}", method.name));
-            if method.unsafe_op {
-                candidate = candidate.with_detail(format!("unsafe {signature}"));
-            }
-            self.push_candidate(candidate);
+            self.sink.intrinsic(method, owner, display);
         }
     }
 
     /// Adds the methods declared by impl blocks on a primitive receiver.
-    fn primitive_impl_members(
-        &mut self,
-        display: &str,
-        seen: &mut HashSet<(String, CompletionKind)>,
-    ) {
+    fn primitive_impl_members(&mut self, display: &str) {
         let ty = strip_references(display.trim());
         if !primitive_or_intrinsic(ty) {
             return;
         }
-        let map = HashMap::new();
+        let map = Substitutions::new();
         for member in self.primitive_impl_facts(ty) {
             if !member.has_receiver {
                 continue;
             }
-            self.push_method(&member, ty, &map, seen);
+            self.sink.method(&member, ty, &map);
         }
     }
 
@@ -190,17 +213,17 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         ty: &str,
         missing_separator: bool,
         wanted: PathWanted,
-        seen: &mut HashSet<(String, CompletionKind)>,
     ) {
         if !wanted.values || wanted.variants_only || !primitive_or_intrinsic(ty) {
             return;
         }
-        let map = HashMap::new();
+        let map = Substitutions::new();
         for member in self.primitive_impl_facts(ty) {
             if member.has_receiver {
                 continue;
             }
-            self.push_associated_method(&member, ty, &map, seen, missing_separator);
+            self.sink
+                .associated_function(&member, ty, &map, missing_separator);
         }
     }
 
@@ -234,34 +257,17 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
     }
 
     /// Adds the numeric fields of a tuple receiver.
-    fn tuple_members(&mut self, display: &str, seen: &mut HashSet<(String, CompletionKind)>) {
+    fn tuple_members(&mut self, display: &str) {
         let Some(elements) = tuple_elements(display) else {
             return;
         };
         for (index, ty) in elements.iter().enumerate() {
-            let label = index.to_string();
-            if !seen.insert((label.clone(), CompletionKind::Field)) {
-                continue;
-            }
-            self.push_candidate(
-                Candidate::new(
-                    label,
-                    CompletionKind::Field,
-                    Bucket::Field,
-                    CompletionOrigin::CurrentFile,
-                )
-                .with_detail(format!("{index}: {ty}"))
-                .with_label_detail(CompletionLabelDetail {
-                    detail: None,
-                    description: Some("tuple field".to_owned()),
-                })
-                .with_scope(format!("member:tuple:{index}")),
-            );
+            self.sink.tuple_field(index, ty);
         }
     }
 
     /// Adds the methods of a trait-object receiver.
-    fn dyn_members(&mut self, display: &str, seen: &mut HashSet<(String, CompletionKind)>) {
+    fn dyn_members(&mut self, display: &str) {
         let ty = strip_references(display.trim());
         let Some(name) = ty.strip_prefix("dyn ") else {
             return;
@@ -273,20 +279,16 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
         let Some(item) = item_facts(self.db, key) else {
             return;
         };
-        let map = HashMap::new();
+        let map = Substitutions::new();
         for member in &item.members {
             if matches!(member.kind, MemberKind::TraitMethod) && member.has_receiver {
-                self.push_method(member, &item.name, &map, seen);
+                self.sink.method(member, &item.name, &map);
             }
         }
     }
 
     /// Adds the methods of each trait bound on a type parameter.
-    fn bound_members(
-        &mut self,
-        display: &str,
-        seen: &mut HashSet<(String, CompletionKind)>,
-    ) -> Cancellable<()> {
+    fn bound_members(&mut self, display: &str) -> Cancellable<()> {
         let name = simple_type_name(strip_references(display.trim()));
         if name.is_empty() || primitive_or_intrinsic(&name) {
             return Ok(());
@@ -299,10 +301,10 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             let Some(item) = item_facts(self.db, key) else {
                 continue;
             };
-            let map = HashMap::new();
+            let map = Substitutions::new();
             for member in &item.members {
                 if matches!(member.kind, MemberKind::TraitMethod) && member.has_receiver {
-                    self.push_method(member, &item.name, &map, seen);
+                    self.sink.method(member, &item.name, &map);
                 }
             }
         }
@@ -340,7 +342,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
     /// `missing_separator` is set when the source wrote a single `:` before the
     /// caret. Each item then inserts the second `:` with its name, so the
     /// accepted text is a valid `::` path.
-    pub(super) fn associated_members(
+    pub(crate) fn associated_members(
         &mut self,
         base: TextRange,
         missing_separator: bool,
@@ -350,11 +352,10 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             return Ok(());
         };
         let name = name.trim();
-        let mut seen = HashSet::new();
         let Some(mut item) = self.associated_item(name) else {
             // A primitive has no declaration to hold its impl blocks, so the
             // associated functions come from the package's primitive table.
-            self.primitive_associated_members(name, missing_separator, wanted, &mut seen);
+            self.primitive_associated_members(name, missing_separator, wanted);
             return Ok(());
         };
         if item.kind == DefKind::TypeAlias {
@@ -363,26 +364,22 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             };
             item = target;
         }
-        let map = HashMap::new();
+        let map = Substitutions::new();
         self.cancel.check()?;
         for member in &item.members {
             match member.kind {
                 MemberKind::Variant if wanted.values => {
-                    self.push_variant(member, &item.name, &mut seen, missing_separator);
+                    self.sink.variant(member, &item.name, missing_separator);
                 }
                 MemberKind::ImplMethod | MemberKind::TraitMethod
                     if !member.has_receiver && wanted.values && !wanted.variants_only =>
                 {
-                    self.push_associated_method(
-                        member,
-                        &item.name,
-                        &map,
-                        &mut seen,
-                        missing_separator,
-                    );
+                    self.sink
+                        .associated_function(member, &item.name, &map, missing_separator);
                 }
                 MemberKind::AssocType if wanted.types && !wanted.variants_only => {
-                    self.push_associated_type(member, &item.name, &mut seen, missing_separator);
+                    self.sink
+                        .associated_type(member, &item.name, missing_separator);
                 }
                 _ => {}
             }
@@ -445,7 +442,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
     }
 
     /// Adds the fields of a struct or variant literal not already written.
-    pub(super) fn literal_fields(&mut self, context: &StructFieldContext) -> Cancellable<()> {
+    pub(crate) fn literal_fields(&mut self, context: &StructFieldContext) -> Cancellable<()> {
         let Some(owner) = context.owner else {
             return Ok(());
         };
@@ -459,8 +456,7 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             return Ok(());
         };
         let map = substitution_map(&item, "");
-        let written: HashSet<String> = context.written.iter().cloned().collect();
-        let mut seen = HashSet::new();
+        let written: std::collections::HashSet<String> = context.written.iter().cloned().collect();
         self.cancel.check()?;
         if let Some(variant) = &context.variant {
             let Some(variant) = item
@@ -473,7 +469,8 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
             let owner = format!("{}::{}", item.name, variant.name);
             for field in &variant.fields {
                 if !written.contains(&field.name) {
-                    self.push_field(field, &owner, Some(&variant.name), &map, &mut seen, true);
+                    self.sink
+                        .field(field, &owner, Some(&variant.name), &map, true);
                 }
             }
         } else {
@@ -483,221 +480,14 @@ impl<F: FnMut(Candidate)> Collector<'_, F> {
                 .filter(|member| member.kind == MemberKind::Field)
             {
                 if !written.contains(&field.name) {
-                    self.push_field(field, &item.name, None, &map, &mut seen, true);
+                    self.sink.field(field, &item.name, None, &map, true);
                 }
             }
         }
         Ok(())
     }
 
-    /// Pushes one field candidate.
-    ///
-    /// A field access inserts only the name. A struct literal or pattern field
-    /// inserts the `name: value` form instead.
-    #[allow(clippy::too_many_arguments)]
-    fn push_field(
-        &mut self,
-        member: &MemberFacts,
-        owner: &str,
-        variant: Option<&str>,
-        map: &HashMap<String, String>,
-        seen: &mut HashSet<(String, CompletionKind)>,
-        literal: bool,
-    ) {
-        if !self.member_visible(member) {
-            return;
-        }
-        if !seen.insert((member.name.clone(), CompletionKind::Field)) {
-            return;
-        }
-        let ty = member
-            .ty
-            .as_deref()
-            .map(|ty| substitute_text(ty, map, &member.generics))
-            .unwrap_or_else(|| "()".to_owned());
-        let insert = if literal && self.options.snippets {
-            CompletionInsert::Snippet(format!("{}: $0", escape_snippet(&member.name)))
-        } else {
-            CompletionInsert::Text(member.name.clone())
-        };
-        let description = match variant {
-            Some(variant) => format!("field of {owner}::{variant}"),
-            None => format!("field of {owner}"),
-        };
-        let origin = origin_of_file(self.db, self.file, member.key.file);
-        self.push_candidate(
-            Candidate::new(
-                member.name.clone(),
-                CompletionKind::Field,
-                Bucket::Field,
-                origin,
-            )
-            .with_key(member.key)
-            .with_insert(insert)
-            .with_detail(format!("{}: {ty}", member.name))
-            .with_label_detail(CompletionLabelDetail {
-                detail: None,
-                description: Some(description),
-            })
-            .with_scope(format!("member:{owner}:{}:field", member.name))
-            .with_deprecated(member.deprecation.is_some()),
-        );
-    }
-
-    /// Pushes one receiver method candidate.
-    fn push_method(
-        &mut self,
-        member: &MemberFacts,
-        owner: &str,
-        map: &HashMap<String, String>,
-        seen: &mut HashSet<(String, CompletionKind)>,
-    ) {
-        if !self.member_visible(member) {
-            return;
-        }
-        if !seen.insert((member.name.clone(), CompletionKind::Method)) {
-            return;
-        }
-        let signature = member
-            .signature
-            .as_deref()
-            .map(|signature| substitute_text(signature, map, &member.generics))
-            .unwrap_or_else(|| format!("func {}", member.name));
-        let description = format!("method of {owner}");
-        let origin = origin_of_file(self.db, self.file, member.key.file);
-        self.push_candidate(
-            Candidate::new(
-                member.name.clone(),
-                CompletionKind::Method,
-                Bucket::Method,
-                origin,
-            )
-            .with_key(member.key)
-            .with_detail(signature)
-            .with_label_detail(CompletionLabelDetail {
-                detail: None,
-                description: Some(description),
-            })
-            .with_scope(format!("member:{owner}:{}:method", member.name))
-            .with_deprecated(member.deprecation.is_some()),
-        );
-    }
-
-    /// Pushes one associated function candidate.
-    fn push_associated_method(
-        &mut self,
-        member: &MemberFacts,
-        owner: &str,
-        map: &HashMap<String, String>,
-        seen: &mut HashSet<(String, CompletionKind)>,
-        missing_separator: bool,
-    ) {
-        if !self.member_visible(member) {
-            return;
-        }
-        if !seen.insert((member.name.clone(), CompletionKind::Function)) {
-            return;
-        }
-        let signature = member
-            .signature
-            .as_deref()
-            .map(|signature| substitute_text(signature, map, &member.generics))
-            .unwrap_or_else(|| format!("func {}", member.name));
-        let candidate = Candidate::new(
-            member.name.clone(),
-            CompletionKind::Function,
-            Bucket::Associated,
-            origin_of_file(self.db, self.file, member.key.file),
-        )
-        .with_key(member.key)
-        .with_detail(signature)
-        .with_label_detail(CompletionLabelDetail {
-            detail: None,
-            description: Some(format!("associated function of {owner}")),
-        })
-        .with_scope(format!("member:{owner}:{}:associated", member.name))
-        .with_deprecated(member.deprecation.is_some());
-        self.push_candidate(with_separator(candidate, &member.name, missing_separator));
-    }
-
-    /// Pushes one associated type candidate.
-    fn push_associated_type(
-        &mut self,
-        member: &MemberFacts,
-        owner: &str,
-        seen: &mut HashSet<(String, CompletionKind)>,
-        missing_separator: bool,
-    ) {
-        if !self.member_visible(member) {
-            return;
-        }
-        if !seen.insert((member.name.clone(), CompletionKind::TypeAlias)) {
-            return;
-        }
-        let candidate = Candidate::new(
-            member.name.clone(),
-            CompletionKind::TypeAlias,
-            Bucket::Associated,
-            origin_of_file(self.db, self.file, member.key.file),
-        )
-        .with_key(member.key)
-        .with_detail(member.name.clone())
-        .with_label_detail(CompletionLabelDetail {
-            detail: None,
-            description: Some(format!("associated type of {owner}")),
-        })
-        .with_scope(format!("member:{owner}:{}:associated-type", member.name));
-        self.push_candidate(with_separator(candidate, &member.name, missing_separator));
-    }
-
-    /// Pushes one enum variant candidate.
-    fn push_variant(
-        &mut self,
-        member: &MemberFacts,
-        owner: &str,
-        seen: &mut HashSet<(String, CompletionKind)>,
-        missing_separator: bool,
-    ) {
-        if !self.member_visible(member) {
-            return;
-        }
-        if !seen.insert((member.name.clone(), CompletionKind::Variant)) {
-            return;
-        }
-        let candidate = Candidate::new(
-            member.name.clone(),
-            CompletionKind::Variant,
-            Bucket::Variant,
-            origin_of_file(self.db, self.file, member.key.file),
-        )
-        .with_key(member.key)
-        .with_detail(format!("variant of {owner}"))
-        .with_label_detail(CompletionLabelDetail {
-            detail: None,
-            description: Some(format!("variant of {owner}")),
-        })
-        .with_scope(format!("member:{owner}:{}:variant", member.name));
-        self.push_candidate(with_separator(candidate, &member.name, missing_separator));
-    }
-
-    /// Returns whether the current file may name `member`.
-    fn member_visible(&self, member: &MemberFacts) -> bool {
-        member_visible(self.db, self.file, member)
-    }
-
-    fn push_candidate(&mut self, candidate: Candidate) {
-        (self.push)(candidate);
-    }
-
     fn cancel_if_requested(&self) {
         let _ = self.cancel.check();
     }
-}
-
-/// Prepends the missing `::` separator to an associated item's insertion.
-fn with_separator(mut candidate: Candidate, name: &str, missing: bool) -> Candidate {
-    if missing {
-        candidate = candidate.with_insert(CompletionInsert::Text(format!("::{name}")));
-    }
-    candidate
 }

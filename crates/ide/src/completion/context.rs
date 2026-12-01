@@ -383,7 +383,7 @@ pub(crate) fn classify<'a>(
         return Cursor {
             context: CursorContext::Member {
                 receiver: previous_index
-                    .and_then(|index| receiver_before(ast, lexed, index))
+                    .and_then(|index| receiver_range(lexed, Some(ast), index))
                     .unwrap_or_else(|| TextRange::empty(offset)),
             },
             prefix,
@@ -967,7 +967,21 @@ fn path_base(lexed: &Lexed, colon_index: usize) -> Option<TextRange> {
 }
 
 /// Returns the receiver expression ending at the dot at `dot_index`.
-fn receiver_before(ast: &Ast, lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
+///
+/// The parsed expression arena answers first, because it carries chains such
+/// as `object.field` as one range; the token stream answers when the arena has
+/// no expression yet, which is what an incomplete buffer produces.
+pub(crate) fn receiver_range(
+    lexed: &Lexed,
+    ast: Option<&Ast>,
+    dot_index: usize,
+) -> Option<TextRange> {
+    ast.and_then(|ast| expression_ending_at(ast, lexed, dot_index))
+        .or_else(|| receiver_from_tokens(lexed, dot_index))
+}
+
+/// Returns the largest parsed expression that ends at the dot.
+fn expression_ending_at(ast: &Ast, lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
     let dot = lexed.tokens.get(dot_index)?;
     let dot_start = dot.span.lo().to_u32();
     let mut best: Option<TextRange> = None;
@@ -990,7 +1004,7 @@ fn receiver_before(ast: &Ast, lexed: &Lexed, dot_index: usize) -> Option<TextRan
             best = Some(candidate);
         }
     }
-    best.or_else(|| receiver_from_tokens(lexed, dot_index))
+    best
 }
 
 /// Returns a receiver range from tokens when the expression arena has none.

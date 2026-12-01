@@ -203,6 +203,23 @@ impl SignatureFacts {
         self.render(false, None)
     }
 
+    /// Returns whether every rendered part names a real type.
+    ///
+    /// The compiler renders an unresolved type as `<error>`, which no editor
+    /// should show: a consumer falls back to the declaration's source spelling
+    /// instead.
+    pub fn is_renderable(&self) -> bool {
+        !self.header.contains("<error>")
+            && !self
+                .parameters
+                .iter()
+                .any(|parameter| parameter.ty.contains("<error>"))
+            && self
+                .return_ty
+                .as_ref()
+                .is_none_or(|return_ty| !return_ty.contains("<error>"))
+    }
+
     /// Renders the call-site form: the receiver is omitted.
     ///
     /// `names` is aligned with [`Self::parameters`]; a written name replaces

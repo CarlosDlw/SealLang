@@ -23,6 +23,8 @@ pub(crate) struct SignatureClient {
     pub(crate) markdown: bool,
     /// Whether the client reads `SignatureInformation.activeParameter`.
     pub(crate) active_parameter: bool,
+    /// Whether the client sends the retrigger context.
+    pub(crate) context_support: bool,
 }
 
 impl SignatureClient {
@@ -48,6 +50,7 @@ impl SignatureClient {
             active_parameter: information
                 .and_then(|information| information.active_parameter_support)
                 .unwrap_or(false),
+            context_support: help.context_support.unwrap_or(false),
         }
     }
 }

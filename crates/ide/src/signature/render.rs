@@ -1,11 +1,11 @@
 //! Turns candidates into the editor-neutral signature-help model.
 //!
-//! The label is built once here: the candidate's call-site form supplies the
-//! text and a byte range per parameter, the declaration's syntax supplies the
-//! written names, and this module applies the single-line and byte-cap rules.
-//! Nothing parses the label back.
+//! The label is built once here: a checked signature supplies its call-site
+//! form, a recovered declaration supplies its source spelling, the
+//! declaration's syntax supplies the written names, and this module applies the
+//! single-line and byte-cap rules. Nothing parses the label back.
 
-use seal_ide_db::RootDatabase;
+use seal_ide_db::{RenderedSignature, RootDatabase};
 use seal_lexer::Lexed;
 use seal_vfs::TextRange;
 
@@ -13,33 +13,44 @@ use crate::hover::declaration;
 use crate::{Cancellable, CancellationToken};
 
 use super::SignatureHelp;
-use super::candidates::{Candidate, slice};
+use super::candidates::{Body, Candidate, slice};
 use super::names;
 use super::scan::{self, CallSite};
+use super::text::{floor_char_boundary, single_line};
 use super::{MAX_DOCUMENTATION_BYTES, MAX_LABEL_BYTES, MAX_SIGNATURES, Parameter, Signature};
 
 /// Builds the help model for the candidates of one call site.
+///
+/// `previous` is the label of the signature the client had selected, which a
+/// retrigger keeps so the tooltip does not jump while the user types.
 pub(crate) fn help(
     db: &RootDatabase,
     lexed: &Lexed,
     site: &CallSite,
     offset: u32,
     candidates: &[Candidate],
+    previous: Option<&str>,
     cancel: &CancellationToken,
 ) -> Cancellable<SignatureHelp> {
     cancel.check()?;
     let index = scan::argument_index(lexed, site, offset);
     let ordered = order(candidates, index);
-    let active_signature = ordered
-        .iter()
-        .position(|candidate| candidate.arity > index)
-        .unwrap_or(0)
-        .min(ordered.len().saturating_sub(1));
     let mut signatures = Vec::with_capacity(ordered.len().min(MAX_SIGNATURES));
+    let mut arities = Vec::with_capacity(signatures.capacity());
     for candidate in ordered.iter().take(MAX_SIGNATURES) {
         cancel.check()?;
+        arities.push(candidate.arity);
         signatures.push(signature(db, candidate));
     }
+    let active_signature = previous
+        .and_then(|label| {
+            signatures
+                .iter()
+                .position(|signature| signature.label == label)
+        })
+        .or_else(|| arities.iter().position(|arity| *arity > index))
+        .unwrap_or(0)
+        .min(signatures.len().saturating_sub(1));
     let declared = signatures
         .get(active_signature)
         .map_or(0, |signature| signature.parameters.len());
@@ -67,13 +78,25 @@ fn order(candidates: &[Candidate], index: usize) -> Vec<&Candidate> {
 
 /// Renders one candidate into its protocol-independent form.
 fn signature(db: &RootDatabase, candidate: &Candidate) -> Signature {
-    let names = candidate
-        .key
-        .map(|key| names::parameter_names(db, &key))
-        .unwrap_or_default();
-    let rendered = candidate.signature.call_site(&names);
-    // A control character never survives the renderer, but if one did, the byte
-    // ranges would no longer describe the sanitized text, so they are dropped.
+    let (rendered, partial) = match &candidate.body {
+        Body::Semantic(facts) => {
+            let names = candidate
+                .key
+                .map(|key| names::parameter_names(db, &key))
+                .unwrap_or_default();
+            (facts.call_site(&names), false)
+        }
+        Body::Syntactic(signature) => (
+            RenderedSignature {
+                text: signature.text.clone(),
+                parameters: signature.parameters.clone(),
+            },
+            signature.partial,
+        ),
+    };
+    // A control character never survives either renderer, but if one did, the
+    // byte ranges would no longer describe the sanitized text, so they are
+    // dropped.
     let (text, parameters) = if rendered.text.chars().any(char::is_control) {
         (single_line(&rendered.text), Vec::new())
     } else {
@@ -96,31 +119,9 @@ fn signature(db: &RootDatabase, candidate: &Candidate) -> Signature {
         parameters,
         documentation,
         active_parameter: None,
-        partial: false,
+        partial,
         origin: candidate.origin,
     }
-}
-
-/// Replaces line breaks and control characters with spaces and trims the ends.
-fn single_line(text: &str) -> String {
-    let mut line = String::with_capacity(text.len());
-    let mut pending_space = false;
-    for ch in text.chars() {
-        if ch.is_control() || ch == '\u{2028}' || ch == '\u{2029}' {
-            pending_space = !line.is_empty();
-            continue;
-        }
-        if ch == ' ' {
-            pending_space = !line.is_empty();
-            continue;
-        }
-        if pending_space && !line.is_empty() {
-            line.push(' ');
-        }
-        pending_space = false;
-        line.push(ch);
-    }
-    line
 }
 
 /// Caps a label and keeps only the parameter ranges that survive the cut.
@@ -151,15 +152,6 @@ fn cap_label(text: &str, parameters: &[TextRange]) -> (String, Vec<TextRange>) {
         label.push(')');
     }
     (label, kept)
-}
-
-/// Returns the last char boundary at or before `index`.
-fn floor_char_boundary(text: &str, index: usize) -> usize {
-    let mut index = index.min(text.len());
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
 }
 
 /// Caps the documentation at a char boundary.

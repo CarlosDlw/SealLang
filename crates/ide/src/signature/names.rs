@@ -6,7 +6,7 @@
 //! though, and the declaration always spells them, so the call-site label reads
 //! them from the parsed declaration.
 
-use seal_ast::ItemKind;
+use seal_ast::{Item, ItemKind, ParamId};
 use seal_ide_db::{DeclKey, RootDatabase};
 
 use crate::hover::declaration;
@@ -29,17 +29,18 @@ pub(crate) fn parameter_names(db: &RootDatabase, key: &DeclKey) -> Vec<Option<St
         return Vec::new();
     };
     params_of(item)
+        .unwrap_or_default()
         .into_iter()
         .map(|id| Some(db.symbol_name(parse.ast.param(id).name).to_owned()))
         .collect()
 }
 
-/// Returns the parameter list of a callable item.
-fn params_of(item: &seal_ast::Item) -> Vec<seal_ast::ParamId> {
-    match &item.kind {
+/// Returns the parameter list of a callable item, and `None` for anything else.
+pub(crate) fn params_of(item: &Item) -> Option<Vec<ParamId>> {
+    Some(match &item.kind {
         ItemKind::Func(function) => function.params.clone(),
         ItemKind::TraitMethod(method) => method.params.clone(),
         ItemKind::ExternFunc(function) => function.params.clone(),
-        _ => Vec::new(),
-    }
+        _ => return None,
+    })
 }

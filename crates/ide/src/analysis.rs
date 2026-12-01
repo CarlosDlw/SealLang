@@ -433,11 +433,13 @@ impl Analysis {
     ///
     /// `None` means the caret is not inside a call's argument list, the callee
     /// resolves to no callable, or the file has no text. The result is never an
-    /// empty help object, because the protocol has no such value.
+    /// empty help object, because the protocol has no such value. `previous`
+    /// names the label the client had selected, which a retrigger keeps.
     pub fn signature_help(
         &self,
         file: FileId,
         offset: u32,
+        previous: Option<&str>,
         cancel: &CancellationToken,
     ) -> Cancellable<Option<SignatureHelp>> {
         // A client cancellation stops the request before it starts; a soft
@@ -451,7 +453,7 @@ impl Analysis {
             if text.is_empty() {
                 return Ok(None);
             }
-            signature::signature_help(&self.db, file, &text, offset, cancel)
+            signature::signature_help(&self.db, file, &text, offset, previous, cancel)
         }))
         .map_err(|_| Cancelled::Stale)?
     }

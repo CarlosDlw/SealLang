@@ -5,7 +5,14 @@
 //! tracks bracket depth up to the caret and reports the nearest unclosed
 //! parenthesis that starts a call. An unclosed call, a broken statement, or a
 //! half-typed argument list still answers.
+//!
+//! Two kinds of parenthesis never start a call: the ones inside an attribute
+//! (`#[inline(always)]`) and the ones inside a macro invocation's token tree
+//! (`log!(value)`), because no signature describes either. A `(` directly
+//! inside a group that a `!` opened is skipped the same way, so the scan never
+//! attributes a macro's tokens to a source call.
 
+use seal_ast::Ast;
 use seal_lexer::{Lexed, TokenKind};
 use seal_vfs::TextRange;
 
@@ -16,6 +23,8 @@ pub(crate) struct CallSite {
     pub(crate) open_index: usize,
     /// The byte offset of the open parenthesis.
     pub(crate) open: u32,
+    /// The index of the callee's last segment, which is its name.
+    pub(crate) name_index: usize,
     /// The range of the callee's last segment, which is its name.
     pub(crate) name: TextRange,
     /// The range of the whole written callee path.
@@ -24,112 +33,148 @@ pub(crate) struct CallSite {
     pub(crate) receiver: Option<TextRange>,
 }
 
-/// One open bracket in the scan, with whether it belongs to an attribute.
+/// One open bracket in the scan, with the depths outside it.
 #[derive(Clone, Copy)]
 struct Open {
     index: usize,
     kind: TokenKind,
-    /// Whether the group is inside an attribute (`#[...]`), where a parenthesis
-    /// is never a call.
-    attribute_depth: usize,
+    /// Attribute groups outside this one, where a parenthesis is never a call.
+    outer_attribute: usize,
+    /// Macro invocation groups outside this one, where a parenthesis is a
+    /// macro's token and never a call.
+    outer_macro: usize,
+}
+
+/// The group nesting known while scanning.
+#[derive(Clone, Copy, Default)]
+struct Depths {
+    attribute: usize,
+    macro_invocation: usize,
+    /// Whether the previous token was a `#` that may open an attribute.
+    attribute_pending: bool,
 }
 
 /// Returns the innermost open call whose argument list contains `offset`.
 ///
 /// Returns `None` when the caret is not inside a call's parentheses: at top
-/// level, inside an attribute, inside a grouping parenthesis such as `if (`, or
-/// after a closed call.
-pub(crate) fn scan(lexed: &Lexed, offset: u32) -> Option<CallSite> {
+/// level, inside an attribute, inside a macro invocation's token tree, inside a
+/// grouping parenthesis such as `if (`, or after a closed call.
+pub(crate) fn scan(lexed: &Lexed, ast: Option<&Ast>, offset: u32) -> Option<CallSite> {
     let mut stack: Vec<Open> = Vec::new();
-    let mut attribute_depth = 0usize;
-    let mut attribute_pending = false;
+    let mut depths = Depths::default();
     for (index, token) in lexed.tokens.iter().enumerate() {
         if token.span.lo().to_u32() >= offset {
             break;
         }
-        let opens_attribute = attribute_pending && token.kind == TokenKind::LBracket;
-        attribute_pending = token.kind == TokenKind::Hash && !opens_attribute;
+        let opens_attribute = depths.attribute_pending && token.kind == TokenKind::LBracket;
+        depths.attribute_pending = token.kind == TokenKind::Hash && !opens_attribute;
+        let opens_group = matches!(
+            token.kind,
+            TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket
+        );
         match token.kind {
-            TokenKind::LParen | TokenKind::LBrace => stack.push(Open {
-                index,
-                kind: token.kind,
-                attribute_depth,
-            }),
-            TokenKind::LBracket => {
-                if opens_attribute {
-                    attribute_depth += 1;
-                }
+            TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket => {
                 stack.push(Open {
                     index,
-                    kind: TokenKind::LBracket,
-                    attribute_depth,
+                    kind: token.kind,
+                    outer_attribute: depths.attribute,
+                    outer_macro: depths.macro_invocation,
                 });
+                if opens_attribute {
+                    depths.attribute += 1;
+                }
+                if opens_group && opens_macro(lexed, index) {
+                    depths.macro_invocation += 1;
+                }
             }
-            TokenKind::RParen => pop(&mut stack, TokenKind::LParen, &mut attribute_depth),
-            TokenKind::RBracket => pop(&mut stack, TokenKind::LBracket, &mut attribute_depth),
-            TokenKind::RBrace => pop(&mut stack, TokenKind::LBrace, &mut attribute_depth),
+            TokenKind::RParen => pop(&mut stack, TokenKind::LParen, &mut depths),
+            TokenKind::RBracket => pop(&mut stack, TokenKind::LBracket, &mut depths),
+            TokenKind::RBrace => pop(&mut stack, TokenKind::LBrace, &mut depths),
             _ => {}
         }
     }
     for open in stack.iter().rev() {
-        if open.kind != TokenKind::LParen || open.attribute_depth > 0 {
+        if open.kind != TokenKind::LParen || open.outer_attribute > 0 || open.outer_macro > 0 {
             continue;
         }
-        if let Some(site) = call_at(lexed, open.index) {
+        if let Some(site) = call_at(lexed, ast, open.index) {
             return Some(site);
         }
     }
     None
 }
 
+/// Returns whether the group at `index` belongs to a macro invocation.
+///
+/// The opener is preceded by `!`, which is preceded by the macro name, which is
+/// a path segment rather than a member: `value.then!(...)` is a negation of a
+/// call, not a macro invocation.
+fn opens_macro(lexed: &Lexed, index: usize) -> bool {
+    let Some(bang) = index.checked_sub(1) else {
+        return false;
+    };
+    if lexed.tokens[bang].kind != TokenKind::Bang {
+        return false;
+    }
+    let Some(name) = bang.checked_sub(1) else {
+        return false;
+    };
+    if !matches!(lexed.tokens[name].kind, TokenKind::Ident(_)) {
+        return false;
+    }
+    name.checked_sub(1)
+        .is_none_or(|before| lexed.tokens[before].kind != TokenKind::Dot)
+}
+
 /// Closes the group `kind`, ignoring a mismatched closer on broken input.
-fn pop(stack: &mut Vec<Open>, kind: TokenKind, attribute_depth: &mut usize) {
+fn pop(stack: &mut Vec<Open>, kind: TokenKind, depths: &mut Depths) {
     let Some(top) = stack.last() else {
         return;
     };
     if top.kind != kind {
         return;
     }
-    let open = stack.pop();
-    if let Some(open) = open {
-        if kind == TokenKind::LBracket && open.attribute_depth < *attribute_depth {
-            *attribute_depth = open.attribute_depth;
-        }
+    if let Some(open) = stack.pop() {
+        depths.attribute = open.outer_attribute;
+        depths.macro_invocation = open.outer_macro;
     }
 }
 
 /// Builds a call site for the parenthesis at `index`, when it starts a call.
-fn call_at(lexed: &Lexed, index: usize) -> Option<CallSite> {
+fn call_at(lexed: &Lexed, ast: Option<&Ast>, index: usize) -> Option<CallSite> {
     let tokens = &lexed.tokens;
     let previous = index.checked_sub(1)?;
     let open = range_of(lexed, index);
     match tokens[previous].kind {
-        TokenKind::Ident(_) => {
-            let name = range_of(lexed, previous);
-            let callee = path_start(lexed, previous);
-            Some(CallSite {
-                open_index: index,
-                open: open.start,
-                name,
-                callee,
-                receiver: receiver_before(lexed, previous),
-            })
-        }
+        TokenKind::Ident(_) => Some(CallSite {
+            open_index: index,
+            open: open.start,
+            name_index: previous,
+            name: range_of(lexed, previous),
+            callee: path_start(lexed, previous),
+            receiver: receiver_of(lexed, ast, previous),
+        }),
         TokenKind::RParen | TokenKind::RBracket => Some(CallSite {
             open_index: index,
             open: open.start,
+            name_index: previous,
             name: range_of(lexed, previous),
             callee: range_of(lexed, previous),
             receiver: None,
         }),
-        TokenKind::Gt | TokenKind::Shr => turbofish_call(lexed, index, open),
+        TokenKind::Gt | TokenKind::Shr => turbofish_call(lexed, ast, index, open),
         _ => None,
     }
 }
 
 /// Returns the call site of `callee::<...>(`, where the token before `(` closes
 /// the turbofish.
-fn turbofish_call(lexed: &Lexed, index: usize, open: TextRange) -> Option<CallSite> {
+fn turbofish_call(
+    lexed: &Lexed,
+    ast: Option<&Ast>,
+    index: usize,
+    open: TextRange,
+) -> Option<CallSite> {
     let tokens = &lexed.tokens;
     let mut depth = 0usize;
     let mut cursor = index;
@@ -161,10 +206,20 @@ fn turbofish_call(lexed: &Lexed, index: usize, open: TextRange) -> Option<CallSi
     Some(CallSite {
         open_index: index,
         open: open.start,
+        name_index,
         name: range_of(lexed, name_index),
         callee: path_start(lexed, name_index),
-        receiver: receiver_before(lexed, name_index),
+        receiver: receiver_of(lexed, ast, name_index),
     })
+}
+
+/// Returns the receiver expression of `receiver.name(`, if the dot is there.
+fn receiver_of(lexed: &Lexed, ast: Option<&Ast>, name: usize) -> Option<TextRange> {
+    let dot = name.checked_sub(1)?;
+    if lexed.tokens[dot].kind != TokenKind::Dot {
+        return None;
+    }
+    crate::completion::receiver_range(lexed, ast, dot)
 }
 
 /// Returns the range of the whole path ending at `last`, such as `app::add`.
@@ -181,21 +236,6 @@ fn path_start(lexed: &Lexed, last: usize) -> TextRange {
         tokens[start].span.lo().to_u32(),
         tokens[last].span.hi().to_u32(),
     )
-}
-
-/// Returns the single-token receiver of `receiver.name(`, if any.
-fn receiver_before(lexed: &Lexed, name: usize) -> Option<TextRange> {
-    if name < 2 {
-        return None;
-    }
-    let tokens = &lexed.tokens;
-    if tokens[name - 1].kind != TokenKind::Dot {
-        return None;
-    }
-    if !matches!(tokens[name - 2].kind, TokenKind::Ident(_)) {
-        return None;
-    }
-    Some(range_of(lexed, name - 2))
 }
 
 /// Returns the byte range of the token at `index`.
@@ -272,7 +312,7 @@ mod tests {
 
     fn scan_of(source: &str) -> Option<super::CallSite> {
         let (lexed, offset) = lex(source);
-        scan(&lexed, offset)
+        scan(&lexed, None, offset)
     }
 
     #[test]
@@ -330,6 +370,18 @@ mod tests {
     }
 
     #[test]
+    fn an_offset_past_the_end_still_finds_the_call() {
+        let (lexed, _) = lex("func main() {\n  add(1, <|>2\n");
+        let offset = lexed
+            .tokens
+            .last()
+            .map_or(0, |token| token.span.hi().to_u32())
+            + 4;
+        let site = scan(&lexed, None, offset).expect("the call is found");
+        assert_eq!(site.name.start, 16);
+    }
+
+    #[test]
     fn a_module_path_callee_keeps_both_ranges() {
         let site = scan_of("func main() {\n  app::add(<|>)\n}\n").expect("the call is found");
         assert_eq!(site.callee.start, 16);
@@ -347,6 +399,22 @@ mod tests {
     }
 
     #[test]
+    fn a_call_result_is_the_method_receiver() {
+        let site = scan_of("func main() {\n  make().scale(<|>)\n}\n").expect("the call is found");
+        let receiver = site.receiver.expect("the receiver is recorded");
+        assert_eq!(receiver.start, 16);
+        assert_eq!(receiver.end, 22);
+    }
+
+    #[test]
+    fn a_literal_is_a_method_receiver() {
+        let site = scan_of("func main() {\n  \"text\".count(<|>)\n}\n").expect("the call is found");
+        let receiver = site.receiver.expect("the receiver is recorded");
+        assert_eq!(receiver.start, 16);
+        assert_eq!(receiver.end, 22);
+    }
+
+    #[test]
     fn an_attribute_argument_list_is_not_a_call() {
         assert!(scan_of("#[inline(<|>always)]\nfunc main() {}\n").is_none());
     }
@@ -357,37 +425,60 @@ mod tests {
     }
 
     #[test]
+    fn a_call_inside_a_macro_argument_is_not_a_call() {
+        assert!(scan_of("func main() {\n  log!(add(<|>1, 2))\n}\n").is_none());
+        assert!(scan_of("func main() {\n  log!({ add(<|>1) })\n}\n").is_none());
+        assert!(scan_of("func main() {\n  app::log!(add(<|>1))\n}\n").is_none());
+    }
+
+    #[test]
+    fn a_call_inside_a_negated_group_is_still_a_call() {
+        let site =
+            scan_of("func main() {\n  value.then(!(add(<|>1)))\n}\n").expect("the call is found");
+        assert_eq!(site.name.start, 29);
+        assert_eq!(site.name.end, 32);
+    }
+
+    #[test]
+    fn a_member_named_like_a_macro_is_not_a_macro() {
+        let site =
+            scan_of("func main() {\n  value.then!(add(<|>1))\n}\n").expect("the call is found");
+        assert_eq!(site.name.start, 28);
+        assert_eq!(site.name.end, 31);
+    }
+
+    #[test]
     fn commas_at_the_outer_depth_count() {
         let (lexed, offset) = lex("func main() {\n  add(1, <|>2)\n}\n");
-        let site = scan(&lexed, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset).expect("the call is found");
         assert_eq!(argument_index(&lexed, &site, offset), 1);
     }
 
     #[test]
     fn nested_calls_and_groups_do_not_count() {
         let (lexed, offset) = lex("func main() {\n  add(one(1, 2), [3, 4], <|>5)\n}\n");
-        let site = scan(&lexed, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset).expect("the call is found");
         assert_eq!(argument_index(&lexed, &site, offset), 2);
     }
 
     #[test]
     fn a_trailing_comma_advances_the_parameter() {
         let (lexed, offset) = lex("func main() {\n  add(1, <|>)\n}\n");
-        let site = scan(&lexed, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset).expect("the call is found");
         assert_eq!(active_parameter(&lexed, &site, offset, 2), Some(1));
     }
 
     #[test]
     fn the_active_parameter_clamps_to_the_last_declared_one() {
         let (lexed, offset) = lex("func main() {\n  add(1, 2, 3, <|>4)\n}\n");
-        let site = scan(&lexed, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset).expect("the call is found");
         assert_eq!(active_parameter(&lexed, &site, offset, 2), Some(1));
     }
 
     #[test]
     fn a_zero_parameter_callable_has_no_active_parameter() {
         let (lexed, offset) = lex("func main() {\n  run(<|>)\n}\n");
-        let site = scan(&lexed, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset).expect("the call is found");
         assert_eq!(active_parameter(&lexed, &site, offset, 0), None);
     }
 }

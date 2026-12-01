@@ -178,7 +178,7 @@ pub(super) fn resolved_item_facts(db: &RootDatabase, key: DeclKey) -> Option<Ite
 }
 
 /// Returns the visible bindings at `offset` in the current file.
-pub(super) fn visible_bindings(
+pub(crate) fn visible_bindings(
     db: &RootDatabase,
     file: FileId,
     text: &str,
