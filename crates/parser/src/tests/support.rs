@@ -473,6 +473,12 @@ impl<'a> Reachability<'a> {
                 for function in &declaration.functions {
                     self.check_item(*function);
                 }
+                for assoc in &declaration.assoc_types {
+                    self.check_item(*assoc);
+                }
+                for assoc in &declaration.assoc_consts {
+                    self.check_item(*assoc);
+                }
             }
             ItemKind::Trait(declaration) => {
                 self.assert_span(declaration.name_span);
@@ -483,6 +489,16 @@ impl<'a> Reachability<'a> {
                 }
                 for assoc in &declaration.assoc_types {
                     self.check_item(*assoc);
+                }
+                for assoc in &declaration.assoc_consts {
+                    self.check_item(*assoc);
+                }
+            }
+            ItemKind::AssocConst(declaration) => {
+                self.assert_span(declaration.name_span);
+                self.check_type(declaration.ty);
+                if let Some(value) = declaration.value {
+                    self.check_expr(value);
                 }
             }
             ItemKind::AssocTypeDecl(declaration) => {

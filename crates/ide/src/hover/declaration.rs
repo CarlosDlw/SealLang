@@ -1477,6 +1477,9 @@ fn item_identity(item: &Item) -> Option<(DefKind, seal_symbol::Symbol, Span)> {
         ItemKind::AssocTypeDecl(associated) => {
             (DefKind::AssocType, associated.name, associated.name_span)
         }
+        ItemKind::AssocConst(associated) => {
+            (DefKind::AssocConst, associated.name, associated.name_span)
+        }
         ItemKind::ExternFunc(function) => {
             (DefKind::ExternFunction, function.name, function.name_span)
         }
@@ -1845,7 +1848,9 @@ pub(crate) fn item_signature(db: &RootDatabase, parse: &Parse, text: &str, item:
             });
             slice(text, item.span.lo().to_u32(), end)
         }
-        ItemKind::AssocTypeDecl(_) => slice(text, item.span.lo().to_u32(), item.span.hi().to_u32()),
+        ItemKind::AssocTypeDecl(_) | ItemKind::AssocConst(_) => {
+            slice(text, item.span.lo().to_u32(), item.span.hi().to_u32())
+        }
         ItemKind::ExternFunc(function) => slice(
             text,
             function.span.lo().to_u32(),

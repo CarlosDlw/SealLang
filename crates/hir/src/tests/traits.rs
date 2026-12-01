@@ -3,7 +3,7 @@
 use seal_def::{DefId, DefKind};
 use seal_ty::{Bound, IntTy, RefKind, TyKind, UintTy};
 
-use crate::{ExprKind, ReceiverKind, Res, TraitMethodLookup};
+use crate::{BodyKind, ExprKind, ReceiverKind, Res, TraitMethodLookup};
 
 use super::support::{
     Fixture, PackageSpec, assert_invariants, function, lower_clean, path_res, tail,
@@ -1212,4 +1212,94 @@ fn a_trait_stores_its_associated_types_in_declaration_order() {
         assert_eq!(hir.definitions().kind(assoc.def), DefKind::AssocType);
         assert_eq!(hir.definitions().get(assoc.def).parent, Some(trait_def));
     }
+}
+
+#[test]
+fn a_trait_stores_its_associated_constants_in_declaration_order() {
+    let (fixture, hir) = lower_clean(
+        "trait Limit { \
+             const MAX: i32; \
+             const MIN: i32 = 0; \
+         }",
+    );
+    let trait_def = trait_named(&fixture, &hir, "Limit");
+    let declarations = hir.trait_consts(trait_def).to_vec();
+    let names: Vec<String> = declarations
+        .iter()
+        .map(|(name, _)| fixture.symbol(*name))
+        .collect();
+    assert_eq!(names, ["MAX", "MIN"]);
+    for (name, definition) in &declarations {
+        assert_eq!(hir.definitions().kind(*definition), DefKind::AssocConst);
+        assert_eq!(hir.definitions().get(*definition).parent, Some(trait_def));
+        assert_eq!(hir.trait_const(trait_def, *name), Some(*definition));
+    }
+    let max = hir
+        .trait_const(trait_def, fixture.interner.intern("MAX"))
+        .expect("the required constant is declared");
+    assert!(
+        hir.body_of(max).is_none(),
+        "a required declaration has no value body"
+    );
+    let min = hir
+        .trait_const(trait_def, fixture.interner.intern("MIN"))
+        .expect("the default is declared");
+    let body = hir.body_of(min).expect("the default carries a body");
+    assert_eq!(body.kind, BodyKind::Const);
+    assert_eq!(
+        hir.definitions().visibility(min),
+        hir.definitions().visibility(trait_def)
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_impl_defines_its_associated_constants_with_the_target_type_as_parent() {
+    let (fixture, hir) = lower_clean(
+        "struct Counter { hits: i32 } \
+         trait Limit { const MAX: i32; } \
+         impl Limit for Counter { const MAX: i32 = 100; } \
+         impl Counter { const ZERO: i32 = 0; }",
+    );
+    let counter = type_named(&fixture, &hir, "Counter");
+    let definitions: Vec<(DefId, seal_def::DefKind)> = hir
+        .definitions()
+        .iter_enumerated()
+        .filter(|(_, data)| data.kind == DefKind::AssocConst && data.parent == Some(counter))
+        .map(|(def, data)| (def, data.kind))
+        .collect();
+    assert_eq!(definitions.len(), 2, "one trait constant and one inherent");
+    for (definition, _) in definitions {
+        let body = hir
+            .body_of(definition)
+            .expect("a defined constant carries a value body");
+        assert_eq!(body.kind, BodyKind::Const);
+        assert_eq!(hir.definitions().get(definition).parent, Some(counter));
+    }
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_associated_constant_of_an_impl_keeps_its_self_type() {
+    let (fixture, hir) = lower_clean(
+        "trait Zero { const ZERO: Self; } \
+         struct Counter { hits: i32 } \
+         impl Zero for Counter { const ZERO: Self = Counter { hits: 0 }; }",
+    );
+    let counter = type_named(&fixture, &hir, "Counter");
+    let definition = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| data.kind == DefKind::AssocConst && data.parent == Some(counter))
+        .map(|(def, _)| def)
+        .expect("the implementation defines the constant");
+    let body = hir.body_of(definition).expect("the value has a body");
+    let declared = body.ret.expect("the declared type is lowered");
+    match hir.ty_ctxt().kind(declared) {
+        TyKind::Adt { adt, .. } => {
+            assert_eq!(adt, hir.adt(counter).expect("the struct is lowered"))
+        }
+        other => panic!("expected the implementation target, found {other:?}"),
+    }
+    assert_invariants(&fixture, &hir);
 }

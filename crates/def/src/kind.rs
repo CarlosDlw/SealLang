@@ -7,6 +7,8 @@ pub enum DefKind {
     Function,
     /// A constant item or block-scope constant declaration.
     Const,
+    /// A constant declared by a trait or defined by an implementation.
+    AssocConst,
     /// A static item or block-scope static declaration.
     Static,
     /// A function declared in an `extern` declaration.
@@ -62,6 +64,7 @@ impl DefKind {
         match self {
             Self::Function => "function",
             Self::Const => "constant",
+            Self::AssocConst => "associated constant",
             Self::Static => "static",
             Self::ExternFunction => "external function",
             Self::ExternStatic => "external static",
@@ -100,6 +103,7 @@ mod tests {
         assert!(!DefKind::Variant.is_local());
         assert!(!DefKind::Trait.is_local());
         assert!(!DefKind::Const.is_local());
+        assert!(!DefKind::AssocConst.is_local());
         assert!(!DefKind::Static.is_local());
         assert!(!DefKind::ExternFunction.is_local());
         assert!(!DefKind::ExternStatic.is_local());
@@ -115,6 +119,7 @@ mod tests {
         let descriptions = [
             DefKind::Function.description(),
             DefKind::Const.description(),
+            DefKind::AssocConst.description(),
             DefKind::Static.description(),
             DefKind::ExternFunction.description(),
             DefKind::ExternStatic.description(),

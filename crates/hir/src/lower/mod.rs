@@ -455,6 +455,8 @@ pub(crate) struct Lowering<'a> {
     trait_assoc_defs: FxHashMap<(DefId, Symbol), DefId>,
     /// One AST item per declared associated type, keyed by trait and name.
     trait_assoc_items: FxHashMap<(DefId, Symbol), ItemRef>,
+    /// Every associated constant whose value body still needs lowering.
+    assoc_const_items: Vec<(ItemRef, DefId)>,
     /// The associated-type definitions each impl block supplies, deferred until
     /// every type declaration is lowered.
     pending_assoc_defs: Vec<items::PendingImplAssoc>,
@@ -471,12 +473,16 @@ pub(crate) struct Lowering<'a> {
     trait_method_items: Vec<(ItemRef, DefId)>,
     impl_items: Vec<(ItemRef, DefId)>,
     impl_self_tys: FxHashMap<DefId, TyId>,
-    impl_self_ty_of_function: FxHashMap<DefId, TyId>,
-    /// The principal trait of each function declared by a trait implementation.
+    /// The concrete self type of each member declared by an impl block.
     ///
-    /// `Self::Name` inside such a function names an associated type of this
-    /// trait, which is the only candidate the impl context has.
-    impl_trait_of_function: FxHashMap<DefId, TraitRef>,
+    /// Methods and associated constants both name it, because `Self` inside
+    /// either body is the implementation's target type.
+    impl_self_ty_of_member: FxHashMap<DefId, TyId>,
+    /// The principal trait of each member declared by a trait implementation.
+    ///
+    /// `Self::Name` inside such a member names an associated type or constant
+    /// of this trait, which is the only candidate the impl context has.
+    impl_trait_of_member: FxHashMap<DefId, TraitRef>,
     pending_trait_impls: Vec<items::PendingTraitImpl>,
     pending_bounds: Vec<PendingBounds>,
     /// Owners whose declared defaults still need their semantic type.
@@ -671,6 +677,7 @@ impl<'a> Lowering<'a> {
             trait_assoc_types: FxHashMap::default(),
             trait_assoc_defs: FxHashMap::default(),
             trait_assoc_items: FxHashMap::default(),
+            assoc_const_items: Vec::new(),
             pending_assoc_defs: Vec::new(),
             current_impl_trait: None,
             suppress_projection_errors: false,
@@ -678,8 +685,8 @@ impl<'a> Lowering<'a> {
             trait_method_items: Vec::new(),
             impl_items: Vec::new(),
             impl_self_tys: FxHashMap::default(),
-            impl_self_ty_of_function: FxHashMap::default(),
-            impl_trait_of_function: FxHashMap::default(),
+            impl_self_ty_of_member: FxHashMap::default(),
+            impl_trait_of_member: FxHashMap::default(),
             pending_trait_impls: Vec::new(),
             pending_bounds: Vec::new(),
             pending_defaults: Vec::new(),

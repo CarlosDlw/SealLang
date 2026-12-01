@@ -1037,7 +1037,7 @@ fn package_index_is_primary(project: &Project, package: &seal_ide_db::Package) -
 fn kind_of(kind: seal_ide_db::DefKind) -> HoverKind {
     match kind {
         seal_ide_db::DefKind::Function => HoverKind::Function,
-        seal_ide_db::DefKind::Const => HoverKind::Const,
+        seal_ide_db::DefKind::Const | seal_ide_db::DefKind::AssocConst => HoverKind::Const,
         seal_ide_db::DefKind::Static => HoverKind::Static,
         seal_ide_db::DefKind::ExternFunction => HoverKind::Function,
         seal_ide_db::DefKind::ExternStatic => HoverKind::Static,

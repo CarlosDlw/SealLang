@@ -2654,6 +2654,74 @@ form in the constant. The restriction is part of the language contract, not an
 unimplemented corner: a constant never observes a partially converted owner.",
 };
 
+/// A required associated constant has no definition in this implementation.
+pub const E3138: ErrorCode = ErrorCode {
+    code: "E3138",
+    title: "a required associated constant is not defined",
+    explanation: "\
+A trait declares `const NAME: Type;` without a value to require one definition
+per implementation. An implementation that defines neither the constant nor a
+default in the trait leaves the value unknown, so a read of `Type::NAME` would
+have nothing to produce.\n\nDefine the constant in the implementation with `const NAME: Type = value;`, or
+write a default in the trait so implementations may inherit it.",
+};
+
+/// An implementation defines an associated constant the trait does not declare.
+pub const E3139: ErrorCode = ErrorCode {
+    code: "E3139",
+    title: "this associated constant is not declared by the trait",
+    explanation: "\
+An implementation of a trait may only define the constants that trait declares.
+An extra `const NAME: Type = value;` item would have no declaration to agree
+with, so its type and its default could never be checked against the contract
+and no `Type::NAME` read would select it.\n\nRemove the item, or declare `const NAME: Type;` in the trait first.",
+};
+
+/// An associated constant's type does not match its declaration.
+pub const E3140: ErrorCode = ErrorCode {
+    code: "E3140",
+    title: "associated constant type does not match its declaration",
+    explanation: "\
+The trait declares a constant with one type, and every implementation must
+repeat exactly that type after substituting `Self` and the trait's arguments.
+The comparison is the ordinary type equality used everywhere else: no implicit
+coercion applies, so `const MAX: i32` and `const MAX: i64` disagree.\n\nWrite the declared type in the implementation, or change the declaration in the
+trait.",
+};
+
+/// An associated constant name is declared more than once.
+pub const E3141: ErrorCode = ErrorCode {
+    code: "E3141",
+    title: "associated constant name is declared more than once",
+    explanation: "\
+Methods and associated constants share the value namespace of their owner. Two
+constants with one name, or a constant and a method with one name, would make
+`Owner::NAME` ambiguous, so only one member may own the name.\n\nRename one of the members. An associated type may share the spelling, because a
+type and a value are different namespaces.",
+};
+
+/// An associated constant declaration is invalid for its owner.
+pub const E3142: ErrorCode = ErrorCode {
+    code: "E3142",
+    title: "invalid associated constant declaration",
+    explanation: "\
+The form of an associated constant depends on where it is written. A trait may
+declare `const NAME: Type;` (required) or `const NAME: Type = value;` (default).
+An implementation, inherent or not, must define the value with
+`const NAME: Type = value;`.\n\nSupply the missing value, or move the declaration into a trait.",
+};
+
+/// An associated constant is read through a trait object.
+pub const E3143: ErrorCode = ErrorCode {
+    code: "E3143",
+    title: "an associated constant cannot be read through a trait object",
+    explanation: "\
+`dyn Trait` erases the concrete type, and an associated constant is a value of
+that type rather than a call target: a vtable slot could not carry it, and no
+single value exists for the erased `Self`.\n\nRead the constant through a concrete type or a type parameter bounded by the
+trait, where the implementation is known at compile time.",
+};
+
 /// Expression types do not match.
 pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
@@ -5857,19 +5925,20 @@ pub static ALL: &[ErrorCode] = &[
     E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110,
     E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
     E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136,
-    E3137, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012,
-    E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025,
-    E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E5001, E5002,
-    E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015,
-    E5016, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007,
-    E7008, E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012,
-    E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030,
-    E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043,
-    E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084,
-    E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097,
-    E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110,
-    E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130,
-    E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E3137, E3138, E3139, E3140, E3141, E3142, E3143, E4001, E4002, E4003, E4004, E4005, E4006,
+    E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019,
+    E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033,
+    E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009,
+    E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003, E6004, E6005, E7001,
+    E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001, E8002, E8003, E8004, E8005, E8006,
+    E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023, E8024,
+    E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036, E8037,
+    E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061, E8062,
+    E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090, E8091,
+    E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103, E8104,
+    E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123, E8124,
+    E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136, E8137,
+    E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -6355,6 +6424,7 @@ mod tests {
                 "E3111", "E3112", "E3113", "E3114", "E3115", "E3116", "E3117", "E3118", "E3119",
                 "E3120", "E3121", "E3122", "E3123", "E3124", "E3125", "E3126", "E3127", "E3128",
                 "E3129", "E3130", "E3131", "E3132", "E3133", "E3134", "E3135", "E3136", "E3137",
+                "E3138", "E3139", "E3140", "E3141", "E3142", "E3143",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

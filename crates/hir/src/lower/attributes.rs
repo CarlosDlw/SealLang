@@ -182,6 +182,9 @@ impl Lowering<'_> {
                 for assoc in declaration.assoc_types {
                     self.lower_item(ast, unit, assoc, AttributeTarget::AssociatedType);
                 }
+                for assoc in declaration.assoc_consts {
+                    self.lower_item(ast, unit, assoc, AttributeTarget::AssociatedConst);
+                }
             }
             ItemKind::Trait(declaration) => {
                 for method in declaration.methods {
@@ -189,6 +192,9 @@ impl Lowering<'_> {
                 }
                 for assoc in declaration.assoc_types {
                     self.lower_item(ast, unit, assoc, AttributeTarget::AssociatedType);
+                }
+                for assoc in declaration.assoc_consts {
+                    self.lower_item(ast, unit, assoc, AttributeTarget::AssociatedConst);
                 }
             }
             ItemKind::Macro(_) | ItemKind::MacroCall(_) => {}
@@ -212,6 +218,7 @@ impl Lowering<'_> {
             | ItemKind::TypeAlias(_)
             | ItemKind::TraitMethod(_)
             | ItemKind::AssocTypeDecl(_)
+            | ItemKind::AssocConst(_)
             | ItemKind::ExternFunc(_)
             | ItemKind::ExternStatic(_)
             | ItemKind::Error => {}
@@ -472,6 +479,7 @@ fn top_level_target(ast: &Ast, item_id: ItemId) -> Option<AttributeTarget> {
         ItemKind::Trait(_) => AttributeTarget::Trait,
         ItemKind::TraitMethod(_) => AttributeTarget::TraitMethod,
         ItemKind::AssocTypeDecl(_) => AttributeTarget::AssociatedType,
+        ItemKind::AssocConst(_) => AttributeTarget::AssociatedConst,
         ItemKind::ExternBlock(_) => AttributeTarget::ExternBlock,
         ItemKind::ExternFunc(_) => AttributeTarget::ExternFunction,
         ItemKind::ExternStatic(_) => AttributeTarget::ExternStatic,
@@ -497,6 +505,7 @@ fn target_name(target: AttributeTarget) -> &'static str {
         AttributeTarget::Field => "a field",
         AttributeTarget::Trait => "a trait",
         AttributeTarget::AssociatedType => "an associated type",
+        AttributeTarget::AssociatedConst => "an associated constant",
         AttributeTarget::Impl => "an impl block",
         AttributeTarget::Const => "a constant",
         AttributeTarget::Static => "a static",

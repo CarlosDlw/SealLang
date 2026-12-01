@@ -2900,7 +2900,7 @@ impl Lowering<'_> {
         let matches: Vec<DefId> = candidates
             .into_iter()
             .filter(|function| {
-                self.impl_self_ty_of_function
+                self.impl_self_ty_of_member
                     .get(function)
                     .is_some_and(|self_ty| {
                         seal_ty::match_template(

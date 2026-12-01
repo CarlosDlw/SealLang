@@ -445,7 +445,7 @@ pub(crate) fn kind_of(kind: DefKind) -> CompletionKind {
         DefKind::Function | DefKind::ExternFunction | DefKind::TraitMethod => {
             CompletionKind::Function
         }
-        DefKind::Const => CompletionKind::Constant,
+        DefKind::Const | DefKind::AssocConst => CompletionKind::Constant,
         DefKind::Static | DefKind::ExternStatic => CompletionKind::Static,
         DefKind::Struct => CompletionKind::Struct,
         DefKind::Union => CompletionKind::Union,

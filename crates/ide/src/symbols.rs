@@ -113,6 +113,11 @@ fn describe(parse: &Parse, kind: &ItemKind) -> Option<(String, TextRange, Symbol
             associated.name_span,
             SymbolKind::TypeAlias,
         ),
+        ItemKind::AssocConst(associated) => (
+            parse.symbol_name(associated.name).to_owned(),
+            associated.name_span,
+            SymbolKind::Constant,
+        ),
         ItemKind::ExternFunc(function) => (
             parse.symbol_name(function.name).to_owned(),
             function.name_span,

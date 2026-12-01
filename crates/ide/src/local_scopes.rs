@@ -330,11 +330,19 @@ impl Builder<'_> {
             }
             ItemKind::Const(constant) => self.expr(constant.init),
             ItemKind::Static(stat) => self.expr(stat.init),
+            ItemKind::AssocConst(constant) => {
+                if let Some(value) = constant.value {
+                    self.expr(value);
+                }
+            }
             ItemKind::Impl(implementation) => {
                 for member in &implementation.functions {
                     self.item(*member);
                 }
                 for member in &implementation.assoc_types {
+                    self.item(*member);
+                }
+                for member in &implementation.assoc_consts {
                     self.item(*member);
                 }
             }
@@ -343,6 +351,9 @@ impl Builder<'_> {
                     self.item(*member);
                 }
                 for member in &trait_decl.assoc_types {
+                    self.item(*member);
+                }
+                for member in &trait_decl.assoc_consts {
                     self.item(*member);
                 }
             }

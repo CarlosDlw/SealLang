@@ -232,3 +232,89 @@ fn malformed_trait_members_are_diagnosed() {
     };
     assert!(declaration.methods.is_empty());
 }
+
+#[test]
+fn a_trait_records_associated_constants_alongside_methods() {
+    let (fixture, ast) = parse_clean(
+        "trait Limit { \
+             const MAX: i32; \
+             const MIN: i32 = 0; \
+             func clamp(self: *Self) -> i32; \
+         }",
+    );
+    let ItemKind::Trait(declaration) = &ast.item(ast.program().items()[0]).kind else {
+        panic!("expected a trait item");
+    };
+    assert_eq!(declaration.assoc_consts.len(), 2);
+    assert_eq!(declaration.methods.len(), 1);
+    let ItemKind::AssocConst(maximum) = &ast.item(declaration.assoc_consts[0]).kind else {
+        panic!("expected an associated constant");
+    };
+    assert_eq!(fixture.symbol(maximum.name), "MAX");
+    assert!(maximum.value.is_none(), "a declaration needs no value");
+    let ItemKind::AssocConst(minimum) = &ast.item(declaration.assoc_consts[1]).kind else {
+        panic!("expected an associated constant");
+    };
+    assert_eq!(fixture.symbol(minimum.name), "MIN");
+    assert!(minimum.value.is_some(), "a default keeps its value");
+}
+
+#[test]
+fn an_associated_constant_without_a_type_is_diagnosed() {
+    let fixture = Fixture::new("trait Limit { const MAX = 1; }");
+    let ast = fixture.parse();
+    fixture.expect("E1002", "expected `:` and the declared type");
+    let ItemKind::Trait(declaration) = &ast.item(ast.program().items()[0]).kind else {
+        panic!("expected a trait item");
+    };
+    assert_eq!(
+        declaration.assoc_consts.len(),
+        1,
+        "the item is still recorded"
+    );
+}
+
+#[test]
+fn an_associated_constant_without_a_semicolon_recovers_at_the_next_item() {
+    let fixture = Fixture::new("trait Limit { const MAX: i32 func clamp(self: *Self) -> i32; }");
+    let ast = fixture.parse();
+    let ItemKind::Trait(declaration) = &ast.item(ast.program().items()[0]).kind else {
+        panic!("expected a trait item");
+    };
+    assert_eq!(declaration.assoc_consts.len(), 1);
+    assert_eq!(declaration.methods.len(), 1);
+    assert!(
+        fixture.codes().contains(&"E1002".to_owned()),
+        "the missing `;` is reported: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
+fn a_generic_associated_constant_is_rejected_and_recovered() {
+    let fixture =
+        Fixture::new("trait Limit { const MAX<T>: i32; func clamp(self: *Self) -> i32; }");
+    let ast = fixture.parse();
+    fixture.expect("E3123", "associated constant cannot declare parameters");
+    let ItemKind::Trait(declaration) = &ast.item(ast.program().items()[0]).kind else {
+        panic!("expected a trait item");
+    };
+    assert_eq!(declaration.assoc_consts.len(), 1);
+    assert_eq!(
+        declaration.methods.len(),
+        1,
+        "recovery reaches the next item"
+    );
+}
+
+#[test]
+fn a_const_trait_method_is_rejected_but_kept() {
+    let fixture = Fixture::new("trait Limit { const func max(self: *Self) -> i32; }");
+    let ast = fixture.parse();
+    fixture.expect("E1016", "a trait method cannot be declared `const`");
+    let ItemKind::Trait(declaration) = &ast.item(ast.program().items()[0]).kind else {
+        panic!("expected a trait item");
+    };
+    assert!(declaration.assoc_consts.is_empty());
+    assert_eq!(declaration.methods.len(), 1);
+}

@@ -67,6 +67,12 @@ impl Lowering<'_> {
                     mutable: declaration.mutable,
                 },
             ),
+            // An associated constant with no value is a required declaration:
+            // the implementation supplies the body, so the trait declares none.
+            ItemKind::AssocConst(declaration) => match declaration.value {
+                Some(value) => (declaration.ty, value, BodyKind::Const),
+                None => return,
+            },
             _ => return,
         };
         self.lower_value_body(owner, ty, init, kind, None);
@@ -117,9 +123,11 @@ impl Lowering<'_> {
     ///
     /// `capture` is the barrier of the enclosing body for a local static. The
     /// initializer runs outside that frame, so resolution rejects names owned
-    /// by the function or closures around it, their generic parameters, and
-    /// `Self`. The closure environment stack is cleared for the same reason: a
-    /// static initializer never captures.
+    /// by the function or closures around it and their generic parameters. A
+    /// module-scope value also has no `Self`; an associated constant is a member
+    /// of an impl and keeps its owner's `Self` instead. The closure environment
+    /// stack is cleared for the same reason: a static initializer never
+    /// captures.
     pub(super) fn lower_value_body(
         &mut self,
         owner: DefId,
@@ -128,10 +136,17 @@ impl Lowering<'_> {
         kind: BodyKind,
         capture: Option<CaptureContext>,
     ) -> BodyId {
+        // An associated constant is a member of an impl: inside its value, `Self`
+        // is the implementation's target type and `Self::NAME` resolves through
+        // the implemented trait, exactly as in a method body. A module-scope
+        // value has neither, because it has no owner to be a member of.
+        let member_self_ty = self.impl_self_ty_of_member.get(&owner).copied();
+        let member_trait = self.impl_trait_of_member.get(&owner).copied();
         let saved_function = self.function.replace(owner);
         let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
         let saved_generics = std::mem::take(&mut self.generic_scopes);
-        let saved_self = self.self_ty.take();
+        let saved_self = std::mem::replace(&mut self.self_ty, member_self_ty);
+        let saved_trait = std::mem::replace(&mut self.current_impl_trait, member_trait);
         let saved_capture = std::mem::replace(&mut self.capture, capture);
         let saved_closures = std::mem::take(&mut self.closure_env);
 
@@ -151,6 +166,7 @@ impl Lowering<'_> {
 
         self.closure_env = saved_closures;
         self.capture = saved_capture;
+        self.current_impl_trait = saved_trait;
         self.self_ty = saved_self;
         self.generic_scopes = saved_generics;
         self.loop_depth = saved_loop_depth;

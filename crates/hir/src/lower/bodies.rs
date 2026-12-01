@@ -35,7 +35,7 @@ impl Lowering<'_> {
             )
         };
 
-        let self_ty = self.impl_self_ty_of_function.get(&owner).copied();
+        let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
         self.lower_body(
             owner,
             ret,
@@ -109,7 +109,7 @@ impl Lowering<'_> {
         let saved_self = self.self_ty;
         let saved_trait = std::mem::replace(
             &mut self.current_impl_trait,
-            self.impl_trait_of_function.get(&owner).copied(),
+            self.impl_trait_of_member.get(&owner).copied(),
         );
         self.self_ty = self_ty;
         self.scopes.push();

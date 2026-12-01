@@ -54,9 +54,9 @@ pub use id::{
     StmtId, TupleFieldDeclId, TypeId, VariantDeclId,
 };
 pub use item::{
-    AssocTypeDecl, ConstDecl, EnumDecl, FieldDecl, FnDecl, ImplDecl, Item, ItemKind,
-    OpaqueTypeDecl, Param, StaticDecl, StructDecl, TraitDecl, TraitMethodDecl, TupleFieldDecl,
-    TypeAliasDecl, UnionDecl, VariantDecl, VariantFieldList,
+    AssocConstDecl, AssocTypeDecl, ConstDecl, EnumDecl, FieldDecl, FnDecl, ImplDecl, Item,
+    ItemKind, OpaqueTypeDecl, Param, StaticDecl, StructDecl, TraitDecl, TraitMethodDecl,
+    TupleFieldDecl, TypeAliasDecl, UnionDecl, VariantDecl, VariantFieldList,
 };
 pub use macro_syntax::{
     CaptureKind, Delimiter, MacroCall, MacroDecl, MacroKind, MacroPath, MacroPathSegment,

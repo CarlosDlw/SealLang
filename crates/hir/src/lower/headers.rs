@@ -124,7 +124,10 @@ impl Lowering<'_> {
     /// their own.
     pub(super) fn body_requests(&self) -> Vec<BodyRequest> {
         let mut requests = Vec::with_capacity(
-            self.value_items.len() + self.function_items.len() + self.trait_method_items.len(),
+            self.value_items.len()
+                + self.function_items.len()
+                + self.trait_method_items.len()
+                + self.assoc_const_items.len(),
         );
         for (item, owner) in &self.value_items {
             requests.push(BodyRequest {
@@ -145,6 +148,13 @@ impl Lowering<'_> {
                 owner: *owner,
                 item: *item,
                 kind: BodyRequestKind::TraitMethod,
+            });
+        }
+        for (item, owner) in &self.assoc_const_items {
+            requests.push(BodyRequest {
+                owner: *owner,
+                item: *item,
+                kind: BodyRequestKind::Value,
             });
         }
         requests

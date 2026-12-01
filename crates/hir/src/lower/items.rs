@@ -597,6 +597,10 @@ impl Lowering<'_> {
             self.collect_trait_method(definition, method, &mut seen, &mut order);
         }
         self.trait_method_order.insert(definition, order);
+        // Constants share the value namespace with methods, so they are
+        // registered last: a method that already owns the name wins it and the
+        // declaration is reported as a duplicate instead of replacing it.
+        self.collect_trait_assoc_consts(definition, item_id);
     }
 
     /// Registers the associated types a trait declares, in declaration order.
@@ -682,6 +686,94 @@ impl Lowering<'_> {
             order.push(name);
         }
         self.trait_assoc_types.insert(trait_def, order);
+    }
+
+    /// Registers the associated constants a trait declares, in declaration order.
+    ///
+    /// A method and a constant share the value namespace: two members with one
+    /// name would make `Trait::NAME` ambiguous, so the constant is rejected when
+    /// a method already owns the name. An associated type is a type and may
+    /// share the spelling, exactly as `type Item` and `func Item` differ today.
+    fn collect_trait_assoc_consts(&mut self, trait_def: DefId, item_id: ItemId) {
+        let assoc_items = match &self.ast.item(item_id).kind {
+            ItemKind::Trait(declaration) => declaration.assoc_consts.clone(),
+            _ => return,
+        };
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(trait_def));
+        let mut order = Vec::with_capacity(assoc_items.len());
+        let mut seen: FxHashMap<Symbol, Span> = FxHashMap::default();
+        for assoc_item in assoc_items {
+            // A declaration under a false configuration does not exist: the
+            // trait must not require an implementation for it.
+            if !self.item_enabled(assoc_item) {
+                continue;
+            }
+            let item = self.ast.item(assoc_item).clone();
+            let ItemKind::AssocConst(declaration) = &item.kind else {
+                continue;
+            };
+            let (name, name_span) = (declaration.name, declaration.name_span);
+            let span = self.ast.item(assoc_item).span;
+            if let Some(first) = seen.get(&name).copied() {
+                self.error(
+                    codes::E3141,
+                    name_span,
+                    format!(
+                        "the trait `{trait_name}` declares the associated constant `{}` twice",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .secondary(first, "first declared here")
+                .help("give the associated constant a distinct name")
+                .emit();
+                continue;
+            }
+            if let Some(method) = self.trait_methods.get(&(trait_def, name)) {
+                let first_span = self.hir.definitions().get(method.def).name_span;
+                self.error(
+                    codes::E3141,
+                    name_span,
+                    format!(
+                        "the trait `{trait_name}` already has a method named `{}`",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .secondary(first_span, "the method is declared here")
+                .help("give the associated constant a distinct name")
+                .emit();
+                continue;
+            }
+            seen.insert(name, name_span);
+            let definition = self.define_item(
+                assoc_item,
+                DefData::new(
+                    DefKind::AssocConst,
+                    name,
+                    name_span,
+                    span,
+                    Some(trait_def),
+                    false,
+                ),
+            );
+            self.register_generics(
+                definition,
+                &GenericParams::empty(span),
+                Some(trait_def),
+                false,
+            );
+            // An associated constant has no visibility of its own: it is part of
+            // the trait's surface, exactly like an associated type.
+            let visibility = self.hir.definitions().visibility(trait_def);
+            self.hir
+                .definitions_mut()
+                .set_visibility(definition, visibility);
+            self.assoc_const_items
+                .push((self.item_ref(assoc_item), definition));
+            order.push((name, definition));
+        }
+        self.hir.insert_trait_consts(trait_def, order);
     }
 
     /// Registers one trait method signature, rejecting duplicate names.
@@ -1044,6 +1136,7 @@ impl Lowering<'_> {
                 methods.push((name, definition));
             }
         }
+        self.collect_impl_assoc_consts(declaration, impl_def, nominal, self_ty, None, &methods);
         if let Some(generics) = self.hir.generics(impl_def) {
             self.hir.insert_inherent_impl(InherentImpl {
                 def: impl_def,
@@ -1215,7 +1308,7 @@ impl Lowering<'_> {
         match trait_ref {
             Some(trait_ref) => {
                 for (function, _) in &pending {
-                    self.impl_trait_of_function.insert(*function, trait_ref);
+                    self.impl_trait_of_member.insert(*function, trait_ref);
                 }
                 let entries = self.collect_impl_assoc_types(declaration, header_bindings);
                 self.pending_assoc_defs.push(PendingImplAssoc {
@@ -1228,6 +1321,14 @@ impl Lowering<'_> {
             }
             None => self.reject_inherent_assoc_types(declaration),
         }
+        self.collect_impl_assoc_consts(
+            declaration,
+            impl_def,
+            nominal,
+            self_ty,
+            trait_ref,
+            &functions,
+        );
 
         let Some(trait_ref) = trait_ref else {
             return;
@@ -1275,6 +1376,112 @@ impl Lowering<'_> {
                 "declare it in a trait and define it in `impl Trait for Type`; an inherent impl has no associated types",
             )
             .emit();
+        }
+    }
+
+    /// Registers the associated constants one impl block declares.
+    ///
+    /// Unlike an associated type, a constant may be declared by an inherent impl:
+    /// it is a value owned by the type, which namespaces its constants exactly as
+    /// the trait does. The parent is the target type when the impl names a
+    /// nominal one, matching how methods are registered, so a lookup by type
+    /// finds the constant the same way.
+    fn collect_impl_assoc_consts(
+        &mut self,
+        declaration: &ImplDecl,
+        impl_def: DefId,
+        nominal: Option<DefId>,
+        self_ty: TyId,
+        trait_ref: Option<TraitRef>,
+        functions: &[(Symbol, DefId)],
+    ) {
+        let mut seen: FxHashMap<Symbol, Span> = FxHashMap::default();
+        for &item_id in &declaration.assoc_consts {
+            if !self.item_enabled(item_id) {
+                continue;
+            }
+            let item = self.ast.item(item_id).clone();
+            let ItemKind::AssocConst(assoc) = &item.kind else {
+                continue;
+            };
+            let (name, name_span) = (assoc.name, assoc.name_span);
+            let display = self.interner.resolve(name);
+            let span = self.ast.item(item_id).span;
+            if let Some(first) = seen.get(&name).copied() {
+                self.error(
+                    codes::E3141,
+                    name_span,
+                    format!("the associated constant `{display}` is defined twice"),
+                )
+                .secondary(first, "first defined here")
+                .help("keep one `const Name: Type = value;` item for each constant")
+                .emit();
+                continue;
+            }
+            if let Some((_, function)) = functions.iter().find(|(existing, _)| *existing == name) {
+                let first_span = self.hir.definitions().get(*function).name_span;
+                self.error(
+                    codes::E3141,
+                    name_span,
+                    format!("this implementation already has a method named `{display}`"),
+                )
+                .secondary(first_span, "the method is defined here")
+                .help("give the associated constant a distinct name")
+                .emit();
+                continue;
+            }
+            // An inherent constant and an inherent method share the value
+            // namespace of the type, including across two impl blocks.
+            if trait_ref.is_none()
+                && let Some(type_def) = nominal
+                && let Some(function) = self.overlapping_inherent(type_def, name, self_ty)
+            {
+                let first_span = self.hir.definitions().get(function).name_span;
+                self.error(
+                    codes::E3141,
+                    name_span,
+                    format!("this implementation already has a method named `{display}`"),
+                )
+                .secondary(first_span, "the method is defined here")
+                .help("give the associated constant a distinct name")
+                .emit();
+                continue;
+            }
+            if assoc.value.is_none() {
+                self.error(
+                    codes::E3142,
+                    name_span,
+                    format!(
+                        "the associated constant `{display}` needs a value in an implementation"
+                    ),
+                )
+                .help("write `const NAME: Type = value;`")
+                .emit();
+            }
+            seen.insert(name, name_span);
+            let definition = self.define_item(
+                item_id,
+                DefData::new(
+                    DefKind::AssocConst,
+                    name,
+                    name_span,
+                    span,
+                    Some(nominal.unwrap_or(impl_def)),
+                    false,
+                ),
+            );
+            self.register_generics(
+                definition,
+                &GenericParams::empty(span),
+                Some(impl_def),
+                false,
+            );
+            self.impl_self_ty_of_member.insert(definition, self_ty);
+            if let Some(trait_ref) = trait_ref {
+                self.impl_trait_of_member.insert(definition, trait_ref);
+            }
+            self.assoc_const_items
+                .push((self.item_ref(item_id), definition));
         }
     }
 
@@ -1681,7 +1888,7 @@ impl Lowering<'_> {
         let item = self.item_ref(item_id);
         self.function_item_of.insert(definition, item);
         self.function_items.push((item, definition));
-        self.impl_self_ty_of_function.insert(definition, self_ty);
+        self.impl_self_ty_of_member.insert(definition, self_ty);
         self.register_generics(definition, &generics, Some(impl_def), false);
         self.queue_bounds(definition, &generics, &[], &where_clause, Some(self_ty));
 
@@ -1752,7 +1959,7 @@ impl Lowering<'_> {
             .iter()
             .copied()
             .find(|function| {
-                self.impl_self_ty_of_function
+                self.impl_self_ty_of_member
                     .get(function)
                     .is_some_and(|existing| {
                         seal_ty::unify_templates(self.hir.ty_ctxt(), *existing, self_ty).is_some()
@@ -2241,7 +2448,7 @@ impl Lowering<'_> {
         let saved = self.self_ty.replace(self_ty);
         let saved_trait = std::mem::replace(
             &mut self.current_impl_trait,
-            self.impl_trait_of_function.get(&function).copied(),
+            self.impl_trait_of_member.get(&function).copied(),
         );
         let mut implemented = Vec::with_capacity(params.len());
         for &param in &params {

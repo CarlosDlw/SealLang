@@ -416,6 +416,9 @@ pub(crate) fn item_identity(item: &Item) -> Option<(DefKind, Symbol, Span)> {
         ItemKind::AssocTypeDecl(associated) => {
             (DefKind::AssocType, associated.name, associated.name_span)
         }
+        ItemKind::AssocConst(associated) => {
+            (DefKind::AssocConst, associated.name, associated.name_span)
+        }
         ItemKind::ExternFunc(function) => {
             (DefKind::ExternFunction, function.name, function.name_span)
         }

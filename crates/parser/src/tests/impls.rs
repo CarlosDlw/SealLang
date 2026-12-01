@@ -244,22 +244,28 @@ fn trait_impl_const_methods_are_parsed_for_lowering() {
 }
 
 #[test]
-fn const_without_func_in_an_impl_is_diagnosed() {
+fn an_associated_constant_in_an_impl_keeps_the_next_method() {
     let fixture = super::support::Fixture::new(
         "struct Point { x: i32 } \
          impl Point { const LIMIT: i32 = 1; func get(self: *Point) -> i32 { (*self).x } }",
     );
     let ast = fixture.parse();
-    fixture.expect("E1001", "expected `func` after `const` in an impl block");
+    assert!(
+        fixture.codes().is_empty(),
+        "the declaration is accepted: {:?}",
+        fixture.codes()
+    );
 
     let ItemKind::Impl(declaration) = &ast.item(ast.program().items()[1]).kind else {
         panic!("expected an impl item");
     };
-    assert_eq!(
-        declaration.functions.len(),
-        1,
-        "recovery reaches the next method"
-    );
+    assert_eq!(declaration.assoc_consts.len(), 1);
+    assert_eq!(declaration.functions.len(), 1);
+    let ItemKind::AssocConst(constant) = &ast.item(declaration.assoc_consts[0]).kind else {
+        panic!("expected an associated constant");
+    };
+    assert_eq!(fixture.symbol(constant.name), "LIMIT");
+    assert!(constant.value.is_some());
 }
 
 #[test]

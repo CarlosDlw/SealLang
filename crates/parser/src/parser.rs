@@ -1,10 +1,10 @@
 //! Parser state, token access, diagnostics, and top-level items.
 
 use seal_ast::{
-    AssocTypeDecl, Ast, AstBuilder, Attribute, CaptureKind, ConstDecl, EnumDecl, ExprId, ExprKind,
-    FieldDeclId, FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Modifiers, ParamId, StaticDecl,
-    TraitDecl, TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl, TypeId, TypeKind, UnionDecl,
-    VariantDeclId, VariantFieldList, Visibility,
+    AssocConstDecl, AssocTypeDecl, Ast, AstBuilder, Attribute, CaptureKind, ConstDecl, EnumDecl,
+    ExprId, ExprKind, FieldDeclId, FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Modifiers,
+    ParamId, StaticDecl, TraitDecl, TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl, TypeId,
+    TypeKind, UnionDecl, VariantDeclId, VariantFieldList, Visibility,
 };
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -438,27 +438,32 @@ impl<'a> Parser<'a> {
             || (self.at(TokenKind::Unsafe) && matches!(self.peek_kind(), Some(TokenKind::Func)))
     }
 
-    fn report_trait_method_modifiers(&mut self, modifiers: Modifiers, span: Span) {
+    /// Reports a modifier that no item inside a trait body accepts.
+    ///
+    /// A trait item is part of the trait's surface, so it has no visibility and
+    /// no per-build configuration of its own; `@cfg` and `@deprecated` remain
+    /// available as attributes.
+    fn report_trait_item_modifiers(&mut self, modifiers: Modifiers, span: Span) {
         if modifiers.has_visibility {
             self.error(
                 codes::E2079,
                 span,
-                "a trait method cannot have a visibility modifier",
+                "a trait item cannot have a visibility modifier",
             )
-            .help("remove the visibility; the trait's visibility controls its methods")
+            .help("remove the visibility; the trait's visibility controls its items")
             .emit();
         }
         if modifiers.cfg.is_some() {
             self.error(
                 codes::E2085,
                 span,
-                "a trait method cannot have a `cfg` condition",
+                "a trait item cannot have a `cfg` condition",
             )
-            .help("place `cfg` on the trait or on the item that uses the method")
+            .help("place `cfg` on the trait, or write `@cfg(...)` on the item")
             .emit();
         }
         if modifiers.is_bench {
-            self.error(codes::E1001, span, "a trait method cannot be a benchmark")
+            self.error(codes::E1001, span, "a trait item cannot be a benchmark")
                 .help("remove `bench`")
                 .emit();
         }
@@ -901,6 +906,7 @@ impl<'a> Parser<'a> {
 
         let mut functions = Vec::new();
         let mut assoc_types = Vec::new();
+        let mut assoc_consts = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let docs = self.take_docs();
@@ -946,34 +952,34 @@ impl<'a> Parser<'a> {
                 self.skip_trivia_through(self.previous_span());
             } else if self.at(TokenKind::Const) {
                 let start = self.current_span();
-                self.bump();
                 self.item_modifiers = method_modifiers;
-                let is_unsafe =
-                    self.at(TokenKind::Unsafe) && self.peek_kind() == Some(TokenKind::Func);
-                if is_unsafe {
+                let const_function = matches!(self.peek_kind(), Some(TokenKind::Func))
+                    || (matches!(self.peek_kind(), Some(TokenKind::Unsafe))
+                        && matches!(self.nth_kind(2), Some(TokenKind::Func)));
+                if const_function {
                     self.bump();
-                }
-                if self.at(TokenKind::Func) {
+                    let is_unsafe = self.eat(TokenKind::Unsafe);
                     let function = self.parse_function(true, is_unsafe, start);
                     self.builder.set_item_docs(function, docs);
                     self.builder
                         .set_item_attributes(function, method_attributes);
                     functions.push(function);
-                    self.skip_trivia_through(self.previous_span());
                 } else {
-                    let found = self.describe(self.current_kind());
-                    self.error(
-                        codes::E1001,
-                        self.current_span(),
-                        format!("expected `func` after `const` in an impl block, found {found}"),
-                    )
-                    .help("write `const func name(...) { ... }`")
-                    .emit();
-                    while !self.is_eof() && !self.at(TokenKind::Func) && !self.at(TokenKind::RBrace)
-                    {
-                        self.bump();
+                    if method_modifiers.has_visibility {
+                        self.error(
+                            codes::E2079,
+                            start,
+                            "an associated constant cannot have a visibility modifier",
+                        )
+                        .help("remove the visibility; the type's visibility controls its constants")
+                        .emit();
                     }
+                    let assoc = self.parse_assoc_const();
+                    self.builder.set_item_docs(assoc, docs);
+                    self.builder.set_item_attributes(assoc, method_attributes);
+                    assoc_consts.push(assoc);
                 }
+                self.skip_trivia_through(self.previous_span());
             } else if self.at(TokenKind::Unsafe) {
                 let start = self.current_span();
                 self.item_modifiers = method_modifiers;
@@ -1012,7 +1018,7 @@ impl<'a> Parser<'a> {
                     self.current_span(),
                     format!("expected `func` in the impl block, found {found}"),
                 )
-                .help("an impl block only contains function declarations")
+                .help("an impl block contains functions, `type` items, and `const` items")
                 .emit();
                 while !self.is_eof() && !self.at(TokenKind::Func) && !self.at(TokenKind::RBrace) {
                     self.bump();
@@ -1031,6 +1037,7 @@ impl<'a> Parser<'a> {
                 where_clause,
                 functions,
                 assoc_types,
+                assoc_consts,
             }),
             span,
             modifiers,
@@ -1061,6 +1068,7 @@ impl<'a> Parser<'a> {
 
         let mut methods = Vec::new();
         let mut assoc_types = Vec::new();
+        let mut assoc_consts = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let docs = self.take_docs();
@@ -1068,7 +1076,7 @@ impl<'a> Parser<'a> {
             let method_modifiers = prefix.modifiers;
             let method_attributes = prefix.attributes;
             if !method_modifiers.is_empty() {
-                self.report_trait_method_modifiers(method_modifiers, self.current_span());
+                self.report_trait_item_modifiers(method_modifiers, self.current_span());
             }
             self.item_modifiers = method_modifiers;
             if self.at_extern_item() {
@@ -1086,6 +1094,34 @@ impl<'a> Parser<'a> {
                 self.builder.set_item_docs(assoc, docs);
                 self.builder.set_item_attributes(assoc, method_attributes);
                 assoc_types.push(assoc);
+                self.skip_trivia_through(self.previous_span());
+            } else if self.at(TokenKind::Const) {
+                let start = self.current_span();
+                let const_function = matches!(self.peek_kind(), Some(TokenKind::Func))
+                    || (matches!(self.peek_kind(), Some(TokenKind::Unsafe))
+                        && matches!(self.nth_kind(2), Some(TokenKind::Func)));
+                if const_function {
+                    // A trait method has no `const` contract to declare, so the
+                    // marker is rejected and the signature is still parsed.
+                    self.error(
+                        codes::E1016,
+                        start,
+                        "a trait method cannot be declared `const`",
+                    )
+                    .help("remove `const`; a trait method has no `const` contract")
+                    .emit();
+                    self.bump();
+                    let is_unsafe = self.eat(TokenKind::Unsafe);
+                    let method = self.parse_trait_method(is_unsafe, start);
+                    self.builder.set_item_docs(method, docs);
+                    self.builder.set_item_attributes(method, method_attributes);
+                    methods.push(method);
+                } else {
+                    let assoc = self.parse_assoc_const();
+                    self.builder.set_item_docs(assoc, docs);
+                    self.builder.set_item_attributes(assoc, method_attributes);
+                    assoc_consts.push(assoc);
+                }
                 self.skip_trivia_through(self.previous_span());
             } else if self.at(TokenKind::Func) {
                 let method = self.parse_trait_method(false, self.current_span());
@@ -1119,7 +1155,7 @@ impl<'a> Parser<'a> {
                     self.current_span(),
                     format!("expected `func` in the trait, found {found}"),
                 )
-                .help("a trait only contains method declarations")
+                .help("a trait contains method declarations, `type` items, and `const` items")
                 .emit();
                 while !self.is_eof()
                     && !self.at(TokenKind::Func)
@@ -1151,6 +1187,7 @@ impl<'a> Parser<'a> {
                 where_clause,
                 methods,
                 assoc_types,
+                assoc_consts,
             }),
             span,
             modifiers,
@@ -1247,6 +1284,78 @@ impl<'a> Parser<'a> {
                 generics,
                 bounds,
                 default,
+            }),
+            span,
+            modifiers,
+        )
+    }
+
+    /// Parses one associated-constant item.
+    ///
+    /// A trait writes `const Name: Type;` or `const Name: Type = value;`, and an
+    /// implementation writes the defined form only. Lowering reports the form
+    /// that does not belong to its owner, so the item is recorded either way and
+    /// the next item is still parsed. The syntax is the same for both owners,
+    /// which is why the owner is not a parameter here.
+    fn parse_assoc_const(&mut self) -> ItemId {
+        let start = self.current_span();
+        self.bump();
+        self.reject_const_mut();
+        let (name, name_span, name_ctx) = self.expect_name("an associated constant name");
+        if self.at(TokenKind::LParen) || self.at(TokenKind::Lt) {
+            // A parameter list on the name is reserved for const generics, the
+            // same reservation `type Name<T>` carries for generic associated
+            // types. Reporting it here keeps the rest of the declaration intact.
+            let span = self.current_span();
+            self.error(
+                codes::E3123,
+                span,
+                "an associated constant cannot declare parameters",
+            )
+            .help("remove the parameter list; the form is reserved for a later language item")
+            .emit();
+            self.skip_parameter_list();
+        }
+        let ty = if self.eat(TokenKind::Colon) {
+            self.parse_type()
+        } else {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!(
+                    "expected `:` and the declared type after the associated constant name, found {found}"
+                ),
+            )
+            .help("write `const NAME: Type;` or `const NAME: Type = value;`")
+            .emit();
+            self.builder.push_type(TypeKind::Error, name_span)
+        };
+        let value = if self.eat(TokenKind::Eq) {
+            Some(self.parse_expr(0))
+        } else {
+            None
+        };
+        if !self.eat(TokenKind::Semicolon) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `;` after the associated constant, found {found}"),
+            )
+            .help("end the associated constant with `;`")
+            .emit();
+        }
+
+        let span = start.cover(self.previous_span());
+        let modifiers = std::mem::take(&mut self.item_modifiers);
+        self.builder.push_item_with_modifiers(
+            ItemKind::AssocConst(AssocConstDecl {
+                name,
+                name_span,
+                name_ctx,
+                ty,
+                value,
             }),
             span,
             modifiers,
@@ -1654,6 +1763,60 @@ impl<'a> Parser<'a> {
         }
         let _ = self.expect(TokenKind::RBrace, "`}` to close the variant");
         fields
+    }
+
+    /// Skips a reserved parameter list after a diagnostic.
+    ///
+    /// Both spellings a later language item reserves (`Name(...)` and
+    /// `Name<...>`) are consumed here so the declaration's remaining tokens still
+    /// belong to the item. Balanced skipping keeps recovery local, and a
+    /// declaration that never closes stops at the next `;` so the following item
+    /// is not swallowed.
+    fn skip_parameter_list(&mut self) {
+        let parenthesized = self.at(TokenKind::LParen);
+        let (open, close) = if parenthesized {
+            (TokenKind::LParen, TokenKind::RParen)
+        } else {
+            (TokenKind::Lt, TokenKind::Gt)
+        };
+        if !self.eat(open) {
+            return;
+        }
+        let mut depth = 1usize;
+        while !self.is_eof() && depth > 0 {
+            match self.current_kind() {
+                TokenKind::Semicolon | TokenKind::RBrace if parenthesized => break,
+                kind if kind == open => {
+                    depth += 1;
+                    self.bump();
+                }
+                kind if kind == close => {
+                    depth -= 1;
+                    self.bump();
+                }
+                TokenKind::Shr => {
+                    depth = depth.saturating_sub(2);
+                    self.bump();
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+        if depth > 0 {
+            let (open, close) = if parenthesized {
+                ('(', ')')
+            } else {
+                ('<', '>')
+            };
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `{close}` to close the parameter list"),
+            )
+            .help(format!("add the missing `{close}` after `{open}`"))
+            .emit();
+        }
     }
 
     /// Skips a discarded braced field list after a mixed-form diagnostic.

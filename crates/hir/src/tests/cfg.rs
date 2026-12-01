@@ -173,6 +173,49 @@ fn an_inactive_associated_type_definition_does_not_satisfy_a_declaration() {
 }
 
 #[test]
+fn cfg_attributes_on_associated_constants_filter_each_declaration() {
+    let fixture = Fixture::package(&[(
+        "main.sl",
+        "trait Limit {\n\
+           @cfg(feature(\"extra\")) const PRESENT: i32;\n\
+           @cfg(feature(\"off\")) const HIDDEN: i32;\n\
+         }\n\
+         struct Value {}\n\
+         impl Limit for Value { const PRESENT: i32 = 1; }\n\
+         func main() -> i32 { 0 }",
+    )]);
+    let hir = fixture.lower_package_with_cfg(environment(&["extra"]));
+    fixture.assert_clean();
+    let declarations = hir
+        .definitions()
+        .iter_enumerated()
+        .filter(|(def, data)| data.kind == DefKind::AssocConst && !hir.is_builtin_def(*def))
+        .map(|(_, data)| fixture.symbol(data.name))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        declarations,
+        vec!["PRESENT", "PRESENT"],
+        "only the active declaration exists, next to the definition"
+    );
+    let trait_def = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(def, data)| {
+            data.kind == DefKind::Trait
+                && !hir.is_builtin_def(*def)
+                && fixture.symbol(data.name) == "Limit"
+        })
+        .map(|(def, _)| def)
+        .expect("the trait is lowered");
+    let names: Vec<String> = hir
+        .trait_consts(trait_def)
+        .iter()
+        .map(|(name, _)| fixture.symbol(*name))
+        .collect();
+    assert_eq!(names, ["PRESENT"]);
+}
+
+#[test]
 fn an_undeclared_environment_value_is_reported() {
     let fixture = Fixture::package(&[(
         "main.sl",

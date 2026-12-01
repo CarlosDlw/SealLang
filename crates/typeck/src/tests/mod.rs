@@ -1,6 +1,7 @@
 //! Type-checking tests.
 
 mod arrays;
+mod associated_consts;
 mod borrows;
 mod builtins;
 mod c_types;

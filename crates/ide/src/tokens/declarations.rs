@@ -240,6 +240,17 @@ impl Collector<'_> {
                 self.ty(ast, constant.ty, inherited);
                 self.expr(ast, constant.init, inherited);
             }
+            ItemKind::AssocConst(constant) => {
+                self.insert(
+                    constant.name_span,
+                    SemanticTokenKind::Variable,
+                    self.declared(true, deprecated) | TokenModifiers::READONLY,
+                );
+                self.ty(ast, constant.ty, inherited);
+                if let Some(value) = constant.value {
+                    self.expr(ast, value, inherited);
+                }
+            }
             ItemKind::Static(stat) => {
                 let mut modifiers = self.declared(true, deprecated) | TokenModifiers::STATIC;
                 if !stat.mutable {
@@ -309,6 +320,9 @@ impl Collector<'_> {
                 for member in &implementation.assoc_types {
                     self.item(ast, *member, &scope);
                 }
+                for member in &implementation.assoc_consts {
+                    self.item(ast, *member, &scope);
+                }
             }
             ItemKind::Trait(trait_decl) => {
                 self.insert(
@@ -325,6 +339,9 @@ impl Collector<'_> {
                     self.item(ast, *method, &scope);
                 }
                 for associated in &trait_decl.assoc_types {
+                    self.item(ast, *associated, &scope);
+                }
+                for associated in &trait_decl.assoc_consts {
                     self.item(ast, *associated, &scope);
                 }
             }
@@ -1389,7 +1406,9 @@ fn token_kind(kind: DefKind) -> SemanticTokenKind {
             SemanticTokenKind::Function
         }
         DefKind::TraitMethod => SemanticTokenKind::Method,
-        DefKind::Const | DefKind::Static | DefKind::ExternStatic => SemanticTokenKind::Variable,
+        DefKind::Const | DefKind::AssocConst | DefKind::Static | DefKind::ExternStatic => {
+            SemanticTokenKind::Variable
+        }
         DefKind::Struct
         | DefKind::Union
         | DefKind::Enum

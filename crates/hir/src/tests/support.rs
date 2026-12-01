@@ -554,7 +554,10 @@ impl Reachability<'_> {
                     "a function body must be owned by a function or a trait method"
                 ),
                 BodyKind::Const => {
-                    assert_eq!(owner.kind, DefKind::Const, "a const body owns a constant");
+                    assert!(
+                        matches!(owner.kind, DefKind::Const | DefKind::AssocConst),
+                        "a const body owns a constant or an associated constant"
+                    );
                     assert!(body.params.is_empty(), "a const body has no parameters");
                 }
                 BodyKind::Static { mutable } => {

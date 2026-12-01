@@ -152,6 +152,12 @@ pub struct Hir {
     traits: FxHashMap<Symbol, DefId>,
     builtin: Option<builtin::BuiltinTraits>,
     trait_impls: traits::TraitImpls,
+    /// The associated constants each trait declares, in declaration order.
+    ///
+    /// A constant is part of its owner's value namespace, so it is stored per
+    /// trait and name rather than in the module table. Keeping declaration order
+    /// makes every consumer of the list deterministic.
+    trait_consts: FxHashMap<DefId, Vec<(Symbol, DefId)>>,
     /// Inherent associated functions, in declaration order per type and name.
     ///
     /// Several impl blocks may declare the same name for disjoint instances of
@@ -1158,6 +1164,7 @@ impl Hir {
             traits: FxHashMap::default(),
             builtin: None,
             trait_impls: traits::TraitImpls::default(),
+            trait_consts: FxHashMap::default(),
             methods: FxHashMap::default(),
             str_methods: FxHashMap::default(),
             receivers: FxHashMap::default(),
@@ -1195,6 +1202,34 @@ impl Hir {
 
     pub(crate) fn define(&mut self, data: DefData) -> DefId {
         self.definitions.push(data)
+    }
+
+    /// Records the associated constants one trait declares, in order.
+    pub(crate) fn insert_trait_consts(
+        &mut self,
+        trait_def: DefId,
+        constants: Vec<(Symbol, DefId)>,
+    ) {
+        if !constants.is_empty() {
+            self.trait_consts.insert(trait_def, constants);
+        }
+    }
+
+    /// Returns the associated constants `trait_def` declares, in order.
+    pub fn trait_consts(&self, trait_def: DefId) -> &[(Symbol, DefId)] {
+        self.trait_consts
+            .get(&trait_def)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Returns the definition of the associated constant `name` that
+    /// `trait_def` declares.
+    pub fn trait_const(&self, trait_def: DefId, name: Symbol) -> Option<DefId> {
+        self.trait_consts(trait_def)
+            .iter()
+            .find(|(declared, _)| *declared == name)
+            .map(|(_, definition)| *definition)
     }
 
     pub(crate) fn insert_attributes(&mut self, def: DefId, attributes: Vec<Attribute>) {

@@ -65,6 +65,12 @@ pub enum ItemKind {
     /// written in a trait body has no definition, and one written in an impl
     /// body has no bounds. Lowering enforces which form belongs where.
     AssocTypeDecl(AssocTypeDecl),
+    /// One associated-constant declaration or definition.
+    ///
+    /// The same node covers `const Name: Type;` and `const Name: Type = value;`:
+    /// a trait declaration may omit the value, and an implementation must supply
+    /// it. Lowering enforces which form belongs where.
+    AssocConst(AssocConstDecl),
     /// A block of declarations sharing one ABI.
     ExternBlock(ExternBlockDecl),
     /// An external function declaration.
@@ -279,6 +285,8 @@ pub struct ImplDecl {
     pub functions: Vec<ItemId>,
     /// The associated-type items declared in source order.
     pub assoc_types: Vec<ItemId>,
+    /// The associated-constant items declared in source order.
+    pub assoc_consts: Vec<ItemId>,
 }
 
 /// A trait declaration.
@@ -307,6 +315,8 @@ pub struct TraitDecl {
     pub methods: Vec<ItemId>,
     /// Associated-type declarations in declaration order.
     pub assoc_types: Vec<ItemId>,
+    /// Associated-constant declarations in declaration order.
+    pub assoc_consts: Vec<ItemId>,
 }
 
 /// One method signature inside a trait declaration.
@@ -362,6 +372,28 @@ pub struct AssocTypeDecl {
     pub bounds: Vec<BoundId>,
     /// The definition written after `=`, or `None` for a declaration.
     pub default: Option<TypeId>,
+}
+
+/// One associated-constant declaration or definition.
+///
+/// A trait declares `const Name: Type;` with an optional default value, and an
+/// implementation supplies `const Name: Type = value;`. Both are recorded here:
+/// a declaration without a value is the required form, and the node keeps the
+/// illegal combinations represented so lowering can report them where they were
+/// written instead of cascading. Visibility, `cfg`, and `deprecated` live in the
+/// item's modifiers and attributes, exactly as they do for an associated type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssocConstDecl {
+    /// The associated constant name.
+    pub name: Symbol,
+    /// The span of the name, for diagnostics that point at it.
+    pub name_span: Span,
+    /// The syntax context of the name token; `ROOT` for source syntax.
+    pub name_ctx: SyntaxContextId,
+    /// The declared type.
+    pub ty: TypeId,
+    /// The value written after `=`, or `None` for a required declaration.
+    pub value: Option<ExprId>,
 }
 
 /// A function declaration.
