@@ -97,7 +97,13 @@ pub(crate) struct TraitImpls {
 #[derive(Debug)]
 struct TraitImpl {
     trait_ref: TraitRef,
-    type_def: DefId,
+    /// The implemented type, or `None` for a blanket implementation.
+    ///
+    /// A blanket implementation (`impl<T> Trait for T`) is written over a
+    /// parameter, so it names no type of its own and applies to every type the
+    /// parameter unifies with. Concrete entries are consulted first, because
+    /// they are more specific than the blanket one.
+    type_def: Option<DefId>,
     functions: FxHashMap<Symbol, DefId>,
     constants: FxHashMap<Symbol, DefId>,
 }
@@ -111,7 +117,7 @@ impl TraitImpls {
     pub(crate) fn insert(
         &mut self,
         trait_ref: TraitRef,
-        type_def: DefId,
+        type_def: Option<DefId>,
         functions: FxHashMap<Symbol, DefId>,
         constants: FxHashMap<Symbol, DefId>,
     ) {
@@ -121,6 +127,21 @@ impl TraitImpls {
             functions,
             constants,
         });
+    }
+
+    /// Returns the entries that can implement a member of `type_def`.
+    ///
+    /// A concrete entry is more specific than a blanket one, so every concrete
+    /// entry comes first; the blanket entries follow in declaration order. Both
+    /// kinds are returned, because resolving which one applies is the caller's
+    /// job: it needs the type arguments to unify the implementation's self type.
+    fn matching(&self, type_def: DefId) -> impl Iterator<Item = &TraitImpl> {
+        let concrete = self
+            .entries
+            .iter()
+            .filter(move |entry| entry.type_def == Some(type_def));
+        let blanket = self.entries.iter().filter(|entry| entry.type_def.is_none());
+        concrete.chain(blanket)
     }
 
     /// Returns the function implementing `name` for `type_def`.
@@ -134,10 +155,7 @@ impl TraitImpls {
         name: Symbol,
         default: impl Fn(TraitRef, Symbol) -> Option<DefId>,
     ) -> TraitMethodLookup {
-        let mut matches = self.entries.iter().filter_map(|entry| {
-            if entry.type_def != type_def {
-                return None;
-            }
+        let mut matches = self.matching(type_def).filter_map(|entry| {
             if let Some(function) = entry.functions.get(&name).copied() {
                 return Some((entry.trait_ref, function, false));
             }
@@ -146,8 +164,15 @@ impl TraitImpls {
         let Some((trait_ref, function, is_default)) = matches.next() else {
             return TraitMethodLookup::Missing;
         };
+        // One trait may match through more than one implementation (a concrete
+        // one and a blanket one), so the declarations are deduplicated: the
+        // ambiguity is about how many traits declare the name.
         let mut traits = vec![trait_ref.trait_def];
-        traits.extend(matches.map(|(trait_ref, _, _)| trait_ref.trait_def));
+        for (trait_ref, _, _) in matches {
+            if !traits.contains(&trait_ref.trait_def) {
+                traits.push(trait_ref.trait_def);
+            }
+        }
         if traits.len() != 1 {
             return TraitMethodLookup::Ambiguous(traits);
         }
@@ -177,10 +202,7 @@ impl TraitImpls {
         name: Symbol,
         default: impl Fn(TraitRef, Symbol) -> Option<DefId>,
     ) -> TraitConstLookup {
-        let mut matches = self.entries.iter().filter_map(|entry| {
-            if entry.type_def != type_def {
-                return None;
-            }
+        let mut matches = self.matching(type_def).filter_map(|entry| {
             if let Some(constant) = entry.constants.get(&name).copied() {
                 return Some((entry.trait_ref, constant, false));
             }
@@ -189,8 +211,15 @@ impl TraitImpls {
         let Some((trait_ref, constant, is_default)) = matches.next() else {
             return TraitConstLookup::Missing;
         };
+        // One trait may match through more than one implementation (a concrete
+        // one and a blanket one), so the declarations are deduplicated: the
+        // ambiguity is about how many traits declare the name.
         let mut traits = vec![trait_ref.trait_def];
-        traits.extend(matches.map(|(trait_ref, _, _)| trait_ref.trait_def));
+        for (trait_ref, _, _) in matches {
+            if !traits.contains(&trait_ref.trait_def) {
+                traits.push(trait_ref.trait_def);
+            }
+        }
         if traits.len() != 1 {
             return TraitConstLookup::Ambiguous(traits);
         }

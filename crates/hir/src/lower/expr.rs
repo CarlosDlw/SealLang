@@ -727,22 +727,8 @@ impl Lowering<'_> {
                 trait_ref,
                 function,
             } => {
-                let Some(trait_ref) =
-                    self.instantiate_impl_trait_ref(trait_ref, type_def, type_args)
-                else {
-                    let trait_name = self
-                        .interner
-                        .resolve(self.hir.definitions().name(trait_ref.trait_def));
-                    self.error(
-                        codes::E2018,
-                        name_span,
-                        format!(
-                            "no implementation of `{trait_name}` matches the supplied type arguments for `{}`",
-                            self.interner.resolve(name)
-                        ),
-                    )
-                    .help("use type arguments that match the impl self type")
-                    .emit();
+                let Some(trait_ref) = self.instantiate_impl_trait_ref(trait_ref, self_ty) else {
+                    self.report_unmatched_impl(trait_ref, name, name_span);
                     return ExprKind::Error;
                 };
                 let Some(definition) = self.hir.trait_definition(trait_ref.trait_def) else {
@@ -820,6 +806,15 @@ impl Lowering<'_> {
                     if !self.require_visible(trait_def, name_span) {
                         return ExprKind::Error;
                     }
+                    // The implementation is written over the type's own
+                    // parameters, so the written arguments replace them here.
+                    // Without this substitution a read of `Pair::<i32>::SIZE`
+                    // would carry an empty argument list into monomorphization.
+                    let Some(trait_ref) = self.instantiate_impl_trait_ref(trait_ref, self_ty)
+                    else {
+                        self.report_unmatched_impl(trait_ref, name, name_span);
+                        return ExprKind::Error;
+                    };
                     ExprKind::Path {
                         res: crate::Res::AssocConst {
                             constant,
@@ -836,6 +831,11 @@ impl Lowering<'_> {
                 } => {
                     self.warn_deprecated(constant, name_span);
                     self.warn_deprecated(trait_ref.trait_def, name_span);
+                    let Some(trait_ref) = self.instantiate_impl_trait_ref(trait_ref, self_ty)
+                    else {
+                        self.report_unmatched_impl(trait_ref, name, name_span);
+                        return ExprKind::Error;
+                    };
                     ExprKind::Path {
                         res: crate::Res::AssocConst {
                             constant,
@@ -1241,19 +1241,16 @@ impl Lowering<'_> {
     fn instantiate_impl_trait_ref(
         &self,
         trait_ref: seal_ty::TraitRef,
-        type_def: DefId,
-        type_args: Option<seal_ty::SubstsId>,
+        self_ty: seal_ty::TyId,
     ) -> Option<seal_ty::TraitRef> {
-        let Some(type_args) = type_args else {
-            return Some(trait_ref);
-        };
         let tcx = self.hir.ty_ctxt();
-        let Some(adt) = self.hir.adt(type_def) else {
-            return Some(trait_ref);
-        };
-        let actual = tcx.adt_ty_with(adt, type_args);
         let mut unifier = seal_ty::TemplateUnifier::new(tcx);
-        if !unifier.unify(trait_ref.self_ty, actual) {
+        // The implementation's self type is written over its own parameters, so
+        // unifying it with the type the read names yields the arguments that
+        // make the member observable for that type. A blanket implementation
+        // (`impl<T> Trait for T`) is the case where the self type is a bare
+        // parameter, and the same step binds it to the named type.
+        if !unifier.unify(trait_ref.self_ty, self_ty) {
             return None;
         }
         let matched = unifier.into_match();
@@ -1285,6 +1282,28 @@ impl Lowering<'_> {
             tcx.substitute(trait_ref.self_ty, substs),
             tcx.substs(&trait_arguments),
         ))
+    }
+
+    /// Reports a read whose written type arguments do not match the impl header.
+    fn report_unmatched_impl(
+        &mut self,
+        trait_ref: seal_ty::TraitRef,
+        name: Symbol,
+        name_span: Span,
+    ) {
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(trait_ref.trait_def));
+        self.error(
+            codes::E2018,
+            name_span,
+            format!(
+                "no implementation of `{trait_name}` matches the supplied type arguments for `{}`",
+                self.interner.resolve(name)
+            ),
+        )
+        .help("use type arguments that match the impl self type")
+        .emit();
     }
 
     /// Lowers `Enum::Variant(value, ...)` when the qualified name is a variant.

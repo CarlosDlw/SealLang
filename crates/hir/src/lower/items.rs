@@ -1338,11 +1338,20 @@ impl Lowering<'_> {
         let Some(trait_ref) = trait_ref else {
             return;
         };
-        if let Some(type_def) = nominal {
+        // A blanket implementation is written over a parameter, so it names no
+        // type and applies to every type that parameter unifies with. It is
+        // recorded with no owner so a qualified read of a concrete type still
+        // reaches it; an implementation over a reference or another composite
+        // type stays out, because it does not apply to the bare type.
+        let blanket = matches!(
+            self.hir.ty_ctxt().kind(self_ty),
+            seal_ty::TyKind::Param { .. }
+        );
+        if nominal.is_some() || blanket {
             let map: FxHashMap<Symbol, DefId> = functions.iter().copied().collect();
             let constant_map: FxHashMap<Symbol, DefId> = constants.iter().copied().collect();
             self.hir
-                .insert_trait_impl(trait_ref, type_def, map, constant_map);
+                .insert_trait_impl(trait_ref, nominal, map, constant_map);
         }
         if let Some(generics) = self.hir.generics(impl_def) {
             self.hir

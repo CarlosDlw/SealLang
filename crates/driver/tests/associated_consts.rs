@@ -136,6 +136,34 @@ fn a_generic_implementation_is_evaluated_once_per_instance() {
 }
 
 #[test]
+fn a_type_qualified_read_of_a_generic_implementation_uses_the_written_arguments() {
+    let program = Program::new(
+        "generic-impl-shorthand",
+        "\
+         trait Bits { const SIZE: usize; }\n\
+         struct Pair<T> { first: T }\n\
+         impl<T> Bits for Pair<T> { const SIZE: usize = size_of::<T>(); }\n\
+         func main() -> i32 { \
+             Pair::<u8>::SIZE as i32 * 10 + Pair::<u32>::SIZE as i32 \
+         }\n",
+    );
+    assert_eq!(program.run("generic-impl-shorthand"), 14);
+}
+
+#[test]
+fn a_blanket_implementation_answers_a_type_qualified_read() {
+    let program = Program::new(
+        "blanket-impl-shorthand",
+        "\
+         trait Bits { const SIZE: usize; }\n\
+         struct Counter { hits: i32 }\n\
+         impl<T> Bits for T { const SIZE: usize = size_of::<T>(); }\n\
+         func main() -> i32 { Counter::SIZE as i32 }\n",
+    );
+    assert_eq!(program.run("blanket-impl-shorthand"), 4);
+}
+
+#[test]
 fn an_inherited_default_is_evaluated_for_the_generic_implementation() {
     let program = Program::new(
         "inherited-default",

@@ -1141,7 +1141,7 @@ impl Hir {
     pub(crate) fn insert_trait_impl(
         &mut self,
         trait_ref: seal_ty::TraitRef,
-        type_def: DefId,
+        type_def: Option<DefId>,
         functions: FxHashMap<Symbol, DefId>,
         constants: FxHashMap<Symbol, DefId>,
     ) {
