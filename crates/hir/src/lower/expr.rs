@@ -1034,11 +1034,16 @@ impl Lowering<'_> {
 
         match candidates.len() {
             0 => {
+                if let Some(constant) =
+                    self.lower_primitive_const(primitive, self_ty, name, name_span)
+                {
+                    return constant;
+                }
                 self.error(
                     codes::E2018,
                     type_span,
                     format!(
-                        "the type `{type_text}` has no associated function `{}`",
+                        "the type `{type_text}` has no associated function or constant `{}`",
                         self.interner.resolve(name)
                     ),
                 )
@@ -1109,6 +1114,78 @@ impl Lowering<'_> {
                 ExprKind::Error
             }
         }
+    }
+
+    /// Lowers `Primitive::NAME` to the constant an implemented trait supplies.
+    ///
+    /// A primitive owns no declaration, so the constant comes from a trait
+    /// implementation written for that primitive or from a blanket
+    /// implementation. Returns `None` when no implemented trait declares the
+    /// name, leaving the caller to report the missing member.
+    fn lower_primitive_const(
+        &mut self,
+        primitive: PrimitiveType,
+        self_ty: seal_ty::TyId,
+        name: Symbol,
+        name_span: Span,
+    ) -> Option<ExprKind> {
+        let type_text = primitive.as_str();
+        let (trait_ref, constant) = match self.hir.primitive_const_of(self_ty, name) {
+            TraitConstLookup::Missing => return None,
+            TraitConstLookup::Ambiguous(traits) => {
+                let names = traits
+                    .iter()
+                    .map(|trait_def| {
+                        format!(
+                            "`{}`",
+                            self.interner
+                                .resolve(self.hir.definitions().name(*trait_def))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.error(
+                    codes::E2028,
+                    name_span,
+                    format!(
+                        "`{}` is declared by more than one trait implemented for `{type_text}`",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .help(format!("the traits are {names}"))
+                .emit();
+                return Some(ExprKind::Error);
+            }
+            TraitConstLookup::Found {
+                trait_def,
+                trait_ref,
+                constant,
+            } => {
+                if !self.require_visible(trait_def, name_span) {
+                    return Some(ExprKind::Error);
+                }
+                self.warn_deprecated(trait_def, name_span);
+                self.warn_deprecated(constant, name_span);
+                (trait_ref, constant)
+            }
+            TraitConstLookup::Default {
+                trait_ref,
+                constant,
+            } => (trait_ref, constant),
+        };
+        let Some(trait_ref) = self.instantiate_impl_trait_ref(trait_ref, self_ty) else {
+            self.report_unmatched_impl(trait_ref, name, name_span);
+            return Some(ExprKind::Error);
+        };
+        Some(ExprKind::Path {
+            res: crate::Res::AssocConst {
+                constant,
+                self_ty,
+                trait_ref: Some(trait_ref),
+            },
+            args: None,
+            function_args: None,
+        })
     }
 
     /// Instantiates one trait impl selected for a primitive self type.

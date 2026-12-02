@@ -77,6 +77,7 @@ pub use module_scope::ModuleScope;
 pub use pattern::{MatchArm, Pattern, PatternKind};
 pub use primitives::primitive_kind;
 pub use res::Res;
+pub(crate) use traits::ImplOwner;
 pub use traits::{TraitConstLookup, TraitMethodLookup};
 
 /// The result of looking for the default process entry point.
@@ -670,6 +671,20 @@ impl Hir {
             })
     }
 
+    /// Returns the constant `name` an implemented trait supplies for a primitive.
+    ///
+    /// `primitive` is the canonical type of the primitive (`i32`, `u8`, `bool`,
+    /// and so on). The search covers implementations written for that primitive
+    /// and blanket implementations, exactly like [`Hir::trait_const_of`] does for
+    /// a declared type.
+    pub fn primitive_const_of(&self, primitive: seal_ty::TyId, name: Symbol) -> TraitConstLookup {
+        self.trait_impls
+            .lookup_const_primitive(primitive, name, |trait_ref, name| {
+                self.trait_const(trait_ref.trait_def, name)
+                    .filter(|constant| self.trait_const_has_default(*constant))
+            })
+    }
+
     /// Returns the inherent `impl str` method named `name`.
     ///
     /// The lookup succeeds only when exactly one method has the name. Use
@@ -1141,12 +1156,12 @@ impl Hir {
     pub(crate) fn insert_trait_impl(
         &mut self,
         trait_ref: seal_ty::TraitRef,
-        type_def: Option<DefId>,
+        owner: ImplOwner,
         functions: FxHashMap<Symbol, DefId>,
         constants: FxHashMap<Symbol, DefId>,
     ) {
         self.trait_impls
-            .insert(trait_ref, type_def, functions, constants);
+            .insert(trait_ref, owner, functions, constants);
     }
 
     pub(crate) fn insert_method(&mut self, type_def: DefId, name: Symbol, function: DefId) {

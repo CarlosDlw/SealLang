@@ -9,7 +9,7 @@
 use seal_def::DefId;
 use seal_hash::FxHashMap;
 use seal_symbol::Symbol;
-use seal_ty::TraitRef;
+use seal_ty::{TraitRef, TyId};
 
 /// The outcome of looking up a trait method for one nominal type.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,17 +93,26 @@ pub(crate) struct TraitImpls {
     entries: Vec<TraitImpl>,
 }
 
+/// What an implementation block implements.
+///
+/// The owner decides which reads can reach the block: a nominal type is compared
+/// by identity, a primitive by its canonical type, and a blanket implementation
+/// applies to every type its parameter unifies with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImplOwner {
+    /// A declared struct, union, or enum.
+    Type(DefId),
+    /// A built-in primitive type, named by its canonical type.
+    Primitive(TyId),
+    /// A bare parameter: `impl<T> Trait for T`.
+    Blanket,
+}
+
 /// One `impl Trait for Type` block.
 #[derive(Debug)]
 struct TraitImpl {
     trait_ref: TraitRef,
-    /// The implemented type, or `None` for a blanket implementation.
-    ///
-    /// A blanket implementation (`impl<T> Trait for T`) is written over a
-    /// parameter, so it names no type of its own and applies to every type the
-    /// parameter unifies with. Concrete entries are consulted first, because
-    /// they are more specific than the blanket one.
-    type_def: Option<DefId>,
+    owner: ImplOwner,
     functions: FxHashMap<Symbol, DefId>,
     constants: FxHashMap<Symbol, DefId>,
 }
@@ -117,13 +126,13 @@ impl TraitImpls {
     pub(crate) fn insert(
         &mut self,
         trait_ref: TraitRef,
-        type_def: Option<DefId>,
+        owner: ImplOwner,
         functions: FxHashMap<Symbol, DefId>,
         constants: FxHashMap<Symbol, DefId>,
     ) {
         self.entries.push(TraitImpl {
             trait_ref,
-            type_def,
+            owner,
             functions,
             constants,
         });
@@ -135,12 +144,15 @@ impl TraitImpls {
     /// entry comes first; the blanket entries follow in declaration order. Both
     /// kinds are returned, because resolving which one applies is the caller's
     /// job: it needs the type arguments to unify the implementation's self type.
-    fn matching(&self, type_def: DefId) -> impl Iterator<Item = &TraitImpl> {
+    fn matching(&self, owner: ImplOwner) -> impl Iterator<Item = &TraitImpl> {
         let concrete = self
             .entries
             .iter()
-            .filter(move |entry| entry.type_def == Some(type_def));
-        let blanket = self.entries.iter().filter(|entry| entry.type_def.is_none());
+            .filter(move |entry| entry.owner == owner);
+        let blanket = self
+            .entries
+            .iter()
+            .filter(move |entry| entry.owner == ImplOwner::Blanket && owner != ImplOwner::Blanket);
         concrete.chain(blanket)
     }
 
@@ -155,12 +167,14 @@ impl TraitImpls {
         name: Symbol,
         default: impl Fn(TraitRef, Symbol) -> Option<DefId>,
     ) -> TraitMethodLookup {
-        let mut matches = self.matching(type_def).filter_map(|entry| {
-            if let Some(function) = entry.functions.get(&name).copied() {
-                return Some((entry.trait_ref, function, false));
-            }
-            default(entry.trait_ref, name).map(|function| (entry.trait_ref, function, true))
-        });
+        let mut matches = self
+            .matching(ImplOwner::Type(type_def))
+            .filter_map(|entry| {
+                if let Some(function) = entry.functions.get(&name).copied() {
+                    return Some((entry.trait_ref, function, false));
+                }
+                default(entry.trait_ref, name).map(|function| (entry.trait_ref, function, true))
+            });
         let Some((trait_ref, function, is_default)) = matches.next() else {
             return TraitMethodLookup::Missing;
         };
@@ -202,7 +216,31 @@ impl TraitImpls {
         name: Symbol,
         default: impl Fn(TraitRef, Symbol) -> Option<DefId>,
     ) -> TraitConstLookup {
-        let mut matches = self.matching(type_def).filter_map(|entry| {
+        self.lookup_const_of(ImplOwner::Type(type_def), name, default)
+    }
+
+    /// Returns the constant `name` for the primitive type `primitive`.
+    ///
+    /// A primitive owns no declaration, so the implemented type is the interned
+    /// primitive type itself; the search otherwise matches
+    /// [`TraitImpls::lookup_const`], including blanket implementations.
+    pub(crate) fn lookup_const_primitive(
+        &self,
+        primitive: TyId,
+        name: Symbol,
+        default: impl Fn(TraitRef, Symbol) -> Option<DefId>,
+    ) -> TraitConstLookup {
+        self.lookup_const_of(ImplOwner::Primitive(primitive), name, default)
+    }
+
+    /// Returns the constant `name` for the implemented type `owner`.
+    fn lookup_const_of(
+        &self,
+        owner: ImplOwner,
+        name: Symbol,
+        default: impl Fn(TraitRef, Symbol) -> Option<DefId>,
+    ) -> TraitConstLookup {
+        let mut matches = self.matching(owner).filter_map(|entry| {
             if let Some(constant) = entry.constants.get(&name).copied() {
                 return Some((entry.trait_ref, constant, false));
             }

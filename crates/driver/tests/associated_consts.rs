@@ -164,6 +164,45 @@ fn a_blanket_implementation_answers_a_type_qualified_read() {
 }
 
 #[test]
+fn a_primitive_reads_a_constant_from_the_implementation_for_that_primitive() {
+    let program = Program::new(
+        "primitive-impl-const",
+        "\
+         trait Bits { const SIZE: usize; }\n\
+         impl Bits for u8 { const SIZE: usize = 1; }\n\
+         func main() -> i32 { u8::SIZE as i32 + 41 }\n",
+    );
+    assert_eq!(program.run("primitive-impl-const"), 42);
+}
+
+#[test]
+fn a_blanket_implementation_answers_a_primitive_read() {
+    let program = Program::new(
+        "primitive-blanket-const",
+        "\
+         trait Bits { const SIZE: usize = 7; }\n\
+         impl<T> Bits for T {}\n\
+         func main() -> i32 { u32::SIZE as i32 + 35 }\n",
+    );
+    assert_eq!(program.run("primitive-blanket-const"), 42);
+}
+
+#[test]
+fn two_traits_declaring_the_same_primitive_constant_are_ambiguous() {
+    reject(
+        "primitive-ambiguous-const",
+        "\
+         trait Bits { const SIZE: usize; }\n\
+         trait Width { const SIZE: usize; }\n\
+         impl Bits for u8 { const SIZE: usize = 1; }\n\
+         impl Width for u8 { const SIZE: usize = 2; }\n\
+         func main() -> i32 { u8::SIZE as i32 }\n",
+        "E2028",
+        "`SIZE` is declared by more than one trait implemented for `u8`",
+    );
+}
+
+#[test]
 fn an_inherited_default_is_evaluated_for_the_generic_implementation() {
     let program = Program::new(
         "inherited-default",

@@ -1338,20 +1338,29 @@ impl Lowering<'_> {
         let Some(trait_ref) = trait_ref else {
             return;
         };
-        // A blanket implementation is written over a parameter, so it names no
-        // type and applies to every type that parameter unifies with. It is
-        // recorded with no owner so a qualified read of a concrete type still
-        // reaches it; an implementation over a reference or another composite
-        // type stays out, because it does not apply to the bare type.
-        let blanket = matches!(
-            self.hir.ty_ctxt().kind(self_ty),
-            seal_ty::TyKind::Param { .. }
-        );
-        if nominal.is_some() || blanket {
+        // The owner decides which qualified reads reach this block: the declared
+        // type, the primitive itself, or every type a blanket implementation's
+        // parameter unifies with. An implementation over a reference or another
+        // composite type has no owner an unqualified read could name, so it stays
+        // out of the table.
+        let owner = match nominal {
+            Some(type_def) => Some(crate::ImplOwner::Type(type_def)),
+            None => match self.hir.ty_ctxt().kind(self_ty) {
+                seal_ty::TyKind::Param { .. } => Some(crate::ImplOwner::Blanket),
+                seal_ty::TyKind::Bool
+                | seal_ty::TyKind::Char
+                | seal_ty::TyKind::Str
+                | seal_ty::TyKind::Int(_)
+                | seal_ty::TyKind::Uint(_)
+                | seal_ty::TyKind::Float(_) => Some(crate::ImplOwner::Primitive(self_ty)),
+                _ => None,
+            },
+        };
+        if let Some(owner) = owner {
             let map: FxHashMap<Symbol, DefId> = functions.iter().copied().collect();
             let constant_map: FxHashMap<Symbol, DefId> = constants.iter().copied().collect();
             self.hir
-                .insert_trait_impl(trait_ref, nominal, map, constant_map);
+                .insert_trait_impl(trait_ref, owner, map, constant_map);
         }
         if let Some(generics) = self.hir.generics(impl_def) {
             self.hir

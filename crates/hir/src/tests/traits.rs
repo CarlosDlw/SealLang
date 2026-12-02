@@ -239,7 +239,7 @@ fn a_blanket_trait_impl_resolves_for_a_primitive_self_type() {
 fn a_missing_primitive_associated_function_is_reported() {
     let fixture = Fixture::new("func main() -> i32 { i32::missing() }");
     let _ = fixture.lower();
-    fixture.expect("E2018", "has no associated function `missing`");
+    fixture.expect("E2018", "has no associated function or constant `missing`");
 }
 
 #[test]
