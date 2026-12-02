@@ -290,7 +290,10 @@ message such as `Vec insert index is out of bounds`, `Vec remove index is out of
 bounds`, `Vec swap index is out of bounds`, `Vec split_at index is out of
 bounds`, `Vec index is out of bounds`, or `Vec set_len exceeds capacity`.
 Panics abort; Seal has no unwinding, so destructors run only when the program
-explicitly drops values before panicking.
+explicitly drops values before panicking. Every public method in the panicking
+tables carries `@track_caller`, so the report names the line that called it
+rather than a line inside the library; indexing through `Index` keeps the library
+position, because a trait implementation cannot take the attribute.
 
 ## Current limits
 

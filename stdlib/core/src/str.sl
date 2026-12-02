@@ -53,6 +53,9 @@ impl str {
   /// Panics when `index > self.len()` with `split_at index is out of bounds`,
   /// and when `index` falls inside a multibyte scalar with
   /// `split_at index is not a char boundary`.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public func split_at(self: *str, index: usize) -> (*str, *str) {
     let end = self.len();
     if index > end {

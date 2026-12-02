@@ -133,7 +133,9 @@ impl<T> Vec<T> {
   /// # Panics
   ///
   /// Panics when the layout overflows or the global heap cannot satisfy the
-  /// request. Use `try_with_capacity` for the fallible form.
+  /// request. Use `try_with_capacity` for the fallible form. The panic reports
+  /// the caller's source location.
+  @track_caller
   public func with_capacity(capacity: usize) -> Vec<T> {
     match Vec::<T>::try_with_capacity(capacity) {
       Result::Ok(vector) => vector,
@@ -173,7 +175,9 @@ impl<T> Vec<T> {
   ///
   /// # Panics
   ///
-  /// Panics when `at > len()` or the new allocation fails.
+  /// Panics when `at > len()` or the new allocation fails. The panic reports the
+  /// caller's source location.
+  @track_caller
   public func split_off(self: *mut Vec<T>, at: usize) -> Vec<T> {
     match self.try_split_off(at) {
       Result::Ok(tail) => tail,
@@ -236,6 +240,8 @@ impl<T, A: Allocator> Vec<T, A> {
   /// # Panics
   ///
   /// Panics when the layout overflows or `allocator` cannot satisfy the request.
+  /// The panic reports the caller's source location.
+  @track_caller
   public func with_capacity_in(capacity: usize, allocator: A) -> Vec<T, A> {
     match Vec::<T, A>::try_with_capacity_in(capacity, allocator) {
       Result::Ok(vector) => vector,
@@ -343,6 +349,11 @@ impl<T, A: Allocator> Vec<T, A> {
   /// through `allocator`.
   ///
   /// On failure `self` is unchanged and no element is moved.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `at > len()`. The panic reports the caller's source location.
+  @track_caller
   public func try_split_off_in(
     self: *mut Vec<T, A>,
     at: usize,
@@ -444,7 +455,9 @@ impl<T, A: Allocator> Vec<T, A> {
   /// `pointer`, `length`, and `capacity` must describe one live block allocated
   /// through `allocator` with `Layout::array::<T>(capacity)`, the first `length`
   /// elements must be initialized, and no other owner may release the block.
-  /// `length` must not exceed `capacity`.
+  /// `length` must not exceed `capacity`. A violated precondition panics at the
+  /// caller's source location.
+  @track_caller
   public unsafe func from_raw_parts_in(
     pointer: *raw mut T,
     length: usize,

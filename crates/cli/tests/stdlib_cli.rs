@@ -638,3 +638,58 @@ fn option_and_result_extractors_panic_with_their_documented_messages() {
         );
     }
 }
+
+#[test]
+fn a_panicking_collection_operation_reports_the_caller() {
+    let cases = [
+        (
+            "let mut values = Vec::<i32>::new();\n  values.remove(0);",
+            "Vec remove index is out of bounds",
+            ":3:3",
+        ),
+        (
+            "let mut text = String::new();\n  text.insert(4, 'b');",
+            "String insert index is out of bounds",
+            ":3:3",
+        ),
+        (
+            "let text = \"hello\";\n  text.split_at(9);",
+            "split_at index is out of bounds",
+            ":3:3",
+        ),
+    ];
+    let fixture = copy_example("stdlib");
+
+    for (body, message, location) in cases {
+        write(
+            &fixture.root.join("src/main.sl"),
+            &format!("func main() -> i32 {{\n  {body}\n  0\n}}\n"),
+        );
+        let run = output(
+            seal()
+                .arg("run")
+                .arg("--bin")
+                .arg("stdlib")
+                .arg("--project")
+                .arg(&fixture.root),
+        );
+        assert_eq!(
+            run.status.code(),
+            Some(101),
+            "`{body}` must panic: stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains(message),
+            "expected `{message}` from `{body}`:\n{stderr}"
+        );
+        // The operation carries `@track_caller`, so the report names the call
+        // in `main` instead of the expression inside the standard library.
+        assert!(
+            stderr.contains(location) && !stderr.contains("<stdlib>"),
+            "expected the caller location {location} from `{body}`:\n{stderr}"
+        );
+    }
+}

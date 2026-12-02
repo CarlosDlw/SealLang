@@ -290,6 +290,9 @@ explicitly drops values before panicking. `try_*` methods do not turn an invalid
 index into an error: an index outside the string or inside a scalar still
 panics, because the caller must choose a boundary.
 
+Every public method that appears in the tables above carries `@track_caller`, so
+the report names the line that called it rather than a line inside the library.
+
 ## Custom allocators
 
 `String<A>` stores the allocator in its vector. `new_in`, `with_capacity_in`,

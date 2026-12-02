@@ -293,6 +293,14 @@ The `Option` and `Result` extractors (`unwrap`, `expect`, `unwrap_err`, and
 your code. The insertion methods of `Option` use it for their invariant panic as
 well.
 
+Every public standard-library function that can panic carries the attribute:
+the `Vec` and `String` operations that check an index or a capacity, the
+`str` window that checks a character boundary, and the constructors that panic
+when an allocation fails. A panic from one of them names the call in your code,
+not a line inside the library. A panic raised by a trait implementation, such as
+`Vec` indexing through `Index`, keeps the library position, because the attribute
+is rejected where the hidden argument cannot reach the function.
+
 ## 8. Validation and conflicts
 
 Attribute validation runs over every parsed declaration before `cfg` selection.

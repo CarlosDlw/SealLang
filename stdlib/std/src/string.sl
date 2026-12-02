@@ -52,7 +52,9 @@ impl String {
   /// # Panics
   ///
   /// Panics when the layout overflows or the global heap cannot satisfy the
-  /// request. Use `try_with_capacity` for the fallible form.
+  /// request. Use `try_with_capacity` for the fallible form. The panic reports
+  /// the caller's source location.
+  @track_caller
   public func with_capacity(capacity: usize) -> String {
     String { bytes: Vec::<u8>::with_capacity(capacity) }
   }
@@ -83,6 +85,9 @@ impl String {
   ///
   /// Panics when `at > len()`, when `at` is not a character boundary, or when
   /// the new allocation fails.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public func split_off(self: *mut String, at: usize) -> String {
     match self.try_split_off(at) {
       Result::Ok(tail) => tail,
@@ -114,7 +119,8 @@ impl<A: Allocator> String<A> {
   /// # Panics
   ///
   /// Panics when the layout overflows or `allocator` cannot satisfy the
-  /// request.
+  /// request. The panic reports the caller's source location.
+  @track_caller
   public func with_capacity_in(capacity: usize, allocator: A) -> String<A> {
     String { bytes: Vec::<u8, A>::with_capacity_in(capacity, allocator) }
   }
@@ -220,7 +226,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when the layout overflows or the backend cannot allocate.
+  /// Panics when the layout overflows or the backend cannot allocate. The panic
+  /// reports the caller's source location.
+  @track_caller
   public func reserve(self: *mut String<A>, additional: usize) {
     (*self).bytes.reserve(additional);
   }
@@ -229,7 +237,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when the layout overflows or the backend cannot allocate.
+  /// Panics when the layout overflows or the backend cannot allocate. The panic
+  /// reports the caller's source location.
+  @track_caller
   public func reserve_exact(self: *mut String<A>, additional: usize) {
     (*self).bytes.reserve_exact(additional);
   }
@@ -254,7 +264,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when the backend cannot resize the block.
+  /// Panics when the backend cannot resize the block. The panic reports the
+  /// caller's source location.
+  @track_caller
   public func shrink_to_fit(self: *mut String<A>) {
     (*self).bytes.shrink_to_fit();
   }
@@ -270,7 +282,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when the layout overflows or the backend cannot allocate.
+  /// Panics when the layout overflows or the backend cannot allocate. The panic
+  /// reports the caller's source location.
+  @track_caller
   public func push_str(self: *mut String<A>, value: *str) {
     (*self).bytes.extend_from_slice(value.as_bytes());
   }
@@ -295,7 +309,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when the layout overflows or the backend cannot allocate.
+  /// Panics when the layout overflows or the backend cannot allocate. The panic
+  /// reports the caller's source location.
+  @track_caller
   public func push(self: *mut String<A>, value: char) {
     (*self).bytes.reserve(value.len_utf8());
     push_encoded(&mut (*self).bytes, value);
@@ -340,6 +356,9 @@ impl<A: Allocator> String<A> {
   ///
   /// Panics when `index > len()`, when `index` is not a character boundary, or
   /// when the string cannot grow.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public func insert(self: *mut String<A>, index: usize, value: char) {
     let len = (*self).bytes.len();
     if index > len {
@@ -358,7 +377,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when `index > len()` or `index` is not a character boundary.
+  /// Panics when `index > len()` or `index` is not a character boundary. The
+  /// panic reports the caller's source location.
+  @track_caller
   public func try_insert(
     self: *mut String<A>,
     index: usize,
@@ -384,7 +405,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when `index >= len()` or `index` is not a character boundary.
+  /// Panics when `index >= len()` or `index` is not a character boundary. The
+  /// panic reports the caller's source location.
+  @track_caller
   public func remove(self: *mut String<A>, index: usize) -> char {
     let len = (*self).bytes.len();
     if index >= len {
@@ -408,7 +431,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when `new_len` is inside a multibyte scalar.
+  /// Panics when `new_len` is inside a multibyte scalar. The panic reports the
+  /// caller's source location.
+  @track_caller
   public func truncate(self: *mut String<A>, new_len: usize) {
     let len = (*self).bytes.len();
     if new_len >= len {
@@ -432,7 +457,9 @@ impl<A: Allocator> String<A> {
   ///
   /// # Panics
   ///
-  /// Panics when `at > len()` or `at` is not a character boundary.
+  /// Panics when `at > len()` or `at` is not a character boundary. The panic
+  /// reports the caller's source location.
+  @track_caller
   public func try_split_off_in(
     self: *mut String<A>,
     at: usize,

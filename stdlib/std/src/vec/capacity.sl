@@ -96,6 +96,9 @@ impl<T, A: Allocator> Vec<T, A> {
   /// # Panics
   ///
   /// Panics when the layout overflows or the backend cannot allocate.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public func reserve(self: *mut Vec<T, A>, additional: usize) {
     match self.try_reserve(additional) {
       Result::Ok(_) => {}
@@ -108,6 +111,9 @@ impl<T, A: Allocator> Vec<T, A> {
   /// # Panics
   ///
   /// Panics when the layout overflows or the backend cannot allocate.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public func reserve_exact(self: *mut Vec<T, A>, additional: usize) {
     match self.try_reserve_exact(additional) {
       Result::Ok(_) => {}
@@ -139,6 +145,9 @@ impl<T, A: Allocator> Vec<T, A> {
   /// # Panics
   ///
   /// Panics when the new layout overflows or the backend cannot resize.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public func shrink_to(self: *mut Vec<T, A>, min_capacity: usize) {
     match self.try_shrink_to(min_capacity) {
       Result::Ok(_) => {}
@@ -211,7 +220,9 @@ impl<T, A: Allocator> Vec<T, A> {
   ///
   /// # Panics
   ///
-  /// Panics when the backend cannot resize.
+  /// Panics when the backend cannot resize. The panic reports the caller's
+  /// source location.
+  @track_caller
   public func shrink_to_fit(self: *mut Vec<T, A>) {
     self.shrink_to(0);
   }
@@ -231,6 +242,9 @@ impl<T, A: Allocator> Vec<T, A> {
   /// be initialized, and any element beyond the old length must have been
   /// written before the call. Shrinking does not drop the removed elements; the
   /// caller must drop them first.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public unsafe func set_len(self: *mut Vec<T, A>, new_len: usize) {
     if new_len > (*self).capacity {
       panic("Vec set_len exceeds capacity");

@@ -38,6 +38,9 @@ impl<T, A: Allocator> Vec<T, A> {
   /// # Panics
   ///
   /// Panics when the layout overflows or the backend cannot allocate.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public func push(self: *mut Vec<T, A>, value: T) {
     if size_of::<T>() == 0 {
       if (*self).length == max_usize() {
@@ -111,6 +114,9 @@ impl<T, A: Allocator> Vec<T, A> {
   /// # Panics
   ///
   /// Panics when `index > len()` or the vector cannot grow.
+  ///
+  /// The panic reports the caller's source location.
+  @track_caller
   public func insert(self: *mut Vec<T, A>, index: usize, value: T) {
     if index > (*self).length {
       panic("Vec insert index is out of bounds");
@@ -134,6 +140,12 @@ impl<T, A: Allocator> Vec<T, A> {
   /// Fallible form of `insert`.
   ///
   /// On failure the vector is unchanged and `value` is dropped.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `index > len()`. The panic reports the caller's source
+  /// location.
+  @track_caller
   public func try_insert(
     self: *mut Vec<T, A>,
     index: usize,
@@ -165,7 +177,9 @@ impl<T, A: Allocator> Vec<T, A> {
   ///
   /// # Panics
   ///
-  /// Panics when `index >= len()`.
+  /// Panics when `index >= len()`. The panic reports the caller's source
+  /// location.
+  @track_caller
   public func remove(self: *mut Vec<T, A>, index: usize) -> T {
     if index >= (*self).length {
       panic("Vec remove index is out of bounds");
@@ -189,7 +203,9 @@ impl<T, A: Allocator> Vec<T, A> {
   ///
   /// # Panics
   ///
-  /// Panics when `index >= len()`.
+  /// Panics when `index >= len()`. The panic reports the caller's source
+  /// location.
+  @track_caller
   public func swap_remove(self: *mut Vec<T, A>, index: usize) -> T {
     if index >= (*self).length {
       panic("Vec swap_remove index is out of bounds");
@@ -209,7 +225,9 @@ impl<T, A: Allocator> Vec<T, A> {
   ///
   /// # Panics
   ///
-  /// Panics when either index is out of bounds.
+  /// Panics when either index is out of bounds. The panic reports the caller's
+  /// source location.
+  @track_caller
   public func swap(self: *mut Vec<T, A>, left: usize, right: usize) {
     if left >= (*self).length || right >= (*self).length {
       panic("Vec swap index is out of bounds");
@@ -244,7 +262,9 @@ impl<T, A: Allocator> Vec<T, A> {
   ///
   /// # Panics
   ///
-  /// Panics when this vector cannot grow.
+  /// Panics when this vector cannot grow. The panic reports the caller's source
+  /// location.
+  @track_caller
   public func append(self: *mut Vec<T, A>, other: *mut Vec<T, A>) {
     match self.try_append(other) {
       Result::Ok(_) => {}
@@ -281,7 +301,9 @@ impl<T, A: Allocator> Vec<T, A> {
   ///
   /// # Panics
   ///
-  /// Panics when the vector cannot grow.
+  /// Panics when the vector cannot grow. The panic reports the caller's source
+  /// location.
+  @track_caller
   public func extend_from_slice(self: *mut Vec<T, A>, values: *[T]) where T: Copy {
     let count = values.len();
     if count == 0 {
@@ -301,6 +323,12 @@ impl<T, A: Allocator> Vec<T, A> {
   /// Resizes the vector, filling new positions with `value`.
   ///
   /// Shrinking drops the removed elements.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the vector cannot grow. The panic reports the caller's source
+  /// location.
+  @track_caller
   public func resize(
     self: *mut Vec<T, A>,
     new_len: usize,
@@ -446,7 +474,9 @@ impl<T, A: Allocator> Vec<T, A> {
   ///
   /// # Panics
   ///
-  /// Panics when `index > len()`.
+  /// Panics when `index > len()`. The panic reports the caller's source
+  /// location.
+  @track_caller
   public func split_at(self: *Vec<T, A>, index: usize) -> (*[T], *[T]) {
     let length = (*self).length;
     if index > length {
