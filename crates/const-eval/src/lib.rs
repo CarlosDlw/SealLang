@@ -17,7 +17,9 @@ mod program;
 mod value;
 
 pub use error::{EvalError, EvalErrorKind};
-pub use eval::{evaluate, evaluate_def, evaluate_def_with_limits, evaluate_with_limits};
+pub use eval::{
+    evaluate, evaluate_def, evaluate_def_with_limits, evaluate_instances, evaluate_with_limits,
+};
 pub use limits::EvalLimits;
 pub use place::{PathStep, ResolvedPlace};
 pub use program::ConstProgram;

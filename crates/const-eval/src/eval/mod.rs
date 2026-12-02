@@ -18,7 +18,7 @@ use seal_mir::{
 };
 use seal_span::Span;
 use seal_symbol::Interner;
-use seal_ty::{Instance, TraitRef, TyCtxt, TyId, TyKind, VariantIdx};
+use seal_ty::{Instance, SubstsId, TraitRef, TyCtxt, TyId, TyKind, VariantIdx};
 
 use crate::error::{EvalError, EvalErrorKind};
 use crate::limits::EvalLimits;
@@ -108,11 +108,53 @@ pub fn evaluate_def_with_limits(
     Interpreter::new(hir, mir, dcx, interner, pointer_width, limits).run_def(def)
 }
 
+/// Evaluates one associated constant instance.
+///
+/// `program` carries every value the phases before this one produced; the
+/// returned program extends it with the instance's value and every value the
+/// instance reads. A projection is resolved here, because an implementation's
+/// arguments are only known from the instance that reads it.
+pub fn evaluate_instances(
+    hir: &Hir,
+    mir: &seal_mir::Mir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    program: ConstProgram,
+    instances: &[Instance],
+) -> ConstProgram {
+    Interpreter::resume(hir, mir, dcx, interner, pointer_width, program).run_instances(instances)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EvalState {
     Visiting,
     Done,
     Failed,
+}
+
+/// The identity of one evaluated constant.
+///
+/// A module-scope constant is its definition. An associated constant is the
+/// definition plus the arguments of the implementation that supplied it, since
+/// `impl<T> Bits for T { const SIZE: usize = size_of::<T>(); }` has one value per
+/// concrete `T`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Key {
+    /// One module-scope constant or static.
+    Def(DefId),
+    /// One associated constant with the arguments of its owner.
+    Instance(Instance),
+}
+
+impl Key {
+    /// Returns the definition whose initializer this key evaluates.
+    fn def(self) -> DefId {
+        match self {
+            Self::Def(def) => def,
+            Self::Instance(instance) => instance.def,
+        }
+    }
 }
 
 struct Alloc {
@@ -137,11 +179,11 @@ struct Interpreter<'a> {
     limits: EvalLimits,
     layout: LayoutCtxt<'a>,
     memory: IndexVec<AllocId, Alloc>,
-    values: FxHashMap<DefId, ConstValue>,
+    values: FxHashMap<Key, ConstValue>,
     static_allocs: FxHashMap<DefId, AllocId>,
-    states: FxHashMap<DefId, EvalState>,
-    stack: Vec<DefId>,
-    dependencies: FxHashMap<DefId, Vec<Dependency>>,
+    states: FxHashMap<Key, EvalState>,
+    stack: Vec<Key>,
+    dependencies: FxHashMap<Key, Vec<Dependency>>,
     promoted: FxHashMap<DefId, u32>,
     vtables: Vec<TraitObjectKey>,
     frames: Vec<Frame>,
@@ -181,6 +223,64 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// Builds an interpreter that continues from an already evaluated program.
+    ///
+    /// Every value, allocation, and dependency the previous pass produced is
+    /// restored, so a later pass adds to the same program instead of starting a
+    /// second one. Sizes are recomputed from the allocation's type, which is
+    /// exact for the sized constants an initializer may hold.
+    fn resume(
+        hir: &'a Hir,
+        mir: &'a seal_mir::Mir,
+        dcx: &'a DiagCtxt,
+        interner: &'a Interner,
+        pointer_width: u8,
+        program: ConstProgram,
+    ) -> Self {
+        let mut this = Self::new(
+            hir,
+            mir,
+            dcx,
+            interner,
+            pointer_width,
+            EvalLimits::default(),
+        );
+        for (def, value) in program.values {
+            this.values.insert(Key::Def(def), value);
+            this.states.insert(Key::Def(def), EvalState::Done);
+        }
+        for (instance, value) in program.instance_values {
+            this.values.insert(Key::Instance(instance), value);
+            this.states.insert(Key::Instance(instance), EvalState::Done);
+        }
+        for data in &program.statics {
+            this.static_allocs.insert(data.def, data.alloc);
+        }
+        for (key, dependencies) in program.dependencies {
+            this.dependencies.insert(Key::Def(key), dependencies);
+        }
+        for (instance, dependencies) in program.instance_dependencies {
+            this.dependencies
+                .insert(Key::Instance(instance), dependencies);
+        }
+        this.vtables = program.vtables;
+        for allocation in program.allocations.into_raw() {
+            let size = this
+                .layout
+                .layout_of(allocation.ty)
+                .map(Layout::size)
+                .unwrap_or(0);
+            this.memory.push(Alloc {
+                ty: allocation.ty,
+                value: Some(allocation.value),
+                mutable: allocation.mutable,
+                source: allocation.source,
+                size,
+            });
+        }
+        this
+    }
+
     fn run(mut self) -> ConstProgram {
         let items: Vec<DefId> = self
             .hir
@@ -190,11 +290,29 @@ impl<'a> Interpreter<'a> {
             .map(|(def, _)| def)
             .collect();
         for def in items {
-            if self.states.contains_key(&def) {
+            if self.states.contains_key(&Key::Def(def)) {
                 continue;
             }
-            if let Err(error) = self.eval_def(def) {
+            if let Err(error) = self.eval_key(Key::Def(def)) {
                 self.report(def, &error);
+            }
+        }
+        self.finish()
+    }
+
+    /// Evaluates every requested instance, reporting each failure once.
+    ///
+    /// Dependencies are evaluated on demand, so the requested list may name only
+    /// the roots monomorphization collected; a constant that reads another one
+    /// brings it in through the same cycle-safe path.
+    fn run_instances(mut self, instances: &[Instance]) -> ConstProgram {
+        for instance in instances {
+            let key = Key::Instance(*instance);
+            if self.states.contains_key(&key) {
+                continue;
+            }
+            if let Err(error) = self.eval_key(key) {
+                self.report(instance.def, &error);
             }
         }
         self.finish()
@@ -210,7 +328,7 @@ impl<'a> Interpreter<'a> {
             self.report(def, &error);
             return self.finish();
         }
-        if let Err(error) = self.eval_def(def) {
+        if let Err(error) = self.eval_key(Key::Def(def)) {
             self.report(def, &error);
         }
         self.finish()
@@ -218,13 +336,21 @@ impl<'a> Interpreter<'a> {
 
     fn finish(self) -> ConstProgram {
         let mut program = ConstProgram::default();
-        for (def, value) in self.values {
-            if self.states.get(&def) == Some(&EvalState::Done) {
-                program.values.insert(def, value);
+        for (key, value) in self.values {
+            if self.states.get(&key) != Some(&EvalState::Done) {
+                continue;
+            }
+            match key {
+                Key::Def(def) => {
+                    program.values.insert(def, value);
+                }
+                Key::Instance(instance) => {
+                    program.instance_values.insert(instance, value);
+                }
             }
         }
         for (def, alloc) in &self.static_allocs {
-            if self.states.get(def) != Some(&EvalState::Done) {
+            if self.states.get(&Key::Def(*def)) != Some(&EvalState::Done) {
                 continue;
             }
             let data = &self.memory[*alloc];
@@ -251,7 +377,16 @@ impl<'a> Interpreter<'a> {
             });
         }
         program.allocations = allocations;
-        program.dependencies = self.dependencies;
+        for (key, dependencies) in self.dependencies {
+            match key {
+                Key::Def(def) => {
+                    program.dependencies.insert(def, dependencies);
+                }
+                Key::Instance(instance) => {
+                    program.instance_dependencies.insert(instance, dependencies);
+                }
+            }
+        }
         program.vtables = self.vtables;
         program
     }
@@ -293,10 +428,48 @@ impl<'a> Interpreter<'a> {
         Err(self.error(EvalErrorKind::Internal(message.into()), span))
     }
 
-    fn eval_def(&mut self, def: DefId) -> Result<ConstValue, EvalError> {
-        match self.states.get(&def) {
+    /// Returns the key a constant reference evaluates.
+    ///
+    /// A projection names a declaration, so the implementation is selected
+    /// first: a reading body only knows the arguments of its instance, and two
+    /// instances of one generic implementation have different values.
+    fn key_of(&self, reference: seal_ty::ConstRef, span: Span) -> Result<Key, EvalError> {
+        let Some(instance) = self.hir.const_instance(reference) else {
+            let name = match reference {
+                seal_ty::ConstRef::Def { def, .. } => self.def_name(def),
+                seal_ty::ConstRef::Projection { constant, .. } => self.def_name(constant),
+            };
+            return self.internal(
+                format!("associated constant `{name}` has no selected implementation"),
+                span,
+            );
+        };
+        Ok(self.key_for(instance))
+    }
+
+    /// Returns the key an instance is filed under.
+    ///
+    /// A module-scope constant has no arguments: its definition is the whole
+    /// identity, and every phase looks it up by definition. An associated
+    /// constant keeps its instance, because the arguments of its owner choose the
+    /// initializer that ran.
+    fn key_for(&self, instance: Instance) -> Key {
+        if self.tcx.substs_args(instance.args).is_empty()
+            && !matches!(
+                self.hir.definitions().get(instance.def).kind,
+                DefKind::AssocConst
+            )
+        {
+            return Key::Def(instance.def);
+        }
+        Key::Instance(instance)
+    }
+
+    fn eval_key(&mut self, key: Key) -> Result<ConstValue, EvalError> {
+        let def = key.def();
+        match self.states.get(&key) {
             Some(EvalState::Done) => {
-                return self.values.get(&def).cloned().ok_or_else(|| {
+                return self.values.get(&key).cloned().ok_or_else(|| {
                     self.error(
                         EvalErrorKind::Internal("missing value".into()),
                         self.def_span(def),
@@ -309,43 +482,43 @@ impl<'a> Interpreter<'a> {
                     self.def_span(def),
                 ));
             }
-            Some(EvalState::Visiting) => {
-                return Err(self.error(
-                    EvalErrorKind::ValueCycle {
-                        chain: self.cycle_chain(def),
-                    },
-                    self.def_span(def),
-                ));
-            }
+            Some(EvalState::Visiting) => return Err(self.cycle(key)),
             None => {}
         }
         let hir_body = match self.hir.body_of(def) {
             Some(body) => body.clone(),
             None => {
-                self.states.insert(def, EvalState::Failed);
+                self.states.insert(key, EvalState::Failed);
                 return self.internal("constant item has no HIR body", self.def_span(def));
             }
         };
         let mir_body = match self.mir.body_of(def) {
             Some(body) => body.clone(),
             None => {
-                self.states.insert(def, EvalState::Failed);
+                self.states.insert(key, EvalState::Failed);
                 return self.internal("constant item has no MIR body", self.def_span(def));
             }
         };
-        self.states.insert(def, EvalState::Visiting);
-        self.stack.push(def);
-        self.dependencies.entry(def).or_default();
-        let result = self.eval_value_body(def, &hir_body, &mir_body);
+        let (mir_body, args) = match key {
+            Key::Def(_) => (mir_body, self.tcx.empty_substs()),
+            Key::Instance(instance) => (
+                seal_mir::instantiate_body(self.hir, &mir_body, instance),
+                instance.args,
+            ),
+        };
+        self.states.insert(key, EvalState::Visiting);
+        self.stack.push(key);
+        self.dependencies.entry(key).or_default();
+        let result = self.eval_value_body(key, &hir_body, &mir_body, args);
         self.stack.pop();
         match result {
             Ok(value) => {
-                self.values.insert(def, value.clone());
-                self.states.insert(def, EvalState::Done);
+                self.values.insert(key, value.clone());
+                self.states.insert(key, EvalState::Done);
                 Ok(value)
             }
             Err(error) => {
-                self.states.insert(def, EvalState::Failed);
+                self.states.insert(key, EvalState::Failed);
                 Err(error)
             }
         }
@@ -353,11 +526,15 @@ impl<'a> Interpreter<'a> {
 
     fn eval_value_body(
         &mut self,
-        def: DefId,
+        key: Key,
         hir_body: &HirBody,
         mir_body: &Body,
+        args: SubstsId,
     ) -> Result<ConstValue, EvalError> {
-        let ty = hir_body.ret.unwrap_or_else(|| self.tcx.error_ty());
+        let def = key.def();
+        let ty = self
+            .tcx
+            .substitute(hir_body.ret.unwrap_or_else(|| self.tcx.error_ty()), args);
         let (mutable, source) = match mir_body.kind {
             BodyKind::Static { mutable } => (mutable, AllocSource::Static(def)),
             BodyKind::Const => (false, AllocSource::Const(def)),
@@ -376,7 +553,7 @@ impl<'a> Interpreter<'a> {
             let alloc = self.allocate(ty, None, mutable, source, size, self.def_span(def))?;
             self.static_allocs.insert(def, alloc);
         }
-        let instance = Instance::new(def, self.tcx.empty_substs());
+        let instance = Instance::new(def, args);
         let value = self.eval_body_frame(def, instance, mir_body, &[])?;
         if let Some(alloc) = self.static_allocs.get(&def).copied() {
             self.set_alloc(alloc, value.clone(), self.def_span(def))?;
@@ -388,20 +565,50 @@ impl<'a> Interpreter<'a> {
         self.hir.definitions().get(def).span
     }
 
-    fn cycle_chain(&self, def: DefId) -> Vec<String> {
-        let start = self.stack.iter().position(|item| *item == def).unwrap_or(0);
+    /// Reports a dependency cycle that reaches `key`.
+    ///
+    /// A cycle among module-scope items keeps its existing code; one that names
+    /// an associated constant instance reports itself with the instance in the
+    /// chain, since the implementation's arguments are what make the constant
+    /// distinct from the other instances of the same declaration.
+    fn cycle(&self, key: Key) -> EvalError {
+        let start = self.stack.iter().position(|item| *item == key).unwrap_or(0);
         let mut chain: Vec<String> = self.stack[start..]
             .iter()
-            .map(|item| self.def_name(*item))
+            .map(|item| self.key_name(*item))
             .collect();
-        chain.push(self.def_name(def));
-        chain
+        chain.push(self.key_name(key));
+        let kind = if self.stack[start..]
+            .iter()
+            .any(|item| matches!(item, Key::Instance(_)))
+        {
+            EvalErrorKind::InstanceCycle { chain }
+        } else {
+            EvalErrorKind::ValueCycle { chain }
+        };
+        self.error(kind, self.def_span(key.def()))
     }
 
     fn def_name(&self, def: DefId) -> String {
         self.interner
             .resolve(self.hir.definitions().name(def))
             .to_owned()
+    }
+
+    /// Renders one evaluated key for a diagnostic.
+    fn key_name(&self, key: Key) -> String {
+        let Key::Instance(instance) = key else {
+            return self.def_name(key.def());
+        };
+        let arguments = self.tcx.substs_args(instance.args);
+        if arguments.is_empty() {
+            return self.def_name(instance.def);
+        }
+        let rendered: Vec<String> = arguments
+            .iter()
+            .map(|argument| self.tcx.display_with(*argument, self.interner).to_string())
+            .collect();
+        format!("{}<{}>", self.def_name(instance.def), rendered.join(", "))
     }
 
     fn allocate(
@@ -446,7 +653,7 @@ impl<'a> Interpreter<'a> {
 
     fn record_dependency(&mut self, target: DefId, kind: DependencyKind) {
         if let Some(owner) = self.stack.last().copied() {
-            if owner == target {
+            if owner.def() == target {
                 return;
             }
             let entry = self.dependencies.entry(owner).or_default();

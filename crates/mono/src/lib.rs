@@ -90,6 +90,7 @@ pub struct MonoProgram {
     statics: Vec<DefId>,
     extern_statics: Vec<DefId>,
     const_allocations: Vec<AllocId>,
+    const_instances: Vec<Instance>,
     vtables: IndexVec<VtableId, MonoVTable>,
     vtable_ids: FxHashMap<VtableKey, VtableId>,
     drop_glues: IndexVec<DropGlueId, DropGlueEntry>,
@@ -107,6 +108,7 @@ pub(crate) struct Collected {
     pub(crate) statics: Vec<DefId>,
     pub(crate) extern_statics: Vec<DefId>,
     pub(crate) const_allocations: Vec<AllocId>,
+    pub(crate) const_instances: Vec<Instance>,
     pub(crate) vtables: IndexVec<VtableId, MonoVTable>,
     pub(crate) vtable_ids: FxHashMap<VtableKey, VtableId>,
     pub(crate) drop_glues: IndexVec<DropGlueId, DropGlueEntry>,
@@ -122,6 +124,7 @@ impl MonoProgram {
             statics: collected.statics,
             extern_statics: collected.extern_statics,
             const_allocations: collected.const_allocations,
+            const_instances: collected.const_instances,
             vtables: collected.vtables,
             vtable_ids: collected.vtable_ids,
             drop_glues: collected.drop_glues,
@@ -171,6 +174,18 @@ impl MonoProgram {
     #[inline]
     pub fn const_allocations(&self) -> &[AllocId] {
         &self.const_allocations
+    }
+
+    /// Returns every constant instance a collected body reads, in discovery
+    /// order.
+    ///
+    /// A constant instance is a definition plus the arguments of the owner that
+    /// supplied its initializer: an associated constant of a generic impl has one
+    /// instance per concrete argument list. The caller evaluates each instance and
+    /// collects again, so a value that names further items is reached too.
+    #[inline]
+    pub fn const_instances(&self) -> &[Instance] {
+        &self.const_instances
     }
 
     /// Returns the dense ID assigned to `instance`, if it was collected.

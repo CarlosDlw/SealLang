@@ -34,6 +34,15 @@ pub enum EvalErrorKind {
         /// The definitions in traversal order.
         chain: Vec<String>,
     },
+    /// A dependency cycle that names an associated constant instance.
+    ///
+    /// The instance is part of the message because the cycle may only exist for
+    /// the arguments of one implementation: another instantiation of the same
+    /// declaration can evaluate fine.
+    InstanceCycle {
+        /// The instances in traversal order.
+        chain: Vec<String>,
+    },
     /// The statement limit was reached.
     StepLimit {
         /// The configured limit.
@@ -112,6 +121,7 @@ impl EvalErrorKind {
             Self::IndexOutOfBounds { .. } => codes::E4005,
             Self::SliceRange { .. } => codes::E4006,
             Self::ValueCycle { .. } => codes::E4007,
+            Self::InstanceCycle { .. } => codes::E4038,
             Self::StepLimit { .. } => codes::E4008,
             Self::DepthLimit { .. } => codes::E4009,
             Self::ResourceLimit => codes::E4010,
@@ -172,6 +182,10 @@ impl EvalErrorKind {
             ),
             Self::ValueCycle { chain } => format!(
                 "constant evaluation cycle through value dependencies: {}",
+                chain.join(" -> ")
+            ),
+            Self::InstanceCycle { chain } => format!(
+                "constant evaluation cycle through associated constant instances: {}",
                 chain.join(" -> ")
             ),
             Self::StepLimit { limit } => {

@@ -25,11 +25,10 @@ impl Checker<'_> {
     /// declaration, so its own type is substituted with the implementation's
     /// arguments instead.
     ///
-    /// The read is still rejected with `E3144`: the name and its type are known,
-    /// but the value is produced by evaluation, which no phase before
-    /// monomorphization performs. Typing the read rather than reporting an
-    /// unknown type keeps every surrounding check meaningful and keeps the
-    /// reference ready for the phase that evaluates it.
+    /// The read records a reference instead of a value: which initializer
+    /// produces the value is decided once the self type is concrete, so
+    /// monomorphization selects the implementation and evaluation runs the
+    /// instance.
     pub(super) fn check_assoc_const_read(
         &mut self,
         expr: HirExprId,
@@ -59,16 +58,6 @@ impl Checker<'_> {
             return self.error_ty();
         };
         self.record_assoc_const(expr, reference);
-        self.error(
-            seal_error_codes::E3144,
-            span,
-            format!(
-                "the value of the associated constant `{}` is not available",
-                self.def_name(constant)
-            ),
-        )
-        .help("compute the value in the expression, or use a module-scope `const`")
-        .emit();
         ty
     }
 

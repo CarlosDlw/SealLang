@@ -20,6 +20,7 @@ fn program_with(mono: MonoMir) -> MonoProgram {
         statics: Vec::new(),
         extern_statics: Vec::new(),
         const_allocations: Vec::new(),
+        const_instances: Vec::new(),
         vtables: IndexVec::new(),
         vtable_ids: FxHashMap::default(),
         drop_glues: IndexVec::new(),

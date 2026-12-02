@@ -44,15 +44,18 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             // evaluated memory image, so aggregate constants with relocations
             // reach the body as ordinary loads of the language type.
             Operand::Const(reference) => {
-                // Monomorphization resolves every projection into the definition
-                // whose initializer is evaluated, so a reference that still names
-                // a declaration has no value to load.
-                let seal_ty::ConstRef::Def { def, .. } = reference else {
-                    return Err(CodegenError::internal(format!(
-                        "constant operand {reference:?} still names a declaration"
-                    )));
-                };
-                let global = self.values.value_global(self.module, *def, self.pointers)?;
+                // A read names the instantiation whose initializer produced its
+                // value: the definition itself for a module constant, the
+                // selected implementation for an associated one. A projection
+                // that still names a declaration has no value to load.
+                let instance = self.hir.const_instance(*reference).ok_or_else(|| {
+                    CodegenError::internal(format!(
+                        "constant operand {reference:?} has no selected implementation"
+                    ))
+                })?;
+                let global = self
+                    .values
+                    .value_global(self.module, instance, self.pointers)?;
                 let ty = self.mapper.basic(self.operand_type(operand)?)?;
                 self.build(
                     self.builder

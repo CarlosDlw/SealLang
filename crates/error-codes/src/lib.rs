@@ -2722,18 +2722,6 @@ single value exists for the erased `Self`.\n\nRead the constant through a concre
 trait, where the implementation is known at compile time.",
 };
 
-/// An associated constant is read before its value is produced.
-pub const E3144: ErrorCode = ErrorCode {
-    code: "E3144",
-    title: "the value of an associated constant is not available",
-    explanation: "\
-An associated constant is a value, not a storage location: the compiler produces
-it by evaluating the definition that the read selects, which happens once the
-qualifier type and the implementation are known. The name resolves, but the
-value is not produced yet at the point where this expression is read.\n\nCompute the value in the expression that needs it, or declare a module-scope
-`const` and read that instead.",
-};
-
 /// Expression types do not match.
 pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
@@ -3603,6 +3591,20 @@ Reduce the number of distinct types that need a destructor, for example by
 grouping values behind a single aggregate, or split the program so each part
 uses fewer of them. The limit exists so such a program reports an error instead
 of consuming unbounded memory.",
+};
+
+/// A read of an associated constant has no implementation to evaluate.
+pub const E7009: ErrorCode = ErrorCode {
+    code: "E7009",
+    title: "associated constant read has no implementation",
+    explanation: "\
+A read of an associated constant produces the value of one implementation's
+initializer: the implementation the concrete self type selects, or the trait's
+default body when the implementation inherits it. Monomorphization selects that
+implementation once the self type is concrete, so nothing else can supply the
+value.\n\nWhen no implementation of the trait applies to the self type, the read has no
+initializer to evaluate. Implement the trait for that type, or read the constant
+through a type that already implements it.",
 };
 
 /// A compile plan file is missing, unreadable, or uses an unknown schema.
@@ -5898,6 +5900,21 @@ where the allocation and its contract are available. The pointer value itself
 remains legal in a constant.",
 };
 
+/// A constant evaluation cycle runs through an associated constant instance.
+pub const E4038: ErrorCode = ErrorCode {
+    code: "E4038",
+    title: "constant evaluation cycle through an associated constant instance",
+    explanation: "\
+A constant is evaluated before the program runs, and every constant it reads is
+evaluated first. Two constants that read each other therefore never produce a
+value: each one waits for the other.\n\nAn associated constant adds one more way to close the cycle, because the value
+depends on the implementation's arguments: `impl<T> Bits for T` declaring
+`const MASK: u32 = Bits::MASK;` reads itself for every `T`. The cycle is reported
+with the instances in traversal order, so the implementation whose value closes
+the loop is visible.\n\nBreak the cycle by giving one of the constants a value that does not read the
+other.",
+};
+
 /// Constant evaluation reads a union field that is not active.
 pub const E4037: ErrorCode = ErrorCode {
     code: "E4037",
@@ -5937,20 +5954,20 @@ pub static ALL: &[ErrorCode] = &[
     E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110,
     E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
     E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136,
-    E3137, E3138, E3139, E3140, E3141, E3142, E3143, E3144, E4001, E4002, E4003, E4004, E4005,
-    E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018,
-    E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032,
-    E4033, E4034, E4035, E4036, E4037, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008,
+    E3137, E3138, E3139, E3140, E3141, E3142, E3143, E4001, E4002, E4003, E4004, E4005, E4006,
+    E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019,
+    E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033,
+    E4034, E4035, E4036, E4037, E4038, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008,
     E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003, E6004, E6005,
-    E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E8001, E8002, E8003, E8004, E8005,
-    E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023,
-    E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036,
-    E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061,
-    E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090,
-    E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103,
-    E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123,
-    E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136,
-    E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004,
+    E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022,
+    E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035,
+    E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060,
+    E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089,
+    E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102,
+    E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122,
+    E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135,
+    E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -6436,7 +6453,7 @@ mod tests {
                 "E3111", "E3112", "E3113", "E3114", "E3115", "E3116", "E3117", "E3118", "E3119",
                 "E3120", "E3121", "E3122", "E3123", "E3124", "E3125", "E3126", "E3127", "E3128",
                 "E3129", "E3130", "E3131", "E3132", "E3133", "E3134", "E3135", "E3136", "E3137",
-                "E3138", "E3139", "E3140", "E3141", "E3142", "E3143", "E3144",
+                "E3138", "E3139", "E3140", "E3141", "E3142", "E3143",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is
@@ -6481,7 +6498,7 @@ mod tests {
         assert_eq!(
             codes,
             [
-                "E7001", "E7002", "E7003", "E7004", "E7005", "E7006", "E7007", "E7008"
+                "E7001", "E7002", "E7003", "E7004", "E7005", "E7006", "E7007", "E7008", "E7009"
             ]
         );
     }

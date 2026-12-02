@@ -12,6 +12,7 @@ use seal_span::{FileName, SourceFile, SourceMap};
 use seal_symbol::{Interner, Symbol};
 
 use seal_const_eval::{ConstProgram, EvalLimits, evaluate, evaluate_def, evaluate_with_limits};
+use seal_ty::{ConstRef, Instance, TraitRef};
 
 #[derive(Clone, Default)]
 struct Recording(Arc<Mutex<Vec<Diagnostic>>>);
@@ -137,6 +138,73 @@ impl Fixture {
         self.program
             .value(def)
             .unwrap_or_else(|| panic!("`{name}` was not evaluated"))
+    }
+
+    /// Evaluates `instances` on top of the program the front end produced.
+    ///
+    /// The returned program holds everything the item pass produced plus the
+    /// instance values, exactly as the driver's fixpoint leaves it.
+    pub(crate) fn evaluate_instances(&self, instances: &[seal_ty::Instance]) -> ConstProgram {
+        let dcx = DiagCtxt::new(Box::new(self.recording.clone()), Arc::clone(&self.map));
+        seal_const_eval::evaluate_instances(
+            &self.hir,
+            &self.mir,
+            &dcx,
+            &self.interner,
+            64,
+            self.program.clone(),
+            instances,
+        )
+    }
+
+    /// Returns the instance a read of `constant` on `self_type` selects.
+    ///
+    /// The read is written as the checker would record it: a projection naming
+    /// the trait's declaration and a trait reference for the concrete self type.
+    /// Both the trait and the type are named, so the test does not depend on
+    /// definition order.
+    pub(crate) fn read_instance(
+        &self,
+        trait_name: &str,
+        constant: &str,
+        self_type: &str,
+    ) -> Instance {
+        let trait_def = self.definition_of(seal_def::DefKind::Trait, trait_name, None);
+        let declaration =
+            self.definition_of(seal_def::DefKind::AssocConst, constant, Some(trait_def));
+        let concrete = self.definition_of(seal_def::DefKind::Struct, self_type, None);
+        let adt = self
+            .hir
+            .adt(concrete)
+            .unwrap_or_else(|| panic!("`{self_type}` is not an aggregate"));
+        let self_ty = self.hir.ty_ctxt().adt_ty(adt);
+        let trait_ref = TraitRef::new(trait_def, self_ty, self.hir.ty_ctxt().empty_substs());
+        let reference = ConstRef::Projection {
+            constant: declaration,
+            trait_ref,
+        };
+        self.hir.const_instance(reference).unwrap_or_else(|| {
+            panic!("`{trait_name}::{constant}` has no implementation for `{self_type}`")
+        })
+    }
+
+    /// Returns the definition of `kind` named `name`, optionally under `parent`.
+    fn definition_of(
+        &self,
+        kind: seal_def::DefKind,
+        name: &str,
+        parent: Option<seal_def::DefId>,
+    ) -> seal_def::DefId {
+        self.hir
+            .definitions()
+            .iter_enumerated()
+            .find(|(_, data)| {
+                data.kind == kind
+                    && self.symbol(data.name) == name
+                    && parent.is_none_or(|parent| data.parent == Some(parent))
+            })
+            .map(|(def, _)| def)
+            .unwrap_or_else(|| panic!("no {kind:?} named `{name}`"))
     }
 
     /// Evaluates one value item without evaluating its siblings.

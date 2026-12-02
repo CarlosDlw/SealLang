@@ -61,39 +61,44 @@ fn an_associated_constant_needs_a_sized_type() {
 }
 
 #[test]
-fn reading_an_associated_constant_names_the_missing_value() {
-    // The name resolves, but the value is produced together with the
-    // implementation's instance, which this pipeline does not evaluate. The
-    // read is reported instead of being typed from nothing.
+fn reading_an_associated_constant_records_the_declaration() {
+    // The read is typed from the declaration and records the trait reference
+    // that selects the implementation, so the value is decided once the self
+    // type is concrete.
     let source = format!("{LIMIT} func main() -> i32 {{ Counter::MAX }}");
-    let (fixture, _, _) = check_errors(&source);
-    fixture.expect(
-        "E3144",
-        "the value of the associated constant `MAX` is not available",
+    let (fixture, hir, results) = check_errors(&source);
+    assert!(fixture.diagnostics().is_empty(), "the read is accepted");
+    let (_, body) = function(&fixture, &hir, "main");
+    let read = tail(body);
+    let reference = results
+        .assoc_const(body, read)
+        .expect("a read records the constant it selects");
+    let ConstRef::Projection { constant, .. } = reference else {
+        panic!("an associated constant is read through a projection");
+    };
+    assert_eq!(
+        fixture.symbol(hir.definitions().name(constant)),
+        "MAX",
+        "the projection names the declaration"
     );
+    expect_ty(&hir, expr_ty(&results, body, read), "i32");
 }
 
 #[test]
-fn every_spelling_of_a_constant_read_is_reported() {
+fn every_spelling_of_a_constant_read_is_accepted() {
     let source = format!(
         "{LIMIT} \
          func inherited() -> i32 {{ Counter::MIN }} \
          func qualified() -> i32 {{ <Counter as Limit>::MAX }} \
          func bounded<T: Limit>() -> i32 {{ T::MAX }}"
     );
-    let (fixture, _, _) = check_errors(&source);
-    fixture.expect("E3144", "the value of the associated constant `MIN`");
-    fixture.expect("E3144", "the value of the associated constant `MAX`");
+    check_clean(&source);
 }
 
 #[test]
-fn a_read_inside_a_constant_initializer_is_reported() {
+fn a_read_inside_a_constant_initializer_is_accepted() {
     let source = format!("{LIMIT} const DOUBLE: i32 = Counter::MAX * 2;");
-    let (fixture, _, _) = check_errors(&source);
-    fixture.expect(
-        "E3144",
-        "the value of the associated constant `MAX` is not available",
-    );
+    check_clean(&source);
 }
 
 #[test]
@@ -197,19 +202,19 @@ fn a_read_of_an_inherent_constant_records_its_definition() {
         "the reference names the definition"
     );
     expect_ty(&hir, expr_ty(&results, body, read), "i32");
-    fixture.expect(
-        "E3144",
-        "the value of the associated constant `ZERO` is not available",
-    );
+    assert!(fixture.diagnostics().is_empty(), "the read is accepted");
 }
 
 #[test]
-fn a_typed_read_reports_only_the_missing_value() {
-    // The read is typed from the declaration, so the binding's type agrees with
-    // it and the missing value is the only diagnostic.
+fn a_typed_read_agrees_with_the_declaration() {
+    // The read is typed from the declaration, so a binding annotated with that
+    // type agrees with it.
     let source = format!("{LIMIT} func main() -> i32 {{ let value: i32 = Counter::MIN; value }}");
     let (fixture, _, _) = check_errors(&source);
-    assert_eq!(fixture.codes(), vec!["E3144".to_owned()]);
+    assert!(
+        fixture.codes().is_empty(),
+        "the annotation matches the read"
+    );
 }
 
 #[test]

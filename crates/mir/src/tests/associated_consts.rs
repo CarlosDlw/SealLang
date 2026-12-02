@@ -2,9 +2,8 @@
 //!
 //! A read lowers to a constant operand whose reference names either the
 //! definition whose initializer is evaluated, or the declaration and the trait
-//! reference that selects an implementation. Type checking still rejects the
-//! read until the value exists, so these bodies are lowered with that one
-//! diagnostic and every assertion is about the operand that reached MIR.
+//! reference that selects an implementation. The value is produced later, so
+//! every assertion is about the operand that reached MIR.
 
 use seal_def::{DefId, DefKind};
 use seal_hir::Hir;
@@ -12,7 +11,7 @@ use seal_ty::{ConstRef, Instance, TyKind};
 
 use crate::{Body, Operand, Rvalue, Statement, StatementKind, instantiate_body};
 
-use super::support::{Fixture, definition, function, lower_errors};
+use super::support::{Fixture, definition, function, lower_clean};
 
 fn statements(body: &Body) -> Vec<&Statement> {
     body.blocks
@@ -47,7 +46,7 @@ fn an_inherent_constant_read_is_a_definition_operand() {
         struct Counter { hits: i32 } \
         impl Counter { const ZERO: i32 = 0; } \
         func main() -> i32 { Counter::ZERO }";
-    let (fixture, hir, mir) = lower_errors(source);
+    let (fixture, hir, mir) = lower_clean(source);
     let zero = assoc_const(&fixture, &hir, "ZERO");
     let body = function(&fixture, &hir, &mir, "main");
     let ConstRef::Def { def, substs } = only_const_operand(body) else {
@@ -62,13 +61,6 @@ fn an_inherent_constant_read_is_a_definition_operand() {
         body.local(Body::return_local()).ty,
         hir.ty_ctxt().int_ty(seal_ty::IntTy::I32)
     );
-    assert!(
-        fixture
-            .diagnostics()
-            .iter()
-            .any(|diagnostic| diagnostic.code().map(|code| code.as_str()) == Some("E3144")),
-        "the read is still rejected until its value exists"
-    );
 }
 
 #[test]
@@ -78,7 +70,7 @@ fn an_implementation_constant_read_is_a_projection_operand() {
         struct Counter { hits: i32 } \
         impl Limit for Counter { const MAX: i32 = 100; } \
         func main() -> i32 { Counter::MAX }";
-    let (fixture, hir, mir) = lower_errors(source);
+    let (fixture, hir, mir) = lower_clean(source);
     let limit = definition(&fixture, &hir, DefKind::Trait, "Limit");
     let declaration = assoc_const(&fixture, &hir, "MAX");
     let counter = definition(&fixture, &hir, DefKind::Struct, "Counter");
@@ -109,7 +101,7 @@ fn an_inherited_default_is_the_same_projection() {
         struct Counter { hits: i32 } \
         impl Limit for Counter { const MAX: i32 = 100; } \
         func main() -> i32 { Counter::MIN }";
-    let (fixture, hir, mir) = lower_errors(source);
+    let (fixture, hir, mir) = lower_clean(source);
     let declaration = assoc_const(&fixture, &hir, "MIN");
     let body = function(&fixture, &hir, &mir, "main");
     let ConstRef::Projection { constant, .. } = only_const_operand(body) else {
@@ -125,7 +117,7 @@ fn a_parameter_read_is_projected_until_instantiation() {
         struct Counter { hits: i32 } \
         impl Limit for Counter { const MAX: i32 = 100; } \
         func read<T: Limit>() -> i32 { T::MAX }";
-    let (fixture, hir, mir) = lower_errors(source);
+    let (fixture, hir, mir) = lower_clean(source);
     let counter = definition(&fixture, &hir, DefKind::Struct, "Counter");
     let counter_ty = hir
         .ty_ctxt()
@@ -163,7 +155,7 @@ fn a_generic_impl_read_takes_the_instance_arguments() {
         struct Holder<T> { value: T } \
         impl<T> Holder<T> { const FIRST: i32 = 1; } \
         func read<T>() -> i32 { Holder::<T>::FIRST }";
-    let (fixture, hir, mir) = lower_errors(source);
+    let (fixture, hir, mir) = lower_clean(source);
     let first = assoc_const(&fixture, &hir, "FIRST");
     let int = hir.ty_ctxt().int_ty(seal_ty::IntTy::I32);
     let body = function(&fixture, &hir, &mir, "read");

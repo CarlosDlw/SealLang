@@ -99,8 +99,8 @@ use seal_index::{Idx, IndexVec};
 use seal_span::{FileId, Span};
 use seal_symbol::{Interner, PredefinedSymbol, Symbol};
 use seal_ty::{
-    AdtId, CAbiProperties, GenericParamDef, Generics, ParamEnv, ParamTyId, TraitDef, TraitImplDef,
-    TyCtxt, TyId, TyKind, VariantIdx,
+    AdtId, CAbiProperties, GenericParamDef, Generics, Instance, ParamEnv, ParamTyId, TraitDef,
+    TraitImplDef, TraitRef, TyCtxt, TyId, TyKind, VariantIdx,
 };
 
 /// How an instance method takes its receiver.
@@ -1306,6 +1306,92 @@ impl Hir {
                 Some(tcx.substitute(declared.ty, substs))
             }
         }
+    }
+
+    /// Returns the instance whose initializer produces the value of a constant
+    /// reference.
+    ///
+    /// A definition reference is already an instance: the definition and the
+    /// arguments its owner was declared with. A projection still has to choose,
+    /// so the unique implementation that unifies with the trait reference is
+    /// selected and its own constant answers when it defines one. Otherwise the
+    /// trait's default body answers, already declared with `[Self, args...]` as
+    /// its parameters, which the trait reference supplies verbatim.
+    ///
+    /// Returns `None` when no implementation matches or the implementation does
+    /// not determine its own arguments; coherence rejects both before this pass.
+    pub fn const_instance(&self, reference: seal_ty::ConstRef) -> Option<Instance> {
+        let tcx = self.ty_ctxt();
+        match reference {
+            seal_ty::ConstRef::Def { def, substs } => Some(Instance::new(def, substs)),
+            seal_ty::ConstRef::Projection {
+                constant,
+                trait_ref,
+            } => {
+                let definition = tcx.trait_def(trait_ref.trait_def)?;
+                let (implementation, impl_arguments) = self.select_trait_impl(trait_ref)?;
+                match implementation.assoc_const(constant) {
+                    Some(value) if value != constant => {
+                        Some(Instance::new(value, tcx.substs(&impl_arguments)))
+                    }
+                    // The impl repeats the declaration when it inherits the
+                    // default, so the default body answers with the trait's own
+                    // parameters: `Self` and the trait arguments.
+                    _ => Some(Instance::new(
+                        constant,
+                        seal_ty::trait_ref_substs(tcx, &definition, trait_ref),
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Selects the unique implementation whose header unifies with `trait_ref`.
+    ///
+    /// Returns the implementation and its own arguments, resolved from the
+    /// unification: `impl<T> Trait for Vec<T>` matched against `Trait for Vec<u8>`
+    /// answers `[u8]`. Returns `None` when nothing matches, when more than one
+    /// implementation matches, or when a parameter is not determined by the
+    /// header; coherence rejects the middle case before any phase asks.
+    pub fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
+        let tcx = self.ty_ctxt();
+        let arguments = tcx.substs_args(trait_ref.args);
+        let mut selected = None;
+        for implementation in self.trait_impls() {
+            if implementation.trait_ref.trait_def != trait_ref.trait_def {
+                continue;
+            }
+            let mut unifier = seal_ty::TemplateUnifier::new(tcx);
+            if !unifier.unify(implementation.trait_ref.self_ty, trait_ref.self_ty) {
+                continue;
+            }
+            let pattern = tcx.substs_args(implementation.trait_ref.args);
+            if pattern.len() != arguments.len()
+                || !pattern
+                    .into_iter()
+                    .zip(arguments.iter().copied())
+                    .all(|(pattern, argument)| unifier.unify(pattern, argument))
+            {
+                continue;
+            }
+            let matched = unifier.into_match();
+            let mut impl_arguments = Vec::with_capacity(implementation.generics.params.len());
+            let mut complete = true;
+            for parameter in &implementation.generics.params {
+                match matched.left().get(&parameter.param).copied() {
+                    Some(argument) => impl_arguments.push(argument),
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if !complete || selected.is_some() {
+                return None;
+            }
+            selected = Some((implementation, impl_arguments));
+        }
+        selected
     }
 
     /// Returns whether the trait constant `constant` declares a default value.

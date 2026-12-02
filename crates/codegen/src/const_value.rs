@@ -21,7 +21,7 @@ use seal_hash::FxHashMap;
 use seal_hir::Hir;
 use seal_symbol::Interner;
 use seal_target::Endianness;
-use seal_ty::{TyCtxt, TyId, TyKind};
+use seal_ty::{Instance, TyCtxt, TyId, TyKind};
 
 use crate::const_image::Image;
 use crate::error::CodegenError;
@@ -41,7 +41,7 @@ pub(crate) struct ConstValues<'a, 'ctx> {
     program: &'a ConstProgram,
     interner: &'a Interner,
     endianness: Endianness,
-    operands: RefCell<FxHashMap<DefId, GlobalValue<'ctx>>>,
+    operands: RefCell<FxHashMap<Instance, GlobalValue<'ctx>>>,
 }
 
 impl<'a, 'ctx> ConstValues<'a, 'ctx> {
@@ -73,36 +73,50 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
         Ok(image)
     }
 
-    /// Returns the private global holding the evaluated value of `def`.
+    /// Returns the private global holding the evaluated value of one constant
+    /// instance.
     ///
     /// The global is immutable and module-local. A value global is created only
     /// for constants that a body reads by value; addressed constants use their
-    /// allocation global instead.
+    /// allocation global instead. Two instantiations of one associated constant
+    /// are two globals, because their initializers ran with different arguments.
     pub(crate) fn value_global(
         &self,
         module: &Module<'ctx>,
-        def: DefId,
+        instance: Instance,
         pointers: &Pointers<'_, 'ctx>,
     ) -> Result<GlobalValue<'ctx>, CodegenError> {
-        if let Some(found) = self.operands.borrow().get(&def).copied() {
+        if let Some(found) = self.operands.borrow().get(&instance).copied() {
             return Ok(found);
         }
-        let ty = self
-            .hir
-            .body_of(def)
-            .and_then(|body| body.ret)
-            .ok_or_else(|| {
-                CodegenError::internal(format!(
-                    "constant {def:?} has no declared type in its HIR body"
-                ))
-            })?;
-        let value = self.program.value(def).ok_or_else(|| {
+        let def = instance.def;
+        let ty = self.hir.const_ref_ty(seal_ty::ConstRef::Def {
+            def,
+            substs: instance.args,
+        });
+        let ty = match ty {
+            Some(ty) => ty,
+            None => {
+                return Err(CodegenError::internal(format!(
+                    "constant {instance:?} has no declared type in its HIR body"
+                )));
+            }
+        };
+        let value = self.program.const_value(instance).ok_or_else(|| {
             CodegenError::internal(format!(
-                "constant {def:?} is read by value but was never evaluated"
+                "constant {instance:?} is read by value but was never evaluated"
             ))
         })?;
         let (name, parent) = names::definition(self.hir, self.interner, def);
-        let symbol = names::value(&name, parent.as_deref());
+        let base = names::value(&name, parent.as_deref());
+        // Two instantiations of one associated constant have different values, so
+        // the arguments are part of the symbol. A constant with no arguments
+        // keeps the name every build has produced.
+        let symbol = if self.hir.ty_ctxt().substs_args(instance.args).is_empty() {
+            base
+        } else {
+            names::instance(&base, seal_mono::instance_hash(self.hir, instance))
+        };
         // The value is created on first use, which is after every program
         // global exists, so one pass suffices: nothing can point at this copy.
         let image = self.encode(ty, value)?;
@@ -111,7 +125,7 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
         global.set_constant(true);
         global.set_alignment(self.alignment(ty)?);
         self.set_initializer(global, &image, pointers)?;
-        self.operands.borrow_mut().insert(def, global);
+        self.operands.borrow_mut().insert(instance, global);
         Ok(global)
     }
 

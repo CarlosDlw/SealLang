@@ -165,16 +165,6 @@ pub(crate) fn lower_clean_in_core(source: &str) -> (Fixture, Hir, Mir) {
     lower_clean_in_package("core", source)
 }
 
-/// Lowers `source` even when type checking reports errors.
-///
-/// A read of an associated constant lowers with the reference type checking
-/// recorded, while type checking still rejects it until its value exists; these
-/// tests inspect that lowered read, so they accept the diagnostic and require
-/// only that the MIR tree keeps its invariants.
-pub(crate) fn lower_errors(source: &str) -> (Fixture, Hir, Mir) {
-    lower_in_package_with("test", source, false)
-}
-
 fn lower_clean_in_package(package: &str, source: &str) -> (Fixture, Hir, Mir) {
     lower_in_package_with(package, source, true)
 }

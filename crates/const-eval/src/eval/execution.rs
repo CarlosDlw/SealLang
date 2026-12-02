@@ -246,22 +246,10 @@ impl<'a> Interpreter<'a> {
     ) -> Result<ConstValue, EvalError> {
         match operand {
             Operand::Constant(constant) => self.constant_value(*constant, span),
-            // Evaluation runs on an instantiated body, where every reference
-            // names a definition; a projection that survived is reported by
-            // monomorphization before evaluation starts.
-            Operand::Const(seal_ty::ConstRef::Def { def, .. }) => self.read_const(*def, span),
-            Operand::Const(seal_ty::ConstRef::Projection { constant, .. }) => {
-                debug_assert!(
-                    false,
-                    "an associated constant projection is resolved before evaluation"
-                );
-                Err(self.error(
-                    EvalErrorKind::Internal(format!(
-                        "constant projection {constant:?} reached evaluation"
-                    )),
-                    span,
-                ))
-            }
+            // A reference is resolved to the instantiation whose initializer
+            // produced the value: the definition for a module constant, the
+            // selected implementation for an associated one.
+            Operand::Const(reference) => self.read_reference(*reference, span),
             Operand::Copy(place) | Operand::Move(place) => {
                 let resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
                 self.read_place(&resolved, span)
@@ -269,22 +257,28 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    pub(super) fn read_const(&mut self, def: DefId, span: Span) -> Result<ConstValue, EvalError> {
-        self.record_dependency(def, DependencyKind::Value);
-        if self.states.get(&def) == Some(&EvalState::Visiting) {
-            return Err(self.error(
-                EvalErrorKind::ValueCycle {
-                    chain: self.cycle_chain(def),
-                },
-                span,
-            ));
+    /// Reads the value one constant reference produces.
+    pub(super) fn read_reference(
+        &mut self,
+        reference: seal_ty::ConstRef,
+        span: Span,
+    ) -> Result<ConstValue, EvalError> {
+        let key = self.key_of(reference, span)?;
+        self.read_key(key)
+    }
+
+    pub(super) fn read_key(&mut self, key: Key) -> Result<ConstValue, EvalError> {
+        self.record_dependency(key.def(), DependencyKind::Value);
+        if self.states.get(&key) == Some(&EvalState::Visiting) {
+            return Err(self.cycle(key));
         }
-        if let Some(alloc) = self.static_allocs.get(&def).copied() {
-            if let Some(value) = self.memory[alloc].value.clone() {
-                return Ok(value);
-            }
+        if let Key::Def(def) = key
+            && let Some(alloc) = self.static_allocs.get(&def).copied()
+            && let Some(value) = self.memory[alloc].value.clone()
+        {
+            return Ok(value);
         }
-        self.eval_def(def)
+        self.eval_key(key)
     }
 
     pub(super) fn constant_value(

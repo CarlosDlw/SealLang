@@ -32,6 +32,14 @@ pub enum MonoValidationError {
         /// The instance whose body contains it.
         instance: Instance,
     },
+    /// A constant read still names an associated constant that no
+    /// implementation was selected for.
+    ProjectionConst {
+        /// The instance whose body contains the read.
+        instance: Instance,
+        /// The declaration the read names.
+        constant: DefId,
+    },
     /// A type still contains an associated-type projection.
     ProjectionType {
         /// The instance whose body contains it.
@@ -190,6 +198,10 @@ impl fmt::Display for MonoValidationError {
             Self::ProjectionType { instance, ty } => write!(
                 f,
                 "instance {instance:?} still contains the unresolved associated type {ty:?}"
+            ),
+            Self::ProjectionConst { instance, constant } => write!(
+                f,
+                "instance {instance:?} still reads the unresolved associated constant {constant:?}"
             ),
             Self::UnsizedValue { instance, ty, span } => write!(
                 f,
@@ -509,7 +521,7 @@ impl crate::MonoMir {
                         // local types were validated with the body.
                     }
                     StatementKind::DropInPlace { pointer, ty } => {
-                        check_operand(tcx, instance, pointer)?;
+                        check_operand(hir, instance, pointer)?;
                         check_type(tcx, instance, *ty)?;
                         if tcx.needs_drop(*ty) && program.drop_glue_id_for(tcx, *ty).is_none() {
                             return Err(MonoValidationError::MissingDropGlue { ty: *ty });
@@ -517,18 +529,18 @@ impl crate::MonoMir {
                     }
                     StatementKind::DropRemaining { place, from } => {
                         check_drop_site(hir, body, program, place)?;
-                        check_operand(tcx, instance, from)?;
+                        check_operand(hir, instance, from)?;
                     }
                 }
             }
             match &block.terminator.kind {
                 TerminatorKind::SwitchInt { discriminant, .. } => {
-                    check_operand(tcx, instance, discriminant)?;
+                    check_operand(hir, instance, discriminant)?;
                 }
                 TerminatorKind::PanicValue { message } => {
-                    check_operand(tcx, instance, message)?;
+                    check_operand(hir, instance, message)?;
                 }
-                TerminatorKind::Exit { code } => check_operand(tcx, instance, code)?,
+                TerminatorKind::Exit { code } => check_operand(hir, instance, code)?,
                 TerminatorKind::Goto(_)
                 | TerminatorKind::Return
                 | TerminatorKind::Panic { .. }
@@ -567,11 +579,11 @@ fn check_rvalue(
     rvalue: &Rvalue,
 ) -> Result<(), MonoValidationError> {
     match rvalue {
-        Rvalue::Use(operand) => check_operand(tcx, instance, operand),
+        Rvalue::Use(operand) => check_operand(hir, instance, operand),
         Rvalue::Cast {
             operand, from, to, ..
         } => {
-            check_operand(tcx, instance, operand)?;
+            check_operand(hir, instance, operand)?;
             check_type(tcx, instance, *from)?;
             check_type(tcx, instance, *to)
         }
@@ -580,7 +592,7 @@ fn check_rvalue(
             source_ty,
             target_ty,
         } => {
-            check_operand(tcx, instance, source)?;
+            check_operand(hir, instance, source)?;
             check_type(tcx, instance, *source_ty)?;
             check_type(tcx, instance, *target_ty)?;
             let key = key_of(tcx, *source_ty, *target_ty)
@@ -595,7 +607,7 @@ fn check_rvalue(
             source_ty,
             target_ty,
         } => {
-            check_operand(tcx, instance, source)?;
+            check_operand(hir, instance, source)?;
             check_type(tcx, instance, *source_ty)?;
             check_type(tcx, instance, *target_ty)?;
             if let Some(key) = key_of_unsize(tcx, *source_ty, *target_ty)
@@ -610,7 +622,7 @@ fn check_rvalue(
             source_ty,
             target_ty,
         } => {
-            check_operand(tcx, instance, source)?;
+            check_operand(hir, instance, source)?;
             check_type(tcx, instance, *source_ty)?;
             check_type(tcx, instance, *target_ty)?;
             let plan = tcx
@@ -643,9 +655,9 @@ fn check_rvalue(
             for argument in tcx.substs_args(object_trait_ref.args) {
                 check_type(tcx, instance, argument)?;
             }
-            check_operand(tcx, instance, receiver)?;
+            check_operand(hir, instance, receiver)?;
             for argument in args {
-                check_operand(tcx, instance, argument)?;
+                check_operand(hir, instance, argument)?;
             }
             for ty in arg_tys {
                 check_type(tcx, instance, *ty)?;
@@ -654,7 +666,7 @@ fn check_rvalue(
         }
         Rvalue::Ref { .. } | Rvalue::Discriminant(_) => Ok(()),
         Rvalue::OwnedView { source, ty, .. } => {
-            check_operand(tcx, instance, source)?;
+            check_operand(hir, instance, source)?;
             check_type(tcx, instance, *ty)?;
             let Some((_, pointee)) = tcx.ref_parts(*ty) else {
                 return Err(MonoValidationError::UnsupportedOwnedViewPointee {
@@ -682,7 +694,7 @@ fn check_rvalue(
         Rvalue::RawView {
             source, place, ty, ..
         } => {
-            check_operand(tcx, instance, source)?;
+            check_operand(hir, instance, source)?;
             if let Some(source_place) = source.place() {
                 let source_ty = seal_mir::place_ty(hir, body, &source_place);
                 check_type(tcx, instance, source_ty)?;
@@ -711,39 +723,39 @@ fn check_rvalue(
         Rvalue::SliceRef { start, end, ty, .. } | Rvalue::StrView { start, end, ty, .. } => {
             check_type(tcx, instance, *ty)?;
             for operand in start.iter().chain(end.iter()) {
-                check_operand(tcx, instance, operand)?;
+                check_operand(hir, instance, operand)?;
             }
             Ok(())
         }
-        Rvalue::Len { slice } => check_operand(tcx, instance, slice),
+        Rvalue::Len { slice } => check_operand(hir, instance, slice),
         Rvalue::TypeInfo {
             ty, arg, result_ty, ..
         } => {
             check_type(tcx, instance, *ty)?;
             check_type(tcx, instance, *result_ty)?;
             if let Some(arg) = arg {
-                check_operand(tcx, instance, arg)?;
+                check_operand(hir, instance, arg)?;
             }
             Ok(())
         }
         Rvalue::Binary { lhs, rhs, .. } => {
-            check_operand(tcx, instance, lhs)?;
-            check_operand(tcx, instance, rhs)
+            check_operand(hir, instance, lhs)?;
+            check_operand(hir, instance, rhs)
         }
-        Rvalue::Unary { operand, .. } => check_operand(tcx, instance, operand),
+        Rvalue::Unary { operand, .. } => check_operand(hir, instance, operand),
         Rvalue::Intrinsic { receiver, args, .. } => {
             if let IntrinsicReceiver::Value(operand) = receiver {
-                check_operand(tcx, instance, operand)?;
+                check_operand(hir, instance, operand)?;
             }
             for argument in args {
-                check_operand(tcx, instance, argument)?;
+                check_operand(hir, instance, argument)?;
             }
             Ok(())
         }
         Rvalue::IndirectCall { callee, args, .. } => {
-            check_operand(tcx, instance, callee)?;
+            check_operand(hir, instance, callee)?;
             for argument in args {
-                check_operand(tcx, instance, argument)?;
+                check_operand(hir, instance, argument)?;
             }
             Ok(())
         }
@@ -776,7 +788,7 @@ fn check_rvalue(
                 }
             }
             for argument in args {
-                check_operand(tcx, instance, argument)?;
+                check_operand(hir, instance, argument)?;
             }
             Ok(())
         }
@@ -790,29 +802,48 @@ fn check_rvalue(
                 check_type(tcx, instance, argument)?;
             }
             for (_, operand) in fields {
-                check_operand(tcx, instance, operand)?;
+                check_operand(hir, instance, operand)?;
             }
             Ok(())
         }
         Rvalue::Tuple { elements, ty } | Rvalue::Array { elements, ty } => {
             check_type(tcx, instance, *ty)?;
             for element in elements {
-                check_operand(tcx, instance, element)?;
+                check_operand(hir, instance, element)?;
             }
             Ok(())
         }
         Rvalue::Repeat { value, ty, .. } => {
             check_type(tcx, instance, *ty)?;
-            check_operand(tcx, instance, value)
+            check_operand(hir, instance, value)
         }
     }
 }
 
 fn check_operand(
-    tcx: &seal_ty::TyCtxt,
+    hir: &Hir,
     instance: Instance,
     operand: &Operand,
 ) -> Result<(), MonoValidationError> {
+    let tcx = hir.ty_ctxt();
+    // A constant read must name the initializer that produced its value. A
+    // projection that survived substitution means no implementation was
+    // selected, and the value has no definition to evaluate or emit.
+    if let Operand::Const(reference) = operand {
+        if hir.const_instance(*reference).is_none() {
+            let constant = match reference {
+                seal_ty::ConstRef::Def { def, .. } => *def,
+                seal_ty::ConstRef::Projection { constant, .. } => *constant,
+            };
+            return Err(MonoValidationError::ProjectionConst { instance, constant });
+        }
+        if let seal_ty::ConstRef::Def { substs, .. } = reference {
+            for argument in tcx.substs_args(*substs) {
+                check_type(tcx, instance, argument)?;
+            }
+        }
+        return Ok(());
+    }
     let Operand::Constant(constant) = operand else {
         return Ok(());
     };
@@ -1085,12 +1116,14 @@ fn check_operand_global(
         Operand::Copy(place) | Operand::Move(place) => {
             check_place_global(program, constants, place)
         }
-        Operand::Const(seal_ty::ConstRef::Def { def, .. }) => match constants.value(*def) {
-            Some(value) => check_const_value(program, constants, value),
-            None => Ok(()),
-        },
-        // A projection that reaches this point is reported by the pass that
-        // resolves associated-constant instances, not here.
+        Operand::Const(seal_ty::ConstRef::Def { def, substs }) => {
+            match constants.const_value(Instance::new(*def, *substs)) {
+                Some(value) => check_const_value(program, constants, value),
+                None => Ok(()),
+            }
+        }
+        // A read that still names a declaration is reported by the pass that
+        // resolves associated-constant instances, which owns its span.
         Operand::Const(seal_ty::ConstRef::Projection { .. }) => Ok(()),
         Operand::Constant(_) => Ok(()),
     }

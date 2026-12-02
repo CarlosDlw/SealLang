@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use seal_def::DefId;
 use seal_hash::FxHashMap;
-use seal_ty::TyId;
+use seal_ty::{Instance, TyId};
 
 use crate::value::{
     AllocId, Allocations, ConstAllocation, ConstValue, Dependency, StaticData, TraitObjectKey,
@@ -17,11 +17,13 @@ use crate::value::{
 #[derive(Clone, Debug, Default)]
 pub struct ConstProgram {
     pub(crate) values: FxHashMap<DefId, ConstValue>,
+    pub(crate) instance_values: FxHashMap<Instance, ConstValue>,
     pub(crate) statics: Vec<StaticData>,
     pub(crate) static_by_def: FxHashMap<DefId, usize>,
     pub(crate) allocations: Allocations,
     pub(crate) const_alloc: FxHashMap<DefId, AllocId>,
     pub(crate) dependencies: FxHashMap<DefId, Vec<Dependency>>,
+    pub(crate) instance_dependencies: FxHashMap<Instance, Vec<Dependency>>,
     pub(crate) vtables: Vec<TraitObjectKey>,
 }
 
@@ -29,6 +31,27 @@ impl ConstProgram {
     /// Returns the evaluated value of a const or static.
     pub fn value(&self, def: DefId) -> Option<&ConstValue> {
         self.values.get(&def)
+    }
+
+    /// Returns the evaluated value of one constant instance.
+    ///
+    /// An associated constant's initializer depends on the implementation's
+    /// arguments, so the value is filed under the instance and not under the
+    /// declaration.
+    pub fn instance_value(&self, instance: Instance) -> Option<&ConstValue> {
+        self.instance_values.get(&instance)
+    }
+
+    /// Returns the evaluated value of an instance, falling back to the value of
+    /// the definition.
+    ///
+    /// A module-scope constant has exactly one value and no arguments, so its
+    /// read reaches the definition table; an associated constant is only ever
+    /// filed under its instance.
+    pub fn const_value(&self, instance: Instance) -> Option<&ConstValue> {
+        self.instance_values
+            .get(&instance)
+            .or_else(|| self.values.get(&instance.def))
     }
 
     /// Returns the program-lifetime data of a static.
@@ -66,6 +89,14 @@ impl ConstProgram {
     pub fn dependencies(&self, def: DefId) -> &[Dependency] {
         self.dependencies
             .get(&def)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Returns the dependencies discovered for one constant instance.
+    pub fn instance_dependencies(&self, instance: Instance) -> &[Dependency] {
+        self.instance_dependencies
+            .get(&instance)
             .map(Vec::as_slice)
             .unwrap_or_default()
     }

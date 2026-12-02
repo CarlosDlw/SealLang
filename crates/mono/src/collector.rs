@@ -240,6 +240,8 @@ fn run_collection(
         const_allocations: Vec::new(),
         alloc_ids: FxHashSet::default(),
         scanned_allocs: FxHashSet::default(),
+        const_instances: Vec::new(),
+        const_instance_ids: FxHashSet::default(),
         vtables: IndexVec::new(),
         vtable_ids: FxHashMap::default(),
         rejected_vtables: HashSet::new(),
@@ -277,6 +279,9 @@ struct Collector<'a> {
     const_allocations: Vec<AllocId>,
     alloc_ids: FxHashSet<AllocId>,
     scanned_allocs: FxHashSet<AllocId>,
+    /// Constant instances a read needs, each recorded once.
+    const_instances: Vec<Instance>,
+    const_instance_ids: FxHashSet<Instance>,
     vtables: IndexVec<VtableId, MonoVTable>,
     vtable_ids: FxHashMap<VtableKey, VtableId>,
     /// Keys already reported, so one broken coercion is not reported again.
@@ -720,15 +725,7 @@ impl Collector<'_> {
     fn scan_operand(&mut self, operand: &Operand, span: Span) {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => self.scan_place(place, span),
-            // A definition whose value is already known is scanned for further
-            // instances; a projection names a declaration and has no value until
-            // the instance collection resolves it.
-            Operand::Const(seal_ty::ConstRef::Def { def, .. }) => {
-                if let Some(value) = self.constants.value(*def).cloned() {
-                    self.scan_value(&value, span);
-                }
-            }
-            Operand::Const(seal_ty::ConstRef::Projection { .. }) => {}
+            Operand::Const(reference) => self.scan_const(*reference, span),
             Operand::Constant(
                 Constant::FunctionAddr { instance, .. } | Constant::ClosureFnPtr { instance, .. },
             ) => {
@@ -742,6 +739,71 @@ impl Collector<'_> {
             }
             Operand::Constant(_) => {}
         }
+    }
+
+    /// Records the constant instance a read needs and scans a value that is
+    /// already known.
+    ///
+    /// A projection selects its implementation here, so two instantiations of one
+    /// generic impl become two instances. A known value is scanned for the items
+    /// it names: a function address, an allocation, another constant. An unknown
+    /// one is handed to the caller, which evaluates it and collects again.
+    fn scan_const(&mut self, reference: seal_ty::ConstRef, span: Span) {
+        let Some(instance) = self.hir.const_instance(reference) else {
+            // No implementation answers the projection, so no initializer can
+            // produce the value. A trait-bound call reports the same failure at
+            // this phase: the read's self type is concrete, and nothing in scope
+            // provides the constant.
+            let seal_ty::ConstRef::Projection {
+                constant,
+                trait_ref,
+            } = reference
+            else {
+                // A definition reference is always an instance, so only a
+                // projection can fail to select one.
+                self.dcx.bug(format!(
+                    "constant reference {reference:?} names a definition but has no instance"
+                ))
+            };
+            let constant = self.interner.resolve(self.hir.definitions().name(constant));
+            let name = self
+                .interner
+                .resolve(self.hir.definitions().name(trait_ref.trait_def));
+            let self_ty = self
+                .hir
+                .ty_ctxt()
+                .display_with(trait_ref.self_ty, self.interner);
+            self.dcx
+                .error(format!(
+                    "no implementation of `{name}` for `{self_ty}` provides the associated \
+                     constant `{constant}`"
+                ))
+                .code(codes::E7009.diag_code())
+                .primary(span, "this read has no implementation to evaluate")
+                .help(format!(
+                    "implement `{name}` for `{self_ty}`, or read the constant through a type \
+                     that implements it"
+                ))
+                .emit();
+            return;
+        };
+        if let Some(value) = self.constants.const_value(instance).cloned() {
+            self.scan_value(&value, span);
+            return;
+        }
+        if !self.const_instance_ids.insert(instance) {
+            return;
+        }
+        let limit = self.limits.instances;
+        if self.ids.len() + self.const_instances.len() >= limit {
+            let message = format!(
+                "monomorphization instance limit of {limit} reached while instantiating `{}`",
+                self.instance_name(instance)
+            );
+            self.report_limit(codes::E7004, span, &message, &[(instance, span)]);
+            return;
+        }
+        self.const_instances.push(instance);
     }
 
     fn scan_place(&mut self, place: &Place, span: Span) {
@@ -880,6 +942,7 @@ impl Collector<'_> {
             statics,
             extern_statics,
             const_allocations,
+            const_instances,
             vtables,
             vtable_ids,
             glues,
@@ -897,6 +960,7 @@ impl Collector<'_> {
             statics,
             extern_statics,
             const_allocations,
+            const_instances,
             vtables,
             vtable_ids,
             drop_glues: glues,

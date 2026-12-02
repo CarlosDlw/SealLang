@@ -1,5 +1,6 @@
 //! Monomorphization tests.
 
+mod associated_consts;
 mod closures;
 mod coerce_unsized_dyn;
 mod collector;

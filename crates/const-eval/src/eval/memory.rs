@@ -451,7 +451,7 @@ impl<'a> Interpreter<'a> {
         if let Some(alloc) = self.static_allocs.get(&def).copied() {
             return Ok(alloc);
         }
-        match self.states.get(&def) {
+        match self.states.get(&Key::Def(def)) {
             Some(EvalState::Done) | Some(EvalState::Visiting) => {
                 return self.internal("static has no allocation", span);
             }
@@ -461,7 +461,7 @@ impl<'a> Interpreter<'a> {
             None => {}
         }
         self.record_dependency(def, DependencyKind::Address);
-        self.eval_def(def)?;
+        self.eval_key(Key::Def(def))?;
         self.static_allocs.get(&def).copied().ok_or_else(|| {
             self.error(
                 EvalErrorKind::Internal("static evaluation produced no allocation".into()),
