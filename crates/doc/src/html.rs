@@ -237,6 +237,32 @@ fn render_item(body: &mut String, item: &ItemDoc) {
         }
         body.push_str("</ul>");
     }
+    if !item.associated_consts.is_empty() {
+        body.push_str("<h3>Associated constants</h3><ul class=\"associated-consts\">");
+        for assoc_const in &item.associated_consts {
+            let _ = write!(
+                body,
+                "<li><code>{}</code>: <code>{}</code>",
+                escape(&assoc_const.name),
+                escape(&assoc_const.ty)
+            );
+            if assoc_const.has_default {
+                body.push_str(" <span class=\"badge default\">default</span>");
+            }
+            if let Some(deprecation) = &assoc_const.deprecated {
+                let _ = write!(
+                    body,
+                    " <span class=\"badge deprecated\">deprecated since <code>{}</code></span>",
+                    escape(&deprecation.since)
+                );
+            }
+            if let Some(docs) = &assoc_const.docs {
+                let _ = write!(body, "<div class=\"docs\">{}</div>", markdown(docs));
+            }
+            body.push_str("</li>");
+        }
+        body.push_str("</ul>");
+    }
     if !item.fields.is_empty() {
         body.push_str("<h3>Fields</h3><ul class=\"fields\">");
         for field in &item.fields {

@@ -93,6 +93,8 @@ The registry accepts these declaration targets:
 | Enum variant | `E2120` | `E2120` | `E2120` | accepted | `E2120` |
 | Trait or impl block | `E2120` | `E2120` | accepted | `E2120` | `E2120` |
 | Constant or static | `E2120` | `E2120` | accepted | accepted | `E2120` |
+| Associated constant in a trait | `E2120` | `E2120` | accepted | accepted | `E2120` |
+| Associated constant in an impl | `E2120` | `E2120` | accepted | accepted | `E2120` |
 | Extern block | `E2120` | `E2120` | accepted | `E2120` | `E2120` |
 | Extern function or extern static at file scope | `E2120` | `E2120` | accepted | accepted | `E2120` |
 | Function or static inside an extern block | `E2120` | `E2120` | `E2120` | accepted | `E2120` |

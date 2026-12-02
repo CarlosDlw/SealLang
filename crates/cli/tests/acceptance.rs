@@ -402,6 +402,44 @@ fn the_type_alias_example_exposes_canonical_aliases() {
 }
 
 #[test]
+fn the_associated_consts_example_builds_and_runs_in_a_project() {
+    let fixture = fixture("associated-consts-example");
+    std::fs::create_dir_all(fixture.root.join("src")).expect("create the source directory");
+    std::fs::write(
+        fixture.root.join("seal.toml"),
+        "[project]\nname = \"associated-consts-example\"\nlanguage = \"0.1\"\n\n\
+         [package]\nname = \"associated-consts-example\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\
+         description = \"The associated constants example in a project\"\n",
+    )
+    .expect("write the manifest");
+    std::fs::copy(
+        examples().join("082_associated_consts.sl"),
+        fixture.root.join("src/main.sl"),
+    )
+    .expect("copy the example into the project");
+
+    let check = output(seal().arg("check").arg("--project").arg(&fixture.root));
+    assert_success(&check);
+    let build = output(seal().arg("build").arg("--project").arg(&fixture.root));
+    assert_success(&build);
+    for release in [false, true] {
+        let mut command = seal();
+        command.arg("run").arg("--project").arg(&fixture.root);
+        if release {
+            command.arg("--release");
+        }
+        let run = output(&mut command);
+        assert_eq!(
+            run.status.code(),
+            Some(42),
+            "release: {release}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
 fn the_deprecation_example_warns_on_use() {
     let fixture = copy_example("deprecation");
     let check = output(seal().arg("check").arg("--project").arg(&fixture.root));
@@ -623,6 +661,109 @@ fn the_macro_docs_are_generated() {
     let json = String::from_utf8_lossy(&doc.stdout);
     assert!(json.contains("\"kind\": \"macro\""), "stdout: {json}");
     assert!(json.contains("doubled"), "stdout: {json}");
+}
+
+#[test]
+fn the_associated_constant_api_snapshot_and_docs_carry_the_declaration() {
+    let fixture = fixture("associated-consts-docs");
+    std::fs::create_dir_all(fixture.root.join("src")).expect("create the source directory");
+    std::fs::write(
+        fixture.root.join("seal.toml"),
+        "[project]\nname = \"const-docs\"\nlanguage = \"0.1\"\n\n\
+         [package]\nname = \"const-docs\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .expect("write the manifest");
+    std::fs::write(
+        fixture.root.join("src/lib.sl"),
+        "/// A bounded value protocol.\n\
+         public trait Limit {\n\
+         \x20 /// The largest value the protocol accepts.\n\
+         \x20 @deprecated(since: \"0.1.0\", replacement: \"Limit::HIGH\")\n\
+         \x20 const MAX: i32;\n\n\
+         \x20 /// The step between values.\n\
+         \x20 const STEP: i32 = 1;\n\n\
+         \x20 func boxed(self: *Self) -> i32;\n\
+         }\n",
+    )
+    .expect("write the source");
+
+    let api = output(
+        seal()
+            .arg("api")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--json"),
+    );
+    assert_success(&api);
+    let snapshot: serde_json::Value = serde_json::from_slice(&api.stdout).expect("api JSON");
+    let limit = snapshot["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["name"] == "Limit"))
+        .expect("the trait is listed");
+    let constants = limit["associated_consts"]
+        .as_array()
+        .expect("the declarations are listed");
+    assert_eq!(constants.len(), 2, "{limit}");
+    assert_eq!(constants[0]["name"], "MAX");
+    assert_eq!(constants[0]["ty"], "i32");
+    assert_eq!(constants[0]["has_default"], false);
+    assert_eq!(
+        constants[0]["docs"],
+        "The largest value the protocol accepts."
+    );
+    assert_eq!(constants[0]["deprecated"]["since"], "0.1.0");
+    assert_eq!(constants[0]["deprecated"]["replacement"], "Limit::HIGH");
+    assert_eq!(constants[1]["name"], "STEP");
+    assert_eq!(constants[1]["has_default"], true);
+
+    let html = fixture.root.join("docs");
+    let doc = output(
+        seal()
+            .arg("doc")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--output")
+            .arg(&html)
+            .arg("--quiet"),
+    );
+    assert_success(&doc);
+    let page = std::fs::read_to_string(html.join("root.html")).expect("the root page");
+    assert!(page.contains("<h3>Associated constants</h3>"), "{page}");
+    assert!(
+        page.contains(
+            "<li><code>MAX</code>: <code>i32</code> <span class=\"badge deprecated\">deprecated since <code>0.1.0</code></span>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "<li><code>STEP</code>: <code>i32</code> <span class=\"badge default\">default</span>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<p>The largest value the protocol accepts.</p>"),
+        "{page}"
+    );
+
+    let json = fixture.root.join("docs-json");
+    let doc = output(
+        seal()
+            .arg("doc")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--format")
+            .arg("json")
+            .arg("--output")
+            .arg(&json)
+            .arg("--quiet"),
+    );
+    assert_success(&doc);
+    let document = std::fs::read_to_string(json.join("index.json")).expect("the JSON document");
+    assert!(document.contains("\"associated_consts\""), "{document}");
+    assert!(document.contains("\"has_default\": false"), "{document}");
+    assert!(document.contains("\"has_default\": true"), "{document}");
+    assert!(document.contains("Limit::HIGH"), "{document}");
 }
 
 #[test]

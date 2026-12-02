@@ -187,6 +187,69 @@ impl ApiAssociatedType {
     }
 }
 
+/// One associated constant declared by a public trait.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ApiAssociatedConst {
+    /// The declaration name.
+    pub name: String,
+    /// The declared type, rendered over the trait's parameters.
+    pub ty: String,
+    /// Whether the declaration provides a default value.
+    ///
+    /// A required declaration has none, so every implementation must define it;
+    /// a defaulted one may be inherited. The value itself is not part of the
+    /// public surface, because a consumer cannot name it without a type.
+    #[serde(default)]
+    pub has_default: bool,
+    /// Documentation attached to the declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<String>,
+    /// Deprecation metadata, when the declaration is deprecated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<ApiDeprecation>,
+}
+
+impl ApiAssociatedConst {
+    fn normalize(&mut self) {
+        self.name = self.name.trim().to_owned();
+        self.ty = self.ty.trim().to_owned();
+        if let Some(docs) = &mut self.docs {
+            *docs = docs.trim().to_owned();
+        }
+    }
+
+    fn validate(&self, owner: &str) -> ApiResult<()> {
+        if self.name.is_empty()
+            || self
+                .name
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(ApiError::snapshot(format!(
+                "`{owner}` declares an associated constant with an empty or invalid name"
+            )));
+        }
+        if self.ty.is_empty() || self.ty.chars().any(char::is_control) {
+            return Err(ApiError::snapshot(format!(
+                "the associated constant `{}` of `{owner}` has an empty or invalid type",
+                self.name
+            )));
+        }
+        if let Some(docs) = &self.docs {
+            if docs.is_empty() || docs.chars().any(char::is_control) {
+                return Err(ApiError::snapshot(format!(
+                    "the associated constant `{}` of `{owner}` has empty or invalid documentation",
+                    self.name
+                )));
+            }
+        }
+        if let Some(deprecated) = &self.deprecated {
+            deprecated.validate(&format!("{owner}::{}", self.name))?;
+        }
+        Ok(())
+    }
+}
+
 /// One public enum variant.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApiVariant {
@@ -266,6 +329,9 @@ pub struct ApiItem {
     /// Associated types declared by a public trait, in declaration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub associated_types: Vec<ApiAssociatedType>,
+    /// Associated constants declared by a public trait, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associated_consts: Vec<ApiAssociatedConst>,
     /// Public struct fields in canonical (name) order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<ApiField>,
@@ -426,6 +492,19 @@ impl ApiSnapshot {
                     )));
                 }
             }
+            let mut associated_consts = std::collections::BTreeSet::new();
+            for assoc_const in &item.associated_consts {
+                assoc_const.validate(&item.key())?;
+                // A constant and a type are different namespaces, so a trait may
+                // declare `type Item;` and `const Item: i32;` side by side.
+                if !associated_consts.insert(assoc_const.name.as_str()) {
+                    return Err(ApiError::snapshot(format!(
+                        "`{}` declares the associated constant `{}` twice",
+                        item.key(),
+                        assoc_const.name
+                    )));
+                }
+            }
             for implementation in &item.implementations {
                 let owner = implementation.trait_name.as_deref().unwrap_or("inherent");
                 let mut bindings = std::collections::BTreeSet::new();
@@ -542,6 +621,9 @@ impl ApiSnapshot {
             // order the trait lists them. Bindings are a set, so they sort.
             for assoc_type in &mut item.associated_types {
                 assoc_type.normalize();
+            }
+            for assoc_const in &mut item.associated_consts {
+                assoc_const.normalize();
             }
             item.fields.sort();
             item.variants.sort();
@@ -679,6 +761,7 @@ mod tests {
                 signature: None,
                 generics: Vec::new(),
                 associated_types: Vec::new(),
+                associated_consts: Vec::new(),
                 fields: vec![ApiField {
                     name: Some("x".to_owned()),
                     ty: "i32".to_owned(),
@@ -846,6 +929,7 @@ mod tests {
                 })
                 .collect(),
             associated_types: Vec::new(),
+            associated_consts: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -924,6 +1008,153 @@ mod tests {
             bounds: vec![String::new()],
         }];
         assert!(empty_bound.validate().is_err());
+    }
+
+    #[test]
+    fn associated_constants_round_trip_in_declaration_order_with_types() {
+        let mut snapshot = snapshot();
+        let mut owner = generic_item("Limit", "trait", &[]);
+        owner.associated_consts = vec![
+            ApiAssociatedConst {
+                name: " MAX ".to_owned(),
+                ty: " i32 ".to_owned(),
+                has_default: false,
+                docs: Some(" The upper bound. ".to_owned()),
+                deprecated: Some(ApiDeprecation {
+                    since: "0.2.0".to_owned(),
+                    note: None,
+                    replacement: None,
+                }),
+            },
+            ApiAssociatedConst {
+                name: "ZERO".to_owned(),
+                ty: "Self".to_owned(),
+                has_default: true,
+                docs: None,
+                deprecated: None,
+            },
+        ];
+        snapshot.items.push(owner);
+        snapshot.normalize();
+        let bytes = snapshot.canonical_bytes().unwrap();
+        let parsed = ApiSnapshot::parse(&bytes).unwrap();
+        assert_eq!(parsed, snapshot);
+        let items = parsed.item_map();
+        let limit = items.get("root::Limit#trait").expect("the trait");
+        assert_eq!(limit.associated_consts.len(), 2);
+        assert_eq!(limit.associated_consts[0].name, "MAX");
+        assert_eq!(limit.associated_consts[0].ty, "i32");
+        assert!(!limit.associated_consts[0].has_default);
+        assert_eq!(
+            limit.associated_consts[0].docs.as_deref(),
+            Some("The upper bound.")
+        );
+        assert_eq!(
+            limit.associated_consts[0]
+                .deprecated
+                .as_ref()
+                .expect("deprecation")
+                .since,
+            "0.2.0"
+        );
+        assert_eq!(limit.associated_consts[1].name, "ZERO");
+        assert_eq!(limit.associated_consts[1].ty, "Self");
+        assert!(limit.associated_consts[1].has_default);
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("\"associated_consts\""));
+        assert!(text.contains("\"has_default\":true"));
+        assert!(text.contains("\"has_default\":false"));
+    }
+
+    #[test]
+    fn an_empty_associated_constant_list_is_omitted_from_json() {
+        let bytes = snapshot().canonical_bytes().unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(!text.contains("associated_consts"), "{text}");
+    }
+
+    #[test]
+    fn a_snapshot_without_the_constant_field_still_parses() {
+        let text = br#"{
+            "version": 3,
+            "package": "demo",
+            "target": "x86_64-unknown-linux-gnu",
+            "modules": [{"path": "root", "exposed": true, "package": 0}],
+            "items": [{"name": "Limit", "kind": "trait", "module": "root"}]
+        }"#;
+        let snapshot = ApiSnapshot::parse(text).expect("an older snapshot parses");
+        assert!(snapshot.items[0].associated_consts.is_empty());
+    }
+
+    #[test]
+    fn a_constant_record_defaults_to_required() {
+        let record =
+            serde_json::from_str::<ApiAssociatedConst>("{\"name\":\"MAX\",\"ty\":\"i32\"}")
+                .expect("the required fields are enough");
+        assert!(!record.has_default);
+        assert!(record.docs.is_none());
+        assert!(record.deprecated.is_none());
+    }
+
+    #[test]
+    fn invalid_associated_constants_are_rejected() {
+        let mut duplicate = snapshot();
+        duplicate.items[0].associated_consts = vec![constant("MAX", "i32"), constant("MAX", "u8")];
+        let error = duplicate.validate().unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("declares the associated constant `MAX` twice")
+        );
+
+        let mut empty_name = snapshot();
+        empty_name.items[0].associated_consts = vec![constant("", "i32")];
+        assert!(empty_name.validate().is_err());
+
+        let mut spaced_name = snapshot();
+        spaced_name.items[0].associated_consts = vec![constant("MA X", "i32")];
+        assert!(spaced_name.validate().is_err());
+
+        let mut empty_type = snapshot();
+        empty_type.items[0].associated_consts = vec![constant("MAX", "")];
+        assert!(empty_type.validate().is_err());
+
+        let mut empty_docs = snapshot();
+        let mut record = constant("MAX", "i32");
+        record.docs = Some(String::new());
+        empty_docs.items[0].associated_consts = vec![record];
+        assert!(empty_docs.validate().is_err());
+
+        let mut invalid_deprecation = snapshot();
+        let mut record = constant("MAX", "i32");
+        record.deprecated = Some(ApiDeprecation {
+            since: String::new(),
+            note: None,
+            replacement: None,
+        });
+        invalid_deprecation.items[0].associated_consts = vec![record];
+        assert!(invalid_deprecation.validate().is_err());
+    }
+
+    #[test]
+    fn a_constant_and_a_type_may_share_a_name() {
+        let mut snapshot = snapshot();
+        snapshot.items[0].associated_types = vec![ApiAssociatedType {
+            name: "Item".to_owned(),
+            bounds: Vec::new(),
+        }];
+        snapshot.items[0].associated_consts = vec![constant("Item", "i32")];
+        snapshot.validate().expect("separate namespaces");
+    }
+
+    fn constant(name: &str, ty: &str) -> ApiAssociatedConst {
+        ApiAssociatedConst {
+            name: name.to_owned(),
+            ty: ty.to_owned(),
+            has_default: false,
+            docs: None,
+            deprecated: None,
+        }
     }
 
     #[test]

@@ -137,6 +137,34 @@ A destructor is never constant. `drop` runs when a value leaves a scope, which
 constant evaluation has no runtime scope to do, and it may touch mutable state.
 A `const` destructor is `E3069`.
 
+## Associated constants
+
+A trait may declare a constant that each implementation defines, next to the
+methods it declares. The declaration, the inherited default, the read spellings,
+and the per-instance value rules are covered in
+[`associated-consts.md`](associated-consts.md). This chapter applies to their
+values unchanged: an associated constant's initializer is a constant context
+with the same rules, limits, and diagnostics as a module-scope `const`, and the
+value is computed while the program is compiled.
+
+```sl
+trait Limit {
+  const MAX: i64;
+  const STEP: i64 = 1;
+}
+
+struct Counter {}
+
+impl Limit for Counter {
+  const MAX: i64 = 10 * 4;
+}
+
+func main() -> i32 {
+  let max = Counter::MAX + Counter::STEP;
+  if max == 41 { 0 } else { 1 }
+}
+```
+
 ## What constant evaluation can do
 
 Inside a constant context:

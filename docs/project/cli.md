@@ -335,7 +335,9 @@ implementations. HTML goes below `target/doc` by default with one page per
 module and links between them; `--format json` writes `index.json`. Private
 items never appear because the renderer consumes the public API snapshot.
 `--open` launches the platform browser and `--serve` starts a read-only static
-server.
+server. A trait's associated types and associated constants are rendered under
+the trait, in declaration order, with the constant's type, whether it has a
+default (`default` badge), its documentation, and its deprecation.
 
 `api` prints the same versioned snapshot the registry hashes: modules, public
 items, signatures, fields, variants, `cfg`, docs, deprecation metadata,
@@ -343,6 +345,18 @@ layouts, and implementations. A deprecated item, field, or variant carries a
 `deprecated` object with `since`, and optional `note` and `replacement`; the
 object is absent when the declaration is not deprecated, and
 `semver-check` keeps its classification unchanged.
+
+A public trait publishes its members. `associated_types` lists the type
+declarations with their bounds, and `associated_consts` lists the constant
+declarations in declaration order with `name`, `ty`, `has_default`, and the
+optional `docs` and `deprecated` objects. Both fields are omitted when the list
+is empty, so a snapshot of a project without them has the same bytes as before
+the fields existed, and the format version does not change. `semver-check`
+classifies an added required constant, a removed constant, a rename, a type
+change, and a removed default as breaking; it classifies an added constant with
+a default and a gained default as minor. Implementations are not part of the
+snapshot, so adding a constant to an implementation is not a change of the
+public surface.
 `semver-check` compares against a published version or a snapshot file, prints
 breaking/minor/patch changes, and exits `1` for a breaking change.
 

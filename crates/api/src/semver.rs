@@ -12,8 +12,8 @@ use serde::Serialize;
 
 use crate::error::{ApiError, ApiResult};
 use crate::snapshot::{
-    ApiAssociatedType, ApiField, ApiGenericParam, ApiImplementation, ApiItem, ApiSnapshot,
-    ApiVariant,
+    ApiAssociatedConst, ApiAssociatedType, ApiField, ApiGenericParam, ApiImplementation, ApiItem,
+    ApiSnapshot, ApiVariant,
 };
 
 /// The smallest version bump a change requires.
@@ -210,6 +210,12 @@ fn compare_item(previous: &ApiItem, next: &ApiItem, diff: &mut ApiDiff) {
         &key,
         &previous.associated_types,
         &next.associated_types,
+        diff,
+    );
+    compare_associated_consts(
+        &key,
+        &previous.associated_consts,
+        &next.associated_consts,
         diff,
     );
     if previous.cfg != next.cfg {
@@ -521,6 +527,97 @@ fn implementation_map(
     map
 }
 
+/// Compares the associated constants a public trait declares.
+///
+/// The comparison is positional, like the associated-type one: a renamed
+/// declaration is breaking rather than an unrelated removal and addition.
+fn compare_associated_consts(
+    key: &str,
+    previous: &[ApiAssociatedConst],
+    next: &[ApiAssociatedConst],
+    diff: &mut ApiDiff,
+) {
+    let shared = previous.len().min(next.len());
+    for index in 0..shared {
+        let previous = &previous[index];
+        let next = &next[index];
+        let target = format!("{key}::{}", previous.name);
+        if previous.name != next.name {
+            diff.breaking.push(Change::new(
+                "associated-constant-renamed",
+                target,
+                format!(
+                    "the associated constant `{}` of `{key}` was renamed to `{}`",
+                    previous.name, next.name
+                ),
+            ));
+            continue;
+        }
+        if previous.ty != next.ty {
+            diff.breaking.push(Change::new(
+                "associated-constant-type-changed",
+                target.clone(),
+                format!(
+                    "the type of the associated constant `{}` of `{key}` changed from `{}` to `{}`",
+                    previous.name, previous.ty, next.ty
+                ),
+            ));
+        }
+        if previous.has_default != next.has_default {
+            if next.has_default {
+                diff.minor.push(Change::new(
+                    "associated-constant-default-added",
+                    target,
+                    format!(
+                        "the associated constant `{}` of `{key}` gained a default value; implementations that define it keep working",
+                        previous.name
+                    ),
+                ));
+            } else {
+                diff.breaking.push(Change::new(
+                    "associated-constant-default-removed",
+                    target,
+                    format!(
+                        "the associated constant `{}` of `{key}` lost its default value; every implementation must now define it",
+                        previous.name
+                    ),
+                ));
+            }
+        }
+    }
+    for assoc_const in &previous[shared..] {
+        diff.breaking.push(Change::new(
+            "associated-constant-removed",
+            format!("{key}::{}", assoc_const.name),
+            format!(
+                "the associated constant `{}` of `{key}` was removed; every use that named it stops compiling",
+                assoc_const.name
+            ),
+        ));
+    }
+    for assoc_const in &next[shared..] {
+        if assoc_const.has_default {
+            diff.minor.push(Change::new(
+                "associated-constant-added-with-default",
+                format!("{key}::{}", assoc_const.name),
+                format!(
+                    "the associated constant `{}` was added to `{key}` with a default value, so every implementation inherits it",
+                    assoc_const.name
+                ),
+            ));
+        } else {
+            diff.breaking.push(Change::new(
+                "associated-constant-added",
+                format!("{key}::{}", assoc_const.name),
+                format!(
+                    "the associated constant `{}` was added to `{key}`; every implementation must now define it",
+                    assoc_const.name
+                ),
+            ));
+        }
+    }
+}
+
 fn compare_associated_types(
     key: &str,
     previous: &[ApiAssociatedType],
@@ -727,6 +824,7 @@ mod tests {
             signature: Some(signature.to_owned()),
             generics: Vec::new(),
             associated_types: Vec::new(),
+            associated_consts: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -761,6 +859,7 @@ mod tests {
                 signature: None,
                 generics: Vec::new(),
                 associated_types: Vec::new(),
+                associated_consts: Vec::new(),
                 fields: Vec::new(),
                 variants: vec![ApiVariant {
                     name: "On".to_owned(),
@@ -790,6 +889,7 @@ mod tests {
             signature: Some("Mode::On".to_owned()),
             generics: Vec::new(),
             associated_types: Vec::new(),
+            associated_consts: Vec::new(),
             fields: Vec::new(),
             variants: Vec::new(),
             docs: None,
@@ -961,6 +1061,123 @@ mod tests {
         let diff = check(
             &trait_snapshot(&[("Item", &["?Sized"]), ("Target", &[])]),
             &trait_snapshot(&[("Item", &["?Sized"]), ("Target", &[])]),
+        )
+        .unwrap();
+        assert!(diff.is_empty());
+        assert_eq!(diff.required_bump(), Bump::Patch);
+    }
+
+    fn trait_const_snapshot(constants: &[(&str, &str, bool)]) -> ApiSnapshot {
+        let mut snapshot = snapshot("1.0.0");
+        snapshot.items[0].name = "Limit".to_owned();
+        snapshot.items[0].kind = "trait".to_owned();
+        snapshot.items[0].variants.clear();
+        snapshot.items[0].associated_consts = constants
+            .iter()
+            .map(|(name, ty, has_default)| ApiAssociatedConst {
+                name: (*name).to_owned(),
+                ty: (*ty).to_owned(),
+                has_default: *has_default,
+                docs: None,
+                deprecated: None,
+            })
+            .collect();
+        snapshot
+    }
+
+    #[test]
+    fn adding_a_required_associated_constant_is_breaking() {
+        let diff = check(
+            &trait_const_snapshot(&[("MAX", "i32", false)]),
+            &trait_const_snapshot(&[("MAX", "i32", false), ("MIN", "i32", false)]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "associated-constant-added");
+        assert!(
+            diff.breaking[0]
+                .detail
+                .contains("every implementation must now define it")
+        );
+    }
+
+    #[test]
+    fn adding_an_associated_constant_with_a_default_is_minor() {
+        let diff = check(
+            &trait_const_snapshot(&[("MAX", "i32", false)]),
+            &trait_const_snapshot(&[("MAX", "i32", false), ("MIN", "i32", true)]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Minor);
+        assert_eq!(diff.minor[0].kind, "associated-constant-added-with-default");
+        assert!(diff.minor[0].detail.contains("`MIN`"));
+    }
+
+    #[test]
+    fn removing_an_associated_constant_is_breaking() {
+        let diff = check(
+            &trait_const_snapshot(&[("MAX", "i32", false), ("MIN", "i32", true)]),
+            &trait_const_snapshot(&[("MAX", "i32", false)]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "associated-constant-removed");
+        assert!(diff.breaking[0].detail.contains("`MIN`"));
+    }
+
+    #[test]
+    fn changing_the_type_of_an_associated_constant_is_breaking() {
+        let diff = check(
+            &trait_const_snapshot(&[("MAX", "i32", false)]),
+            &trait_const_snapshot(&[("MAX", "u8", false)]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "associated-constant-type-changed");
+        assert!(diff.breaking[0].detail.contains("from `i32` to `u8`"));
+    }
+
+    #[test]
+    fn renaming_an_associated_constant_is_breaking() {
+        let diff = check(
+            &trait_const_snapshot(&[("MAX", "i32", false)]),
+            &trait_const_snapshot(&[("HIGH", "i32", false)]),
+        )
+        .unwrap();
+        assert_eq!(diff.required_bump(), Bump::Major);
+        assert_eq!(diff.breaking[0].kind, "associated-constant-renamed");
+        assert!(diff.breaking[0].detail.contains("`HIGH`"));
+    }
+
+    #[test]
+    fn gaining_a_default_is_minor_and_losing_one_is_breaking() {
+        let gained = check(
+            &trait_const_snapshot(&[("MAX", "i32", false)]),
+            &trait_const_snapshot(&[("MAX", "i32", true)]),
+        )
+        .unwrap();
+        assert_eq!(gained.required_bump(), Bump::Minor);
+        assert_eq!(gained.minor[0].kind, "associated-constant-default-added");
+
+        let lost = check(
+            &trait_const_snapshot(&[("MAX", "i32", true)]),
+            &trait_const_snapshot(&[("MAX", "i32", false)]),
+        )
+        .unwrap();
+        assert_eq!(lost.required_bump(), Bump::Major);
+        assert_eq!(lost.breaking[0].kind, "associated-constant-default-removed");
+        assert!(
+            lost.breaking[0]
+                .detail
+                .contains("every implementation must now define it")
+        );
+    }
+
+    #[test]
+    fn an_unchanged_associated_constant_needs_only_a_patch() {
+        let diff = check(
+            &trait_const_snapshot(&[("MAX", "i32", false), ("MIN", "i32", true)]),
+            &trait_const_snapshot(&[("MAX", "i32", false), ("MIN", "i32", true)]),
         )
         .unwrap();
         assert!(diff.is_empty());
@@ -1200,6 +1417,7 @@ mod tests {
             signature: None,
             generics: Vec::new(),
             associated_types: Vec::new(),
+            associated_consts: Vec::new(),
             fields: vec![ApiField {
                 name: Some("x".to_owned()),
                 ty: "i32".to_owned(),
@@ -1254,6 +1472,7 @@ mod tests {
             signature: None,
             generics: Vec::new(),
             associated_types: Vec::new(),
+            associated_consts: Vec::new(),
             fields: fields
                 .iter()
                 .map(|(name, ty)| ApiField {

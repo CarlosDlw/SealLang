@@ -98,6 +98,11 @@ and a `#name` the caller can use. It exits `46`.
 [`081_macro_identifiers.sl`](081_macro_identifiers.sl) is the identifier-template
 tour: generated fields, getters, variants, and a method named from a captured
 identifier. It exits `42`.
+[`082_associated_consts.sl`](082_associated_consts.sl) is the associated-constant
+tour: a required constant, a default the implementation inherits, a default that
+names an earlier declaration through `Self`, an inherent constant, the `T::`,
+`Type::` and qualified `<Type as Trait>::` spellings, and values evaluated per
+implementation. It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

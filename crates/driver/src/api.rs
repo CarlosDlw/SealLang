@@ -9,8 +9,8 @@
 use std::path::Path;
 
 use seal_api::{
-    ApiAssociatedType, ApiDeprecation, ApiField, ApiGenericParam, ApiImplementation, ApiItem,
-    ApiLayout, ApiMacroRule, ApiModule, ApiSnapshot, ApiVariant,
+    ApiAssociatedConst, ApiAssociatedType, ApiDeprecation, ApiField, ApiGenericParam,
+    ApiImplementation, ApiItem, ApiLayout, ApiMacroRule, ApiModule, ApiSnapshot, ApiVariant,
 };
 use seal_def::{DefId, DefKind, Visibility};
 use seal_hir::Hir;
@@ -140,6 +140,7 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
         macro_rules: Vec::new(),
         generics: generics(session, hir, def),
         associated_types: Vec::new(),
+        associated_consts: Vec::new(),
         fields: Vec::new(),
         variants: Vec::new(),
         docs: crate::doc_text::render(session.source_map(), data.doc_span, session.interner()),
@@ -191,6 +192,7 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
         }
         DefKind::Trait => {
             item.associated_types = associated_types(session, hir, def);
+            item.associated_consts = associated_consts(session, hir, def);
         }
         DefKind::Variant => {
             let parent = data
@@ -257,6 +259,30 @@ fn associated_types(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiAssociat
                 .iter()
                 .map(|bound| bound_text(session, hir, *bound))
                 .collect(),
+        })
+        .collect()
+}
+
+fn associated_consts(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiAssociatedConst> {
+    let Some(trait_def) = hir.trait_definition(def) else {
+        return Vec::new();
+    };
+    trait_def
+        .assoc_consts
+        .iter()
+        .map(|constant| {
+            let definition = hir.definitions().get(constant.def);
+            ApiAssociatedConst {
+                name: session.interner().resolve(constant.name).to_owned(),
+                ty: display(session, hir, constant.ty),
+                has_default: hir.trait_const_has_default(constant.def),
+                docs: crate::doc_text::render(
+                    session.source_map(),
+                    definition.doc_span,
+                    session.interner(),
+                ),
+                deprecated: deprecated(session, definition.deprecated),
+            }
         })
         .collect()
 }

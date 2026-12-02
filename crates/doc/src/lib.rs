@@ -62,6 +62,9 @@ pub struct ItemDoc {
     /// Associated types declared by a trait, in declaration order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub associated_types: Vec<AssociatedTypeDoc>,
+    /// Associated constants declared by a trait, in declaration order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub associated_consts: Vec<AssociatedConstDoc>,
     /// The `cfg` condition, when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cfg: Option<String>,
@@ -109,6 +112,23 @@ pub struct AssociatedTypeDoc {
     /// Declared bounds, rendered in source order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bounds: Vec<String>,
+}
+
+/// One documented associated-constant declaration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AssociatedConstDoc {
+    /// The declaration name.
+    pub name: String,
+    /// The declared type, rendered over the trait's parameters.
+    pub ty: String,
+    /// Whether the declaration provides a value every implementation inherits.
+    pub has_default: bool,
+    /// The declaration documentation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docs: Option<String>,
+    /// Deprecation metadata, when the declaration is deprecated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<DeprecationDoc>,
 }
 
 /// One documented field.
@@ -278,6 +298,17 @@ fn item_doc(item: &seal_api::ApiItem) -> ItemDoc {
             .map(|assoc_type| AssociatedTypeDoc {
                 name: assoc_type.name.clone(),
                 bounds: assoc_type.bounds.clone(),
+            })
+            .collect(),
+        associated_consts: item
+            .associated_consts
+            .iter()
+            .map(|assoc_const| AssociatedConstDoc {
+                name: assoc_const.name.clone(),
+                ty: assoc_const.ty.clone(),
+                has_default: assoc_const.has_default,
+                docs: assoc_const.docs.clone(),
+                deprecated: assoc_const.deprecated.as_ref().map(deprecation_doc),
             })
             .collect(),
         cfg: item.cfg.clone(),
@@ -528,6 +559,85 @@ mod tests {
             root.contains("<li>trait <code>Container</code>: <code>first</code>"),
             "{root}"
         );
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
+    }
+
+    #[test]
+    fn associated_constants_reach_json_and_html_with_defaults_and_deprecation() {
+        let mut snapshot = snapshot();
+        let mut limit = generic_item("Limit", "trait", &[]);
+        limit.associated_consts = vec![
+            seal_api::ApiAssociatedConst {
+                name: "MAX".to_owned(),
+                ty: "i32".to_owned(),
+                has_default: false,
+                docs: Some("The upper bound.".to_owned()),
+                deprecated: Some(ApiDeprecation {
+                    since: "0.2.0".to_owned(),
+                    note: None,
+                    replacement: Some("Limit::HIGH".to_owned()),
+                }),
+            },
+            seal_api::ApiAssociatedConst {
+                name: "ZERO".to_owned(),
+                ty: "Self".to_owned(),
+                has_default: true,
+                docs: None,
+                deprecated: None,
+            },
+        ];
+        snapshot.items.push(limit);
+
+        let documentation = Documentation::from_snapshot(&snapshot);
+        let json = render_json(&documentation).expect("JSON");
+        assert!(json.contains("\"associated_consts\""), "{json}");
+        assert!(json.contains("\"MAX\""), "{json}");
+        assert!(json.contains("\"ty\": \"i32\""), "{json}");
+        assert!(json.contains("\"has_default\": false"), "{json}");
+        assert!(json.contains("\"has_default\": true"), "{json}");
+        assert!(json.contains("The upper bound."), "{json}");
+        assert!(json.contains("Limit::HIGH"), "{json}");
+
+        let directory =
+            std::env::temp_dir().join(format!("seal-doc-consts-{}", std::process::id()));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let root = paths
+            .iter()
+            .find(|path| path.ends_with("root.html"))
+            .expect("the root page");
+        let root = std::fs::read_to_string(root).expect("the root page is readable");
+        assert!(root.contains("<h3>Associated constants</h3>"), "{root}");
+        assert!(
+            root.contains("<li><code>MAX</code>: <code>i32</code> <span class=\"badge deprecated\">deprecated since <code>0.2.0</code></span>"),
+            "{root}"
+        );
+        assert!(
+            root.contains("<div class=\"docs\"><p>The upper bound.</p></div>"),
+            "{root}"
+        );
+        assert!(
+            root.contains("<li><code>ZERO</code>: <code>Self</code> <span class=\"badge default\">default</span></li>"),
+            "{root}"
+        );
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
+    }
+
+    #[test]
+    fn a_trait_without_associated_constants_renders_without_the_section() {
+        let mut snapshot = snapshot();
+        snapshot.items.push(generic_item("Plain", "trait", &[]));
+        let documentation = Documentation::from_snapshot(&snapshot);
+        let directory =
+            std::env::temp_dir().join(format!("seal-doc-plain-consts-{}", std::process::id()));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let root = paths
+            .iter()
+            .find(|path| path.ends_with("root.html"))
+            .expect("the root page");
+        let root = std::fs::read_to_string(root).expect("the root page is readable");
+        assert!(!root.contains("Associated constants"), "{root}");
+        let json = render_json(&documentation).expect("JSON");
+        assert!(!json.contains("associated_consts"), "{json}");
         std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
     }
 

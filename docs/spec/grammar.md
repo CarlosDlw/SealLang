@@ -742,6 +742,40 @@ fragment where one is required, is `E2206`; a hole where its kind is illegal is
 `E2207`. The template of a `stmt` or `item` macro is the contents of exactly one
 braced group; the braces are not emitted.
 
+## Associated constants
+
+**G62.** An associated-constant declaration in a trait body is
+`const Name ":" Type [ "=" expression ] ";"`. The declaration takes no
+visibility modifier (`E2079`), no `func` or `unsafe` qualifier (`E2079`), and no
+parameter list: `const Name<T>: Type;` parses and is rejected with `E3123`
+because the form is reserved for a later language item. The declaration prefix
+accepts `cfg` and `deprecated(...)` like any item; `@test`, `@bench`, and
+`@track_caller` are `E2120`. A missing `;` is `E1002`. A name that repeats
+another constant or a method of the same trait is `E3141` at lowering. An
+associated type may share the spelling.
+
+**G63.** An associated-constant definition in an implementation is
+`const Name ":" Type "=" expression ";"`. The production is the same in a trait
+implementation and in an inherent implementation. The parser accepts a form
+without a value, and lowering rejects it with `E3142` because an implementation
+must supply the value; a visibility modifier is `E2079`, a parameter list is
+`E3123`, and a name that repeats another definition or a method of the same
+implementation is `E3141`.
+
+**G64.** In expression position `<Type as Trait>::Name`
+names an associated constant or an associated function, optionally followed by an
+argument list. The nested closer is split by G44, so
+`<Pair<i32> as Trait>::MAX` parses. A missing `as`, `>`, `::`, or name is `E1002`
+and recovers at the nearest expression boundary. A base that is the trait name
+itself is `E2027`; selecting a constant through a trait object is `E3143`
+(S110).
+
+**G65.** A constant read is `Type::Name`, `Type::<args>::Name`,
+`T::Name`, `Self::Name`, or the qualified form of G64. A type argument list on a
+read in expression position requires the turbofish spelling; `Pair<i32>::SIZE`
+is the comparison `Pair < i32 > ::SIZE` and is rejected as an expression
+(`E1003`).
+
 ## Grammar diagnostics
 
 The stable syntax codes are:

@@ -461,3 +461,23 @@ the fixed-point rounds and marks are compile-time only. Debug information names
 the generated items by their emitted names, and the compiler may record the
 call site and expansion trace as metadata, but that metadata does not affect the
 program's behavior.
+
+## Associated constants
+
+**D43. A read is the evaluated value.** Reading an associated constant produces
+the value of the definition that answers it, computed at compile time under the
+constant-context rules. A read has no address, no symbol, and no storage of its
+own: the compiler encodes the value at each use, so the expression is a value and
+not a place, and it cannot be borrowed (`E3013`). Evaluating a read runs no user
+code at run time and observes only what the definition already observed at
+compile time.
+
+**D44. Values are per instance, and inherited defaults are re-evaluated.** The
+value a read observes depends only on the definition, the implementation, and the
+substitution — never on the use site, the optimization level, or the build order.
+An implementation that omits a name uses the default evaluated with its own
+`Self` and trait arguments, so the default's value is the one that
+implementation's reads observe. Two instantiations that select different
+implementations carry different values; the compiler evaluates each instance once
+and reuses the result. Nothing about a read is deferred to run time, so there is
+no dispatch, vtable slot, or hidden argument for it.

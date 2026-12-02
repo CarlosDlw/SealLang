@@ -7,6 +7,9 @@
 const MODULES: &str = include_str!("../../../docs/language/modules.md");
 const PRELUDE: &str = include_str!("../../../docs/language/prelude.md");
 const ASSOCIATED_TYPES: &str = include_str!("../../../docs/language/associated-types.md");
+const ASSOCIATED_CONSTS: &str = include_str!("../../../docs/language/associated-consts.md");
+const CONST_PAGE: &str = include_str!("../../../docs/language/const.md");
+const ASSOCIATED_CONSTS_EXAMPLE: &str = include_str!("../../../examples/082_associated_consts.sl");
 const DEREF: &str = include_str!("../../../docs/language/deref.md");
 const UNSIZING: &str = include_str!("../../../docs/language/unsizing.md");
 const DST: &str = include_str!("../../../docs/language/dynamically-sized-types.md");
@@ -92,6 +95,51 @@ fn the_specification_cross_references_associated_types() {
     assert!(ASSOCIATED_TYPES.contains("examples/073_associated_types.sl"));
     assert!(LANGUAGE_README.contains("[`associated-types.md`](associated-types.md)"));
     assert!(TYPES.contains("language/associated-types.md"));
+}
+
+#[test]
+fn the_specification_cross_references_associated_consts() {
+    for rule in ["**G62.**", "**G63.**", "**G64.**", "**G65.**"] {
+        assert!(GRAMMAR.contains(rule), "grammar.md is missing {rule}");
+    }
+    for rule in [
+        "**S105.", "**S106.", "**S107.", "**S108.", "**S109.", "**S110.", "**S111.", "**S112.",
+    ] {
+        assert!(
+            STATIC_SEMANTICS.contains(rule),
+            "static-semantics.md is missing {rule}"
+        );
+    }
+    for rule in ["**D43.", "**D44."] {
+        assert!(
+            DYNAMIC_SEMANTICS.contains(rule),
+            "dynamic-semantics.md is missing {rule}"
+        );
+    }
+    for (name, page) in [
+        ("grammar.md", GRAMMAR),
+        ("static-semantics.md", STATIC_SEMANTICS),
+        ("dynamic-semantics.md", DYNAMIC_SEMANTICS),
+    ] {
+        assert!(
+            page.contains("## Associated constants"),
+            "{name} has no associated-constants section"
+        );
+    }
+    assert!(CONFORMANCE.contains("G62"));
+    assert!(CONFORMANCE.contains("S105"));
+    assert!(CONFORMANCE.contains("D43"));
+    assert!(ASSOCIATED_CONSTS.contains("../spec/static-semantics.md#associated-constants"));
+    assert!(ASSOCIATED_CONSTS.contains("../spec/grammar.md#associated-constants"));
+    assert!(ASSOCIATED_CONSTS.contains("../spec/dynamic-semantics.md#associated-constants"));
+    assert!(ASSOCIATED_CONSTS.contains("examples/082_associated_consts.sl"));
+    assert!(ASSOCIATED_CONSTS.contains("It exits `42`"));
+    assert!(ASSOCIATED_CONSTS.contains("const MAX: i32"));
+    assert!(LANGUAGE_README.contains("[`associated-consts.md`](associated-consts.md)"));
+    assert!(CONST_PAGE.contains("associated-consts.md"));
+    assert!(EXAMPLES_README.contains("082_associated_consts.sl"));
+    assert!(ASSOCIATED_CONSTS_EXAMPLE.contains("The documented result is 42."));
+    assert!(ASSOCIATED_CONSTS_EXAMPLE.contains("const MAX: i32 = 5;"));
 }
 
 #[test]

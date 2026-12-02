@@ -1319,3 +1319,72 @@ and code generation; after expansion there is no macro in the HIR, MIR, object
 file, or debug information. A macro cannot be called at run time, overloaded by
 signature, or converted to a function pointer, and the expansion adds no
 indirection of its own.
+
+## Associated constants
+
+**S105. Declarations.** A trait declares an associated constant as required
+(`const NAME: Type;`) or defaulted (`const NAME: Type = value;`). The declaration
+has no visibility of its own: the trait's visibility publishes it, and a
+modifier in a trait body is `E2079`. It declares no parameters and no qualifier
+(`E3123`, `E2079`). A `@cfg` that evaluates false removes the declaration before
+name resolution, so the trait requires no definition for it. `@deprecated(...)`
+on a declaration MUST warn at each read and at the definition, and `@test`,
+`@bench`, and `@track_caller` are `E2120`. A trait MUST NOT declare one name
+twice, and MUST NOT declare a constant and a method with one name (`E3141`); an
+associated type MAY share the spelling because a type and a value are different
+namespaces.
+
+**S106. Definitions and defaults.** An implementation of a trait MUST define a
+value (`const NAME: Type = value;`) for every required declaration the trait
+makes (`E3138`) and MUST NOT define a name the trait does not declare (`E3139`).
+An implementation MAY override a default; its value is then the one every read
+of that type observes. A form without a value in an implementation, inherent or
+not, is `E3142`. An implementation MUST define each name at most once (`E3141`).
+A default is inherited, not copied: an implementation that omits the name
+observes the default's value with its own `Self` and trait arguments
+substituted, so a default that reads `Self::NAME` sees the implementation's
+value.
+
+**S107. Type equality and sizedness.** The definition's type MUST equal the
+declaration's type after substituting `Self` and the trait's arguments
+(`E3140`). The comparison is type equality after projection normalization, with
+no coercion and no inference leak. The type a definition writes MUST be `Sized`
+(`E3057`); the declaration MAY name an unsized type, which no definition can then
+satisfy.
+
+**S108. Selecting a read.** `Type::NAME` selects an inherent constant of `Type`
+first, then the constant a trait the type implements declares. When more than one
+implemented trait declares the name the read is ambiguous (`E2028`) and the help
+names the qualified form of S110. A name no member of the type owns is `E2018`.
+
+**S109. Bound-rooted reads and `Self`.** `T::NAME` resolves through the bounds
+visible at that position and their supertraits; zero candidates and several
+candidates are `E2018`. `Self::NAME` is legal inside a trait body, where it
+denotes the projection for the current self type. Outside a trait body it is
+`E2018`: an implementation names the type directly, because the type is already
+known there.
+
+**S110. Qualified reads and trait objects.** `<Type as Trait>::NAME` selects the
+declaration of `Trait` for `Type`; a base that does not implement the trait, or
+that does not declare the name, is `E2018`, and a base that is the trait name is
+`E2027`. A read whose resolved self type is a trait object is `E3143`: the object
+erases the concrete type, so no value exists for the erased `Self`. Associated
+constants do not affect object safety and take no vtable slot.
+
+**S111. Constant context and instances.** The value expression is a constant
+context with the rules, limits, and diagnostics of a module-scope constant
+(`E4xxx`). A read in generic code is a projection until monomorphization; each
+`(definition, arguments)` instance the program reaches is evaluated once with the
+arguments substituted, and collection and evaluation iterate until no read
+introduces a new instance. A read whose instance remains open over a parameter is
+an error, never a guessed value. A cycle, including one that crosses
+implementations, is `E4xxx` with both ends named. Values, diagnostics, snapshots,
+and doc pages are ordered by definition and declaration order, never by hash
+iteration, so a build is reproducible.
+
+**S112. Public surface.** An associated constant is part of its trait's public
+surface: the API snapshot records `name`, `ty`, `has_default`, documentation, and
+deprecation in declaration order, and `seal doc` renders the declaration under
+its trait. Compatibility classifies adding a required constant, removing one,
+renaming one, changing its type, and removing its default as major, and adding a
+constant with a default or giving one a default as minor.
