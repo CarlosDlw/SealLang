@@ -491,6 +491,43 @@ mod tests {
     }
 
     #[test]
+    fn an_associated_constant_error_keeps_its_code_and_span() {
+        // `seal check` reports a mismatched associated constant type on the
+        // constant's own name, so the editor marks that name and not the impl.
+        let parsed = parse(&[line(
+            r#"{"schema_version":1,"level":"error","code":"E3140","message":"the associated constant `MAX` has type `i64`, but the trait declares `i32`","labels":[{"file":"/ws/src/main.sl","byte_start":8,"byte_end":11,"is_primary":true,"label":"this definition has type `i64`"},{"file":"/ws/src/main.sl","byte_start":1,"byte_end":4,"is_primary":false,"label":"the trait declares `i32` here"}]}"#,
+        )]);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        let diagnostic = &parsed.diagnostics[0];
+        assert_eq!(diagnostic.code.as_deref(), Some("E3140"));
+        assert_eq!((diagnostic.start, diagnostic.end), (8, 11));
+        assert_eq!(diagnostic.related.len(), 1, "the declaration is a label");
+
+        let text = "  const MAX: i64 = 1;\n";
+        let path = seal_vfs::VfsPath::parse("/ws/src/main.sl").expect("path");
+        let mut batch = seal_vfs::ChangeBatch::new();
+        batch.push(seal_vfs::Change::SetOverlay {
+            path: path.clone(),
+            text: std::sync::Arc::from(text),
+            version: 1,
+        });
+        let change = Vfs::new().apply(&batch);
+        let vfs = change.vfs;
+        let file = vfs.file_id(&path).expect("file");
+        let mapped = diagnostic
+            .to_lsp(&vfs, file, PositionEncoding::Utf8)
+            .expect("mapped");
+        assert_eq!(
+            mapped.code,
+            Some(lsp_types::NumberOrString::String("E3140".to_owned()))
+        );
+        assert_eq!(mapped.range.start, lsp_types::Position::new(0, 8));
+        assert_eq!(mapped.range.end, lsp_types::Position::new(0, 11));
+        assert!(mapped.message.starts_with("the associated constant `MAX`"));
+    }
+
+    #[test]
     fn offsets_are_clamped_to_the_loaded_file() {
         let path = seal_vfs::VfsPath::parse("/ws/src/main.sl").expect("path");
         let mut batch = seal_vfs::ChangeBatch::new();

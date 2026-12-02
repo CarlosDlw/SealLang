@@ -79,6 +79,20 @@ fn the_editor_matches_seal_check_for_frontend_diagnostics() {
             )],
         ),
         (
+            "associatedmissing",
+            &[(
+                "src/main.sl",
+                "trait Limit {\n  const MAX: i32;\n}\n\nstruct Counter { hits: i32 }\n\nimpl Limit for Counter {\n}\n\nfunc main() -> i32 { 0 }\n",
+            )],
+        ),
+        (
+            "associatedtype",
+            &[(
+                "src/main.sl",
+                "trait Limit {\n  const MAX: i32;\n}\n\nstruct Counter { hits: i32 }\n\nimpl Limit for Counter {\n  const MAX: i64 = 1;\n}\n\nfunc main() -> i32 { 0 }\n",
+            )],
+        ),
+        (
             "signature",
             &[
                 ("src/app.sl", "internal func value() -> bool { true }\n"),

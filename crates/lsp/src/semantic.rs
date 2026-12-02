@@ -282,6 +282,20 @@ mod tests {
     }
 
     #[test]
+    fn a_constant_token_uses_the_variable_type() {
+        assert_eq!(
+            token_type(SemanticTokenKind::Variable),
+            4,
+            "the legend index a client caches"
+        );
+        assert_eq!(
+            token_type_name(SemanticTokenKind::Variable),
+            "variable",
+            "a free constant and an associated one share the token type"
+        );
+    }
+
+    #[test]
     fn closed_entries_are_capped() {
         let ids = files(50);
         let mut order = VecDeque::new();
@@ -370,7 +384,7 @@ mod tests {
         assert_eq!(delta(&[], &[1, 2, 3, 4, 5]), None);
     }
 
-    use super::{TOKEN_MODIFIERS, TOKEN_TYPES, legend, token_type};
+    use super::{TOKEN_MODIFIERS, TOKEN_TYPES, legend, token_type, token_type_name};
     use seal_ide::{
         AnalysisHost, CancellationToken, Edition, Package, PackageFile, Project, SemanticTokenKind,
         TokenModifiers,

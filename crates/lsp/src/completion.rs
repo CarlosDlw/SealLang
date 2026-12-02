@@ -525,7 +525,8 @@ fn kind(kind: CompletionKind) -> CompletionItemKind {
 mod tests {
     use lsp_types::{
         ClientCapabilities, CompletionClientCapabilities, CompletionItemCapability,
-        CompletionItemCapabilityResolveSupport, MarkupKind, TextDocumentClientCapabilities,
+        CompletionItemCapabilityResolveSupport, CompletionItemKind, MarkupKind,
+        TextDocumentClientCapabilities,
     };
 
     use std::sync::Arc;
@@ -538,7 +539,7 @@ mod tests {
 
     use super::{
         CompletionCache, CompletionCacheStats, CompletionClient, CompletionKey,
-        MAX_COMPLETION_CACHE_BYTES, MAX_COMPLETION_CACHE_ENTRIES, plaintext,
+        MAX_COMPLETION_CACHE_BYTES, MAX_COMPLETION_CACHE_ENTRIES, kind, plaintext,
     };
 
     fn files(count: usize) -> Vec<FileId> {
@@ -584,6 +585,20 @@ mod tests {
             }],
             is_incomplete: false,
         })
+    }
+
+    #[test]
+    fn a_constant_and_a_method_keep_their_protocol_kinds() {
+        assert_eq!(
+            kind(CompletionKind::Constant),
+            CompletionItemKind::CONSTANT,
+            "a free constant and an associated one share the completion kind"
+        );
+        assert_eq!(
+            kind(CompletionKind::Method),
+            CompletionItemKind::FUNCTION,
+            "a method is offered as a function"
+        );
     }
 
     #[test]

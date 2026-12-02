@@ -241,6 +241,77 @@ mod tests {
     }
 
     #[test]
+    fn document_symbols_nest_the_associated_items_of_traits_and_impls() {
+        let (host, file, _) = host_with(
+            "trait Limit {\n  const MAX: i32;\n  const MIN: i32 = 0;\n  type Output;\n  func get(self: *Self) -> i32;\n}\nstruct Counter { hits: i32 }\nimpl Limit for Counter {\n  type Output = i32;\n  const MAX: i32 = 42;\n  func get(self: *Counter) -> i32 { (*self).hits }\n}\nimpl Counter {\n  const SIZE: usize = 7;\n}\n",
+        );
+        let snapshot = host.snapshot();
+        let symbols = snapshot
+            .document_symbols(file, &CancellationToken::new())
+            .expect("analysis succeeds");
+
+        let names: Vec<&str> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Limit", "Counter", "impl Limit for Counter", "impl Counter"]
+        );
+
+        let constants: Vec<(&str, SymbolKind)> = symbols[0]
+            .children
+            .iter()
+            .map(|child| (child.name.as_str(), child.kind))
+            .collect();
+        assert_eq!(
+            constants,
+            vec![
+                ("MAX", SymbolKind::Constant),
+                ("MIN", SymbolKind::Constant),
+                ("Output", SymbolKind::TypeAlias),
+                ("get", SymbolKind::Function),
+            ],
+            "the trait lists its items in source order"
+        );
+
+        let implementation = &symbols[2];
+        assert_eq!(implementation.kind, SymbolKind::Other);
+        let members: Vec<(&str, SymbolKind)> = implementation
+            .children
+            .iter()
+            .map(|child| (child.name.as_str(), child.kind))
+            .collect();
+        assert_eq!(
+            members,
+            vec![
+                ("Output", SymbolKind::TypeAlias),
+                ("MAX", SymbolKind::Constant),
+                ("get", SymbolKind::Function),
+            ],
+            "the implementation lists its items in source order"
+        );
+        assert_eq!(
+            symbols[3]
+                .children
+                .iter()
+                .map(|child| child.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["SIZE"]
+        );
+
+        for symbol in &symbols {
+            assert!(symbol.range.start <= symbol.selection_range.start);
+            assert!(symbol.selection_range.end <= symbol.range.end);
+            for child in &symbol.children {
+                assert!(
+                    symbol.range.start <= child.range.start && child.range.end <= symbol.range.end,
+                    "{} is inside {}",
+                    child.name,
+                    symbol.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn broken_input_still_produces_symbols_and_diagnostics() {
         let (host, file, _) = host_with("func calculate(");
         let snapshot = host.snapshot();
@@ -1354,6 +1425,46 @@ mod tests {
             target.range.start,
             offset(ASSOC_CONST_APP, "MAX: i32;"),
             "an open read names the declaration"
+        );
+    }
+
+    #[test]
+    fn definition_reaches_a_nested_constant_declaration() {
+        let (host, app) = assoc_const_host();
+        let snapshot = host.snapshot();
+        for needle in ["MAX: i32;", "MAX: i32 = 42", "SIZE: usize"] {
+            let target = snapshot
+                .definition(
+                    app,
+                    offset(ASSOC_CONST_APP, needle),
+                    &CancellationToken::new(),
+                )
+                .expect("analysis succeeds")
+                .unwrap_or_else(|| panic!("{needle} navigates"));
+            assert_eq!(target.file, app);
+            assert_eq!(target.name, needle.split(':').next().expect("a name"));
+            assert_eq!(target.kind, SymbolKind::Constant);
+            assert_eq!(
+                target.selection_range.start,
+                offset(ASSOC_CONST_APP, needle)
+            );
+            assert_eq!(
+                target.selection_range.end - target.selection_range.start,
+                target.name.len() as u32
+            );
+        }
+
+        // A read is not a declaration name, so the header-phase lookup has
+        // nothing to answer; the hover's definition action carries the target.
+        assert_eq!(
+            snapshot
+                .definition(
+                    app,
+                    offset(ASSOC_CONST_APP, "MAX + Counter::SIZE"),
+                    &CancellationToken::new(),
+                )
+                .expect("analysis succeeds"),
+            None
         );
     }
 

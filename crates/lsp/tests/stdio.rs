@@ -4918,3 +4918,221 @@ fn a_cancelled_signature_help_request_is_answered_once() {
 
     finish(&mut client, 3);
 }
+
+/// Returns the protocol position of the `occurrence`-th `needle` in `source`.
+fn position_of(source: &str, needle: &str, occurrence: usize) -> (u32, u32) {
+    let mut search = 0usize;
+    let mut seen = 0usize;
+    loop {
+        let found = search
+            + source[search..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} is in the fixture"));
+        if seen == occurrence {
+            let line = u32::try_from(source[..found].matches('\n').count()).expect("small");
+            let line_start = source[..found].rfind('\n').map_or(0, |at| at + 1);
+            return (line, u32::try_from(found - line_start).expect("small"));
+        }
+        seen += 1;
+        search = found + needle.len();
+    }
+}
+
+fn at(position: (u32, u32)) -> Value {
+    json!({"line": position.0, "character": position.1})
+}
+
+#[test]
+fn associated_constants_reach_every_handler() {
+    const SOURCE: &str = "trait Limit {\n  const MAX: i32;\n  const MIN: i32 = 0;\n  type Output;\n  func read(self: *Self) -> i32;\n}\n\nstruct Counter {\n  hits: i32,\n}\n\nimpl Limit for Counter {\n  type Output = i32;\n  const MAX: i32 = 42;\n  func read(self: *Counter) -> i32 { (*self).hits }\n}\n\nimpl Counter {\n  const SIZE: usize = 7;\n}\n\nfunc main() -> i32 {\n  Counter::MAX + Counter::SIZE as i32\n}\n";
+    let scratch = Scratch::new("associated-consts");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({"general": {"positionEncodings": ["utf-8"]}}),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    // The outline nests the associated items of the trait and of both impls.
+    let symbols = client.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let symbols = symbols["result"].as_array().expect("symbols");
+    let named: Vec<&str> = symbols
+        .iter()
+        .filter_map(|symbol| symbol["name"].as_str())
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            "Limit",
+            "Counter",
+            "impl Limit for Counter",
+            "impl Counter",
+            "main"
+        ],
+        "{symbols:?}"
+    );
+    let describe = |symbol: &Value| -> Vec<(String, u64)> {
+        symbol["children"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the owner nests its items: {symbol}"))
+            .iter()
+            .map(|child| {
+                (
+                    child["name"].as_str().expect("a name").to_owned(),
+                    child["kind"].as_u64().expect("a kind"),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(symbols[0]["kind"], 11, "a trait stays an interface");
+    assert_eq!(
+        describe(&symbols[0]),
+        vec![
+            ("MAX".to_owned(), 14),
+            ("MIN".to_owned(), 14),
+            ("Output".to_owned(), 26),
+            ("read".to_owned(), 12),
+        ],
+        "the trait lists its constants, types, and methods in source order"
+    );
+    assert_eq!(
+        symbols[2]["kind"], 19,
+        "an implementation has no closer kind"
+    );
+    assert_eq!(
+        describe(&symbols[2]),
+        vec![
+            ("Output".to_owned(), 26),
+            ("MAX".to_owned(), 14),
+            ("read".to_owned(), 12),
+        ]
+    );
+    assert_eq!(describe(&symbols[3]), vec![("SIZE".to_owned(), 14)]);
+
+    // A constant declaration and a read are variables, like a free constant.
+    let (tokens, next) = request_tokens(&mut client, &main_uri, 3);
+    let decoded = decode_tokens(tokens["result"]["data"].as_array().expect("token data"));
+    let token_at = |position: (u32, u32)| {
+        decoded
+            .iter()
+            .find(|token| (token.0, token.1) == position)
+            .copied()
+    };
+    let declared = token_at(position_of(SOURCE, "MAX", 1));
+    assert_eq!(
+        declared.map(|token| (token.2, token.3)),
+        Some((3, 4)),
+        "the implementation's declaration is a variable: {decoded:?}"
+    );
+    // A qualified associated name keeps the classifier's associated rule: a
+    // call is a method and anything else is a property, exactly as an
+    // associated function reference and an associated type are. Only the
+    // declaration itself is a variable, like a free constant.
+    let read = token_at(position_of(SOURCE, "MAX", 2));
+    assert_eq!(
+        read.map(|token| (token.2, token.3)),
+        Some((3, 5)),
+        "the read follows the associated rule: {decoded:?}"
+    );
+
+    // The read answers the kind, the type, and the value it resolves to.
+    let hover = client.request(
+        next,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "MAX", 2)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("**Kind:** associated constant"), "{value}");
+    assert!(value.contains("**Type:** i32"), "{value}");
+    assert!(value.contains("**Value:** 42"), "{value}");
+
+    // Hovering the type lists the constants of its own and of its trait impl.
+    let hover = client.request(
+        next + 1,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "Counter", 3)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("**Associated constants:**"), "{value}");
+    assert!(value.contains("const MAX: i32"), "{value}");
+    assert!(value.contains("const SIZE: usize"), "{value}");
+
+    // Completion after `::` offers the constants of the type.
+    let (line, character) = position_of(SOURCE, "Counter::MAX", 0);
+    let response = client.request(
+        next + 2,
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at((line, character + 9)),
+        }),
+    );
+    let items = response["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("completion answers a list: {response}"));
+    let max = items
+        .iter()
+        .find(|item| item["label"] == "MAX")
+        .unwrap_or_else(|| panic!("MAX is offered: {response}"));
+    assert_eq!(max["kind"], 21, "a constant completion item: {max}");
+    assert!(
+        items.iter().any(|item| item["label"] == "SIZE"),
+        "the inherent constant is offered too: {response}"
+    );
+
+    // Definition reaches every declaration, whichever owner holds it. The
+    // answer is the declaration itself, one item per line in this fixture.
+    for (index, (needle, occurrence)) in [("MAX", 0), ("MAX", 1), ("SIZE", 0)].iter().enumerate() {
+        let position = position_of(SOURCE, needle, *occurrence);
+        let response = client.request(
+            next + 3 + i64::try_from(index).expect("small"),
+            "textDocument/definition",
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": at(position),
+            }),
+        );
+        let location = &response["result"];
+        assert_eq!(location["uri"], json!(main_uri), "{needle}: {response}");
+        let line = SOURCE
+            .lines()
+            .nth(usize::try_from(position.0).expect("small"))
+            .expect("the line exists");
+        let indent = u32::try_from(line.len() - line.trim_start().len()).expect("small");
+        let width = u32::try_from(line.trim_end().len()).expect("small");
+        assert_eq!(
+            location["range"],
+            json!({
+                "start": at((position.0, indent)),
+                "end": at((position.0, width)),
+            }),
+            "the declaration answers itself: {response}"
+        );
+    }
+
+    finish(&mut client, next + 6);
+}

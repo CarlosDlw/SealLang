@@ -17,7 +17,7 @@
 //! classifier uses; it answers the kind and package of a name without reading
 //! any text.
 
-use seal_ast::{Ast, Item, ItemKind, PatternKind, TypeKind, UsePath, UseSegment};
+use seal_ast::{Ast, Item, ItemId, ItemKind, PatternKind, TypeKind, UsePath, UseSegment};
 use seal_ide_db::{DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase};
 use seal_span::Span;
 use seal_symbol::Symbol;
@@ -366,16 +366,41 @@ fn declaration_at(
 ) -> Option<Resolved> {
     for id in ast.program().items() {
         let item = ast.item(*id);
-        let Some((_, _, name_span)) = item_identity(item) else {
-            continue;
-        };
-        let selection = span_range(name_span).clamp(text_len);
-        if !selection.contains(offset) {
+        if let Some(resolved) = declaration_named(db, file, item, offset, text_len) {
+            return Some(resolved);
+        }
+    }
+    // A trait or an implementation item is declared inside its owner, so its
+    // name is not one of the program's top-level items. The owner contributes
+    // no name of its own, so the order between the two passes only decides
+    // which declaration answers when a name is written twice in one span.
+    let top_level: std::collections::HashSet<ItemId> =
+        ast.program().items().iter().copied().collect();
+    for (id, item) in ast.item_arena().iter_enumerated() {
+        if top_level.contains(&id) {
             continue;
         }
-        return Some(item_resolved(db, file, item, selection, text_len));
+        if let Some(resolved) = declaration_named(db, file, item, offset, text_len) {
+            return Some(resolved);
+        }
     }
     None
+}
+
+/// Returns the declaration of `item` when `offset` is on its name.
+fn declaration_named(
+    db: &RootDatabase,
+    file: FileId,
+    item: &Item,
+    offset: u32,
+    text_len: u32,
+) -> Option<Resolved> {
+    let (_, _, name_span) = item_identity(item)?;
+    let selection = span_range(name_span).clamp(text_len);
+    if !selection.contains(offset) {
+        return None;
+    }
+    Some(item_resolved(db, file, item, selection, text_len))
 }
 
 /// Builds the target of a declaration.

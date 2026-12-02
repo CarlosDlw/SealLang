@@ -1,5 +1,6 @@
-use seal_ast::{ItemId, ItemKind};
+use seal_ast::{Item, ItemId, ItemKind};
 use seal_ide_db::Parse;
+use seal_span::Span;
 use seal_vfs::TextRange;
 
 use crate::SymbolKind;
@@ -17,34 +18,100 @@ pub struct DocumentSymbol {
     pub range: TextRange,
     /// The range the editor should select when the symbol is chosen.
     pub selection_range: TextRange,
-    /// Nested symbols. Empty until nested outlines are implemented.
+    /// Nested symbols: the associated items of a trait or an implementation.
+    ///
+    /// Only those two owners nest, because their items belong to the owner's
+    /// own surface. A field and a variant are reached through the type that
+    /// holds them and keep their own symbol kind, so they stay out until the
+    /// model names that relationship.
     pub children: Vec<DocumentSymbol>,
 }
 
 /// Builds the outline of one parsed file.
-pub(crate) fn document_symbols(parse: &Parse) -> Vec<DocumentSymbol> {
+pub(crate) fn document_symbols(parse: &Parse, text: &str) -> Vec<DocumentSymbol> {
     let mut symbols = Vec::new();
     for &id in parse.ast.program().items() {
-        if let Some(symbol) = document_symbol(parse, id) {
+        if let Some(symbol) = document_symbol(parse, text, id) {
             symbols.push(symbol);
         }
     }
     symbols
 }
 
-fn document_symbol(parse: &Parse, id: ItemId) -> Option<DocumentSymbol> {
+fn document_symbol(parse: &Parse, text: &str, id: ItemId) -> Option<DocumentSymbol> {
     let item = parse.ast.item(id);
-    let (name, selection_range, kind) = describe(parse, &item.kind)?;
+    let (name, selection_range, kind) = match &item.kind {
+        ItemKind::Impl(_) => implementation_identity(parse, text, item),
+        kind => describe(parse, kind)?,
+    };
     let range =
         TextRange::new(item.span.lo().to_u32(), item.span.hi().to_u32()).clamp(parse.text_len);
+    debug_assert!(range.start <= selection_range.start);
     Some(DocumentSymbol {
         name,
         detail: None,
         kind,
         range,
         selection_range,
-        children: Vec::new(),
+        children: members(parse, text, &item.kind),
     })
+}
+
+/// Describes an implementation block, which has no name of its own.
+///
+/// The header names it, and the `impl` keyword is the range the editor selects,
+/// which is exactly the range the block's hover answers for.
+fn implementation_identity(
+    parse: &Parse,
+    text: &str,
+    item: &Item,
+) -> (String, TextRange, SymbolKind) {
+    let start = item.span.lo().to_u32();
+    let header = span_text(text, item.span).unwrap_or_default();
+    let name = collapse_outline_name(header.split('{').next().unwrap_or_default());
+    let selection = TextRange::new(start, start.saturating_add(4).min(parse.text_len));
+    (name, selection, SymbolKind::Other)
+}
+
+/// Returns the text a span covers, when the span is inside `text`.
+fn span_text(text: &str, span: Span) -> Option<&str> {
+    text.get(span.lo().to_usize()..span.hi().to_usize())
+}
+
+/// Joins a declaration header into one line for the outline.
+///
+/// A header may span several lines, and the outline is a single row per entry,
+/// so every run of whitespace becomes one space.
+fn collapse_outline_name(header: &str) -> String {
+    header.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Returns the associated items a trait or an implementation declares.
+///
+/// The items come back in source order: the tree keeps one list per member
+/// family, and declaration order is the order the outline promises.
+fn members(parse: &Parse, text: &str, kind: &ItemKind) -> Vec<DocumentSymbol> {
+    let mut ids: Vec<ItemId> = match kind {
+        ItemKind::Trait(declaration) => declaration
+            .methods
+            .iter()
+            .chain(&declaration.assoc_types)
+            .chain(&declaration.assoc_consts)
+            .copied()
+            .collect(),
+        ItemKind::Impl(declaration) => declaration
+            .functions
+            .iter()
+            .chain(&declaration.assoc_types)
+            .chain(&declaration.assoc_consts)
+            .copied()
+            .collect(),
+        _ => return Vec::new(),
+    };
+    ids.sort_by_key(|id| parse.ast.item(*id).span.lo());
+    ids.into_iter()
+        .filter_map(|id| document_symbol(parse, text, id))
+        .collect()
 }
 
 fn describe(parse: &Parse, kind: &ItemKind) -> Option<(String, TextRange, SymbolKind)> {

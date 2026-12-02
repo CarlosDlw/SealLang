@@ -85,8 +85,11 @@ impl Analysis {
             let Some(parse) = self.parse(file) else {
                 return Ok(Vec::new());
             };
+            let Some(text) = self.vfs.text(file) else {
+                return Ok(Vec::new());
+            };
             let mut symbols = Vec::new();
-            for symbol in document_symbols(&parse) {
+            for symbol in document_symbols(&parse, text.as_ref()) {
                 self.check(cancel)?;
                 symbols.push(symbol);
             }

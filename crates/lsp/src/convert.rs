@@ -828,7 +828,8 @@ mod tests {
     use std::sync::Arc;
 
     use lsp_types::{
-        DiagnosticSeverity, DocumentChanges, MarkupKind, OneOf, SymbolKind as LspSymbolKind,
+        DiagnosticSeverity, DocumentChanges, MarkupKind, OneOf, Position,
+        SymbolKind as LspSymbolKind,
     };
     use seal_ide::{
         Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, ExpansionFact, Hover,
@@ -932,6 +933,39 @@ mod tests {
         assert_eq!(symbol_kind(SymbolKind::Function), LspSymbolKind::FUNCTION);
         assert_eq!(symbol_kind(SymbolKind::Enum), LspSymbolKind::ENUM);
         assert_eq!(symbol_kind(SymbolKind::Other), LspSymbolKind::OBJECT);
+        assert_eq!(
+            symbol_kind(SymbolKind::Constant),
+            LspSymbolKind::CONSTANT,
+            "a free constant and an associated one share the outline kind"
+        );
+    }
+
+    #[test]
+    fn a_nested_symbol_carries_its_children() {
+        let index = index("trait Limit {\n  const MAX: i32;\n}\n");
+        let constant = DocumentSymbol {
+            name: "MAX".to_owned(),
+            detail: None,
+            kind: SymbolKind::Constant,
+            range: TextRange::new(15, 32),
+            selection_range: TextRange::new(22, 25),
+            children: Vec::new(),
+        };
+        let owner = DocumentSymbol {
+            name: "Limit".to_owned(),
+            detail: None,
+            kind: SymbolKind::Interface,
+            range: TextRange::new(0, 34),
+            selection_range: TextRange::new(6, 11),
+            children: vec![constant],
+        };
+        let converted = document_symbol(&index, PositionEncoding::Utf8, &owner);
+        let children = converted.children.expect("the owner nests its constant");
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name, "MAX");
+        assert_eq!(children[0].kind, LspSymbolKind::CONSTANT);
+        assert_eq!(children[0].selection_range.start, Position::new(1, 8));
+        assert!(children[0].children.is_none(), "a constant nests nothing");
     }
 
     #[test]
