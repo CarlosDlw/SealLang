@@ -14,8 +14,8 @@ use crate::drop::DropImpls;
 use crate::fn_ptr::FnPtrDef;
 use crate::fn_sig::FnSigDef;
 use crate::generics::{
-    AssocTypeDef, GenericParamDef, Generics, ParamEnv, ParamTy, Sizedness, TraitDef, TraitImplDef,
-    TraitRef,
+    AssocConstDef, AssocTypeDef, GenericParamDef, Generics, ParamEnv, ParamTy, Sizedness, TraitDef,
+    TraitImplDef, TraitRef,
 };
 use crate::id::{
     AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx,
@@ -184,6 +184,14 @@ pub struct TyCtxt {
     /// that declares it; registering both during lowering keeps the answer a
     /// map probe instead of a scan over every trait.
     assoc_types: RefCell<FxHashMap<DefId, (DefId, AssocTypeDef)>>,
+    /// The trait and declaration of every associated constant, keyed by its
+    /// item.
+    ///
+    /// A read names the declaration while the definition it evaluates belongs to
+    /// an implementation, so both answers are kept next to each other. A
+    /// required declaration has no HIR body, and this record is therefore the
+    /// only place its declared type is available to type checking.
+    assoc_consts: RefCell<FxHashMap<DefId, (DefId, AssocConstDef)>>,
     generics: RefCell<FxHashMap<DefId, Generics>>,
     param_envs: RefCell<FxHashMap<DefId, ParamEnv>>,
     trait_defs: RefCell<FxHashMap<DefId, TraitDef>>,
@@ -248,6 +256,7 @@ impl TyCtxt {
         self.param_envs.borrow_mut().clear();
         self.trait_defs.borrow_mut().clear();
         self.assoc_types.borrow_mut().clear();
+        self.assoc_consts.borrow_mut().clear();
         *self.trait_impls.borrow_mut() = Vec::new();
         self.trait_impl_index.borrow_mut().clear();
         *self.blanket_trait_impls.borrow_mut() = Vec::new();
@@ -640,6 +649,11 @@ impl TyCtxt {
                 .borrow_mut()
                 .insert(assoc_type.def, (definition.def, assoc_type.clone()));
         }
+        for assoc_const in &definition.assoc_consts {
+            self.assoc_consts
+                .borrow_mut()
+                .insert(assoc_const.def, (definition.def, *assoc_const));
+        }
         self.trait_defs
             .borrow_mut()
             .insert(definition.def, definition);
@@ -656,6 +670,22 @@ impl TyCtxt {
             .borrow()
             .get(&assoc)
             .map(|(_, declaration)| declaration.clone())
+    }
+
+    /// Returns the declaration of an associated constant, by its own definition.
+    pub fn assoc_const_def(&self, constant: DefId) -> Option<AssocConstDef> {
+        self.assoc_consts
+            .borrow()
+            .get(&constant)
+            .map(|(_, declaration)| *declaration)
+    }
+
+    /// Returns the trait that declares the associated constant `constant`.
+    pub fn assoc_const_trait(&self, constant: DefId) -> Option<DefId> {
+        self.assoc_consts
+            .borrow()
+            .get(&constant)
+            .map(|(trait_def, _)| *trait_def)
     }
 
     /// Returns the trait that declares the associated type `assoc`.
@@ -722,6 +752,31 @@ impl TyCtxt {
         for implementation in self.trait_impls.borrow_mut().iter_mut() {
             if implementation.def == impl_def {
                 implementation.assoc_types = assoc_types;
+                return;
+            }
+        }
+    }
+
+    /// Records the associated-constant definitions of one implementation.
+    ///
+    /// Lowering registers the implementation while it collects the headers, but
+    /// a definition is only known to belong to a declaration once the trait's
+    /// semantic declaration exists. The pairs are therefore published in a later
+    /// pass, before any body is checked, in the trait's declaration order.
+    ///
+    /// A missing implementation is an internal error: a pair can only be
+    /// published for an impl that was registered first.
+    pub fn set_trait_impl_assoc_consts(&self, impl_def: DefId, assoc_consts: Vec<(DefId, DefId)>) {
+        debug_assert!(
+            self.trait_impls
+                .borrow()
+                .iter()
+                .any(|implementation| implementation.def == impl_def),
+            "an associated-constant map is published only for a registered impl"
+        );
+        for implementation in self.trait_impls.borrow_mut().iter_mut() {
+            if implementation.def == impl_def {
+                implementation.assoc_consts = assoc_consts;
                 return;
             }
         }
@@ -2804,6 +2859,74 @@ mod tests {
         assert_eq!(ctxt.copy_impl(adt), Some(def(9)));
         assert_eq!(ctxt.set_copy_impl(adt, def(10)), Some(def(9)));
         assert_eq!(ctxt.copy_impl(adt), Some(def(10)));
+    }
+
+    #[test]
+    fn an_associated_constant_is_indexed_by_its_declaration() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let trait_def = def(500);
+        let constant = def(501);
+        let int = ctxt.int_ty(IntTy::I32);
+        ctxt.insert_trait_def(
+            crate::TraitDef::new(
+                trait_def,
+                interner.intern("Limit"),
+                crate::Generics::new(trait_def, None, Vec::new()),
+                Vec::new(),
+                Vec::new(),
+            )
+            .with_assoc_consts(vec![crate::AssocConstDef::new(
+                constant,
+                interner.intern("MAX"),
+                int,
+            )]),
+        );
+
+        let declaration = ctxt
+            .assoc_const_def(constant)
+            .expect("the declaration is registered by its own definition");
+        assert_eq!(declaration.name, interner.intern("MAX"));
+        assert_eq!(declaration.ty, int);
+        assert_eq!(ctxt.assoc_const_trait(constant), Some(trait_def));
+        assert_eq!(ctxt.assoc_const_def(def(502)), None);
+        let declared = ctxt
+            .trait_def(trait_def)
+            .and_then(|definition| definition.assoc_const(interner.intern("MAX")).copied())
+            .map(|declaration| declaration.def);
+        assert_eq!(declared, Some(constant));
+    }
+
+    #[test]
+    fn publishing_an_implementation_map_updates_its_record() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let trait_def = def(510);
+        let impl_def = def(511);
+        let self_ty = ctxt.int_ty(IntTy::I64);
+        let declaration = def(512);
+        let definition = def(513);
+        ctxt.push_trait_impl(crate::TraitImplDef::new(
+            impl_def,
+            crate::TraitRef::new(trait_def, self_ty, ctxt.empty_substs()),
+            crate::Generics::new(impl_def, None, Vec::new()),
+            Vec::new(),
+        ));
+
+        ctxt.set_trait_impl_assoc_consts(impl_def, vec![(declaration, definition)]);
+
+        let stored = ctxt
+            .trait_impls()
+            .into_iter()
+            .find(|candidate| candidate.def == impl_def)
+            .expect("the implementation is registered");
+        assert_eq!(stored.assoc_const(declaration), Some(definition));
+        assert_eq!(
+            stored.assoc_const_declaration(definition),
+            Some(declaration)
+        );
+        assert_eq!(stored.assoc_const(def(514)), None);
+        let _ = interner;
     }
 
     /// Declares `trait Name<T> { type A; }` and returns the trait, the

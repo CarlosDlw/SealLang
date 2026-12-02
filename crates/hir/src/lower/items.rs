@@ -48,6 +48,8 @@ pub(super) struct PendingTraitImpl {
     pub(super) span: Span,
     /// The functions in source order, as `(definition, name)`.
     pub(super) functions: Vec<(DefId, Symbol)>,
+    /// The associated constants in source order, as `(name, definition)`.
+    pub(super) constants: Vec<(Symbol, DefId)>,
 }
 
 /// One trait implementation whose associated-type definitions are deferred.
@@ -1338,8 +1340,9 @@ impl Lowering<'_> {
         };
         if let Some(type_def) = nominal {
             let map: FxHashMap<Symbol, DefId> = functions.iter().copied().collect();
+            let constant_map: FxHashMap<Symbol, DefId> = constants.iter().copied().collect();
             self.hir
-                .insert_trait_impl(trait_ref, type_def, map, constants);
+                .insert_trait_impl(trait_ref, type_def, map, constant_map);
         }
         if let Some(generics) = self.hir.generics(impl_def) {
             self.hir
@@ -1354,6 +1357,7 @@ impl Lowering<'_> {
             self_ty,
             span,
             functions: pending,
+            constants,
         });
     }
 
@@ -1389,7 +1393,7 @@ impl Lowering<'_> {
     /// it is a value owned by the type, which namespaces its constants exactly as
     /// the trait does. The parent is the target type when the impl names a
     /// nominal one, matching how methods are registered, so a lookup by type
-    /// finds the constant the same way. The returned map is the trait
+    /// finds the constant the same way. The returned list is the trait
     /// implementation's table, in declaration order; an inherent constant is
     /// registered with the type instead, because no trait owns it.
     fn collect_impl_assoc_consts(
@@ -1400,8 +1404,8 @@ impl Lowering<'_> {
         self_ty: TyId,
         trait_ref: Option<TraitRef>,
         functions: &[(Symbol, DefId)],
-    ) -> FxHashMap<Symbol, DefId> {
-        let mut constants: FxHashMap<Symbol, DefId> = FxHashMap::default();
+    ) -> Vec<(Symbol, DefId)> {
+        let mut constants: Vec<(Symbol, DefId)> = Vec::new();
         let mut seen: FxHashMap<Symbol, Span> = FxHashMap::default();
         for &item_id in &declaration.assoc_consts {
             if !self.item_enabled(item_id) {
@@ -1487,7 +1491,7 @@ impl Lowering<'_> {
             match trait_ref {
                 Some(trait_ref) => {
                     self.impl_trait_of_member.insert(definition, trait_ref);
-                    constants.insert(name, definition);
+                    constants.push((name, definition));
                 }
                 // An inherent constant is reachable through the type, so it is
                 // registered with the same table methods use. The closure above
@@ -2203,6 +2207,7 @@ impl Lowering<'_> {
             }
 
             self.validate_impl_assoc_types(&implementation, &declaration);
+            self.validate_impl_assoc_consts(&implementation, &declaration);
 
             for &(function, name) in &implementation.functions {
                 if order.contains(&name) {
@@ -2221,6 +2226,79 @@ impl Lowering<'_> {
                 .emit();
             }
         }
+    }
+
+    /// Closes the associated-constant contract of one implementation.
+    ///
+    /// A declaration without a default needs exactly one definition, and a
+    /// definition the trait does not declare belongs nowhere: both checks need
+    /// the trait's semantic declaration, so they run here, after every trait is
+    /// lowered, and next to the same pair of checks for methods and associated
+    /// types. The definitions that agree with a declaration are published to the
+    /// semantic implementation record, in the trait's declaration order, so
+    /// selection and diagnostics are deterministic.
+    fn validate_impl_assoc_consts(
+        &mut self,
+        implementation: &PendingTraitImpl,
+        declaration: &seal_ty::TraitDef,
+    ) {
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(declaration.def))
+            .to_owned();
+        let type_name = self.display_ty(implementation.self_ty);
+        let mut defined: FxHashMap<Symbol, DefId> = FxHashMap::default();
+        for &(name, constant) in &implementation.constants {
+            defined.entry(name).or_insert(constant);
+        }
+
+        for assoc in &declaration.assoc_consts {
+            if defined.contains_key(&assoc.name) || self.hir.trait_const_has_default(assoc.def) {
+                continue;
+            }
+            let name = self.interner.resolve(assoc.name).to_owned();
+            self.error(
+                codes::E3138,
+                implementation.span,
+                format!(
+                    "the trait `{trait_name}` requires the associated constant `{name}`, which `{type_name}` does not define"
+                ),
+            )
+            .help(format!(
+                "add `const {name}: Type = value;` to this impl block, or give the trait constant a default value"
+            ))
+            .emit();
+        }
+
+        for &(name, constant) in &implementation.constants {
+            if declaration.assoc_const(name).is_some() {
+                continue;
+            }
+            let name_span = self.hir.definitions().get(constant).name_span;
+            self.error(
+                codes::E3139,
+                name_span,
+                format!(
+                    "the trait `{trait_name}` does not declare the associated constant `{}`",
+                    self.interner.resolve(name)
+                ),
+            )
+            .help("move it into an inherent `impl` block, or declare it in the trait")
+            .emit();
+        }
+
+        let pairs: Vec<(DefId, DefId)> = declaration
+            .assoc_consts
+            .iter()
+            .filter_map(|assoc| {
+                defined
+                    .get(&assoc.name)
+                    .map(|constant| (assoc.def, *constant))
+            })
+            .collect();
+        self.hir
+            .ty_ctxt()
+            .set_trait_impl_assoc_consts(implementation.impl_def, pairs);
     }
 
     /// Reports every associated type the implementation leaves undefined.

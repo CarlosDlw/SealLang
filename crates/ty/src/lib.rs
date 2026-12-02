@@ -19,6 +19,7 @@
 mod abi;
 mod adt;
 mod cast;
+mod consts;
 mod copy;
 mod ctxt;
 mod display;
@@ -40,14 +41,16 @@ mod unsize;
 pub use abi::{Abi, CallConv};
 pub use adt::{AdtDef, AdtKind, AdtRepr, FieldDef, VariantDef};
 pub use cast::{CastKind, NumericCastKind};
+pub use consts::{ConstRef, substitute_const_ref};
 pub use ctxt::{ImplHead, TyCtxt, UnsizedTail};
 pub use display::TyDisplay;
 pub use ffi::{FfiPosition, NotFfiSafe, safety};
 pub use fn_ptr::{ClosureKind, FnPtrDef};
 pub use fn_sig::FnSigDef;
 pub use generics::{
-    AssocTypeDef, Bound, GenericParamDef, GenericSignature, Generics, Instance, ParamEnv, ParamTy,
-    Sizedness, TraitDef, TraitImplDef, TraitMethodDef, TraitMethodReceiver, TraitRef,
+    AssocConstDef, AssocTypeDef, Bound, GenericParamDef, GenericSignature, Generics, Instance,
+    ParamEnv, ParamTy, Sizedness, TraitDef, TraitImplDef, TraitMethodDef, TraitMethodReceiver,
+    TraitRef,
 };
 pub use id::{
     AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx,

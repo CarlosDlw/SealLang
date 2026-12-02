@@ -6,8 +6,8 @@ use seal_hir::{Body, BodyId, HirExprId, ReceiverKind};
 use seal_layout::VtableSlot;
 use seal_methods::MethodId;
 use seal_ty::{
-    AdtId, CastKind, ClosureKind, GenericParamDef, Instance, PathElem, RawPtrKind, RefKind,
-    SubstsId, TraitRef, TyId,
+    AdtId, CastKind, ClosureKind, ConstRef, GenericParamDef, Instance, PathElem, RawPtrKind,
+    RefKind, SubstsId, TraitRef, TyId,
 };
 
 /// One step from a place to a sub-place, with the field resolved.
@@ -675,6 +675,7 @@ pub struct TypeckResults {
     iterations: FxHashMap<ExprKey, IterationProtocol>,
     instantiations: FxHashMap<ExprKey, Instance>,
     function_addresses: FxHashMap<ExprKey, Instance>,
+    assoc_consts: FxHashMap<ExprKey, ConstRef>,
     coercions: FxHashMap<ExprKey, Coercion>,
     deref_coercions: FxHashMap<ExprKey, DerefCoercion>,
     casts: FxHashMap<ExprKey, CastKind>,
@@ -765,6 +766,17 @@ impl TypeckResults {
             .copied()
     }
 
+    /// Returns the constant a path expression reads.
+    ///
+    /// The reference names the declaration or the implementation definition and
+    /// the arguments that select it, so the value can be evaluated once those are
+    /// known. `None` means the expression does not read a constant.
+    pub fn assoc_const(&self, body: &Body, expr: HirExprId) -> Option<ConstRef> {
+        self.assoc_consts
+            .get(&ExprKey::new(body.id(), expr))
+            .copied()
+    }
+
     /// Returns the implicit conversion applied to `expr`, if any.
     pub fn coercion(&self, body: &Body, expr: HirExprId) -> Option<Coercion> {
         self.coercions.get(&ExprKey::new(body.id(), expr)).copied()
@@ -842,6 +854,7 @@ impl TypeckResults {
         self.iterations.extend(other.iterations);
         self.instantiations.extend(other.instantiations);
         self.function_addresses.extend(other.function_addresses);
+        self.assoc_consts.extend(other.assoc_consts);
         self.coercions.extend(other.coercions);
         self.deref_coercions.extend(other.deref_coercions);
         self.casts.extend(other.casts);
@@ -881,6 +894,7 @@ impl TypeckResults {
             iterations: FxHashMap::default(),
             instantiations: FxHashMap::default(),
             function_addresses: FxHashMap::default(),
+            assoc_consts: FxHashMap::default(),
             coercions: FxHashMap::default(),
             deref_coercions: FxHashMap::default(),
             casts: FxHashMap::default(),
@@ -971,6 +985,16 @@ impl TypeckResults {
     ) {
         self.function_addresses
             .insert(ExprKey::new(body, expr), instance);
+    }
+
+    pub(crate) fn record_assoc_const(
+        &mut self,
+        body: BodyId,
+        expr: HirExprId,
+        reference: ConstRef,
+    ) {
+        self.assoc_consts
+            .insert(ExprKey::new(body, expr), reference);
     }
 
     pub(crate) fn record_coercion(&mut self, body: BodyId, expr: HirExprId, coercion: Coercion) {

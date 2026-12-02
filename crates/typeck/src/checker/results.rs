@@ -6,7 +6,7 @@
 //! to repeat it.
 
 use seal_hir::{BodyId, HirExprId};
-use seal_ty::{CastKind, Instance, TyId};
+use seal_ty::{CastKind, ConstRef, Instance, TyId};
 
 use super::Checker;
 use crate::results::{
@@ -63,6 +63,11 @@ impl Checker<'_> {
     pub(super) fn record_function_address(&mut self, expr: HirExprId, instance: Instance) {
         let body = self.body_of_expr();
         self.results.record_function_address(body, expr, instance);
+    }
+
+    pub(super) fn record_assoc_const(&mut self, expr: HirExprId, reference: ConstRef) {
+        let body = self.body_of_expr();
+        self.results.record_assoc_const(body, expr, reference);
     }
 
     pub(super) fn record_coercion(&mut self, expr: HirExprId, coercion: Coercion) {

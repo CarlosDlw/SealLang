@@ -47,6 +47,7 @@ mod trait_solver;
 mod try_expr;
 mod types;
 mod union_state;
+mod values;
 mod view;
 mod visibility;
 
@@ -202,6 +203,7 @@ impl<'a> Checker<'a> {
         self.validate_bound_arguments();
         self.validate_generic_defaults();
         self.check_impl_assoc_types();
+        self.check_impl_assoc_consts();
         self.build_signatures();
         self.build_externs();
         self

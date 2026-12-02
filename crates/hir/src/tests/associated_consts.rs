@@ -421,6 +421,140 @@ fn const_named(fixture: &Fixture, hir: &crate::Hir, type_def: DefId, name: &str)
         .unwrap_or_else(|| panic!("no associated constant named `{name}`"))
 }
 
+#[test]
+fn a_trait_declaration_carries_the_type_each_implementation_must_repeat() {
+    let (fixture, hir) = lower_clean(LIMIT);
+    let limit = trait_named(&fixture, &hir, "Limit");
+    let declaration = hir
+        .ty_ctxt()
+        .trait_def(limit)
+        .and_then(|definition| {
+            definition
+                .assoc_const(fixture.interner.intern("MAX"))
+                .copied()
+        })
+        .expect("the declaration is part of the trait's semantic record");
+    assert_eq!(declaration.ty, hir.ty_ctxt().int_ty(seal_ty::IntTy::I32));
+    assert_eq!(
+        hir.ty_ctxt().assoc_const_trait(declaration.def),
+        Some(limit)
+    );
+    assert_eq!(
+        hir.ty_ctxt()
+            .assoc_const_def(declaration.def)
+            .map(|declared| declared.name),
+        Some(fixture.interner.intern("MAX"))
+    );
+    let names: Vec<&str> = hir
+        .ty_ctxt()
+        .trait_def(limit)
+        .map(|definition| {
+            definition
+                .assoc_consts
+                .iter()
+                .map(|declared| fixture.interner.resolve(declared.name))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(names, vec!["MAX", "MIN"], "declaration order is kept");
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_declaration_of_type_self_is_lowered_in_the_trait_environment() {
+    let (fixture, hir) = lower_clean("trait Zero { const ZERO: Self; }");
+    let zero = trait_named(&fixture, &hir, "Zero");
+    let declared = hir
+        .ty_ctxt()
+        .trait_def(zero)
+        .and_then(|definition| {
+            definition
+                .assoc_const(fixture.interner.intern("ZERO"))
+                .copied()
+        })
+        .expect("the declaration is registered");
+    assert!(
+        matches!(hir.ty_ctxt().kind(declared.ty), TyKind::Param(_)),
+        "`Self` stays the trait's own parameter, got {:?}",
+        hir.ty_ctxt().kind(declared.ty)
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_implementation_publishes_its_definitions_in_declaration_order() {
+    let (fixture, hir) = lower_clean(
+        "trait Limit { const MAX: i32; const MIN: i32 = 0; } \
+         struct Counter { hits: i32 } \
+         impl Limit for Counter { const MIN: i32 = 1; const MAX: i32 = 100; }",
+    );
+    let limit = trait_named(&fixture, &hir, "Limit");
+    let implementation = hir
+        .trait_impls()
+        .into_iter()
+        .next()
+        .expect("the implementation is registered");
+    let declared: Vec<&str> = implementation
+        .assoc_consts
+        .iter()
+        .map(|(declaration, _)| {
+            fixture
+                .interner
+                .resolve(hir.definitions().name(*declaration))
+        })
+        .collect();
+    assert_eq!(
+        declared,
+        vec!["MAX", "MIN"],
+        "the map follows the trait's declaration order, not the impl's"
+    );
+    for (_, definition) in &implementation.assoc_consts {
+        assert_eq!(hir.definitions().kind(*definition), DefKind::AssocConst);
+    }
+    let max = hir
+        .trait_const(limit, fixture.interner.intern("MAX"))
+        .expect("the trait declares `MAX`");
+    assert_eq!(
+        implementation.assoc_const_declaration(
+            implementation
+                .assoc_const(max)
+                .expect("the impl defines `MAX`")
+        ),
+        Some(max)
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_implementation_must_define_a_declaration_without_a_default() {
+    let fixture = Fixture::new(
+        "trait Limit { const MAX: i32; } \
+         struct Counter { hits: i32 } \
+         impl Limit for Counter {}",
+    );
+    let hir = fixture.lower();
+    fixture.expect(
+        "E3138",
+        "requires the associated constant `MAX`, which `Counter` does not define",
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_definition_the_trait_does_not_declare_is_reported() {
+    let fixture = Fixture::new(
+        "trait Limit { const MAX: i32; } \
+         struct Counter { hits: i32 } \
+         impl Limit for Counter { const MAX: i32 = 1; const OTHER: i32 = 2; }",
+    );
+    let hir = fixture.lower();
+    fixture.expect(
+        "E3139",
+        "the trait `Limit` does not declare the associated constant `OTHER`",
+    );
+    assert_invariants(&fixture, &hir);
+}
+
 fn adt_def(hir: &crate::Hir, ty: seal_ty::TyId) -> DefId {
     match hir.ty_ctxt().kind(ty) {
         TyKind::Adt { adt, .. } => hir.ty_ctxt().adt(adt).def,

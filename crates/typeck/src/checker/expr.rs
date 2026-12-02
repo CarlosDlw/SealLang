@@ -564,24 +564,11 @@ impl Checker<'_> {
                 );
                 ty
             }
-            // The read resolves to a member of a trait or an implementation, but
-            // the value is produced together with the implementation's instance,
-            // which this pipeline does not compute for associated constants. The
-            // read is named instead of being typed from nothing, so the program
-            // is rejected rather than quietly given an unrelated value.
-            Res::AssocConst { constant, .. } => {
-                self.error(
-                    codes::E3144,
-                    span,
-                    format!(
-                        "the value of the associated constant `{}` is not available",
-                        self.def_name(constant)
-                    ),
-                )
-                .help("compute the value in the expression, or use a module-scope `const`")
-                .emit();
-                self.error_ty()
-            }
+            Res::AssocConst {
+                constant,
+                self_ty,
+                trait_ref,
+            } => self.check_assoc_const_read(expr, constant, self_ty, trait_ref, span),
             Res::Function(function) => self.check_function_value(expr, function, span, expected),
             // A capture is reached through `ExprKind::Capture`; a path that
             // still resolves to one is recovery from another error.

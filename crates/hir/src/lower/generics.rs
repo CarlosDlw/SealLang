@@ -9,8 +9,8 @@ use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
 use seal_symbol::Symbol;
 use seal_ty::{
-    AssocTypeDef, BindingsId, Bound, GenericParamDef, Generics, ParamEnv, ParamTyId, Sizedness,
-    SubstsId, TraitRef, TyId, TyKind,
+    AssocConstDef, AssocTypeDef, BindingsId, Bound, GenericParamDef, Generics, ParamEnv, ParamTyId,
+    Sizedness, SubstsId, TraitRef, TyId, TyKind,
 };
 
 use super::Lowering;
@@ -1140,9 +1140,11 @@ impl Lowering<'_> {
                 }
             }
             let assoc_types = self.build_assoc_types(trait_def, &generics);
+            let assoc_consts = self.build_assoc_consts(trait_def, &generics);
             self.hir.ty_ctxt_mut().insert_trait_def(
                 seal_ty::TraitDef::new(trait_def, name, generics, supertraits, methods)
-                    .with_assoc_types(assoc_types),
+                    .with_assoc_types(assoc_types)
+                    .with_assoc_consts(assoc_consts),
             );
 
             // A method may call any method of its own trait through `self`, and a
@@ -1232,6 +1234,61 @@ impl Lowering<'_> {
         self.self_ty = saved;
         self.pop_generic_scope(levels);
         declarations
+    }
+
+    /// Builds the semantic declaration of every associated constant of one
+    /// trait.
+    ///
+    /// The declared type is lowered here, with the trait's own generic scope and
+    /// `Self` in place, because only a default carries a body: a required
+    /// declaration has nothing else to hold the type, and type checking compares
+    /// every implementation against it. Whether a default exists is answered by
+    /// the HIR flag the declarations already carry, so it is not duplicated here.
+    fn build_assoc_consts(&mut self, trait_def: DefId, generics: &Generics) -> Vec<AssocConstDef> {
+        let declarations = self.hir.trait_consts(trait_def).to_vec();
+        if declarations.is_empty() {
+            return Vec::new();
+        }
+        let Some(self_param) = generics
+            .params
+            .iter()
+            .find(|parameter| parameter.is_self)
+            .map(|parameter| parameter.param)
+        else {
+            return Vec::new();
+        };
+        let levels = self.push_generic_scope(trait_def);
+        let saved = self
+            .self_ty
+            .replace(self.hir.ty_ctxt().param_ty(self_param));
+
+        let mut built = Vec::with_capacity(declarations.len());
+        for (name, definition) in declarations {
+            let Some(item) = self.assoc_const_item(definition) else {
+                continue;
+            };
+            let declared = match &self.ast_of(item).item(item.id).kind {
+                ItemKind::AssocConst(declaration) => declaration.ty,
+                _ => continue,
+            };
+            let ty = self.lower_type(declared);
+            built.push(AssocConstDef::new(definition, name, ty));
+        }
+
+        self.self_ty = saved;
+        self.pop_generic_scope(levels);
+        built
+    }
+
+    /// Returns the syntax of one associated constant declaration.
+    ///
+    /// Trait declarations and implementation definitions are collected into the
+    /// same list, so the owner is checked through the definition instead of the
+    /// item kind of the caller's loop.
+    pub(super) fn assoc_const_item(&self, definition: DefId) -> Option<super::ItemRef> {
+        self.assoc_const_items
+            .iter()
+            .find_map(|(item, candidate)| (*candidate == definition).then_some(*item))
     }
 
     /// Returns the definition of the associated type `name` declared by `trait_def`.

@@ -236,6 +236,31 @@ impl AssocTypeDef {
     }
 }
 
+/// One associated constant declared by a trait.
+///
+/// A declaration has no value here: an implementation supplies the value, or
+/// the trait's default body does, and the value is a compile-time constant
+/// produced by evaluation, not a type. What type checking needs from the
+/// declaration is its declared type, which a required declaration has nowhere
+/// else to live: the declaration has no HIR body, so this record is the only
+/// place the type survives lowering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssocConstDef {
+    /// The declaration's own definition.
+    pub def: DefId,
+    /// The source-level name, used for display and lookup.
+    pub name: Symbol,
+    /// The declared type, written over `Self` and the trait's parameters.
+    pub ty: TyId,
+}
+
+impl AssocConstDef {
+    /// Creates an associated-constant declaration.
+    pub fn new(def: DefId, name: Symbol, ty: TyId) -> Self {
+        Self { def, name, ty }
+    }
+}
+
 /// A trait applied to a self type with the trait's own type arguments.
 ///
 /// `Self` is stored separately in [`TraitRef::self_ty`] and is not part of
@@ -305,6 +330,8 @@ pub struct TraitDef {
     pub methods: Vec<TraitMethodDef>,
     /// Required associated types in declaration order.
     pub assoc_types: Vec<AssocTypeDef>,
+    /// Required associated constants in declaration order.
+    pub assoc_consts: Vec<AssocConstDef>,
 }
 
 impl TraitDef {
@@ -323,6 +350,7 @@ impl TraitDef {
             supertraits,
             methods,
             assoc_types: Vec::new(),
+            assoc_consts: Vec::new(),
         }
     }
 
@@ -330,6 +358,21 @@ impl TraitDef {
     pub fn with_assoc_types(mut self, assoc_types: Vec<AssocTypeDef>) -> Self {
         self.assoc_types = assoc_types;
         self
+    }
+
+    /// Records the associated constants the trait declares, in declaration
+    /// order.
+    pub fn with_assoc_consts(mut self, assoc_consts: Vec<AssocConstDef>) -> Self {
+        self.assoc_consts = assoc_consts;
+        self
+    }
+
+    /// Returns the associated constant with the given name, if the trait
+    /// declares it.
+    pub fn assoc_const(&self, name: Symbol) -> Option<&AssocConstDef> {
+        self.assoc_consts
+            .iter()
+            .find(|assoc_const| assoc_const.name == name)
     }
 
     /// Returns the method with the given name, if the trait declares it.
@@ -421,6 +464,15 @@ pub struct TraitImplDef {
     /// header both land here. The list is ordered by declaration order of the
     /// trait, so selection and diagnostics are deterministic.
     pub assoc_types: Vec<(DefId, TyId)>,
+    /// Associated-constant definitions, keyed by the declaration they define.
+    ///
+    /// An implementation always writes the value, so each entry names the
+    /// definition whose body the value is evaluated from. A declaration the
+    /// implementation omits is absent and is inherited from the trait's default;
+    /// a definition the trait never declares has no key and is rejected during
+    /// lowering. The list is ordered by the trait's declaration order, like
+    /// [`TraitImplDef::assoc_types`].
+    pub assoc_consts: Vec<(DefId, DefId)>,
 }
 
 impl TraitImplDef {
@@ -437,6 +489,7 @@ impl TraitImplDef {
             generics,
             methods,
             assoc_types: Vec::new(),
+            assoc_consts: Vec::new(),
         }
     }
 
@@ -444,6 +497,29 @@ impl TraitImplDef {
     pub fn with_assoc_types(mut self, assoc_types: Vec<(DefId, TyId)>) -> Self {
         self.assoc_types = assoc_types;
         self
+    }
+
+    /// Records the associated-constant definitions of the implementation.
+    pub fn with_assoc_consts(mut self, assoc_consts: Vec<(DefId, DefId)>) -> Self {
+        self.assoc_consts = assoc_consts;
+        self
+    }
+
+    /// Returns the definition this implementation writes for `declaration`.
+    pub fn assoc_const(&self, declaration: DefId) -> Option<DefId> {
+        self.assoc_consts
+            .iter()
+            .find_map(|(candidate, def)| (*candidate == declaration).then_some(*def))
+    }
+
+    /// Returns the declaration `definition` writes a value for.
+    ///
+    /// The reverse lookup answers for a read that resolved to an implementation
+    /// constant before it knew which declaration that definition belongs to.
+    pub fn assoc_const_declaration(&self, definition: DefId) -> Option<DefId> {
+        self.assoc_consts
+            .iter()
+            .find_map(|(declaration, def)| (*def == definition).then_some(*declaration))
     }
 
     /// Returns the implementation function for `name`, if present.
