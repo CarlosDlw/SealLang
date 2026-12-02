@@ -1,8 +1,7 @@
 //! Constants and operands.
 
-use seal_def::DefId;
 use seal_symbol::Symbol;
-use seal_ty::{Instance, TyId};
+use seal_ty::{ConstRef, Instance, TyId};
 
 use crate::place::Place;
 
@@ -84,8 +83,12 @@ pub enum Operand {
     /// Reads a constant item's value.
     ///
     /// The value is produced by constant evaluation, so this operand has no
-    /// place and cannot be written or borrowed.
-    Const(DefId),
+    /// place and cannot be written or borrowed. The reference names the
+    /// definition and its arguments, or the declaration and the trait that
+    /// selects one: instantiating a body rewrites the arguments and leaves a
+    /// declaration symbolic, and monomorphization turns what is left into the
+    /// definition whose value is read.
+    Const(ConstRef),
 }
 
 impl Operand {

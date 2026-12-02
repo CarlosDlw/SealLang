@@ -720,11 +720,15 @@ impl Collector<'_> {
     fn scan_operand(&mut self, operand: &Operand, span: Span) {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => self.scan_place(place, span),
-            Operand::Const(def) => {
+            // A definition whose value is already known is scanned for further
+            // instances; a projection names a declaration and has no value until
+            // the instance collection resolves it.
+            Operand::Const(seal_ty::ConstRef::Def { def, .. }) => {
                 if let Some(value) = self.constants.value(*def).cloned() {
                     self.scan_value(&value, span);
                 }
             }
+            Operand::Const(seal_ty::ConstRef::Projection { .. }) => {}
             Operand::Constant(
                 Constant::FunctionAddr { instance, .. } | Constant::ClosureFnPtr { instance, .. },
             ) => {

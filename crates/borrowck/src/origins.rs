@@ -54,7 +54,7 @@ pub(crate) fn const_locals(body: &Body) -> ConstLocals {
                 continue;
             }
             if place.projections.is_empty()
-                && let Rvalue::Use(Operand::Const(def)) = rvalue
+                && let Rvalue::Use(Operand::Const(seal_ty::ConstRef::Def { def, .. })) = rvalue
                 && !constants.contains_key(&local)
             {
                 constants.insert(local, *def);
@@ -573,7 +573,12 @@ fn operand_origins(
     state: &OriginState,
     operand: &Operand,
 ) -> OriginSet {
-    if let Operand::Const(def) = operand {
+    if let Operand::Const(reference) = operand {
+        // Only a resolved definition has a value to inspect; a projection still
+        // names a declaration, so its storage is not known here.
+        let seal_ty::ConstRef::Def { def, .. } = reference else {
+            return OriginSet::unknown();
+        };
         return match program.and_then(|program| program.value(*def).map(|value| (program, value))) {
             Some((program, value)) => value_origins(program, value),
             None => OriginSet::unknown(),

@@ -1282,6 +1282,32 @@ impl Hir {
             .map(|(_, definition)| *definition)
     }
 
+    /// Returns the type a constant reference produces.
+    ///
+    /// A definition reference names the constant whose initializer is evaluated,
+    /// so its declared type substituted with the reference's arguments is the
+    /// type of the read. A projection names the trait declaration instead, and
+    /// the declaration alone answers the type: every implementation repeats
+    /// exactly that type after `Self` and the trait's arguments are substituted,
+    /// which the trait reference already supplies.
+    pub fn const_ref_ty(&self, reference: seal_ty::ConstRef) -> Option<TyId> {
+        let tcx = self.ty_ctxt();
+        match reference {
+            seal_ty::ConstRef::Def { def, substs } => {
+                Some(tcx.substitute(self.body_of(def)?.ret?, substs))
+            }
+            seal_ty::ConstRef::Projection {
+                constant,
+                trait_ref,
+            } => {
+                let declared = tcx.assoc_const_def(constant)?;
+                let definition = tcx.trait_def(trait_ref.trait_def)?;
+                let substs = seal_ty::trait_ref_substs(tcx, &definition, trait_ref);
+                Some(tcx.substitute(declared.ty, substs))
+            }
+        }
+    }
+
     /// Returns whether the trait constant `constant` declares a default value.
     ///
     /// A required declaration (`const NAME: Type;`) has no value and must be

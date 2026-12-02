@@ -2,6 +2,7 @@
 
 use crate::{BodyKind, Operand, PlaceRoot, Rvalue, Statement, StatementKind};
 use seal_def::DefKind;
+use seal_ty::ConstRef;
 
 use super::support::{definition, function, lower_clean};
 
@@ -181,7 +182,10 @@ fn a_const_read_is_a_const_operand() {
         let StatementKind::Assign { rvalue, .. } = &statement.kind else {
             panic!("expected an assignment, found {:?}", statement.kind);
         };
-        matches!(rvalue, Rvalue::Use(Operand::Const(def)) if *def == answer)
+        matches!(
+            rvalue,
+            Rvalue::Use(Operand::Const(ConstRef::Def { def, .. })) if *def == answer
+        )
     });
     assert!(read, "a const path becomes a const operand");
 }
@@ -200,7 +204,7 @@ fn a_const_field_is_materialized_into_a_temporary() {
         let StatementKind::Assign { place, rvalue } = &statement.kind else {
             panic!("expected an assignment, found {:?}", statement.kind);
         };
-        if let Rvalue::Use(Operand::Const(def)) = rvalue
+        if let Rvalue::Use(Operand::Const(ConstRef::Def { def, .. })) = rvalue
             && *def == origin
         {
             materialized = Some(place.root);
@@ -227,7 +231,10 @@ fn borrowing_a_const_materializes_it_first() {
         let StatementKind::Assign { rvalue, .. } = &statement.kind else {
             panic!("expected an assignment, found {:?}", statement.kind);
         };
-        matches!(rvalue, Rvalue::Use(Operand::Const(def)) if *def == answer)
+        matches!(
+            rvalue,
+            Rvalue::Use(Operand::Const(ConstRef::Def { def, .. })) if *def == answer
+        )
     });
     let borrowed_local = statements(body).into_iter().any(|statement| {
         let StatementKind::Assign { rvalue, .. } = &statement.kind else {

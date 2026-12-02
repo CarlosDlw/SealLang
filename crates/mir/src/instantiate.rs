@@ -5,7 +5,7 @@
 //! concrete arguments of one instance. Keeping it here prevents the two phases
 //! from drifting apart.
 
-use seal_ty::{Instance, ParamEnv, SubstsId, TyCtxt, TyId};
+use seal_ty::{ConstRef, Instance, ParamEnv, SubstsId, TyCtxt, TyId};
 
 use crate::body::Body;
 use crate::operand::{Constant, Operand};
@@ -257,6 +257,33 @@ fn substitute_target(tcx: &TyCtxt, substs: SubstsId, target: CallTarget) -> Call
     }
 }
 
+/// Rewrites the arguments a constant read carries.
+///
+/// A definition reference keeps its definition and takes the instance's
+/// arguments. A projection keeps its declaration and gains the specialized trait
+/// reference: substituting a declaration never selects an implementation, so
+/// the reference pair stays symbolic until monomorphization resolves it.
+fn substitute_const(tcx: &TyCtxt, substs: SubstsId, reference: ConstRef) -> ConstRef {
+    match reference {
+        ConstRef::Def { def, substs: own } => ConstRef::Def {
+            def,
+            substs: substitute_substs(tcx, substs, own),
+        },
+        ConstRef::Projection {
+            constant,
+            trait_ref,
+        } => ConstRef::Projection {
+            constant,
+            trait_ref: seal_ty::TraitRef::new(
+                trait_ref.trait_def,
+                tcx.specialize(trait_ref.self_ty, substs),
+                substitute_substs(tcx, substs, trait_ref.args),
+            )
+            .with_bindings(trait_ref.bindings),
+        },
+    }
+}
+
 fn substitute_substs(tcx: &TyCtxt, substs: SubstsId, target: SubstsId) -> SubstsId {
     let arguments: Vec<TyId> = tcx
         .substs_args(target)
@@ -267,6 +294,10 @@ fn substitute_substs(tcx: &TyCtxt, substs: SubstsId, target: SubstsId) -> Substs
 }
 
 fn substitute_operand(tcx: &TyCtxt, substs: SubstsId, operand: &mut Operand) {
+    if let Operand::Const(reference) = operand {
+        *reference = substitute_const(tcx, substs, *reference);
+        return;
+    }
     let Operand::Constant(constant) = operand else {
         return;
     };

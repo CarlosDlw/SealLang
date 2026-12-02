@@ -114,21 +114,7 @@ impl Checker<'_> {
         let Some(definition) = tcx.trait_def(trait_ref.trait_def) else {
             return tcx.empty_substs();
         };
-        let mut arguments = vec![trait_ref.self_ty];
-        arguments.extend(tcx.substs_args(trait_ref.args));
-        let substituted: Vec<TyId> = definition
-            .generics
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, parameter)| {
-                arguments
-                    .get(index)
-                    .copied()
-                    .unwrap_or_else(|| tcx.param_ty(parameter.param))
-            })
-            .collect();
-        tcx.substs(&substituted)
+        seal_ty::trait_ref_substs(tcx, &definition, trait_ref)
     }
 
     /// Substitutes an inherent constant's implementation parameters.

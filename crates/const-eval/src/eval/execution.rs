@@ -246,7 +246,22 @@ impl<'a> Interpreter<'a> {
     ) -> Result<ConstValue, EvalError> {
         match operand {
             Operand::Constant(constant) => self.constant_value(*constant, span),
-            Operand::Const(def) => self.read_const(*def, span),
+            // Evaluation runs on an instantiated body, where every reference
+            // names a definition; a projection that survived is reported by
+            // monomorphization before evaluation starts.
+            Operand::Const(seal_ty::ConstRef::Def { def, .. }) => self.read_const(*def, span),
+            Operand::Const(seal_ty::ConstRef::Projection { constant, .. }) => {
+                debug_assert!(
+                    false,
+                    "an associated constant projection is resolved before evaluation"
+                );
+                Err(self.error(
+                    EvalErrorKind::Internal(format!(
+                        "constant projection {constant:?} reached evaluation"
+                    )),
+                    span,
+                ))
+            }
             Operand::Copy(place) | Operand::Move(place) => {
                 let resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
                 self.read_place(&resolved, span)

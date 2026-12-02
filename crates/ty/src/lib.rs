@@ -41,7 +41,7 @@ mod unsize;
 pub use abi::{Abi, CallConv};
 pub use adt::{AdtDef, AdtKind, AdtRepr, FieldDef, VariantDef};
 pub use cast::{CastKind, NumericCastKind};
-pub use consts::{ConstRef, substitute_const_ref};
+pub use consts::{ConstRef, substitute_const_ref, trait_ref_substs};
 pub use ctxt::{ImplHead, TyCtxt, UnsizedTail};
 pub use display::TyDisplay;
 pub use ffi::{FfiPosition, NotFfiSafe, safety};

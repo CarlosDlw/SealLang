@@ -9,7 +9,7 @@
 
 use seal_def::DefId;
 
-use crate::{SubstsId, TraitRef, TyCtxt};
+use crate::{SubstsId, TraitDef, TraitRef, TyCtxt, TyId};
 
 /// A constant read, identified well enough to produce its value.
 ///
@@ -53,6 +53,31 @@ impl ConstRef {
             Self::Projection { constant, .. } => *constant,
         }
     }
+}
+
+/// Maps a declaration's parameters to what a trait reference supplies.
+///
+/// An associated constant of a trait is declared over `Self` followed by the
+/// trait's own parameters, and a trait reference supplies exactly that list: the
+/// self type first, then the trait's arguments. A parameter the reference does
+/// not supply keeps its own parameter type, which is the template form a
+/// partially applied reference still stands for.
+pub fn trait_ref_substs(tcx: &TyCtxt, declaration: &TraitDef, trait_ref: TraitRef) -> SubstsId {
+    let mut arguments = vec![trait_ref.self_ty];
+    arguments.extend(tcx.substs_args(trait_ref.args));
+    let substituted: Vec<TyId> = declaration
+        .generics
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            arguments
+                .get(index)
+                .copied()
+                .unwrap_or_else(|| tcx.param_ty(parameter.param))
+        })
+        .collect();
+    tcx.substs(&substituted)
 }
 
 /// Rewrites the type arguments of a constant reference.

@@ -198,6 +198,12 @@ impl<'a> TypeckView<'a> {
             .or_else(|| self.declarations.function_address(self.body, expr))
     }
 
+    fn assoc_const(&self, expr: HirExprId) -> Option<seal_ty::ConstRef> {
+        self.results
+            .assoc_const(self.body, expr)
+            .or_else(|| self.declarations.assoc_const(self.body, expr))
+    }
+
     fn coercion(&self, expr: HirExprId) -> Option<Coercion> {
         self.results
             .coercion(self.body, expr)
@@ -1159,22 +1165,30 @@ impl<'a> BodyLowering<'a> {
                 ..
             } => {
                 if let Some(dest) = dest {
-                    self.assign_operand(dest, Operand::Const(def), span);
+                    // A module-scope constant has no parameters of its own, so
+                    // its reference carries no arguments.
+                    let reference = seal_ty::ConstRef::Def {
+                        def,
+                        substs: self.hir.ty_ctxt().empty_substs(),
+                    };
+                    self.assign_operand(dest, Operand::Const(reference), span);
                 }
             }
-            // A read of an associated constant has no value to materialize yet;
-            // type checking rejects it, so a path that still reaches MIR is
-            // recovery from an earlier error.
+            // A read of an associated constant carries the reference type
+            // checking recorded: it names the definition, or the declaration
+            // and the trait reference that selects one. The value itself is
+            // produced once every projection is resolved.
             ExprKind::Path {
                 res: Res::AssocConst { .. },
                 ..
             } => {
-                debug_assert!(
-                    false,
-                    "an associated constant read must be rejected in type checking"
-                );
                 if let Some(dest) = dest {
-                    self.assign_constant(dest, Constant::Unit, span);
+                    let Some(reference) = self.typeck.assoc_const(expr) else {
+                        debug_assert!(false, "a resolved read records its reference");
+                        self.assign_constant(dest, Constant::Unit, span);
+                        return;
+                    };
+                    self.assign_operand(dest, Operand::Const(reference), span);
                 }
             }
             ExprKind::Path {
@@ -3370,7 +3384,13 @@ impl<'a> BodyLowering<'a> {
                 // path starts from a temporary that holds its value.
                 let span = self.hir.definitions().get(def).span;
                 let temp = self.new_temp(place.root_ty, span);
-                self.assign_operand(temp.clone(), Operand::Const(def), span);
+                // A place root always names a module-scope constant, which has
+                // no parameters of its own.
+                let reference = seal_ty::ConstRef::Def {
+                    def,
+                    substs: self.hir.ty_ctxt().empty_substs(),
+                };
+                self.assign_operand(temp.clone(), Operand::Const(reference), span);
                 (
                     temp.root,
                     Vec::with_capacity(place.projections.len()),

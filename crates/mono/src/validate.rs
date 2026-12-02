@@ -1085,10 +1085,13 @@ fn check_operand_global(
         Operand::Copy(place) | Operand::Move(place) => {
             check_place_global(program, constants, place)
         }
-        Operand::Const(def) => match constants.value(*def) {
+        Operand::Const(seal_ty::ConstRef::Def { def, .. }) => match constants.value(*def) {
             Some(value) => check_const_value(program, constants, value),
             None => Ok(()),
         },
+        // A projection that reaches this point is reported by the pass that
+        // resolves associated-constant instances, not here.
+        Operand::Const(seal_ty::ConstRef::Projection { .. }) => Ok(()),
         Operand::Constant(_) => Ok(()),
     }
 }

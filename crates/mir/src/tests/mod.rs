@@ -1,6 +1,7 @@
 //! MIR lowering tests.
 
 mod arrays;
+mod associated_consts;
 mod borrows;
 mod calls;
 mod casts;

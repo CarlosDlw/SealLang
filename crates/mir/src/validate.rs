@@ -1321,9 +1321,8 @@ fn operand_ty(hir: &Hir, body: &Body, operand: &Operand) -> Option<TyId> {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => Some(place_ty(hir, body, place)),
         Operand::Constant(constant) => constant_ty(hir.ty_ctxt(), &Operand::Constant(*constant)),
-        Operand::Const(def) => Some(
-            hir.body_of(*def)
-                .and_then(|body| body.ret)
+        Operand::Const(reference) => Some(
+            hir.const_ref_ty(*reference)
                 .unwrap_or_else(|| hir.ty_ctxt().error_ty()),
         ),
     }
