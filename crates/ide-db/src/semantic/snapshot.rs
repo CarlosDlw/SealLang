@@ -341,6 +341,7 @@ pub struct FileSemantics {
     fields: Vec<FieldFacts>,
     variants: Vec<VariantFacts>,
     calls: Vec<CallFacts>,
+    constants: Vec<ConstUseFacts>,
     locals: Vec<LocalFacts>,
     expressions: Vec<ExpressionFacts>,
     returns: Vec<ReturnFacts>,
@@ -370,6 +371,13 @@ impl FileSemantics {
         self.calls.iter().find(|fact| fact.range.contains(offset))
     }
 
+    /// Returns the associated-constant read whose name covers `offset`.
+    pub fn const_at(&self, offset: u32) -> Option<&ConstUseFacts> {
+        self.constants
+            .iter()
+            .find(|fact| fact.range.contains(offset))
+    }
+
     /// Returns every recorded method call.
     pub fn methods(&self) -> &[MethodFacts] {
         &self.methods
@@ -388,6 +396,11 @@ impl FileSemantics {
     /// Returns every recorded direct call.
     pub fn calls(&self) -> &[CallFacts] {
         &self.calls
+    }
+
+    /// Returns every recorded associated-constant read.
+    pub fn constants(&self) -> &[ConstUseFacts] {
+        &self.constants
     }
 
     /// Returns the local declaration or use whose range covers `offset`.
@@ -554,6 +567,21 @@ pub struct VariantFacts {
     pub target: DeclKey,
     /// The variant name.
     pub name: String,
+}
+
+/// One resolved read of an associated constant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstUseFacts {
+    /// The range of the constant name in the requested file.
+    pub range: TextRange,
+    /// The declaration that answers the read.
+    ///
+    /// The implementation's definition when it supplies the value, so hover can
+    /// show what the compiler evaluates; the trait's declaration otherwise,
+    /// which is what a required constant and an open parameter resolve to.
+    pub target: DeclKey,
+    /// The rendered type of the read.
+    pub ty: Option<String>,
 }
 
 /// One resolved field access.
@@ -881,6 +909,7 @@ fn member_kind(
         DefKind::Variant => Some(MemberKind::Variant),
         DefKind::TraitMethod => Some(MemberKind::TraitMethod),
         DefKind::AssocType => Some(MemberKind::AssocType),
+        DefKind::AssocConst => Some(MemberKind::AssocConst),
         DefKind::Function if impl_methods.contains(&def) => Some(MemberKind::ImplMethod),
         _ => None,
     }
@@ -1174,6 +1203,11 @@ fn item_members(
                 }
             }
         }
+        for constant in inherent_constants(hir, def) {
+            if let Some(facts) = member_facts(hir, results, constant, keys, None, interner) {
+                members.push(facts);
+            }
+        }
         for implementation in ctxt.trait_impls() {
             if adt_def_of(ctxt, implementation.trait_ref.self_ty) != Some(def) {
                 continue;
@@ -1206,6 +1240,14 @@ fn item_members(
                     members.push(facts);
                 }
             }
+            for (_, constant) in &implementation.assoc_consts {
+                if let Some(mut facts) = member_facts(hir, results, *constant, keys, None, interner)
+                {
+                    facts.effective_visibility =
+                        stronger_visibility(facts.effective_visibility, trait_visibility);
+                    members.push(facts);
+                }
+            }
             if let Some(trait_data) = ctxt.trait_def(implementation.trait_ref.trait_def) {
                 overridden.sort_unstable();
                 for method in &trait_data.methods {
@@ -1214,6 +1256,20 @@ fn item_members(
                     }
                     if let Some(mut facts) =
                         member_facts(hir, results, method.def, keys, None, interner)
+                    {
+                        facts.effective_visibility =
+                            stronger_visibility(facts.effective_visibility, trait_visibility);
+                        members.push(facts);
+                    }
+                }
+                // A constant the implementation omits is inherited from the
+                // trait's default, exactly like a default method.
+                for constant in &trait_data.assoc_consts {
+                    if implementation.assoc_const(constant.def).is_some() {
+                        continue;
+                    }
+                    if let Some(mut facts) =
+                        member_facts(hir, results, constant.def, keys, None, interner)
                     {
                         facts.effective_visibility =
                             stronger_visibility(facts.effective_visibility, trait_visibility);
@@ -1242,8 +1298,27 @@ fn item_members(
                 members.push(facts);
             }
         }
+        for constant in &trait_data.assoc_consts {
+            if let Some(facts) = member_facts(hir, results, constant.def, keys, None, interner) {
+                members.push(facts);
+            }
+        }
     }
     (members, traits, supertraits)
+}
+
+/// Returns the constants a type declares in its inherent impl blocks, in source
+/// order.
+///
+/// An inherent constant is registered with the type, so its parent is the type
+/// and not the block that holds it; a trait constant keeps the trait as its
+/// parent and is reached through the implementation instead.
+fn inherent_constants(hir: &Hir, type_def: DefId) -> Vec<DefId> {
+    hir.definitions()
+        .iter_enumerated()
+        .filter(|(_, data)| data.parent == Some(type_def) && data.kind == DefKind::AssocConst)
+        .map(|(def, _)| def)
+        .collect()
 }
 
 fn member_facts(
@@ -1279,7 +1354,15 @@ fn member_facts(
         effective_visibility: data.visibility,
         deprecation: deprecation_facts(data.deprecated, interner),
         cfg: data.cfg.map(|cfg| hir_display_name(interner, cfg)),
-        ty: ty.map(|ty| display(interner, hir.ty_ctxt(), ty)),
+        ty: match ty {
+            Some(ty) => Some(display(interner, hir.ty_ctxt(), ty)),
+            // A constant carries its declared type, which comes from the body
+            // of a definition or from the trait record of a declaration.
+            None if data.kind == DefKind::AssocConst => {
+                item_type(hir, def, interner, hir.ty_ctxt())
+            }
+            None => None,
+        },
         signature,
         callable,
         params: member_params(hir, results, def, interner),
@@ -1399,6 +1482,16 @@ fn item_type(hir: &Hir, def: DefId, interner: &Interner, ctxt: &TyCtxt) -> Optio
             .and_then(|body| body.ret)
             .map(|ty| display(interner, ctxt, ty));
     }
+    if data.kind == DefKind::AssocConst {
+        // A required declaration has no body, so the declared type lives in the
+        // trait record and nowhere else. An implementation always writes the
+        // value, and its body already carries the type it was declared with.
+        let declared = hir
+            .body_of(def)
+            .and_then(|body| body.ret)
+            .or_else(|| ctxt.assoc_const_def(def).map(|constant| constant.ty));
+        return declared.map(|ty| display(interner, ctxt, ty));
+    }
     if data.kind == DefKind::Field {
         let parent = data.parent.and_then(|parent| hir.adt(parent))?;
         let adt = ctxt.adt(parent);
@@ -1450,11 +1543,11 @@ fn semantic_signature(
     let generic_suffix = generic_suffix(hir, def, interner);
     if matches!(
         kind,
-        DefKind::Const | DefKind::Static | DefKind::ExternStatic
+        DefKind::Const | DefKind::Static | DefKind::ExternStatic | DefKind::AssocConst
     ) {
         let ty = item_type(hir, def, interner, ctxt).unwrap_or_else(|| "<error>".to_owned());
         let keyword = match kind {
-            DefKind::Const => "const",
+            DefKind::Const | DefKind::AssocConst => "const",
             DefKind::Static if data.mutable => "static mut",
             _ => "static",
         };
@@ -1643,7 +1736,7 @@ fn signature_prefix(hir: &Hir, def: DefId, kind: DefKind) -> String {
     if data.visibility != Visibility::Private
         && !matches!(
             kind,
-            DefKind::Impl | DefKind::TraitMethod | DefKind::AssocType
+            DefKind::Impl | DefKind::TraitMethod | DefKind::AssocType | DefKind::AssocConst
         )
     {
         prefix.push_str(data.visibility.as_str());
@@ -1773,6 +1866,7 @@ fn build_file(
     let mut fields = Vec::new();
     let mut variants = Vec::new();
     let mut calls = Vec::new();
+    let mut constants = Vec::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
         if files.get(data.span.file()) != file {
             continue;
@@ -1936,6 +2030,36 @@ fn build_file(
                         name,
                     });
                 }
+                ExprKind::Path {
+                    res: Res::AssocConst { .. },
+                    ..
+                } => {
+                    // The read resolves to the implementation that answers it,
+                    // or to the trait's declaration when the implementation
+                    // inherits the default. Hover then shows the value the
+                    // compiler would produce, and the declaration when the
+                    // self type is not concrete yet.
+                    let Some(reference) = results.assoc_const(body, expr_id) else {
+                        continue;
+                    };
+                    let definition = match reference {
+                        seal_ty::ConstRef::Def { def, .. } => def,
+                        seal_ty::ConstRef::Projection { constant, .. } => hir
+                            .const_instance(reference)
+                            .map_or(constant, |instance| instance.def),
+                    };
+                    let Some(&target) = keys.get(&definition) else {
+                        continue;
+                    };
+                    let name = hir_display_name(interner, hir.definitions().get(definition).name);
+                    constants.push(ConstUseFacts {
+                        range: name_range(expr.span, &name),
+                        target,
+                        ty: results
+                            .expr_ty(body, expr_id)
+                            .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty)),
+                    });
+                }
                 ExprKind::Call { callee, args } => {
                     let callee_expr = body.expr(*callee);
                     let ExprKind::Path {
@@ -1995,6 +2119,7 @@ fn build_file(
             }
         }
     }
+    constants.sort_by_key(|fact| (fact.range.start, fact.range.end));
     let mut expansions = Vec::new();
     for record in hir.expansions() {
         if files.get(record.call_path.file()) != file {
@@ -2037,6 +2162,7 @@ fn build_file(
         fields,
         variants,
         calls,
+        constants,
         locals,
         expressions,
         returns,

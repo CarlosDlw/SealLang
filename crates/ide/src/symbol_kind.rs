@@ -33,6 +33,7 @@ impl From<seal_ide_db::DefKind> for SymbolKind {
             | seal_ide_db::DefKind::ExternFunction
             | seal_ide_db::DefKind::TraitMethod => Self::Function,
             seal_ide_db::DefKind::Const
+            | seal_ide_db::DefKind::AssocConst
             | seal_ide_db::DefKind::Static
             | seal_ide_db::DefKind::ExternStatic => Self::Constant,
             seal_ide_db::DefKind::Struct | seal_ide_db::DefKind::Union => Self::Struct,

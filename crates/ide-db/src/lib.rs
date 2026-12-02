@@ -94,12 +94,12 @@ pub use seal_def::{DefKind, Deprecation, Visibility};
 pub use seal_hir::ModulePath;
 pub use seal_version::Edition;
 pub use semantic::{
-    CallExpansionFacts, CallFacts, DeclKey, DeclKind, Declaration, DeprecationFacts, Dispatch,
-    ExpansionFacts, Export, ExpressionCategory, ExpressionFacts, FieldFacts, FileBodyDiagnostics,
-    FileImports, FileSemantics, GenericArgumentFacts, HeaderDiagnostics, HeaderFacts, Import,
-    Imported, ItemFacts, ItemKey, LayoutFacts, LocalBindingMode, LocalCaptureStorage, LocalFacts,
-    LocalKind, LocatedDiagnostic, MemberFacts, MemberKind, MemberParamFacts, MethodFacts,
-    ModuleFacts, ModuleRef, ModuleScope, Namespace, Origin, PackageSemantics, ParameterBrackets,
-    RenderedSignature, ReturnFacts, ReturnKind, SemanticCache, SemanticCacheStats,
-    SemanticSnapshot, SignatureFacts, SignatureParameterFacts, VariantFacts,
+    CallExpansionFacts, CallFacts, ConstUseFacts, DeclKey, DeclKind, Declaration, DeprecationFacts,
+    Dispatch, ExpansionFacts, Export, ExpressionCategory, ExpressionFacts, FieldFacts,
+    FileBodyDiagnostics, FileImports, FileSemantics, GenericArgumentFacts, HeaderDiagnostics,
+    HeaderFacts, Import, Imported, ItemFacts, ItemKey, LayoutFacts, LocalBindingMode,
+    LocalCaptureStorage, LocalFacts, LocalKind, LocatedDiagnostic, MemberFacts, MemberKind,
+    MemberParamFacts, MethodFacts, ModuleFacts, ModuleRef, ModuleScope, Namespace, Origin,
+    PackageSemantics, ParameterBrackets, RenderedSignature, ReturnFacts, ReturnKind, SemanticCache,
+    SemanticCacheStats, SemanticSnapshot, SignatureFacts, SignatureParameterFacts, VariantFacts,
 };

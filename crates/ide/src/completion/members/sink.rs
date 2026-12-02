@@ -210,6 +210,41 @@ impl<F: FnMut(Candidate)> MemberSink for CompletionSink<'_, F> {
         self.push_candidate(with_separator(candidate, &member.name, missing_separator));
     }
 
+    fn associated_const(
+        &mut self,
+        member: &MemberFacts,
+        owner: &str,
+        map: &Substitutions,
+        missing_separator: bool,
+    ) {
+        if !member_visible(self.db, self.file, member) {
+            return;
+        }
+        if !self.accept(&member.name, CompletionKind::Constant) {
+            return;
+        }
+        let detail = member
+            .signature
+            .as_deref()
+            .map(|signature| substitute_text(signature, map, &member.generics))
+            .unwrap_or_else(|| format!("const {}", member.name));
+        let candidate = Candidate::new(
+            member.name.clone(),
+            CompletionKind::Constant,
+            Bucket::Associated,
+            origin_of_file(self.db, self.file, member.key.file),
+        )
+        .with_key(member.key)
+        .with_detail(detail)
+        .with_label_detail(CompletionLabelDetail {
+            detail: None,
+            description: Some(format!("associated constant of {owner}")),
+        })
+        .with_scope(format!("member:{owner}:{}:associated-const", member.name))
+        .with_deprecated(member.deprecation.is_some());
+        self.push_candidate(with_separator(candidate, &member.name, missing_separator));
+    }
+
     fn variant(&mut self, member: &MemberFacts, owner: &str, missing_separator: bool) {
         if !member_visible(self.db, self.file, member) {
             return;

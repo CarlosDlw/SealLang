@@ -1164,6 +1164,206 @@ mod tests {
         assert!(assoc.headline.contains("Draw::Output"), "{assoc:?}");
     }
 
+    const ASSOC_CONST_APP: &str = "module app;\n\
+        /// A bound.\n\
+        public trait Limit {\n\
+            /// The largest value.\n\
+            const MAX: i32;\n\
+            /// The smallest value.\n\
+            const MIN: i32 = 0;\n\
+        }\n\
+        public struct Counter { public hits: i32 }\n\
+        impl Limit for Counter { const MAX: i32 = 42; }\n\
+        impl Counter {\n\
+            const SIZE: usize = 7;\n\
+            @deprecated(since: \"0.2.0\", note: \"use SIZE\")\n\
+            const OLD: i32 = 1;\n\
+        }\n\
+        func read<T: Limit>() -> i32 { T::MAX + T::MIN }\n\
+        func main() -> i32 { Counter::MAX + Counter::SIZE as i32 }\n";
+
+    fn assoc_const_host() -> (AnalysisHost, FileId) {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let app = open(&mut host, &path("/ws/assoc_consts.sl"), ASSOC_CONST_APP, 1);
+        host.set_project(project(&[app]))
+            .expect("the project is valid");
+        (host, app)
+    }
+
+    #[test]
+    fn hover_describes_associated_constants_and_their_values() {
+        let (host, app) = assoc_const_host();
+        let required = hover_at(&host, app, ASSOC_CONST_APP, "MAX: i32;");
+        assert_eq!(required.kind, HoverKind::AssociatedConst, "{required:?}");
+        assert_eq!(
+            required
+                .signature
+                .as_ref()
+                .map(|signature| signature.text.as_str()),
+            Some("const MAX: i32"),
+            "{required:?}"
+        );
+        assert!(
+            required
+                .docs
+                .as_ref()
+                .is_some_and(|docs| docs.markdown.contains("largest value")),
+            "{required:?}"
+        );
+        assert!(
+            !has_value(&required),
+            "a required declaration has no value: {required:?}"
+        );
+
+        let default = hover_at(&host, app, ASSOC_CONST_APP, "MIN: i32 = 0");
+        assert_eq!(default.kind, HoverKind::AssociatedConst, "{default:?}");
+        assert!(
+            default
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(value) if value == "0")),
+            "{default:?}"
+        );
+        assert!(
+            !default
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Initializer(_))),
+            "the value replaces the expression: {default:?}"
+        );
+
+        let defined = hover_at(&host, app, ASSOC_CONST_APP, "MAX: i32 = 42");
+        assert_eq!(defined.kind, HoverKind::AssociatedConst, "{defined:?}");
+        assert!(
+            defined
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(value) if value == "42")),
+            "{defined:?}"
+        );
+
+        let inherent = hover_at(&host, app, ASSOC_CONST_APP, "SIZE: usize");
+        assert_eq!(inherent.kind, HoverKind::AssociatedConst, "{inherent:?}");
+        assert!(
+            inherent
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(value) if value == "7")),
+            "{inherent:?}"
+        );
+
+        let deprecated = hover_at(&host, app, ASSOC_CONST_APP, "OLD: i32");
+        assert!(
+            deprecated
+                .facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Deprecated(_))),
+            "{deprecated:?}"
+        );
+    }
+
+    #[test]
+    fn hover_resolves_a_constant_read_to_the_implementation_that_answers_it() {
+        let (host, app) = assoc_const_host();
+        let read = hover_at(&host, app, ASSOC_CONST_APP, "MAX + Counter::SIZE");
+        assert_eq!(read.kind, HoverKind::AssociatedConst, "{read:?}");
+        assert!(
+            read.headline.contains("Counter::MAX"),
+            "the read names the answering definition: {read:?}"
+        );
+        assert!(
+            read.facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Value(value) if value == "42")),
+            "{read:?}"
+        );
+
+        // A read through a parameter selects nothing, so it keeps the
+        // declaration and never fabricates a value.
+        let generic = hover_at(&host, app, ASSOC_CONST_APP, "MAX + T::MIN");
+        assert_eq!(generic.kind, HoverKind::AssociatedConst, "{generic:?}");
+        assert!(generic.headline.contains("Limit::MAX"), "{generic:?}");
+        assert!(
+            !has_value(&generic),
+            "a projection over a parameter has no value: {generic:?}"
+        );
+    }
+
+    #[test]
+    fn hover_lists_associated_constants_of_traits_and_implementations() {
+        let (host, app) = assoc_const_host();
+        let trait_section = hover_at(&host, app, ASSOC_CONST_APP, "Limit")
+            .sections
+            .into_iter()
+            .find(|section| section.title == crate::SectionTitle::AssociatedConstants)
+            .expect("the trait lists its constants");
+        let names: Vec<&str> = trait_section
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert!(names.iter().any(|label| label.contains("MAX")), "{names:?}");
+        assert!(names.iter().any(|label| label.contains("MIN")), "{names:?}");
+
+        let impl_section = hover_at(&host, app, ASSOC_CONST_APP, "Counter")
+            .sections
+            .into_iter()
+            .find(|section| section.title == crate::SectionTitle::AssociatedConstants)
+            .expect("the type lists its constants");
+        let labels: Vec<&str> = impl_section
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert!(
+            labels.iter().any(|label| label.contains("MAX")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("SIZE")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("MIN")),
+            "the inherited default is a member too: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn a_read_defines_the_declaration_it_names() {
+        let (host, app) = assoc_const_host();
+        let answered = hover_at(&host, app, ASSOC_CONST_APP, "MAX + Counter::SIZE");
+        let target = answered
+            .actions
+            .iter()
+            .find(|action| action.kind == crate::HoverActionKind::Definition)
+            .expect("the read has a definition action");
+        assert_eq!(
+            target.range.start,
+            offset(ASSOC_CONST_APP, "MAX: i32 = 42"),
+            "the implementation answers the read"
+        );
+
+        let declared = hover_at(&host, app, ASSOC_CONST_APP, "MAX + T::MIN");
+        let target = declared
+            .actions
+            .iter()
+            .find(|action| action.kind == crate::HoverActionKind::Definition)
+            .expect("the open read has a definition action");
+        assert_eq!(
+            target.range.start,
+            offset(ASSOC_CONST_APP, "MAX: i32;"),
+            "an open read names the declaration"
+        );
+    }
+
+    fn has_value(hover: &crate::Hover) -> bool {
+        hover
+            .facts
+            .iter()
+            .any(|fact| matches!(fact, crate::HoverFact::Value(_)))
+    }
+
     #[test]
     fn hover_describes_modules_and_lists_only_public_items() {
         let (host, app, _) = hover_fixture();

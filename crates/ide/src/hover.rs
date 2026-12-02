@@ -117,6 +117,8 @@ pub enum HoverKind {
     Variant,
     /// An associated type.
     AssociatedType,
+    /// A constant declared by a trait or an implementation.
+    AssociatedConst,
     /// A constant.
     Const,
     /// A static.
@@ -162,6 +164,7 @@ impl HoverKind {
             Self::Field => "field",
             Self::Variant => "variant",
             Self::AssociatedType => "associated type",
+            Self::AssociatedConst => "associated constant",
             Self::Const => "constant",
             Self::Static => "static",
             Self::Module => "module",
@@ -362,6 +365,8 @@ pub enum SectionTitle {
     TraitImplementations,
     /// Associated types of a trait or implementation.
     AssociatedTypes,
+    /// Associated constants of a trait or implementation.
+    AssociatedConstants,
     /// Macro rules in declaration order.
     Rules,
 }
@@ -378,6 +383,7 @@ impl SectionTitle {
             Self::DefaultMethods => "Default methods",
             Self::TraitImplementations => "Trait implementations",
             Self::AssociatedTypes => "Associated types",
+            Self::AssociatedConstants => "Associated constants",
             Self::Rules => "Rules",
         }
     }
@@ -1037,7 +1043,8 @@ fn package_index_is_primary(project: &Project, package: &seal_ide_db::Package) -
 fn kind_of(kind: seal_ide_db::DefKind) -> HoverKind {
     match kind {
         seal_ide_db::DefKind::Function => HoverKind::Function,
-        seal_ide_db::DefKind::Const | seal_ide_db::DefKind::AssocConst => HoverKind::Const,
+        seal_ide_db::DefKind::Const => HoverKind::Const,
+        seal_ide_db::DefKind::AssocConst => HoverKind::AssociatedConst,
         seal_ide_db::DefKind::Static => HoverKind::Static,
         seal_ide_db::DefKind::ExternFunction => HoverKind::Function,
         seal_ide_db::DefKind::ExternStatic => HoverKind::Static,

@@ -1318,8 +1318,12 @@ impl Hir {
     /// trait's default body answers, already declared with `[Self, args...]` as
     /// its parameters, which the trait reference supplies verbatim.
     ///
-    /// Returns `None` when no implementation matches or the implementation does
-    /// not determine its own arguments; coherence rejects both before this pass.
+    /// Returns `None` when the reference is still open over a parameter, when no
+    /// implementation matches, or when the implementation does not determine its
+    /// own arguments. Coherence rejects the last two before this pass, and a
+    /// reader whose self type is a parameter is a reader whose body is not yet
+    /// instantiated: it selects an implementation once the parameter is
+    /// substituted.
     pub fn const_instance(&self, reference: seal_ty::ConstRef) -> Option<Instance> {
         let tcx = self.ty_ctxt();
         match reference {
@@ -1328,6 +1332,18 @@ impl Hir {
                 constant,
                 trait_ref,
             } => {
+                // A read through an open parameter selects nothing yet: the
+                // parameter becomes a type only when its body is instantiated,
+                // and matching an implementation against a parameter would
+                // answer with an arbitrary implementation of the trait.
+                if tcx.contains_param(trait_ref.self_ty)
+                    || tcx
+                        .substs_args(trait_ref.args)
+                        .into_iter()
+                        .any(|argument| tcx.contains_param(argument))
+                {
+                    return None;
+                }
                 let definition = tcx.trait_def(trait_ref.trait_def)?;
                 let (implementation, impl_arguments) = self.select_trait_impl(trait_ref)?;
                 match implementation.assoc_const(constant) {

@@ -906,6 +906,57 @@ func main() {
 }
 
 #[test]
+fn associated_constants_complete_after_a_type_path() {
+    let result = at(r#"public trait Limit {
+  const MAX: i32;
+  const MIN: i32 = 0;
+}
+public struct Counter { hits: i32 }
+impl Limit for Counter {
+  const MAX: i32 = 42;
+}
+impl Counter {
+  const SIZE: usize = 7;
+}
+func main() -> i32 {
+  Counter::<|>
+}
+"#);
+    assert_eq!(find(&result, "MAX").kind, CompletionKind::Constant);
+    assert_eq!(find(&result, "SIZE").kind, CompletionKind::Constant);
+    assert_eq!(find(&result, "MIN").kind, CompletionKind::Constant);
+}
+
+#[test]
+fn associated_constants_complete_after_a_qualified_trait_path() {
+    let result = at(r#"trait Limit {
+  const MAX: i32;
+}
+struct Counter { hits: i32 }
+impl Limit for Counter {
+  const MAX: i32 = 5;
+}
+func main() -> i32 {
+  <Counter as Limit>::<|>
+}
+"#);
+    assert_eq!(find(&result, "MAX").kind, CompletionKind::Constant);
+}
+
+#[test]
+fn associated_constants_complete_after_self_inside_an_implementation() {
+    let result = at(r#"struct Counter { hits: i32 }
+impl Counter {
+  const SIZE: usize = 7;
+  func size() -> usize { Self::<|> }
+}
+"#);
+    let item = find(&result, "SIZE");
+    assert_eq!(item.kind, CompletionKind::Constant);
+    assert_eq!(find(&result, "size").kind, CompletionKind::Function);
+}
+
+#[test]
 fn a_struct_literal_offers_only_fields_not_already_written() {
     let empty = at(r#"struct Point {
   x: i32,

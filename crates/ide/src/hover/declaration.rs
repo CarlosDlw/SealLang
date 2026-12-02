@@ -699,7 +699,11 @@ fn build_found(
     }
     if !matches!(
         kind,
-        HoverKind::Method | HoverKind::TraitMethod | HoverKind::AssociatedType | HoverKind::Impl
+        HoverKind::Method
+            | HoverKind::TraitMethod
+            | HoverKind::AssociatedType
+            | HoverKind::AssociatedConst
+            | HoverKind::Impl
     ) {
         hover.facts.push(HoverFact::Visibility(visibility));
     }
@@ -727,8 +731,10 @@ fn build_found(
         apply_macro_rules(&mut hover, rules);
     }
     add_declaration_actions(&mut hover, key, kind, file, selection_span);
-    if matches!(kind, HoverKind::Const | HoverKind::Static)
-        && !mutable
+    if matches!(
+        kind,
+        HoverKind::Const | HoverKind::Static | HoverKind::AssociatedConst
+    ) && !mutable
         && let Some(value) = db.declaration_value(file, key)
     {
         hover
@@ -1024,12 +1030,14 @@ fn apply_semantics(db: &RootDatabase, hover: &mut Hover, facts: &ItemFacts) {
     let mut required = Vec::new();
     let mut defaults = Vec::new();
     let mut assoc = Vec::new();
+    let mut assoc_consts = Vec::new();
     let mut hidden_fields = 0;
     let mut hidden_variants = 0;
     let mut hidden_methods = 0;
     let mut hidden_required = 0;
     let mut hidden_defaults = 0;
     let mut hidden_assoc = 0;
+    let mut hidden_assoc_consts = 0;
     for member in &facts.members {
         let entry = HoverEntry {
             label: member_label(member),
@@ -1063,6 +1071,10 @@ fn apply_semantics(db: &RootDatabase, hover: &mut Hover, facts: &ItemFacts) {
             MemberKind::TraitMethod | MemberKind::ImplMethod => hidden_methods += 1,
             MemberKind::AssocType if assoc.len() < MAX_MEMBER_ITEMS => assoc.push(entry),
             MemberKind::AssocType => hidden_assoc += 1,
+            MemberKind::AssocConst if assoc_consts.len() < MAX_MEMBER_ITEMS => {
+                assoc_consts.push(entry);
+            }
+            MemberKind::AssocConst => hidden_assoc_consts += 1,
         }
     }
     push_section(hover, SectionTitle::Fields, fields, hidden_fields);
@@ -1081,6 +1093,12 @@ fn apply_semantics(db: &RootDatabase, hover: &mut Hover, facts: &ItemFacts) {
         hidden_defaults,
     );
     push_section(hover, SectionTitle::AssociatedTypes, assoc, hidden_assoc);
+    push_section(
+        hover,
+        SectionTitle::AssociatedConstants,
+        assoc_consts,
+        hidden_assoc_consts,
+    );
     if let Some(expanded) = &facts.expanded_from {
         hover.facts.push(HoverFact::ExpandedFrom(ExpansionFact {
             macro_name: expanded.macro_name.clone(),
@@ -1270,6 +1288,7 @@ fn member_hover_kind(kind: MemberKind) -> HoverKind {
         MemberKind::Variant => HoverKind::Variant,
         MemberKind::TraitMethod => HoverKind::TraitMethod,
         MemberKind::AssocType => HoverKind::AssociatedType,
+        MemberKind::AssocConst => HoverKind::AssociatedConst,
         MemberKind::ImplMethod => HoverKind::Method,
     }
 }
@@ -1375,6 +1394,9 @@ pub(crate) fn semantic_member_hover(
     if let Some(variant) = snapshot.file.variant_at(offset) {
         return hover_at_key(db, workspace, vfs, variant.target, variant.range);
     }
+    if let Some(constant) = snapshot.file.const_at(offset) {
+        return constant_use_hover(db, workspace, vfs, constant);
+    }
     if let Some(call) = snapshot.file.call_at(offset) {
         let mut hover = hover_at_key(db, workspace, vfs, call.target, call.range)?;
         if !call.substitutions.is_empty() {
@@ -1396,6 +1418,25 @@ pub(crate) fn semantic_member_hover(
         return Some(hover);
     }
     None
+}
+
+/// Builds hover for one read of an associated constant.
+///
+/// The read resolves to the implementation that answers it, so the declaration
+/// hover already carries the value when one exists, and the trait's declaration
+/// when the read is still open over a parameter.
+fn constant_use_hover(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    constant: &seal_ide_db::ConstUseFacts,
+) -> Option<Hover> {
+    let mut hover = hover_at_key(db, workspace, vfs, constant.target, constant.range)?;
+    if let Some(ty) = &constant.ty {
+        set_fact(&mut hover, HoverFact::Type(ty.clone()));
+    }
+    hover.facts.sort_by_key(fact_rank);
+    Some(hover)
 }
 
 fn synthetic_method_hover(method: &seal_ide_db::MethodFacts) -> Hover {
@@ -1556,6 +1597,7 @@ fn member_kind(kind: DefKind) -> Option<MemberKind> {
     match kind {
         DefKind::TraitMethod => Some(MemberKind::TraitMethod),
         DefKind::AssocType => Some(MemberKind::AssocType),
+        DefKind::AssocConst => Some(MemberKind::AssocConst),
         DefKind::Function => Some(MemberKind::ImplMethod),
         _ => None,
     }
@@ -1590,6 +1632,7 @@ fn def_kind(kind: MemberKind) -> DefKind {
         MemberKind::Variant => DefKind::Variant,
         MemberKind::TraitMethod => DefKind::TraitMethod,
         MemberKind::AssocType => DefKind::AssocType,
+        MemberKind::AssocConst => DefKind::AssocConst,
         MemberKind::ImplMethod => DefKind::Function,
     }
 }
@@ -1690,6 +1733,10 @@ fn nested_owner(db: &RootDatabase, ast: &Ast, text: &str, item: &Item) -> Option
                         .assoc_types
                         .iter()
                         .any(|id| std::ptr::eq(ast.item(*id), item))
+                    || trait_decl
+                        .assoc_consts
+                        .iter()
+                        .any(|id| std::ptr::eq(ast.item(*id), item))
                 {
                     return Some(db.symbol_name(trait_decl.name).to_owned());
                 }
@@ -1701,6 +1748,10 @@ fn nested_owner(db: &RootDatabase, ast: &Ast, text: &str, item: &Item) -> Option
                     .any(|id| std::ptr::eq(ast.item(*id), item))
                     || implementation
                         .assoc_types
+                        .iter()
+                        .any(|id| std::ptr::eq(ast.item(*id), item))
+                    || implementation
+                        .assoc_consts
                         .iter()
                         .any(|id| std::ptr::eq(ast.item(*id), item))
                 {
@@ -1848,8 +1899,12 @@ pub(crate) fn item_signature(db: &RootDatabase, parse: &Parse, text: &str, item:
             });
             slice(text, item.span.lo().to_u32(), end)
         }
-        ItemKind::AssocTypeDecl(_) | ItemKind::AssocConst(_) => {
-            slice(text, item.span.lo().to_u32(), item.span.hi().to_u32())
+        ItemKind::AssocTypeDecl(_) => slice(text, item.span.lo().to_u32(), item.span.hi().to_u32()),
+        // A constant's declaration ends at its type: the initializer is a
+        // separate fact, and the value replaces it when evaluation succeeds.
+        ItemKind::AssocConst(constant) => {
+            let end = parse.ast.ty(constant.ty).span.hi().to_u32();
+            slice(text, item.span.lo().to_u32(), end)
         }
         ItemKind::ExternFunc(function) => slice(
             text,
@@ -1875,6 +1930,7 @@ fn allows_visibility(kind: &ItemKind) -> bool {
         ItemKind::Impl(_)
             | ItemKind::TraitMethod(_)
             | ItemKind::AssocTypeDecl(_)
+            | ItemKind::AssocConst(_)
             | ItemKind::ExternFunc(_)
             | ItemKind::ExternStatic(_)
             | ItemKind::ExternBlock(_)
@@ -1904,6 +1960,7 @@ fn variant_signature(text: &str, variant: &VariantDecl) -> String {
 fn item_type(parse: &Parse, text: &str, item: &Item) -> Option<String> {
     let ty = match &item.kind {
         ItemKind::Const(constant) => constant.ty,
+        ItemKind::AssocConst(constant) => constant.ty,
         ItemKind::Static(stat) => stat.ty,
         ItemKind::ExternStatic(stat) => stat.ty,
         _ => return None,

@@ -8,13 +8,15 @@
 
 use std::sync::Arc;
 
-use seal_const_eval::{ConstValue, evaluate_def};
+use seal_const_eval::{ConstProgram, ConstValue, evaluate_def, evaluate_instances};
 use seal_def::{DefId, DefKind};
 use seal_diagnostics::{DiagCtxt, Level};
 use seal_hir::{ExprKind, Hir, lower_package_headers};
 use seal_span::{SourceMap, Span};
 use seal_symbol::Interner;
-use seal_ty::{CAbiProperties, FloatTy, IntTy, RefKind, TraitRef, TyCtxt, TyKind, UintTy};
+use seal_ty::{
+    CAbiProperties, FloatTy, Instance, IntTy, RefKind, TraitRef, TyCtxt, TyKind, UintTy,
+};
 
 use super::Prepared;
 use super::declaration::DeclKey;
@@ -26,7 +28,8 @@ const MAX_ITEMS: usize = 8;
 /// The largest aggregate nesting depth rendered.
 const MAX_DEPTH: u8 = 4;
 
-/// Evaluates the value named by `key`, when it is a `const` or `static`.
+/// Evaluates the value named by `key`, when it is a `const`, `static`, or an
+/// associated constant whose initializer does not depend on an open parameter.
 pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) -> Option<String> {
     let Prepared {
         plan, asts, files, ..
@@ -45,12 +48,11 @@ pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) ->
     let def = keys
         .iter()
         .find_map(|(def, candidate)| (*candidate == *key).then_some(*def))?;
-    if !matches!(
-        hir.definitions().get(def).kind,
-        DefKind::Const | DefKind::Static
-    ) {
-        return None;
-    }
+    let instance = match hir.definitions().get(def).kind {
+        DefKind::Const | DefKind::Static => None,
+        DefKind::AssocConst => Some(constant_instance(&hir, def)?),
+        _ => return None,
+    };
     let body = hir.body_id_of(def)?;
     let target = {
         let body = hir.body(body);
@@ -67,7 +69,10 @@ pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) ->
     // never reads or reject the value because of an unrelated body.
     let mut bodies = Vec::new();
     for (def, data) in hir.definitions().iter_enumerated() {
-        let value_item = matches!(data.kind, DefKind::Const | DefKind::Static);
+        let value_item = matches!(
+            data.kind,
+            DefKind::Const | DefKind::Static | DefKind::AssocConst
+        );
         let constant_function = hir.body_of(def).is_some_and(|body| body.is_const);
         if !value_item && !constant_function {
             continue;
@@ -111,12 +116,62 @@ pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) ->
     seal_mir::elaborate_drops(&hir, &mut mir).ok()?;
     mir.validate_with(&hir).ok()?;
 
-    let program = evaluate_def(&hir, &mir, &dcx, db.symbols().as_ref(), POINTER_WIDTH, def);
+    let program = match instance {
+        Some(instance) => evaluate_instances(
+            &hir,
+            &mir,
+            &dcx,
+            db.symbols().as_ref(),
+            POINTER_WIDTH,
+            ConstProgram::default(),
+            &[instance],
+        ),
+        None => evaluate_def(&hir, &mir, &dcx, db.symbols().as_ref(), POINTER_WIDTH, def),
+    };
     if has_errors(&recorder.take(), target) {
         return None;
     }
-    let value = program.value(def)?;
+    let value = match instance {
+        Some(instance) => program.instance_value(instance)?,
+        None => program.value(def)?,
+    };
     Some(render(&hir, db.symbols().as_ref(), value))
+}
+
+/// Returns the instance whose initializer produces the constant named by `def`.
+///
+/// An implementation constant is evaluated with the arguments of the
+/// implementation that owns it. An implementation with generic parameters has
+/// no such arguments at its declaration, and a trait's declaration has none
+/// either: its value depends on the `Self` type the reader chooses. Both return
+/// `None`, so hover shows the declaration instead of a value that would be a
+/// guess. A trait *default* is still evaluated, because a body that mentions no
+/// parameter produces the same value for every implementation: the evaluator
+/// itself fails when the body does mention one, and the caller then shows no
+/// value.
+fn constant_instance(hir: &Hir, def: DefId) -> Option<Instance> {
+    let ctxt = hir.ty_ctxt();
+    if hir
+        .definitions()
+        .get(def)
+        .parent
+        .is_some_and(|parent| hir.trait_definition(parent).is_some())
+    {
+        hir.body_of(def)?;
+        return Some(Instance::new(def, ctxt.empty_substs()));
+    }
+    // An implementation constant is declared inside a block, which the
+    // parameter record of the constant names as its parent. A trait constant
+    // is registered with the trait instead, so only an implementation reaches
+    // this point.
+    let owner = hir.generics(def)?.parent?;
+    if !hir
+        .generics(owner)
+        .is_some_and(|generics| generics.params.is_empty())
+    {
+        return None;
+    }
+    Some(Instance::new(def, ctxt.empty_substs()))
 }
 
 fn has_errors(diagnostics: &[seal_diagnostics::Diagnostic], target: Span) -> bool {

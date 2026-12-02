@@ -555,6 +555,60 @@ fn a_definition_the_trait_does_not_declare_is_reported() {
     assert_invariants(&fixture, &hir);
 }
 
+#[test]
+fn a_concrete_projection_selects_the_implementation_that_answers_it() {
+    let (fixture, hir) = lower_clean(&format!("{LIMIT} func main() -> i32 {{ Counter::MAX }}"));
+    let counter = type_named(&fixture, &hir, "Counter");
+    let max = const_named(&fixture, &hir, counter, "MAX");
+    let (_, body) = function(&fixture, &hir, "main");
+    let Res::AssocConst {
+        constant,
+        trait_ref,
+        ..
+    } = path_res(body, tail(body))
+    else {
+        panic!("expected an associated constant read");
+    };
+    let reference = seal_ty::ConstRef::Projection {
+        constant,
+        trait_ref: trait_ref.expect("the read goes through the trait"),
+    };
+    let instance = hir
+        .const_instance(reference)
+        .expect("the implementation answers the read");
+    assert_eq!(
+        instance.def, max,
+        "the implementation defines the constant it answers with"
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_open_projection_over_a_parameter_selects_no_implementation() {
+    let (fixture, hir) = lower_clean(&format!(
+        "{LIMIT} func read<T: Limit>() -> i32 {{ T::MAX }}"
+    ));
+    let (_, body) = function(&fixture, &hir, "read");
+    let Res::AssocConst {
+        constant,
+        trait_ref,
+        ..
+    } = path_res(body, tail(body))
+    else {
+        panic!("expected an associated constant read");
+    };
+    let reference = seal_ty::ConstRef::Projection {
+        constant,
+        trait_ref: trait_ref.expect("the read goes through the trait"),
+    };
+    assert_eq!(
+        hir.const_instance(reference),
+        None,
+        "an open parameter has no implementation to answer the read"
+    );
+    assert_invariants(&fixture, &hir);
+}
+
 fn adt_def(hir: &crate::Hir, ty: seal_ty::TyId) -> DefId {
     match hir.ty_ctxt().kind(ty) {
         TyKind::Adt { adt, .. } => hir.ty_ctxt().adt(adt).def,

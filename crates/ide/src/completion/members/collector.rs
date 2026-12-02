@@ -59,6 +59,15 @@ pub(crate) trait MemberSink {
     }
     /// An associated type of a type path.
     fn associated_type(&mut self, _member: &MemberFacts, _owner: &str, _missing_separator: bool) {}
+    /// An associated constant of a type path.
+    fn associated_const(
+        &mut self,
+        _member: &MemberFacts,
+        _owner: &str,
+        _map: &Substitutions,
+        _missing_separator: bool,
+    ) {
+    }
     /// An enum variant of a type path.
     fn variant(&mut self, _member: &MemberFacts, _owner: &str, _missing_separator: bool) {}
     /// A tuple field.
@@ -380,6 +389,10 @@ impl<S: MemberSink> Collector<'_, S> {
                 MemberKind::AssocType if wanted.types && !wanted.variants_only => {
                     self.sink
                         .associated_type(member, &item.name, missing_separator);
+                }
+                MemberKind::AssocConst if wanted.values && !wanted.variants_only => {
+                    self.sink
+                        .associated_const(member, &item.name, &map, missing_separator);
                 }
                 _ => {}
             }

@@ -88,6 +88,63 @@ fn host(source: &str) -> (AnalysisHost, FileId) {
 }
 
 #[test]
+fn every_associated_constant_declaration_has_a_canonical_hover() {
+    const SOURCE: &str = "public trait Limit {\n    /// The largest value.\n    const MAX: i32;\n    const MIN: i32 = 0;\n}\n\npublic struct Counter { public hits: i32 }\n\nimpl Limit for Counter {\n    const MAX: i32 = 42;\n}\n\nimpl Counter {\n    const SIZE: usize = 7;\n}\n\nfunc read<T: Limit>() -> i32 { T::MAX + T::MIN }\n\nfunc main() -> i32 { Counter::MAX + Counter::SIZE as i32 }\n";
+    let (host, file) = host(SOURCE);
+    let analysis = host.snapshot();
+    let cancel = CancellationToken::new();
+
+    for (needle, value) in [
+        ("MAX: i32;", None),
+        ("MIN: i32 = 0", Some("0")),
+        ("MAX: i32 = 42", Some("42")),
+        ("SIZE: usize", Some("7")),
+        ("MAX + Counter::SIZE", Some("42")),
+        ("MAX + T::MIN", None),
+    ] {
+        let offset = SOURCE.find(needle).expect("the needle is in the fixture") as u32;
+        let hover = analysis
+            .hover(file, offset, &cancel)
+            .expect("analysis succeeds")
+            .unwrap_or_else(|| panic!("{needle} hovers"));
+        assert_eq!(hover.kind, HoverKind::AssociatedConst, "{needle}");
+        assert_eq!(
+            hover.facts.first(),
+            Some(&seal_ide::HoverFact::Kind(HoverKind::AssociatedConst)),
+            "{needle}"
+        );
+        assert!(
+            hover
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text.starts_with("const ")),
+            "{needle} keeps the declaration prefix: {hover:?}"
+        );
+        let found = hover.facts.iter().find_map(|fact| match fact {
+            seal_ide::HoverFact::Value(text) => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(found, value, "{needle}: {hover:?}");
+    }
+
+    let documented = analysis
+        .hover(
+            file,
+            SOURCE.find("MAX: i32;").expect("the fixture") as u32,
+            &cancel,
+        )
+        .expect("analysis succeeds")
+        .expect("the declaration hovers");
+    assert!(
+        documented
+            .docs
+            .as_ref()
+            .is_some_and(|docs| docs.markdown.contains("largest value")),
+        "{documented:?}"
+    );
+}
+
+#[test]
 fn every_example_declaration_and_keyword_has_a_canonical_hover() {
     let mut declarations = 0usize;
     let mut keywords = 0usize;

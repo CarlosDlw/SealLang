@@ -49,6 +49,8 @@ pub enum MemberKind {
     TraitMethod,
     /// An associated type declared by a trait or implementation.
     AssocType,
+    /// An associated constant declared by a trait or implementation.
+    AssocConst,
     /// A function declared inside an implementation block.
     ImplMethod,
 }
@@ -61,6 +63,7 @@ impl MemberKind {
             Self::Variant => "variant",
             Self::TraitMethod => "trait method",
             Self::AssocType => "associated type",
+            Self::AssocConst => "associated constant",
             Self::ImplMethod => "method",
         }
     }

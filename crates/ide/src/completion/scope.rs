@@ -473,6 +473,7 @@ fn kind_of_decl(kind: DeclKind) -> CompletionKind {
                 CompletionKind::Method
             }
             seal_ide_db::MemberKind::AssocType => CompletionKind::TypeAlias,
+            seal_ide_db::MemberKind::AssocConst => CompletionKind::Constant,
         },
     }
 }

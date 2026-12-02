@@ -344,6 +344,15 @@ fn an_incomplete_package_is_not_a_transient_empty_answer() {
 }
 
 #[test]
+fn an_associated_constant_read_gets_the_declared_type() {
+    let result = hints(
+        "public trait Limit {\n  const MAX: i32;\n}\npublic struct Counter { hits: i32 }\nimpl Limit for Counter {\n  const MAX: i32 = 42;\n}\nimpl Counter {\n  const SIZE: usize = 7;\n}\nfunc main() {\n  let limit = Counter::MAX;\n  let size = Counter::SIZE;\n}\n",
+    );
+    assert!(has(&result.hints, InlayHintCategory::Type, ": i32"));
+    assert!(has(&result.hints, InlayHintCategory::Type, ": usize"));
+}
+
+#[test]
 fn an_empty_file_has_no_result() {
     let (host, file) = host("");
     let result = host

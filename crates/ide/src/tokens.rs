@@ -998,6 +998,19 @@ mod tests {
     }
 
     #[test]
+    fn associated_constants_are_tokens_at_their_declaration_and_their_reads() {
+        const SOURCE: &str = "public trait Limit {\n    const MAX: i32;\n}\npublic struct Counter { hits: i32 }\nimpl Limit for Counter {\n    const MAX: i32 = 42;\n}\nfunc main() -> i32 {\n    Counter::MAX\n}\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        let declaration = token_at(&tokens, nth(SOURCE, "MAX", 0));
+        assert_eq!(declaration.kind, SemanticTokenKind::Variable);
+        let defined = token_at(&tokens, nth(SOURCE, "MAX", 1));
+        assert_eq!(defined.kind, SemanticTokenKind::Variable);
+        let read = token_at(&tokens, nth(SOURCE, "MAX", 2));
+        assert_eq!(read.kind, SemanticTokenKind::Variable);
+    }
+
+    #[test]
     fn resolved_names_agree_with_navigation() {
         const LIB: &str = "module lib;\npublic struct Point { x: i32 }\npublic enum Shape { Circle }\npublic func origin() -> Point { Point { x: 0 } }\n";
         const MAIN: &str = "module lib::main;\nuse lib::Point;\nuse lib::origin;\nuse lib::Shape::Circle;\nfunc main(value: Point) -> Point { let made = origin(); Point { x: value.x } }\n";
