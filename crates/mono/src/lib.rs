@@ -41,6 +41,7 @@ mod drop;
 mod error;
 mod hash;
 mod id;
+mod instances;
 mod substitute;
 #[cfg(test)]
 mod tests;
@@ -63,6 +64,7 @@ pub use drop::{DropGlue, DropGlueEntry, GlueChildren};
 pub use error::MonoError;
 pub use hash::{instance_hash, instance_name, type_hash, vtable_hash, vtable_name};
 pub use id::{DropGlueId, InstanceId, VtableId};
+pub use instances::collect_evaluating_instances;
 pub use seal_mir::CallTarget;
 pub use substitute::{BodyEvent, ChildCall, SpecializedBody, specialize};
 pub use validate::MonoValidationError;

@@ -1323,61 +1323,43 @@ fn compile_hir(
         declarations_dependency: declarations.dependency.clone(),
     };
     // Associated constants are evaluated per instance, and a value can name
-    // further items: a function address, an allocation, another constant. The
-    // collector therefore runs, the values it discovered are evaluated, and the
-    // collection repeats until a pass discovers nothing new. Every pass adds at
-    // least one value and the instance limit bounds the total, so the loop
-    // terminates.
-    let (mono, program) = session.profiler().time("mono", || {
-        loop {
-            let mono = seal_mono::collect_with_specializer_and_roots(
-                seal_mono::MonoInputs {
-                    hir,
-                    mir: &mir,
-                    constants: &program,
-                    dcx: session.diag(),
-                    interner: session.interner(),
-                    pointer_width: session.target().pointer_width(),
-                    roots: &extra_roots,
-                },
-                |instance, owner, body| {
-                    let mir_dependency = hir
-                        .body_id_of(owner)
-                        .and_then(|id| mir_dependencies[id.index() as usize].clone());
-                    crate::mono_cache::specialize(
-                        &mono_context,
-                        mir_dependency,
-                        instance,
-                        owner,
-                        body,
-                    )
-                },
-            );
-            if session.diag().error_count() != errors {
-                return (mono, program);
-            }
-            let pending: Vec<seal_ty::Instance> = mono
-                .const_instances()
-                .iter()
-                .copied()
-                .filter(|instance| program.instance_value(*instance).is_none())
-                .collect();
-            if pending.is_empty() {
-                return (mono, program);
-            }
-            program = seal_const_eval::evaluate_instances(
-                hir,
-                &mir,
-                session.diag(),
-                session.interner(),
-                session.target().pointer_width(),
-                program,
-                &pending,
-            );
-            if session.diag().error_count() != errors {
-                return (mono, program);
-            }
-        }
+    // further items: a function address, an allocation, another constant.
+    // Collection and evaluation therefore run against each other until a pass
+    // discovers nothing new.
+    let mono = session.profiler().time("mono", || {
+        seal_mono::collect_evaluating_instances(
+            hir,
+            &mir,
+            session.diag(),
+            session.interner(),
+            session.target().pointer_width(),
+            &mut program,
+            |constants| {
+                seal_mono::collect_with_specializer_and_roots(
+                    seal_mono::MonoInputs {
+                        hir,
+                        mir: &mir,
+                        constants,
+                        dcx: session.diag(),
+                        interner: session.interner(),
+                        pointer_width: session.target().pointer_width(),
+                        roots: &extra_roots,
+                    },
+                    |instance, owner, body| {
+                        let mir_dependency = hir
+                            .body_id_of(owner)
+                            .and_then(|id| mir_dependencies[id.index() as usize].clone());
+                        crate::mono_cache::specialize(
+                            &mono_context,
+                            mir_dependency,
+                            instance,
+                            owner,
+                            body,
+                        )
+                    },
+                )
+            },
+        )
     });
     if session.diag().error_count() != errors {
         return;

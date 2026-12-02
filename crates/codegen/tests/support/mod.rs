@@ -403,7 +403,7 @@ fn compile_for_target_with_runtime_and_links(
     seal_mir::elaborate_drops(&hir, &mut mir).expect("drop elaboration preserves its invariants");
     mir.validate_with(&hir)
         .expect("drop elaboration preserves the MIR invariants");
-    let constants = seal_const_eval::evaluate(
+    let mut constants = seal_const_eval::evaluate(
         &hir,
         &mir,
         session.diag(),
@@ -423,15 +423,25 @@ fn compile_for_target_with_runtime_and_links(
     // reported by collection and then surfaces through entry-point validation,
     // which is exactly what the entry-point test exercises. Every successful
     // test still asserts the code generation result below.
-    let mono = seal_mono::collect_with_roots(seal_mono::MonoInputs {
-        hir: &hir,
-        mir: &mir,
-        constants: &constants,
-        dcx: session.diag(),
-        interner: session.interner(),
-        pointer_width: session.target().pointer_width(),
-        roots: &extra_roots,
-    });
+    let mono = seal_mono::collect_evaluating_instances(
+        &hir,
+        &mir,
+        session.diag(),
+        session.interner(),
+        session.target().pointer_width(),
+        &mut constants,
+        |constants| {
+            seal_mono::collect_with_roots(seal_mono::MonoInputs {
+                hir: &hir,
+                mir: &mir,
+                constants,
+                dcx: session.diag(),
+                interner: session.interner(),
+                pointer_width: session.target().pointer_width(),
+                roots: &extra_roots,
+            })
+        },
+    );
     if !session.diag().has_errors() {
         mono.validate(&hir)
             .expect("monomorphization preserves its invariants");
