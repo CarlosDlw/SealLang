@@ -375,6 +375,11 @@ Other packages may read and write `x` but cannot name `y`; the struct remains
 constructible inside the package. A public field whose type is not public is
 `E3104`.
 
+A `private` field follows the module rule above, not the struct: the declaring
+module and its descendants read `y` directly, while a sibling module inside the
+same package is `E2072`. `internal` widens the field to the whole package, and
+`public` to every package that can reach the struct.
+
 ## The public API
 
 A package chooses the modules other packages may reach. In a manifest this is
