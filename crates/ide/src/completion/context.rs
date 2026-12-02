@@ -959,9 +959,49 @@ fn incomplete_path(
 
 /// Returns the base name immediately before a `::` token.
 fn path_base(lexed: &Lexed, colon_index: usize) -> Option<TextRange> {
-    lexed.tokens[..colon_index]
-        .iter()
-        .rev()
+    // An angle group sits between the base and the separator in two shapes. A
+    // turbofish names arguments, as in `Pair::<u8>::`, so the base is the word
+    // before the group; a qualified trait path names the trait inside the group,
+    // as in `<Counter as Limit>::`, so the base is the word after `as`.
+    let before = colon_index.checked_sub(1)?;
+    let group = lexed
+        .tokens
+        .get(before)
+        .is_some_and(|token| token.kind == TokenKind::Gt)
+        .then(|| angle_group_start(lexed, before))
+        .flatten();
+    let Some(group_start) = group else {
+        return last_word(lexed.tokens[..colon_index].iter().rev());
+    };
+    let inside = &lexed.tokens[group_start + 1..before];
+    let as_position = inside.iter().position(|token| token.kind == TokenKind::As);
+    match as_position {
+        Some(position) => last_word(inside[position..].iter().rev()),
+        None => last_word(lexed.tokens[..group_start].iter().rev()),
+    }
+}
+
+/// Returns the index of the `<` that opens the group closed at `close_index`.
+fn angle_group_start(lexed: &Lexed, close_index: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for index in (0..=close_index).rev() {
+        match lexed.tokens[index].kind {
+            TokenKind::Gt => depth += 1,
+            TokenKind::Lt => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Returns the range of the first word of `tokens`.
+fn last_word<'a>(mut tokens: impl Iterator<Item = &'a seal_lexer::Token>) -> Option<TextRange> {
+    tokens
         .find(|token| is_word(token.kind))
         .map(|token| range(token.span))
 }

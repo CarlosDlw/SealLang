@@ -2722,3 +2722,40 @@ fn a_client_cancellation_stops_the_request() {
         .completion(file, offset, CompletionOptions::default(), &cancel);
     assert_eq!(result, Err(seal_ide::Cancelled::Requested));
 }
+
+#[test]
+fn associated_members_complete_after_a_turbofish_base() {
+    let result = at(r#"struct Pair<T> { first: T }
+impl<T> Pair<T> {
+  func make(value: T) -> Pair<T> { Pair { first: value } }
+}
+func main() {
+  Pair::<u8>::<|>
+}
+"#);
+    assert_eq!(find(&result, "make").kind, CompletionKind::Function);
+}
+
+#[test]
+fn an_expression_after_a_local_offers_names_and_types() {
+    let source = r#"struct CString { data: u8 }
+impl CString {
+  func new() -> CString { CString { data: 0 } }
+}
+func main() {
+  let first = CString::new();
+  let second = <|>
+}
+"#;
+    let first = at(source);
+    let offered = labels(&first);
+    assert!(offered.contains(&"CString"), "types: {offered:?}");
+    assert!(offered.contains(&"first"), "locals: {offered:?}");
+    // An implementation function is reached through its type, so it is not a
+    // free name at a statement start; the caller sees it after `CString::`.
+    assert!(!offered.contains(&"new"), "impl functions: {offered:?}");
+    // The same position answers the same set every time; a request that loses
+    // part of the catalog makes the editor flicker.
+    let repeated = at(source);
+    assert_eq!(labels(&repeated), offered);
+}
