@@ -11,7 +11,9 @@ use seal_ty::TyKind;
 
 use crate::{ExprKind, Res, TraitConstLookup};
 
-use super::support::{Fixture, assert_invariants, function, lower_clean, path_res, tail};
+use super::support::{
+    Fixture, PackageSpec, assert_invariants, function, lower_clean, path_res, tail,
+};
 
 const LIMIT: &str = "\
 trait Limit { \
@@ -645,4 +647,95 @@ fn expect_deprecation(fixture: &Fixture, fragment: &str) {
             .map(|diagnostic| diagnostic.message().to_owned())
             .collect::<Vec<_>>()
     );
+}
+
+/// Builds a two-package fixture whose first package is named `core`.
+fn with_core(source: &'static str, main: &'static str) -> Fixture {
+    fn files(entry: (&'static str, &'static str)) -> &'static [(&'static str, &'static str)] {
+        Box::leak(Box::new([entry]))
+    }
+    Fixture::from_packages(&[
+        PackageSpec {
+            name: "core",
+            files: files(("num.sl", source)),
+            exposed: &[],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files: files(("main.sl", main)),
+            exposed: &[],
+            dependencies: &[("core", 0)],
+        },
+    ])
+}
+
+#[test]
+fn the_core_package_gives_a_primitive_an_inherent_constant() {
+    let fixture = with_core(
+        "impl i32 { const MAX: i32 = 42; }",
+        "func main() -> i32 { i32::MAX }",
+    );
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+    let max = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| fixture.interner.resolve(data.name) == "MAX")
+        .map(|(id, _)| id)
+        .expect("the constant is declared");
+    let (_, body) = function(&fixture, &hir, "main");
+    let Res::AssocConst {
+        constant,
+        trait_ref,
+        ..
+    } = path_res(body, tail(body))
+    else {
+        panic!("expected an associated constant read");
+    };
+    assert_eq!(constant, max);
+    assert_eq!(trait_ref, None, "an inherent constant has no trait");
+}
+
+#[test]
+fn the_core_package_gives_a_primitive_an_inherent_function() {
+    let fixture = with_core(
+        "impl i32 { func answer() -> i32 { 42 } }",
+        "func main() -> i32 { i32::answer() }",
+    );
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+    let answer = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| fixture.interner.resolve(data.name) == "answer")
+        .map(|(id, _)| id)
+        .expect("the function is declared");
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
+        panic!("expected a call");
+    };
+    let Res::Function(function) = path_res(body, callee) else {
+        panic!("expected an associated function read");
+    };
+    assert_eq!(function, answer);
+}
+
+#[test]
+fn another_package_cannot_give_a_primitive_an_inherent_impl() {
+    let fixture = Fixture::from_packages(&[PackageSpec {
+        name: "app",
+        files: &[(
+            "main.sl",
+            "impl i32 { const MAX: i32 = 42; }\nfunc main() -> i32 { i32::MAX }",
+        )],
+        exposed: &[],
+        dependencies: &[],
+    }]);
+    let _ = fixture.lower_packages();
+    fixture.expect(
+        "E2082",
+        "inherent implementations for `i32` may only be declared in the core package",
+    );
+    fixture.expect("E2018", "has no associated function or constant `MAX`");
 }

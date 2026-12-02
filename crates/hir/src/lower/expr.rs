@@ -1012,6 +1012,50 @@ impl Lowering<'_> {
             .hir
             .ty_ctxt_mut()
             .intern(primitive_kind(primitive, c_abi));
+        // An inherent member is declared for the primitive itself, so it wins
+        // over any implementation a trait supplies, exactly as it does for a
+        // declared type.
+        if let Some(&member) = self.hir.primitive_members(self_ty, name).first() {
+            return match self.hir.definitions().kind(member) {
+                seal_def::DefKind::AssocConst => ExprKind::Path {
+                    res: crate::Res::AssocConst {
+                        constant: member,
+                        self_ty,
+                        trait_ref: None,
+                    },
+                    args: None,
+                    function_args: None,
+                },
+                _ => {
+                    if self.hir.receiver(member).is_some() {
+                        self.error(
+                            codes::E2019,
+                            name_span,
+                            format!(
+                                "`{}` is a method, not an associated function",
+                                self.interner.resolve(name)
+                            ),
+                        )
+                        .help(format!(
+                            "call it on a value, as in `value.{}()`",
+                            self.interner.resolve(name)
+                        ))
+                        .emit();
+                        return ExprKind::Error;
+                    }
+                    let expected = self
+                        .hir
+                        .generics(member)
+                        .map_or(0, |generics| generics.params.len());
+                    let function_args = self.lower_expr_arguments(function_args, expected);
+                    ExprKind::Path {
+                        res: crate::Res::Function(member),
+                        args: None,
+                        function_args,
+                    }
+                }
+            };
+        }
         let mut candidates: Vec<(seal_ty::TraitRef, seal_ty::TraitMethodDef)> = Vec::new();
         for implementation in self.hir.ty_ctxt().trait_impls_matching(self_ty) {
             let Some(trait_ref) = self.instantiate_primitive_trait_ref(&implementation, self_ty)

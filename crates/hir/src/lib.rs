@@ -183,6 +183,11 @@ pub struct Hir {
     /// method name. `str` has no `DefId`, so its methods need a separate
     /// registry from the nominal one.
     str_methods: FxHashMap<Symbol, Vec<DefId>>,
+    /// Inherent members declared by `impl <primitive>`, keyed by the primitive's
+    /// canonical type and the member name. A primitive has no `DefId`, so its
+    /// members need a registry of their own; functions and constants share the
+    /// key because they share the value namespace.
+    primitive_members: FxHashMap<(TyId, Symbol), Vec<DefId>>,
     receivers: FxHashMap<DefId, ReceiverKind>,
     inherent_impls: Vec<InherentImpl>,
     dyn_types: Vec<DynTypeUse>,
@@ -695,6 +700,19 @@ impl Hir {
         (candidates.len() == 1).then(|| candidates[0])
     }
 
+    /// Returns every inherent member of `primitive` named `name`.
+    ///
+    /// The candidates are in declaration order. A primitive it has no generic
+    /// parameters and no type arguments, so the lookup takes the primitive's
+    /// canonical type as the whole key. Functions and constants share the list,
+    /// because they share the value namespace of the type.
+    pub fn primitive_members(&self, primitive: TyId, name: Symbol) -> &[DefId] {
+        self.primitive_members
+            .get(&(primitive, name))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     /// Returns every inherent `impl str` method named `name`.
     ///
     /// The candidates are in declaration order. `str` is a primitive, so no
@@ -1182,6 +1200,13 @@ impl Hir {
         self.str_methods.entry(name).or_default().push(function);
     }
 
+    pub(crate) fn insert_primitive_member(&mut self, primitive: TyId, name: Symbol, member: DefId) {
+        self.primitive_members
+            .entry((primitive, name))
+            .or_default()
+            .push(member);
+    }
+
     pub(crate) fn insert_receiver(&mut self, function: DefId, receiver: ReceiverKind) {
         self.receivers.insert(function, receiver);
     }
@@ -1232,6 +1257,7 @@ impl Hir {
             methods: FxHashMap::default(),
             assoc_consts: FxHashMap::default(),
             str_methods: FxHashMap::default(),
+            primitive_members: FxHashMap::default(),
             receivers: FxHashMap::default(),
             inherent_impls: Vec::new(),
             dyn_types: Vec::new(),

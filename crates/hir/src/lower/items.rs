@@ -1069,39 +1069,50 @@ impl Lowering<'_> {
         );
 
         let is_str = self.is_str_ty(self_ty);
-        let str_owned_by_core = is_str && self.current_package_named("core");
+        let is_primitive = self.is_primitive_ty(self_ty);
+        let owned_by_core = (is_str || is_primitive) && self.current_package_named("core");
         let nominal = self.nominal_impl_target(self_ty);
-        let _orphan = if is_str {
+        let _orphan = if is_str || is_primitive {
             false
         } else {
             self.check_orphan_impl(nominal, None, span)
         };
-        if is_str && !str_owned_by_core {
+        if (is_str || is_primitive) && !owned_by_core {
+            let display = self.display_ty(self_ty);
             self.error(
                 codes::E2082,
                 span,
-                "inherent implementations for `str` may only be declared in the core package",
+                format!(
+                    "inherent implementations for `{display}` may only be declared in the core package"
+                ),
             )
-            .help("`str` is compiler-owned; move this impl into `core`")
+            .help(format!(
+                "`{display}` is compiler-owned; move this impl into `core`"
+            ))
             .emit();
         }
-        if is_str {
+        if is_str || is_primitive {
+            let display = self.display_ty(self_ty);
             if !declaration.generics.is_empty() {
                 self.error(
                     codes::E2056,
                     declaration.generics.span,
-                    "an inherent impl for `str` cannot declare generic parameters",
+                    format!("an inherent impl for `{display}` cannot declare generic parameters"),
                 )
-                .help("remove the parameters; `str` is a single concrete type")
+                .help(format!(
+                    "remove the parameters; `{display}` is a single concrete type"
+                ))
                 .emit();
             }
             if !declaration.where_clause.is_empty() {
                 self.error(
                     codes::E2056,
                     declaration.where_clause.span,
-                    "an inherent impl for `str` cannot have a where clause",
+                    format!("an inherent impl for `{display}` cannot have a where clause"),
                 )
-                .help("remove the predicate; `str` has no generic parameters")
+                .help(format!(
+                    "remove the predicate; `{display}` has no generic parameters"
+                ))
                 .emit();
             }
         } else {
@@ -1517,6 +1528,8 @@ impl Lowering<'_> {
                 None => {
                     if let Some(type_def) = nominal {
                         self.hir.insert_inherent_const(type_def, name, definition);
+                    } else if self.is_primitive_ty(self_ty) && self.current_package_named("core") {
+                        self.hir.insert_primitive_member(self_ty, name, definition);
                     }
                 }
             }
@@ -2040,6 +2053,32 @@ impl Lowering<'_> {
                 .emit();
             } else {
                 self.hir.insert_str_method(name, definition);
+            }
+            return Some((name, definition));
+        }
+        if self.is_primitive_ty(self_ty) {
+            // A primitive impl is only legal in `core`, which the impl header
+            // already reported; registering outside it would hide the error
+            // behind a successful read.
+            if !self.current_package_named("core") {
+                return Some((name, definition));
+            }
+            if let Some(first) = self.hir.primitive_members(self_ty, name).first().copied() {
+                let first_span = self.hir.definitions().get(first).name_span;
+                let name_span = self.hir.definitions().get(definition).name_span;
+                self.error(
+                    codes::E2017,
+                    name_span,
+                    format!(
+                        "the associated function `{}` is defined twice",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .secondary(first_span, "first defined here")
+                .help("give each impl function a distinct name")
+                .emit();
+            } else {
+                self.hir.insert_primitive_member(self_ty, name, definition);
             }
             return Some((name, definition));
         }
@@ -2846,6 +2885,23 @@ impl Lowering<'_> {
 
     fn is_str_ty(&self, ty: TyId) -> bool {
         matches!(self.hir.ty_ctxt().kind(ty), TyKind::Str)
+    }
+
+    /// Whether `ty` is a built-in scalar or `str`.
+    ///
+    /// Primitives are compiler-owned types without a declaration, so an inherent
+    /// impl on one needs a registry of its own; the check covers every kind the
+    /// language spells as a primitive name.
+    fn is_primitive_ty(&self, ty: TyId) -> bool {
+        matches!(
+            self.hir.ty_ctxt().kind(ty),
+            TyKind::Bool
+                | TyKind::Char
+                | TyKind::Str
+                | TyKind::Int(_)
+                | TyKind::Uint(_)
+                | TyKind::Float(_)
+        )
     }
 
     fn current_package_named(&self, name: &str) -> bool {
