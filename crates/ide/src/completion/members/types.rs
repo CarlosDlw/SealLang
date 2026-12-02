@@ -25,7 +25,11 @@ pub(super) fn strip_references(mut ty: &str) -> &str {
 
 /// Returns the final identifier of a type path.
 pub(super) fn simple_type_name(ty: &str) -> String {
-    let ty = ty.split('<').next().unwrap_or(ty);
+    // The arguments are dropped first, which leaves the separator of a
+    // turbofish behind (`Pair::<i32>` becomes `Pair::`), so the trailing
+    // separator is trimmed before the last segment is read.
+    let ty = ty.split('<').next().unwrap_or(ty).trim();
+    let ty = ty.strip_suffix("::").unwrap_or(ty).trim();
     ty.rsplit("::").next().unwrap_or(ty).trim().to_owned()
 }
 

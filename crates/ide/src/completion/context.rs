@@ -1061,7 +1061,7 @@ fn receiver_from_tokens(lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
         let open = matching_open(lexed, index)?;
         let mut start = open;
         if start > 0 && is_word(lexed.tokens[start - 1].kind) {
-            start -= 1;
+            start = qualified_start(lexed, start - 1);
         }
         return Some(TextRange::new(
             lexed.tokens[start].span.lo().to_u32(),
@@ -1079,19 +1079,36 @@ fn receiver_from_tokens(lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
         return Some(range(last.span));
     }
     if is_word(last.kind) {
-        let mut start = index;
-        while start >= 2
-            && lexed.tokens[start - 1].kind == TokenKind::ColonColon
-            && is_word(lexed.tokens[start - 2].kind)
-        {
-            start -= 2;
-        }
+        let start = qualified_start(lexed, index);
         return Some(TextRange::new(
             lexed.tokens[start].span.lo().to_u32(),
             last.span.hi().to_u32(),
         ));
     }
     None
+}
+
+/// Returns the first index of the qualified path that ends at `word`.
+///
+/// Every segment before a `::` belongs to the same receiver, and a segment may
+/// carry a turbofish (`Pair::<i32>::make`), so the walk steps over an angle
+/// group when one closes right before the separator.
+fn qualified_start(lexed: &Lexed, word: usize) -> usize {
+    let mut start = word;
+    while start >= 2 && lexed.tokens[start - 1].kind == TokenKind::ColonColon {
+        let mut before = start - 2;
+        if lexed.tokens[before].kind == TokenKind::Gt {
+            let Some(open) = angle_group_start(lexed, before) else {
+                break;
+            };
+            before = open;
+        }
+        if !is_word(lexed.tokens[before].kind) {
+            break;
+        }
+        start = before;
+    }
+    start
 }
 
 /// Returns the index of the opening delimiter matching `close`.

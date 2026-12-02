@@ -2759,3 +2759,33 @@ func main() {
     let repeated = at(source);
     assert_eq!(labels(&repeated), offered);
 }
+
+#[test]
+fn members_complete_after_a_call_of_a_turbofish_associated_function() {
+    let result = at(r#"struct Pair<T> { first: T }
+impl<T> Pair<T> {
+  func make(value: T) -> Pair<T> { Pair { first: value } }
+  func get(self: *Pair<T>) -> T { (*self).first }
+}
+func main() {
+  let value = Pair::<i32>::make(1).<|>
+}
+"#);
+    let offered = labels(&result);
+    assert!(offered.contains(&"get"), "members: {offered:?}");
+}
+
+#[test]
+fn members_complete_after_a_plain_associated_call() {
+    let result = at(r#"struct Pair { first: i32 }
+impl Pair {
+  func make(value: i32) -> Pair { Pair { first: value } }
+  func get(self: *Pair) -> i32 { (*self).first }
+}
+func main() {
+  let value = Pair::make(1).<|>
+}
+"#);
+    let offered = labels(&result);
+    assert!(offered.contains(&"get"), "members: {offered:?}");
+}

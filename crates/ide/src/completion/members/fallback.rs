@@ -19,6 +19,7 @@ use super::resolve::{
     TypeInfo, item_facts, resolve_named_item, resolve_type_key, resolved_item_facts,
     visible_bindings,
 };
+use super::types::simple_type_name;
 
 /// The largest receiver chain resolved before giving up.
 const MAX_DEPTH: usize = 32;
@@ -144,7 +145,8 @@ fn variant_call(
 ) -> Option<TypeInfo> {
     let (item, variant) = match owner {
         Some(owner) => {
-            let base = owner.split('<').next().unwrap_or(owner).trim();
+            let base = simple_type_name(owner);
+            let base = base.as_str();
             let key = resolve_named_item(db, file, base, Namespace::Type)
                 .or_else(|| resolve_named_item(db, file, base, Namespace::Trait))?;
             let item = resolved_item_facts(db, key)?;
@@ -321,9 +323,9 @@ fn strip_pointer(ty: &str) -> Option<&str> {
 
 /// Resolves the return type of an associated function call.
 fn associated_return(db: &RootDatabase, file: FileId, owner: &str, name: &str) -> Option<TypeInfo> {
-    let base = owner.split('<').next().unwrap_or(owner).trim();
-    let key = resolve_named_item(db, file, base, Namespace::Type)
-        .or_else(|| resolve_named_item(db, file, base, Namespace::Trait))?;
+    let base = simple_type_name(owner);
+    let key = resolve_named_item(db, file, &base, Namespace::Type)
+        .or_else(|| resolve_named_item(db, file, &base, Namespace::Trait))?;
     let item = resolved_item_facts(db, key)?;
     let member = item.members.iter().find(|member| {
         member.name == name
