@@ -397,6 +397,79 @@ fn postfix_question_parses_and_keeps_its_span() {
 }
 
 #[test]
+fn a_trait_qualified_value_path_names_its_member() {
+    let (fixture, ast, id) = tail_expr("func main() -> i32 { <Counter as Limit>::MAX }");
+    let ExprKind::QualifiedPath {
+        trait_path, name, ..
+    } = &ast.expr(id).kind
+    else {
+        panic!(
+            "expected a qualified value path, got {:?}",
+            ast.expr(id).kind
+        );
+    };
+    assert_eq!(fixture.symbol(trait_path.name), "Limit");
+    assert_eq!(fixture.symbol(*name), "MAX");
+}
+
+#[test]
+fn a_trait_qualified_value_path_can_be_called() {
+    let (fixture, ast, id) = tail_expr("func main() -> i32 { <Counter as Limit>::zero(1) }");
+    let ExprKind::Call { callee, args } = &ast.expr(id).kind else {
+        panic!("expected a call, got {:?}", ast.expr(id).kind);
+    };
+    assert_eq!(args.len(), 1);
+    let ExprKind::QualifiedPath { name, .. } = &ast.expr(*callee).kind else {
+        panic!(
+            "expected a qualified value path, got {:?}",
+            ast.expr(*callee).kind
+        );
+    };
+    assert_eq!(fixture.symbol(*name), "zero");
+}
+
+#[test]
+fn a_trait_qualified_value_path_accepts_trait_arguments() {
+    let (fixture, ast, id) = tail_expr("func main() -> i32 { <Counter as Limit<i32>>::MAX }");
+    let ExprKind::QualifiedPath {
+        trait_path, name, ..
+    } = &ast.expr(id).kind
+    else {
+        panic!(
+            "expected a qualified value path, got {:?}",
+            ast.expr(id).kind
+        );
+    };
+    assert_eq!(fixture.symbol(*name), "MAX");
+    assert!(
+        trait_path.args.is_some(),
+        "the written trait arguments are kept"
+    );
+}
+
+#[test]
+fn a_malformed_trait_qualified_value_path_is_diagnosed() {
+    let fixture =
+        crate::tests::support::Fixture::new("func main() -> i32 { <Counter Limit>::MAX }");
+    let _ = fixture.parse();
+    fixture.expect("E1002", "expected `as` in a qualified value path");
+
+    let fixture = crate::tests::support::Fixture::new("func main() -> i32 { <Counter as>::MAX }");
+    let _ = fixture.parse();
+    fixture.expect("E1002", "expected a trait name in the qualified value path");
+
+    let fixture =
+        crate::tests::support::Fixture::new("func main() -> i32 { <Counter as Limit::MAX }");
+    let _ = fixture.parse();
+    fixture.expect("E1002", "expected `>` to close the qualified value path");
+
+    let fixture =
+        crate::tests::support::Fixture::new("func main() -> i32 { <Counter as Limit>MAX }");
+    let _ = fixture.parse();
+    fixture.expect("E1002", "expected `::` before the associated name");
+}
+
+#[test]
 fn repeated_question_suffixes_nest() {
     let (_, ast, id) = tail_expr("func main(value: i32) { value?? }");
     let ExprKind::Try { operand, .. } = &ast.expr(id).kind else {

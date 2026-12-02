@@ -122,10 +122,7 @@ fn a_missing_associated_function_is_reported() {
         "struct Point { x: i32 } impl Point {} func main() -> i32 { Point::missing() }",
     );
     let _ = fixture.lower();
-    fixture.expect(
-        "E2018",
-        "has neither a variant nor an associated function `missing`",
-    );
+    fixture.expect("E2018", "has no associated constant or function `missing`");
 }
 
 #[test]

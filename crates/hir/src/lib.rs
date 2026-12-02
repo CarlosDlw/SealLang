@@ -77,7 +77,7 @@ pub use module_scope::ModuleScope;
 pub use pattern::{MatchArm, Pattern, PatternKind};
 pub use primitives::primitive_kind;
 pub use res::Res;
-pub use traits::TraitMethodLookup;
+pub use traits::{TraitConstLookup, TraitMethodLookup};
 
 /// The result of looking for the default process entry point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +94,7 @@ use seal_ast::Ast;
 use seal_attributes::{Attribute, AttributeKind};
 use seal_def::{DefData, DefId, DefKind, Definitions, ModuleId, PackageId, Visibility};
 use seal_diagnostics::DiagCtxt;
-use seal_hash::FxHashMap;
+use seal_hash::{FxHashMap, FxHashSet};
 use seal_index::{Idx, IndexVec};
 use seal_span::{FileId, Span};
 use seal_symbol::{Interner, PredefinedSymbol, Symbol};
@@ -158,12 +158,26 @@ pub struct Hir {
     /// trait and name rather than in the module table. Keeping declaration order
     /// makes every consumer of the list deterministic.
     trait_consts: FxHashMap<DefId, Vec<(Symbol, DefId)>>,
+    /// The trait constants whose declaration writes a default value.
+    ///
+    /// An implementation that omits the name inherits the default, so the
+    /// lookup needs the flag. It is recorded while the trait is collected and
+    /// not read from the value's body, because bodies are lowered after the
+    /// items that use them.
+    trait_const_defaults: FxHashSet<DefId>,
     /// Inherent associated functions, in declaration order per type and name.
     ///
     /// Several impl blocks may declare the same name for disjoint instances of
     /// one generic type, so a name maps to every candidate. Choosing one needs
     /// the type arguments or the receiver, which only the caller has.
     methods: FxHashMap<(DefId, Symbol), Vec<DefId>>,
+    /// Inherent associated constants, in declaration order per type and name.
+    ///
+    /// A constant is a member of the type's value namespace, exactly like an
+    /// inherent associated function, so `Type::NAME` must find it here before
+    /// asking the trait registry. Several impl blocks may declare one name for
+    /// disjoint instances, so a name maps to every candidate.
+    assoc_consts: FxHashMap<(DefId, Symbol), Vec<DefId>>,
     /// Inherent functions declared by `impl str`, in declaration order per
     /// method name. `str` has no `DefId`, so its methods need a separate
     /// registry from the nominal one.
@@ -629,6 +643,31 @@ impl Hir {
             .get(&(type_def, name))
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// Returns every inherent constant `name` declared for `type_def`.
+    ///
+    /// The candidates are in declaration order. Each one belongs to an impl
+    /// block whose self type may restrict the instances where it applies, the
+    /// same way an inherent associated function does.
+    pub fn inherent_consts(&self, type_def: DefId, name: Symbol) -> &[DefId] {
+        self.assoc_consts
+            .get(&(type_def, name))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Returns the trait constant `name` implemented by `type_def`.
+    ///
+    /// Inherent constants are not considered here: callers try
+    /// [`Hir::inherent_consts`] first, so an inherent constant shadows a trait
+    /// constant with the same name.
+    pub fn trait_const_of(&self, type_def: DefId, name: Symbol) -> TraitConstLookup {
+        self.trait_impls
+            .lookup_const(type_def, name, |trait_ref, name| {
+                self.trait_const(trait_ref.trait_def, name)
+                    .filter(|constant| self.trait_const_has_default(*constant))
+            })
     }
 
     /// Returns the inherent `impl str` method named `name`.
@@ -1104,8 +1143,10 @@ impl Hir {
         trait_ref: seal_ty::TraitRef,
         type_def: DefId,
         functions: FxHashMap<Symbol, DefId>,
+        constants: FxHashMap<Symbol, DefId>,
     ) {
-        self.trait_impls.insert(trait_ref, type_def, functions);
+        self.trait_impls
+            .insert(trait_ref, type_def, functions, constants);
     }
 
     pub(crate) fn insert_method(&mut self, type_def: DefId, name: Symbol, function: DefId) {
@@ -1113,6 +1154,13 @@ impl Hir {
             .entry((type_def, name))
             .or_default()
             .push(function);
+    }
+
+    pub(crate) fn insert_inherent_const(&mut self, type_def: DefId, name: Symbol, constant: DefId) {
+        self.assoc_consts
+            .entry((type_def, name))
+            .or_default()
+            .push(constant);
     }
 
     pub(crate) fn insert_str_method(&mut self, name: Symbol, function: DefId) {
@@ -1165,7 +1213,9 @@ impl Hir {
             builtin: None,
             trait_impls: traits::TraitImpls::default(),
             trait_consts: FxHashMap::default(),
+            trait_const_defaults: FxHashSet::default(),
             methods: FxHashMap::default(),
+            assoc_consts: FxHashMap::default(),
             str_methods: FxHashMap::default(),
             receivers: FxHashMap::default(),
             inherent_impls: Vec::new(),
@@ -1230,6 +1280,18 @@ impl Hir {
             .iter()
             .find(|(declared, _)| *declared == name)
             .map(|(_, definition)| *definition)
+    }
+
+    /// Returns whether the trait constant `constant` declares a default value.
+    ///
+    /// A required declaration (`const NAME: Type;`) has no value and must be
+    /// defined by every implementation; a default one may be inherited.
+    pub fn trait_const_has_default(&self, constant: DefId) -> bool {
+        self.trait_const_defaults.contains(&constant)
+    }
+
+    pub(crate) fn insert_trait_const_default(&mut self, constant: DefId) {
+        self.trait_const_defaults.insert(constant);
     }
 
     pub(crate) fn insert_attributes(&mut self, def: DefId, attributes: Vec<Attribute>) {

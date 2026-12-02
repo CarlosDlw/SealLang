@@ -149,7 +149,7 @@ fn a_qualified_function_without_an_impl_or_default_is_missing() {
          func main() -> i32 { Circle::make() }",
     );
     let _ = fixture.lower();
-    fixture.expect("E2018", "associated function `make`");
+    fixture.expect("E2018", "associated constant or function `make`");
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn self_qualified_function_outside_a_trait_is_rejected() {
     let _ = fixture.lower();
     fixture.expect(
         "E2018",
-        "`Self` names an associated function only inside a trait body",
+        "`Self` names an associated value only inside a trait body",
     );
 }
 

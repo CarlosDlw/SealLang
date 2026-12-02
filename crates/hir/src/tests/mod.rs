@@ -2,6 +2,7 @@
 
 mod api;
 mod arrays;
+mod associated_consts;
 mod attributes;
 mod body_arenas;
 mod borrows;

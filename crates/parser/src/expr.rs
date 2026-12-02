@@ -458,6 +458,7 @@ impl Parser<'_> {
                     }
                 }
             }
+            TokenKind::Lt => self.parse_qualified_value_path(token.span),
             TokenKind::LBracket => self.parse_array_literal(token.span),
             TokenKind::If => self.parse_if_expr(token.span),
             TokenKind::Match => self.parse_match_expr(token.span),
@@ -687,6 +688,88 @@ impl Parser<'_> {
                     .push_if_let(span, pattern, scrutinee, then_branch, else_branch)
             }
         }
+    }
+
+    /// Parses `<Type as Trait>::name` in value position.
+    ///
+    /// The form names an associated constant or associated function through the
+    /// trait that declares it, which is how a read chooses between two traits
+    /// that declare the same name. Every missing piece is reported and the
+    /// remaining tokens are skipped up to a delimiter the enclosing grammar
+    /// needs, so one malformed path does not consume the rest of the expression.
+    fn parse_qualified_value_path(&mut self, start: seal_span::Span) -> ExprId {
+        let _ = self.eat(TokenKind::Lt);
+        let self_ty = self.parse_type();
+        if !self.eat(TokenKind::As) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `as` in a qualified value path, found {found}"),
+            )
+            .help("write `<Type as Trait>::NAME`")
+            .emit();
+        }
+        let trait_path = if matches!(self.current_kind(), TokenKind::Ident(_)) {
+            Some(self.parse_trait_path())
+        } else {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected a trait name in the qualified value path, found {found}"),
+            )
+            .help("write `<Type as Trait>::NAME`")
+            .emit();
+            None
+        };
+        if !self.eat_gt() {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `>` to close the qualified value path, found {found}"),
+            )
+            .help("add the missing `>` before `::`")
+            .emit();
+            self.skip_qualified_type_tail();
+            let span = start.cover(self.previous_span());
+            return self.builder.push_expr(ExprKind::Error, span);
+        }
+        let Some(trait_path) = trait_path else {
+            self.skip_qualified_type_tail();
+            let span = start.cover(self.previous_span());
+            return self.builder.push_expr(ExprKind::Error, span);
+        };
+        if !self.eat(TokenKind::ColonColon) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `::` before the associated name, found {found}"),
+            )
+            .help("write `<Type as Trait>::NAME`")
+            .emit();
+            self.skip_qualified_type_tail();
+            let span = start.cover(self.previous_span());
+            return self.builder.push_expr(ExprKind::Error, span);
+        }
+        let (name, name_span) = self.expect_ident("an associated name after `::`");
+        if name == Symbol::EMPTY {
+            let span = start.cover(name_span);
+            return self.builder.push_expr(ExprKind::Error, span);
+        }
+        let name_ctx = self.previous_ctx;
+        self.builder.push_expr(
+            ExprKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                name,
+                name_span,
+                name_ctx,
+            },
+            start.cover(name_span),
+        )
     }
 
     /// Parses the condition of an `if` or `if let` expression.

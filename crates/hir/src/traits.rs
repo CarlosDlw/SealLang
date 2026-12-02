@@ -39,6 +39,54 @@ pub enum TraitMethodLookup {
     Ambiguous(Vec<DefId>),
 }
 
+/// The outcome of looking up a trait constant for one nominal type.
+///
+/// The four outcomes match [`TraitMethodLookup`]: a constant and an associated
+/// function live in the same value namespace, so the same type may be ambiguous
+/// for one and unique for the other, and both lookups must agree on which trait
+/// supplies the definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TraitConstLookup {
+    /// No trait implemented by the type declares the name.
+    Missing,
+    /// Exactly one trait implemented by the type declares the name and the
+    /// implementation defines it.
+    Found {
+        /// The trait declaration that declares the constant.
+        trait_def: DefId,
+        /// The implemented trait reference, in template form.
+        trait_ref: TraitRef,
+        /// The constant the implementation defines.
+        constant: DefId,
+    },
+    /// The implementation omits the name and the trait supplies a default value.
+    Default {
+        /// The implemented trait reference, in template form.
+        trait_ref: TraitRef,
+        /// The trait constant declaration carrying the default value.
+        constant: DefId,
+    },
+    /// Several implemented traits declare the name, so the read is ambiguous.
+    ///
+    /// The trait definitions are listed in implementation order so the caller
+    /// can report the same set every run.
+    Ambiguous(Vec<DefId>),
+}
+
+impl TraitConstLookup {
+    /// Returns the trait the constant belongs to, when exactly one declares it.
+    ///
+    /// An ambiguous lookup has no single owner, which is what the caller
+    /// reports.
+    pub fn trait_def(&self) -> Option<DefId> {
+        match self {
+            Self::Found { trait_def, .. } => Some(*trait_def),
+            Self::Default { trait_ref, .. } => Some(trait_ref.trait_def),
+            Self::Missing | Self::Ambiguous(_) => None,
+        }
+    }
+}
+
 /// Every trait implementation in one file, in declaration order.
 #[derive(Debug, Default)]
 pub(crate) struct TraitImpls {
@@ -51,6 +99,7 @@ struct TraitImpl {
     trait_ref: TraitRef,
     type_def: DefId,
     functions: FxHashMap<Symbol, DefId>,
+    constants: FxHashMap<Symbol, DefId>,
 }
 
 impl TraitImpls {
@@ -64,11 +113,13 @@ impl TraitImpls {
         trait_ref: TraitRef,
         type_def: DefId,
         functions: FxHashMap<Symbol, DefId>,
+        constants: FxHashMap<Symbol, DefId>,
     ) {
         self.entries.push(TraitImpl {
             trait_ref,
             type_def,
             functions,
+            constants,
         });
     }
 
@@ -110,6 +161,49 @@ impl TraitImpls {
                 trait_def: trait_ref.trait_def,
                 trait_ref,
                 function,
+            }
+        }
+    }
+
+    /// Returns the constant `name` for `type_def`.
+    ///
+    /// `default` receives an implemented trait reference and returns the trait
+    /// declaration carrying a default value for `name`, when one exists. The
+    /// callback keeps the registry independent from the trait definition table,
+    /// exactly as [`TraitImpls::lookup`] does for methods.
+    pub(crate) fn lookup_const(
+        &self,
+        type_def: DefId,
+        name: Symbol,
+        default: impl Fn(TraitRef, Symbol) -> Option<DefId>,
+    ) -> TraitConstLookup {
+        let mut matches = self.entries.iter().filter_map(|entry| {
+            if entry.type_def != type_def {
+                return None;
+            }
+            if let Some(constant) = entry.constants.get(&name).copied() {
+                return Some((entry.trait_ref, constant, false));
+            }
+            default(entry.trait_ref, name).map(|constant| (entry.trait_ref, constant, true))
+        });
+        let Some((trait_ref, constant, is_default)) = matches.next() else {
+            return TraitConstLookup::Missing;
+        };
+        let mut traits = vec![trait_ref.trait_def];
+        traits.extend(matches.map(|(trait_ref, _, _)| trait_ref.trait_def));
+        if traits.len() != 1 {
+            return TraitConstLookup::Ambiguous(traits);
+        }
+        if is_default {
+            TraitConstLookup::Default {
+                trait_ref,
+                constant,
+            }
+        } else {
+            TraitConstLookup::Found {
+                trait_def: trait_ref.trait_def,
+                trait_ref,
+                constant,
             }
         }
     }

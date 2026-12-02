@@ -1162,6 +1162,21 @@ impl<'a> BodyLowering<'a> {
                     self.assign_operand(dest, Operand::Const(def), span);
                 }
             }
+            // A read of an associated constant has no value to materialize yet;
+            // type checking rejects it, so a path that still reaches MIR is
+            // recovery from an earlier error.
+            ExprKind::Path {
+                res: Res::AssocConst { .. },
+                ..
+            } => {
+                debug_assert!(
+                    false,
+                    "an associated constant read must be rejected in type checking"
+                );
+                if let Some(dest) = dest {
+                    self.assign_constant(dest, Constant::Unit, span);
+                }
+            }
             ExprKind::Path {
                 res: Res::Static(def),
                 ..

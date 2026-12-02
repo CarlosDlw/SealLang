@@ -3,7 +3,7 @@
 use seal_span::Span;
 use seal_symbol::{Symbol, SyntaxContextId};
 
-use crate::generics::{GenericArgs, PathSegment};
+use crate::generics::{GenericArgs, PathSegment, TraitPath};
 use crate::id::{BlockId, ExprId, PatternId, TypeId};
 use crate::pattern::MatchArm;
 
@@ -269,6 +269,24 @@ pub enum ExprKind {
         /// A path a macro emitted resolves its first segment in the macro's
         /// module rather than in the caller's.
         ctx: SyntaxContextId,
+    },
+    /// A fully qualified associated value, written `<Type as Trait>::name`.
+    ///
+    /// The trait is written explicitly, so the name binds to that trait even when
+    /// several implemented traits declare it. Unlike [`ExprKind::PathQualified`],
+    /// which names an associated function through the type, this form names both
+    /// associated constants and associated functions.
+    QualifiedPath {
+        /// The type before `as`.
+        self_ty: TypeId,
+        /// The trait the type is projected through.
+        trait_path: TraitPath,
+        /// The associated constant or function name.
+        name: Symbol,
+        /// The span of the associated name.
+        name_span: Span,
+        /// The syntax context the name was written in.
+        name_ctx: SyntaxContextId,
     },
     /// A qualified path with two or more `::` segments.
     ///

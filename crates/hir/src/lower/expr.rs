@@ -11,6 +11,7 @@ use super::Lowering;
 use super::ValueRes;
 use crate::BuiltinFunction;
 use crate::Res;
+use crate::TraitConstLookup;
 use crate::TraitMethodLookup;
 use crate::expr::{Expr, ExprKind, OffsetSelector};
 use crate::id::HirExprId;
@@ -130,6 +131,7 @@ impl Lowering<'_> {
                                     self.own_generic_count(function)
                                 }
                                 crate::Res::Const(_)
+                                | crate::Res::AssocConst { .. }
                                 | crate::Res::Static(_)
                                 | crate::Res::Variant { .. }
                                 | crate::Res::Local(_)
@@ -169,6 +171,13 @@ impl Lowering<'_> {
                 name_span,
                 ctx,
             ),
+            AstExprKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                name,
+                name_span,
+                ..
+            } => self.lower_trait_qualified_member(self_ty, &trait_path, name, name_span),
             AstExprKind::PathMulti {
                 root,
                 root_span,
@@ -530,15 +539,15 @@ impl Lowering<'_> {
         ctx: seal_symbol::SyntaxContextId,
     ) -> ExprKind {
         if type_name == self.self_symbol {
-            if let Some(resolved) = self.lower_trait_self_function(function_args, name, name_span) {
+            if let Some(resolved) = self.lower_trait_self_member(function_args, name, name_span) {
                 return resolved;
             }
             self.error(
                 codes::E2018,
                 type_span,
-                "`Self` names an associated function only inside a trait body",
+                "`Self` names an associated value only inside a trait body",
             )
-            .help("call the function through a concrete type instead")
+            .help("name the value through a concrete type instead")
             .emit();
             return ExprKind::Error;
         }
@@ -619,6 +628,38 @@ impl Lowering<'_> {
             };
         }
 
+        // A constant and an associated function share the value namespace, so
+        // both lookups run: the pair decides whether the name is ambiguous and
+        // which of the two the name selects. `self_ty` is the qualifier written
+        // by the caller, with its type arguments applied.
+        let adt = self
+            .hir
+            .adt(type_def)
+            .expect("every type definition reserves an aggregate");
+        // Without written arguments the qualifier denotes the declaration's own
+        // parameters, which is the template every impl of the type matches.
+        let self_ty = match type_args {
+            Some(args) => self.hir.ty_ctxt().adt_ty_with(adt, args),
+            None => {
+                let params: Vec<seal_ty::TyId> = self
+                    .hir
+                    .generics(type_def)
+                    .map(|generics| {
+                        generics
+                            .params
+                            .iter()
+                            .filter(|parameter| !parameter.is_self)
+                            .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let args = self.hir.ty_ctxt().substs(&params);
+                self.hir.ty_ctxt().adt_ty_with(adt, args)
+            }
+        };
+        let methods = self.hir.trait_method(type_def, name);
+        let constants = self.hir.trait_const_of(type_def, name);
+
         match self.select_inherent_function(type_def, name, type_args, name_span) {
             InherentLookup::Found(function) => {
                 self.warn_deprecated(function, name_span);
@@ -637,7 +678,33 @@ impl Lowering<'_> {
             InherentLookup::Missing => {}
         }
 
-        match self.hir.trait_method(type_def, name) {
+        match self.select_inherent_const(type_def, name, type_args, name_span) {
+            InherentLookup::Found(constant) => {
+                self.warn_deprecated(constant, name_span);
+                return ExprKind::Path {
+                    res: crate::Res::AssocConst {
+                        constant,
+                        self_ty,
+                        trait_ref: None,
+                    },
+                    args: None,
+                    function_args: None,
+                };
+            }
+            InherentLookup::Rejected => return ExprKind::Error,
+            InherentLookup::Missing => {}
+        }
+
+        // An inherent member shadows every trait, so the trait tables are only
+        // consulted once neither inherent lookup found the name. Two traits that
+        // declare it make the read ambiguous, whatever member each one declares.
+        let declaring = declaring_traits(&methods, &constants);
+        if declaring.len() > 1 {
+            self.report_ambiguous_value(&declaring, name, type_name, name_span);
+            return ExprKind::Error;
+        }
+
+        match methods {
             TraitMethodLookup::Found {
                 trait_def,
                 function,
@@ -740,22 +807,180 @@ impl Lowering<'_> {
                 .emit();
                 ExprKind::Error
             }
-            TraitMethodLookup::Missing => {
-                self.error(
-                    codes::E2018,
-                    name_span,
-                    format!(
-                        "the type `{}` has neither a variant nor an associated function `{}`",
-                        self.interner.resolve(type_name),
-                        self.interner.resolve(name)
-                    ),
+            // Only one trait declares the name, so the constant table decides
+            // whether this read names a constant instead of a function.
+            TraitMethodLookup::Missing => match constants {
+                TraitConstLookup::Found {
+                    trait_def,
+                    trait_ref,
+                    constant,
+                } => {
+                    self.warn_deprecated(constant, name_span);
+                    self.warn_deprecated(trait_def, name_span);
+                    if !self.require_visible(trait_def, name_span) {
+                        return ExprKind::Error;
+                    }
+                    ExprKind::Path {
+                        res: crate::Res::AssocConst {
+                            constant,
+                            self_ty,
+                            trait_ref: Some(trait_ref),
+                        },
+                        args: None,
+                        function_args: None,
+                    }
+                }
+                TraitConstLookup::Default {
+                    trait_ref,
+                    constant,
+                } => {
+                    self.warn_deprecated(constant, name_span);
+                    self.warn_deprecated(trait_ref.trait_def, name_span);
+                    ExprKind::Path {
+                        res: crate::Res::AssocConst {
+                            constant,
+                            self_ty,
+                            trait_ref: Some(trait_ref),
+                        },
+                        args: None,
+                        function_args: None,
+                    }
+                }
+                TraitConstLookup::Ambiguous(traits) => {
+                    self.report_ambiguous_value(&traits, name, type_name, name_span);
+                    ExprKind::Error
+                }
+                TraitConstLookup::Missing => {
+                    self.error(
+                        codes::E2018,
+                        name_span,
+                        format!(
+                            "the type `{}` has no associated constant or function `{}`",
+                            self.interner.resolve(type_name),
+                            self.interner.resolve(name)
+                        ),
+                    )
+                    .help(
+                        "declare it in an `impl` block for the type, or in a trait the type implements",
+                    )
+                    .emit();
+                    ExprKind::Error
+                }
+            },
+        }
+    }
+
+    /// Reports a value name several implemented traits declare.
+    fn report_ambiguous_value(
+        &mut self,
+        traits: &[DefId],
+        name: Symbol,
+        type_name: Symbol,
+        name_span: Span,
+    ) {
+        let traits = traits
+            .iter()
+            .map(|definition| {
+                format!(
+                    "`{}`",
+                    self.interner
+                        .resolve(self.hir.definitions().name(*definition))
                 )
-                .help(
-                    "declare it in an `impl` block for the type, in a trait the type implements, or as an enum variant",
-                )
-                .emit();
-                ExprKind::Error
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.error(
+            codes::E2028,
+            name_span,
+            format!(
+                "`{}` is declared by more than one trait implemented for `{}`",
+                self.interner.resolve(name),
+                self.interner.resolve(type_name)
+            ),
+        )
+        .help(format!(
+            "the traits are {traits}; name one explicitly with `<Type as Trait>::{}`",
+            self.interner.resolve(name)
+        ))
+        .emit();
+    }
+
+    /// Lowers `<Type as Trait>::name` for an associated constant or function.
+    ///
+    /// The written trait decides the member, so the name cannot be ambiguous: it
+    /// is looked up in that trait only. A function stays symbolic through
+    /// [`crate::Res::TraitFunction`], exactly like `Type::name` through an
+    /// implemented trait, and a constant keeps the qualifier type so the value
+    /// can be selected once the implementation is known.
+    fn lower_trait_qualified_member(
+        &mut self,
+        self_ty: seal_ast::TypeId,
+        trait_path: &seal_ast::TraitPath,
+        name: Symbol,
+        name_span: Span,
+    ) -> ExprKind {
+        let self_ty = self.lower_type(self_ty);
+        let Some(lowered) = self.lower_bound_trait_path(trait_path, Some(self_ty)) else {
+            return ExprKind::Error;
+        };
+        let trait_ref = seal_ty::TraitRef::new(lowered.trait_def, self_ty, lowered.args)
+            .with_bindings(lowered.bindings);
+        let display = self.interner.resolve(name);
+        if let Some(constant) = self.hir.trait_const(lowered.trait_def, name) {
+            if !self.require_visible(lowered.trait_def, name_span) {
+                return ExprKind::Error;
             }
+            self.warn_deprecated(constant, name_span);
+            return ExprKind::Path {
+                res: crate::Res::AssocConst {
+                    constant,
+                    self_ty,
+                    trait_ref: Some(trait_ref),
+                },
+                args: None,
+                function_args: None,
+            };
+        }
+        let Some(method) = self
+            .hir
+            .trait_definition(lowered.trait_def)
+            .and_then(|definition| definition.method(name).cloned())
+        else {
+            let trait_name = self
+                .interner
+                .resolve(self.hir.definitions().name(lowered.trait_def));
+            self.error(
+                codes::E2018,
+                name_span,
+                format!(
+                    "the trait `{trait_name}` has no associated constant or function `{display}`"
+                ),
+            )
+            .help("declare it in the trait, or check the spelling")
+            .emit();
+            return ExprKind::Error;
+        };
+        if method.receiver.is_some() {
+            self.error(
+                codes::E2019,
+                name_span,
+                format!("`{display}` is a method, not an associated function"),
+            )
+            .help(format!("call it on a value, as in `value.{display}()`"))
+            .emit();
+            return ExprKind::Error;
+        }
+        if !self.require_visible(lowered.trait_def, name_span) {
+            return ExprKind::Error;
+        }
+        self.warn_deprecated(method.def, name_span);
+        ExprKind::Path {
+            res: crate::Res::TraitFunction {
+                function: method.def,
+                trait_ref,
+            },
+            args: None,
+            function_args: None,
         }
     }
 
@@ -919,11 +1144,13 @@ impl Lowering<'_> {
         ))
     }
 
-    /// Lowers `Self::name(...)` inside a trait default body.
+    /// Lowers `Self::name` inside a trait body.
     ///
-    /// The call stays symbolic: `Self` is the trait's implicit parameter, so
-    /// monomorphization selects an override or the default body itself.
-    fn lower_trait_self_function(
+    /// Both a constant and an associated function stay symbolic: `Self` is the
+    /// trait's implicit parameter, so the value and the override are selected per
+    /// implementation. Returns `None` outside a trait body, where `Self` names a
+    /// concrete type and the ordinary qualified path applies.
+    fn lower_trait_self_member(
         &mut self,
         function_args: Option<&seal_ast::GenericArgs>,
         name: Symbol,
@@ -947,6 +1174,20 @@ impl Lowering<'_> {
             .map(|parameter| tcx.param_ty(parameter.param))
             .collect();
         let trait_ref = seal_ty::TraitRef::new(trait_def, self_ty, tcx.substs(&trait_arguments));
+        // A constant and an associated function share the value namespace, so
+        // the constant is tried first and any function is the other member.
+        if let Some(constant) = self.hir.trait_const(trait_def, name) {
+            self.warn_deprecated(constant, name_span);
+            return Some(ExprKind::Path {
+                res: crate::Res::AssocConst {
+                    constant,
+                    self_ty,
+                    trait_ref: Some(trait_ref),
+                },
+                args: None,
+                function_args: None,
+            });
+        }
         let Some(method) = self
             .hir
             .trait_definition(trait_def)
@@ -959,7 +1200,7 @@ impl Lowering<'_> {
                 codes::E2018,
                 name_span,
                 format!(
-                    "the trait `{trait_name}` has no associated function `{}`",
+                    "the trait `{trait_name}` has no associated constant or function `{}`",
                     self.interner.resolve(name)
                 ),
             )
@@ -2881,7 +3122,39 @@ impl Lowering<'_> {
         type_args: Option<seal_ty::SubstsId>,
         name_span: Span,
     ) -> InherentLookup {
-        let candidates: Vec<DefId> = self.hir.methods(type_def, name).to_vec();
+        let candidates = self.hir.methods(type_def, name).to_vec();
+        self.select_inherent_member(type_def, name, type_args, name_span, candidates, "function")
+    }
+
+    /// Chooses the inherent associated constant named by `Type::name`.
+    ///
+    /// Constants and functions are selected the same way: written type
+    /// arguments pick the impl block whose self type they match, and several
+    /// candidates without arguments are ambiguous.
+    fn select_inherent_const(
+        &mut self,
+        type_def: DefId,
+        name: Symbol,
+        type_args: Option<seal_ty::SubstsId>,
+        name_span: Span,
+    ) -> InherentLookup {
+        let candidates = self.hir.inherent_consts(type_def, name).to_vec();
+        self.select_inherent_member(type_def, name, type_args, name_span, candidates, "constant")
+    }
+
+    /// Chooses one inherent member among the candidates of one name.
+    ///
+    /// `noun` names the member kind in the diagnostics, so a constant is not
+    /// reported as a function.
+    fn select_inherent_member(
+        &mut self,
+        type_def: DefId,
+        name: Symbol,
+        type_args: Option<seal_ty::SubstsId>,
+        name_span: Span,
+        candidates: Vec<DefId>,
+        noun: &str,
+    ) -> InherentLookup {
         let Some(&first) = candidates.first() else {
             return InherentLookup::Missing;
         };
@@ -2889,7 +3162,7 @@ impl Lowering<'_> {
             if candidates.len() == 1 {
                 return InherentLookup::Found(first);
             }
-            self.report_ambiguous_associated(type_def, name, name_span);
+            self.report_ambiguous_associated(type_def, name, name_span, noun);
             return InherentLookup::Rejected;
         };
         let adt = self
@@ -2929,24 +3202,24 @@ impl Lowering<'_> {
                 InherentLookup::Rejected
             }
             _ => {
-                self.report_ambiguous_associated(type_def, name, name_span);
+                self.report_ambiguous_associated(type_def, name, name_span, noun);
                 InherentLookup::Rejected
             }
         }
     }
 
-    fn report_ambiguous_associated(&self, type_def: DefId, name: Symbol, span: Span) {
+    fn report_ambiguous_associated(&self, type_def: DefId, name: Symbol, span: Span, noun: &str) {
         let type_name = self.interner.resolve(self.type_name(type_def));
-        let function = self.interner.resolve(name);
+        let member = self.interner.resolve(name);
         self.error(
             codes::E2063,
             span,
             format!(
-                "the associated function `{function}` is declared by more than one impl of `{type_name}`"
+                "the associated {noun} `{member}` is declared by more than one impl of `{type_name}`"
             ),
         )
         .help(format!(
-            "write the type arguments on the aggregate, as in `{type_name}::<...>::{function}()`"
+            "write the type arguments on the aggregate, as in `{type_name}::<...>::{member}`"
         ))
         .emit();
     }
@@ -2955,11 +3228,11 @@ impl Lowering<'_> {
         self.hir.definitions().name(type_def)
     }
 
-    /// Lowers `T::name()` where `T` is a type parameter.
+    /// Lowers `T::name` where `T` is a type parameter.
     ///
-    /// The method itself is symbolic until monomorphization: the call records
-    /// the trait method declaration, and type checking resolves the trait from
-    /// the parameter's bounds. Only associated functions are reachable this way.
+    /// Both a constant and an associated function stay symbolic until
+    /// monomorphization: the read records the declaration, and type checking
+    /// resolves the trait from the parameter's bounds.
     fn lower_bound_associated(
         &mut self,
         param: seal_ty::ParamTyId,
@@ -2974,17 +3247,57 @@ impl Lowering<'_> {
         };
         let environment = self.hir.param_env(function);
         let mut candidates: Vec<seal_ty::TraitMethodDef> = Vec::new();
+        let mut constants: Vec<(seal_ty::TraitRef, DefId)> = Vec::new();
         let mut seen_traits = FxHashSet::default();
         for bound in environment.bounds(param) {
             let seal_ty::Bound::Trait(trait_ref) = bound else {
                 continue;
             };
-            self.collect_bound_methods(*trait_ref, name, &mut seen_traits, &mut candidates);
+            self.collect_bound_members(
+                *trait_ref,
+                name,
+                &mut seen_traits,
+                &mut candidates,
+                &mut constants,
+            );
         }
         let mut seen_methods = FxHashSet::default();
         candidates.retain(|method| seen_methods.insert(method.def));
+        let mut seen_constants = FxHashSet::default();
+        constants.retain(|(_, constant)| seen_constants.insert(*constant));
         let parameter = self.interner.resolve(type_name);
         let function_name = self.interner.resolve(name);
+
+        // One bound declaring the name as a constant makes the read a
+        // projection; a second declaration in any bound makes it ambiguous.
+        if !constants.is_empty() {
+            let declaring: Vec<DefId> = constants
+                .iter()
+                .map(|(trait_ref, _)| trait_ref.trait_def)
+                .chain(
+                    candidates
+                        .iter()
+                        .filter_map(|method| self.hir.definitions().get(method.def).parent),
+                )
+                .collect();
+            if declaring.len() > 1 {
+                self.report_ambiguous_bounds(&declaring, name, parameter, name_span);
+                return ExprKind::Error;
+            }
+            let (trait_ref, constant) = constants[0];
+            self.warn_deprecated(constant, name_span);
+            let self_ty = self.hir.ty_ctxt().param_ty(param);
+            return ExprKind::Path {
+                res: crate::Res::AssocConst {
+                    constant,
+                    self_ty,
+                    trait_ref: Some(trait_ref),
+                },
+                args: None,
+                function_args: None,
+            };
+        }
+
         match candidates.len() {
             1 => {
                 let method = &candidates[0];
@@ -3049,13 +3362,48 @@ impl Lowering<'_> {
         }
     }
 
-    /// Adds the trait methods named `name` visible through `trait_ref`.
-    fn collect_bound_methods(
+    /// Reports a name several bounds declare.
+    fn report_ambiguous_bounds(
+        &mut self,
+        traits: &[DefId],
+        name: Symbol,
+        parameter: &str,
+        name_span: Span,
+    ) {
+        let traits = traits
+            .iter()
+            .map(|trait_def| {
+                format!(
+                    "`{}`",
+                    self.interner
+                        .resolve(self.hir.definitions().name(*trait_def))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let name = self.interner.resolve(name);
+        self.error(
+            codes::E2028,
+            name_span,
+            format!("`{name}` is declared by more than one trait visible on `{parameter}`"),
+        )
+        .help(format!(
+            "the traits are {traits}; name one explicitly with `<{parameter} as Trait>::{name}`"
+        ))
+        .emit();
+    }
+
+    /// Adds the value members named `name` visible through `trait_ref`.
+    ///
+    /// A constant and an associated function share the namespace, so one call
+    /// collects both and the caller decides which one the name selects.
+    fn collect_bound_members(
         &self,
         trait_ref: seal_ty::TraitRef,
         name: Symbol,
         seen: &mut FxHashSet<DefId>,
-        out: &mut Vec<seal_ty::TraitMethodDef>,
+        methods: &mut Vec<seal_ty::TraitMethodDef>,
+        constants: &mut Vec<(seal_ty::TraitRef, DefId)>,
     ) {
         if !seen.insert(trait_ref.trait_def) {
             return;
@@ -3063,13 +3411,40 @@ impl Lowering<'_> {
         let Some(declaration) = self.hir.trait_definition(trait_ref.trait_def) else {
             return;
         };
+        if let Some(constant) = self.hir.trait_const(trait_ref.trait_def, name) {
+            constants.push((trait_ref, constant));
+        }
         if let Some(method) = declaration.method(name) {
-            out.push(method.clone());
+            methods.push(method.clone());
         }
         for supertrait in &declaration.supertraits {
-            self.collect_bound_methods(*supertrait, name, seen, out);
+            self.collect_bound_members(*supertrait, name, seen, methods, constants);
         }
     }
+}
+
+/// The traits that declare `name` as any value member, in discovery order.
+///
+/// A constant and an associated function live in one namespace, so a name two
+/// traits declare is ambiguous even when one declares it as a constant and the
+/// other as a function.
+fn declaring_traits(methods: &TraitMethodLookup, constants: &TraitConstLookup) -> Vec<DefId> {
+    let mut traits: Vec<DefId> = Vec::new();
+    match methods {
+        TraitMethodLookup::Found { trait_def, .. } => traits.push(*trait_def),
+        TraitMethodLookup::Default { trait_ref, .. } => traits.push(trait_ref.trait_def),
+        TraitMethodLookup::Ambiguous(list) => traits.extend(list.iter().copied()),
+        TraitMethodLookup::Missing => {}
+    }
+    match constants {
+        TraitConstLookup::Found { trait_def, .. } => traits.push(*trait_def),
+        TraitConstLookup::Default { trait_ref, .. } => traits.push(trait_ref.trait_def),
+        TraitConstLookup::Ambiguous(list) => traits.extend(list.iter().copied()),
+        TraitConstLookup::Missing => {}
+    }
+    let mut seen = FxHashSet::default();
+    traits.retain(|trait_def| seen.insert(*trait_def));
+    traits
 }
 
 /// The outcome of resolving one `Type::name` qualified path.

@@ -336,7 +336,10 @@ impl Parser<'_> {
 
     /// Consumes a malformed qualified-path tail up to a delimiter that the
     /// surrounding grammar still needs.
-    fn skip_qualified_type_tail(&mut self) {
+    ///
+    /// The value form reuses it: `<Type as Trait>::name` ends at the same
+    /// delimiters a qualified type does.
+    pub(crate) fn skip_qualified_type_tail(&mut self) {
         let mut depth = 0i32;
         while !self.is_eof() {
             match self.current_kind() {

@@ -1118,6 +1118,19 @@ impl<'a> Reachability<'a> {
                     self.check_block(else_branch);
                 }
             }
+            ExprKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                name_span,
+                ..
+            } => {
+                self.check_type(self_ty);
+                self.assert_span(trait_path.span);
+                self.assert_span(name_span);
+                if let Some(args) = &trait_path.args {
+                    self.check_generic_args(args);
+                }
+            }
             ExprKind::PathQualified {
                 type_span,
                 name_span,

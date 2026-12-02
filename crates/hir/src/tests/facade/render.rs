@@ -473,6 +473,23 @@ impl<'a> Rendering<'a> {
                 self.ty(trait_ref.self_ty)
             ),
             Res::Const(def) => format!("Const({})", self.def(*def)),
+            Res::AssocConst {
+                constant,
+                self_ty,
+                trait_ref,
+            } => match trait_ref {
+                Some(trait_ref) => format!(
+                    "AssocConst({} via {} for {})",
+                    self.def(*constant),
+                    self.def(trait_ref.trait_def),
+                    self.ty(*self_ty)
+                ),
+                None => format!(
+                    "AssocConst({} for {})",
+                    self.def(*constant),
+                    self.ty(*self_ty)
+                ),
+            },
             Res::Static(def) => format!("Static({})", self.def(*def)),
             Res::Variant { adt, variant, def } => {
                 format!(

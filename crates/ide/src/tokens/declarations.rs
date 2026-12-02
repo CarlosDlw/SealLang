@@ -522,6 +522,34 @@ impl Collector<'_> {
                     scope,
                 );
             }
+            // `<Type as Trait>::NAME` names the trait as its root and the member
+            // as its last segment, so the same walker records both.
+            ExprKind::QualifiedPath {
+                self_ty,
+                trait_path,
+                name,
+                name_span,
+                name_ctx,
+            } => {
+                let segments = [PathSegment {
+                    name: *name,
+                    name_span: *name_span,
+                    ctx: *name_ctx,
+                    args: None,
+                }];
+                self.qualified(
+                    ast,
+                    QualifiedPath {
+                        root: trait_path.name,
+                        root_span: trait_path.name_span,
+                        root_args: trait_path.args.as_ref(),
+                        segments: &segments,
+                        final_role: FinalRole::Associated { called: false },
+                    },
+                    scope,
+                );
+                self.ty(ast, *self_ty, scope);
+            }
             ExprKind::PathMulti {
                 root,
                 root_span,

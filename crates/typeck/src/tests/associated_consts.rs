@@ -59,6 +59,42 @@ fn an_associated_constant_needs_a_sized_type() {
 }
 
 #[test]
+fn reading_an_associated_constant_names_the_missing_value() {
+    // The name resolves, but the value is produced together with the
+    // implementation's instance, which this pipeline does not evaluate. The
+    // read is reported instead of being typed from nothing.
+    let source = format!("{LIMIT} func main() -> i32 {{ Counter::MAX }}");
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect(
+        "E3144",
+        "the value of the associated constant `MAX` is not available",
+    );
+}
+
+#[test]
+fn every_spelling_of_a_constant_read_is_reported() {
+    let source = format!(
+        "{LIMIT} \
+         func inherited() -> i32 {{ Counter::MIN }} \
+         func qualified() -> i32 {{ <Counter as Limit>::MAX }} \
+         func bounded<T: Limit>() -> i32 {{ T::MAX }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3144", "the value of the associated constant `MIN`");
+    fixture.expect("E3144", "the value of the associated constant `MAX`");
+}
+
+#[test]
+fn a_read_inside_a_constant_initializer_is_reported() {
+    let source = format!("{LIMIT} const DOUBLE: i32 = Counter::MAX * 2;");
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect(
+        "E3144",
+        "the value of the associated constant `MAX` is not available",
+    );
+}
+
+#[test]
 fn an_associated_constant_of_a_generic_impl_checks_against_its_parameter() {
     check_clean(
         "trait Boxed { const EMPTY: Self; } \

@@ -769,6 +769,9 @@ impl Lowering<'_> {
             self.hir
                 .definitions_mut()
                 .set_visibility(definition, visibility);
+            if declaration.value.is_some() {
+                self.hir.insert_trait_const_default(definition);
+            }
             self.assoc_const_items
                 .push((self.item_ref(assoc_item), definition));
             order.push((name, definition));
@@ -1321,7 +1324,7 @@ impl Lowering<'_> {
             }
             None => self.reject_inherent_assoc_types(declaration),
         }
-        self.collect_impl_assoc_consts(
+        let constants = self.collect_impl_assoc_consts(
             declaration,
             impl_def,
             nominal,
@@ -1335,7 +1338,8 @@ impl Lowering<'_> {
         };
         if let Some(type_def) = nominal {
             let map: FxHashMap<Symbol, DefId> = functions.iter().copied().collect();
-            self.hir.insert_trait_impl(trait_ref, type_def, map);
+            self.hir
+                .insert_trait_impl(trait_ref, type_def, map, constants);
         }
         if let Some(generics) = self.hir.generics(impl_def) {
             self.hir
@@ -1385,7 +1389,9 @@ impl Lowering<'_> {
     /// it is a value owned by the type, which namespaces its constants exactly as
     /// the trait does. The parent is the target type when the impl names a
     /// nominal one, matching how methods are registered, so a lookup by type
-    /// finds the constant the same way.
+    /// finds the constant the same way. The returned map is the trait
+    /// implementation's table, in declaration order; an inherent constant is
+    /// registered with the type instead, because no trait owns it.
     fn collect_impl_assoc_consts(
         &mut self,
         declaration: &ImplDecl,
@@ -1394,7 +1400,8 @@ impl Lowering<'_> {
         self_ty: TyId,
         trait_ref: Option<TraitRef>,
         functions: &[(Symbol, DefId)],
-    ) {
+    ) -> FxHashMap<Symbol, DefId> {
+        let mut constants: FxHashMap<Symbol, DefId> = FxHashMap::default();
         let mut seen: FxHashMap<Symbol, Span> = FxHashMap::default();
         for &item_id in &declaration.assoc_consts {
             if !self.item_enabled(item_id) {
@@ -1477,12 +1484,24 @@ impl Lowering<'_> {
                 false,
             );
             self.impl_self_ty_of_member.insert(definition, self_ty);
-            if let Some(trait_ref) = trait_ref {
-                self.impl_trait_of_member.insert(definition, trait_ref);
+            match trait_ref {
+                Some(trait_ref) => {
+                    self.impl_trait_of_member.insert(definition, trait_ref);
+                    constants.insert(name, definition);
+                }
+                // An inherent constant is reachable through the type, so it is
+                // registered with the same table methods use. The closure above
+                // already rejected a name another block took.
+                None => {
+                    if let Some(type_def) = nominal {
+                        self.hir.insert_inherent_const(type_def, name, definition);
+                    }
+                }
             }
             self.assoc_const_items
                 .push((self.item_ref(item_id), definition));
         }
+        constants
     }
 
     /// Collects the associated types one trait implementation supplies.

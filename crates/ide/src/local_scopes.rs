@@ -511,6 +511,7 @@ impl Builder<'_> {
                 ..
             } => self.use_name(*name, *name_span, *ctx),
             ExprKind::PathQualified { .. }
+            | ExprKind::QualifiedPath { .. }
             | ExprKind::PathMulti { .. }
             | ExprKind::StructMulti { .. } => {}
             ExprKind::Field { base, .. } => self.expr(*base),

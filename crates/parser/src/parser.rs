@@ -2244,6 +2244,7 @@ pub(crate) fn can_start_expr(kind: TokenKind) -> bool {
             | TokenKind::MinusMinus
             | TokenKind::LParen
             | TokenKind::LBracket
+            | TokenKind::Lt
             | TokenKind::If
             | TokenKind::Match
             | TokenKind::Unsafe

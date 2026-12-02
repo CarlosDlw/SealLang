@@ -25,6 +25,22 @@ pub enum Res {
     },
     /// A constant item or block-scope constant declaration.
     Const(DefId),
+    /// An associated constant whose value is selected later.
+    ///
+    /// The stored constant is the trait declaration when the value comes from a
+    /// trait, and the definition written in an implementation when the value is
+    /// concrete. A required declaration has no value of its own: the read is
+    /// only complete once an implementation is selected, which is why the
+    /// resolution keeps the qualifier type and the trait reference instead of
+    /// answering with a value.
+    AssocConst {
+        /// The trait declaration or implementation definition of the constant.
+        constant: DefId,
+        /// The type written before `::`.
+        self_ty: seal_ty::TyId,
+        /// The trait the constant belongs to, `None` for an inherent constant.
+        trait_ref: Option<TraitRef>,
+    },
     /// A static item or block-scope static declaration.
     Static(DefId),
     /// An enum variant used as a value.
@@ -61,6 +77,7 @@ impl Res {
         match self {
             Self::Function(def)
             | Self::Const(def)
+            | Self::AssocConst { constant: def, .. }
             | Self::Static(def)
             | Self::Variant { def, .. }
             | Self::Local(def) => def,
