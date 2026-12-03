@@ -2527,6 +2527,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "seal-vm"
+version = "0.1.0"
+dependencies = [
+ "seal-ast",
+ "seal-const-eval",
+ "seal-def",
+ "seal-diagnostics",
+ "seal-error-codes",
+ "seal-hir",
+ "seal-index",
+ "seal-interp",
+ "seal-lexer",
+ "seal-mir",
+ "seal-parser",
+ "seal-span",
+ "seal-symbol",
+ "seal-ty",
+ "seal-typeck",
+]
+
+[[package]]
 name = "seal-workspace"
 version = "0.1.0"
 dependencies = [

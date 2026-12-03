@@ -1,0 +1,327 @@
+//! Structured failure: panics, faults, and the limits, with backtraces.
+//!
+//! The VM never unwinds and never aborts. Every failure is a value the host turns
+//! into a diagnostic, and every one of them carries the frames that led to it, so
+//! a macro bug is attributable to macro source rather than to the compiler.
+
+use std::fmt;
+
+use seal_def::DefId;
+use seal_error_codes as codes;
+use seal_span::Span;
+use seal_ty::TyId;
+
+use crate::limits::Limits;
+
+/// One active frame, as a backtrace reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameInfo {
+    /// The function or closure this frame runs.
+    pub def: DefId,
+    /// The source range of the call that entered the frame; `None` for the frame
+    /// the run started in.
+    pub call_span: Option<Span>,
+    /// The source range of the operation this frame was executing.
+    pub span: Span,
+}
+
+/// The frames that led to a failure, innermost first.
+///
+/// "Innermost first" is what a reader of the diagnostic needs: the panic site,
+/// then its caller, and the outermost entry last.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Backtrace {
+    frames: Vec<FrameInfo>,
+}
+
+impl Backtrace {
+    /// Creates a backtrace from frames ordered innermost first.
+    pub fn new(frames: Vec<FrameInfo>) -> Self {
+        Self { frames }
+    }
+
+    /// Returns the frames, innermost first.
+    pub fn frames(&self) -> &[FrameInfo] {
+        &self.frames
+    }
+
+    /// Returns how many frames the backtrace holds.
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Reports whether no frame is active.
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// Returns one line per frame, innermost first.
+    ///
+    /// A line names the definition and the byte range it was executing, which is
+    /// stable across runs: no address or identifier that depends on allocation
+    /// order appears here.
+    pub fn render(&self) -> Vec<String> {
+        self.frames
+            .iter()
+            .map(|frame| match frame.call_span {
+                Some(span) => format!(
+                    "{:?} at {}..{} (called from {}..{})",
+                    frame.def,
+                    frame.span.lo().to_u32(),
+                    frame.span.hi().to_u32(),
+                    span.lo().to_u32(),
+                    span.hi().to_u32()
+                ),
+                None => format!(
+                    "{:?} at {}..{} (entry)",
+                    frame.def,
+                    frame.span.lo().to_u32(),
+                    frame.span.hi().to_u32()
+                ),
+            })
+            .collect()
+    }
+}
+
+/// What a panic carried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanicReport {
+    /// The message the program supplied, resolved from its `*str` value.
+    pub message: String,
+    /// The declared type of the panic payload, when the VM knows it.
+    pub payload_ty: Option<TyId>,
+    /// The source range of the panic itself.
+    pub span: Span,
+    /// The frames that reached the panic, innermost first.
+    pub backtrace: Backtrace,
+}
+
+/// A violation of an invariant the front end guarantees.
+///
+/// Lowered MIR is already validated, so a fault is either a VM bug or a body a
+/// test built by hand. It is never undefined behavior: the VM reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FaultKind {
+    /// A place names a local the frame does not have.
+    MissingLocal {
+        /// The local index.
+        local: u32,
+    },
+    /// A terminator names a block the body does not have.
+    MissingBlock {
+        /// The block index.
+        block: u32,
+    },
+    /// The called definition has no body in this MIR.
+    MissingBody,
+    /// A place was read before a value was written to it.
+    UninitializedPlace,
+    /// A call passed the wrong number of arguments.
+    ArgumentCount {
+        /// The number the body declares.
+        expected: usize,
+        /// The number the call supplied.
+        found: usize,
+    },
+    /// An argument value does not match the declared parameter type.
+    ArgumentType {
+        /// The declared parameter type.
+        expected: TyId,
+        /// The shape of the value that arrived.
+        found: &'static str,
+    },
+    /// An operation received a value of the wrong shape.
+    ValueShape {
+        /// The operation.
+        operation: &'static str,
+        /// The shape that arrived.
+        found: &'static str,
+    },
+    /// A projection does not apply to the value it was applied to.
+    Projection {
+        /// The projection name.
+        projection: &'static str,
+    },
+    /// A dereference read a value that is not a reference or pointer.
+    NotAPointer,
+    /// A place was written through a value that does not exist.
+    InvalidPlace,
+    /// The program asked to exit the process.
+    ProcessExit,
+    /// Control reached a point the front end proved unreachable.
+    Unreachable,
+}
+
+impl fmt::Display for FaultKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingLocal { local } => write!(formatter, "local {local} has no slot"),
+            Self::MissingBlock { block } => write!(formatter, "block {block} is missing"),
+            Self::MissingBody => formatter.write_str("the callee has no body"),
+            Self::UninitializedPlace => formatter.write_str("the place holds no value"),
+            Self::ArgumentCount { expected, found } => {
+                write!(formatter, "expected {expected} arguments, found {found}")
+            }
+            Self::ArgumentType { expected, found } => {
+                write!(
+                    formatter,
+                    "argument does not match `{expected:?}`: found {found}"
+                )
+            }
+            Self::ValueShape { operation, found } => {
+                write!(formatter, "`{operation}` received {found}")
+            }
+            Self::Projection { projection } => {
+                write!(formatter, "`{projection}` does not apply to this value")
+            }
+            Self::NotAPointer => formatter.write_str("the value is not a pointer"),
+            Self::InvalidPlace => formatter.write_str("the place cannot be written"),
+            Self::ProcessExit => formatter.write_str("the program asked to exit"),
+            Self::Unreachable => formatter.write_str("control reached an unreachable point"),
+        }
+    }
+}
+
+/// Why a run stopped before producing a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VmError {
+    /// The program panicked.
+    Panic(PanicReport),
+    /// An invariant the front end guarantees was violated.
+    Fault {
+        /// What was violated.
+        kind: FaultKind,
+        /// Where it happened.
+        span: Span,
+        /// The frames that led to it, innermost first.
+        backtrace: Backtrace,
+    },
+    /// The chain used its step budget.
+    StepLimit {
+        /// The configured limit.
+        limit: u64,
+        /// How many steps were charged.
+        used: u64,
+        /// The frames that were active, innermost first.
+        backtrace: Backtrace,
+    },
+    /// The chain reached its call-depth limit.
+    DepthLimit {
+        /// The configured limit.
+        limit: usize,
+        /// The frames that were active, innermost first.
+        backtrace: Backtrace,
+    },
+    /// The program used an operation this interpreter does not implement.
+    Unsupported {
+        /// The operation, named as the MIR calls it.
+        operation: String,
+        /// Where it happened.
+        span: Span,
+        /// The frames that led to it, innermost first.
+        backtrace: Backtrace,
+    },
+}
+
+impl VmError {
+    /// Returns the diagnostic code for this failure.
+    ///
+    /// The mapping lives here and nowhere else, so a new variant cannot report
+    /// the wrong code by accident.
+    pub fn code(&self) -> seal_error_codes::ErrorCode {
+        match self {
+            Self::Panic(_) => codes::E2320,
+            Self::StepLimit { .. } => codes::E2321,
+            Self::DepthLimit { .. } => codes::E2323,
+            Self::Fault { .. } | Self::Unsupported { .. } => codes::E2329,
+        }
+    }
+
+    /// Returns the frames that led to the failure, innermost first.
+    pub fn backtrace(&self) -> &Backtrace {
+        match self {
+            Self::Panic(report) => &report.backtrace,
+            Self::Fault { backtrace, .. }
+            | Self::StepLimit { backtrace, .. }
+            | Self::DepthLimit { backtrace, .. }
+            | Self::Unsupported { backtrace, .. } => backtrace,
+        }
+    }
+
+    /// Returns the step budget of the failure, when the failure is about steps.
+    pub fn budget(&self) -> Option<BudgetView> {
+        match self {
+            Self::StepLimit { limit, used, .. } => Some(BudgetView {
+                steps: *used,
+                limit: *limit,
+                call_depth: Limits::CALL_DEPTH,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for VmError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Panic(report) => write!(formatter, "the macro panicked: {}", report.message),
+            Self::Fault { kind, .. } => write!(formatter, "vm fault: {kind}"),
+            Self::StepLimit { limit, used, .. } => {
+                write!(
+                    formatter,
+                    "the step budget of {limit} was exhausted after {used}"
+                )
+            }
+            Self::DepthLimit { limit, .. } => {
+                write!(formatter, "the call depth limit of {limit} was reached")
+            }
+            Self::Unsupported { operation, .. } => {
+                write!(formatter, "unsupported operation: {operation}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for VmError {}
+
+/// How much of the chain's budget a run used.
+///
+/// The host reports `budget_remaining` from this; the numbers are the counter's,
+/// so there is only one place that decides when a step is spent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BudgetView {
+    steps: u64,
+    limit: u64,
+    call_depth: usize,
+}
+
+impl BudgetView {
+    /// Creates a view of a counter that has used `steps` of `limit`.
+    pub fn new(steps: u64, limit: u64, call_depth: usize) -> Self {
+        Self {
+            steps,
+            limit,
+            call_depth,
+        }
+    }
+
+    /// Returns the steps this run charged.
+    pub fn used_steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// Returns the configured step limit.
+    pub fn step_limit(&self) -> u64 {
+        self.limit
+    }
+
+    /// Returns how many steps remain.
+    pub fn remaining_steps(&self) -> u64 {
+        self.limit.saturating_sub(self.steps)
+    }
+
+    /// Returns the configured call-depth limit.
+    pub fn call_depth(&self) -> usize {
+        self.call_depth
+    }
+}

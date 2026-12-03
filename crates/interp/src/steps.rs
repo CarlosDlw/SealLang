@@ -1,9 +1,11 @@
 //! Deterministic step accounting.
 //!
-//! Both interpreters charge one step per statement and one per control-flow
-//! edge, and both must reject the same program at the same point. The counter is
-//! therefore a value with an explicit limit, not a global: two runs cannot share
-//! a budget by accident.
+//! Constant evaluation charges one step per statement and one per control-flow
+//! edge; the VM charges one per block entry, which is the unit its executor
+//! loops over. Both use the same limit values and the same counter, so the
+//! accounting is deterministic in either engine. The counter is therefore a
+//! value with an explicit limit, not a global: two runs cannot share a budget by
+//! accident.
 
 /// A saturating step counter with a fixed limit.
 ///
