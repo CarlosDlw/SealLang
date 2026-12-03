@@ -497,7 +497,7 @@ fn transfer(
                 state.clear(place);
             }
         }
-        Rvalue::Call { args, .. } => {
+        Rvalue::Call { args, .. } | Rvalue::HostCall { args, .. } => {
             if destination_holds_references {
                 let mut origins = OriginSet::default();
                 for arg in args {

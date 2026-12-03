@@ -187,6 +187,9 @@ pub(crate) fn load(
             dependencies: edges,
             cfg: cfg.clone(),
             prelude: None,
+            // These entries are the standard library the toolchain ships, which
+            // is the only place a host operation may be declared.
+            stdlib: true,
         });
     }
 

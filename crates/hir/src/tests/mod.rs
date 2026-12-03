@@ -31,6 +31,7 @@ mod generated_macros;
 mod generics;
 mod glob_imports;
 mod globals;
+mod host;
 mod ident_template;
 mod if_let;
 mod imports;

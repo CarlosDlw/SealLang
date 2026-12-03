@@ -6,11 +6,13 @@ use support::{SourceFile, reject};
 
 #[test]
 fn an_unknown_attribute_is_e2119() {
+    // `@derive` is a registered attribute, so the unknown one has to be a name
+    // the registry does not carry at all.
     reject(
         "attribute-unknown",
-        "@derive(Copy)\nfunc check() {}\n\nfunc main() {}\n",
+        "@nonexistent(Copy)\nfunc check() {}\n\nfunc main() {}\n",
         "E2119",
-        "unknown attribute `@derive`",
+        "unknown attribute `@nonexistent`",
     );
 }
 

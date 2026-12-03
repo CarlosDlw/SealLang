@@ -1543,7 +1543,9 @@ fn parameter_at(ast: &Ast, lexed: &Lexed, offset: u32) -> Option<ParameterContex
         let (name_span, body_start, method) = match &item.kind {
             ItemKind::Func(function) => (
                 function.name_span,
-                ast.block(function.body).span.lo().to_u32(),
+                function.body.map_or(item.span.hi().to_u32(), |body| {
+                    ast.block(body).span.lo().to_u32()
+                }),
                 false,
             ),
             ItemKind::TraitMethod(method_decl) => (
@@ -1713,7 +1715,9 @@ fn in_signature(ast: &Ast, offset: u32) -> bool {
         return false;
     };
     match &ast.item(id).kind {
-        ItemKind::Func(function) => offset < ast.block(function.body).span.lo().to_u32(),
+        ItemKind::Func(function) => function
+            .body
+            .is_none_or(|body| offset < ast.block(body).span.lo().to_u32()),
         ItemKind::TraitMethod(method) => method
             .body
             .is_none_or(|body| offset < ast.block(body).span.lo().to_u32()),
@@ -1739,7 +1743,9 @@ fn smallest_item(ast: &Ast, offset: u32) -> Option<seal_ast::ItemId> {
 /// Returns whether an item's body contains the caret.
 fn item_body_contains(ast: &Ast, id: seal_ast::ItemId, offset: u32) -> bool {
     match &ast.item(id).kind {
-        ItemKind::Func(function) => contains(ast.block(function.body).span, offset),
+        ItemKind::Func(function) => function
+            .body
+            .is_some_and(|body| contains(ast.block(body).span, offset)),
         ItemKind::TraitMethod(method) => method
             .body
             .is_some_and(|body| contains(ast.block(body).span, offset)),

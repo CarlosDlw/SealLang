@@ -3000,12 +3000,26 @@ impl Lowering<'_> {
         ctx: SyntaxContextId,
         span: Span,
     ) {
+        // A `@host` declaration is a function whose implementation the compiler
+        // supplies, so it is collected under its own kind: that is what makes a
+        // call lower to a host-call operation instead of a missing body.
+        let host = self.item_attribute(self.current_unit, item_id, |kind| {
+            matches!(kind, AttributeKind::Host(_))
+        });
+        let kind = if host.is_some() {
+            DefKind::HostFunction
+        } else {
+            DefKind::Function
+        };
         let definition = self.define_item(
             item_id,
-            DefData::new(DefKind::Function, name, name_span, span, None, false),
+            DefData::new(kind, name, name_span, span, None, false),
         );
         let item = self.item_ref(item_id);
         self.function_items.push((item, definition));
+        if kind == DefKind::HostFunction {
+            self.host_items.push((item, definition));
+        }
         let (generics, where_clause, is_const) = match &self.ast.item(item_id).kind {
             ItemKind::Func(declaration) => (
                 declaration.generics.clone(),

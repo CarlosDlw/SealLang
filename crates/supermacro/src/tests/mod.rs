@@ -1,0 +1,11 @@
+//! Tests of the host boundary.
+//!
+//! The modules follow the kernel's own split: the dispatch order and the tables
+//! it owns, the token operations, the span operations, and the agreement between
+//! the standard library's declarations and the compiler's table.
+
+mod kernel;
+mod parity;
+mod spans;
+mod support;
+mod tokens;

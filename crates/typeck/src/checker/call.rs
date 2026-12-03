@@ -79,6 +79,10 @@ impl Checker<'_> {
             return self.error_ty();
         };
 
+        if self.hir.is_host_function(function) {
+            self.check_host_call(function, span);
+        }
+
         if self.hir.definitions().kind(function) != DefKind::TraitMethod {
             let is_unsafe = self
                 .signature(function)
@@ -199,6 +203,32 @@ impl Checker<'_> {
     /// signature, so the caller can report the ordinary not-callable error.
     /// A match returns `Ok` with the call's result type, or `Err` after the
     /// arguments were checked and a diagnostic was emitted.
+    /// Rejects a host operation called from an ordinary body.
+    ///
+    /// A host operation exists only while a macro body runs: it is dispatched by
+    /// the compiler against the invocation's tables and authority. A call from
+    /// any other body would have no invocation to dispatch into, so it is
+    /// reported where it is written instead of failing at run time.
+    fn check_host_call(&mut self, function: DefId, span: Span) {
+        let owner = self.body().owner;
+        if self.hir.supermacro_spec(owner).is_some() {
+            return;
+        }
+        let name = self.hir.definitions().name(function);
+        let op = self
+            .hir
+            .host_function(function)
+            .map(|declaration| self.interner.resolve(declaration.op).to_owned())
+            .unwrap_or_else(|| self.interner.resolve(name).to_owned());
+        self.error(
+            codes::E2308,
+            span,
+            format!("the host operation `{op}` is only callable from a macro body"),
+        )
+        .help("call it from a `@supermacro` function, or use the standard library helper that wraps it")
+        .emit();
+    }
+
     fn check_indirect_call(
         &mut self,
         callee_ty: TyId,

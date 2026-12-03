@@ -60,6 +60,14 @@ pub enum ValidationError {
     },
     /// A constant or static body is marked as a `const func`.
     ConstFlagOnValueBody,
+    /// A body that is not a macro body calls a host operation.
+    ///
+    /// Host operations exist only while a macro executes, so a call anywhere else
+    /// would have no kernel to dispatch it and no capability to check.
+    HostCallOutsideMacro {
+        /// The block containing the call.
+        block: BasicBlockId,
+    },
     /// A drop statement names a global.
     ///
     /// Only frame storage can be dropped: a `static` lives for the whole
@@ -478,6 +486,11 @@ impl fmt::Display for ValidationError {
             Self::ConstFlagOnValueBody => {
                 f.write_str("a constant or static body is marked as a const function")
             }
+            Self::HostCallOutsideMacro { block } => write!(
+                f,
+                "block {} calls a host operation from a body that is not a macro",
+                block.index()
+            ),
             Self::DropOfGlobal { block, def } => write!(
                 f,
                 "a drop statement in block {} names global {def:?}",
@@ -1446,6 +1459,18 @@ fn check_rvalue(
 ) -> Result<(), ValidationError> {
     match rvalue {
         Rvalue::Use(operand) => check_operand(body, block, operand, hir),
+        Rvalue::HostCall { args, .. } => {
+            // A host operation is not callable from ordinary code: it exists only
+            // while a macro body runs, so a call inside any other body is a
+            // declaration that reached a place it does not belong.
+            if hir.is_some_and(|hir| hir.supermacro_spec(body.owner).is_none()) {
+                return Err(ValidationError::HostCallOutsideMacro { block });
+            }
+            for arg in args {
+                check_operand(body, block, arg, hir)?;
+            }
+            Ok(())
+        }
         Rvalue::Cast {
             kind,
             operand,

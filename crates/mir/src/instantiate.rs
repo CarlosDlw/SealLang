@@ -72,6 +72,11 @@ pub fn instantiate_body(hir: &seal_hir::Hir, body: &Body, instance: Instance) ->
 fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
     match rvalue {
         Rvalue::Use(operand) => substitute_operand(tcx, substs, operand),
+        Rvalue::HostCall { args, .. } => {
+            for arg in args {
+                substitute_operand(tcx, substs, arg);
+            }
+        }
         Rvalue::Cast {
             operand, from, to, ..
         } => {

@@ -697,7 +697,7 @@ impl Collector<'_> {
                     self.scan_operand(arg, span);
                 }
             }
-            Rvalue::Call { args, .. } => {
+            Rvalue::Call { args, .. } | Rvalue::HostCall { args, .. } => {
                 for arg in args {
                     self.scan_operand(arg, span);
                 }

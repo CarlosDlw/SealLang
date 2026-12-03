@@ -6,7 +6,7 @@ use seal_version::Edition;
 
 use crate::tests::support::{Fixture, PackageSpec};
 
-fn geometry() -> PackageSpec {
+fn geometry() -> PackageSpec<'static> {
     PackageSpec {
         name: "geometry",
         files: &[(

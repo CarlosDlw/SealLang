@@ -283,6 +283,7 @@ impl Project {
                     package: PackageId::from_usize(prelude.package),
                     module: module_path(&prelude.module, interner),
                 }),
+                stdlib: package.stdlib,
             })
             .collect();
         PackagePlan {

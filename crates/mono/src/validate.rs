@@ -580,6 +580,12 @@ fn check_rvalue(
 ) -> Result<(), MonoValidationError> {
     match rvalue {
         Rvalue::Use(operand) => check_operand(hir, instance, operand),
+        Rvalue::HostCall { args, .. } => {
+            for arg in args {
+                check_operand(hir, instance, arg)?;
+            }
+            Ok(())
+        }
         Rvalue::Cast {
             operand, from, to, ..
         } => {
@@ -1078,7 +1084,7 @@ fn check_rvalue_globals(
             }
             Ok(())
         }
-        Rvalue::Call { args, .. } => {
+        Rvalue::Call { args, .. } | Rvalue::HostCall { args, .. } => {
             for arg in args {
                 check_operand_global(program, constants, arg)?;
             }

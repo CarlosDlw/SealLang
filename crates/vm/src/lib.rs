@@ -182,16 +182,42 @@ impl<'a> Vm<'a> {
         })
     }
 
+    /// Calls `def` with `args` and dispatches host operations into `host`.
+    ///
+    /// A run with a host is how a macro body executes: the operations it calls are
+    /// the only way it can reach the compiler, so the host is what gives the run
+    /// an effect beyond its return value.
+    pub fn run_with_host(
+        &self,
+        def: DefId,
+        args: &[ConstValue],
+        limits: Limits,
+        host: &mut dyn seal_supermacro::Host,
+    ) -> Result<Outcome, VmError> {
+        let span = self.entry_span(def);
+        let mut machine = self.machine_with_host(limits, span, false, Some(host));
+        let value = machine.run(self.instance(def), args, span)?;
+        Ok(Outcome {
+            value,
+            budget: machine.budget(),
+            heap: machine.heap_stats(),
+        })
+    }
+
     fn machine(&self, limits: Limits, entry_span: seal_span::Span, trace: bool) -> Machine<'_> {
-        Machine::new(
-            self.hir,
-            self.mir,
-            self.interner,
-            self.pointer_width,
-            limits,
-            entry_span,
-            trace,
-        )
+        self.machine_with_host(limits, entry_span, trace, None)
+    }
+
+    fn machine_with_host<'h>(
+        &'h self,
+        limits: Limits,
+        entry_span: seal_span::Span,
+        trace: bool,
+        host: Option<&'h mut dyn seal_supermacro::Host>,
+    ) -> Machine<'h> {
+        let mut setup = interp::Setup::new(limits, entry_span, trace);
+        setup.host = host;
+        Machine::new(self.hir, self.mir, self.interner, self.pointer_width, setup)
     }
 
     fn instance(&self, def: DefId) -> Instance {

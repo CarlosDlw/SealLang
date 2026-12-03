@@ -14,7 +14,14 @@ fn tail_expr(
     let (fixture, ast) = parse_clean(source);
     assert_invariants(&fixture, &ast);
     let declaration = sole_function(&ast);
-    let id = ast.block(declaration.body).tail.expect("tail exists");
+    let id = ast
+        .block(
+            declaration
+                .body
+                .expect("the declaration under test has a body"),
+        )
+        .tail
+        .expect("tail exists");
     (fixture, ast, id)
 }
 
@@ -82,7 +89,7 @@ fn a_missing_cast_target_recovers_at_the_next_statement() {
     let ast = fixture.parse();
     fixture.expect("E1004", "expected a type, found `;`");
     let function = sole_function(&ast);
-    let block = ast.block(function.body);
+    let block = ast.block(function.body.expect("the function under test has a body"));
     assert_eq!(
         block.statements.len(),
         1,
@@ -95,7 +102,14 @@ fn a_missing_cast_target_recovers_at_the_next_statement() {
 fn the_cast_spans_cover_the_operand_as_and_target() {
     let (fixture, ast) = parse_clean("func main(value: i32) { value as i32 }");
     let declaration = sole_function(&ast);
-    let id = ast.block(declaration.body).tail.expect("tail exists");
+    let id = ast
+        .block(
+            declaration
+                .body
+                .expect("the declaration under test has a body"),
+        )
+        .tail
+        .expect("tail exists");
     let ExprKind::Cast {
         operand,
         ty,

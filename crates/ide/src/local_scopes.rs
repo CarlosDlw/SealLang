@@ -315,8 +315,13 @@ impl Builder<'_> {
             ItemKind::Func(function) => {
                 self.push_scope();
                 self.params(&function.params);
-                let end = self.ast.block(function.body).span.hi().to_u32();
-                self.block(function.body);
+                let end = function.body.map_or_else(
+                    || self.ast.item(id).span.hi().to_u32(),
+                    |body| self.ast.block(body).span.hi().to_u32(),
+                );
+                if let Some(body) = function.body {
+                    self.block(body);
+                }
                 self.pop_scope(end);
             }
             ItemKind::TraitMethod(method) => {

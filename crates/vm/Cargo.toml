@@ -16,6 +16,7 @@ seal-layout.workspace = true
 seal-methods.workspace = true
 seal-mir.workspace = true
 seal-span.workspace = true
+seal-supermacro.workspace = true
 seal-symbol.workspace = true
 seal-ty.workspace = true
 

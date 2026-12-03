@@ -2137,6 +2137,24 @@ impl<'a> BodyLowering<'a> {
             }
             return;
         };
+        // A `@host` declaration has no body to call, so the call becomes the host
+        // operation it names. The argument list and its spans are the same ones a
+        // normal call records, which is what keeps evaluation order and the
+        // diagnostic attribution of an argument.
+        if self.hir.is_host_function(function) {
+            let dest = dest.unwrap_or_else(|| self.new_temp(result_ty, span));
+            self.assign_rvalue(
+                dest,
+                Rvalue::HostCall {
+                    def: function,
+                    args,
+                    arg_spans,
+                    span,
+                },
+                span,
+            );
+            return;
+        }
         // A trait method reached through a type parameter has no concrete
         // function yet, so monomorphization receives the symbolic target. The
         // same syntax on a concrete type names a trait implementation and is a

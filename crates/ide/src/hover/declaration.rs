@@ -1872,7 +1872,9 @@ pub(crate) fn item_signature(db: &RootDatabase, parse: &Parse, text: &str, item:
     }
     let source = match &item.kind {
         ItemKind::Func(function) => {
-            let end = parse.ast.block(function.body).span.lo().to_u32();
+            let end = function.body.map_or(item.span.hi().to_u32(), |body| {
+                parse.ast.block(body).span.lo().to_u32()
+            });
             slice(text, item.span.lo().to_u32(), end)
         }
         ItemKind::Const(constant) => {

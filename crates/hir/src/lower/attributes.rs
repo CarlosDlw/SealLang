@@ -6,8 +6,8 @@
 
 use seal_ast::{Ast, FieldDeclId, ItemId, ItemKind, VariantDeclId, VariantFieldList};
 use seal_attributes::{
-    ArgumentError, AttributeError, AttributeKind, AttributeTarget, LowerContext, ValueKind,
-    ValueProblem,
+    ArgumentError, Attribute, AttributeError, AttributeKind, AttributeTarget, LowerContext,
+    ValueKind, ValueProblem,
 };
 use seal_error_codes as codes;
 
@@ -88,6 +88,19 @@ impl Lowering<'_> {
                     })
             })
             .or(self.ast.variant(variant).deprecated)
+    }
+
+    /// Returns the first typed attribute of `item_id` matching `predicate`.
+    pub(super) fn item_attribute(
+        &self,
+        unit: usize,
+        item_id: ItemId,
+        predicate: impl Fn(&AttributeKind) -> bool,
+    ) -> Option<&Attribute> {
+        self.item_attributes
+            .get(&(unit, item_id))?
+            .iter()
+            .find(|attribute| predicate(&attribute.kind))
     }
 
     /// Returns the span of the first typed attribute matching `predicate`.

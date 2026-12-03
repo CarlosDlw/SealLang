@@ -15,6 +15,12 @@ pub enum DefKind {
     ExternFunction,
     /// A static declared in an `extern` declaration.
     ExternStatic,
+    /// A host operation declared by `@host("namespace.op")`.
+    ///
+    /// A host operation has a signature and no body: the compiler supplies the
+    /// implementation, and the declaration is what the operation manifest is
+    /// checked against.
+    HostFunction,
     /// A struct item.
     Struct,
     /// A native union item.
@@ -68,6 +74,7 @@ impl DefKind {
             Self::Static => "static",
             Self::ExternFunction => "external function",
             Self::ExternStatic => "external static",
+            Self::HostFunction => "host operation",
             Self::Struct => "struct",
             Self::Union => "union",
             Self::OpaqueType => "opaque type",
@@ -107,6 +114,7 @@ mod tests {
         assert!(!DefKind::Static.is_local());
         assert!(!DefKind::ExternFunction.is_local());
         assert!(!DefKind::ExternStatic.is_local());
+        assert!(!DefKind::HostFunction.is_local());
         assert!(!DefKind::Closure.is_local());
         assert!(!DefKind::Capture.is_local());
         assert!(!DefKind::Macro.is_local());
@@ -123,6 +131,7 @@ mod tests {
             DefKind::Static.description(),
             DefKind::ExternFunction.description(),
             DefKind::ExternStatic.description(),
+            DefKind::HostFunction.description(),
             DefKind::Struct.description(),
             DefKind::Union.description(),
             DefKind::OpaqueType.description(),

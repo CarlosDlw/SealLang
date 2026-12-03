@@ -1,0 +1,73 @@
+//! The host side of supermacros.
+//!
+//! A macro body is ordinary Seal code, so everything it can do is a **host
+//! operation**: a small typed function declared by the standard library with
+//! `@host("namespace.op")` and implemented here. The boundary is deliberately
+//! narrow:
+//!
+//! - [`op`] is the manifest. One entry per operation, with arity, argument kinds,
+//!   result kind, and the capability it needs. It is sorted and frozen, and the
+//!   standard library's declarations are checked against it.
+//! - [`handle`] is how objects cross. A handle packs a kind, a slot index, and a
+//!   generation, so a token cannot be used as a stream and a handle from a
+//!   finished invocation is `E2327` instead of the next invocation's object.
+//! - [`kernel`] is the dispatch. It checks the name, the arity, the kinds, and
+//!   the capability before a handler runs, and it owns every table one
+//!   invocation uses.
+//! - [`capability`] is the authority vocabulary, and the grant set a macro's
+//!   declaration produces.
+//!
+//! Values that cross are integers, booleans, text, and handles. No Rust type, no
+//! address, and no borrow reaches a macro, which is what makes the boundary
+//! reviewable and the execution deterministic: no operation reads a clock, an
+//! address, the environment, or a file.
+//!
+//! # Example
+//!
+//! ```ignore
+//! let mut kernel = Kernel::new(source_map, interner, Grants::always());
+//! let stream = kernel.call("token.lex", &[HostValue::Text("a + b".to_owned())], span)?;
+//! let len = kernel.call("token.len", &[stream], span)?;
+//! assert_eq!(len, HostValue::Usize(3));
+//! kernel.finish();
+//! ```
+
+#![warn(missing_docs)]
+
+pub mod capability;
+pub mod error;
+pub mod handle;
+pub mod kernel;
+pub mod op;
+pub mod token;
+pub mod value;
+
+#[cfg(test)]
+mod tests;
+
+use seal_span::Span;
+
+pub use capability::{Capability, Grants};
+pub use error::HostError;
+pub use handle::{Handle, HandleError, HandleKind, HandleTable};
+pub use kernel::{Kernel, KernelStats, MAX_GROUP_DEPTH};
+pub use op::{ArgKind, OpSpec, OpTable};
+pub use token::{GROUP_TAG, Group, HostToken, kind_tag};
+pub use value::HostValue;
+
+/// The host side a macro runtime dispatches into.
+///
+/// The trait exists so the interpreter never depends on how the tables are
+/// arranged: it hands over the operation name, the arguments, and the source
+/// range of the call, and receives either a value or the reason the boundary
+/// refused.
+pub trait Host {
+    /// Dispatches one operation.
+    fn call(&mut self, op: &str, args: &[HostValue], span: Span) -> Result<HostValue, HostError>;
+}
+
+impl Host for Kernel<'_> {
+    fn call(&mut self, op: &str, args: &[HostValue], span: Span) -> Result<HostValue, HostError> {
+        Kernel::call(self, op, args, span)
+    }
+}

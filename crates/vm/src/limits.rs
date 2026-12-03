@@ -13,6 +13,12 @@ pub struct Limits {
     pub call_depth: usize,
     /// Maximum number of heap bytes live at once.
     pub heap_bytes: u64,
+    /// Maximum number of host operations one chain may call.
+    ///
+    /// A host call is where a macro multiplies work: a loop that asks the
+    /// compiler for one token at a time costs the chain a call each. The limit is
+    /// a language constant, so the same program is accepted on every machine.
+    pub host_calls: u64,
 }
 
 impl Limits {
@@ -30,6 +36,12 @@ impl Limits {
     /// The default heap budget of one chain, in bytes.
     pub const DEFAULT_HEAP: u64 = 16 * 1024 * 1024;
 
+    /// The number of host calls one chain may make.
+    ///
+    /// One million is far above a real macro's needs and low enough that a loop
+    /// calling into the compiler cannot run forever.
+    pub const HOST_CALLS: u64 = 1_000_000;
+
     /// The ceiling a macro may raise its heap budget to, in bytes.
     pub const CEILING_HEAP: u64 = 256 * 1024 * 1024;
 
@@ -39,6 +51,19 @@ impl Limits {
             steps: steps.min(Self::CEILING_STEPS),
             call_depth: Self::CALL_DEPTH,
             heap_bytes: Self::DEFAULT_HEAP,
+            host_calls: Self::HOST_CALLS,
+        }
+    }
+
+    /// Returns these limits with a different host-call budget.
+    ///
+    /// The limit is not raisable: a chain is always bounded by
+    /// [`Limits::HOST_CALLS`], and a smaller number is what a test uses to prove
+    /// the charge happens before the handler runs.
+    pub fn with_host_calls(self, host_calls: u64) -> Self {
+        Self {
+            host_calls: host_calls.min(Self::HOST_CALLS),
+            ..self
         }
     }
 

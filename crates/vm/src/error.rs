@@ -187,6 +187,32 @@ pub enum FaultKind {
         /// The symbol the declaration named.
         symbol: String,
     },
+    /// A host operation was called with a handle that is no longer live.
+    ///
+    /// The handle named a slot the invocation had already released, or one that
+    /// belonged to an earlier invocation.
+    StaleHandle {
+        /// The operation that refused the handle.
+        operation: String,
+    },
+    /// A host operation refused its arguments.
+    ///
+    /// An unknown operation, a wrong arity, a wrong argument kind, or a forged
+    /// handle: every one of them means the boundary was crossed with a value the
+    /// compiler did not produce.
+    HostBoundary {
+        /// The operation.
+        operation: String,
+        /// What was wrong.
+        detail: String,
+    },
+    /// A host operation needed a capability the invocation does not hold.
+    CapabilityDenied {
+        /// The operation.
+        operation: String,
+        /// The capability it needs.
+        capability: String,
+    },
     /// A trait object names no implementation for the method it was called with.
     VtableMismatch {
         /// The trait method that could not be selected.
@@ -216,6 +242,9 @@ impl FaultKind {
                 crate::heap::HeapFault::Budget { .. } | crate::heap::HeapFault::TooLarge { .. },
             ) => codes::E2322,
             Self::ForeignSymbol { .. } => codes::E2308,
+            Self::StaleHandle { .. } => codes::E2327,
+            Self::HostBoundary { .. } => codes::E2328,
+            Self::CapabilityDenied { .. } => codes::E2351,
             _ => codes::E2329,
         }
     }
@@ -278,6 +307,20 @@ impl fmt::Display for FaultKind {
             Self::ForeignSymbol { symbol } => {
                 write!(formatter, "`{symbol}` is not a symbol the runtime provides")
             }
+            Self::StaleHandle { operation } => write!(
+                formatter,
+                "`{operation}` used a handle that is no longer live"
+            ),
+            Self::HostBoundary { operation, detail } => {
+                write!(formatter, "`{operation}` was refused: {detail}")
+            }
+            Self::CapabilityDenied {
+                operation,
+                capability,
+            } => write!(
+                formatter,
+                "`{operation}` needs the `{capability}` capability, which the macro did not declare"
+            ),
         }
     }
 }
@@ -312,6 +355,15 @@ pub enum VmError {
         /// The frames that were active, innermost first.
         backtrace: Backtrace,
     },
+    /// The chain used its host-call budget.
+    HostCallLimit {
+        /// The configured limit.
+        limit: u64,
+        /// How many calls were charged.
+        used: u64,
+        /// The frames that were active, innermost first.
+        backtrace: Backtrace,
+    },
     /// The program used an operation this interpreter does not implement.
     Unsupported {
         /// The operation, named as the MIR calls it.
@@ -333,6 +385,7 @@ impl VmError {
             Self::Panic(_) => codes::E2320,
             Self::StepLimit { .. } => codes::E2321,
             Self::DepthLimit { .. } => codes::E2323,
+            Self::HostCallLimit { .. } => codes::E2325,
             Self::Fault { kind, .. } => kind.code(),
             Self::Unsupported { .. } => codes::E2329,
         }
@@ -348,7 +401,7 @@ impl VmError {
         match self {
             Self::Panic(report) => Some(report.span),
             Self::Fault { span, .. } | Self::Unsupported { span, .. } => Some(*span),
-            Self::StepLimit { .. } | Self::DepthLimit { .. } => None,
+            Self::StepLimit { .. } | Self::DepthLimit { .. } | Self::HostCallLimit { .. } => None,
         }
     }
 
@@ -359,6 +412,7 @@ impl VmError {
             Self::Fault { backtrace, .. }
             | Self::StepLimit { backtrace, .. }
             | Self::DepthLimit { backtrace, .. }
+            | Self::HostCallLimit { backtrace, .. }
             | Self::Unsupported { backtrace, .. } => backtrace,
         }
     }
@@ -390,6 +444,10 @@ impl fmt::Display for VmError {
             Self::DepthLimit { limit, .. } => {
                 write!(formatter, "the call depth limit of {limit} was reached")
             }
+            Self::HostCallLimit { limit, used, .. } => write!(
+                formatter,
+                "the host-call budget of {limit} was exhausted after {used} calls"
+            ),
             Self::Unsupported { operation, .. } => {
                 write!(formatter, "unsupported operation: {operation}")
             }

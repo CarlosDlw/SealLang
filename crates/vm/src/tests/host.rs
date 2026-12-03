@@ -1,0 +1,191 @@
+//! The host-call boundary, end to end.
+//!
+//! A macro body is compiled like any other body, except that the operations it
+//! calls have no body in the program: they are dispatched by the interpreter into
+//! the host it was given. These tests compile a real macro against the real
+//! standard library, run it with a real kernel, and check that the number the
+//! kernel answered with is the number the macro returned.
+
+use std::sync::Arc;
+
+use seal_interp::ConstValue;
+use seal_span::Span;
+use seal_supermacro::{Grants, Host, HostError, HostValue, Kernel};
+
+use crate::tests::stdlib::StdFixture;
+use crate::tests::support::Arg;
+use crate::{Limits, Outcome, VmError};
+
+/// A macro that builds its result out of a host operation's answer.
+///
+/// `Invocation` and `Expr` are the fixture's own stub types: the surface module
+/// that will define the real ones is a later slice, and a test macro does not
+/// need the authoring API to exercise the boundary.
+const COUNT: &str = r#"
+use std::supermacro::raw::token_len;
+use std::supermacro::raw::token_lex;
+
+type Invocation = usize;
+
+struct Expr {
+  length: usize,
+}
+
+enum Outcome<T> {
+  Ok(T),
+  Failed(usize),
+}
+
+@supermacro
+func count(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  let stream = token_lex("a b c");
+  let length = token_len(stream);
+  if length == 3 {
+    Outcome::Ok(Expr { length: length })
+  } else {
+    Outcome::Failed(length)
+  }
+}
+
+func main() {}
+"#;
+
+/// Runs `count` with `host`, under the given limits.
+fn run(
+    fixture: &StdFixture,
+    limits: Limits,
+    host: Option<&mut dyn Host>,
+) -> Result<Outcome, VmError> {
+    let def = fixture.definition("count");
+    let values = fixture.values("count", &[Arg::Int(0)]);
+    let vm = fixture.vm();
+    match host {
+        Some(host) => vm.run_with_host(def, &values, limits, host),
+        None => vm.run_with(def, &values, limits),
+    }
+}
+
+/// Returns the kernel a test dispatches into.
+fn kernel(fixture: &StdFixture) -> Kernel<'_> {
+    Kernel::new(
+        Arc::clone(&fixture.map),
+        &fixture.interner,
+        Grants::always(),
+    )
+}
+
+/// Reads the `length` field of the `Ok(Expr { length })` a run produced.
+fn length_of(outcome: &Outcome) -> u64 {
+    let ConstValue::Variant {
+        variant, fields, ..
+    } = &outcome.value
+    else {
+        panic!("the macro returned a variant, found {:?}", outcome.value);
+    };
+    assert_eq!(variant.index(), 0, "the macro returned the `Ok` variant");
+    let ConstValue::Struct { fields, .. } = &fields[0].1 else {
+        panic!("`Ok` holds an `Expr` struct");
+    };
+    match &fields[0].1 {
+        ConstValue::Int { bits, .. } => *bits as u64,
+        other => panic!("`Expr::length` is an integer, found {other:?}"),
+    }
+}
+
+#[test]
+fn a_macro_body_reads_the_length_the_kernel_answered_with() {
+    let fixture = StdFixture::clean(COUNT);
+    let mut kernel = kernel(&fixture);
+    let outcome = run(&fixture, Limits::default(), Some(&mut kernel))
+        .expect("a macro body may call a host operation");
+    assert_eq!(length_of(&outcome), 3, "`a b c` is three tokens");
+    assert_eq!(kernel.stats().calls, 2, "`token.lex` then `token.len`");
+    assert_eq!(kernel.stats().tokens, 3);
+    kernel.finish();
+    assert_eq!(kernel.live(), (0, 0, 0));
+}
+
+#[test]
+fn a_host_call_without_a_host_is_e2328() {
+    let fixture = StdFixture::clean(COUNT);
+    let error = run(&fixture, Limits::default(), None)
+        .expect_err("a run with no host cannot dispatch an operation");
+    assert_eq!(error.code().code(), "E2328", "{error}");
+    assert!(
+        error.to_string().contains("without a host installed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn one_million_host_calls_is_e2325() {
+    let fixture = StdFixture::clean(COUNT);
+    assert_eq!(Limits::default().host_calls, Limits::HOST_CALLS);
+    assert_eq!(Limits::HOST_CALLS, 1_000_000);
+    // The budget is per chain, so a run that may make one call fails on its
+    // second, with both numbers in the error.
+    let mut kernel = kernel(&fixture);
+    let limits = Limits::default().with_host_calls(1);
+    let error =
+        run(&fixture, limits, Some(&mut kernel)).expect_err("the second call is over budget");
+    assert_eq!(error.code().code(), "E2325", "{error}");
+    match error {
+        VmError::HostCallLimit { limit, used, .. } => {
+            assert_eq!((limit, used), (1, 2));
+        }
+        other => panic!("expected a host-call limit, found {other:?}"),
+    }
+}
+
+/// A host that records every call before answering it.
+struct Recorder<'a> {
+    kernel: Kernel<'a>,
+    seen: Vec<String>,
+    spans: Vec<Span>,
+}
+
+impl Host for Recorder<'_> {
+    fn call(&mut self, op: &str, args: &[HostValue], span: Span) -> Result<HostValue, HostError> {
+        self.seen.push(op.to_owned());
+        self.spans.push(span);
+        self.kernel.call(op, args, span)
+    }
+}
+
+#[test]
+fn the_budget_is_charged_before_the_handler() {
+    let fixture = StdFixture::clean(COUNT);
+    let mut host = Recorder {
+        kernel: kernel(&fixture),
+        seen: Vec::new(),
+        spans: Vec::new(),
+    };
+    let limits = Limits::default().with_host_calls(1);
+    let error = run(&fixture, limits, Some(&mut host)).expect_err("out of budget");
+    assert_eq!(error.code().code(), "E2325", "{error}");
+    assert_eq!(
+        host.seen,
+        ["token.lex"],
+        "the call over budget never reached the host"
+    );
+    assert_eq!(
+        host.spans.len(),
+        1,
+        "the span of the charge that did reach it"
+    );
+    assert_eq!(host.kernel.stats().calls, 1);
+}
+
+#[test]
+fn a_host_failure_is_reported_at_the_call() {
+    let fixture = StdFixture::clean(COUNT);
+    // A kernel with no `source` grant refuses `span.text` with `E2351`; a run
+    // that needed it would stop there rather than continue with a wrong answer.
+    let mut kernel = Kernel::new(Arc::clone(&fixture.map), &fixture.interner, Grants::none());
+    let error = run(&fixture, Limits::default(), Some(&mut kernel))
+        .expect_err("no capability at all, so no operation");
+    assert_eq!(error.code().code(), "E2351", "{error}");
+    assert_eq!(kernel.stats().denied, 1);
+    assert_eq!(kernel.stats().calls, 0);
+}

@@ -417,8 +417,13 @@ pub struct FnDecl {
     pub ret: Option<TypeId>,
     /// Bounds written after the return type.
     pub where_clause: WhereClause,
-    /// The function body.
-    pub body: BlockId,
+    /// The function body, or `None` for a declaration that ends with `;`.
+    ///
+    /// A bodyless function is a declaration, not a definition: a `@host`
+    /// operation is declared this way, because the compiler, not the source,
+    /// supplies the implementation. Every other bodyless function is rejected
+    /// when the declaration is lowered.
+    pub body: Option<BlockId>,
 }
 
 /// A constant declaration.

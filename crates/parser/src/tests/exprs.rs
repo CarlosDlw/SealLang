@@ -14,7 +14,14 @@ fn tail_expr(
     let (fixture, ast) = parse_clean(source);
     assert_invariants(&fixture, &ast);
     let declaration = sole_function(&ast);
-    let id = ast.block(declaration.body).tail.expect("tail exists");
+    let id = ast
+        .block(
+            declaration
+                .body
+                .expect("the declaration under test has a body"),
+        )
+        .tail
+        .expect("tail exists");
     (fixture, ast, id)
 }
 
@@ -340,7 +347,14 @@ fn every_compound_assignment_is_mapped() {
         let source = format!("func main() {{ a {spelling} 1 }}");
         let (_, ast) = parse_clean(&source);
         let declaration = sole_function(&ast);
-        let id = ast.block(declaration.body).tail.expect("tail exists");
+        let id = ast
+            .block(
+                declaration
+                    .body
+                    .expect("the declaration under test has a body"),
+            )
+            .tail
+            .expect("tail exists");
         let (op, target, value) = assign(&ast, ast.expr(id));
         assert_eq!(op, expected, "operator {spelling}");
         assert!(matches!(target.kind, ExprKind::Path { .. }));
@@ -368,7 +382,14 @@ fn a_missing_comma_between_arguments_is_diagnosed() {
     let ast = fixture.parse();
     fixture.expect("E1002", "argument list");
     let declaration = sole_function(&ast);
-    let id = ast.block(declaration.body).tail.expect("tail exists");
+    let id = ast
+        .block(
+            declaration
+                .body
+                .expect("the declaration under test has a body"),
+        )
+        .tail
+        .expect("tail exists");
     match &ast.expr(id).kind {
         ExprKind::Call { args, .. } => assert_eq!(args.len(), 2),
         other => panic!("expected call, got {other:?}"),

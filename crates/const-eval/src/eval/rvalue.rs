@@ -386,6 +386,7 @@ impl<'a> Interpreter<'a> {
             Rvalue::IndirectCall { .. } => {
                 Err(self.error(EvalErrorKind::FunctionPointerCall, span))
             }
+            Rvalue::HostCall { .. } => Err(self.error(EvalErrorKind::HostCall, span)),
             Rvalue::Intrinsic {
                 method,
                 receiver,

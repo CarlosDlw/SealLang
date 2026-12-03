@@ -1,0 +1,220 @@
+//! The operation table.
+//!
+//! The table is the compiler's manifest: one entry per host operation, with the
+//! arity, the argument kinds, the result kind, and the capability it needs. It is
+//! built once, sorted by name, and frozen, so a lookup is a binary search and two
+//! builds of the same compiler have the same table.
+//!
+//! The standard library declares the same operations in
+//! `std::supermacro::raw`. A test compares the two tables, so a declaration that
+//! drifts from its handler is a build failure rather than a call that fails at
+//! the boundary in a user's build.
+
+use crate::capability::Capability;
+
+/// The kind of one argument or result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ArgKind {
+    /// A `usize`, which is also how a handle travels.
+    Usize,
+    /// A `bool`.
+    Bool,
+    /// A `*str`, borrowed text.
+    Text,
+    /// A handle to a token stream.
+    Stream,
+    /// A handle to one token.
+    Token,
+    /// A handle to a source span.
+    Span,
+}
+
+impl ArgKind {
+    /// Returns the name a diagnostic uses for this kind.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Usize => "usize",
+            Self::Bool => "bool",
+            Self::Text => "text",
+            Self::Stream => "TokenStream",
+            Self::Token => "Token",
+            Self::Span => "Span",
+        }
+    }
+}
+
+/// One host operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpSpec {
+    /// The stable operation name, as written in `@host("...")`.
+    pub name: &'static str,
+    /// Argument kinds in declaration order.
+    pub args: &'static [ArgKind],
+    /// The result kind.
+    pub ret: ArgKind,
+    /// The capability the invocation must hold.
+    pub capability: Capability,
+}
+
+impl OpSpec {
+    /// Returns the number of arguments the operation takes.
+    pub fn arity(&self) -> usize {
+        self.args.len()
+    }
+}
+
+/// The operations this compiler implements, sorted by name.
+///
+/// The list is the whole kernel for this slice: token access, stream
+/// construction, the canonical printer, and span facts. Queries, emission,
+/// diagnostics, hygiene, parsing, configuration, and tracing are later slices,
+/// and each one adds entries here instead of adding a second dispatch path.
+pub const OPERATIONS: &[OpSpec] = &[
+    OpSpec {
+        name: "span.column",
+        args: &[ArgKind::Span],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "span.end",
+        args: &[ArgKind::Span],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "span.file",
+        args: &[ArgKind::Span],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "span.is_empty",
+        args: &[ArgKind::Span],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "span.join",
+        args: &[ArgKind::Span, ArgKind::Span],
+        ret: ArgKind::Span,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "span.line",
+        args: &[ArgKind::Span],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "span.start",
+        args: &[ArgKind::Span],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "span.text",
+        args: &[ArgKind::Span],
+        ret: ArgKind::Text,
+        capability: Capability::Source,
+    },
+    OpSpec {
+        name: "token.at",
+        args: &[ArgKind::Stream, ArgKind::Usize],
+        ret: ArgKind::Token,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.concat",
+        args: &[ArgKind::Stream, ArgKind::Stream],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.empty",
+        args: &[],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.group",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.is_empty",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.kind",
+        args: &[ArgKind::Token],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.len",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.lex",
+        args: &[ArgKind::Text],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.slice",
+        args: &[ArgKind::Stream, ArgKind::Usize, ArgKind::Usize],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.span",
+        args: &[ArgKind::Token],
+        ret: ArgKind::Span,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.stream",
+        args: &[ArgKind::Token],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.text",
+        args: &[ArgKind::Token],
+        ret: ArgKind::Text,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.to_text",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Text,
+        capability: Capability::Emit,
+    },
+];
+
+/// The table, frozen and sorted.
+///
+/// A `const` cannot sort, so the table is written sorted and checked by a test.
+/// A lookup is a binary search over the slice.
+pub struct OpTable;
+
+impl OpTable {
+    /// Looks an operation up by name.
+    pub fn lookup(name: &str) -> Option<&'static OpSpec> {
+        OPERATIONS
+            .binary_search_by(|operation| operation.name.cmp(name))
+            .ok()
+            .map(|index| &OPERATIONS[index])
+    }
+
+    /// Returns every operation in name order.
+    pub fn operations() -> &'static [OpSpec] {
+        OPERATIONS
+    }
+}

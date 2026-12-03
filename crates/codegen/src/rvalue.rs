@@ -92,6 +92,13 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 span,
             } => self.emit_intrinsic(*method, receiver, args, *span),
             Rvalue::IndirectCall { callee, args, .. } => self.call_function_pointer(callee, args),
+            // A host operation has no machine code: it is dispatched by the
+            // compiler while a macro runs, and a macro body is never lowered to
+            // object code. Reaching here is an internal invariant failure rather
+            // than a program error.
+            Rvalue::HostCall { .. } => Err(CodegenError::internal(
+                "a host operation reached code generation",
+            )),
             Rvalue::Call {
                 target, args, span, ..
             } => {

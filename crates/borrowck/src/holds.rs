@@ -334,7 +334,7 @@ fn transfer(
                 state.assign(place, loans);
             }
         }
-        Rvalue::Call { args, .. } => {
+        Rvalue::Call { args, .. } | Rvalue::HostCall { args, .. } => {
             let mut loans = LoanSet::default();
             if destination_has_reference {
                 for arg in args {

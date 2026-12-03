@@ -424,6 +424,7 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
         dependencies: injection.package_dependencies,
         cfg: seal_hir::CfgEnvironment::default(),
         prelude: injection.prelude,
+        stdlib: false,
     };
     let mut packages = injection.entries;
     packages.push(user);
@@ -914,6 +915,7 @@ fn compile_plan_file(
             dependencies: hir_dependencies,
             cfg,
             prelude,
+            stdlib: false,
         });
     }
     let stdlib_key = plan

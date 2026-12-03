@@ -43,8 +43,40 @@ pub(crate) struct Machine<'a> {
     pub(crate) steps: StepCounter,
     pub(crate) store: Store,
     pub(crate) frames: Vec<Frame>,
+    /// The host the run dispatches into, when one was installed.
+    ///
+    /// A run without a host can execute ordinary code; a host operation is a
+    /// boundary crossing, so a call in a run with no host is a fault rather than
+    /// a silent success.
+    pub(crate) host: Option<&'a mut dyn seal_supermacro::Host>,
+    /// Host operations this run dispatched.
+    pub(crate) host_calls: u64,
     trace: Option<Trace>,
     entry_span: Span,
+}
+
+/// What one run is configured with, besides the program.
+///
+/// The configuration travels as one value because every piece of it belongs to
+/// the same decision: how much this run may spend, where it started, whether it
+/// records a trace, and which host it dispatches into.
+pub(crate) struct Setup<'h> {
+    pub(crate) limits: Limits,
+    pub(crate) entry_span: Span,
+    pub(crate) trace: bool,
+    pub(crate) host: Option<&'h mut dyn seal_supermacro::Host>,
+}
+
+impl<'h> Setup<'h> {
+    /// Creates a run configuration with no host installed.
+    pub(crate) fn new(limits: Limits, entry_span: Span, trace: bool) -> Self {
+        Self {
+            limits,
+            entry_span,
+            trace,
+            host: None,
+        }
+    }
 }
 
 impl<'a> Machine<'a> {
@@ -54,10 +86,14 @@ impl<'a> Machine<'a> {
         mir: &'a seal_mir::Mir,
         interner: &'a Interner,
         pointer_width: u8,
-        limits: Limits,
-        entry_span: Span,
-        trace: bool,
+        setup: Setup<'a>,
     ) -> Self {
+        let Setup {
+            limits,
+            entry_span,
+            trace,
+            host,
+        } = setup;
         Self {
             hir,
             mir,
@@ -68,6 +104,8 @@ impl<'a> Machine<'a> {
             steps: StepCounter::new(limits.steps),
             store: Store::new(limits.heap_bytes, pointer_width),
             frames: Vec::new(),
+            host,
+            host_calls: 0,
             trace: trace.then(Trace::default),
             entry_span,
         }
@@ -276,6 +314,151 @@ impl<'a> Machine<'a> {
                 let _ = self.store.heap_mut().release(pointer, size);
             }
         }
+    }
+
+    /// Runs one host operation through the installed host.
+    ///
+    /// The budget is charged before the handler runs, so a call the chain cannot
+    /// afford never reaches the compiler: the bound is a property of the program,
+    /// not of how far the handler happened to get. Arguments are converted by the
+    /// declared parameter types and the result by the declared return type, which
+    /// is what makes the boundary typed in both directions.
+    fn host_call(
+        &mut self,
+        def: DefId,
+        args: &[Operand],
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
+        let Some(declaration) = self.hir.host_function(def).cloned() else {
+            return Err(self.fault(FaultKind::MissingBody, span));
+        };
+        let operation = self.interner.resolve(declaration.op).to_owned();
+        self.host_calls += 1;
+        if self.host_calls > self.limits.host_calls {
+            return Err(VmError::HostCallLimit {
+                limit: self.limits.host_calls,
+                used: self.host_calls,
+                backtrace: self.backtrace(span),
+            });
+        }
+        let mut values = Vec::with_capacity(args.len());
+        for (argument, ty) in args.iter().zip(&declaration.params) {
+            let value = self.read_operand(argument, span)?;
+            values.push(self.host_argument(&operation, value, *ty, span)?);
+        }
+        let Some(host) = self.host.take() else {
+            return Err(self.fault(
+                FaultKind::HostBoundary {
+                    operation,
+                    detail: "a host operation called without a host installed".to_owned(),
+                },
+                span,
+            ));
+        };
+        let result = host.call(&operation, &values, span);
+        self.host = Some(host);
+        let value = result.map_err(|error| self.host_failure(error, span))?;
+        self.host_result(declaration.ret, value, span)
+    }
+
+    /// Converts one argument from a VM value to a host value.
+    fn host_argument(
+        &self,
+        operation: &str,
+        value: ConstValue,
+        ty: TyId,
+        span: Span,
+    ) -> Result<seal_supermacro::HostValue, VmError> {
+        let _ = operation;
+        // The declared parameter type is the contract, and the interpreter's own
+        // notion of a valid inhabitant is what decides whether the call may cross:
+        // a `*str` argument is a reference to `str`, which is a fat pointer in the
+        // value tree, and only this check knows that.
+        if !self.accepts(ty, &value) {
+            return Err(self.fault(
+                FaultKind::ArgumentType {
+                    expected: ty,
+                    found: shape(&value),
+                },
+                span,
+            ));
+        }
+        match value {
+            ConstValue::Int { bits, .. } => Ok(seal_supermacro::HostValue::Usize(bits as u64)),
+            ConstValue::Bool(value) => Ok(seal_supermacro::HostValue::Bool(value)),
+            ConstValue::Str { value, .. } => Ok(seal_supermacro::HostValue::Text(
+                self.interner.resolve(value).to_owned(),
+            )),
+            other => Err(self.fault(
+                FaultKind::ArgumentType {
+                    expected: ty,
+                    found: shape(&other),
+                },
+                span,
+            )),
+        }
+    }
+
+    /// Converts the host's result back into a VM value.
+    fn host_result(
+        &self,
+        ret: Option<TyId>,
+        value: seal_supermacro::HostValue,
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
+        let Some(ty) = ret else {
+            return match value {
+                // An operation that returns nothing is called for its effect, and
+                // the effect is already in the host's tables.
+                seal_supermacro::HostValue::Usize(_) => Ok(ConstValue::Unit),
+                other => Err(self.fault(
+                    FaultKind::ValueShape {
+                        operation: "a host operation",
+                        found: other.kind_name(),
+                    },
+                    span,
+                )),
+            };
+        };
+        let candidate = match value {
+            seal_supermacro::HostValue::Usize(bits) => ConstValue::Int {
+                bits: u128::from(bits),
+                ty,
+            },
+            seal_supermacro::HostValue::Bool(value) => ConstValue::Bool(value),
+            seal_supermacro::HostValue::Text(text) => ConstValue::Str {
+                value: self.interner.intern(&text),
+                ty,
+            },
+        };
+        if !self.accepts(ty, &candidate) {
+            return Err(self.fault(
+                FaultKind::ValueShape {
+                    operation: "a host operation",
+                    found: shape(&candidate),
+                },
+                span,
+            ));
+        }
+        Ok(candidate)
+    }
+
+    /// Turns a boundary failure into the VM error that reports it.
+    fn host_failure(&self, error: seal_supermacro::HostError, span: Span) -> VmError {
+        let kind = match error {
+            seal_supermacro::HostError::Stale { op } => FaultKind::StaleHandle {
+                operation: op.to_owned(),
+            },
+            seal_supermacro::HostError::Denied { op, capability } => FaultKind::CapabilityDenied {
+                operation: op.to_owned(),
+                capability: capability.name().to_owned(),
+            },
+            other => FaultKind::HostBoundary {
+                operation: other.operation().to_owned(),
+                detail: other.to_string(),
+            },
+        };
+        self.fault(kind, span)
     }
 
     /// Runs one allocator symbol the runtime provides.
@@ -1155,6 +1338,7 @@ impl<'a> Machine<'a> {
                     kind: *kind,
                 })
             }
+            Rvalue::HostCall { def, args, .. } => self.host_call(*def, args, span),
             Rvalue::Call { target, args, .. } => {
                 let mut values = Vec::with_capacity(args.len());
                 for argument in args {

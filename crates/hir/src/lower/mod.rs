@@ -157,6 +157,7 @@ mod expr;
 mod externs;
 mod generics;
 mod headers;
+mod hosts;
 mod imports;
 mod item_calls;
 mod items;
@@ -512,6 +513,11 @@ pub(crate) struct Lowering<'a> {
     field_attributes: FxHashMap<(usize, FieldDeclId), Vec<Attribute>>,
     /// Validated attributes of enum variants.
     variant_attributes: FxHashMap<(usize, VariantDeclId), Vec<Attribute>>,
+    /// Functions declared with `@host`, awaiting their signature.
+    ///
+    /// Collection marks the definition, and the pass after generic registration
+    /// lowers the operation name and the parameter and return types.
+    host_items: Vec<(ItemRef, DefId)>,
     /// The closures whose bodies are currently being lowered, outermost first.
     ///
     /// One frame is pushed per closure. The top frame receives every capture the
@@ -702,6 +708,7 @@ impl<'a> Lowering<'a> {
             item_attributes: FxHashMap::default(),
             field_attributes: FxHashMap::default(),
             variant_attributes: FxHashMap::default(),
+            host_items: Vec::new(),
             closure_env: Vec::new(),
             capture: None,
         }
@@ -742,6 +749,7 @@ impl<'a> Lowering<'a> {
         self.lower_opaque_types();
         self.lower_enums();
         self.lower_impl_assoc_types();
+        self.lower_host_declarations();
         self.lower_extern_declarations();
         self.mark_compiler_wrappers();
         self.build_trait_definitions();

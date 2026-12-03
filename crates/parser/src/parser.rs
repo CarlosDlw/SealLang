@@ -745,19 +745,29 @@ impl<'a> Parser<'a> {
         let _keyword = self.bump();
         let (name, name_span, name_ctx, generics, params, ret) = self.parse_signature();
         let where_clause = self.parse_where_clause();
+        // A declaration may end with `;` instead of a body: that is the form a
+        // `@host` operation takes, since the compiler supplies its
+        // implementation. Whether the form is allowed is decided when the
+        // declaration is lowered, where the attributes are known.
         let body = if self.at(TokenKind::LBrace) {
-            self.parse_block()
+            Some(self.parse_block())
+        } else if self.at(TokenKind::Semicolon) {
+            self.bump();
+            None
         } else {
             let found = self.describe(self.current_kind());
             self.error(
                 codes::E1002,
                 self.current_span(),
-                format!("expected `{{` to start the function body, found {found}"),
+                format!(
+                    "expected `{{` to start the function body, or `;` to end the declaration, \
+                     found {found}"
+                ),
             )
-            .help("a function declaration needs a body")
+            .help("a function declaration needs a body; only a `@host` operation ends with `;`")
             .emit();
             let span = self.current_span();
-            self.builder.push_block(span, Vec::new(), None)
+            Some(self.builder.push_block(span, Vec::new(), None))
         };
 
         let span = start.cover(self.previous_span());

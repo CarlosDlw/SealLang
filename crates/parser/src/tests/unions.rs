@@ -209,7 +209,7 @@ fn union_literals_name_their_field_and_checking_is_left_to_lowering() {
          func main() -> Value { Value { integer: 7u32 } }",
     );
     let function = second_function(&ast);
-    let body = ast.block(function.body);
+    let body = ast.block(function.body.expect("the function under test has a body"));
     let ExprKind::Struct { name, fields, .. } = &ast.expr(body.tail.expect("tail expression")).kind
     else {
         panic!("expected a struct literal");
@@ -231,7 +231,7 @@ fn union_patterns_parse_as_struct_patterns() {
          func main(value: Value) -> u32 { match value { Value { integer } => integer } }",
     );
     let function = second_function(&ast);
-    let body = ast.block(function.body);
+    let body = ast.block(function.body.expect("the function under test has a body"));
     let ExprKind::Match { arms, .. } = &ast.expr(body.tail.expect("tail expression")).kind else {
         panic!("expected a match expression");
     };

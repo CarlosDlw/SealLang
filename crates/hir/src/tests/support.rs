@@ -47,22 +47,38 @@ pub(crate) struct Fixture {
     pub(crate) file: Arc<SourceFile>,
     files: Vec<seal_span::FileId>,
     package_files: Vec<Vec<seal_span::FileId>>,
-    packages: Vec<PackageSpec>,
+    packages: Vec<PlannedPackage>,
     editions: Vec<Edition>,
+    /// The package indexes that are part of the standard library.
+    ///
+    /// Only a standard-library package may declare host operations, so the fact
+    /// has to reach the plan. A test opts in per package instead of every
+    /// package spec carrying a field it does not care about.
+    stdlib_packages: Vec<usize>,
     recording: Recording,
 }
 
 /// One package in a multi-package HIR fixture.
 #[derive(Clone, Copy)]
-pub(crate) struct PackageSpec {
+pub(crate) struct PackageSpec<'a> {
     /// The package name exposed to symbols and importer aliases.
-    pub(crate) name: &'static str,
+    pub(crate) name: &'a str,
     /// The package files, in order; the first file is the entry file.
-    pub(crate) files: &'static [(&'static str, &'static str)],
+    pub(crate) files: &'a [(&'a str, &'a str)],
     /// Modules exposed by the package API. Empty exposes the root.
-    pub(crate) exposed: &'static [&'static str],
+    pub(crate) exposed: &'a [&'a str],
     /// Dependency aliases and the package index each names.
-    pub(crate) dependencies: &'static [(&'static str, usize)],
+    pub(crate) dependencies: &'a [(&'a str, usize)],
+}
+
+/// What a multi-package fixture remembers about one package.
+///
+/// The spec borrows its text, so the fixture copies what the plan needs instead
+/// of demanding that every test source live for the whole program.
+struct PlannedPackage {
+    name: String,
+    exposed: Vec<String>,
+    dependencies: Vec<(String, usize)>,
 }
 
 impl Fixture {
@@ -83,6 +99,7 @@ impl Fixture {
             package_files: Vec::new(),
             packages: Vec::new(),
             editions: Vec::new(),
+            stdlib_packages: Vec::new(),
             recording,
         }
     }
@@ -114,6 +131,7 @@ impl Fixture {
             package_files: vec![ids],
             packages: Vec::new(),
             editions: Vec::new(),
+            stdlib_packages: Vec::new(),
             recording,
         }
     }
@@ -153,10 +171,28 @@ impl Fixture {
             file,
             files,
             package_files,
-            packages: specs.to_vec(),
+            packages: specs
+                .iter()
+                .map(|spec| PlannedPackage {
+                    name: spec.name.to_owned(),
+                    exposed: spec.exposed.iter().map(|path| (*path).to_owned()).collect(),
+                    dependencies: spec
+                        .dependencies
+                        .iter()
+                        .map(|(alias, package)| ((*alias).to_owned(), *package))
+                        .collect(),
+                })
+                .collect(),
             editions: Vec::new(),
+            stdlib_packages: Vec::new(),
             recording,
         }
+    }
+
+    /// Marks one package of the plan as part of the standard library.
+    pub(crate) fn stdlib(mut self, index: usize) -> Self {
+        self.stdlib_packages.push(index);
+        self
     }
 
     /// Creates a multi-package fixture with one edition per package.
@@ -230,6 +266,10 @@ impl Fixture {
             asts.push((*id, seal_parser::parse(&lexed, &self.dcx, &self.interner)));
         }
         let mut plan = crate::PackagePlan::single(self.interner.intern("test"), self.files[0]);
+        // The single-package path builds its plan directly, so the standard-library
+        // fact has to be carried over here as well: otherwise a fixture that marks
+        // its package would still be compiled as an ordinary one.
+        plan.packages[0].stdlib = self.stdlib_packages.contains(&0);
         if !exposed.is_empty() {
             plan.packages[0].exposed = exposed
                 .iter()
@@ -326,7 +366,7 @@ impl Fixture {
                 })
                 .collect();
             packages.push(PackagePlanEntry {
-                name: self.interner.intern(spec.name),
+                name: self.interner.intern(&spec.name),
                 edition: self
                     .editions
                     .get(index)
@@ -344,6 +384,7 @@ impl Fixture {
                     .iter()
                     .find(|(target, _)| *target == index)
                     .map(|(_, source)| source.clone()),
+                stdlib: self.stdlib_packages.contains(&index),
             });
         }
 

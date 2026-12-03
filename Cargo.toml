@@ -21,6 +21,7 @@ seal-attributes = { path = "crates/attributes" }
 seal-parser = { path = "crates/parser" }
 seal-hygiene = { path = "crates/hygiene" }
 seal-expand = { path = "crates/expand" }
+seal-supermacro = { path = "crates/supermacro" }
 seal-ty = { path = "crates/ty" }
 seal-def = { path = "crates/def" }
 seal-hir = { path = "crates/hir" }

@@ -640,6 +640,24 @@ impl Checker<'_> {
             .emit();
             return self.error_ty();
         }
+        // A host operation has no body in the program, so it has no address: it
+        // exists only as a call the interpreter dispatches into the host.
+        if self.hir.is_host_function(function) {
+            let op = self
+                .hir
+                .host_function(function)
+                .map(|declaration| self.interner.resolve(declaration.op).to_owned())
+                .unwrap_or(name);
+            self.error(
+                codes::E2308,
+                span,
+                format!("the host operation `{op}` cannot be used as a value"),
+            )
+            .note("the compiler supplies the implementation, so there is no body to point at")
+            .help("call the operation instead of storing it")
+            .emit();
+            return self.error_ty();
+        }
 
         let explicit = self
             .body()

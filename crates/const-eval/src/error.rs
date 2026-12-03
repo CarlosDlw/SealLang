@@ -87,6 +87,11 @@ pub enum EvalErrorKind {
     FunctionAddress,
     /// A constant calls through a C function pointer.
     FunctionPointerCall,
+    /// A constant calls a host operation.
+    ///
+    /// Host operations exist only while a macro runs, so constant evaluation can
+    /// never reach one; the arm exists so the rvalue is handled everywhere.
+    HostCall,
     /// A constant reads an external static.
     ExternStatic,
     /// A constant creates an owned view.
@@ -137,7 +142,10 @@ impl EvalErrorKind {
             Self::IntrinsicNotWhitelisted => codes::E4022,
             Self::DestructorInConstant => codes::E4028,
             Self::NonConcreteArguments | Self::Panic(_) => codes::E4027,
-            Self::ExternCall | Self::FunctionAddress | Self::FunctionPointerCall => codes::E4033,
+            Self::ExternCall
+            | Self::FunctionAddress
+            | Self::FunctionPointerCall
+            | Self::HostCall => codes::E4033,
             Self::ExternStatic => codes::E4034,
             Self::OwnedView => codes::E4035,
             Self::RawView => codes::E4036,
@@ -229,6 +237,10 @@ impl EvalErrorKind {
             }
             Self::FunctionPointerCall => {
                 "a constant context cannot call through a function pointer or closure".to_owned()
+            }
+            Self::HostCall => {
+                "a host operation is only callable while a macro runs, so a constant cannot call one"
+                    .to_owned()
             }
             Self::ExternStatic => "a constant context cannot read an external static".to_owned(),
             Self::OwnedView => {

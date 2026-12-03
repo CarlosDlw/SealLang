@@ -1,0 +1,127 @@
+//! The host-operation declarations of the supermacro kernel.
+//!
+//! This module is the compiler boundary, not an authoring surface. Each
+//! declaration names one operation by its stable dotted name and fixes the
+//! signature the compiler's handler table is checked against; a declaration that
+//! drifts from its handler is a build failure rather than a call that fails
+//! inside a user's build.
+//!
+//! A handle is a `usize`: an opaque word that names one object in the
+//! invocation's table. A handle from another invocation is stale, and a number a
+//! macro made up is invalid; both are reported at the boundary, so a macro can
+//! never read an object the compiler did not give it.
+//!
+//! The public surface (`std::supermacro`) wraps these operations in types. Call
+//! them directly only from that surface.
+
+module supermacro::raw;
+
+/// Returns an empty token stream.
+@host("token.empty")
+public func token_empty() -> usize;
+
+/// Lexes `text` into a synthetic file and returns it as a stream.
+///
+/// The text is registered as its own file, so the spans of the tokens it
+/// produces stay meaningful: a diagnostic that points at one of them names the
+/// text that was lexed.
+@host("token.lex")
+public func token_lex(text: *str) -> usize;
+
+/// Returns how many tokens a stream holds.
+///
+/// A group counts once: a token group is one token with delimiters, not three
+/// tokens that happen to be adjacent.
+@host("token.len")
+public func token_len(stream: usize) -> usize;
+
+/// Returns whether a stream holds no tokens.
+@host("token.is_empty")
+public func token_is_empty(stream: usize) -> bool;
+
+/// Returns the token at `index`, in stream order.
+///
+/// An index at or past the end of the stream is an invalid handle error, not a
+/// wrap-around and not a panic: the boundary bounds-checks every access.
+@host("token.at")
+public func token_at(stream: usize, index: usize) -> usize;
+
+/// Returns a one-token stream holding `token`.
+@host("token.stream")
+public func token_stream(token: usize) -> usize;
+
+/// Returns the kind tag of a token.
+///
+/// A tag is a stable number for the token's class: adding a token kind appends a
+/// tag instead of renumbering the ones a macro already knows.
+@host("token.kind")
+public func token_kind(token: usize) -> usize;
+
+/// Returns the source text of a token.
+@host("token.text")
+public func token_text(token: usize) -> *str;
+
+/// Returns the source span a token covers.
+@host("token.span")
+public func token_span(token: usize) -> usize;
+
+/// Returns the tokens of a stream between `start` and `end`, end exclusive.
+///
+/// A range outside the stream is an invalid handle error.
+@host("token.slice")
+public func token_slice(stream: usize, start: usize, end: usize) -> usize;
+
+/// Returns the tokens of `left` followed by the tokens of `right`.
+@host("token.concat")
+public func token_concat(left: usize, right: usize) -> usize;
+
+/// Returns a stream holding one group token around `stream`.
+///
+/// The group keeps its delimiters: printing it reproduces them, and the tokens
+/// inside are the group's content rather than its siblings.
+@host("token.group")
+public func token_group(stream: usize) -> usize;
+
+/// Renders a stream as source text that lexes back to the same tokens.
+@host("token.to_text")
+public func token_to_text(stream: usize) -> *str;
+
+/// Returns the byte offset where a span starts.
+@host("span.start")
+public func span_start(span: usize) -> usize;
+
+/// Returns the byte offset where a span ends.
+@host("span.end")
+public func span_end(span: usize) -> usize;
+
+/// Returns the file a span belongs to.
+@host("span.file")
+public func span_file(span: usize) -> usize;
+
+/// Returns the one-based line where a span starts.
+@host("span.line")
+public func span_line(span: usize) -> usize;
+
+/// Returns the one-based column where a span starts.
+@host("span.column")
+public func span_column(span: usize) -> usize;
+
+/// Returns whether a span covers no bytes.
+///
+/// An empty span still knows where it is: it is a position, not a missing span.
+@host("span.is_empty")
+public func span_is_empty(span: usize) -> bool;
+
+/// Returns the span covering both inputs.
+///
+/// Two spans in different files have no span between them, so the operation is an
+/// invalid handle error rather than a span that names no file.
+@host("span.join")
+public func span_join(left: usize, right: usize) -> usize;
+
+/// Returns the source text a span covers.
+///
+/// Reading source text is the `source` capability: a macro that only sees the
+/// tokens it was given cannot read the rest of the file without declaring it.
+@host("span.text")
+public func span_text(span: usize) -> *str;

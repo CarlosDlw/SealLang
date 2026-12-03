@@ -39,6 +39,7 @@ mod export;
 mod expr;
 mod extern_decl;
 mod generics;
+mod host;
 mod id;
 mod lower;
 mod macros;
@@ -64,6 +65,7 @@ pub use export::Export;
 pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
 pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
 pub use generics::InherentImpl;
+pub use host::HostFunction;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::PackageHeaders;
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
@@ -194,6 +196,8 @@ pub struct Hir {
     fn_sigs: Vec<FnSigUse>,
     extern_functions: FxHashMap<DefId, extern_decl::ExternFunction>,
     extern_function_order: Vec<DefId>,
+    host_functions: FxHashMap<DefId, host::HostFunction>,
+    host_function_order: Vec<DefId>,
     exports: FxHashMap<DefId, Export>,
     export_order: Vec<DefId>,
     extern_statics: FxHashMap<DefId, extern_decl::ExternStatic>,
@@ -1097,6 +1101,26 @@ impl Hir {
         self.definitions.get(def).kind == DefKind::ExternStatic
     }
 
+    /// Returns the host operation `def` declares, if it declares one.
+    pub fn host_function(&self, def: DefId) -> Option<&host::HostFunction> {
+        self.host_functions.get(&def)
+    }
+
+    /// Returns every host operation definition, in declaration order.
+    pub fn host_functions(&self) -> &[DefId] {
+        &self.host_function_order
+    }
+
+    /// Returns `true` when `def` is a host operation declaration.
+    pub fn is_host_function(&self, def: DefId) -> bool {
+        self.definitions.get(def).kind == DefKind::HostFunction
+    }
+
+    pub(crate) fn insert_host_function(&mut self, def: DefId, data: host::HostFunction) {
+        self.host_function_order.push(def);
+        self.host_functions.insert(def, data);
+    }
+
     pub(crate) fn insert_export(&mut self, def: DefId, export: Export) {
         if self.exports.insert(def, export).is_none() {
             self.export_order.push(def);
@@ -1279,6 +1303,8 @@ impl Hir {
             fn_sigs: Vec::new(),
             extern_functions: FxHashMap::default(),
             extern_function_order: Vec::new(),
+            host_functions: FxHashMap::default(),
+            host_function_order: Vec::new(),
             exports: FxHashMap::default(),
             export_order: Vec::new(),
             extern_statics: FxHashMap::default(),

@@ -23,6 +23,7 @@ mod for_loop;
 mod forget;
 mod generics;
 mod globals;
+mod hosts;
 mod if_let;
 mod indexing_protocol;
 mod iteration_protocol;

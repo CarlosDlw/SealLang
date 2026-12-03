@@ -34,6 +34,12 @@ impl Lowering<'_> {
                 declaration.is_unsafe,
             )
         };
+        // A declaration ends with `;` and has no body to lower. The header phase
+        // still queued it, so this is the one place that knows the request has
+        // nothing behind it.
+        let Some(body) = body else {
+            return;
+        };
 
         let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
         self.lower_body(

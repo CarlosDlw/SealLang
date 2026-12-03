@@ -1,0 +1,504 @@
+//! The host kernel: one invocation's tables and the operations over them.
+//!
+//! The kernel is the only code that reads a handle, and it reads one only after
+//! checking the operation, the arity, the argument kinds, and the capability.
+//! That order matters: an unknown operation never reaches a table, and a denied
+//! capability never reaches a handler, so the authority a macro was granted is
+//! the authority its call can use.
+//!
+//! Everything here is deterministic. The tables are dense vectors, handles are
+//! packs of `(kind, index, generation)`, and no operation reads a clock, an
+//! address, or a hash order.
+
+use std::sync::Arc;
+
+use seal_diagnostics::{DiagCtxt, SilentEmitter};
+use seal_expand::print_tokens;
+use seal_lexer::{Token, TokenKind};
+use seal_span::{FileName, SourceMap, Span};
+use seal_symbol::Interner;
+
+use crate::capability::Grants;
+use crate::error::HostError;
+use crate::handle::{Handle, HandleKind, HandleTable};
+use crate::op::{ArgKind, OpSpec, OpTable};
+use crate::token::{GROUP_TAG, Group, HostToken};
+use crate::value::HostValue;
+
+/// The deepest group nesting the printer follows.
+///
+/// The bound is the design's: a macro may build nested groups, but the printer
+/// recurses once per level, so the limit is what keeps a stream a macro produced
+/// from exhausting the compiler's stack during a diagnostic.
+pub const MAX_GROUP_DEPTH: u32 = 128;
+
+/// What one kernel did, for the expansion record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KernelStats {
+    /// Host calls dispatched.
+    pub calls: u64,
+    /// Streams created.
+    pub streams: u64,
+    /// Tokens created.
+    pub tokens: u64,
+    /// Spans created.
+    pub spans: u64,
+    /// Operations refused because the invocation lacked their capability.
+    pub denied: u64,
+}
+
+/// The host side of one invocation.
+pub struct Kernel<'a> {
+    streams: HandleTable<Vec<Handle>>,
+    tokens: HandleTable<HostToken>,
+    spans: HandleTable<Span>,
+    capabilities: Grants,
+    source_map: Arc<SourceMap>,
+    interner: &'a Interner,
+    diagnostics: DiagCtxt,
+    stats: KernelStats,
+    synthetic: u32,
+}
+
+impl<'a> Kernel<'a> {
+    /// Creates a kernel over one session's source map and interner.
+    ///
+    /// The interner is the session's, not a copy: a token's identifier resolves
+    /// to the same text the session interned, which is what makes printing a
+    /// captured token reproduce the macro's own spelling.
+    pub fn new(source_map: Arc<SourceMap>, interner: &'a Interner, grants: Grants) -> Self {
+        let diagnostics = DiagCtxt::new(Box::new(SilentEmitter::new()), Arc::clone(&source_map));
+        Self {
+            streams: HandleTable::new(HandleKind::Stream),
+            tokens: HandleTable::new(HandleKind::Token),
+            spans: HandleTable::new(HandleKind::Span),
+            capabilities: grants,
+            source_map,
+            interner,
+            diagnostics,
+            stats: KernelStats::default(),
+            synthetic: 0,
+        }
+    }
+
+    /// Returns the capabilities this invocation holds.
+    pub fn capabilities(&self) -> Grants {
+        self.capabilities
+    }
+
+    /// Returns what this kernel did.
+    pub fn stats(&self) -> KernelStats {
+        self.stats
+    }
+
+    /// Ends the invocation and releases every object it owned.
+    ///
+    /// A handle the macro kept resolves as stale afterwards, which is what
+    /// `E2327` reports, and the next invocation starts from empty tables.
+    pub fn finish(&mut self) {
+        self.streams.clear();
+        self.tokens.clear();
+        self.spans.clear();
+    }
+
+    /// Returns how many streams, tokens, and spans are still live.
+    pub fn live(&self) -> (usize, usize, usize) {
+        (self.streams.len(), self.tokens.len(), self.spans.len())
+    }
+
+    /// Adds a stream the compiler produced, such as an invocation's tokens.
+    pub fn push_stream(&mut self, tokens: Vec<HostToken>) -> HostValue {
+        let handles: Vec<Handle> = tokens
+            .into_iter()
+            .map(|token| {
+                self.stats.tokens += 1;
+                self.tokens.insert(token)
+            })
+            .collect();
+        self.stats.streams += 1;
+        HostValue::Usize(self.streams.insert(handles).to_word())
+    }
+
+    /// Adds a span the compiler produced.
+    pub fn push_span(&mut self, span: Span) -> HostValue {
+        self.stats.spans += 1;
+        HostValue::Usize(self.spans.insert(span).to_word())
+    }
+
+    /// Dispatches one host call.
+    ///
+    /// The order is fixed: name, arity, kinds, capability, handler.
+    pub fn call(
+        &mut self,
+        op: &str,
+        args: &[HostValue],
+        span: Span,
+    ) -> Result<HostValue, HostError> {
+        let Some(spec) = OpTable::lookup(op) else {
+            return Err(HostError::UnknownOperation { op: op.to_owned() });
+        };
+        if args.len() != spec.args.len() {
+            return Err(HostError::WrongArity {
+                op: spec.name,
+                expected: spec.args.len(),
+                found: args.len(),
+            });
+        }
+        for (position, (value, kind)) in args.iter().zip(spec.args).enumerate() {
+            if !matches_kind(value, *kind) {
+                return Err(HostError::WrongArgument {
+                    op: spec.name,
+                    position,
+                    expected: kind.name(),
+                    found: value.kind_name(),
+                });
+            }
+        }
+        if !self.capabilities.contains(spec.capability) {
+            self.stats.denied += 1;
+            return Err(HostError::Denied {
+                op: spec.name,
+                capability: spec.capability,
+            });
+        }
+        self.stats.calls += 1;
+        self.run(spec, args, span)
+    }
+
+    /// Runs the handler of a validated call.
+    fn run(
+        &mut self,
+        spec: &'static OpSpec,
+        args: &[HostValue],
+        call_span: Span,
+    ) -> Result<HostValue, HostError> {
+        match spec.name {
+            "token.empty" => Ok(self.push_stream(Vec::new())),
+            "token.lex" => {
+                let text = args[0].as_text().unwrap_or_default().to_owned();
+                self.lex(&text)
+            }
+            "token.len" => {
+                let stream = self.stream(spec.name, &args[0])?;
+                Ok(HostValue::Usize(stream.len() as u64))
+            }
+            "token.is_empty" => {
+                let stream = self.stream(spec.name, &args[0])?;
+                Ok(HostValue::Bool(stream.is_empty()))
+            }
+            "token.at" => {
+                let index = self.integer(spec.name, &args[1])?;
+                let stream = self.stream(spec.name, &args[0])?;
+                let Some(handle) = stream.get(index as usize).copied() else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an index past the end of the stream",
+                    });
+                };
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "token.stream" => {
+                let handle = self.token(spec.name, &args[0])?;
+                Ok(self.push_stream(vec![self.owned(handle, spec.name)?]))
+            }
+            "token.kind" => {
+                let handle = self.token(spec.name, &args[0])?;
+                let token = self.token_at(spec.name, handle)?;
+                Ok(HostValue::Usize(token.tag()))
+            }
+            "token.text" => {
+                let handle = self.token(spec.name, &args[0])?;
+                let span = self.token_at(spec.name, handle)?.token.span;
+                Ok(HostValue::Text(self.source_text(span)))
+            }
+            "token.span" => {
+                let handle = self.token(spec.name, &args[0])?;
+                let span = self.token_at(spec.name, handle)?.token.span;
+                Ok(self.push_span(span))
+            }
+            "token.slice" => {
+                let start = self.integer(spec.name, &args[1])?;
+                let end = self.integer(spec.name, &args[2])?;
+                let stream = self.stream(spec.name, &args[0])?;
+                let len = stream.len() as u64;
+                if start > end || end > len {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a range outside the stream",
+                    });
+                }
+                let slice = stream[start as usize..end as usize].to_vec();
+                Ok(self.push_stream_handles(slice))
+            }
+            "token.concat" => {
+                let mut joined = self.stream(spec.name, &args[0])?.clone();
+                joined.extend(self.stream(spec.name, &args[1])?.clone());
+                Ok(self.push_stream_handles(joined))
+            }
+            "token.group" => {
+                let inner = self.stream_handle(spec.name, &args[0])?;
+                let content = self.stream(spec.name, &args[0])?.clone();
+                let mut group_span = call_span;
+                if let (Some(first), Some(last)) = (content.first(), content.last()) {
+                    let first = self.token_at(spec.name, *first)?.token.span;
+                    let last = self.token_at(spec.name, *last)?.token.span;
+                    group_span = first.cover(last);
+                }
+                let (open, close) = Group::of(TokenKind::LParen, TokenKind::RParen)
+                    .expect("parentheses are a matched pair");
+                let token = HostToken::group(
+                    Token::new(TokenKind::LParen, group_span, false),
+                    Group { open, close, inner },
+                );
+                self.stats.tokens += 1;
+                let handle = self.tokens.insert(token);
+                Ok(self.push_stream_handles(vec![handle]))
+            }
+            "token.to_text" => {
+                let handles = self.stream(spec.name, &args[0])?.clone();
+                let mut flat = Vec::with_capacity(handles.len());
+                self.flat_handles(spec.name, &handles, 0, &mut flat)?;
+                Ok(HostValue::Text(print_tokens(&flat, self.interner)))
+            }
+            "span.start" => Ok(HostValue::Usize(
+                self.span(spec.name, &args[0])?.lo().to_u32() as u64,
+            )),
+            "span.end" => Ok(HostValue::Usize(
+                self.span(spec.name, &args[0])?.hi().to_u32() as u64,
+            )),
+            "span.file" => Ok(HostValue::Usize(
+                self.span(spec.name, &args[0])?.file().index() as u64,
+            )),
+            "span.is_empty" => {
+                let span = self.span(spec.name, &args[0])?;
+                Ok(HostValue::Bool(span.lo() == span.hi()))
+            }
+            "span.line" | "span.column" => {
+                let span = self.span(spec.name, &args[0])?;
+                let Some((_, start, _)) = self.source_map.line_col(span) else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a span that is not in the source map",
+                    });
+                };
+                let value = if spec.name == "span.line" {
+                    start.line
+                } else {
+                    start.column
+                };
+                Ok(HostValue::Usize(u64::from(value)))
+            }
+            "span.join" => {
+                let left = self.span(spec.name, &args[0])?;
+                let right = self.span(spec.name, &args[1])?;
+                if left.file() != right.file() {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "two spans in different files",
+                    });
+                }
+                Ok(self.push_span(left.cover(right)))
+            }
+            "span.text" => {
+                let span = self.span(spec.name, &args[0])?;
+                Ok(HostValue::Text(self.source_text(span)))
+            }
+            _ => Err(HostError::Unsupported { op: spec.name }),
+        }
+    }
+
+    /// Lexes `text` into a synthetic file and returns a stream handle.
+    ///
+    /// The file is registered under a name derived from a per-kernel counter and
+    /// always gets a fresh id, so the text a token reports later is the text that
+    /// was lexed even when the session's source map already holds a file with the
+    /// same name. The lexer's trailing `Eof` is not part of the stream: it marks
+    /// the end of input, which a stream already is.
+    fn lex(&mut self, text: &str) -> Result<HostValue, HostError> {
+        let name = FileName::virtual_name(format!("<supermacro:{}>", self.synthetic));
+        self.synthetic += 1;
+        let file = self
+            .source_map
+            .add_file_distinct(name, text.to_owned())
+            .map_err(|_| HostError::Invalid {
+                op: "token.lex",
+                detail: "text that cannot be registered",
+            })?;
+        let file = self.source_map.file(file).ok_or(HostError::Invalid {
+            op: "token.lex",
+            detail: "a file the source map did not keep",
+        })?;
+        let lexed = seal_lexer::lex(&file, &self.diagnostics, self.interner);
+        let tokens = lexed
+            .tokens
+            .into_iter()
+            .filter(|token| token.kind != TokenKind::Eof)
+            .map(HostToken::plain)
+            .collect();
+        Ok(self.push_stream(tokens))
+    }
+
+    /// Flattens token handles into the sequence the printer reads.
+    ///
+    /// A group contributes its opening delimiter, its content, and its closing
+    /// delimiter, so the printer sees `( a, b )` as written instead of an empty
+    /// pair. Nesting is bounded: a stream nested deeper than
+    /// [`MAX_GROUP_DEPTH`] is refused rather than recursed into, which keeps a
+    /// macro's own output from exhausting the compiler's stack.
+    fn flat_handles(
+        &self,
+        op: &'static str,
+        handles: &[Handle],
+        depth: u32,
+        out: &mut Vec<Token>,
+    ) -> Result<(), HostError> {
+        if depth > MAX_GROUP_DEPTH {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a stream nested deeper than 128 groups",
+            });
+        }
+        for handle in handles {
+            let token = self.token_at(op, *handle)?;
+            let Some(group) = token.group else {
+                out.push(token.token);
+                continue;
+            };
+            out.push(Token {
+                kind: group.open,
+                span: token.token.span,
+                preceded_by_newline: token.token.preceded_by_newline,
+                ctx: token.token.ctx,
+            });
+            let inner = self
+                .streams
+                .get(group.inner)
+                .map_err(|error| HostError::from_handle(op, error, "a group with no content"))?;
+            self.flat_handles(op, inner, depth + 1, out)?;
+            out.push(Token {
+                kind: group.close,
+                span: token.token.span,
+                preceded_by_newline: false,
+                ctx: token.token.ctx,
+            });
+        }
+        Ok(())
+    }
+
+    /// Returns the source text a span covers.
+    fn source_text(&self, span: Span) -> String {
+        let Some(file) = self.source_map.file(span.file()) else {
+            return String::new();
+        };
+        let text = file.text();
+        let start = span.lo().to_usize().min(text.len());
+        let end = span.hi().to_usize().min(text.len());
+        if start > end {
+            return String::new();
+        }
+        text[start..end].to_owned()
+    }
+
+    /// Wraps token handles into a stream value.
+    fn push_stream_handles(&mut self, handles: Vec<Handle>) -> HostValue {
+        self.stats.streams += 1;
+        HostValue::Usize(self.streams.insert(handles).to_word())
+    }
+
+    /// Resolves a stream argument.
+    fn stream(&self, op: &'static str, value: &HostValue) -> Result<&Vec<Handle>, HostError> {
+        let handle = self.stream_handle(op, value)?;
+        self.streams
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a stream argument to its handle.
+    fn stream_handle(&self, op: &'static str, value: &HostValue) -> Result<Handle, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Stream)?;
+        self.streams
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))?;
+        Ok(handle)
+    }
+
+    /// Resolves a token argument to its handle.
+    fn token(&self, op: &'static str, value: &HostValue) -> Result<Handle, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Token)?;
+        self.token_at(op, handle)?;
+        Ok(handle)
+    }
+
+    /// Resolves a token handle to its token.
+    fn token_at(&self, op: &'static str, handle: Handle) -> Result<&HostToken, HostError> {
+        self.tokens
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Returns an owned copy of one token, for the printer.
+    fn owned(&self, handle: Handle, op: &'static str) -> Result<HostToken, HostError> {
+        self.token_at(op, handle).cloned()
+    }
+
+    /// Resolves a span argument.
+    fn span(&self, op: &'static str, value: &HostValue) -> Result<Span, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Span)?;
+        self.spans
+            .get(handle)
+            .copied()
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Unpacks a handle argument and checks its kind.
+    fn handle_of(
+        &self,
+        op: &'static str,
+        value: &HostValue,
+        kind: HandleKind,
+    ) -> Result<Handle, HostError> {
+        let Some(word) = value.as_usize() else {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a value that is not a handle",
+            });
+        };
+        let Some(handle) = Handle::from_word(word) else {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a forged handle",
+            });
+        };
+        if handle.kind() != kind {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a handle of another kind",
+            });
+        }
+        Ok(handle)
+    }
+
+    /// Reads an integer argument.
+    fn integer(&self, op: &'static str, value: &HostValue) -> Result<u64, HostError> {
+        value.as_usize().ok_or(HostError::Invalid {
+            op,
+            detail: "a value that is not an integer",
+        })
+    }
+}
+
+/// Returns the tag a group token reports.
+pub const GROUP_KIND: u64 = GROUP_TAG;
+
+/// Returns whether a value has the kind an argument declares.
+///
+/// A handle crosses as an integer, so the kind test for a handle is the integer
+/// test here: which table it names is checked when it is resolved.
+fn matches_kind(value: &HostValue, kind: ArgKind) -> bool {
+    match kind {
+        ArgKind::Usize => matches!(value, HostValue::Usize(_)),
+        ArgKind::Bool => matches!(value, HostValue::Bool(_)),
+        ArgKind::Text => matches!(value, HostValue::Text(_)),
+        ArgKind::Stream | ArgKind::Token | ArgKind::Span => matches!(value, HostValue::Usize(_)),
+    }
+}

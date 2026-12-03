@@ -442,9 +442,10 @@ fn item_definition(kind: DeclKind) -> Option<DefKind> {
 /// Maps a definition kind to a completion kind.
 pub(crate) fn kind_of(kind: DefKind) -> CompletionKind {
     match kind {
-        DefKind::Function | DefKind::ExternFunction | DefKind::TraitMethod => {
-            CompletionKind::Function
-        }
+        DefKind::Function
+        | DefKind::ExternFunction
+        | DefKind::HostFunction
+        | DefKind::TraitMethod => CompletionKind::Function,
         DefKind::Const | DefKind::AssocConst => CompletionKind::Constant,
         DefKind::Static | DefKind::ExternStatic => CompletionKind::Static,
         DefKind::Struct => CompletionKind::Struct,

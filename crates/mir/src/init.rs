@@ -151,7 +151,7 @@ fn transfer(context: &Context<'_>, statement: &Statement, state: &mut InitPaths<
             move_operand(rhs, state);
         }
         Rvalue::Unary { operand, .. } => move_operand(operand, state),
-        Rvalue::Call { args, .. } => {
+        Rvalue::Call { args, .. } | Rvalue::HostCall { args, .. } => {
             for arg in args {
                 move_operand(arg, state);
             }

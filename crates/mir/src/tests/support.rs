@@ -75,8 +75,21 @@ impl Fixture {
     }
 
     fn lower_in_package(&self, package: &str) -> (Hir, Mir) {
+        self.lower_in_package_flagged(package, false)
+    }
+
+    /// Lowers the file as a standard-library package, which is the only place a
+    /// `@host` declaration is accepted.
+    fn lower_in_stdlib(&self, package: &str) -> (Hir, Mir) {
+        self.lower_in_package_flagged(package, true)
+    }
+
+    fn lower_in_package_flagged(&self, package: &str, stdlib: bool) -> (Hir, Mir) {
         let ast = self.parse();
-        let plan = seal_hir::PackagePlan::single(self.interner.intern(package), self.file_id);
+        let mut plan = seal_hir::PackagePlan::single(self.interner.intern(package), self.file_id);
+        for entry in &mut plan.packages {
+            entry.stdlib = stdlib;
+        }
         let hir = seal_hir::lower_package(
             &plan,
             &[(self.file_id, ast)],
@@ -163,6 +176,30 @@ pub(crate) fn lower_clean(source: &str) -> (Fixture, Hir, Mir) {
 /// Lowers one source file as the reserved `core` package.
 pub(crate) fn lower_clean_in_core(source: &str) -> (Fixture, Hir, Mir) {
     lower_clean_in_package("core", source)
+}
+
+/// Lowers one source file as a standard-library package.
+///
+/// A `@host` declaration is accepted only there, and its calling body has to be
+/// a macro, so a test of the boundary needs a package that may declare host
+/// operations.
+pub(crate) fn lower_clean_in_stdlib(source: &str) -> (Fixture, Hir, Mir) {
+    lower_in_stdlib_with(source, true)
+}
+
+/// Lowers one source file as a standard-library package without requiring a
+/// clean check, for tests about the diagnostics a body can produce.
+pub(crate) fn lower_in_stdlib(source: &str) -> (Fixture, Hir, Mir) {
+    lower_in_stdlib_with(source, false)
+}
+
+fn lower_in_stdlib_with(source: &str, require_clean: bool) -> (Fixture, Hir, Mir) {
+    let fixture = Fixture::new(source);
+    let (hir, mir) = fixture.lower_in_stdlib("core");
+    if require_clean {
+        fixture.assert_clean();
+    }
+    (fixture, hir, mir)
 }
 
 fn lower_clean_in_package(package: &str, source: &str) -> (Fixture, Hir, Mir) {

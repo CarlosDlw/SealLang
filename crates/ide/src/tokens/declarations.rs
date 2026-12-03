@@ -229,7 +229,9 @@ impl Collector<'_> {
                     self.ty(ast, ret, &scope);
                 }
                 self.where_clause(ast, &function.where_clause, &scope);
-                self.body(ast, function.body, &scope);
+                if let Some(body) = function.body {
+                    self.body(ast, body, &scope);
+                }
             }
             ItemKind::Const(constant) => {
                 self.insert(
@@ -1430,7 +1432,7 @@ struct QualifiedPath<'a> {
 /// Maps a definition kind to the token type a reference to it receives.
 fn token_kind(kind: DefKind) -> SemanticTokenKind {
     match kind {
-        DefKind::Function | DefKind::ExternFunction | DefKind::Closure => {
+        DefKind::Function | DefKind::ExternFunction | DefKind::HostFunction | DefKind::Closure => {
             SemanticTokenKind::Function
         }
         DefKind::TraitMethod => SemanticTokenKind::Method,

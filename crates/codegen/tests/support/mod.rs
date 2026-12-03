@@ -516,6 +516,7 @@ fn package_plan(
                 dependencies: Vec::new(),
                 cfg: CfgEnvironment::default(),
                 prelude: None,
+                stdlib: false,
             },
             PackagePlanEntry {
                 name: primary_name,
@@ -532,6 +533,7 @@ fn package_plan(
                 }],
                 cfg: CfgEnvironment::default(),
                 prelude: None,
+                stdlib: false,
             },
         ],
         primary: PackageId::from_usize(1),

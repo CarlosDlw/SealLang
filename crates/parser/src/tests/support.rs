@@ -182,7 +182,11 @@ pub(crate) fn function(ast: &Ast, index: usize) -> &FnDecl {
 }
 
 pub(crate) fn body<'a>(ast: &'a Ast, declaration: &FnDecl) -> &'a Block {
-    ast.block(declaration.body)
+    ast.block(
+        declaration
+            .body
+            .expect("the declaration under test has a body"),
+    )
 }
 
 pub(crate) fn tail<'a>(ast: &'a Ast, declaration: &FnDecl) -> &'a Expr {
@@ -699,7 +703,11 @@ impl<'a> Reachability<'a> {
         for param_id in &declaration.params {
             self.check_param(*param_id);
         }
-        self.check_block(declaration.body);
+        self.check_block(
+            declaration
+                .body
+                .expect("the declaration under test has a body"),
+        );
     }
 
     fn check_generics(&mut self, generics: &GenericParams) {

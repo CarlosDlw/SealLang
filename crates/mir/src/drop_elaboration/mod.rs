@@ -544,7 +544,7 @@ fn moved_places(rvalue: &Rvalue) -> Vec<&Place> {
             add_move(rhs, &mut places);
         }
         Rvalue::Unary { operand, .. } => add_move(operand, &mut places),
-        Rvalue::Call { args, .. } => {
+        Rvalue::Call { args, .. } | Rvalue::HostCall { args, .. } => {
             for arg in args {
                 add_move(arg, &mut places);
             }

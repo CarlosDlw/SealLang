@@ -102,7 +102,7 @@ pub(crate) fn rvalue_uses(rvalue: &Rvalue, uses: &mut LocalSet) {
             operand_uses(rhs, uses);
         }
         Rvalue::Unary { operand, .. } => operand_uses(operand, uses),
-        Rvalue::Call { args, .. } => {
+        Rvalue::Call { args, .. } | Rvalue::HostCall { args, .. } => {
             for arg in args {
                 operand_uses(arg, uses);
             }

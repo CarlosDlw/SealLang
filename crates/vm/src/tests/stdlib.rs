@@ -33,6 +33,8 @@ pub(crate) struct StdFixture {
     pub(crate) hir: Hir,
     pub(crate) mir: seal_mir::Mir,
     pub(crate) interner: Interner,
+    /// The session's source map, which a host kernel lexes into.
+    pub(crate) map: Arc<SourceMap>,
     recording: Recording,
     package: PackageId,
 }
@@ -123,6 +125,9 @@ impl StdFixture {
                 dependencies,
                 cfg: cfg(),
                 prelude: None,
+                // The fixture's `core` and `std` are the standard library the
+                // test runs, which is what lets them declare host operations.
+                stdlib: true,
             });
         }
 
@@ -143,6 +148,7 @@ impl StdFixture {
         let primary = PackageId::from_usize(entries.len());
         entries.push(PackagePlanEntry {
             name: interner.intern("main"),
+            stdlib: false,
             edition: user_edition.expect("at least one standard-library package exists"),
             instance: PackageInstanceId::from_usize(0),
             files: vec![PackagePlanFile {
@@ -177,6 +183,7 @@ impl StdFixture {
             hir,
             mir,
             interner,
+            map,
             recording,
             package: primary,
         }

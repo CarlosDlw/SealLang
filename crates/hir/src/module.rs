@@ -164,6 +164,8 @@ pub struct PackageData {
     pub dependencies: Vec<PackageDependency>,
     /// The configuration facts for this instance.
     pub cfg: crate::CfgEnvironment,
+    /// Whether this package is part of the standard library.
+    pub stdlib: bool,
 }
 
 /// One source file in a package plan.
@@ -205,6 +207,7 @@ impl PackagePlan {
                 dependencies: Vec::new(),
                 cfg: crate::CfgEnvironment::default(),
                 prelude: None,
+                stdlib: false,
             }],
             primary: PackageId::from_usize(0),
         }
@@ -233,6 +236,13 @@ pub struct PackagePlanEntry {
     /// `None` disables the prelude. The source is data from the plan, never a
     /// name hardcoded in lowering.
     pub prelude: Option<PreludeSource>,
+    /// Whether this package is part of the standard library the toolchain ships.
+    ///
+    /// The flag is a plan fact, not a name test: a package called `std` is not the
+    /// standard library, and the standard library is not identified by a path. Only
+    /// the standard library may declare host operations, which is why the fact has
+    /// to travel with the package rather than be guessed from its name.
+    pub stdlib: bool,
 }
 
 /// The plan-provided source of a package prelude.
@@ -764,6 +774,7 @@ impl ModuleGraph {
                 modules: vec![root],
                 dependencies: Vec::new(),
                 cfg: entry.cfg.clone(),
+                stdlib: entry.stdlib,
             });
 
             for file in &entry.files {

@@ -282,6 +282,40 @@ impl<'a> Checker<'a> {
     /// Builds every signature before any body is checked, so callers see the
     /// declared types regardless of declaration order.
     fn build_signatures(&mut self) {
+        // A host declaration has no body, so its signature comes from the
+        // declaration alone. Callers must still see the declared types: a macro
+        // body calls these the way it calls any other function, and the boundary
+        // converts arguments by exactly these types.
+        for function in self.hir.host_functions().to_vec() {
+            let Some(declaration) = self.hir.host_function(function).cloned() else {
+                continue;
+            };
+            self.env = self.hir.param_env(function);
+            let span = self.hir.definitions().get(function).span;
+            let ret = match declaration.ret {
+                Some(ty) => {
+                    let ty = self.normalize(ty);
+                    self.storage_ty(ty, span, "return type")
+                }
+                None => self.unit(),
+            };
+            let mut params = Vec::with_capacity(declaration.params.len());
+            for ty in &declaration.params {
+                let ty = self.normalize(*ty);
+                params.push(self.storage_ty(ty, span, "parameter"));
+            }
+            self.results.insert_signature(
+                function,
+                Signature {
+                    params,
+                    ret,
+                    // A host operation has no body that could require `unsafe`,
+                    // and its authority is a capability, not an unsafe contract.
+                    is_unsafe: false,
+                    generics: Vec::new(),
+                },
+            );
+        }
         let bodies: Vec<Body> = self.hir.bodies().iter().cloned().collect();
         for body in bodies {
             // Closure signatures come from the expected type at the creating

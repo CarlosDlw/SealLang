@@ -250,6 +250,17 @@ pub(super) fn collect_rvalue(
             direct.touches_raw = true;
             calls.push(Vec::new());
         }
+        // A host operation is implemented outside Seal, so its effect on memory
+        // is not visible here: the arguments are collected, and the call itself
+        // is treated like any other opaque callee.
+        Rvalue::HostCall { args, .. } => {
+            for arg in args {
+                collect_operand(hir, arg, direct);
+            }
+            direct.unknown = true;
+            direct.touches_raw = true;
+            calls.push(Vec::new());
+        }
         Rvalue::Call { target, args, .. } => {
             for arg in args {
                 collect_operand(hir, arg, direct);

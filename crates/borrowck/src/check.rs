@@ -389,6 +389,14 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
                 check_operand(statement, arg, context);
             }
         }
+        // A host operation receives its arguments the way a call does: reading
+        // them is a use, and a borrow inside one has to be live at the call.
+        Rvalue::HostCall { args, .. } => {
+            for arg in args {
+                unknown |= operand_unknown(arg, context);
+                check_operand(statement, arg, context);
+            }
+        }
         Rvalue::Call {
             target,
             args,

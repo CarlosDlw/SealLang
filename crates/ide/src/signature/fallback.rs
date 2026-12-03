@@ -66,7 +66,9 @@ pub(crate) fn signature(db: &RootDatabase, key: &DeclKey) -> Option<SyntacticSig
 fn header_range(item: &Item, parse: &seal_ide_db::Parse, text: &str) -> Option<TextRange> {
     let start = item.span.lo().to_u32();
     let end = match &item.kind {
-        ItemKind::Func(function) => parse.ast.block(function.body).span.lo().to_u32(),
+        ItemKind::Func(function) => function.body.map_or(item.span.hi().to_u32(), |body| {
+            parse.ast.block(body).span.lo().to_u32()
+        }),
         ItemKind::TraitMethod(method) => method.body.map_or(item.span.hi().to_u32(), |body| {
             parse.ast.block(body).span.lo().to_u32()
         }),

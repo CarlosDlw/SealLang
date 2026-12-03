@@ -13,6 +13,7 @@ mod drop;
 mod faults;
 mod frames;
 mod heap;
+mod host;
 mod limits;
 mod memory;
 mod ops;

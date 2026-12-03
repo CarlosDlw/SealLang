@@ -19,7 +19,7 @@ fn callee(body: &crate::Body, expression: HirExprId) -> seal_def::DefId {
     }
 }
 
-fn core_option() -> PackageSpec {
+fn core_option() -> PackageSpec<'static> {
     PackageSpec {
         name: "core",
         files: &[(

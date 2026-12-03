@@ -1048,6 +1048,7 @@ fn kind_of(kind: seal_ide_db::DefKind) -> HoverKind {
         seal_ide_db::DefKind::Static => HoverKind::Static,
         seal_ide_db::DefKind::ExternFunction => HoverKind::Function,
         seal_ide_db::DefKind::ExternStatic => HoverKind::Static,
+        seal_ide_db::DefKind::HostFunction => HoverKind::Function,
         seal_ide_db::DefKind::Struct => HoverKind::Struct,
         seal_ide_db::DefKind::Union => HoverKind::Union,
         seal_ide_db::DefKind::OpaqueType => HoverKind::OpaqueType,

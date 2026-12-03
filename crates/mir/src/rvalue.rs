@@ -480,6 +480,23 @@ pub enum Rvalue {
         /// The resulting `*str` or `*[u8]` type.
         ty: seal_ty::TyId,
     },
+    /// Calls a host operation declared by the standard library.
+    ///
+    /// A host operation has no body: the compiler implements it behind the
+    /// capability table. The call is an rvalue instead of a [`Rvalue::Call`]
+    /// because there is no Seal function to call and no function value to take:
+    /// a declaration of an operation cannot be stored, passed, or referenced.
+    /// Only a macro body may contain one, which validation checks.
+    HostCall {
+        /// The `@host` declaration the call names.
+        def: DefId,
+        /// The arguments in evaluation order.
+        args: Vec<Operand>,
+        /// The source range of each argument, matching `args` by position.
+        arg_spans: Vec<Span>,
+        /// The source range of the call expression.
+        span: Span,
+    },
     /// Reads the discriminant of an enum place.
     ///
     /// The result is a `u32`, wide enough for every supported discriminant, so
