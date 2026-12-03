@@ -202,29 +202,7 @@ impl Fixture {
 
     /// Converts one test argument to a value of the parameter's type.
     pub(crate) fn value(&self, ty: TyId, argument: Arg) -> ConstValue {
-        match argument {
-            Arg::Int(bits) => {
-                let width = match self.hir.ty_ctxt().kind(ty) {
-                    TyKind::Int(int) => int.bits().map_or(64, u32::from),
-                    TyKind::Uint(uint) => uint.bits().map_or(64, u32::from),
-                    other => panic!("`{other:?}` is not an integer type"),
-                };
-                ConstValue::Int {
-                    bits: truncate(bits, width),
-                    ty,
-                }
-            }
-            Arg::Float(value) => ConstValue::Float {
-                bits: match self.hir.ty_ctxt().kind(ty) {
-                    TyKind::Float(seal_ty::FloatTy::F32) => f64::from(value as f32).to_bits(),
-                    _ => value.to_bits(),
-                },
-                ty,
-            },
-            Arg::Bool(value) => ConstValue::Bool(value),
-            Arg::Char(value) => ConstValue::Char(value),
-            Arg::Unit => ConstValue::Unit,
-        }
+        value_of(&self.hir, ty, argument)
     }
 
     /// Calls `name` with `args` under the default limits.
@@ -255,6 +233,42 @@ impl Fixture {
     }
 
     /// Calls `name` and asserts the failure carries `code`.
+    /// Returns the layout context the interpreter uses for this program.
+    ///
+    /// A test that checks byte offsets compares the interpreter's answer with the
+    /// one the compiler's own layout crate gives, which is what code generation
+    /// uses as well.
+    pub(crate) fn layouts(&self) -> seal_layout::LayoutCtxt<'_> {
+        seal_layout::LayoutCtxt::new(self.hir.ty_ctxt(), 64)
+    }
+
+    /// Returns the type context the interpreter uses.
+    pub(crate) fn tcx(&self) -> &seal_ty::TyCtxt {
+        self.hir.ty_ctxt()
+    }
+
+    /// Returns the aggregate declared as `name`: its definition, id, and type.
+    pub(crate) fn aggregate(&self, name: &str) -> (DefId, seal_ty::AdtId, TyId) {
+        let def = self.definition(name);
+        let adt = self
+            .hir
+            .adt(def)
+            .unwrap_or_else(|| panic!("`{name}` declares no aggregate"));
+        (def, adt, self.hir.ty_ctxt().adt_ty(adt))
+    }
+
+    /// Returns the declared return type of `name`.
+    pub(crate) fn return_ty(&self, name: &str) -> TyId {
+        self.mir
+            .body_of(self.definition(name))
+            .expect("the function has a body")
+            .locals
+            .iter()
+            .next()
+            .map(|local| local.ty)
+            .unwrap_or_else(|| self.hir.ty_ctxt().unit_ty())
+    }
+
     pub(crate) fn expect_code(&self, name: &str, args: &[Arg], code: &str) -> VmError {
         let error = self.expect_error(name, args);
         assert_eq!(
@@ -264,6 +278,34 @@ impl Fixture {
             error
         );
         error
+    }
+}
+
+/// Converts one test argument to a value of `ty`.
+pub(crate) fn value_of(hir: &Hir, ty: TyId, argument: Arg) -> ConstValue {
+    let kind = hir.ty_ctxt().kind(ty);
+    match argument {
+        Arg::Int(bits) => {
+            let width = match kind {
+                TyKind::Int(int) => int.bits().map_or(64, u32::from),
+                TyKind::Uint(uint) => uint.bits().map_or(64, u32::from),
+                other => panic!("`{other:?}` is not an integer type"),
+            };
+            ConstValue::Int {
+                bits: truncate(bits, width),
+                ty,
+            }
+        }
+        Arg::Float(value) => ConstValue::Float {
+            bits: match kind {
+                TyKind::Float(seal_ty::FloatTy::F32) => f64::from(value as f32).to_bits(),
+                _ => value.to_bits(),
+            },
+            ty,
+        },
+        Arg::Bool(value) => ConstValue::Bool(value),
+        Arg::Char(value) => ConstValue::Char(value),
+        Arg::Unit => ConstValue::Unit,
     }
 }
 

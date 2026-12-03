@@ -58,7 +58,7 @@ pub(crate) fn float_width(tcx: &TyCtxt, ty: TyId) -> Option<u32> {
 }
 
 /// Truncates `value` to `bits` significant bits.
-fn truncate(value: u128, bits: u32) -> u128 {
+pub(crate) fn truncate(value: u128, bits: u32) -> u128 {
     if bits >= 128 {
         value
     } else {
@@ -67,7 +67,7 @@ fn truncate(value: u128, bits: u32) -> u128 {
 }
 
 /// Reinterprets the low `bits` of `value` as a signed number.
-fn sign_extend(value: u128, bits: u32) -> i128 {
+pub(crate) fn sign_extend(value: u128, bits: u32) -> i128 {
     if bits >= 128 {
         value as i128
     } else {
@@ -77,7 +77,7 @@ fn sign_extend(value: u128, bits: u32) -> i128 {
 }
 
 /// Truncates `value` to `bits` and keeps it as two's complement bits.
-fn normalize_signed(value: i128, bits: u32) -> u128 {
+pub(crate) fn normalize_signed(value: i128, bits: u32) -> u128 {
     truncate(value as u128, bits)
 }
 
@@ -89,7 +89,7 @@ fn signed_min(bits: u32) -> i128 {
     }
 }
 
-fn float_value(bits: u64, width: u32) -> f64 {
+pub(crate) fn float_value(bits: u64, width: u32) -> f64 {
     if width == 32 {
         f64::from(f32::from_bits(bits as u32))
     } else {
@@ -97,7 +97,7 @@ fn float_value(bits: u64, width: u32) -> f64 {
     }
 }
 
-fn float_bits(value: f64, width: u32) -> u64 {
+pub(crate) fn float_bits(value: f64, width: u32) -> u64 {
     if width == 32 {
         u64::from((value as f32).to_bits())
     } else {
@@ -356,23 +356,62 @@ pub(crate) fn cast(
 ) -> Result<ConstValue, OpError> {
     match kind {
         CastKind::Numeric(numeric) => numeric_cast(tcx, pointer_width, numeric, value, to_ty),
-        CastKind::RefToRaw { mutable } => match value {
-            ConstValue::Ref {
-                target,
-                offset,
-                pointee,
-                ..
-            } => Ok(ConstValue::RawPtr {
-                target,
-                offset,
-                pointee,
-                mutable,
-            }),
-            other => Err(OpError::Shape {
-                operation: "cast",
-                found: crate::store::shape(&other),
-            }),
-        },
+        CastKind::RefToRaw { mutable } => {
+            // The cast retargets what the pointer names, exactly as a raw-to-raw
+            // cast does: `&record as *raw u8` addresses the same byte and reads a
+            // byte there.
+            let TyKind::RawPtr { pointee, .. } = tcx.kind(to_ty) else {
+                return Err(OpError::Shape {
+                    operation: "cast",
+                    found: "a target that is not a raw pointer",
+                });
+            };
+            match value {
+                ConstValue::Ref { target, offset, .. } => Ok(ConstValue::RawPtr {
+                    target,
+                    offset,
+                    pointee,
+                    mutable,
+                }),
+                // A fat reference casts to the matching fat pointer: the metadata
+                // does not change, only the permission to write.
+                ConstValue::Slice {
+                    target,
+                    offset,
+                    length,
+                    ..
+                } => match tcx.kind(pointee) {
+                    TyKind::Slice { element } => Ok(ConstValue::RawSlice {
+                        target,
+                        offset,
+                        length,
+                        element,
+                        mutable,
+                    }),
+                    _ => Err(OpError::Shape {
+                        operation: "cast",
+                        found: "a slice cast to a pointer that is not a slice",
+                    }),
+                },
+                ConstValue::Str { value, .. } => Ok(ConstValue::RawStr { value, mutable }),
+                ConstValue::Dyn {
+                    data,
+                    data_offset,
+                    concrete,
+                    trait_ref,
+                } => Ok(ConstValue::RawDyn {
+                    data,
+                    data_offset,
+                    concrete,
+                    trait_ref,
+                    mutable,
+                }),
+                other => Err(OpError::Shape {
+                    operation: "cast",
+                    found: crate::store::shape(&other),
+                }),
+            }
+        }
         CastKind::RawToRaw => match value {
             // The cast retargets the pointee: the address is the same byte, and
             // the new type decides how a dereference reads it.

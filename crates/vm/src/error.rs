@@ -142,6 +142,16 @@ pub enum FaultKind {
         /// The projection name.
         projection: &'static str,
     },
+    /// An index named an element past the end of what it indexed.
+    ///
+    /// The element count is the array's declared length or the slice's metadata,
+    /// so the check is the one the program's own type states.
+    IndexOutOfBounds {
+        /// The index the program used.
+        index: u64,
+        /// The number of elements the value has.
+        length: u64,
+    },
     /// A dereference read a value that is not a reference or pointer.
     NotAPointer,
     /// A place was written through a value that does not exist.
@@ -181,6 +191,16 @@ pub enum FaultKind {
     VtableMismatch {
         /// The trait method that could not be selected.
         method: seal_def::DefId,
+    },
+    /// A pointer built from an integer names no storage, so no access through it
+    /// can succeed.
+    ///
+    /// The address itself is deliberately not rendered: it is the VM's own
+    /// encoding, and a diagnostic that printed it would invite a program to
+    /// depend on a number that is only meaningful inside one run.
+    AddressOnlyPointer {
+        /// The address the pointer carried, for a caller that compares it.
+        address: u64,
     },
 }
 
@@ -230,6 +250,9 @@ impl fmt::Display for FaultKind {
                     "the trait object has no implementation to call `{method:?}` on"
                 )
             }
+            Self::AddressOnlyPointer { .. } => {
+                formatter.write_str("the pointer names an address with no storage")
+            }
             Self::InvalidPlace => formatter.write_str("the place cannot be written"),
             Self::ProcessExit => formatter.write_str("the program asked to exit"),
             Self::Unreachable => formatter.write_str("control reached an unreachable point"),
@@ -242,6 +265,12 @@ impl fmt::Display for FaultKind {
             }
             Self::InvalidVariant { found } => {
                 write!(formatter, "the enum tag {found} names no variant")
+            }
+            Self::IndexOutOfBounds { index, length } => {
+                write!(
+                    formatter,
+                    "the index {index} is past the end of a value with {length} elements"
+                )
             }
             Self::Layout { message } => {
                 write!(formatter, "the type has no layout here: {message}")
@@ -306,6 +335,20 @@ impl VmError {
             Self::DepthLimit { .. } => codes::E2323,
             Self::Fault { kind, .. } => kind.code(),
             Self::Unsupported { .. } => codes::E2329,
+        }
+    }
+
+    /// Returns the span of the operation that failed, when it has one.
+    ///
+    /// Every failure is attached to the source it happened in, so a diagnostic
+    /// can point at the access rather than at the function that contains it. A
+    /// budget failure is about the run, not about one expression, so it names
+    /// its frames and no span.
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            Self::Panic(report) => Some(report.span),
+            Self::Fault { span, .. } | Self::Unsupported { span, .. } => Some(*span),
+            Self::StepLimit { .. } | Self::DepthLimit { .. } => None,
         }
     }
 

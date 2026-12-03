@@ -88,27 +88,19 @@ impl Machine<'_> {
             }
             TyKind::Adt { adt, args } => self.load_aggregate(base, offset, adt, args, span),
             TyKind::Ref { kind, pointee } => {
-                let target = self.read_pointer_at(base, offset, span)?;
-                let cell = self
-                    .store
-                    .cell_of_region(target.region())
-                    .ok_or_else(|| self.fault(FaultKind::InvalidPlace, span))?;
+                let (cell, at) = self.read_pointer_at(base, offset, span)?;
                 Ok(ConstValue::Ref {
                     target: cell,
-                    offset: target.offset(),
+                    offset: at,
                     pointee,
                     kind,
                 })
             }
             TyKind::RawPtr { kind, pointee } => {
-                let target = self.read_pointer_at(base, offset, span)?;
-                let cell = self
-                    .store
-                    .cell_of_region(target.region())
-                    .ok_or_else(|| self.fault(FaultKind::InvalidPlace, span))?;
+                let (cell, at) = self.read_pointer_at(base, offset, span)?;
                 Ok(ConstValue::RawPtr {
                     target: cell,
-                    offset: target.offset(),
+                    offset: at,
                     pointee,
                     mutable: matches!(kind, RawPtrKind::Mut),
                 })
@@ -233,9 +225,7 @@ impl Machine<'_> {
                 .fields
                 .first()
                 .ok_or_else(|| self.projection_fault("union field", span))?;
-            let field_ty = self
-                .tcx
-                .field_ty(adt, args, field.def)
+            let field_ty = crate::projection::union_field_of(self.tcx, adt, args, field.def)
                 .ok_or_else(|| self.projection_fault("union field", span))?;
             let value = self.load_bytes(base, offset, field_ty, span)?;
             return Ok(ConstValue::Union {
@@ -321,9 +311,7 @@ impl Machine<'_> {
                 value: active,
                 ..
             } => {
-                let field_ty = self
-                    .tcx
-                    .field_ty(adt, args, *field)
+                let field_ty = crate::projection::union_field_of(self.tcx, adt, args, *field)
                     .ok_or_else(|| self.projection_fault("union field", span))?;
                 self.store_bytes(base, offset, field_ty, active, span)
             }
@@ -382,17 +370,25 @@ impl Machine<'_> {
         }
     }
 
+    /// Reads the pointer stored at a byte offset and names what it points at.
     fn read_pointer_at(
         &self,
         base: HeapPointer,
         offset: u64,
         span: Span,
-    ) -> Result<HeapPointer, VmError> {
+    ) -> Result<(seal_interp::AllocId, u64), VmError> {
         let at = base.offset_by(as_delta(offset));
-        self.store
-            .heap()
-            .read_pointer(at)
-            .map_err(|fault| self.heap_fault(fault, span))
+        match self.store.heap().read_pointer(at) {
+            Ok(crate::heap::Pointee::Region(target)) => {
+                let cell = self
+                    .store
+                    .cell_of_region(target.region())
+                    .ok_or_else(|| self.fault(FaultKind::InvalidPlace, span))?;
+                Ok((cell, target.offset()))
+            }
+            Ok(crate::heap::Pointee::Address { cell, offset }) => Ok((cell, offset)),
+            Err(fault) => Err(self.heap_fault(fault, span)),
+        }
     }
 
     fn write_pointer_at(
@@ -404,14 +400,28 @@ impl Machine<'_> {
         _pointee: TyId,
         span: Span,
     ) -> Result<(), VmError> {
-        let region = self.store.heap_of(target).ok_or_else(|| {
-            self.unsupported("storing a reference to a frame local in the heap", span)
-        })?;
         let at = base.offset_by(as_delta(offset));
-        let result = self
-            .store
-            .heap_mut()
-            .write_pointer(at, region.offset_by(as_delta(target_offset)));
+        let result = match self.store.heap_of(target) {
+            Some(region) => self
+                .store
+                .heap_mut()
+                .write_pointer(at, region.offset_by(as_delta(target_offset))),
+            // An address with no storage is still a pointer value: it keeps the
+            // cell that carries it, so reading it back yields the same pointer.
+            None => match self.store.address_of(target) {
+                Some(address) => self.store.heap_mut().write_address(
+                    at,
+                    target,
+                    address.wrapping_add(target_offset),
+                    target_offset,
+                ),
+                None => {
+                    return Err(
+                        self.unsupported("storing a reference to a frame local in the heap", span)
+                    );
+                }
+            },
+        };
         match result {
             Ok(()) => Ok(()),
             Err(fault) => Err(self.heap_fault(fault, span)),

@@ -38,12 +38,14 @@
 
 #![warn(missing_docs)]
 
+mod address;
 mod allocator;
 mod drop;
 mod equality;
 mod error;
 mod heap;
 mod interp;
+mod intrinsic;
 mod limits;
 mod memory;
 mod ops;
@@ -51,13 +53,15 @@ mod place;
 mod projection;
 mod store;
 mod trace;
+mod typeinfo;
+mod view;
 
 #[cfg(test)]
 mod tests;
 
 pub use allocator::AllocatorSymbol;
 pub use error::{Backtrace, BudgetView, FaultKind, FrameInfo, PanicReport, VmError};
-pub use heap::{HeapFault, HeapPointer, HeapStats, VmHeap};
+pub use heap::{HeapFault, HeapPointer, HeapStats, Pointee, VmHeap};
 pub use limits::Limits;
 pub use trace::{Trace, TraceEvent};
 

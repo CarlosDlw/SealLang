@@ -278,6 +278,128 @@ fn a_dynamic_method_writes_through_the_object() {
 }
 
 #[test]
+fn a_trait_object_calls_the_impl_method() {
+    // The object names the principal trait and the concrete type: the call runs
+    // the implementation that type declares, not the trait's declaration.
+    let fixture = Fixture::clean(&format!(
+        "{SHAPES}\n\
+         struct Rect {{ width: i32, height: i32 }}\n\
+         impl Shape for Rect {{\n\
+           func area(self: *Rect) -> i32 {{ (*self).width * (*self).height }}\n\
+         }}\n\
+         func first(square: *Square, rect: *Rect) -> i32 {{\n\
+             let left: *dyn Shape = square;\n\
+             let right: *dyn Shape = rect;\n\
+             measure(left) * 100 + measure(right)\n\
+         }}\n\
+         func scope() -> i32 {{\n\
+             let square = Square {{ side: 4 }};\n\
+             let rect = Rect {{ width: 3, height: 6 }};\n\
+             first(&square, &rect)\n\
+         }}"
+    ));
+    // 16 from the square and 18 from the rectangle, both through the object.
+    assert_eq!(evaluate(&fixture, "scope"), 1618);
+}
+
+#[test]
+fn a_default_method_body_runs() {
+    // The object's vtable has no override for `doubled`, so the call reaches the
+    // trait's own body, which then dispatches `name` through the same object.
+    let fixture = Fixture::clean(
+        "trait Named {
+           func name(self: *Self) -> i32;
+           func doubled(self: *Self) -> i32 { self.name() * 2 }
+           func quadrupled(self: *Self) -> i32 { self.doubled() * 2 }
+         }
+         struct Nine { spare: i32 }
+         impl Named for Nine { func name(self: *Nine) -> i32 { 9 } }
+         func report(value: *dyn Named) -> i32 { value.quadrupled() }
+         func scope() -> i32 {
+             let nine = Nine { spare: 0 };
+             let object: *dyn Named = &nine;
+             report(object)
+         }",
+    );
+    assert_eq!(evaluate(&fixture, "scope"), 36);
+}
+
+#[test]
+fn a_vtable_from_another_type_is_e2329() {
+    // A call whose recorded method belongs to the implementation rather than to
+    // the trait cannot name a slot in the object's vtable.
+    let source = format!(
+        "{SHAPES}\n\
+         func scope() -> i32 {{ \n\
+             let square = Square {{ side: 2 }};\n\
+             let object: *dyn Shape = &square;\n\
+             measure(object)\n\
+         }}"
+    );
+    let fixture = Fixture::compile_edited(&source, |hir, mir| {
+        use seal_mir::{Rvalue, StatementKind};
+        let Some(implementation) = hir
+            .trait_impls()
+            .into_iter()
+            .flat_map(|implementation| implementation.methods)
+            .next()
+            .map(|(_, def)| def)
+        else {
+            panic!("the program has one trait implementation");
+        };
+        for body in mir.bodies.iter_mut() {
+            for block in body.blocks.iter_mut() {
+                for statement in &mut block.statements {
+                    if let StatementKind::Assign {
+                        rvalue: Rvalue::DynamicCall { method, .. },
+                        ..
+                    } = &mut statement.kind
+                    {
+                        *method = implementation;
+                    }
+                }
+            }
+        }
+    });
+    let error = fixture.expect_code("scope", &[], "E2329");
+    assert!(
+        matches!(error, crate::VmError::Fault { .. }),
+        "expected a fault, found {error:?}"
+    );
+}
+
+#[test]
+fn an_object_safe_trait_with_a_generic_method_is_rejected_earlier() {
+    // Object safety is a front-end rule: a generic method has no single slot, so
+    // the `dyn` use is refused and the VM never sees the program.
+    let fixture = Fixture::compile(
+        "trait Convert {
+           func convert(value: i32) -> i32;
+           func widen<T>(value: T) -> i32;
+         }
+         func scope(object: *dyn Convert) -> i32 { 1 }",
+    );
+    let offending: Vec<_> = fixture
+        .diagnostics()
+        .into_iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .code()
+                .is_some_and(|code| code.as_str() == "E2065")
+        })
+        .collect();
+    assert!(
+        !offending.is_empty(),
+        "expected E2065 for a generic method, got {:?}",
+        fixture.codes()
+    );
+    assert!(
+        fixture.codes().iter().any(|code| code == "E2065"),
+        "the rejection is the only one the front end reports"
+    );
+}
+
+#[test]
 fn a_pointer_in_a_tuple_is_called() {
     let fixture = Fixture::clean(
         "func add_one(value: i32) -> i32 { value + 1 }\n\

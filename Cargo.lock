@@ -2540,10 +2540,13 @@ dependencies = [
  "seal-interp",
  "seal-layout",
  "seal-lexer",
+ "seal-methods",
  "seal-mir",
  "seal-parser",
  "seal-span",
+ "seal-stdlib",
  "seal-symbol",
+ "seal-target",
  "seal-ty",
  "seal-typeck",
 ]

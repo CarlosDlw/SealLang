@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use seal_interp::{Arena, ArenaError, Handle, RegionArena};
+use seal_interp::{AllocId, Arena, ArenaError, Handle, RegionArena};
 
 /// A pointer into the heap: a region and a byte offset inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -196,8 +196,27 @@ impl std::error::Error for HeapFault {}
 /// One pointer written into the heap's bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Provenance {
-    target: HeapPointer,
+    target: Pointee,
     size: u64,
+}
+
+/// What a pointer stored in heap bytes names.
+///
+/// Most pointers name a region with bounds and a generation. A pointer built
+/// from an integer names only an address: it can be carried, compared, and
+/// written back, and no access through it can succeed, because there is no
+/// storage whose bounds would make the access valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointee {
+    /// A heap region, at a byte offset inside it.
+    Region(HeapPointer),
+    /// An address with no storage behind it.
+    Address {
+        /// The cell that carries the address.
+        cell: AllocId,
+        /// The byte offset the pointer carried.
+        offset: u64,
+    },
 }
 
 /// What a run did with the heap, for the host's stats and the design's budget.
@@ -466,10 +485,34 @@ impl VmHeap {
         pointer: HeapPointer,
         target: HeapPointer,
     ) -> Result<(), HeapFault> {
+        self.write_bits(pointer, target.encode(), Pointee::Region(target))
+    }
+
+    /// Writes a pointer that names an address with no storage.
+    ///
+    /// The bytes carry the address the program built, and the provenance records
+    /// the cell that carries it, so reading the pointer back yields the same
+    /// value the program wrote rather than an integer it invented.
+    pub fn write_address(
+        &mut self,
+        pointer: HeapPointer,
+        cell: AllocId,
+        address: u64,
+        offset: u64,
+    ) -> Result<(), HeapFault> {
+        self.write_bits(pointer, address, Pointee::Address { cell, offset })
+    }
+
+    fn write_bits(
+        &mut self,
+        pointer: HeapPointer,
+        encoded: u64,
+        target: Pointee,
+    ) -> Result<(), HeapFault> {
         let size = self.pointer_size();
-        let encoded = target.encode().to_le_bytes();
+        let bytes = encoded.to_le_bytes();
         let width = usize::try_from(size).unwrap_or(8).min(8);
-        self.write(pointer, &encoded[..width])?;
+        self.write(pointer, &bytes[..width])?;
         self.provenance.insert(
             (pointer.region.index(), pointer.offset),
             Provenance { target, size },
@@ -481,7 +524,7 @@ impl VmHeap {
     ///
     /// The bytes alone are never enough: a pointer is only valid where a pointer
     /// was written, so a program cannot fabricate one from an integer.
-    pub fn read_pointer(&self, pointer: HeapPointer) -> Result<HeapPointer, HeapFault> {
+    pub fn read_pointer(&self, pointer: HeapPointer) -> Result<Pointee, HeapFault> {
         let recorded = self
             .provenance
             .get(&(pointer.region.index(), pointer.offset))
@@ -494,7 +537,9 @@ impl VmHeap {
                 offset: pointer.offset,
             });
         }
-        self.size_of(recorded.target)?;
+        if let Pointee::Region(target) = recorded.target {
+            self.size_of(target)?;
+        }
         Ok(recorded.target)
     }
 

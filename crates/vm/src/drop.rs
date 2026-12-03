@@ -63,11 +63,36 @@ impl Machine<'_> {
         };
         self.drop_storage(&storage, span)?;
         if let Resolved::Slot { alloc, path, .. } = place {
-            if path.is_empty() {
+            // A destructor may have taken a reference into the value and so
+            // promoted its slot to a heap region. The value left with the
+            // destructor either way; the region ends with the frame.
+            if path.is_empty() && self.store.heap_of(*alloc).is_none() {
                 self.store
                     .take(*alloc)
                     .map_err(|kind| self.fault(kind, span))?;
             }
+        }
+        Ok(())
+    }
+
+    /// Drops every element of a slice.
+    ///
+    /// A slice's destructor drops its tail: the elements are separate values, so
+    /// each one runs its own destructor where it lies.
+    pub(crate) fn drop_slice(
+        &mut self,
+        target: seal_interp::AllocId,
+        offset: u64,
+        length: u64,
+        element: seal_ty::TyId,
+        span: Span,
+    ) -> Result<(), VmError> {
+        if !self.tcx.needs_drop(element) {
+            return Ok(());
+        }
+        for index in 0..length {
+            let place = self.slice_element(target, offset, index, element, span)?;
+            self.drop_place(&place, span)?;
         }
         Ok(())
     }
@@ -196,6 +221,10 @@ impl Machine<'_> {
                 )),
             },
             Resolved::Heap { base, offset, .. } => self.load_tag(*base, *offset, adt, args, span),
+            Resolved::Slice { .. } => Err(self.unsupported(
+                "destructor of a slice (its elements are dropped instead)",
+                span,
+            )),
         }
     }
 

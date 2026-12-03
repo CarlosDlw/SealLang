@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use seal_def::DefId;
 use seal_index::{IndexVec, newtype_index};
 use seal_interp::{AllocId, ConstValue, Handle};
+use seal_symbol::Symbol;
 use seal_ty::{Instance, VariantIdx};
 
 use crate::error::FaultKind;
@@ -61,9 +62,22 @@ pub(crate) enum Cell {
     /// A typed storage slot of a frame.
     Slot(Slot),
     /// A heap region, named by the pointer its allocation returned.
-    Heap(HeapPointer),
+    ///
+    /// The region keeps the type its bytes hold, so a local whose value was
+    /// promoted answers the same questions a slot does.
+    Heap {
+        /// The pointer the allocation returned.
+        pointer: HeapPointer,
+        /// The type stored at the region's start.
+        ty: seal_ty::TyId,
+    },
     /// A code address: a function pointer value names an instance.
     Code(Instance),
+    /// An address with no storage behind it, which an integer cast to a pointer
+    /// produces. It carries the integer the program asked for and nothing else,
+    /// so comparing it and reading its address work while any access through it
+    /// is a fault.
+    Address(u64),
 }
 
 /// Every cell of one run, in allocation order.
@@ -72,6 +86,14 @@ pub(crate) struct Store {
     cells: IndexVec<AllocId, Cell>,
     regions: BTreeMap<u32, AllocId>,
     code: Vec<(Instance, AllocId)>,
+    statics: BTreeMap<Symbol, AllocId>,
+    /// Every address a program exposed, and the storage it named.
+    ///
+    /// Exposing an address is how the language says "this integer still knows
+    /// the storage it came from", so casting it back reclaims that storage. An
+    /// integer the program invented was never exposed, so it names nothing and
+    /// becomes an address cell instead.
+    addressed: BTreeMap<u64, (AllocId, u64)>,
     heap: VmHeap,
 }
 
@@ -82,6 +104,8 @@ impl Store {
             cells: IndexVec::new(),
             regions: BTreeMap::new(),
             code: Vec::new(),
+            statics: BTreeMap::new(),
+            addressed: BTreeMap::new(),
             heap: VmHeap::new(REGION_CAPACITY, heap_bytes, pointer_width),
         }
     }
@@ -96,16 +120,32 @@ impl Store {
     }
 
     /// Adds a heap region and returns the cell that names it.
-    pub(crate) fn push_heap(&mut self, pointer: HeapPointer) -> AllocId {
-        let id = self.cells.push(Cell::Heap(pointer));
+    pub(crate) fn push_heap(&mut self, pointer: HeapPointer, ty: seal_ty::TyId) -> AllocId {
+        let id = self.cells.push(Cell::Heap { pointer, ty });
         self.regions.insert(pointer.region().index(), id);
         id
+    }
+
+    /// Replaces a slot with the heap region that now holds its value.
+    ///
+    /// Promotion keeps the cell identifier, so every reference the program built
+    /// to the local keeps naming the same storage; only the way the storage is
+    /// read changes, from a typed tree to checked bytes.
+    pub(crate) fn promote(&mut self, id: AllocId, pointer: HeapPointer) -> Result<(), FaultKind> {
+        let cell = self.cells.get_mut(id).ok_or(FaultKind::InvalidPlace)?;
+        let Cell::Slot(slot) = cell else {
+            return Err(FaultKind::InvalidPlace);
+        };
+        let ty = slot.ty;
+        *cell = Cell::Heap { pointer, ty };
+        self.regions.insert(pointer.region().index(), id);
+        Ok(())
     }
 
     /// Returns the heap region a cell names, when it names one.
     pub(crate) fn heap_of(&self, id: AllocId) -> Option<HeapPointer> {
         match self.cells.get(id) {
-            Some(Cell::Heap(pointer)) => Some(*pointer),
+            Some(Cell::Heap { pointer, .. }) => Some(*pointer),
             _ => None,
         }
     }
@@ -121,6 +161,61 @@ impl Store {
         let id = self.cells.push(Cell::Code(instance));
         self.code.push((instance, id));
         id
+    }
+
+    /// Adds an address with no storage behind it.
+    ///
+    /// The cell exists so a pointer value can name an integer without pretending
+    /// some region lives there; the address is the whole payload, and a second
+    /// pointer built from the same integer compares equal to the first.
+    pub(crate) fn address(&mut self, address: u64) -> AllocId {
+        if let Some((id, _)) = self
+            .cells
+            .iter_enumerated()
+            .find(|(_, cell)| matches!(cell, Cell::Address(named) if *named == address))
+        {
+            return id;
+        }
+        self.cells.push(Cell::Address(address))
+    }
+
+    /// Records that `address` names `(cell, offset)`.
+    pub(crate) fn record_address(&mut self, address: u64, cell: AllocId, offset: u64) {
+        self.addressed.insert(address, (cell, offset));
+    }
+
+    /// Returns the storage an exposed address names, if the program exposed it.
+    pub(crate) fn reclaim(&self, address: u64) -> Option<(AllocId, u64)> {
+        self.addressed.get(&address).copied()
+    }
+
+    /// Returns the address a cell carries, when it carries one without storage.
+    pub(crate) fn address_of(&self, id: AllocId) -> Option<u64> {
+        match self.cells.get(id) {
+            Some(Cell::Address(address)) => Some(*address),
+            _ => None,
+        }
+    }
+
+    /// Returns the static cell holding an interned string's bytes, when one was
+    /// materialized.
+    pub(crate) fn static_of(&self, value: Symbol) -> Option<AllocId> {
+        self.statics.get(&value).copied()
+    }
+
+    /// Records the static cell that holds an interned string's bytes.
+    pub(crate) fn push_static(&mut self, value: Symbol, id: AllocId) {
+        self.statics.insert(value, id);
+    }
+
+    /// Returns every static cell, in address order.
+    pub(crate) fn statics(&self) -> Vec<AllocId> {
+        self.statics.values().copied().collect()
+    }
+
+    /// Forgets every static cell after its region was released.
+    pub(crate) fn clear_statics(&mut self) {
+        self.statics.clear();
     }
 
     /// Returns the instance a code address names, when it names one.
@@ -155,6 +250,7 @@ impl Store {
     pub(crate) fn ty(&self, id: AllocId) -> Option<seal_ty::TyId> {
         match self.cells.get(id) {
             Some(Cell::Slot(slot)) => Some(slot.ty),
+            Some(Cell::Heap { ty, .. }) => Some(*ty),
             _ => None,
         }
     }

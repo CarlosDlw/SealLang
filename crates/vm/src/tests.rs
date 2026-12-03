@@ -2,6 +2,7 @@
 
 mod support;
 
+mod aggregates;
 mod calls;
 mod closures;
 mod control;
@@ -18,3 +19,4 @@ mod ops;
 mod panics;
 mod performance;
 mod places;
+mod stdlib;

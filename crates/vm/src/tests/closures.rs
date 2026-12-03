@@ -107,6 +107,28 @@ fn a_closure_through_a_bound_runs() {
 }
 
 #[test]
+fn a_fn_mut_bound_mutates_its_environment() {
+    // The bound runs the closure several times, and each call writes through the
+    // capture it was given, so the total is the environment's final value.
+    let fixture = Fixture::clean(
+        "func each<F: FnMut(i32)>(f: F, count: i32) {
+           let mut f = f;
+           let mut index = 0;
+           while index < count {
+             f(index + 1);
+             index = index + 1;
+           }
+         }
+         func scope() -> i32 {
+           let mut total = 0;
+           each(|value: i32| { total = total * 10 + value; }, 3);
+           total
+         }",
+    );
+    assert_eq!(evaluate(&fixture, "scope"), 123);
+}
+
+#[test]
 fn a_fn_once_bound_consumes_the_closure() {
     let source = format!(
         "{ALLOCATOR}{BLOCK}\n\

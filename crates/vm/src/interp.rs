@@ -91,6 +91,17 @@ impl<'a> Machine<'a> {
     /// bug rather than a program error: the language's owning types release what
     /// they allocate, and the VM releases the rest when a frame is popped.
     fn finish_heap(&mut self, span: Span) -> Result<(), VmError> {
+        // A literal's bytes are the run's static data. The program never asked
+        // for them, so they are released before the leak check, which reports what
+        // the program allocated.
+        for cell in self.store.statics() {
+            let Some(pointer) = self.store.heap_of(cell) else {
+                continue;
+            };
+            let size = self.store.heap().size_of(pointer).unwrap_or(0);
+            let _ = self.store.heap_mut().release(pointer, size);
+        }
+        self.store.clear_statics();
         let result = self.store.heap_mut().finish();
         match result {
             Ok(()) => Ok(()),
@@ -245,8 +256,26 @@ impl<'a> Machine<'a> {
             span: call_span,
         });
         let result = self.execute(&body);
-        self.frames.pop();
+        let frame = self.frames.pop().expect("the frame was just pushed");
+        self.release_promoted(&frame);
         result
+    }
+
+    /// Releases the regions a frame's promoted locals live in.
+    ///
+    /// A local that something took a reference into moved its value into a heap
+    /// region so the reference had an address. The borrow checker proved no such
+    /// reference outlives the frame, so the region ends with it; the program never
+    /// allocated it and cannot observe it being released.
+    fn release_promoted(&mut self, frame: &Frame) {
+        for local in &frame.locals {
+            let Some(pointer) = self.store.heap_of(*local) else {
+                continue;
+            };
+            if let Ok(size) = self.store.heap().size_of(pointer) {
+                let _ = self.store.heap_mut().release(pointer, size);
+            }
+        }
     }
 
     /// Runs one allocator symbol the runtime provides.
@@ -298,7 +327,8 @@ impl<'a> Machine<'a> {
                     Ok(pointer) => pointer,
                     Err(fault) => return Err(self.fault(FaultKind::Heap(fault), span)),
                 };
-                let cell = self.store.push_heap(pointer);
+                let ty = ret.map_or_else(|| self.tcx.unit_ty(), |ty| self.pointed_ty(ty));
+                let cell = self.store.push_heap(pointer, ty);
                 self.pointer_value(cell, 0, ret, span)
             }
             crate::allocator::AllocatorSymbol::Realloc => {
@@ -319,7 +349,8 @@ impl<'a> Machine<'a> {
                     Ok(pointer) => pointer,
                     Err(fault) => return Err(self.fault(FaultKind::Heap(fault), span)),
                 };
-                let cell = self.store.push_heap(moved);
+                let ty = ret.map_or_else(|| self.tcx.unit_ty(), |ty| self.pointed_ty(ty));
+                let cell = self.store.push_heap(moved, ty);
                 self.pointer_value(cell, 0, ret, span)
             }
             crate::allocator::AllocatorSymbol::Dealloc => {
@@ -336,6 +367,14 @@ impl<'a> Machine<'a> {
                     Err(fault) => Err(self.fault(FaultKind::Heap(fault), span)),
                 }
             }
+        }
+    }
+
+    /// Returns the pointee type of a pointer type.
+    fn pointed_ty(&self, ty: TyId) -> TyId {
+        match self.kind(ty) {
+            TyKind::RawPtr { pointee, .. } | TyKind::Ref { pointee, .. } => pointee,
+            _ => ty,
         }
     }
 
@@ -693,39 +732,52 @@ impl<'a> Machine<'a> {
             ConstValue::RawPtr { target, offset, .. } | ConstValue::Ref { target, offset, .. } => {
                 Ok((*target, *offset))
             }
-            _ => Err(self.fault(FaultKind::NotAPointer, span)),
+            other => Err(self.shape_fault("pointer", shape(other), span)),
         }
     }
 
     /// Returns the place a pointer names at a byte offset.
     pub(crate) fn place_at(
-        &self,
+        &mut self,
         target: AllocId,
         offset: u64,
         ty: TyId,
         span: Span,
     ) -> Result<Resolved, VmError> {
-        match self.store.heap_of(target) {
-            Some(base) => Ok(Resolved::Heap {
-                cell: target,
-                base,
-                offset,
-                ty,
-            }),
-            None => {
-                if offset != 0 {
-                    return Err(self.unsupported(
-                        "pointer into a frame slot with a nonzero byte offset",
-                        span,
-                    ));
-                }
-                Ok(Resolved::Slot {
+        if self.store.heap_of(target).is_none() {
+            // An address with no storage behind it is a pointer the program built
+            // from an integer: it can be carried, and no access through it works.
+            if let Some(address) = self.store.address_of(target) {
+                return Err(self.fault(
+                    FaultKind::AddressOnlyPointer {
+                        address: address.wrapping_add(offset),
+                    },
+                    span,
+                ));
+            }
+            // A slot read through a pointer of its own type at its own start is
+            // the same value the tree holds, so the tree answers it; a byte offset
+            // or a narrower type needs bytes, which means the value moves into a
+            // region first.
+            if offset == 0 && self.store.ty(target) == Some(ty) {
+                return Ok(Resolved::Slot {
                     alloc: target,
                     path: Vec::new(),
                     ty,
-                })
+                });
             }
+            self.promote_slot(target, span)?;
         }
+        let base = self
+            .store
+            .heap_of(target)
+            .ok_or_else(|| self.fault(FaultKind::InvalidPlace, span))?;
+        Ok(Resolved::Heap {
+            cell: target,
+            base,
+            offset,
+            ty,
+        })
     }
 
     /// Reads the first live element index of a partially consumed array.
@@ -847,10 +899,18 @@ impl<'a> Machine<'a> {
                     let slot = *frame.locals.first().ok_or_else(|| {
                         self.fault(FaultKind::InvalidPlace, basic.terminator.span)
                     })?;
-                    return self
-                        .store
-                        .take(slot)
-                        .map_err(|kind| self.fault(kind, basic.terminator.span));
+                    // A return place something took a reference into was promoted
+                    // to a heap region, so it is read the way any heap place is.
+                    let ty = body.locals
+                        [seal_mir::LocalId::from_u32(0).expect("the return place is a local")]
+                    .ty;
+                    return match self.store.heap_of(slot) {
+                        Some(base) => self.load_bytes(base, 0, ty, basic.terminator.span),
+                        None => self
+                            .store
+                            .take(slot)
+                            .map_err(|kind| self.fault(kind, basic.terminator.span)),
+                    };
                 }
                 TerminatorKind::Panic { message } => {
                     return Err(self.panic(message.clone(), None, basic.terminator.span));
@@ -905,6 +965,32 @@ impl<'a> Machine<'a> {
             }
             StatementKind::DropInPlace { pointer, ty } => {
                 let value = self.read_operand(pointer, statement.span)?;
+                // A slice's pointee has no size, so its glue drops each element
+                // where it lies rather than one value at the address.
+                if let TyKind::Slice { element } = self.kind(*ty) {
+                    let (target, offset, length) = match &value {
+                        ConstValue::Slice {
+                            target,
+                            offset,
+                            length,
+                            ..
+                        }
+                        | ConstValue::RawSlice {
+                            target,
+                            offset,
+                            length,
+                            ..
+                        } => (*target, *offset, *length),
+                        other => {
+                            return Err(self.shape_fault(
+                                "drop of a slice",
+                                shape(other),
+                                statement.span,
+                            ));
+                        }
+                    };
+                    return self.drop_slice(target, offset, length, element, statement.span);
+                }
                 let (target, offset) = self.pointer_arg(&value, statement.span)?;
                 let place = self.place_at(target, offset, *ty, statement.span)?;
                 self.drop_place(&place, statement.span)
@@ -938,8 +1024,25 @@ impl<'a> Machine<'a> {
                 kind, operand, to, ..
             } => {
                 let value = self.read_operand(operand, span)?;
-                ops::cast(self.tcx, self.pointer_width, *kind, value, *to)
-                    .map_err(|error| self.map_op_error(error, span))
+                match kind {
+                    // A pointer and an integer are convertible only through the
+                    // value model, which knows what a cell is; the scalar rules in
+                    // `ops` never see an address.
+                    seal_ty::CastKind::IntToRaw => self.integer_pointer(value, *to, span),
+                    seal_ty::CastKind::RawToInt => self.pointer_integer(value, *to, span),
+                    seal_ty::CastKind::RawToRef => {
+                        let seal_ty::TyKind::Ref { kind, .. } = self.kind(*to) else {
+                            return Err(self.shape_fault(
+                                "pointer-to-reference cast",
+                                "a target that is not a reference",
+                                span,
+                            ));
+                        };
+                        self.view(value, kind, *to, span)
+                    }
+                    other => ops::cast(self.tcx, self.pointer_width, *other, value, *to)
+                        .map_err(|error| self.map_op_error(error, span)),
+                }
             }
             Rvalue::Binary { op, lhs, rhs, .. } => {
                 let left = self.read_operand(lhs, span)?;
@@ -1044,12 +1147,7 @@ impl<'a> Machine<'a> {
             Rvalue::Ref { place, kind } => {
                 let resolved = self.resolve_place(place, span)?;
                 let pointee = resolved.ty();
-                let Some((target, offset)) = resolved.address() else {
-                    return Err(self.unsupported(
-                        "reference to a projection inside a frame slot (a slot has no byte address)",
-                        span,
-                    ));
-                };
+                let (target, offset) = self.address_of_place(&resolved, span)?;
                 Ok(ConstValue::Ref {
                     target,
                     offset,
@@ -1129,11 +1227,40 @@ impl<'a> Machine<'a> {
                     }
                 }
             }
-            Rvalue::Len { .. } => Err(self.unsupported("slice length", span)),
-            Rvalue::SliceRef { .. } => Err(self.unsupported("slice reference", span)),
-            Rvalue::StrView { .. } => Err(self.unsupported("string view", span)),
-            Rvalue::TypeInfo { .. } => Err(self.unsupported("type information query", span)),
-            Rvalue::Intrinsic { .. } => Err(self.unsupported("intrinsic method", span)),
+            Rvalue::Len { slice } => self.len(slice, span),
+            Rvalue::SliceRef {
+                base,
+                start,
+                end,
+                kind,
+                ..
+            } => self.slice_ref(base, start.as_ref(), end.as_ref(), *kind, span),
+            Rvalue::StrView {
+                kind,
+                base,
+                start,
+                end,
+                ty,
+            } => self.str_view(*kind, base, start.as_ref(), end.as_ref(), *ty, span),
+            Rvalue::TypeInfo {
+                query,
+                ty,
+                path,
+                arg,
+                result_ty,
+            } => {
+                let arg = match arg {
+                    Some(arg) => Some(self.read_operand(arg, span)?),
+                    None => None,
+                };
+                self.type_info(*query, *ty, path, arg, *result_ty, span)
+            }
+            Rvalue::Intrinsic {
+                method,
+                receiver,
+                args,
+                ..
+            } => self.intrinsic(*method, receiver, args, span),
             Rvalue::DynamicCall {
                 method,
                 receiver,
@@ -1164,12 +1291,23 @@ impl<'a> Machine<'a> {
             }
             Rvalue::MakeUnsized { .. } => Err(self.unsupported("unsizing coercion", span)),
             Rvalue::CoerceUnsized { .. } => Err(self.unsupported("owning-wrapper coercion", span)),
-            Rvalue::OwnedView { .. } => Err(self.unsupported("owned view", span)),
-            Rvalue::RawView { .. } => Err(self.unsupported("raw view", span)),
+            Rvalue::OwnedView {
+                source, kind, ty, ..
+            }
+            | Rvalue::RawView {
+                source, kind, ty, ..
+            } => {
+                let value = self.read_operand(source, span)?;
+                self.view(value, *kind, *ty, span)
+            }
         }
     }
 
-    fn read_operand(&mut self, operand: &Operand, span: Span) -> Result<ConstValue, VmError> {
+    pub(crate) fn read_operand(
+        &mut self,
+        operand: &Operand,
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
         match operand {
             Operand::Constant(constant) => self.constant_value(*constant, span),
             Operand::Copy(place) => {
@@ -1268,8 +1406,14 @@ impl<'a> Machine<'a> {
                 matches!(self.kind(pointee), TyKind::Str)
             }
             (TyKind::Ref { pointee, .. }, ConstValue::Slice { .. }) => {
-                matches!(self.kind(pointee), TyKind::Slice { .. })
+                matches!(self.kind(pointee), TyKind::Slice { .. } | TyKind::Str)
             }
+            // A `*str` over allocator-owned bytes is a byte range, because the
+            // bytes live in the heap rather than in an interned literal.
+            (TyKind::RawPtr { pointee, .. }, ConstValue::Slice { .. }) => {
+                matches!(self.kind(pointee), TyKind::Slice { .. } | TyKind::Str)
+            }
+            (TyKind::Str, ConstValue::Slice { .. }) => true,
             (TyKind::RawPtr { .. }, ConstValue::RawPtr { .. }) => true,
             (TyKind::FnPtr(_), ConstValue::RawPtr { .. }) => true,
             // A trait-object pointer names the object in one word pair, like a

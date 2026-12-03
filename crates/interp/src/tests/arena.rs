@@ -172,6 +172,106 @@ fn an_invalid_handle_is_rejected() {
     assert_eq!(arena.size_of(handle), Err(ArenaError::InvalidHandle));
 }
 
+/// A deterministic sequence of operations, checked against a model.
+///
+/// The generator is a small linear congruential sequence rather than a random
+/// one: a property test that fails has to fail for every run, so the "random"
+/// access pattern is a fixed list of a thousand operations that covers
+/// allocation, reuse, bounds, and staleness in an order no hand-written test
+/// would pick.
+#[test]
+fn random_access_sequences_match_the_model() {
+    /// One region in the model, with the bytes the test wrote into it.
+    struct Model {
+        handle: Handle,
+        bytes: Vec<u8>,
+        alive: bool,
+    }
+
+    let mut arena = arena(8, 256);
+    let mut model: Vec<Model> = Vec::new();
+    let mut state = 0x2545_f491_u64;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state >> 33
+    };
+
+    for _ in 0..1000 {
+        let roll = next() % 100;
+        let live: Vec<usize> = model
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.alive)
+            .map(|(index, _)| index)
+            .collect();
+        let chosen = live.get((next() as usize) % live.len().max(1)).copied();
+        if roll < 30 && live.len() < 8 {
+            let size = next() % 17;
+            let handle = arena
+                .allocate(size, 1)
+                .expect("the model keeps the arena within its budget");
+            // A fresh region holds zeros, so the model starts from them too.
+            if size > 0 {
+                assert_eq!(
+                    arena.read(handle, 0, size).expect("fresh bytes"),
+                    &vec![0u8; size as usize][..]
+                );
+            }
+            model.push(Model {
+                handle,
+                bytes: vec![0; size as usize],
+                alive: true,
+            });
+        } else if let Some(index) = chosen {
+            let entry = &mut model[index];
+            let size = entry.bytes.len() as u64;
+            match roll {
+                30..=69 => {
+                    let at = next() % (size + 1);
+                    let length = next() % (size - at + 1);
+                    let read = arena.read(entry.handle, at, length);
+                    assert_eq!(
+                        read.expect("the model stays in bounds"),
+                        &entry.bytes[at as usize..(at + length) as usize]
+                    );
+                }
+                70..=89 if size > 0 => {
+                    let at = next() % size;
+                    let byte = (next() % 251) as u8;
+                    arena
+                        .write(entry.handle, at, &[byte])
+                        .expect("in bounds write");
+                    entry.bytes[at as usize] = byte;
+                }
+                _ => {
+                    arena.release(entry.handle).expect("the first release");
+                    entry.alive = false;
+                    assert_eq!(
+                        arena.release(entry.handle),
+                        Err(ArenaError::StaleHandle),
+                        "a second release is stale, not a panic"
+                    );
+                    assert_eq!(
+                        arena.read(entry.handle, 0, 0),
+                        Err(ArenaError::StaleHandle),
+                        "a released region cannot be read"
+                    );
+                }
+            }
+        }
+    }
+
+    let live_bytes: u64 = model
+        .iter()
+        .filter(|entry| entry.alive)
+        .map(|entry| entry.bytes.len() as u64)
+        .sum();
+    assert_eq!(arena.live_bytes(), live_bytes, "the accounting is exact");
+    assert!(arena.peak_bytes() >= live_bytes);
+}
+
 #[test]
 fn an_empty_arena_refuses_every_allocation() {
     let mut arena = arena(0, 16);

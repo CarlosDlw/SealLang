@@ -26,6 +26,26 @@ use crate::interp::Machine;
 use crate::projection;
 use crate::store::{Step, read_at, write_at};
 
+/// Returns the byte range a fat pointer names, when it names one.
+fn slice_parts(value: &ConstValue) -> Option<(AllocId, u64, u64, TyId)> {
+    match value {
+        ConstValue::Slice {
+            target,
+            offset,
+            length,
+            element,
+        }
+        | ConstValue::RawSlice {
+            target,
+            offset,
+            length,
+            element,
+            ..
+        } => Some((*target, *offset, *length, *element)),
+        _ => None,
+    }
+}
+
 /// A resolved place.
 #[derive(Clone, Debug)]
 pub(crate) enum Resolved {
@@ -49,13 +69,28 @@ pub(crate) enum Resolved {
         /// The type stored at the place.
         ty: TyId,
     },
+    /// A slice: a byte range with a known length, reached through a fat pointer.
+    ///
+    /// A slice has no size, so it is never loaded as a value. It exists so that
+    /// `bytes[i]` reaches the element and so that the index is checked against the
+    /// length the fat pointer carries.
+    Slice {
+        /// The cell that names the region the elements live in.
+        target: AllocId,
+        /// The byte offset of the first element.
+        offset: u64,
+        /// The number of elements.
+        length: u64,
+        /// The slice's own type, `[T]`, which states the element type.
+        ty: TyId,
+    },
 }
 
 impl Resolved {
     /// Returns the type stored at the place.
     pub(crate) fn ty(&self) -> TyId {
         match self {
-            Self::Slot { ty, .. } | Self::Heap { ty, .. } => *ty,
+            Self::Slot { ty, .. } | Self::Heap { ty, .. } | Self::Slice { ty, .. } => *ty,
         }
     }
 
@@ -68,6 +103,9 @@ impl Resolved {
             Self::Slot { alloc, path, .. } if path.is_empty() => Some((*alloc, 0)),
             Self::Slot { .. } => None,
             Self::Heap { cell, offset, .. } => Some((*cell, *offset)),
+            // A slice has no address of its own: only its elements do, and each
+            // one is reached by indexing it.
+            Self::Slice { .. } => None,
         }
     }
 
@@ -87,7 +125,21 @@ impl Resolved {
 
 impl Machine<'_> {
     /// Resolves a place to its storage and type.
-    pub(crate) fn resolve_place(&self, place: &Place, span: Span) -> Result<Resolved, VmError> {
+    pub(crate) fn resolve_place(&mut self, place: &Place, span: Span) -> Result<Resolved, VmError> {
+        // A union holds one member at a time, so a member the tree does not hold
+        // is those bytes read as another type. Only a region can answer that, and
+        // promotion keeps the cell's identity, so the resolution itself is the one
+        // any other place would take.
+        if place
+            .projections
+            .iter()
+            .any(|projection| matches!(projection, Projection::UnionField(_)))
+        {
+            if let PlaceRoot::Local(local) = place.root {
+                let (alloc, _) = self.local_cell(local, span)?;
+                self.promote_slot(alloc, span)?;
+            }
+        }
         let mut state = match place.root {
             PlaceRoot::Local(local) => {
                 let (alloc, ty) = self.local_cell(local, span)?;
@@ -147,15 +199,50 @@ impl Machine<'_> {
                 let Some(element) = projection::element_ty(self.tcx, ty) else {
                     return Err(self.projection_fault("index", span));
                 };
+                // The element count is stated by the value itself: an array's
+                // declared length, or the metadata a slice carries.
+                let length = match state {
+                    Resolved::Slice { length, .. } => Some(*length),
+                    _ => match self.kind(ty) {
+                        TyKind::Array { length, .. } => Some(length),
+                        _ => None,
+                    },
+                };
+                if let Some(length) = length {
+                    if index >= length {
+                        return Err(self.fault(FaultKind::IndexOutOfBounds { index, length }, span));
+                    }
+                }
                 self.element_place(state, index, element, span)
             }
             Projection::UnionField(field) => {
                 let next = projection::union_field(self.tcx, ty, *field)
                     .ok_or_else(|| self.projection_fault("union field", span))?;
-                self.union_field_place(state, *field, next)
+                self.union_field_place(state, *field, next, span)
             }
             Projection::Deref | Projection::RawDeref => {
-                let (target, offset, pointee) = self.pointer_of(state, span)?;
+                // A fat pointer dereferences to a slice, which is indexable and
+                // never loaded: its length is what the index is checked against.
+                let value = self.read_resolved(state, span)?;
+                if let Some((target, offset, length, element)) = slice_parts(&value) {
+                    return Ok(Resolved::Slice {
+                        target,
+                        offset,
+                        length,
+                        ty: self.tcx.slice_ty(element),
+                    });
+                }
+                let (target, offset, pointee) = self.pointer_parts(&value, span)?;
+                // A pointer the program built from an integer names an address
+                // with no storage, so there is nothing a dereference could read.
+                if let Some(address) = self.store.address_of(target) {
+                    return Err(self.fault(
+                        FaultKind::AddressOnlyPointer {
+                            address: address.wrapping_add(offset),
+                        },
+                        span,
+                    ));
+                }
                 match self.store.heap_of(target) {
                     Some(base) => Ok(Resolved::Heap {
                         cell: target,
@@ -224,6 +311,7 @@ impl Machine<'_> {
                     ty: field_ty,
                 })
             }
+            Resolved::Slice { .. } => Err(self.projection_fault("field", span)),
         }
     }
 
@@ -270,6 +358,7 @@ impl Machine<'_> {
                     ty: field_ty,
                 })
             }
+            Resolved::Slice { .. } => Err(self.projection_fault("variant field", span)),
         }
     }
 
@@ -310,6 +399,7 @@ impl Machine<'_> {
                     ty: element_ty,
                 })
             }
+            Resolved::Slice { .. } => Err(self.projection_fault("tuple field", span)),
         }
     }
 
@@ -345,6 +435,9 @@ impl Machine<'_> {
                     ty: element_ty,
                 })
             }
+            Resolved::Slice { target, offset, .. } => {
+                self.slice_element(*target, *offset, index, element_ty, span)
+            }
         }
     }
 
@@ -356,6 +449,7 @@ impl Machine<'_> {
         place: &Resolved,
         field: DefId,
         field_ty: TyId,
+        span: Span,
     ) -> Result<Resolved, VmError> {
         Ok(match place {
             Resolved::Slot { alloc, path, .. } => {
@@ -375,16 +469,17 @@ impl Machine<'_> {
                 offset: *offset,
                 ty: field_ty,
             },
+            Resolved::Slice { .. } => return Err(self.projection_fault("union field", span)),
         })
     }
 
-    /// Reads the pointer a resolved place holds.
-    pub(crate) fn pointer_of(
+    /// Returns what a pointer value names: its cell, byte offset, and pointee.
+    pub(crate) fn pointer_parts(
         &self,
-        place: &Resolved,
+        value: &ConstValue,
         span: Span,
     ) -> Result<(AllocId, u64, TyId), VmError> {
-        match self.read_resolved(place, span)? {
+        match value {
             ConstValue::Ref {
                 target,
                 offset,
@@ -396,7 +491,7 @@ impl Machine<'_> {
                 offset,
                 pointee,
                 ..
-            } => Ok((target, offset, pointee)),
+            } => Ok((*target, *offset, *pointee)),
             // A trait-object pointer names its data and the concrete type that data
             // has, so dereferencing it yields the value the object erases.
             ConstValue::Dyn {
@@ -404,10 +499,17 @@ impl Machine<'_> {
                 data_offset,
                 concrete,
                 ..
-            } => Ok((data, data_offset, concrete)),
-            ConstValue::RawSlice { .. } | ConstValue::Slice { .. } => {
-                Err(self.unsupported("dereference of a fat pointer (slices are not loaded)", span))
             }
+            | ConstValue::RawDyn {
+                data,
+                data_offset,
+                concrete,
+                ..
+            } => Ok((*data, *data_offset, *concrete)),
+            ConstValue::RawSlice { .. } | ConstValue::Slice { .. } => Err(self.unsupported(
+                "a thin pointer to a slice (a fat pointer is indexed, not cast)",
+                span,
+            )),
             _ => Err(self.fault(FaultKind::NotAPointer, span)),
         }
     }
@@ -436,6 +538,9 @@ impl Machine<'_> {
             Resolved::Heap {
                 base, offset, ty, ..
             } => self.load_bytes(*base, *offset, *ty, span),
+            Resolved::Slice { .. } => {
+                Err(self.unsupported("loading a slice as one value (it has no size)", span))
+            }
         }
     }
 
@@ -473,6 +578,9 @@ impl Machine<'_> {
                 let ty = *ty;
                 self.store_bytes(*base, *offset, ty, &value, span)
             }
+            Resolved::Slice { .. } => {
+                Err(self.unsupported("storing a slice as one value (it has no size)", span))
+            }
         }
     }
 
@@ -500,7 +608,127 @@ impl Machine<'_> {
                 // a whole, exactly as a pointee reached through a raw pointer is.
                 self.read_resolved(resolved, span)
             }
+            Resolved::Slice { .. } => {
+                Err(self.unsupported("moving a slice out as one value (it has no size)", span))
+            }
         }
+    }
+
+    /// Returns the place one element of a slice occupies.
+    ///
+    /// A slice over a heap region is a byte range, and a slice over a frame slot
+    /// names the array the slot holds, so the element is an index into it.
+    pub(crate) fn slice_element(
+        &self,
+        target: AllocId,
+        offset: u64,
+        index: u64,
+        element: TyId,
+        span: Span,
+    ) -> Result<Resolved, VmError> {
+        let stride = self.size_of_ty(element, span)?;
+        let delta = index
+            .checked_mul(stride)
+            .ok_or_else(|| self.projection_fault("index", span))?;
+        let at = offset
+            .checked_add(delta)
+            .ok_or_else(|| self.projection_fault("index", span))?;
+        match self.store.heap_of(target) {
+            Some(base) => Ok(Resolved::Heap {
+                cell: target,
+                base,
+                offset: at,
+                ty: element,
+            }),
+            None => {
+                if stride == 0 {
+                    return Ok(Resolved::Slot {
+                        alloc: target,
+                        path: vec![Step::Index(index)],
+                        ty: element,
+                    });
+                }
+                if at % stride != 0 {
+                    return Err(self.unsupported(
+                        "slice element at a byte offset that is not an element boundary",
+                        span,
+                    ));
+                }
+                Ok(Resolved::Slot {
+                    alloc: target,
+                    path: vec![Step::Index(at / stride)],
+                    ty: element,
+                })
+            }
+        }
+    }
+
+    /// Returns the address of a place, giving a slot one when it has none.
+    ///
+    /// A slot is a typed tree, so a place inside it has no byte position. Taking
+    /// a reference to such a place is what makes one necessary, and the honest
+    /// answer is to move the slot's value into a heap region and keep the cell
+    /// identifier: everything that already named the local keeps working, and the
+    /// place now has the byte address the layout gives it.
+    pub(crate) fn address_of_place(
+        &mut self,
+        resolved: &Resolved,
+        span: Span,
+    ) -> Result<(AllocId, u64), VmError> {
+        if let Some(address) = resolved.address() {
+            return Ok(address);
+        }
+        let Resolved::Slot { alloc, path, .. } = resolved else {
+            return Err(self.fault(FaultKind::InvalidPlace, span));
+        };
+        self.promote_slot(*alloc, span)?;
+        let slot_ty = self
+            .store
+            .ty(*alloc)
+            .ok_or_else(|| self.fault(FaultKind::InvalidPlace, span))?;
+        let offset = projection::offset_of_path(self.tcx, &self.layouts(), slot_ty, path)
+            .ok_or_else(|| self.projection_fault("field", span))?;
+        Ok((*alloc, offset))
+    }
+
+    /// Moves a slot's value into a heap region, keeping the cell's identity.
+    ///
+    /// A place inside a slot is a typed tree and has no byte position, so a
+    /// pointer that names one can only be honored once the value lives in bytes.
+    /// The cell keeps its identifier, so everything that already named the local
+    /// keeps working, and the region is released when the frame ends.
+    pub(crate) fn promote_slot(&mut self, alloc: AllocId, span: Span) -> Result<(), VmError> {
+        if self.store.heap_of(alloc).is_some() {
+            return Ok(());
+        }
+        // A cell that names only an address has no value to move, and a cell that
+        // names none has nothing to promote.
+        let slot_ty = self
+            .store
+            .ty(alloc)
+            .ok_or_else(|| self.fault(FaultKind::InvalidPlace, span))?;
+        let layout = self
+            .layouts()
+            .layout_of(slot_ty)
+            .map_err(|error| self.layout_fault(error, span))?;
+        let pointer = match self
+            .store
+            .heap_mut()
+            .allocate(layout.size(), layout.align())
+        {
+            Ok(pointer) => pointer,
+            Err(fault) => return Err(self.heap_fault(fault, span)),
+        };
+        let value = self
+            .store
+            .read(alloc)
+            .map_err(|kind| self.fault(kind, span))?
+            .clone();
+        self.store_bytes(pointer, 0, slot_ty, &value, span)?;
+        self.store
+            .promote(alloc, pointer)
+            .map_err(|kind| self.fault(kind, span))?;
+        Ok(())
     }
 
     /// Returns the slot and type of one local of the current frame.
@@ -548,6 +776,7 @@ impl Machine<'_> {
                 read_at(root, path).is_ok()
             }
             Resolved::Heap { .. } => true,
+            Resolved::Slice { .. } => true,
         }
     }
 
