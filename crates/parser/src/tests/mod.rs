@@ -2,6 +2,7 @@
 
 mod arrays;
 mod attributes;
+mod attributes_calls;
 mod casts;
 mod cfg;
 mod closures;

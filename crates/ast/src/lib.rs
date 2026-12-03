@@ -36,8 +36,8 @@ mod program;
 mod ty;
 
 pub use attribute::{
-    Attribute, AttributeArg, AttributeArgs, AttributePath, AttributePathSegment, AttributeValue,
-    AttributeValueKind,
+    Attribute, AttributeArg, AttributeArgs, AttributeCall, AttributeName, AttributePath,
+    AttributePathSegment, AttributeValue, AttributeValueKind,
 };
 pub use block::{BindingName, Block, ForSource, LetStmt, Stmt, StmtKind};
 pub use cfg::{CfgCmpOp, CfgExpr, CfgExprKind, CfgLiteral};

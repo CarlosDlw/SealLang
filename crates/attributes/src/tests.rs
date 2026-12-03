@@ -13,6 +13,9 @@ use super::{
     validate,
 };
 
+#[cfg(test)]
+mod supermacro;
+
 fn attribute(interner: &Interner, name: &str, args: Option<AttributeArgs>) -> AstAttribute {
     AstAttribute {
         name: interner.intern(name),
@@ -69,7 +72,7 @@ fn the_builtin_table_is_unique_and_every_entry_has_a_target() {
 
 #[test]
 fn the_builtin_table_contains_the_declaration_attributes() {
-    assert_eq!(BUILTIN_ATTRIBUTES.len(), 5);
+    assert_eq!(BUILTIN_ATTRIBUTES.len(), 8);
     let spec = lookup("test").expect("test is registered");
     assert_eq!(spec.name, "test");
     assert_eq!(spec.targets, [AttributeTarget::FreeFunction]);
@@ -104,7 +107,33 @@ fn the_builtin_table_contains_the_declaration_attributes() {
     assert_eq!(track_caller.gate, None);
     assert_eq!(track_caller.phase, AttributePhase::Inert);
 
-    assert!(lookup("derive").is_none());
+    let supermacro = lookup("supermacro").expect("supermacro is registered");
+    assert_eq!(supermacro.targets, [AttributeTarget::FreeFunction]);
+    assert!(matches!(supermacro.arguments, ArgumentSpec::Structured(_)));
+    assert_eq!(supermacro.duplicate, DuplicatePolicy::Error);
+    assert_eq!(supermacro.phase, AttributePhase::Expand);
+
+    let host = lookup("host").expect("host is registered");
+    assert_eq!(host.targets, [AttributeTarget::FreeFunction]);
+    assert_eq!(
+        host.arguments,
+        ArgumentSpec::Positional(&[ValueKind::String])
+    );
+    assert_eq!(host.phase, AttributePhase::Expand);
+
+    let derive = lookup("derive").expect("derive is registered");
+    assert_eq!(
+        derive.targets,
+        [
+            AttributeTarget::Struct,
+            AttributeTarget::Union,
+            AttributeTarget::Enum
+        ]
+    );
+    assert!(matches!(derive.arguments, ArgumentSpec::Structured(_)));
+    assert_eq!(derive.duplicate, DuplicatePolicy::Combine);
+    assert_eq!(derive.phase, AttributePhase::Expand);
+
     assert!(lookup("Test").is_none());
 }
 
@@ -124,7 +153,7 @@ fn a_bare_test_attribute_is_valid() {
 #[test]
 fn an_unknown_attribute_is_rejected_without_lowering() {
     let interner = Interner::new();
-    let name = interner.intern("derive");
+    let name = interner.intern("unregistered");
     let result = validate(
         &[AstAttribute {
             name,

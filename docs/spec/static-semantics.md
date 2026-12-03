@@ -794,8 +794,9 @@ unchanged.
 ## Declaration attributes
 
 **S78. Declaration attributes and harness entry points.** Attribute names are
-compiler-owned. The built-in table contains `test`, `bench`, `cfg`, and
-`deprecated`; any other name is `E2119`. Every attribute is validated on every
+compiler-owned. The built-in table contains `test`, `bench`, `cfg`,
+`deprecated`, `track_caller`, `supermacro`, `host`, and `derive`; any other name
+is `E2119`. Every attribute is validated on every
 parsed declaration before `cfg` selection, so an unknown, misplaced,
 duplicated, or malformed attribute in inactive code is still an error; malformed
 ordinary argument syntax is `E1017` (G51), and a malformed `@cfg` condition is
@@ -846,6 +847,38 @@ harness can call it without exposing it to dependents. The test build defines
 `cfg(test)`, and the benchmark build defines `cfg(bench)`, so ordinary `cfg`
 rules apply to the function and to its callers. A function with both harness
 attributes is rejected rather than selecting one by declaration order.
+
+`@supermacro` applies to a free function and declares a compile-time macro;
+any other target is `E2300`. It takes an optional structured argument list:
+`api = N`, `capabilities(...)`, `budget(...)`, `form = bang | attribute |
+derive`, and `helper(...)`. A capability name must be one of `emit`, `query`,
+`source`, `config`, `env`, `expand`, `diag`, `trace`, `target`, and `budget`, and
+may not repeat; a budget entry is `steps` or `heap_bytes`, must be positive and
+at most `100_000_000` and `1_073_741_824`; `helper(...)` requires a non-`bang`
+form, takes plain names for member helpers and `@name` values for item helpers,
+and may not name a built-in attribute or repeat a name. An argument that breaks
+any of these rules is `E2302`, reported at the offending argument. The
+declaration has exactly one parameter and no generic parameters (`E2300`); the
+parameter is a named type, the attribute and derive forms take `AttributeInput`
+or `DeriveInput` exactly, and the return type is a written `Outcome<M>` for a
+mode the form produces (`E2301`): `Expr`, `Item`, `Stmt`, `Ty`, or `Pat` for a
+bang macro, and `Items` for the attribute and derive forms. A macro definition
+cannot be `unsafe` or carry `@test`, `@bench`, or `@track_caller` (`E2120`), and
+a second `@supermacro` on the same declaration is `E2122`. The bound that the
+parameter implements `MacroInput` and that `M` names a mode is a type-checking
+rule of the macro pipeline, not an attribute rule; the shape rules above are
+what the declaration must satisfy before that bound can be checked.
+
+`@host("namespace.op")` applies to a function declaration and names the host
+operation that implements it. The argument is one string with at least two
+non-empty segments of ASCII alphanumerics and `_`; anything else is `E2302`. The
+declaration is accepted only in the standard library's macro package, and
+elsewhere it is `E2308`.
+
+`@derive(A, B)` applies to a struct, union, or enum; any other target is
+`E2317`. Each argument is a path, at least one path is required (`E2302`), and
+the attribute is combinable across occurrences: `@derive(A)` followed by
+`@derive(B)` is one group in source order.
 
 The legacy `test` and `bench` words remain word-only compatibility aliases in a
 declaration prefix (G51); `cfg(...)` and `deprecated(...)` remain ordinary

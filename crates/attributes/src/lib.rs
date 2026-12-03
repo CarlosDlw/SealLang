@@ -11,19 +11,24 @@ mod builtin;
 mod error;
 mod kind;
 mod spec;
+mod supermacro;
 
 #[cfg(test)]
 mod tests;
 
 pub use builtin::{
-    BUILTIN_ATTRIBUTES, lookup, lower_bench, lower_cfg, lower_deprecated, lower_test,
-    lower_track_caller,
+    BUILTIN_ATTRIBUTES, lookup, lower_bench, lower_cfg, lower_deprecated, lower_derive, lower_host,
+    lower_supermacro, lower_test, lower_track_caller,
 };
-pub use error::{ArgumentError, AttributeError, ValueProblem};
+pub use error::{ArgumentError, AttributeError, StructuredProblem, ValueProblem};
 pub use kind::{Attribute, AttributeKind};
 pub use spec::{
     ArgumentSpec, AttributePhase, AttributeSpec, AttributeTarget, ConfigGate, DuplicatePolicy,
-    NamedArgument, ValueKind,
+    NamedArgument, StructuredOutcome, StructuredSpec, ValueKind,
+};
+pub use supermacro::{
+    Budget, Capability, DEFAULT_HEAP_BYTES, DEFAULT_STEPS, Helpers, MAX_HEAP_BYTES, MAX_STEPS,
+    MacroForm, SupermacroSpec,
 };
 
 use seal_ast as ast;
@@ -83,16 +88,51 @@ pub fn validate(
             });
             continue;
         }
-        if let Err(detail) =
-            validate_arguments(spec.arguments, attribute.args.as_ref(), context.interner)
-        {
-            result.errors.push(AttributeError::InvalidArguments {
-                name: attribute.name,
-                span: attribute.span,
-                detail,
-            });
-            continue;
-        }
+        // A structured attribute owns its argument grammar and reports every
+        // offending argument, so the registry never sees a partial payload.
+        let kind = match spec.arguments {
+            ArgumentSpec::Structured(structured) => {
+                let outcome = (structured.parse)(context, attribute);
+                if !outcome.errors.is_empty() {
+                    result
+                        .errors
+                        .extend(outcome.errors.into_iter().map(|detail| {
+                            AttributeError::InvalidArguments {
+                                name: attribute.name,
+                                span: attribute.span,
+                                detail,
+                            }
+                        }));
+                    continue;
+                }
+                // The parser returns a value exactly when it reports no error.
+                debug_assert!(outcome.attribute.is_some());
+                outcome.attribute
+            }
+            _ => {
+                if let Err(detail) =
+                    validate_arguments(spec.arguments, attribute.args.as_ref(), context.interner)
+                {
+                    result.errors.push(AttributeError::InvalidArguments {
+                        name: attribute.name,
+                        span: attribute.span,
+                        detail,
+                    });
+                    continue;
+                }
+                match (spec.lower)(context, attribute) {
+                    Ok(kind) => Some(kind),
+                    Err(detail) => {
+                        result.errors.push(AttributeError::InvalidArguments {
+                            name: attribute.name,
+                            span: attribute.span,
+                            detail,
+                        });
+                        continue;
+                    }
+                }
+            }
+        };
         if let Some((_, first)) = seen.iter().find(|(name, _)| *name == attribute.name) {
             if spec.duplicate == DuplicatePolicy::Error {
                 result.errors.push(AttributeError::Duplicate {
@@ -105,16 +145,11 @@ pub fn validate(
         } else {
             seen.push((attribute.name, attribute.span));
         }
-        match (spec.lower)(context, attribute) {
-            Ok(kind) => result.attributes.push(Attribute {
+        if let Some(kind) = kind {
+            result.attributes.push(Attribute {
                 kind,
                 span: attribute.span,
-            }),
-            Err(detail) => result.errors.push(AttributeError::InvalidArguments {
-                name: attribute.name,
-                span: attribute.span,
-                detail,
-            }),
+            });
         }
     }
 
@@ -151,6 +186,8 @@ fn validate_arguments(
                     expected: 0,
                     found: 0,
                 }),
+            // A structured attribute reports its own missing arguments.
+            ArgumentSpec::Structured(_) => Ok(()),
         };
     };
 
@@ -219,6 +256,8 @@ fn validate_arguments(
                 found: args.args.len(),
             })
         }
+        // A structured attribute parses its own arguments.
+        ArgumentSpec::Structured(_) => Ok(()),
     }
 }
 
@@ -241,6 +280,8 @@ fn value_kind(value: &ast::AttributeValue) -> Option<ValueKind> {
         ast::AttributeValueKind::Literal(ast::Literal::Bool(_)) => Some(ValueKind::Boolean),
         ast::AttributeValueKind::Path(_) => Some(ValueKind::Path),
         ast::AttributeValueKind::Cfg(_) => Some(ValueKind::Cfg),
+        ast::AttributeValueKind::Call(_) => Some(ValueKind::Call),
+        ast::AttributeValueKind::Attribute(_) => Some(ValueKind::AttributeName),
         ast::AttributeValueKind::Literal(
             ast::Literal::Float { .. } | ast::Literal::CStr(_) | ast::Literal::Char(_),
         ) => None,
@@ -258,5 +299,7 @@ fn value_description(value: &ast::AttributeValue) -> &'static str {
         ast::AttributeValueKind::Literal(ast::Literal::Char(_)) => "a character",
         ast::AttributeValueKind::Path(_) => "a path",
         ast::AttributeValueKind::Cfg(_) => "a configuration expression",
+        ast::AttributeValueKind::Call(_) => "a call",
+        ast::AttributeValueKind::Attribute(_) => "an `@name` value",
     }
 }

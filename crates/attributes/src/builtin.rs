@@ -7,7 +7,7 @@ use semver::Version;
 use crate::kind::AttributeKind;
 use crate::spec::{
     ArgumentSpec, AttributePhase, AttributeSpec, AttributeTarget, ConfigGate, DuplicatePolicy,
-    NamedArgument, ValueKind,
+    NamedArgument, StructuredOutcome, StructuredSpec, ValueKind,
 };
 use crate::{ArgumentError, ValueProblem};
 
@@ -58,6 +58,19 @@ const DEPRECATED_TARGETS: &[AttributeTarget] = &[
 ];
 const TRACK_CALLER_TARGETS: &[AttributeTarget] =
     &[AttributeTarget::FreeFunction, AttributeTarget::ImplFunction];
+const SUPERMACRO_TARGETS: &[AttributeTarget] = &[AttributeTarget::FreeFunction];
+const HOST_TARGETS: &[AttributeTarget] = &[AttributeTarget::FreeFunction];
+const DERIVE_TARGETS: &[AttributeTarget] = &[
+    AttributeTarget::Struct,
+    AttributeTarget::Union,
+    AttributeTarget::Enum,
+];
+const SUPERMACRO_ARGUMENTS: StructuredSpec = StructuredSpec {
+    parse: crate::supermacro::parse_supermacro,
+};
+const DERIVE_ARGUMENTS: StructuredSpec = StructuredSpec {
+    parse: crate::supermacro::parse_derive,
+};
 const DEPRECATED_ARGUMENTS: &[NamedArgument] = &[
     NamedArgument {
         name: "since",
@@ -123,6 +136,33 @@ pub static BUILTIN_ATTRIBUTES: &[AttributeSpec] = &[
         phase: AttributePhase::Inert,
         lower: lower_deprecated,
     },
+    AttributeSpec {
+        name: "supermacro",
+        targets: SUPERMACRO_TARGETS,
+        arguments: ArgumentSpec::Structured(&SUPERMACRO_ARGUMENTS),
+        duplicate: DuplicatePolicy::Error,
+        gate: None,
+        phase: AttributePhase::Expand,
+        lower: lower_supermacro,
+    },
+    AttributeSpec {
+        name: "host",
+        targets: HOST_TARGETS,
+        arguments: ArgumentSpec::Positional(&[ValueKind::String]),
+        duplicate: DuplicatePolicy::Error,
+        gate: None,
+        phase: AttributePhase::Expand,
+        lower: lower_host,
+    },
+    AttributeSpec {
+        name: "derive",
+        targets: DERIVE_TARGETS,
+        arguments: ArgumentSpec::Structured(&DERIVE_ARGUMENTS),
+        duplicate: DuplicatePolicy::Combine,
+        gate: None,
+        phase: AttributePhase::Expand,
+        lower: lower_derive,
+    },
 ];
 
 /// Looks up a built-in attribute by its source name.
@@ -146,6 +186,50 @@ pub fn lower_bench(
     _attribute: &AstAttribute,
 ) -> Result<AttributeKind, ArgumentError> {
     Ok(AttributeKind::Bench)
+}
+
+/// Lowers a validated `@supermacro(...)` attribute.
+///
+/// The registry calls the structured parser directly; this entry point exists
+/// so every registry entry has the same shape and so a caller that holds only
+/// the spec still gets the same contract.
+pub fn lower_supermacro(
+    context: &crate::LowerContext<'_>,
+    attribute: &AstAttribute,
+) -> Result<AttributeKind, ArgumentError> {
+    collapse(crate::supermacro::parse_supermacro(context, attribute))
+}
+
+/// Lowers a validated `@derive(...)` attribute.
+pub fn lower_derive(
+    context: &crate::LowerContext<'_>,
+    attribute: &AstAttribute,
+) -> Result<AttributeKind, ArgumentError> {
+    collapse(crate::supermacro::parse_derive(context, attribute))
+}
+
+/// Lowers a validated `@host("namespace.op")` attribute.
+pub fn lower_host(
+    context: &crate::LowerContext<'_>,
+    attribute: &AstAttribute,
+) -> Result<AttributeKind, ArgumentError> {
+    crate::supermacro::lower_host(context, attribute)
+}
+
+/// Collapses a structured outcome into the registry's single-result shape.
+///
+/// The structured parser returns a value exactly when it reports no error, so
+/// the errorless-empty case cannot happen; it is mapped instead of asserted so
+/// a registry mistake can never panic a compiler run.
+fn collapse(outcome: StructuredOutcome) -> Result<AttributeKind, ArgumentError> {
+    match (outcome.attribute, outcome.errors.into_iter().next()) {
+        (Some(kind), _) => Ok(kind),
+        (None, Some(error)) => Err(error),
+        (None, None) => Err(ArgumentError::UnexpectedArguments {
+            expected: 1,
+            found: 0,
+        }),
+    }
 }
 
 /// Lowers a validated `@track_caller` attribute.

@@ -92,7 +92,7 @@ pub enum MainDefinition {
 }
 
 use seal_ast::Ast;
-use seal_attributes::{Attribute, AttributeKind};
+use seal_attributes::{Attribute, AttributeKind, SupermacroSpec};
 use seal_def::{DefData, DefId, DefKind, Definitions, ModuleId, PackageId, Visibility};
 use seal_diagnostics::DiagCtxt;
 use seal_hash::{FxHashMap, FxHashSet};
@@ -299,6 +299,21 @@ impl Hir {
     /// parsing, so this is the only semantic representation.
     pub fn is_test(&self, def: DefId) -> bool {
         self.has_attribute(def, AttributeKind::Test)
+    }
+
+    /// Returns the validated contract of a `@supermacro` definition.
+    ///
+    /// The contract is validated once, during attribute lowering, and stored
+    /// with the attributes, so later phases consume it without re-parsing the
+    /// declaration. `None` means the definition is not a macro, including the
+    /// case where `@supermacro` was written but its arguments were invalid.
+    pub fn supermacro_spec(&self, def: DefId) -> Option<&SupermacroSpec> {
+        self.attributes(def)
+            .iter()
+            .find_map(|attribute| match &attribute.kind {
+                AttributeKind::Supermacro(spec) => Some(spec),
+                _ => None,
+            })
     }
 
     /// Returns whether `def` reports panics at its caller's source location.

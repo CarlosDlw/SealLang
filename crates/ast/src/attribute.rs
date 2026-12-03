@@ -68,6 +68,20 @@ pub enum AttributeValueKind {
     Path(AttributePath),
     /// A configuration condition parsed by the `cfg` grammar.
     Cfg(CfgExprId),
+    /// A nested call such as `capabilities(query, source)`.
+    ///
+    /// The grammar is generic: any plain name may take a parenthesized
+    /// argument list, and the registry decides which names are meaningful.
+    /// Keeping the arguments structured, rather than as a string that the
+    /// consumer parses later, is what lets validation point at the argument
+    /// that is wrong.
+    Call(AttributeCall),
+    /// A bare `@name` value such as the `@rename_all` in
+    /// `helper(@rename_all, skip)`.
+    ///
+    /// This form names an item that the consuming attribute refers to, not a
+    /// path in the type namespace, so it keeps its own node and span.
+    Attribute(AttributeName),
 }
 
 impl Attribute {
@@ -83,6 +97,60 @@ impl Attribute {
         };
         match value.kind {
             AttributeValueKind::Cfg(expression) => Some(expression),
+            _ => None,
+        }
+    }
+}
+
+/// A nested call used as an attribute argument value.
+///
+/// The call's arguments use the same grammar as the attribute's own argument
+/// list, so a named argument, a path, an `@name`, and a further call are all
+/// accepted at any depth.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeCall {
+    /// The plain name before `(`.
+    pub name: Symbol,
+    /// The span of the name.
+    pub name_span: Span,
+    /// The arguments in source order.
+    pub args: Vec<AttributeArg>,
+    /// The span from the name through the closing `)`.
+    pub span: Span,
+}
+
+/// A bare `@name` used as an attribute argument value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeName {
+    /// The name after `@`.
+    pub name: Symbol,
+    /// The span of the name, without the `@`.
+    pub name_span: Span,
+    /// The span from `@` through the name.
+    pub span: Span,
+}
+
+impl AttributeValue {
+    /// Returns the nested call written as this value, if any.
+    pub fn call(&self) -> Option<&AttributeCall> {
+        match &self.kind {
+            AttributeValueKind::Call(call) => Some(call),
+            _ => None,
+        }
+    }
+
+    /// Returns the `@name` written as this value, if any.
+    pub fn attribute_name(&self) -> Option<&AttributeName> {
+        match &self.kind {
+            AttributeValueKind::Attribute(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Returns the path written as this value, if any.
+    pub fn path(&self) -> Option<&AttributePath> {
+        match &self.kind {
+            AttributeValueKind::Path(path) => Some(path),
             _ => None,
         }
     }

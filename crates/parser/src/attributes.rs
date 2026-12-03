@@ -7,8 +7,8 @@
 //! downstream phases have one representation for both spellings.
 
 use seal_ast::{
-    Attribute, AttributeArg, AttributeArgs, AttributePath, AttributePathSegment, AttributeValue,
-    AttributeValueKind, Literal, Modifiers,
+    Attribute, AttributeArg, AttributeArgs, AttributeCall, AttributeName, AttributePath,
+    AttributePathSegment, AttributeValue, AttributeValueKind, Literal, Modifiers,
 };
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
@@ -231,21 +231,49 @@ impl Parser<'_> {
     /// Parses a parenthesized attribute argument list.
     fn parse_attribute_args(&mut self) -> AttributeArgs {
         self.suspend += 1;
-        let args = self.parse_attribute_args_inner();
+        let args = self.parse_attribute_args_inner(false);
         self.suspend -= 1;
         args
     }
 
-    fn parse_attribute_args_inner(&mut self) -> AttributeArgs {
+    /// Parses a parenthesized argument list in value position.
+    ///
+    /// A nested call shares the attribute grammar, so `capabilities(query)`
+    /// keeps its arguments typed and its spans exact. Nesting never changes
+    /// which tokens are values; it only changes how a malformed list is
+    /// recovered, because inside a call a `@name` is a value and not the start
+    /// of the next attribute.
+    fn parse_attribute_call_args(&mut self) -> AttributeArgs {
+        self.suspend += 1;
+        let args = self.parse_attribute_args_inner(true);
+        self.suspend -= 1;
+        args
+    }
+
+    fn parse_attribute_args_inner(&mut self, nested: bool) -> AttributeArgs {
         let start = self.bump().span;
         let mut args = Vec::new();
         while !self.at(TokenKind::RParen) && !self.is_eof() {
-            if self.at(TokenKind::At) || self.at_attribute_boundary() {
+            if !nested && (self.at(TokenKind::At) || self.at_attribute_boundary()) {
                 break;
             }
+            if self.at(TokenKind::Comma) {
+                self.error(
+                    codes::E1017,
+                    self.current_span(),
+                    "expected an attribute argument before `,`",
+                )
+                .help("remove the repeated `,`")
+                .emit();
+                self.bump();
+                continue;
+            }
             let before = self.index;
+            // `name: value` is the declaration form; `name = value` is the
+            // spelling the macro attributes use (`api = 1`, `form = derive`).
+            // Both produce the same node, so the registry sees one shape.
             let named = matches!(self.current_kind(), TokenKind::Ident(_))
-                && self.peek_kind() == Some(TokenKind::Colon);
+                && matches!(self.peek_kind(), Some(TokenKind::Colon | TokenKind::Eq));
             if named {
                 let (name, name_span) = self.expect_ident("an attribute argument name");
                 self.bump();
@@ -293,6 +321,10 @@ impl Parser<'_> {
     }
 
     /// Parses one attribute argument value.
+    ///
+    /// At the top level the argument loop stops at `@`, so an `@name` value is
+    /// only reached inside a call, where it names an item the enclosing
+    /// attribute refers to.
     fn parse_attribute_value(&mut self) -> AttributeValue {
         let token = self.current();
         match token.kind {
@@ -334,18 +366,80 @@ impl Parser<'_> {
             }
             TokenKind::Ident(_) => {
                 let (path, span) = self.parse_attribute_path();
+                if path.segments.len() > 1 && self.at(TokenKind::LParen) {
+                    self.error(
+                        codes::E1017,
+                        self.current_span(),
+                        "only a plain name can take attribute arguments",
+                    )
+                    .help("write one name, as in `capabilities(query)`")
+                    .emit();
+                    let call_span = self.skip_balanced_attribute_value();
+                    return AttributeValue {
+                        kind: AttributeValueKind::Path(AttributePath {
+                            segments: Vec::new(),
+                            span: span.cover(call_span),
+                        }),
+                        span: span.cover(call_span),
+                    };
+                }
+                if path.segments.len() == 1 && self.at(TokenKind::LParen) {
+                    let name = path.segments[0].name;
+                    let name_span = path.segments[0].name_span;
+                    let args = self.parse_attribute_call_args();
+                    return AttributeValue {
+                        kind: AttributeValueKind::Call(AttributeCall {
+                            name,
+                            name_span,
+                            args: args.args,
+                            span: name_span.cover(args.span),
+                        }),
+                        span: name_span.cover(args.span),
+                    };
+                }
                 AttributeValue {
                     kind: AttributeValueKind::Path(path),
                     span,
+                }
+            }
+            TokenKind::At => {
+                self.bump();
+                if let TokenKind::Ident(name) = self.current_kind() {
+                    let name_span = self.bump().span;
+                    let span = token.span.cover(name_span);
+                    return AttributeValue {
+                        kind: AttributeValueKind::Attribute(AttributeName {
+                            name,
+                            name_span,
+                            span,
+                        }),
+                        span,
+                    };
+                }
+                let found = self.describe(self.current_kind());
+                self.error(
+                    codes::E1017,
+                    self.current_span(),
+                    format!("expected an attribute name after `@`, found {found}"),
+                )
+                .help("write a name such as `@rename_all`")
+                .emit();
+                AttributeValue {
+                    kind: AttributeValueKind::Attribute(AttributeName {
+                        name: Symbol::EMPTY,
+                        name_span: token.span,
+                        span: token.span,
+                    }),
+                    span: token.span,
                 }
             }
             TokenKind::LParen => {
                 self.error(
                     codes::E1017,
                     token.span,
-                    "an attribute argument cannot be a nested argument list",
+                    "an attribute argument cannot start with `(`",
                 )
-                .help("use a literal, a path, or a `name: value` argument")
+                .help("write a literal, a path, a call such as `capabilities(query)`, or a `name: value` argument")
                 .emit();
                 let span = self.skip_balanced_attribute_value();
                 AttributeValue {

@@ -822,7 +822,11 @@ impl<'a> Reachability<'a> {
             return;
         };
         self.assert_span(args.span);
-        for argument in &args.args {
+        self.check_attribute_arguments(&args.args);
+    }
+
+    fn check_attribute_arguments(&mut self, args: &[AttributeArg]) {
+        for argument in args {
             match argument {
                 AttributeArg::Positional(value) => self.check_attribute_value(value),
                 AttributeArg::Named {
@@ -845,6 +849,15 @@ impl<'a> Reachability<'a> {
                 }
             }
             AttributeValueKind::Cfg(condition) => self.check_cfg_expr(*condition),
+            AttributeValueKind::Call(call) => {
+                self.assert_span(call.name_span);
+                self.assert_span(call.span);
+                self.check_attribute_arguments(&call.args);
+            }
+            AttributeValueKind::Attribute(name) => {
+                self.assert_span(name.name_span);
+                self.assert_span(name.span);
+            }
             AttributeValueKind::Literal(_) => {}
         }
     }

@@ -153,7 +153,12 @@ impl Lowering<'_> {
             ItemKind::TraitMethod(declaration) => declaration.deprecated,
             _ => modifiers.deprecated,
         };
-        self.check_attribute_conflicts(modifiers, legacy_deprecated, &typed);
+        let unsafe_function = match &item.kind {
+            ItemKind::Func(declaration) => declaration.is_unsafe,
+            _ => false,
+        };
+        self.check_attribute_conflicts(modifiers, legacy_deprecated, unsafe_function, &typed);
+        self.check_supermacro_contract(ast, item, &typed);
         if !typed.is_empty() {
             self.item_attributes.insert((unit, item_id), typed);
         }
@@ -273,6 +278,7 @@ impl Lowering<'_> {
         &mut self,
         modifiers: seal_ast::Modifiers,
         legacy_deprecated: Option<seal_def::Deprecation>,
+        unsafe_function: bool,
         attributes: &[seal_attributes::Attribute],
     ) {
         let test = attributes
@@ -290,6 +296,38 @@ impl Lowering<'_> {
         let track_caller = attributes
             .iter()
             .find(|attribute| attribute.kind == AttributeKind::TrackCaller);
+
+        if let Some(definition) = attributes
+            .iter()
+            .find(|attribute| matches!(attribute.kind, AttributeKind::Supermacro(_)))
+        {
+            for (other, name) in [
+                (test, "@test"),
+                (bench, "@bench"),
+                (track_caller, "@track_caller"),
+            ] {
+                if let Some(other) = other {
+                    self.error(
+                        codes::E2120,
+                        other.span,
+                        format!("`{name}` cannot be combined with `@supermacro`"),
+                    )
+                    .help("a macro has no run-time behavior for the attribute to describe")
+                    .emit();
+                }
+            }
+            if unsafe_function {
+                self.error(
+                    codes::E2120,
+                    definition.span,
+                    "a macro definition cannot be `unsafe`",
+                )
+                .help(
+                    "remove `unsafe`; a macro runs in the compiler's sandbox, not in your process",
+                )
+                .emit();
+            }
+        }
 
         if let Some(attribute) = track_caller {
             if test.is_some() {
@@ -411,24 +449,54 @@ impl Lowering<'_> {
                 target,
                 allowed,
                 span,
-            } => {
-                let allowed = allowed
-                    .iter()
-                    .map(|target| target_name(*target))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                self.error(
-                    codes::E2120,
-                    *span,
-                    format!(
-                        "`@{}` is not allowed on {}",
-                        self.interner.resolve(*name),
-                        target_name(*target)
-                    ),
-                )
-                .help(format!("apply it to {allowed}"))
-                .emit();
-            }
+            } => match self.interner.resolve(*name) {
+                "supermacro" | "host" => {
+                    self.error(
+                        codes::E2300,
+                        *span,
+                        format!(
+                            "`@{}` must be declared on a free function, not on {}",
+                            self.interner.resolve(*name),
+                            target_name(*target)
+                        ),
+                    )
+                    .help("move the attribute to a `func` declaration at file scope")
+                    .emit();
+                }
+                "derive" => {
+                    self.error(
+                        codes::E2317,
+                        *span,
+                        format!(
+                            "`@derive` applies to a struct, union, or enum, not to {}",
+                            target_name(*target)
+                        ),
+                    )
+                    .help(
+                        "write `@derive(...)` on the declaration whose generated code you \
+                             want",
+                    )
+                    .emit();
+                }
+                _ => {
+                    let allowed = allowed
+                        .iter()
+                        .map(|target| target_name(*target))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.error(
+                        codes::E2120,
+                        *span,
+                        format!(
+                            "`@{}` is not allowed on {}",
+                            self.interner.resolve(*name),
+                            target_name(*target)
+                        ),
+                    )
+                    .help(format!("apply it to {allowed}"))
+                    .emit();
+                }
+            },
             AttributeError::Duplicate {
                 name,
                 first,
@@ -447,17 +515,28 @@ impl Lowering<'_> {
                 .emit();
             }
             AttributeError::InvalidArguments { name, span, detail } => {
-                self.error(
-                    codes::E2121,
-                    *span,
-                    format!(
-                        "invalid arguments for `@{}`: {}",
-                        self.interner.resolve(*name),
-                        argument_message(detail, self.interner)
-                    ),
-                )
-                .help("fix the attribute arguments")
-                .emit();
+                let written = self.interner.resolve(*name);
+                let message = argument_message(detail, self.interner);
+                if matches!(written, "supermacro" | "host" | "derive") {
+                    // A structured attribute points at the argument that is
+                    // wrong, so the diagnostic carries its span, not the
+                    // whole attribute's.
+                    self.error(
+                        codes::E2302,
+                        detail.span().unwrap_or(*span),
+                        format!("invalid `@{written}` argument: {message}"),
+                    )
+                    .help(argument_help(detail))
+                    .emit();
+                } else {
+                    self.error(
+                        codes::E2121,
+                        *span,
+                        format!("invalid arguments for `@{written}`: {message}"),
+                    )
+                    .help("fix the attribute arguments")
+                    .emit();
+                }
             }
         }
     }
@@ -553,6 +632,108 @@ fn argument_message(error: &ArgumentError, interner: &seal_symbol::Interner) -> 
             format!("expected {}, found {found}", value_kind_name(*expected))
         }
         ArgumentError::InvalidValue { detail } => value_problem_message(detail, interner),
+        ArgumentError::Structured { detail, .. } => structured_message(detail, interner),
+    }
+}
+
+fn structured_message(
+    error: &seal_attributes::StructuredProblem,
+    interner: &seal_symbol::Interner,
+) -> String {
+    use seal_attributes::StructuredProblem as Problem;
+    match error {
+        Problem::WrongShape { expected } => format!("expected {expected}"),
+        Problem::ExpectedNamedArgument => "a positional argument is not allowed here".to_owned(),
+        Problem::UnknownArgument { name } => {
+            format!(
+                "the argument `{}` is not recognized",
+                interner.resolve(*name)
+            )
+        }
+        Problem::DuplicateArgument { name } => {
+            format!(
+                "the argument `{}` is written twice",
+                interner.resolve(*name)
+            )
+        }
+        Problem::UnknownCapability { name } => {
+            format!("`{}` is not a capability", interner.resolve(*name))
+        }
+        Problem::DuplicateCapability { name } => {
+            format!(
+                "the capability `{}` is declared twice",
+                interner.resolve(*name)
+            )
+        }
+        Problem::ZeroBudget { key } => format!("`{key}` cannot be zero"),
+        Problem::BudgetAboveCeiling { key, max } => {
+            format!("`{key}` cannot exceed {max}")
+        }
+        Problem::UnknownBudgetKey { name } => {
+            format!("`{}` is not a budget entry", interner.resolve(*name))
+        }
+        Problem::UnknownForm { name } => format!(
+            "`{}` is not a form; write `bang`, `attribute`, or `derive`",
+            interner.resolve(*name)
+        ),
+        Problem::HelperWithoutForm => {
+            "`helper(...)` needs `form = attribute` or `form = derive`".to_owned()
+        }
+        Problem::DuplicateHelper { name } => {
+            format!("the helper `{}` is declared twice", interner.resolve(*name))
+        }
+        Problem::BuiltinHelper { name } => format!(
+            "`{}` is a built-in attribute and cannot be a helper",
+            interner.resolve(*name)
+        ),
+        Problem::HelperShape => "a helper is a name such as `skip` or `@rename_all`".to_owned(),
+        Problem::InvalidApi => "`api` must be a positive integer".to_owned(),
+        Problem::ApiOutOfRange { value } => format!("`api = {value}` is out of range"),
+        Problem::HostName { value } => format!(
+            "`{}` is not a `namespace.op` name",
+            interner.resolve(*value)
+        ),
+        Problem::EmptyDerive => "`@derive` needs at least one path".to_owned(),
+        Problem::DerivePath => "a derive argument is a path such as `Clone`".to_owned(),
+    }
+}
+
+fn argument_help(error: &ArgumentError) -> String {
+    use seal_attributes::StructuredProblem as Problem;
+    let ArgumentError::Structured { detail, .. } = error else {
+        return "fix the attribute arguments".to_owned();
+    };
+    match detail {
+        Problem::UnknownCapability { .. } | Problem::DuplicateCapability { .. } => format!(
+            "known capabilities are {}",
+            seal_attributes::Capability::ALL
+                .iter()
+                .map(|capability| format!("`{}`", capability.name()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Problem::ZeroBudget { .. }
+        | Problem::BudgetAboveCeiling { .. }
+        | Problem::UnknownBudgetKey { .. } => format!(
+            "the budget accepts `steps` (at most {}) and `heap_bytes` (at most {})",
+            seal_attributes::MAX_STEPS,
+            seal_attributes::MAX_HEAP_BYTES
+        ),
+        Problem::HelperWithoutForm
+        | Problem::DuplicateHelper { .. }
+        | Problem::BuiltinHelper { .. }
+        | Problem::HelperShape => {
+            "declare `form = attribute` or `form = derive`, and use a name that is not a \
+             built-in attribute"
+                .to_owned()
+        }
+        Problem::EmptyDerive | Problem::DerivePath => {
+            "write one or more derive names, as in `@derive(Clone, Debug)`".to_owned()
+        }
+        Problem::HostName { .. } => {
+            "write a namespaced operation name, as in `@host(\"token.len\")`".to_owned()
+        }
+        _ => "fix the attribute argument shown".to_owned(),
     }
 }
 
@@ -579,5 +760,7 @@ fn value_kind_name(kind: ValueKind) -> &'static str {
         ValueKind::Boolean => "a boolean",
         ValueKind::Path => "a path",
         ValueKind::Cfg => "a configuration expression",
+        ValueKind::Call => "a call",
+        ValueKind::AttributeName => "an `@name` value",
     }
 }

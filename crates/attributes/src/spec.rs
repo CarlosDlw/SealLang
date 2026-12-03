@@ -78,6 +78,10 @@ pub enum ValueKind {
     Path,
     /// A typed configuration expression, used only by `@cfg`.
     Cfg,
+    /// A nested call such as `capabilities(query)`.
+    Call,
+    /// A bare `@name` such as the `@rename_all` in `helper(@rename_all)`.
+    AttributeName,
 }
 
 /// One named argument in an attribute's contract.
@@ -102,6 +106,44 @@ pub enum ArgumentSpec {
     Named(&'static [NamedArgument]),
     /// Any one of several argument shapes.
     OneOf(&'static [ArgumentSpec]),
+    /// The arguments are parsed by a dedicated routine.
+    ///
+    /// A structured attribute owns a grammar that a positional or named shape
+    /// cannot describe: nested calls, `@name` values, per-argument errors, and
+    /// a typed payload. The registry still owns targets, duplicates, and the
+    /// gate; it only delegates the argument grammar.
+    Structured(&'static StructuredSpec),
+}
+
+/// The argument parser of one structured attribute.
+#[derive(Debug)]
+pub struct StructuredSpec {
+    /// Parses the complete argument list.
+    ///
+    /// The routine reports every offending argument it finds, in source order,
+    /// and returns the typed attribute only when the whole list is valid. A
+    /// partially valid payload is never produced, so no later phase has to
+    /// re-check the arguments.
+    pub parse: fn(&LowerContext<'_>, &seal_ast::Attribute) -> StructuredOutcome,
+}
+
+impl PartialEq for StructuredSpec {
+    fn eq(&self, other: &Self) -> bool {
+        // A structured attribute is identified by its parser; two entries are
+        // the same contract exactly when they share one.
+        std::ptr::eq(self.parse as *const (), other.parse as *const ())
+    }
+}
+
+impl Eq for StructuredSpec {}
+
+/// The result of parsing a structured attribute's arguments.
+#[derive(Debug, Default)]
+pub struct StructuredOutcome {
+    /// The typed attribute, when the complete argument list is valid.
+    pub attribute: Option<AttributeKind>,
+    /// Every argument error, in source order.
+    pub errors: Vec<crate::ArgumentError>,
 }
 
 /// How repeated occurrences of one attribute are handled.

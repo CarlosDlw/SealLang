@@ -1,8 +1,13 @@
 # Declaration attributes
 
 Status: implemented in the current language version. The built-in registry
-contains `@test`, `@bench`, `@cfg(...)`, `@deprecated(...)`, and
-`@track_caller`.
+contains `@test`, `@bench`, `@cfg(...)`, `@deprecated(...)`,
+`@track_caller`, `@supermacro(...)`, `@host("...")`, and `@derive(...)`.
+The first five describe run-time and build-time behavior. The last three are
+the macro surface: `@supermacro` declares a compile-time macro, `@host`
+declares a host operation, and `@derive` requests generated implementations.
+They are parsed, validated, and stored on the declaration; expansion consumes
+them in the macro pipeline.
 
 An attribute is compiler-owned metadata written in a declaration prefix. It
 does not allocate storage, change layout, or add run-time metadata. The parser
@@ -17,8 +22,8 @@ described in [`testing.md`](testing.md).
 ## 1. Writing an attribute
 
 An attribute starts with `@`, followed by one identifier. The attribute name is
-not a reserved word, so `test`, `bench`, `cfg`, and `deprecated` remain valid
-names away from an attribute prefix. The `@` in a pattern is still the binding
+not a reserved word, so `test`, `bench`, `cfg`, `deprecated`, and `supermacro`
+remain valid names away from an attribute prefix. The `@` in a pattern is still the binding
 token:
 
 ```seal
@@ -56,13 +61,19 @@ The ordinary argument form is:
 
 ```text
 @name
-@name(positional, key: value, path::to::Value, 1, true,)
+@name(positional, key: value, key = value, path::to::Value, 1, true,)
 ```
 
-Arguments are comma-separated and may be positional or named. A value is a
-string, integer, boolean, or `::` path. A trailing comma is accepted. Nested
-argument lists, arbitrary expressions, and negative, floating, character, and C
-string literals are syntax errors (`E1017`).
+Arguments are comma-separated and may be positional or named. A named argument
+may use `:` or `=`; both spellings produce the same node, so the registry sees
+one shape. A value is a string, integer, boolean, `::` path, a nested call such
+as `capabilities(query, source)`, or a bare `@name` such as the `@rename_all`
+in `helper(@rename_all, skip)`. A trailing comma is accepted.
+
+A nested call uses the same argument grammar, so its arguments may themselves
+be named, positional, or calls. Only a plain name may take arguments: a
+qualified path followed by `(` is `E1017`. Arbitrary expressions, negative,
+floating, character, and C string literals remain syntax errors (`E1017`).
 
 `@cfg` is the one attribute with a dedicated grammar. Its single argument is a
 configuration condition, using exactly the same parser as `cfg(...)`:
@@ -100,6 +111,20 @@ The registry accepts these declaration targets:
 | Function or static inside an extern block | `E2120` | `E2120` | `E2120` | accepted | `E2120` |
 | Macro definition | `E2120` | `E2120` | accepted | accepted | `E2120` |
 | Macro call in item position | `E2079` | `E2079` | accepted | `E2079` | `E2079` |
+
+The three macro attributes have their own targets:
+
+| Declaration | `@supermacro` | `@host` | `@derive` |
+|-------------|---------------|---------|-----------|
+| Free function | accepted | accepted | `E2317` |
+| Inherent impl method, trait method, trait item | `E2300` | `E2300` | `E2317` |
+| Struct, union, enum | `E2300` | `E2300` | accepted |
+| Named field, variant, constant, static, type alias, module, import | `E2300` | `E2300` | `E2317` |
+
+A macro is declared on a free function because it is called with tokens, not
+with a receiver, a receiver type, or a variable. `@derive` sits on the
+declaration whose generated implementations are requested, so a field or a
+variant cannot carry it.
 
 Positional tuple and tuple-variant fields have no attribute slot; attributes
 belong on named declarations. A macro definition is an ordinary item for the
@@ -301,7 +326,106 @@ not a line inside the library. A panic raised by a trait implementation, such as
 `Vec` indexing through `Index`, keeps the library position, because the attribute
 is rejected where the hidden argument cannot reach the function.
 
-## 8. Validation and conflicts
+## 8. `@supermacro`
+
+`@supermacro` declares a compile-time macro: a Seal function that runs inside
+the compiler and produces tokens. It declares the macro's authority in the same
+prefix that declares the function, so the contract is reviewable where the
+macro is written.
+
+```seal
+@supermacro(api = 1, capabilities(query, source), budget(steps = 20_000_000))
+public func tokens_of(input: Invocation) -> Outcome<Expr> {
+  // ...
+}
+```
+
+The argument list is optional and every argument has a default:
+
+| Argument | Shape | Meaning |
+|----------|-------|---------|
+| `api` | `api = 1` | The API version the macro is written against. |
+| `capabilities(...)` | `capabilities(query, source)` | Capabilities beyond the always-on set. |
+| `budget(...)` | `budget(steps = 1_000_000, heap_bytes = 8_388_608)` | Raises a limit; the ceiling is fixed. |
+| `form` | `form = attribute` | `bang` (default), `attribute`, or `derive`. |
+| `helper(...)` | `helper(skip, @rename_all)` | Helper attributes the macro owns. |
+
+The always-on capabilities are `emit`, `query`, `expand`, `diag`, `trace`,
+`target`, and `budget`. Only `source`, `config`, and `env` must be declared,
+because they read state outside the invocation. A declaration may name an
+always-on capability; it cannot name an unknown one, and it cannot repeat one
+(`E2302`). `budget` accepts `steps` and `heap_bytes`; a zero value or a value
+above the ceiling (`100_000_000` steps, `1_073_741_824` bytes) is `E2302`. A
+helper is written as a plain name for a member attribute or as `@name` for an
+item attribute; it must be an identifier that is not a built-in attribute, must
+not repeat, and needs `form = attribute` or `form = derive` (`E2302`).
+
+The declaration contract is checked in a fixed order, and the first structural
+failure is the only one reported:
+
+| Check | Failure |
+|-------|---------|
+| A free function, not a method, closure, or trait item | `E2300` |
+| Exactly one parameter, no receiver, no generic parameters | `E2300` |
+| The parameter is a named type that can implement `MacroInput` | `E2301` |
+| The attribute and derive forms take `AttributeInput` / `DeriveInput` | `E2301` |
+| The return type is `Outcome<M>` for a mode the form produces | `E2301` |
+
+A bang macro produces `Expr`, `Item`, `Stmt`, `Ty`, or `Pat`. The attribute and
+derive forms produce `Items`. A macro definition may not be `unsafe` and may not
+carry `@test`, `@bench`, or `@track_caller`: those describe run-time behavior a
+macro does not have (`E2120`). `public`, `internal`, `private`, `@cfg`,
+`@deprecated`, and documentation comments are allowed. A second `@supermacro`
+on the same declaration is `E2122`.
+
+Current stage: the grammar, the targets, the argument contract, and the shape
+contract are enforced. Namespace registration, the `MacroInput` and mode bounds,
+capability checks inside the body, and expansion itself belong to the macro
+pipeline and are not active in this build; until they land, a valid declaration
+lowers as an ordinary function and a call site does not expand.
+
+## 9. `@host`
+
+`@host("namespace.op")` declares a host operation: a typed function whose
+implementation is provided by the macro runtime instead of by Seal code. The
+string is a stable, dotted operation name; it must have at least two non-empty
+segments and may contain only ASCII alphanumerics and `_` (`E2302`).
+
+The standard library declares its operations in `std::supermacro::raw`; the
+shape is a function declaration whose name is the operation's Seal-side entry
+point:
+
+```text
+@host("token.len")
+public func token_len(stream: TokenStream) -> usize
+```
+
+A host operation is not a macro. It has no budget, no capabilities of its own,
+and no helper attributes; the capability is the one its implementation needs,
+checked at the call site. The operation name is the ABI: renaming it breaks
+compiled macro code, and the runtime's handler table is checked against the
+declarations. Host operations are only accepted in the standard library's macro
+package; a `@host` declaration elsewhere is rejected by the macro pipeline
+(`E2308`).
+
+## 10. `@derive`
+
+`@derive(A, B)` requests generated implementations for a struct, union, or
+enum. Each argument is a path that resolves in the macro namespace, and at
+least one path is required (`E2302`).
+
+```seal
+@derive(Clone, Debug)
+public struct Point { x: i32, y: i32 }
+```
+
+The attribute is combinable: `@derive(Clone)` followed by `@derive(Debug)` is
+the same request as one group, in source order. It cannot be written on a
+field, a variant, or a function (`E2317`), because the implementations belong
+to the declaration being derived. Current stage: the group is validated and
+stored; the derive pass that runs each macro is part of the macro pipeline.
+
+## 11. Validation and conflicts
 
 Attribute validation runs over every parsed declaration before `cfg` selection.
 An unknown, misplaced, duplicated, or malformed attribute is therefore reported
@@ -322,6 +446,10 @@ source order, and duplicate resolution never depends on hash iteration order.
 | Wrong argument count, named key, value kind, or semantic value | `E2121` | HIR |
 | Same attribute written twice | `E2122` | HIR |
 | Attribute conflicts with a different attribute or legacy modifier | `E2123` | HIR |
+| A `@supermacro` declaration is not a free function, has a receiver, or has the wrong number of parameters or generic parameters | `E2300` | HIR |
+| A `@supermacro` parameter or return type does not fit its form | `E2301` | HIR |
+| A `@supermacro`, `@host`, or `@derive` argument is unknown, repeated, or out of range | `E2302` | HIR |
+| `@derive` is written on something other than a struct, union, or enum | `E2317` | HIR |
 | `@test` or `@bench` entry point has parameters, generics, or a non-unit return | `E8107` | harness |
 | `@track_caller` function used as a function pointer | `E3099` | type checking |
 | `assert` outside a test or benchmark build | `E8105` | type checking |
@@ -336,7 +464,7 @@ Malformed syntax recovers at the declaration boundary. An attribute that is
 missing its name or closing parenthesis must not consume the following `func`,
 `struct`, or other declaration.
 
-## 9. Compatibility and current limits
+## 12. Compatibility and current limits
 
 The following legacy spellings remain accepted:
 
@@ -349,18 +477,17 @@ Both spellings have the same target, gate, signature, harness entry, and
 diagnostics. New code should use the attribute spelling. Removing the aliases
 belongs to a future edition, not to this language version.
 
-`@derive` is intentionally not registered yet: it is an expanding attribute,
-not an inert one. The registry already carries an `AttributePhase` field with
-`Inert` and `Expand`; `@derive` will add an `Expand` entry and a per-derive
-registry without changing ordinary attribute parsing or target validation. The
-current tree does not accept `@derive` and does not synthesize implementations,
-so a misspelled or unsupported derive remains a hard `E2119` error rather than a
-silent no-op.
+`@derive` is an expanding attribute, not an inert one. The registry records it
+with `AttributePhase::Expand`, a combinable duplicate policy, and a structured
+argument list, without changing the parsing of ordinary attributes. Until the
+derive pass is active, a `@derive` group is validated and stored but does not
+synthesize implementations; an unknown derive name, by contrast, is reported
+when the derive pass resolves it, never silently ignored.
 
 The current limits are:
 
-- `@derive`, codegen attributes such as `noalias` and `noreturn`, and
-  user-defined or qualified attributes (`@tool::name`) are not registered;
+- codegen attributes such as `noalias` and `noreturn`, and user-defined or
+  qualified attributes (`@tool::name`) are not registered;
 - attribute imports, reflection, and run-time metadata are not implemented;
 - attributes on parameters, statements, and expressions are not part of the
   grammar.
@@ -368,20 +495,23 @@ The current limits are:
 An unknown name is a hard error rather than a warning or a no-op, so a
 misspelled annotation cannot silently disappear.
 
-## 10. Adding a compiler-owned attribute
+## 13. Adding a compiler-owned attribute
 
 The registry is the source of truth for the name, targets, argument shape,
 duplicate policy, configuration gate, processing phase, and typed lowering. A
 new inert attribute adds its metadata and lowering to `seal-attributes`, its
-`AttributeKind` variant, and its `BUILTIN_ATTRIBUTES` entry. HIR validates every
+`AttributeKind` variant, and its `BUILTIN_ATTRIBUTES` entry. An attribute whose
+arguments need nested calls, per-argument diagnostics, or a typed payload uses
+`ArgumentSpec::Structured` and reports every offending argument at its own span
+instead of the first one at the attribute's span. HIR validates every
 parsed declaration and stores the typed result; consumers read that result
 instead of re-parsing the source.
 
 An expanding attribute such as `@derive` needs an expansion phase after item
 collection, a per-derive registry, name resolution in the declaring module, and
-provenance spans for every synthesized item. `AttributePhase::Expand` reserves
-that phase; the current tree deliberately adds no derive stub or partial
-expansion. The architectural extension point is documented in
+provenance spans for every synthesized item. `AttributePhase::Expand` marks
+those entries, and the payload is validated once and stored on the declaration
+so the expansion phase consumes it without re-parsing the source. The architectural extension point is documented in
 [`../architecture.md`](../architecture.md#extension-points).
 
 Attributes are compile-time metadata only. A new attribute must not add

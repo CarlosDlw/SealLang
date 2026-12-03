@@ -573,18 +573,25 @@ trait parses the marker like any other method, and lowering rejects it with
 
 **G51.** A declaration attribute is `@name` or `@name(args)`. The name is a
 single identifier; attribute names are compiler-owned and are not reserved
-words. Ordinary arguments are positional or `name: value`; a value is a string,
-integer, boolean, or `::` path, and a trailing comma is accepted. Nested
-argument lists, arbitrary expressions, and negative, floating, character, or
-C-string literals are `E1017`. `@cfg(...)` is the exception: its one argument is
-the typed configuration condition defined by `cfg-expr`, not an ordinary
-attribute value. Attributes may appear in the prefix of an item, module
-declaration, import, field, variant, trait method, impl method, or extern member;
-they are kept in source order and documentation comments must precede the
-prefix. `@test`, `@bench`, `@cfg(...)`, `@deprecated(...)`, and `@track_caller`
-are the built-in attributes. `@test`, `@bench`, and `@track_caller` are
-word-only; `@cfg` takes one condition; `@deprecated` takes the named string
-entries `since`, `note`, and `replacement`.
+words. Ordinary arguments are positional or named; a named argument is written
+`name: value` or `name = value`, and both spellings produce the same argument.
+A value is a string, integer, boolean, `::` path, a nested call `name(args)`, or
+a bare `@name`; a trailing comma is accepted. A nested call uses the same
+argument grammar at any depth, and only a single-segment name may take
+arguments, so a qualified path followed by `(` is `E1017`. Arbitrary
+expressions and negative, floating, character, or C-string literals are
+`E1017`. `@cfg(...)` is the exception: its one argument is the typed
+configuration condition defined by `cfg-expr`, not an ordinary attribute value.
+Attributes may appear in the prefix of an item, module declaration, import,
+field, variant, trait method, impl method, or extern member; they are kept in
+source order and documentation comments must precede the prefix. `@test`,
+`@bench`, `@cfg(...)`, `@deprecated(...)`, `@track_caller`, `@supermacro(...)`,
+`@host("...")`, and `@derive(...)` are the built-in attributes. `@test`,
+`@bench`, and `@track_caller` are word-only; `@cfg` takes one condition;
+`@deprecated` takes the named string entries `since`, `note`, and `replacement`;
+`@supermacro` takes the structured macro contract; `@host` takes one dotted
+operation name; `@derive` takes one or more paths. A closure is an expression
+and has no attribute position, so a macro attribute can never describe one.
 The legacy `test` word, `bench` word, `cfg(...)`, and `deprecated(...)` are
 compatibility aliases with the same semantics. `@` in a pattern remains the
 binding token. Target, argument, duplicate, unknown-name, and conflict rules are

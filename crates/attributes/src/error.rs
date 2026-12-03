@@ -49,6 +49,111 @@ pub enum ArgumentError {
         /// The value problem.
         detail: ValueProblem,
     },
+    /// A structured attribute argument is invalid.
+    ///
+    /// The span points at the offending argument, not at the whole attribute,
+    /// so a declaration with several bad arguments gets one diagnostic per
+    /// argument at the exact token that is wrong.
+    Structured {
+        /// The argument problem.
+        detail: StructuredProblem,
+        /// The offending argument's span.
+        span: Span,
+    },
+}
+
+impl ArgumentError {
+    /// Returns the span of the offending argument, when the error has one.
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            ArgumentError::Structured { span, .. } => Some(*span),
+            _ => None,
+        }
+    }
+}
+
+/// A problem in an argument of `@supermacro`, `@derive`, or `@host`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructuredProblem {
+    /// An argument has the wrong shape.
+    WrongShape {
+        /// A short description of the accepted shape.
+        expected: &'static str,
+    },
+    /// A positional argument was written where a named one is required.
+    ExpectedNamedArgument,
+    /// The argument name is not part of the attribute's grammar.
+    UnknownArgument {
+        /// The written name.
+        name: Symbol,
+    },
+    /// The argument name is written twice.
+    DuplicateArgument {
+        /// The repeated name.
+        name: Symbol,
+    },
+    /// A capability name is not in the table.
+    UnknownCapability {
+        /// The written name.
+        name: Symbol,
+    },
+    /// A capability is declared twice.
+    DuplicateCapability {
+        /// The repeated name.
+        name: Symbol,
+    },
+    /// A budget entry is zero.
+    ZeroBudget {
+        /// The entry name.
+        key: &'static str,
+    },
+    /// A budget entry is above its ceiling.
+    BudgetAboveCeiling {
+        /// The entry name.
+        key: &'static str,
+        /// The largest accepted value.
+        max: u64,
+    },
+    /// A budget entry is not a known key.
+    UnknownBudgetKey {
+        /// The written key.
+        name: Symbol,
+    },
+    /// The invocation form is not `bang`, `attribute`, or `derive`.
+    UnknownForm {
+        /// The written name.
+        name: Symbol,
+    },
+    /// `helper(...)` needs a form other than `bang`.
+    HelperWithoutForm,
+    /// A helper name is declared twice.
+    DuplicateHelper {
+        /// The repeated name.
+        name: Symbol,
+    },
+    /// A helper name is a built-in attribute, which always wins.
+    BuiltinHelper {
+        /// The written name.
+        name: Symbol,
+    },
+    /// A helper argument is neither a name nor `@name`.
+    HelperShape,
+    /// The API version is not a positive integer.
+    InvalidApi,
+    /// The API version does not fit the supported range.
+    ApiOutOfRange {
+        /// The written value.
+        value: u128,
+    },
+    /// The host operation name is not `namespace.op`.
+    HostName {
+        /// The written value.
+        value: Symbol,
+    },
+    /// `@derive` was written with no path.
+    EmptyDerive,
+    /// A derive argument is not a path.
+    DerivePath,
 }
 
 /// A semantic problem in a string-valued attribute argument.

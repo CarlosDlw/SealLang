@@ -1,11 +1,14 @@
 //! Typed attributes after registry validation.
 
-use seal_ast::CfgExprId;
+use seal_ast::{AttributePath, CfgExprId};
 use seal_def::Deprecation;
 use seal_span::Span;
+use seal_symbol::Symbol;
+
+use crate::supermacro::SupermacroSpec;
 
 /// A compiler-owned attribute with its arguments validated.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AttributeKind {
     /// The declaration is a test harness entry point.
     Test,
@@ -17,10 +20,16 @@ pub enum AttributeKind {
     Deprecated(Deprecation),
     /// The declaration reports panics at its caller's source location.
     TrackCaller,
+    /// The declaration is a compile-time macro with this contract.
+    Supermacro(SupermacroSpec),
+    /// The declaration is a host operation with this stable operation name.
+    Host(Symbol),
+    /// The declaration asks for these derives, in source order.
+    Derive(Vec<AttributePath>),
 }
 
 /// One validated attribute occurrence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Attribute {
     /// The typed attribute.
     pub kind: AttributeKind,

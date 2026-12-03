@@ -171,6 +171,7 @@ mod reexports;
 mod scope;
 mod stmt;
 mod structs;
+mod supermacro;
 mod supertraits;
 mod types;
 mod unions;

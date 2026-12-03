@@ -312,7 +312,7 @@ fn malformed_attributes_report_e1017_and_keep_the_declaration() {
         "@ func run() {}",
         "@test( func run() {}",
         "@derive(Copy Clone) func run() {}",
-        "@derive(A(B)) func run() {}",
+        "@hint(core::cmp::Eq(1)) func run() {}",
         "@hint(1.5) func run() {}",
         "@hint(-1) func run() {}",
         "@hint('x') func run() {}",

@@ -55,6 +55,7 @@ mod scopes;
 mod slices;
 mod str_methods;
 mod structs;
+mod supermacro;
 mod support;
 mod traits;
 mod try_protocol;
