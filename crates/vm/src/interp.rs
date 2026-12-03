@@ -9,7 +9,7 @@ use seal_mir::{
 };
 use seal_span::Span;
 use seal_symbol::Interner;
-use seal_ty::{Instance, TyCtxt, TyId, TyKind, UintTy};
+use seal_ty::{Instance, TraitRef, TyCtxt, TyId, TyKind, UintTy};
 
 use crate::error::{Backtrace, BudgetView, FaultKind, FrameInfo, PanicReport, VmError};
 use crate::limits::Limits;
@@ -339,6 +339,283 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Returns the type a pointer value names, which the pointer stores.
+    fn pointer_pointee(&self, value: &ConstValue, span: Span) -> Result<TyId, VmError> {
+        match value {
+            ConstValue::Ref { pointee, .. } | ConstValue::RawPtr { pointee, .. } => Ok(*pointee),
+            _ => Err(self.fault(FaultKind::NotAPointer, span)),
+        }
+    }
+
+    /// Builds the trait reference a trait-object pointer names.
+    ///
+    /// The pointer's pointee is the object type, and the concrete type the
+    /// coercion erased is the `Self` the reference is resolved against.
+    fn object_trait_ref(
+        &self,
+        pointer_ty: TyId,
+        concrete: TyId,
+        span: Span,
+    ) -> Result<TraitRef, VmError> {
+        let mut ty = pointer_ty;
+        loop {
+            match self.kind(ty) {
+                TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => ty = pointee,
+                TyKind::Dyn {
+                    trait_def,
+                    args,
+                    bindings,
+                } => {
+                    return Ok(TraitRef::new(trait_def, concrete, args).with_bindings(bindings));
+                }
+                _ => {
+                    return Err(self.unsupported(
+                        "trait-object coercion whose target is not a trait object",
+                        span,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Performs a dynamic call on a trait object.
+    ///
+    /// The object carries the concrete type it erases, so the callee is selected
+    /// by the same rule a static call uses: the unique implementation of the
+    /// principal trait for that type. The selected method receives the object's
+    /// data pointer, which is the concrete `*Self` the method was written for.
+    fn dynamic_call(
+        &mut self,
+        method: DefId,
+        object: ConstValue,
+        args: &[ConstValue],
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
+        let ConstValue::Dyn {
+            data,
+            data_offset,
+            concrete,
+            trait_ref,
+        } = object
+        else {
+            return Err(self.fault(
+                FaultKind::ValueShape {
+                    operation: "dynamic call",
+                    found: shape(&object),
+                },
+                span,
+            ));
+        };
+        let trait_arguments = self.tcx.substs_args(trait_ref.args);
+        let instance = self.trait_instance(
+            trait_ref.trait_def,
+            concrete,
+            &trait_arguments,
+            &[],
+            method,
+            span,
+        )?;
+        // The object itself is the receiver, unchanged: it already names its data
+        // and its concrete type, which is exactly what the method's `*Self`
+        // parameter dereferences.
+        let receiver = ConstValue::Dyn {
+            data,
+            data_offset,
+            concrete,
+            trait_ref,
+        };
+        let mut values = Vec::with_capacity(args.len() + 1);
+        values.push(receiver);
+        values.extend_from_slice(args);
+        self.call(instance, &values, span)
+    }
+
+    /// Calls a trait method declaration whose receiver is not a trait object.
+    ///
+    /// The declaration is symbolic until the receiver's type selects an
+    /// implementation, so the same rule a dynamic call uses resolves it: the
+    /// instance arguments carry `Self` first, then the trait's own arguments,
+    /// then the method's.
+    fn call_trait_method(
+        &mut self,
+        instance: Instance,
+        values: &[ConstValue],
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
+        let Some(trait_def) = self.hir.definitions().get(instance.def).parent else {
+            return Err(
+                self.unsupported("trait method declaration whose owner is not a trait", span)
+            );
+        };
+        let arguments = self.tcx.substs_args(instance.args);
+        let Some((self_ty, rest)) = arguments.split_first() else {
+            return Err(self.unsupported("trait method instantiated without `Self`", span));
+        };
+        // The trait's own arguments are its parameters other than `Self`, which is
+        // already the first instance argument.
+        let trait_parameters = self
+            .hir
+            .trait_definition(trait_def)
+            .map(|definition| {
+                definition
+                    .generics
+                    .params
+                    .iter()
+                    .filter(|parameter| !parameter.is_self)
+                    .count()
+            })
+            .unwrap_or(0);
+        if rest.len() < trait_parameters {
+            return Err(self.unsupported("trait method instantiation shorter than the trait", span));
+        }
+        let (trait_arguments, method_arguments) = rest.split_at(trait_parameters);
+        let resolved = self.trait_instance(
+            trait_def,
+            *self_ty,
+            trait_arguments,
+            method_arguments,
+            instance.def,
+            span,
+        )?;
+        self.call(resolved, values, span)
+    }
+
+    /// Selects the body a trait method declaration runs for a concrete type.
+    ///
+    /// The implementation answers with its own function when it defines the
+    /// method, and with the trait's default body when it inherits it. A method
+    /// the trait declares without a body and no implementation defines cannot be
+    /// called at all, so the selection fails instead of running nothing.
+    fn trait_instance(
+        &self,
+        trait_def: DefId,
+        concrete: TyId,
+        trait_arguments: &[TyId],
+        method_arguments: &[TyId],
+        method: DefId,
+        span: Span,
+    ) -> Result<Instance, VmError> {
+        // The vtable the object carries must belong to the trait that declares the
+        // method. A mismatch is a value the program could not have built, so it is
+        // refused instead of running a body with the wrong layout.
+        if self.hir.definitions().get(method).parent != Some(trait_def) {
+            return Err(self.fault(FaultKind::VtableMismatch { method }, span));
+        }
+        let name = self.hir.definitions().name(method);
+        let selection = TraitRef::new(trait_def, concrete, self.tcx.substs(trait_arguments));
+        let Some((implementation, impl_arguments)) = self.hir.select_trait_impl(selection) else {
+            return Err(self.fault(FaultKind::VtableMismatch { method }, span));
+        };
+        if let Some(function) = implementation.method(name) {
+            let mut arguments = impl_arguments;
+            arguments.extend_from_slice(method_arguments);
+            return Ok(Instance::new(function, self.tcx.substs(&arguments)));
+        }
+        // The impl inherits the method, so the trait's own body runs with the
+        // flattened arguments it was declared with: `[Self, trait args, method
+        // args]`.
+        let default = self
+            .hir
+            .trait_definition(trait_def)
+            .and_then(|definition| definition.method(name).map(|declared| declared.def));
+        let Some(default) = default else {
+            return Err(self.fault(FaultKind::VtableMismatch { method }, span));
+        };
+        if self.hir.body_of(default).is_none() {
+            return Err(self.fault(FaultKind::VtableMismatch { method }, span));
+        }
+        let mut arguments = Vec::with_capacity(trait_arguments.len() + method_arguments.len() + 1);
+        arguments.push(concrete);
+        arguments.extend_from_slice(trait_arguments);
+        arguments.extend_from_slice(method_arguments);
+        Ok(Instance::new(default, self.tcx.substs(&arguments)))
+    }
+
+    /// Calls an instance reached through a code address.
+    ///
+    /// A function pointer may name a plain function or a closure whose
+    /// environment is empty — that is the only closure a pointer can erase. The
+    /// closure body still expects its environment, so the call supplies the empty
+    /// one, which is what a trampoline does in generated code.
+    fn call_indirect(
+        &mut self,
+        instance: Instance,
+        args: Vec<ConstValue>,
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
+        let body = self.body_for(instance, span)?;
+        if body.kind != seal_mir::BodyKind::Closure {
+            return self.call(instance, &args, span);
+        }
+        let environment = self.empty_environment(&body, span)?;
+        let mut call = Vec::with_capacity(args.len() + 1);
+        call.push(environment);
+        call.extend(args);
+        self.call(instance, &call, span)
+    }
+
+    /// Builds the empty environment a captureless closure body expects.
+    fn empty_environment(&mut self, body: &Body, span: Span) -> Result<ConstValue, VmError> {
+        let receiver_ty = body
+            .locals
+            .get(seal_mir::LocalId::from_u32(1).expect("the first parameter"))
+            .map(|declaration| declaration.ty)
+            .ok_or_else(|| self.fault(FaultKind::MissingLocal { local: 1 }, span))?;
+        let (kind, pointee) = match self.kind(receiver_ty) {
+            TyKind::Ref { kind, pointee } => (Some(kind), pointee),
+            TyKind::Adt { .. } => (None, receiver_ty),
+            _ => {
+                return Err(self.unsupported(
+                    "function pointer to a closure whose body takes no environment",
+                    span,
+                ));
+            }
+        };
+        let TyKind::Adt { adt, args } = self.kind(pointee) else {
+            return Err(self.unsupported(
+                "function pointer to a closure with a non-aggregate environment",
+                span,
+            ));
+        };
+        if !self.tcx.adt(adt).fields.is_empty() {
+            return Err(self.unsupported(
+                "function pointer to a closure that captures its environment",
+                span,
+            ));
+        }
+        let environment = ConstValue::Struct {
+            adt: self.tcx.adt(adt).def,
+            args,
+            fields: Vec::new(),
+        };
+        match kind {
+            Some(kind) => {
+                let alloc = self.store.push(pointee, Some(environment));
+                Ok(ConstValue::Ref {
+                    target: alloc,
+                    offset: 0,
+                    pointee,
+                    kind,
+                })
+            }
+            None => Ok(environment),
+        }
+    }
+
+    /// Returns the instance a function pointer value names.
+    ///
+    /// A pointer to a code cell is the only shape that can be called indirectly;
+    /// anything else is a value the program could not have produced as a callee.
+    fn code_instance(&self, value: &ConstValue, span: Span) -> Result<Instance, VmError> {
+        match value {
+            ConstValue::RawPtr { target, .. } => self
+                .store
+                .code_of(*target)
+                .ok_or_else(|| self.fault(FaultKind::NotAPointer, span)),
+            _ => Err(self.fault(FaultKind::NotAPointer, span)),
+        }
+    }
+
     /// Calls the closure a function-trait bound was instantiated with.
     ///
     /// The statement stays symbolic in the source body: the bound says what may
@@ -351,6 +628,33 @@ impl<'a> Machine<'a> {
         args: &[ConstValue],
         span: Span,
     ) -> Result<ConstValue, VmError> {
+        // A bound instantiated with a function pointer takes the pointer by value
+        // or by borrow, depending on the kind the lowering chose.
+        if matches!(self.kind(self_ty), TyKind::FnPtr(_)) {
+            let bound_by_value = args
+                .first()
+                .is_some_and(|value| matches!(value, ConstValue::RawPtr { .. }));
+            let callee = match args.first() {
+                Some(value) if bound_by_value => value.clone(),
+                Some(value) => {
+                    let (target, offset) = self.pointer_arg(value, span)?;
+                    let pointee = self.pointer_pointee(value, span)?;
+                    let place = self.place_at(target, offset, pointee, span)?;
+                    self.read_resolved(&place, span)?
+                }
+                None => {
+                    return Err(self.fault(
+                        FaultKind::ArgumentCount {
+                            expected: 1,
+                            found: 0,
+                        },
+                        span,
+                    ));
+                }
+            };
+            let instance = self.code_instance(&callee, span)?;
+            return self.call_indirect(instance, args[1..].to_vec(), span);
+        }
         let TyKind::Adt { adt, args: substs } = self.kind(self_ty) else {
             return Err(self.unsupported(
                 "call through a function-trait bound whose self type is not a closure",
@@ -777,12 +1081,51 @@ impl<'a> Machine<'a> {
                     CallTarget::Extern {
                         def, parameters, ..
                     } => self.call_allocator(*def, *parameters, &values, span),
+                    CallTarget::FnPtr { receiver, .. } => {
+                        let callee = values.remove(0);
+                        // A bound call receives a borrow of the pointer; a call
+                        // written through the pointer receives the pointer itself.
+                        let callee = match receiver {
+                            None => callee,
+                            Some(_) => {
+                                let (target, offset) = self.pointer_arg(&callee, span)?;
+                                let pointee = self.pointer_pointee(&callee, span)?;
+                                let place = self.place_at(target, offset, pointee, span)?;
+                                self.read_resolved(&place, span)?
+                            }
+                        };
+                        let instance = self.code_instance(&callee, span)?;
+                        self.call_indirect(instance, values, span)
+                    }
                     CallTarget::Closure { instance } => self.call(*instance, &values, span),
                     CallTarget::FnTrait { trait_ref, .. } => {
                         self.call_closure(trait_ref.self_ty, &values, span)
                     }
-                    other => {
-                        Err(self.unsupported(format!("call through {}", call_kind(other)), span))
+                    CallTarget::TraitMethod {
+                        instance,
+                        parameters,
+                    } => {
+                        if values.len() != *parameters {
+                            return Err(self.fault(
+                                FaultKind::ArgumentCount {
+                                    expected: *parameters,
+                                    found: values.len(),
+                                },
+                                span,
+                            ));
+                        }
+                        // A trait-object receiver dispatches on the value it carries,
+                        // which is what makes a default body able to call another
+                        // method of the same trait through `*Self`.
+                        if matches!(values[0], ConstValue::Dyn { .. }) {
+                            return self.dynamic_call(
+                                instance.def,
+                                values.remove(0),
+                                &values,
+                                span,
+                            );
+                        }
+                        self.call_trait_method(*instance, &values, span)
                     }
                 }
             }
@@ -791,9 +1134,34 @@ impl<'a> Machine<'a> {
             Rvalue::StrView { .. } => Err(self.unsupported("string view", span)),
             Rvalue::TypeInfo { .. } => Err(self.unsupported("type information query", span)),
             Rvalue::Intrinsic { .. } => Err(self.unsupported("intrinsic method", span)),
-            Rvalue::DynamicCall { .. } => Err(self.unsupported("dynamic call", span)),
+            Rvalue::DynamicCall {
+                method,
+                receiver,
+                args,
+                ..
+            } => {
+                let object = self.read_operand(receiver, span)?;
+                let mut values = Vec::with_capacity(args.len());
+                for argument in args {
+                    values.push(self.read_operand(argument, span)?);
+                }
+                self.dynamic_call(*method, object, &values, span)
+            }
             Rvalue::IndirectCall { .. } => Err(self.unsupported("indirect call", span)),
-            Rvalue::MakeTraitObject { .. } => Err(self.unsupported("trait-object coercion", span)),
+            Rvalue::MakeTraitObject {
+                source, target_ty, ..
+            } => {
+                let value = self.read_operand(source, span)?;
+                let (target, offset) = self.pointer_arg(&value, span)?;
+                let concrete = self.pointer_pointee(&value, span)?;
+                let trait_ref = self.object_trait_ref(*target_ty, concrete, span)?;
+                Ok(ConstValue::Dyn {
+                    data: target,
+                    data_offset: offset,
+                    concrete,
+                    trait_ref,
+                })
+            }
             Rvalue::MakeUnsized { .. } => Err(self.unsupported("unsizing coercion", span)),
             Rvalue::CoerceUnsized { .. } => Err(self.unsupported("owning-wrapper coercion", span)),
             Rvalue::OwnedView { .. } => Err(self.unsupported("owned view", span)),
@@ -819,7 +1187,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn constant_value(&self, constant: Constant, span: Span) -> Result<ConstValue, VmError> {
+    fn constant_value(&mut self, constant: Constant, span: Span) -> Result<ConstValue, VmError> {
         match constant {
             Constant::Int { value, ty } => {
                 let (bits, _) =
@@ -860,8 +1228,17 @@ impl<'a> Machine<'a> {
                 offset: 0,
                 mutable: false,
             }),
-            Constant::FunctionAddr { .. } | Constant::ClosureFnPtr { .. } => {
-                Err(self.unsupported("function address", span))
+            // A function address is a code cell: one address per instance, so two
+            // occurrences of the same function compare equal and no host address
+            // ever becomes a value.
+            Constant::FunctionAddr { instance, ty } | Constant::ClosureFnPtr { instance, ty } => {
+                let cell = self.store.push_code(instance);
+                Ok(ConstValue::RawPtr {
+                    target: cell,
+                    offset: 0,
+                    pointee: ty,
+                    mutable: false,
+                })
             }
             Constant::Unit => Ok(ConstValue::Unit),
         }
@@ -894,6 +1271,10 @@ impl<'a> Machine<'a> {
                 matches!(self.kind(pointee), TyKind::Slice { .. })
             }
             (TyKind::RawPtr { .. }, ConstValue::RawPtr { .. }) => true,
+            (TyKind::FnPtr(_), ConstValue::RawPtr { .. }) => true,
+            // A trait-object pointer names the object in one word pair, like a
+            // slice names its data and length.
+            (TyKind::RawPtr { .. } | TyKind::Ref { .. }, ConstValue::Dyn { .. }) => true,
             (TyKind::Str, ConstValue::Str { .. }) => true,
             _ => false,
         }
@@ -919,15 +1300,4 @@ fn float_bits(value: f64, width: u32) -> u64 {
 /// Converts a byte offset into the delta a pointer accepts.
 fn byte_delta(offset: u64) -> i64 {
     i64::try_from(offset).unwrap_or(i64::MAX)
-}
-
-fn call_kind(target: &CallTarget) -> &'static str {
-    match target {
-        CallTarget::TraitMethod { .. } => "a symbolic trait method",
-        CallTarget::Closure { .. } => "a concrete closure",
-        CallTarget::FnTrait { .. } => "a function-trait bound",
-        CallTarget::Extern { .. } => "an external function",
-        CallTarget::FnPtr { .. } => "a function pointer",
-        CallTarget::Direct { .. } => "a direct call",
-    }
 }

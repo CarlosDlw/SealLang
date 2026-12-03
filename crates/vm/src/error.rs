@@ -177,6 +177,11 @@ pub enum FaultKind {
         /// The symbol the declaration named.
         symbol: String,
     },
+    /// A trait object names no implementation for the method it was called with.
+    VtableMismatch {
+        /// The trait method that could not be selected.
+        method: seal_def::DefId,
+    },
 }
 
 impl FaultKind {
@@ -219,6 +224,12 @@ impl fmt::Display for FaultKind {
                 write!(formatter, "`{projection}` does not apply to this value")
             }
             Self::NotAPointer => formatter.write_str("the value is not a pointer"),
+            Self::VtableMismatch { method } => {
+                write!(
+                    formatter,
+                    "the trait object has no implementation to call `{method:?}` on"
+                )
+            }
             Self::InvalidPlace => formatter.write_str("the place cannot be written"),
             Self::ProcessExit => formatter.write_str("the program asked to exit"),
             Self::Unreachable => formatter.write_str("control reached an unreachable point"),

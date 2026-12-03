@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use seal_def::DefId;
 use seal_index::{IndexVec, newtype_index};
 use seal_interp::{AllocId, ConstValue, Handle};
-use seal_ty::VariantIdx;
+use seal_ty::{Instance, VariantIdx};
 
 use crate::error::FaultKind;
 use crate::heap::{HeapPointer, HeapStats, VmHeap};
@@ -54,14 +54,16 @@ pub(crate) struct Slot {
 
 /// One cell of the address space.
 ///
-/// A code address joins this enum when function pointers are values (S5e); the
-/// identifier space is already shared, so adding it changes no address.
+/// The three kinds share the identifier space on purpose, so a pointer value names
+/// any of them the same way and the interpreter never guesses from the number.
 #[derive(Clone, Debug)]
 pub(crate) enum Cell {
     /// A typed storage slot of a frame.
     Slot(Slot),
     /// A heap region, named by the pointer its allocation returned.
     Heap(HeapPointer),
+    /// A code address: a function pointer value names an instance.
+    Code(Instance),
 }
 
 /// Every cell of one run, in allocation order.
@@ -69,6 +71,7 @@ pub(crate) enum Cell {
 pub(crate) struct Store {
     cells: IndexVec<AllocId, Cell>,
     regions: BTreeMap<u32, AllocId>,
+    code: Vec<(Instance, AllocId)>,
     heap: VmHeap,
 }
 
@@ -78,6 +81,7 @@ impl Store {
         Self {
             cells: IndexVec::new(),
             regions: BTreeMap::new(),
+            code: Vec::new(),
             heap: VmHeap::new(REGION_CAPACITY, heap_bytes, pointer_width),
         }
     }
@@ -102,6 +106,27 @@ impl Store {
     pub(crate) fn heap_of(&self, id: AllocId) -> Option<HeapPointer> {
         match self.cells.get(id) {
             Some(Cell::Heap(pointer)) => Some(*pointer),
+            _ => None,
+        }
+    }
+
+    /// Adds a code address for `instance`, reusing the one that already names it.
+    ///
+    /// Two constants naming one function must compare as one address, so the cell
+    /// is keyed by the instance rather than by how the value was written.
+    pub(crate) fn push_code(&mut self, instance: Instance) -> AllocId {
+        if let Some((_, id)) = self.code.iter().find(|(named, _)| *named == instance) {
+            return *id;
+        }
+        let id = self.cells.push(Cell::Code(instance));
+        self.code.push((instance, id));
+        id
+    }
+
+    /// Returns the instance a code address names, when it names one.
+    pub(crate) fn code_of(&self, id: AllocId) -> Option<Instance> {
+        match self.cells.get(id) {
+            Some(Cell::Code(instance)) => Some(*instance),
             _ => None,
         }
     }

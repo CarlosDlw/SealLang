@@ -379,7 +379,11 @@ impl Machine<'_> {
     }
 
     /// Reads the pointer a resolved place holds.
-    fn pointer_of(&self, place: &Resolved, span: Span) -> Result<(AllocId, u64, TyId), VmError> {
+    pub(crate) fn pointer_of(
+        &self,
+        place: &Resolved,
+        span: Span,
+    ) -> Result<(AllocId, u64, TyId), VmError> {
         match self.read_resolved(place, span)? {
             ConstValue::Ref {
                 target,
@@ -393,6 +397,14 @@ impl Machine<'_> {
                 pointee,
                 ..
             } => Ok((target, offset, pointee)),
+            // A trait-object pointer names its data and the concrete type that data
+            // has, so dereferencing it yields the value the object erases.
+            ConstValue::Dyn {
+                data,
+                data_offset,
+                concrete,
+                ..
+            } => Ok((data, data_offset, concrete)),
             ConstValue::RawSlice { .. } | ConstValue::Slice { .. } => {
                 Err(self.unsupported("dereference of a fat pointer (slices are not loaded)", span))
             }

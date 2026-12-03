@@ -7,6 +7,7 @@ mod closures;
 mod control;
 mod determinism;
 mod differential;
+mod dispatch;
 mod drop;
 mod faults;
 mod frames;
