@@ -150,6 +150,30 @@ pub enum FaultKind {
     ProcessExit,
     /// Control reached a point the front end proved unreachable.
     Unreachable,
+    /// A heap operation failed.
+    Heap(crate::heap::HeapFault),
+    /// A declaration named a foreign symbol the VM does not provide.
+    ForeignSymbol {
+        /// The symbol the declaration named.
+        symbol: String,
+    },
+}
+
+impl FaultKind {
+    /// Returns the diagnostic code this fault reports.
+    ///
+    /// A heap budget failure names its own code (`E2322`) and a foreign symbol
+    /// names `E2308`; every other invariant violation is `E2329`. The mapping
+    /// lives here so a new fault cannot report the wrong code by accident.
+    pub fn code(&self) -> codes::ErrorCode {
+        match self {
+            Self::Heap(
+                crate::heap::HeapFault::Budget { .. } | crate::heap::HeapFault::TooLarge { .. },
+            ) => codes::E2322,
+            Self::ForeignSymbol { .. } => codes::E2308,
+            _ => codes::E2329,
+        }
+    }
 }
 
 impl fmt::Display for FaultKind {
@@ -178,6 +202,10 @@ impl fmt::Display for FaultKind {
             Self::InvalidPlace => formatter.write_str("the place cannot be written"),
             Self::ProcessExit => formatter.write_str("the program asked to exit"),
             Self::Unreachable => formatter.write_str("control reached an unreachable point"),
+            Self::Heap(fault) => fault.fmt(formatter),
+            Self::ForeignSymbol { symbol } => {
+                write!(formatter, "`{symbol}` is not a symbol the runtime provides")
+            }
         }
     }
 }
@@ -233,7 +261,8 @@ impl VmError {
             Self::Panic(_) => codes::E2320,
             Self::StepLimit { .. } => codes::E2321,
             Self::DepthLimit { .. } => codes::E2323,
-            Self::Fault { .. } | Self::Unsupported { .. } => codes::E2329,
+            Self::Fault { kind, .. } => kind.code(),
+            Self::Unsupported { .. } => codes::E2329,
         }
     }
 

@@ -8,6 +8,7 @@ mod determinism;
 mod differential;
 mod faults;
 mod frames;
+mod heap;
 mod limits;
 mod ops;
 mod panics;

@@ -130,14 +130,39 @@ fn two_regions_do_not_alias() {
 }
 
 #[test]
-fn a_misaligned_access_is_rejected() {
+fn an_aligned_access_is_rejected_when_its_offset_is_misaligned() {
     let mut arena = arena(2, 32);
     let handle = arena.allocate(16, 8).expect("aligned region");
     assert_eq!(arena.align_of(handle).expect("align"), 8);
-    assert_eq!(arena.write(handle, 1, &[0]), Err(ArenaError::Misaligned));
-    assert_eq!(arena.read(handle, 4, 1), Err(ArenaError::Misaligned));
-    arena.write(handle, 8, &[0; 8]).expect("aligned write");
+    assert_eq!(
+        arena.write_aligned(handle, 1, &[0], 4),
+        Err(ArenaError::Misaligned)
+    );
+    assert_eq!(
+        arena.read_aligned(handle, 4, 1, 8),
+        Err(ArenaError::Misaligned)
+    );
+    arena
+        .write_aligned(handle, 8, &[0; 8], 8)
+        .expect("aligned write");
     assert_eq!(arena.allocate(8, 3), Err(ArenaError::Misaligned));
+}
+
+#[test]
+fn an_unaligned_access_is_allowed_when_its_own_alignment_permits_it() {
+    let mut arena = arena(1, 16);
+    let handle = arena.allocate(16, 8).expect("aligned region");
+    arena
+        .write(handle, 0, &[1, 2, 3, 4, 5, 6, 7, 8])
+        .expect("write");
+    arena
+        .write_aligned(handle, 1, &[9], 1)
+        .expect("a byte is aligned to itself");
+    assert_eq!(arena.read(handle, 0, 2).expect("read"), &[1, 9]);
+    assert_eq!(
+        arena.read_aligned(handle, 1, 1, 2),
+        Err(ArenaError::Misaligned)
+    );
 }
 
 #[test]

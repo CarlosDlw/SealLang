@@ -160,24 +160,38 @@ impl RegionArena {
     }
 
     /// Reads `length` bytes at `offset` inside a live region.
+    ///
+    /// The region's alignment constrains where an aligned value may start, not
+    /// where a read may begin: a `u8` field inside an eight-byte-aligned region
+    /// lives at offset one. Callers that read an aligned value use
+    /// [`read_aligned`](Self::read_aligned), which checks the access's alignment.
     pub fn read(&self, handle: Handle, offset: u64, length: u64) -> Result<&[u8], ArenaError> {
         let region = self.region(handle)?;
         let start = Self::checked_start(region, offset)?;
         let end = offset.checked_add(length).ok_or(ArenaError::OutOfBounds)?;
-        if offset % region.align != 0 {
-            return Err(ArenaError::Misaligned);
-        }
         let end = usize::try_from(end).map_err(|_| ArenaError::OutOfBounds)?;
         region.bytes.get(start..end).ok_or(ArenaError::OutOfBounds)
     }
 
+    /// Reads `length` bytes at `offset`, which must be aligned to `align`.
+    pub fn read_aligned(
+        &self,
+        handle: Handle,
+        offset: u64,
+        length: u64,
+        align: u64,
+    ) -> Result<&[u8], ArenaError> {
+        Self::check_access_alignment(offset, align)?;
+        self.read(handle, offset, length)
+    }
+
     /// Writes `bytes` at `offset` inside a live region.
+    ///
+    /// Bounds are checked; alignment is the caller's choice, expressed by
+    /// [`write_aligned`](Self::write_aligned).
     pub fn write(&mut self, handle: Handle, offset: u64, bytes: &[u8]) -> Result<(), ArenaError> {
         let region = self.region_mut(handle)?;
         let start = Self::checked_start(region, offset)?;
-        if offset % region.align != 0 {
-            return Err(ArenaError::Misaligned);
-        }
         let end = offset
             .checked_add(bytes.len() as u64)
             .ok_or(ArenaError::OutOfBounds)?;
@@ -187,6 +201,28 @@ impl RegionArena {
             .get_mut(start..end)
             .ok_or(ArenaError::OutOfBounds)?;
         target.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Writes `bytes` at `offset`, which must be aligned to `align`.
+    pub fn write_aligned(
+        &mut self,
+        handle: Handle,
+        offset: u64,
+        bytes: &[u8],
+        align: u64,
+    ) -> Result<(), ArenaError> {
+        Self::check_access_alignment(offset, align)?;
+        self.write(handle, offset, bytes)
+    }
+
+    fn check_access_alignment(offset: u64, align: u64) -> Result<(), ArenaError> {
+        if !align.is_power_of_two() {
+            return Err(ArenaError::Misaligned);
+        }
+        if offset % align != 0 {
+            return Err(ArenaError::Misaligned);
+        }
         Ok(())
     }
 

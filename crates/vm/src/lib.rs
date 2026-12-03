@@ -38,8 +38,10 @@
 
 #![warn(missing_docs)]
 
+mod allocator;
 mod equality;
 mod error;
+mod heap;
 mod interp;
 mod limits;
 mod ops;
@@ -50,7 +52,9 @@ mod trace;
 #[cfg(test)]
 mod tests;
 
+pub use allocator::AllocatorSymbol;
 pub use error::{Backtrace, BudgetView, FaultKind, FrameInfo, PanicReport, VmError};
+pub use heap::{HeapFault, HeapPointer, HeapStats, VmHeap};
 pub use limits::Limits;
 pub use trace::{Trace, TraceEvent};
 
