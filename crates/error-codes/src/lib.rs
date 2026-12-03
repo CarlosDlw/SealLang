@@ -5928,6 +5928,716 @@ constant would carry a value the program never wrote.\n\nConstruct the constant 
 run time where the access can go through an `unsafe` block.",
 };
 
+/// The declaration is not a valid supermacro.
+///
+/// A supermacro is a free function with exactly one parameter, no receiver, and
+/// no generic parameters. Everything else — a method, a closure, a trait item, a
+/// struct, a nested function, a second parameter — cannot be called with the
+/// macro invocation syntax, so it is rejected at the definition instead of
+/// producing a call that would never expand.
+pub const E2300: ErrorCode = ErrorCode {
+    code: "E2300",
+    title: "invalid supermacro declaration",
+    explanation: "\
+A supermacro is a free function with exactly one parameter, no receiver, and no
+generic parameters. The compiler also accepts `public`, `internal`, `private`,
+`@cfg`, `@deprecated`, and doc comments, because those describe where the
+definition is visible rather than what it does.\n\nDeclare it at file scope as `func name(input: T) -> Outcome<M>`, with one
+parameter and no type parameters. A helper that needs to be generic can be an
+ordinary function called by the macro body.",
+};
+
+/// The supermacro contract is invalid.
+///
+/// The contract is what the compiler needs to run the macro: an input type it can
+/// build, a mode it can produce, and — for the attribute and derive forms — the
+/// exact input type that form receives. A contract that does not hold would fail
+/// at the first invocation, so it is rejected at the definition.
+pub const E2301: ErrorCode = ErrorCode {
+    code: "E2301",
+    title: "invalid supermacro contract",
+    explanation: "\
+The compiler builds the macro's input and checks its output position, so both
+ends of the signature must be known at the definition. The parameter type must
+implement `MacroInput`; the return type must be `Outcome<M>` for a mode `M` the
+compiler knows; an attribute form must take `AttributeInput`; a derive form must
+take `DeriveInput` and return `Outcome<Items>`.\n\nFix the signature to match the form. Modes are `Expr`, `Item`, `Stmt`, `Ty`, and
+`Pat`; a bang macro returns one of them, while the attribute and derive forms
+return `Outcome<Items>` because they produce declarations.",
+};
+
+/// A `@supermacro` argument is invalid.
+///
+/// The attribute's arguments describe the macro's authority and limits: the API
+/// version, the capabilities, the budget, the form, and the helper attributes.
+/// A name the compiler does not know, a duplicate, a budget outside the allowed
+/// range, or a helper without a form that can use it is rejected at the
+/// definition.
+pub const E2302: ErrorCode = ErrorCode {
+    code: "E2302",
+    title: "invalid supermacro attribute argument",
+    explanation: "\
+The `@supermacro(...)` arguments are the macro's declared authority: `api`,
+`capabilities`, `budget`, `form`, and `helper`. The compiler validates each one
+at the definition, because a misspelled capability would otherwise grant nothing
+and a malformed budget would silently fall back to the default.\n\nCheck the spelling against the capability table, keep each argument once, use a
+budget within the language ceiling, write `helper(...)` only with a non-bang
+form, and make each helper an identifier that is neither a built-in attribute
+nor a macro in scope.",
+};
+
+/// The macro body calls a host operation it did not declare.
+///
+/// Capabilities are declared so a review can see what a macro may do without
+/// reading its body, and so a package policy can deny one. The compiler checks
+/// every host call in the body against the declaration when the definition is
+/// compiled, before any invocation can run.
+pub const E2303: ErrorCode = ErrorCode {
+    code: "E2303",
+    title: "host operation used without its capability",
+    explanation: "\
+Host operations are grouped by capability: token access, spans, semantic
+queries, configuration, source reads, and so on. A macro declares the groups it
+uses, which is what makes its authority reviewable and deniable. A call whose
+capability is missing would run with more authority than the declaration shows,
+so the definition is rejected at the call site.\n\nAdd the capability to `@supermacro(capabilities(...))`, or remove the call. The
+diagnostic names both the operation and the declaration it should have appeared
+in.",
+};
+
+/// The requested API version is not provided by the installed standard library.
+///
+/// An API version selects a frozen module of the supermacro surface. The version
+/// is checked against the standard library the build actually uses, so a macro
+/// cannot be compiled against a surface that is not installed.
+pub const E2307: ErrorCode = ErrorCode {
+    code: "E2307",
+    title: "supermacro API version is not provided",
+    explanation: "\
+`@supermacro(api = 1)` selects `std::supermacro::api1`, a frozen copy of the
+surface. The version is resolved against the installed standard library when the
+definition is compiled, so the macro and the surface it was written against are
+checked together instead of drifting apart at the first invocation.\n\nUse a version the installed standard library provides, or upgrade the toolchain
+that supplies it. Removing the argument selects the current surface.",
+};
+
+/// A foreign symbol is forbidden, or `@host` appears outside the standard library.
+///
+/// The host boundary accepts exactly the allocator symbols the runtime defines
+/// and the operation declarations of the standard library. A foreign symbol
+/// would be a link-time surprise inside the compiler, and a `@host` declaration
+/// outside the standard library would let a package invent an operation the
+/// compiler never implements.
+pub const E2308: ErrorCode = ErrorCode {
+    code: "E2308",
+    title: "forbidden foreign symbol or host declaration",
+    explanation: "\
+A macro body may call `extern \"c\"` functions only when they are one of the four
+allocator symbols the compiler installs (`seal_alloc`, `seal_dealloc`,
+`seal_realloc`, `seal_alloc_zeroed`); those are how `Box`, `Vec`, and `String`
+work unchanged. Any other symbol is rejected at the definition, because the
+compiler cannot provide it and will not link one.\n\nLikewise, `@host` declarations belong to `std::supermacro::raw` and nowhere else:
+the set of operations is part of the compiler, not of a package. Call the
+standard library helpers instead of declaring a new operation.",
+};
+
+/// The macro body uses an operation that is not deterministic.
+///
+/// Expansion must be a pure function of the source, the target, `cfg`,
+/// `config`, and the declared `source` reads. A clock, thread, terminal,
+/// process, or environment read would make two builds of the same program
+/// produce different code.
+pub const E2309: ErrorCode = ErrorCode {
+    code: "E2309",
+    title: "nondeterministic operation in a macro body",
+    explanation: "\
+A macro definition must expand to a pure function: the same source, target, `cfg`, `config`, and
+declared reads must produce the same tokens. Reading the clock, a thread
+identifier, the terminal, the process environment, or a random source would
+break that promise and make a build depend on when and where it ran.\n\nUse the `config` and `env` helpers, which read declared values and become part of
+the expansion fingerprint, or pass the value in as a macro argument. A macro that
+needs the time is a run-time feature, not a compile-time one.",
+};
+
+/// The invocation's position does not match the macro's mode.
+///
+/// A macro's mode comes from its return type: `Outcome<Expr>` produces an
+/// expression, `Outcome<Item>` an item, and so on. The compiler compares it with
+/// the position of the call before running the macro, so a mismatch is a single
+/// diagnostic rather than a confusing parse error afterwards.
+pub const E2311: ErrorCode = ErrorCode {
+    code: "E2311",
+    title: "invocation position does not match the macro's mode",
+    explanation: "\
+The mode is read from the return type: `Outcome<Expr>` is an expression macro,
+`Outcome<Item>` an item macro, and `Outcome<Stmt>`, `Outcome<Ty>`, and
+`Outcome<Pat>` are the remaining modes. A call is only valid in the position its
+mode produces, and the check happens at the invocation before the macro runs, so
+the macro never executes with an output it cannot place.\n\nMove the call to a position the mode supports, or change the return type to the
+mode the call site needs. The diagnostic names both positions.",
+};
+
+/// The typed input does not parse, or tokens remain after it.
+///
+/// When a macro's parameter has a type that implements `MacroInput`, the compiler
+/// parses the argument tokens through that type's implementation, using the real
+/// parser. A failure, or tokens left over after a successful parse, is reported
+/// at the invocation.
+pub const E2312: ErrorCode = ErrorCode {
+    code: "E2312",
+    title: "typed macro input does not parse",
+    explanation: "\
+A macro can declare the shape it accepts by giving its parameter a type that
+implements `MacroInput`. The compiler then parses the invocation's tokens with
+the language's own parser rather than making the macro re-match them, and it
+requires the whole argument group to be consumed: leftover tokens mean the
+invocation means more than the macro understood.\n\nFix the invocation to match the declared input, or extend the input type to
+accept the shape. The diagnostic carries the parser's expectation at the first
+token that did not fit.",
+};
+
+/// A supermacro is used as a value, or `quote!` appears outside a macro body.
+///
+/// A macro definition is callable only by expansion: it has no run-time body to
+/// call, no function pointer, and no value. The same rule keeps `quote!` inside
+/// macro bodies, where the tokens it builds belong to the expansion.
+pub const E2314: ErrorCode = ErrorCode {
+    code: "E2314",
+    title: "supermacro used as a value",
+    explanation: "\
+A `@supermacro` definition is a compiler-time object: it is compiled to MIR so
+the compiler can execute it during expansion, but it is never part of the
+program. Referring to it as a value, storing it, or taking a function pointer
+from it would require a run-time body that does not exist. The check runs at the
+invocation, before the call is lowered.\n\nInvoke it with `name!(...)`, `@name(...)`, or `@derive(name)`. The same code also
+reports `quote!` outside a macro body, because the template it builds is only
+meaningful while an expansion is running, and a `*str` hole inside `quote!`,
+because an implicit identifier from text is exactly the capture hole the design
+closes.",
+};
+
+/// Recursive expansion with the same macro and input.
+///
+/// A macro that expands into a call to itself with the same tokens would never
+/// terminate. The compiler detects it on the syntactic ancestor chain before any
+/// query runs, which is why it is reported separately from a cycle that crosses
+/// queries (`E2360`).
+pub const E2315: ErrorCode = ErrorCode {
+    code: "E2315",
+    title: "recursive expansion with the same input",
+    explanation: "\
+A macro whose output calls itself with the same tokens is a non-terminating
+expansion: each copy produces the next one. The compiler compares the definition
+and the argument fingerprint of every call with its ancestors inside the current
+expansion, and reports the repetition before any new query starts.\n\nMake the recursive call consume part of its input, so a call like `name!(rest)`
+shrinks the argument fingerprint, or restructure the macro to iterate with a loop. A cycle that crosses
+queries — two definitions, two items, or a query that needs the running
+expansion — is reported as E2360 instead.",
+};
+
+/// The invocation form does not match the form the macro declares.
+///
+/// There are three surfaces: `name!(...)`, `@name(...)` on an item, and
+/// `@derive(name)`. A macro declares one form, and a call through another is
+/// rejected at the invocation with both forms named.
+pub const E2316: ErrorCode = ErrorCode {
+    code: "E2316",
+    title: "invocation form mismatch",
+    explanation: "\
+A macro declares how it is invoked. A bang macro is called as `name!(...)`, an
+attribute macro as `@name(...)` on an item, and a derive as `@derive(name)` in a
+derive group. The three forms build different inputs — raw tokens, an annotated
+item, or an item with helper attributes — so calling a macro through another
+form would hand it data it never declared.\n\nUse the form the definition declares, or change the definition's `form = ...`
+argument. The diagnostic names the declared form and the form written at the
+invocation.",
+};
+
+/// An attribute or derive is applied to a target it does not support.
+///
+/// A custom attribute annotates an item, because the pass that runs it works on
+/// items; a derive applies to a struct, enum, or union, because it generates
+/// implementations for a type. A field, variant, parameter, statement,
+/// expression, or macro definition cannot carry either.
+pub const E2317: ErrorCode = ErrorCode {
+    code: "E2317",
+    title: "attribute or derive on an unsupported target",
+    explanation: "\
+An attribute macro replaces the item it annotates, and a derive appends
+implementations after the type it names. Both need an item the compiler can
+place: a field, a variant, a parameter, a statement, an expression, or a macro
+definition is not one, and a derive needs a struct, enum, or union because only a
+type can receive an implementation. The check runs at the invocation, so the macro
+never executes on a target it cannot replace or extend.\n\nMove the annotation to the item that declares the field or the type, or use
+`@derive(Name)` on the type that owns them. Helper attributes
+are the mechanism for member-level metadata; see E2319.",
+};
+
+/// More than one custom expanding attribute annotates one item.
+///
+/// An item has one slot for the attribute pass: the custom attribute is applied
+/// to the item, and its output is the item the next stage sees. Two of them
+/// would each expect to be the only one that owns the target.
+pub const E2318: ErrorCode = ErrorCode {
+    code: "E2318",
+    title: "more than one custom attribute on one item",
+    explanation: "\
+An item carries exactly one custom expanding attribute. That attribute owns the
+target: its output replaces the item, and the derive group and the inert
+attributes then apply to the result. The check runs at the invocation, before
+any macro executes. A second expanding attribute would need its
+own replacement, and there is no defined order in which two replacements compose.\n\nCombine the two behaviors into one macro, or move one of them to a derive: a
+`@derive(A, B)` group appends instead of replacing, and it composes.",
+};
+
+/// A helper attribute is written where its declaration does not cover it.
+///
+/// A helper declared as `helper(skip, rename)` belongs on a member — a field or a
+/// variant. A helper declared as `helper(@rename_all)` belongs on the annotated
+/// item. Writing one in the other position would put metadata where the macro
+/// does not read it.
+pub const E2319: ErrorCode = ErrorCode {
+    code: "E2319",
+    title: "helper attribute in the wrong position",
+    explanation: "\
+A helper attribute is declared for a position: `helper(skip, rename)` claims
+those names on the target's fields and variants, while `helper(@rename_all)`
+claims them on the annotated item itself. The pass removes and exposes a helper
+only where its declaration covers it, so a helper written in the other position
+would silently do nothing.\n\nWrite the helper on the position its declaration names, or change the
+declaration to claim the other position. The diagnostic shows the declaration
+that owns the name.",
+};
+
+/// The macro panicked during expansion.
+///
+/// A panic in a macro body is a diagnostic, not a compiler crash: the VM stops
+/// the expansion, reports the panic message and the macro frames that led to it,
+/// and the compilation continues with a failed expansion.
+pub const E2320: ErrorCode = ErrorCode {
+    code: "E2320",
+    title: "the macro panicked",
+    explanation: "\
+A macro body is ordinary Seal code, so a panic inside it is a panic inside the
+compiler's interpreter during execution. The VM catches it, reports the panic value with the
+frames that led to it — each with the macro source span — and treats the
+expansion as failed. The compiler itself does not unwind, and the rest of the
+crate is still checked.\n\nHandle the error in the macro and return `Outcome::fail` with a diagnostic, so
+the user sees a message about the invocation instead of a panic. If the panic
+comes from code the macro called, that code is the place to fix.",
+};
+
+/// The step budget was exhausted during expansion.
+///
+/// Steps are the interpreter's unit of work. The default is ten million per
+/// expansion chain and the language ceiling is one hundred million; a macro can
+/// raise its budget up to the ceiling with `budget(steps = ...)`.
+pub const E2321: ErrorCode = ErrorCode {
+    code: "E2321",
+    title: "step budget exhausted",
+    explanation: "\
+During execution, every operation the macro body performs costs steps: a statement, a call, a
+field access, a comparison. The budget bounds the work one expansion chain may
+do, so a mistake in a macro cannot turn a build into an unbounded computation.
+The default is generous for real macros; reaching it usually means a loop whose
+termination condition is wrong.\n\nInspect the macro for a loop that does not make progress, or raise the budget
+with `@supermacro(budget(steps = ...))` up to the language ceiling. The
+capability does not change the host's own limits.",
+};
+
+/// The heap budget was exhausted during expansion.
+///
+/// Each expansion chain has a heap budget for the values it builds. The default is
+/// 256 MiB and the ceiling is 1 GiB; the arena refuses an allocation that would
+/// exceed the chain's budget instead of exhausting the compiler process.
+pub const E2322: ErrorCode = ErrorCode {
+    code: "E2322",
+    title: "heap budget exhausted",
+    explanation: "\
+During execution, a macro runs inside a bounded arena: `Box`, `Vec`, `String`, and any allocator
+built on the four allocator symbols allocate from it, and the chain that asked
+for the expansion is charged for what it holds. The default budget is 256 MiB
+per chain and the ceiling is 1 GiB, raised with `budget(heap_bytes = ...)`.\n\nBuilding a large intermediate value — a token stream for every field, a map for
+every name — is the usual cause. Process the input incrementally, or raise the
+budget if the macro genuinely needs the space. This code is about the logical
+charge of one chain; a machine that cannot provide the memory at all is E2335.",
+};
+
+/// The VM call depth was exhausted during expansion.
+///
+/// The interpreter bounds the number of active frames, so a recursive macro
+/// helper cannot exhaust the compiler's own stack. The limit is part of the
+/// language, not of the machine.
+pub const E2323: ErrorCode = ErrorCode {
+    code: "E2323",
+    title: "VM call depth exhausted",
+    explanation: "\
+During execution, calls in a macro body run on the compiler's interpreter, which bounds how many
+frames can be active at once. The limit exists so recursion inside a macro
+becomes a diagnostic instead of a stack overflow in the compiler process, and it
+is the same on every machine.\n\nRewrite the recursion as a loop over an explicit `Vec` work list. Recursion whose
+input shrinks is still bounded by the same limit, so a large input may need the
+iterative form even when the recursion terminates.",
+};
+
+/// The emitted-token budget was exhausted during expansion.
+///
+/// One expansion chain may emit at most one million tokens. The limit bounds the
+/// amount of code a macro can generate, so a mistake in a repetition cannot
+/// produce an unbounded program.
+pub const E2324: ErrorCode = ErrorCode {
+    code: "E2324",
+    title: "emitted-token budget exhausted",
+    explanation: "\
+During execution, the tokens an expansion produces are parsed and lowered like source code, so
+producing them costs time and memory. A chain may emit one million tokens; the
+limit is checked before the tokens are added, so the expansion stops with a
+diagnostic instead of producing a partial program.\n\nCheck the repetition that produces the tokens: a nested `#(...)*` over the wrong
+collection, or a quote template repeated per token instead of per field, is the
+usual cause. Reduce what the macro emits, not the budget; the limit is a
+language constant with no attribute to raise it.",
+};
+
+/// The host-call budget was exhausted during expansion.
+///
+/// Calls into the compiler's token, span, syntax, and query operations are
+/// counted. The limit is one million per expansion chain, which is far above a
+/// real macro's needs and low enough that a loop calling into the host cannot run
+/// forever.
+pub const E2325: ErrorCode = ErrorCode {
+    code: "E2325",
+    title: "host-call budget exhausted",
+    explanation: "\
+During execution, every operation that crosses from the macro into the compiler — reading a token,
+asking for a layout, recording a diagnostic — is a host call, and the chain pays
+for each one. The budget exists because those calls are where a macro can
+multiply work: a loop that asks the host for one token at a time can be far more
+expensive than the same loop over a local stream.\n\nBatch the accesses: read the `TokenStream` once, index it locally, and query the
+compiler for the facts you need instead of per token. One million calls per chain
+is the language limit.",
+};
+
+/// The nested-expansion limit, the per-chain expansion count, or the watchdog.
+///
+/// A chain of expansions is bounded in depth and in size: 128 nested levels and
+/// 4 096 expansions per chain. The same code also reports the CI watchdog, which
+/// is a tool guard on wall-clock time, not a language rule.
+pub const E2326: ErrorCode = ErrorCode {
+    code: "E2326",
+    title: "expansion chain limit exceeded",
+    explanation: "\
+During execution, a chain of expansions is bounded in two dimensions: nesting depth (128) and the
+number of expansions in one chain (4 096). Both limits are per chain, so a macro
+cannot avoid them by spreading work across siblings, and both are language
+constants that do not depend on the machine.\n\nThe same code reports the CI watchdog: a build that exceeds the configured wall
+clock is aborted with this diagnostic, with a note that the guard is a tool
+limit rather than a language rule, and that the same program may compile on a
+faster machine. A direct self-expansion with the same input is `E2315`; reduce
+the chain, or reduce the work per expansion.",
+};
+
+/// A handle from a finished expansion was used.
+///
+/// Handles name objects inside one invocation: tokens, streams, syntax nodes,
+/// declarations. They are valid only while that invocation runs, and the table is
+/// dropped when it finishes, so a handle cannot silently refer to another
+/// expansion's object.
+pub const E2327: ErrorCode = ErrorCode {
+    code: "E2327",
+    title: "handle used after its expansion finished",
+    explanation: "\
+Tokens, streams, syntax nodes, and declarations cross the host boundary as
+handles into a per-invocation table. The table is part of the invocation: when
+the macro returns, its handles stop being meaningful, and a later expansion that
+reused the number would otherwise read an unrelated object. The kernel checks
+the generation stored with each slot and reports a stale handle instead.\n\nKeep handles local to the invocation that received them. A value that must
+outlive the invocation is tokens, not a handle: return `TokenStream` values in
+the expansion's output, which the driver copies before the table is dropped.",
+};
+
+/// A handle is invalid, an operation is unknown, or a grant was forged.
+///
+/// The kernel validates every handle index, every operation name and arity, and
+/// the grant that authorizes a capability. A failure here means the boundary was
+/// crossed with a value the compiler did not produce.
+pub const E2328: ErrorCode = ErrorCode {
+    code: "E2328",
+    title: "invalid handle, operation, or grant",
+    explanation: "\
+The host boundary is a checked interface, not a loose collection of pointers.
+Every handle is an index into a table the compiler owns, every operation has a
+name, an arity, and argument kinds the compiler knows, and every capability is
+backed by a grant the invocation received. A value that does not fit one of those
+shapes is rejected at the boundary.\n\nPass only handles the API returned to you, call only declared operations, and do
+not construct grants yourself; a `Span` or a `TokenStream` from the API is a
+handle, a number you made up is not. This code is the kernel's defense in depth: a
+normal macro should never be able to produce it.",
+};
+
+/// The macro performed an operation the interpreter does not support.
+///
+/// The VM is a deterministic interpreter, not a native process. An invalid
+/// memory access, an unsupported intrinsic, or a broken internal invariant is a
+/// runtime-checked fault with a backtrace; it is never undefined behavior.
+pub const E2329: ErrorCode = ErrorCode {
+    code: "E2329",
+    title: "VM fault",
+    explanation: "\
+During execution, pointers inside a macro are handles into the VM's arena, and every dereference,
+slice, and write is checked against the region's bounds, alignment, and
+liveness. An access that would be undefined behavior in a native program is
+instead a fault with the frame that performed it, so a buggy macro cannot corrupt
+the compiler.\n\nIf the fault is an out-of-bounds `Vec` index or a use-after-free access, fix the
+macro. If the
+message says an operation is unsupported, it is a gap in the interpreter and
+should be reported with the backtrace; the compiler never skips an operation
+silently.",
+};
+
+/// The emitted tokens do not parse in the invocation's grammar.
+///
+/// The driver parses an expansion's output with the same parser that reads source
+/// code, in the grammar of the macro's mode. A failure is reported at the token
+/// that broke the grammar, with the parser's own expectation.
+pub const E2330: ErrorCode = ErrorCode {
+    code: "E2330",
+    title: "emitted tokens do not parse",
+    explanation: "\
+During emission, an expansion produces tokens, not an abstract syntax tree: after the macro
+returns, the driver parses them exactly as it would parse source code, in the
+grammar of the macro's mode (`Expr`, `Item`, `Stmt`, `Ty`, or `Pat`). Emitting a
+statement where an expression is required, or a half-written item, fails here
+rather than becoming a malformed tree.\n\nCheck what `quote!` produced and what the splices contain. Building a fragment by
+concatenating strings is the usual source of a stray comma or an unbalanced
+delimiter; the parser's diagnostic points at the token that did not fit.",
+};
+
+/// The expansion emits a declaration the position forbids.
+///
+/// A macro may generate items, implementations, and macros inside the invoking
+/// module, but not a module declaration, another `@supermacro` definition, or an
+/// implementation outside the declaring package. Each would change a structure
+/// the compiler builds before expansion.
+pub const E2331: ErrorCode = ErrorCode {
+    code: "E2331",
+    title: "expansion emits a forbidden declaration",
+    explanation: "\
+During emission, the module tree, the macro table, and the set of implementable
+types are already built, before bodies are lowered, so a generated declaration that would change one of
+them cannot be placed. Three cases are rejected: a generated `module`, because
+the module tree has no id for it; a generated `@supermacro`, because the
+definition pass has already run; and an `impl` outside the declaring package,
+because coherence is not global.\n\nGenerate items, implementations of types in this package, and ordinary macros
+inside the invoking module. Declare the module in source and generate its items
+from the call.",
+};
+
+/// A generated top-level name duplicates another name.
+///
+/// The expansion's declarations are committed to the invoking module, where they
+/// meet the source items and the declarations of other expansions. A duplicate
+/// would make one definition shadow the other depending on order, so it is
+/// reported at the token that produced the name.
+pub const E2332: ErrorCode = ErrorCode {
+    code: "E2332",
+    title: "generated name duplicates another name",
+    explanation: "\
+During emission, generated items are ordinary items once committed: they join their module's
+namespace next to the source items and the items other expansions produced. Two
+definitions with one name in one namespace would make the meaning depend on
+which was committed first, so the compiler rejects the duplicate and points at
+the token that produced it.\n\nMake the name unique, derive it from a capture with `#name` so each invocation
+produces its own name, or let hygiene hide it: a name written literally in a template is
+private to the expansion and cannot collide with the caller's items.",
+};
+
+/// A generated public name is not caller-visible.
+///
+/// A name introduced literally by a template belongs to the expansion's scopes,
+/// so code outside the macro cannot spell it. A `public` or `internal` generated
+/// declaration with such a name is unreachable from its own module.
+pub const E2333: ErrorCode = ErrorCode {
+    code: "E2333",
+    title: "a generated public name is not caller-visible",
+    explanation: "\
+During emission, hygiene cuts both ways: a name written literally in a `quote!` template carries
+the macro's definition scopes and an introduction scope, so it is invisible
+alongside the call. That is what keeps generated helpers private. But an item
+declared `public` or `internal` is meant to be reached from outside, and a
+hygienic name defeats its own visibility.\n\nBuild the name from a capture (`#name`) or with the caller's context, so the
+declaration can be spelled where it is visible, or make the declaration private
+to the expansion.",
+};
+
+/// A derive group has no unique target after the attribute pass.
+///
+/// Each derive in a group binds to the item it was written on, identified by the
+/// item's span. If the custom attribute removed the item, rebuilt it from parts,
+/// or emitted it twice, no single target carries every derive, and the compiler
+/// reports the group instead of silently skipping a derive.
+pub const E2334: ErrorCode = ErrorCode {
+    code: "E2334",
+    title: "derive group has no unique target",
+    explanation: "\
+During emission, a derive group applies to the item after the custom attribute has run. Each
+derive binds to that item by its span, so the group survives an attribute that
+edited the item in place. It does not survive an attribute that removed the
+item, rebuilt it from parts (a new span), or emitted it twice: there is then no
+single target every derive belongs to, and quietly dropping one would hide the
+mistake.\n\nKeep the target's identity stable: re-emit it once (`Decl` printing is
+byte-identical), unchanged except for what the attribute was asked to do. If the attribute must remove the item, remove the
+derive group with it instead of leaving derives behind.",
+};
+
+/// The compiler could not provide the physical memory for an expansion.
+///
+/// This is a tool guard, not a language rule. The macro asked for a logical heap
+/// its budget allows; the machine, under the current concurrency, could not
+/// provide that much memory even for one chain.
+pub const E2335: ErrorCode = ErrorCode {
+    code: "E2335",
+    title: "the compiler could not provide memory for an expansion",
+    explanation: "\
+Heap accounting separates three quantities: the logical charge of one chain,
+the physical memory of the compiler process, and the bytes retained by cached
+expansions. The language bounds the first (E2322). This code reports the
+environment: even a single chain could not be given the memory its declared
+budget allows, because the machine or its limit does not have it.\n\nThis is a tool guard, not a language rule: the same program is accepted on a
+machine with enough memory, and the diagnostic says so. Free memory, reduce the
+compiler's concurrency, or raise `M_phys`. It is never reported as
+E2322, which means the macro asked for more than the language allows.",
+};
+
+/// A syntax context was used after its session ended.
+///
+/// A context is interned in the session that created it: the scopes, the marks,
+/// and the definition sites live in one compilation. A context that outlives its
+/// session would point into a table that no longer exists.
+pub const E2340: ErrorCode = ErrorCode {
+    code: "E2340",
+    title: "syntax context used after its session ended",
+    explanation: "\
+Hygiene needs a table: a context is an interned set of scopes, and the scopes
+refer to definition sites, marks, and source files of one compilation. A context
+that outlives the session that created it names entries that no longer exist, so
+the resolver checks the session and refuses it instead of resolving to whatever
+reused the index.\n\nCreate contexts with the current session's `Hygiene` table, and rebuild anything
+cached across sessions. Expansion records, virtual documents, and IDE data keep
+the textual meaning, not a live context handle.",
+};
+
+/// Two bindings are equally good candidates for one reference.
+///
+/// Resolution keeps the bindings whose introduction scopes are a subset of the
+/// reference's scopes and takes the maximal ones. A single maximal binding wins;
+/// two bindings with equal scopes shadow by rib order; two maximal but
+/// incomparable bindings are ambiguous.
+pub const E2341: ErrorCode = ErrorCode {
+    code: "E2341",
+    title: "ambiguous reference between two bindings",
+    explanation: "\
+In hygiene, a name resolves against the scopes a reference can see. When more than one
+binding matches, the compiler keeps the maximal ones — the bindings whose scopes
+contain every other candidate's — and uses the innermost. Two candidates with the
+same scopes are ordinary shadowing: the later binding in the same rib wins. Two
+maximal candidates whose scope sets are incomparable are genuinely ambiguous,
+because neither is more specific.\n\nImport or qualify one of them (`use ... as ...`), or rename one binding. The diagnostic lists both
+declarations and the reference that could not choose between them.",
+};
+
+/// The invoking package's policy denies a capability the macro declares.
+///
+/// A macro declares the capabilities it uses, and the invoking package decides
+/// what it grants. Registry dependencies are denied by default; a workspace
+/// package grants what its `[macro-policy]` allows.
+pub const E2350: ErrorCode = ErrorCode {
+    code: "E2350",
+    title: "capability denied by package policy",
+    explanation: "\
+Capabilities are declared by the macro and granted by the package that invokes
+it. The default is least authority: a workspace package grants the declared
+capabilities it lists, and a registry dependency is denied unless the workspace
+opts in. A denial stops the invocation before the VM runs, so a denied macro
+performs no work.\n\nGrant the capability in the invoking package's `[macro-policy]`, or stop using
+the macro that needs it. The diagnostic names the capability and the policy line
+that denied it, and `seal macros audit` shows the whole surface.",
+};
+
+/// The kernel denied a capability at dispatch.
+///
+/// Every host call re-checks the grant against the current policy, so an
+/// expansion cached under an earlier policy cannot keep an authority the package
+/// has since removed. This is the second of the two capability checks.
+pub const E2351: ErrorCode = ErrorCode {
+    code: "E2351",
+    title: "capability denied at dispatch",
+    explanation: "\
+The kernel checks capabilities twice: when the definition is compiled, so a missing
+declaration is a definition error, and again when a host operation is dispatched,
+so a cached expansion cannot outlive a policy change. A denial here means the
+grant the invocation received does not cover the operation it is calling.\n\nGrant the capability in `[macro-policy]`, or remove the call. Reaching this code
+from a macro that declares the capability correctly is an inconsistency in the
+policy the compiler applied and should be reported with the invocation.",
+};
+
+/// A query would need the expansion that is currently running.
+///
+/// Cycle detection is a path over the whole query graph, not a check over a pair:
+/// the compiler carries the ancestor chain with the query and, before it blocks
+/// on another worker, checks the wait-for graph. A cycle is reported with the
+/// full path, never answered partially.
+pub const E2360: ErrorCode = ErrorCode {
+    code: "E2360",
+    title: "expansion cycle across queries",
+    explanation: "\
+An expansion can ask the compiler a question whose answer needs another
+expansion, and that expansion can ask a question whose answer needs the first.
+The compiler records the chain of expansions a query depends on and, when a
+query would need an expansion already running — in this chain or in another
+worker it is waiting for — reports the cycle with the full path.\n\nNo partial answer is produced: the expansion that closes the cycle fails and the
+others report their own result. Break the cycle by removing the dependency
+between the two items, or by passing the information as an argument instead of
+asking the compiler for it. A direct self-expansion with the same input is
+`E2315`; this code covers every cycle that crosses a query.",
+};
+
+/// A query needs a phase that has not run yet.
+///
+/// Expansion runs during lowering, before type checking, MIR, and later phases.
+/// A macro that asks for a fact those phases produce cannot be answered at that
+/// point, and the compiler says so instead of returning a placeholder.
+pub const E2361: ErrorCode = ErrorCode {
+    code: "E2361",
+    title: "query needs a phase that has not run",
+    explanation: "\
+A macro expands while the package is being lowered, so declarations, signatures,
+and aggregates exist, but anything later — inferred expression types, MIR,
+layouts that depend on monomorphization, borrow information — does not yet. A
+query for such a fact has no answer at expansion time.\n\nRestructure the macro to ask for facts that exist at its phase — `fields_of`
+and `layout_of` are available, inferred expression types are not — or move the
+work to a part of the program that runs later. If the query is for something the
+design says expansion can see, the phase order is wrong and should be reported
+with the query name.",
+};
+
+/// A query's target does not exist or is ambiguous.
+///
+/// The query names a definition the macro received or a path it wrote. A target
+/// that was removed, renamed, or resolves to more than one definition cannot
+/// answer, and the diagnostic lists the candidates when there are several.
+pub const E2362: ErrorCode = ErrorCode {
+    code: "E2362",
+    title: "query target does not exist or is ambiguous",
+    explanation: "\
+A semantic query answers about a definition or a path: its type, its layout, its
+fields, its methods, whether a type implements a trait. The target must name one
+definition the current package can see. When it names none — removed, renamed, or
+never there — or more than one — a path a glob import made ambiguous — there is
+no single answer.\n\nPass the `Def` handle the API gave you instead of reconstructing a path, or
+qualify the path so it names one definition. The diagnostic lists the candidates
+it found when the target is ambiguous.",
+};
+
 /// Every registered code, in allocation order.
 pub static ALL: &[ErrorCode] = &[
     E0001, E0002, E0003, E0004, E0005, E0006, E0007, E0008, E0009, E0010, E0011, E0012, E0013,
@@ -5943,31 +6653,34 @@ pub static ALL: &[ErrorCode] = &[
     E2098, E2099, E2100, E2101, E2102, E2103, E2104, E2105, E2106, E2107, E2108, E2109, E2110,
     E2111, E2112, E2114, E2115, E2116, E2117, E2118, E2119, E2120, E2121, E2122, E2123, E2200,
     E2201, E2202, E2203, E2204, E2205, E2206, E2207, E2208, E2209, E2210, E2220, E2221, E2222,
-    E2223, E2224, E2225, E2226, E2228, E2240, E2241, E2242, E2243, E3001, E3002, E3003, E3004,
-    E3005, E3006, E3007, E3008, E3009, E3010, E3011, E3012, E3013, E3014, E3015, E3016, E3017,
-    E3018, E3019, E3020, E3021, E3022, E3023, E3024, E3025, E3026, E3027, E3028, E3029, E3030,
-    E3031, E3032, E3033, E3034, E3035, E3036, E3037, E3038, E3039, E3040, E3041, E3042, E3043,
-    E3044, E3045, E3046, E3047, E3048, E3049, E3050, E3051, E3052, E3053, E3054, E3055, E3056,
-    E3057, E3058, E3059, E3060, E3062, E3063, E3064, E3065, E3066, E3067, E3068, E3069, E3070,
-    E3071, E3072, E3073, E3074, E3075, E3076, E3077, E3078, E3080, E3081, E3082, E3083, E3084,
-    E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097,
-    E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110,
-    E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
-    E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136,
-    E3137, E3138, E3139, E3140, E3141, E3142, E3143, E4001, E4002, E4003, E4004, E4005, E4006,
-    E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019,
-    E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033,
-    E4034, E4035, E4036, E4037, E4038, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008,
-    E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003, E6004, E6005,
-    E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004,
-    E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022,
-    E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035,
-    E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060,
-    E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089,
-    E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102,
-    E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122,
-    E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135,
-    E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E2223, E2224, E2225, E2226, E2228, E2240, E2241, E2242, E2243, E2300, E2301, E2302, E2303,
+    E2307, E2308, E2309, E2311, E2312, E2314, E2315, E2316, E2317, E2318, E2319, E2320, E2321,
+    E2322, E2323, E2324, E2325, E2326, E2327, E2328, E2329, E2330, E2331, E2332, E2333, E2334,
+    E2335, E2340, E2341, E2350, E2351, E2360, E2361, E2362, E3001, E3002, E3003, E3004, E3005,
+    E3006, E3007, E3008, E3009, E3010, E3011, E3012, E3013, E3014, E3015, E3016, E3017, E3018,
+    E3019, E3020, E3021, E3022, E3023, E3024, E3025, E3026, E3027, E3028, E3029, E3030, E3031,
+    E3032, E3033, E3034, E3035, E3036, E3037, E3038, E3039, E3040, E3041, E3042, E3043, E3044,
+    E3045, E3046, E3047, E3048, E3049, E3050, E3051, E3052, E3053, E3054, E3055, E3056, E3057,
+    E3058, E3059, E3060, E3062, E3063, E3064, E3065, E3066, E3067, E3068, E3069, E3070, E3071,
+    E3072, E3073, E3074, E3075, E3076, E3077, E3078, E3080, E3081, E3082, E3083, E3084, E3085,
+    E3086, E3087, E3088, E3089, E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097, E3098,
+    E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110, E3111,
+    E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123, E3124,
+    E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136, E3137,
+    E3138, E3139, E3140, E3141, E3142, E3143, E4001, E4002, E4003, E4004, E4005, E4006, E4007,
+    E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020,
+    E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034,
+    E4035, E4036, E4037, E4038, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009,
+    E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003, E6004, E6005, E7001,
+    E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004, E8005,
+    E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023,
+    E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036,
+    E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061,
+    E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090,
+    E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103,
+    E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123,
+    E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136,
+    E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -6421,7 +7134,11 @@ mod tests {
                 "E2119", "E2120", "E2121", "E2122", "E2123", "E2200", "E2201", "E2202", "E2203",
                 "E2204", "E2205", "E2206", "E2207", "E2208", "E2209", "E2210", "E2220", "E2221",
                 "E2222", "E2223", "E2224", "E2225", "E2226", "E2228", "E2240", "E2241", "E2242",
-                "E2243",
+                "E2243", "E2300", "E2301", "E2302", "E2303", "E2307", "E2308", "E2309", "E2311",
+                "E2312", "E2314", "E2315", "E2316", "E2317", "E2318", "E2319", "E2320", "E2321",
+                "E2322", "E2323", "E2324", "E2325", "E2326", "E2327", "E2328", "E2329", "E2330",
+                "E2331", "E2332", "E2333", "E2334", "E2335", "E2340", "E2341", "E2350", "E2351",
+                "E2360", "E2361", "E2362",
             ]
         );
         // Module, API, and prelude codes are allocated in order. Codes are
@@ -6522,13 +7239,17 @@ mod tests {
 
 #[cfg(test)]
 mod explain {
-    use crate::{ALL, explain};
+    use crate::{ALL, explain, lookup};
 
     /// Every code the declarative macro surface can emit.
     const MACRO_CODES: &[&str] = &[
         "E1018", "E1019", "E1020", "E2200", "E2201", "E2202", "E2203", "E2204", "E2205", "E2206",
         "E2207", "E2208", "E2209", "E2210", "E2220", "E2221", "E2222", "E2223", "E2224", "E2225",
-        "E2226", "E2228", "E2240", "E2241", "E2242", "E2243",
+        "E2226", "E2228", "E2240", "E2241", "E2242", "E2243", "E2300", "E2301", "E2302", "E2303",
+        "E2307", "E2308", "E2309", "E2311", "E2312", "E2314", "E2315", "E2316", "E2317", "E2318",
+        "E2319", "E2320", "E2321", "E2322", "E2323", "E2324", "E2325", "E2326", "E2327", "E2328",
+        "E2329", "E2330", "E2331", "E2332", "E2333", "E2334", "E2335", "E2340", "E2341", "E2350",
+        "E2351", "E2360", "E2361", "E2362",
     ];
 
     #[test]
@@ -6599,6 +7320,157 @@ mod explain {
             assert!(
                 e2.contains(code),
                 "{code} is registered inside the E2 range"
+            );
+        }
+    }
+
+    /// Codes the design leaves unassigned, so a future meaning gets a new one.
+    const RESERVED_SUPERMACRO_CODES: &[&str] = &["E2304", "E2305", "E2306", "E2310", "E2313"];
+
+    /// One stage word per code, as the design's table names it.
+    const SUPERMACRO_STAGES: &[(&str, &str)] = &[
+        ("E2300", "definition"),
+        ("E2301", "definition"),
+        ("E2302", "definition"),
+        ("E2303", "definition"),
+        ("E2307", "definition"),
+        ("E2308", "definition"),
+        ("E2309", "definition"),
+        ("E2311", "invocation"),
+        ("E2312", "invocation"),
+        ("E2314", "invocation"),
+        ("E2315", "expansion"),
+        ("E2316", "invocation"),
+        ("E2317", "invocation"),
+        ("E2318", "invocation"),
+        ("E2319", "attribute"),
+        ("E2320", "execution"),
+        ("E2321", "execution"),
+        ("E2322", "execution"),
+        ("E2323", "execution"),
+        ("E2324", "execution"),
+        ("E2325", "execution"),
+        ("E2326", "execution"),
+        ("E2327", "kernel"),
+        ("E2328", "kernel"),
+        ("E2329", "execution"),
+        ("E2330", "emission"),
+        ("E2331", "emission"),
+        ("E2332", "emission"),
+        ("E2333", "emission"),
+        ("E2334", "emission"),
+        ("E2335", "environment"),
+        ("E2340", "hygiene"),
+        ("E2341", "hygiene"),
+        ("E2350", "policy"),
+        ("E2351", "kernel"),
+        ("E2360", "query"),
+        ("E2361", "query"),
+        ("E2362", "query"),
+    ];
+
+    /// Every registered supermacro code, in allocation order.
+    fn supermacro_codes() -> Vec<&'static super::ErrorCode> {
+        ALL.iter()
+            .filter(|entry| entry.code().starts_with("E23"))
+            .collect()
+    }
+
+    #[test]
+    fn reserved_supermacro_codes_are_absent() {
+        for code in RESERVED_SUPERMACRO_CODES {
+            assert!(lookup(code).is_none(), "{code} must stay reserved");
+        }
+        for number in 2370..=2399 {
+            let code = format!("E{number}");
+            assert!(lookup(&code).is_none(), "{code} must stay reserved");
+        }
+    }
+
+    #[test]
+    fn every_supermacro_code_has_a_two_paragraph_explanation() {
+        let codes = supermacro_codes();
+        assert_eq!(codes.len(), 38, "the supermacro block assigns 38 codes");
+        for entry in codes {
+            let explanation = entry.explanation();
+            let paragraphs: Vec<&str> = explanation.trim_end().split("\n\n").collect();
+            assert!(
+                paragraphs.len() >= 2,
+                "{} explains both the cause and the fix",
+                entry.code()
+            );
+            assert!(
+                explanation.len() > 200,
+                "{} needs a real explanation, got {} characters",
+                entry.code(),
+                explanation.len()
+            );
+        }
+    }
+
+    #[test]
+    fn every_supermacro_code_names_its_stage() {
+        assert_eq!(SUPERMACRO_STAGES.len(), 38, "every code has one stage");
+        for (code, stage) in SUPERMACRO_STAGES {
+            let entry = lookup(code).unwrap_or_else(|| panic!("{code} is registered"));
+            assert!(
+                entry.explanation().to_lowercase().contains(stage),
+                "{code} must name its stage ({stage})"
+            );
+        }
+    }
+
+    #[test]
+    fn e2335_is_documented_as_a_tool_guard() {
+        let text = explain("E2335").expect("the code is registered");
+        assert!(text.contains("tool guard"), "{text}");
+        assert!(text.contains("not a language rule"), "{text}");
+        assert!(
+            text.contains("E2322"),
+            "the code contrasts itself with E2322"
+        );
+    }
+
+    #[test]
+    fn e2326_names_both_the_chain_limit_and_the_watchdog() {
+        let text = explain("E2326").expect("the code is registered");
+        assert!(text.contains("128"), "the nesting depth is named: {text}");
+        assert!(
+            text.contains("4 096"),
+            "the per-chain count is named: {text}"
+        );
+        assert!(text.contains("watchdog"), "the watchdog is named: {text}");
+    }
+
+    #[test]
+    fn e2316_title_is_form_mismatch() {
+        let entry = lookup("E2316").expect("the code is registered");
+        assert_eq!(entry.title(), "invocation form mismatch");
+        assert!(entry.explanation().contains("form"));
+    }
+
+    #[test]
+    fn explain_returns_the_long_form_for_every_supermacro_code() {
+        for entry in supermacro_codes() {
+            let text = explain(entry.code()).unwrap_or_else(|| panic!("{} exists", entry.code()));
+            assert!(
+                text.starts_with(&format!("{}: {}", entry.code(), entry.title())),
+                "{} renders its title first: {text}",
+                entry.code()
+            );
+            assert!(text.len() > entry.explanation().len());
+        }
+    }
+
+    #[test]
+    fn all_is_sorted_and_starts_with_e0001() {
+        assert_eq!(ALL[0].code(), "E0001");
+        for pair in ALL.windows(2) {
+            assert!(
+                pair[0].code() < pair[1].code(),
+                "{} must come before {}",
+                pair[0].code(),
+                pair[1].code()
             );
         }
     }
