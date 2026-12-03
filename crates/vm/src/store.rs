@@ -43,6 +43,13 @@ pub(crate) struct Slot {
     pub(crate) ty: seal_ty::TyId,
     /// The stored value, or `None` before the first write.
     pub(crate) value: Option<ConstValue>,
+    /// The paths a move took out of the value.
+    ///
+    /// The language lets a field of a value be moved out, and the value keeps
+    /// its type and its remaining fields. These are the drop flags that tell the
+    /// glue what is still there: a path under one of them is dead, and writing
+    /// the path again revives it.
+    pub(crate) moved: Vec<Vec<Step>>,
 }
 
 /// One cell of the address space.
@@ -77,7 +84,11 @@ impl Store {
 
     /// Adds a typed slot and returns its identifier.
     pub(crate) fn push(&mut self, ty: seal_ty::TyId, value: Option<ConstValue>) -> AllocId {
-        self.cells.push(Cell::Slot(Slot { ty, value }))
+        self.cells.push(Cell::Slot(Slot {
+            ty,
+            value,
+            moved: Vec::new(),
+        }))
     }
 
     /// Adds a heap region and returns the cell that names it.
@@ -137,6 +148,7 @@ impl Store {
         match self.cells.get_mut(id) {
             Some(Cell::Slot(slot)) => {
                 slot.value = Some(value);
+                slot.moved.clear();
                 Ok(())
             }
             _ => Err(FaultKind::InvalidPlace),
@@ -146,8 +158,36 @@ impl Store {
     /// Moves a slot's value out, leaving it uninitialized.
     pub(crate) fn take(&mut self, id: AllocId) -> Result<ConstValue, FaultKind> {
         match self.cells.get_mut(id) {
-            Some(Cell::Slot(slot)) => slot.value.take().ok_or(FaultKind::UninitializedPlace),
+            Some(Cell::Slot(slot)) => {
+                slot.moved.clear();
+                slot.value.take().ok_or(FaultKind::UninitializedPlace)
+            }
             _ => Err(FaultKind::InvalidPlace),
+        }
+    }
+
+    /// Records that a move took `path` out of a slot's value.
+    pub(crate) fn mark_moved(&mut self, id: AllocId, path: &[Step]) {
+        if let Some(Cell::Slot(slot)) = self.cells.get_mut(id) {
+            slot.moved.push(path.to_vec());
+        }
+    }
+
+    /// Returns whether a move took `path` out of a slot's value.
+    ///
+    /// A path is dead when it is a moved path or lives under one, because moving
+    /// a value moves everything inside it.
+    pub(crate) fn is_moved(&self, id: AllocId, path: &[Step]) -> bool {
+        match self.cells.get(id) {
+            Some(Cell::Slot(slot)) => slot.moved.iter().any(|moved| path.starts_with(moved)),
+            _ => false,
+        }
+    }
+
+    /// Revives a path a write re-initialized, and everything under it.
+    pub(crate) fn clear_moved(&mut self, id: AllocId, path: &[Step]) {
+        if let Some(Cell::Slot(slot)) = self.cells.get_mut(id) {
+            slot.moved.retain(|moved| !moved.starts_with(path));
         }
     }
 }

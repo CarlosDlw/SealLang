@@ -4,7 +4,7 @@ use seal_def::DefId;
 use seal_hir::Hir;
 use seal_interp::{AllocId, ConstValue, StepCounter};
 use seal_mir::{
-    BasicBlockId, Body, CallTarget, Constant, Operand, Rvalue, Statement, StatementKind,
+    BasicBlockId, Body, CallTarget, Constant, DropKind, Operand, Rvalue, Statement, StatementKind,
     TerminatorKind,
 };
 use seal_span::Span;
@@ -14,6 +14,7 @@ use seal_ty::{Instance, TyCtxt, TyId, TyKind, UintTy};
 use crate::error::{Backtrace, BudgetView, FaultKind, FrameInfo, PanicReport, VmError};
 use crate::limits::Limits;
 use crate::ops::{self, OpError};
+use crate::place::Resolved;
 use crate::store::{Store, shape};
 use crate::trace::{Trace, TraceEvent};
 
@@ -187,7 +188,7 @@ impl<'a> Machine<'a> {
     }
 
     /// Calls one instance and returns its value.
-    fn call(
+    pub(crate) fn call(
         &mut self,
         instance: Instance,
         args: &[ConstValue],
@@ -362,6 +363,51 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Returns the place a pointer names at a byte offset.
+    pub(crate) fn place_at(
+        &self,
+        target: AllocId,
+        offset: u64,
+        ty: TyId,
+        span: Span,
+    ) -> Result<Resolved, VmError> {
+        match self.store.heap_of(target) {
+            Some(base) => Ok(Resolved::Heap {
+                cell: target,
+                base,
+                offset,
+                ty,
+            }),
+            None => {
+                if offset != 0 {
+                    return Err(self.unsupported(
+                        "pointer into a frame slot with a nonzero byte offset",
+                        span,
+                    ));
+                }
+                Ok(Resolved::Slot {
+                    alloc: target,
+                    path: Vec::new(),
+                    ty,
+                })
+            }
+        }
+    }
+
+    /// Reads the first live element index of a partially consumed array.
+    fn element_index(&mut self, operand: &Operand, span: Span) -> Result<u64, VmError> {
+        match self.read_operand(operand, span)? {
+            ConstValue::Int { bits, .. } => Ok(bits as u64),
+            other => Err(self.fault(
+                FaultKind::ValueShape {
+                    operation: "drop of remaining elements",
+                    found: shape(&other),
+                },
+                span,
+            )),
+        }
+    }
+
     /// Builds the pointer value an allocator returns.
     fn pointer_value(
         &self,
@@ -389,7 +435,7 @@ impl<'a> Machine<'a> {
     }
 
     /// Returns the body of one instance, specialized when it has arguments.
-    fn body_for(&self, instance: Instance, span: Span) -> Result<Body, VmError> {
+    pub(crate) fn body_for(&self, instance: Instance, span: Span) -> Result<Body, VmError> {
         let body = self
             .mir
             .body_of(instance.def)
@@ -509,31 +555,45 @@ impl<'a> Machine<'a> {
                 let value = self.eval_rvalue(rvalue, statement.span)?;
                 self.write_resolved(&destination, value, statement.span)
             }
-            StatementKind::Drop { place, .. } => {
+            StatementKind::Drop { place, kind } => {
                 let resolved = self.resolve_place(place, statement.span)?;
-                let ty = resolved.ty();
-                if self.tcx.needs_drop(ty) {
-                    return Err(self.unsupported(
-                        "drop of a value with a destructor (destructors run starting S5)",
-                        statement.span,
-                    ));
+                // A scope drop may name a place that was already moved out; drop
+                // elaboration does not need the VM to distinguish it, so a dead
+                // place is a no-op rather than a fault.
+                if matches!(kind, DropKind::Scope) && !self.is_initialized(&resolved) {
+                    return Ok(());
                 }
-                // A dropless value leaves nothing to do: reading it proves the
-                // place exists, and the slot keeps its value for the frame.
-                self.read_resolved(&resolved, statement.span).map(|_| ())
+                self.drop_place(&resolved, statement.span)
             }
             StatementKind::Forget { place } => {
                 let resolved = self.resolve_place(place, statement.span)?;
                 self.take_resolved(&resolved, statement.span).map(|_| ())
             }
-            StatementKind::DropInPlace { .. } => Err(self.unsupported(
-                "drop in place (pointee drop glue runs starting S5)",
-                statement.span,
-            )),
-            StatementKind::DropRemaining { .. } => Err(self.unsupported(
-                "drop of remaining array elements (runs starting S5)",
-                statement.span,
-            )),
+            StatementKind::DropInPlace { pointer, ty } => {
+                let value = self.read_operand(pointer, statement.span)?;
+                let (target, offset) = self.pointer_arg(&value, statement.span)?;
+                let place = self.place_at(target, offset, *ty, statement.span)?;
+                self.drop_place(&place, statement.span)
+            }
+            StatementKind::DropRemaining { place, from } => {
+                let resolved = self.resolve_place(place, statement.span)?;
+                let start = self.element_index(from, statement.span)?;
+                let ty = resolved.ty();
+                let TyKind::Array { element, length } = self.kind(ty) else {
+                    return Err(self.fault(
+                        FaultKind::ValueShape {
+                            operation: "drop of remaining elements",
+                            found: "a value that is not an array",
+                        },
+                        statement.span,
+                    ));
+                };
+                for index in start..length {
+                    let child = self.element_place(&resolved, index, element, statement.span)?;
+                    self.drop_place(&child, statement.span)?;
+                }
+                self.take_resolved(&resolved, statement.span).map(|_| ())
+            }
         }
     }
 

@@ -39,6 +39,7 @@
 #![warn(missing_docs)]
 
 mod allocator;
+mod drop;
 mod equality;
 mod error;
 mod heap;

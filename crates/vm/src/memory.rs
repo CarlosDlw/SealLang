@@ -120,6 +120,28 @@ impl Machine<'_> {
         }
     }
 
+    /// Reads the discriminant of an enum stored at `offset` inside `base`.
+    ///
+    /// The tag sits at the start of the value and is read on its own, so reading
+    /// it never decodes a payload the caller may have just released.
+    pub(crate) fn load_tag(
+        &self,
+        base: HeapPointer,
+        offset: u64,
+        adt: seal_ty::AdtId,
+        args: seal_ty::SubstsId,
+        span: Span,
+    ) -> Result<seal_ty::VariantIdx, VmError> {
+        let layout = self
+            .layouts()
+            .enum_layout_with(adt, args)
+            .map_err(|error| self.layout_fault(error, span))?;
+        let bytes = self.read_bytes(base, offset, layout.tag.size(), span)?;
+        let tag = u64::try_from(read_integer(bytes)).unwrap_or(u64::MAX);
+        seal_ty::VariantIdx::from_u32(u32::try_from(tag).unwrap_or(u32::MAX))
+            .ok_or_else(|| self.fault(FaultKind::InvalidVariant { found: tag }, span))
+    }
+
     /// Writes `value`, which must have type `ty`, at `offset` inside `base`.
     pub(crate) fn store_bytes(
         &mut self,

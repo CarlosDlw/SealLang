@@ -9,11 +9,16 @@
 //! A dereference moves between the two. `*p` where `p` names a slot stays a path
 //! (the borrow checker proved the local is live); `*p` where `p` names a heap
 //! region becomes a byte offset, which is what makes `ptr.add(i)` expressible.
+//!
+//! The child constructors ([`Machine::field_place`] and its siblings) are the one
+//! place that knows how a projection moves through the two modes, so resolution
+//! and drop glue take the same path and cannot disagree about an offset.
 
+use seal_def::DefId;
 use seal_interp::{AllocId, ConstValue};
 use seal_mir::{Place, PlaceRoot, Projection};
 use seal_span::Span;
-use seal_ty::{TyId, TyKind};
+use seal_ty::{TyId, TyKind, VariantIdx};
 
 use crate::error::{FaultKind, VmError};
 use crate::heap::HeapPointer;
@@ -65,46 +70,35 @@ impl Resolved {
             Self::Heap { cell, offset, .. } => Some((*cell, *offset)),
         }
     }
-}
 
-/// The state of a resolution while projections are applied.
-enum State {
-    /// Inside a frame slot's typed tree.
-    Slot {
-        /// The slot the path starts at.
-        alloc: AllocId,
-        /// The path so far.
-        path: Vec<Step>,
-        /// The type at the end of the path.
-        ty: TyId,
-    },
-    /// Inside a heap region's bytes.
-    Heap {
-        /// The cell that names the region.
-        cell: AllocId,
-        /// The pointer to the region's first byte.
-        base: HeapPointer,
-        /// The byte offset so far.
-        offset: u64,
-        /// The type at the offset.
-        ty: TyId,
-    },
+    /// Returns the same place rooted at another slot.
+    ///
+    /// Drop glue uses it to give a value without an address one to borrow: the
+    /// destructor then runs against the copy, which is what its mutations mean
+    /// once the value is leaving.
+    pub(crate) fn rebased(&self, alloc: AllocId) -> Self {
+        Self::Slot {
+            alloc,
+            path: Vec::new(),
+            ty: self.ty(),
+        }
+    }
 }
 
 impl Machine<'_> {
     /// Resolves a place to its storage and type.
-    pub(crate) fn resolve_place(&mut self, place: &Place, span: Span) -> Result<Resolved, VmError> {
+    pub(crate) fn resolve_place(&self, place: &Place, span: Span) -> Result<Resolved, VmError> {
         let mut state = match place.root {
             PlaceRoot::Local(local) => {
                 let (alloc, ty) = self.local_cell(local, span)?;
                 match self.store.heap_of(alloc) {
-                    Some(base) => State::Heap {
+                    Some(base) => Resolved::Heap {
                         cell: alloc,
                         base,
                         offset: 0,
                         ty,
                     },
-                    None => State::Slot {
+                    None => Resolved::Slot {
                         alloc,
                         path: Vec::new(),
                         ty,
@@ -119,271 +113,64 @@ impl Machine<'_> {
             }
         };
         for projection in &place.projections {
-            state = self.project(state, projection, span)?;
+            state = self.project(&state, projection, span)?;
         }
-        Ok(match state {
-            State::Slot { alloc, path, ty } => Resolved::Slot { alloc, path, ty },
-            State::Heap {
-                cell,
-                base,
-                offset,
-                ty,
-            } => Resolved::Heap {
-                cell,
-                base,
-                offset,
-                ty,
-            },
-        })
+        Ok(state)
     }
 
-    /// Applies one projection to the current state.
+    /// Applies one projection to a resolved place.
     fn project(
-        &mut self,
-        state: State,
+        &self,
+        state: &Resolved,
         projection: &Projection,
         span: Span,
-    ) -> Result<State, VmError> {
-        match (state, projection) {
-            (
-                State::Slot {
-                    alloc,
-                    mut path,
-                    ty,
-                },
-                Projection::Field(field),
-            ) => {
+    ) -> Result<Resolved, VmError> {
+        let ty = state.ty();
+        match projection {
+            Projection::Field(field) => {
                 let (index, next) = projection::struct_field(self.tcx, ty, *field)
                     .ok_or_else(|| self.projection_fault("field", span))?;
-                path.push(Step::Field(index));
-                Ok(State::Slot {
-                    alloc,
-                    path,
-                    ty: next,
-                })
+                self.field_place(state, ty, index, next, span)
             }
-            (
-                State::Heap {
-                    cell,
-                    base,
-                    offset,
-                    ty,
-                },
-                Projection::Field(field),
-            ) => {
-                let TyKind::Adt { adt, args } = self.kind(ty) else {
-                    return Err(self.projection_fault("field", span));
-                };
-                let (index, next) = projection::struct_field(self.tcx, ty, *field)
-                    .ok_or_else(|| self.projection_fault("field", span))?;
-                let layouts = self
-                    .layouts()
-                    .field_layouts_with(adt, args)
-                    .map_err(|error| self.layout_fault(error, span))?;
-                let field_offset = layouts
-                    .get(index)
-                    .ok_or_else(|| self.projection_fault("field", span))?
-                    .offset;
-                Ok(State::Heap {
-                    cell,
-                    base,
-                    offset: offset + field_offset,
-                    ty: next,
-                })
-            }
-            (
-                State::Slot {
-                    alloc,
-                    mut path,
-                    ty,
-                },
-                Projection::VariantField { variant, field },
-            ) => {
+            Projection::VariantField { variant, field } => {
                 let (index, next) = projection::variant_field(self.tcx, ty, *variant, *field)
                     .ok_or_else(|| self.projection_fault("variant field", span))?;
-                path.push(Step::VariantField(*variant, index));
-                Ok(State::Slot {
-                    alloc,
-                    path,
-                    ty: next,
-                })
+                self.variant_field_place(state, ty, *variant, index, next, span)
             }
-            (
-                State::Heap {
-                    cell,
-                    base,
-                    offset,
-                    ty,
-                },
-                Projection::VariantField { variant, field },
-            ) => {
-                let TyKind::Adt { adt, args } = self.kind(ty) else {
-                    return Err(self.projection_fault("variant field", span));
-                };
-                let (index, next) = projection::variant_field(self.tcx, ty, *variant, *field)
-                    .ok_or_else(|| self.projection_fault("variant field", span))?;
-                let layout = self
-                    .layouts()
-                    .enum_layout_with(adt, args)
-                    .map_err(|error| self.layout_fault(error, span))?;
-                let variant_layout = layout
-                    .variants
-                    .get(variant.index() as usize)
-                    .ok_or_else(|| self.projection_fault("variant field", span))?;
-                let field_offset = variant_layout
-                    .fields
-                    .get(index)
-                    .ok_or_else(|| self.projection_fault("variant field", span))?
-                    .offset;
-                Ok(State::Heap {
-                    cell,
-                    base,
-                    offset: offset + field_offset,
-                    ty: next,
-                })
-            }
-            (
-                State::Slot {
-                    alloc,
-                    mut path,
-                    ty,
-                },
-                Projection::TupleField(index),
-            ) => {
+            Projection::TupleField(index) => {
                 let next = projection::tuple_element(self.tcx, ty, *index)
                     .ok_or_else(|| self.projection_fault("tuple field", span))?;
-                path.push(Step::TupleField(*index as usize));
-                Ok(State::Slot {
-                    alloc,
-                    path,
-                    ty: next,
-                })
+                self.tuple_field_place(state, ty, *index as usize, next, span)
             }
-            (
-                State::Heap {
-                    cell,
-                    base,
-                    offset,
-                    ty,
-                },
-                Projection::TupleField(index),
-            ) => {
-                let next = projection::tuple_element(self.tcx, ty, *index)
-                    .ok_or_else(|| self.projection_fault("tuple field", span))?;
-                let layouts = self
-                    .layouts()
-                    .tuple_field_layouts(ty)
-                    .map_err(|error| self.layout_fault(error, span))?;
-                let field_offset = layouts
-                    .get(*index as usize)
-                    .ok_or_else(|| self.projection_fault("tuple field", span))?
-                    .offset;
-                Ok(State::Heap {
-                    cell,
-                    base,
-                    offset: offset + field_offset,
-                    ty: next,
-                })
-            }
-            (
-                State::Slot {
-                    alloc,
-                    mut path,
-                    ty,
-                },
-                Projection::Index { local, constant },
-            ) => {
+            Projection::Index { local, constant } => {
                 let index = self.index_value(*local, *constant, span)?;
                 let Some(element) = projection::element_ty(self.tcx, ty) else {
                     return Err(self.projection_fault("index", span));
                 };
-                path.push(Step::Index(index));
-                Ok(State::Slot {
-                    alloc,
-                    path,
-                    ty: element,
-                })
+                self.element_place(state, index, element, span)
             }
-            (
-                State::Heap {
-                    cell,
-                    base,
-                    offset,
-                    ty,
-                },
-                Projection::Index { local, constant },
-            ) => {
-                let index = self.index_value(*local, *constant, span)?;
-                let Some(element) = projection::element_ty(self.tcx, ty) else {
-                    return Err(self.projection_fault("index", span));
-                };
-                let stride = self.size_of_ty(element, span)?;
-                let delta = index
-                    .checked_mul(stride)
-                    .ok_or_else(|| self.projection_fault("index", span))?;
-                Ok(State::Heap {
-                    cell,
-                    base,
-                    offset: offset + delta,
-                    ty: element,
-                })
-            }
-            (
-                State::Slot {
-                    alloc,
-                    mut path,
-                    ty,
-                },
-                Projection::UnionField(field),
-            ) => {
+            Projection::UnionField(field) => {
                 let next = projection::union_field(self.tcx, ty, *field)
                     .ok_or_else(|| self.projection_fault("union field", span))?;
-                path.push(Step::UnionField(*field));
-                Ok(State::Slot {
-                    alloc,
-                    path,
-                    ty: next,
-                })
+                self.union_field_place(state, *field, next)
             }
-            (
-                State::Heap {
-                    cell,
-                    base,
-                    offset,
-                    ty,
-                },
-                Projection::UnionField(field),
-            ) => {
-                let next = projection::union_field(self.tcx, ty, *field)
-                    .ok_or_else(|| self.projection_fault("union field", span))?;
-                Ok(State::Heap {
-                    cell,
-                    base,
-                    offset,
-                    ty: next,
-                })
-            }
-            (state, Projection::Deref | Projection::RawDeref) => {
-                let pointer = self.pointer_of(state, span)?;
-                let (target, target_offset, pointee) = pointer;
+            Projection::Deref | Projection::RawDeref => {
+                let (target, offset, pointee) = self.pointer_of(state, span)?;
                 match self.store.heap_of(target) {
-                    Some(base) => {
-                        let cell = target;
-                        Ok(State::Heap {
-                            cell,
-                            base,
-                            offset: target_offset,
-                            ty: pointee,
-                        })
-                    }
+                    Some(base) => Ok(Resolved::Heap {
+                        cell: target,
+                        base,
+                        offset,
+                        ty: pointee,
+                    }),
                     None => {
-                        if target_offset != 0 {
+                        if offset != 0 {
                             return Err(self.unsupported(
                                 "pointer into a frame slot with a nonzero byte offset",
                                 span,
                             ));
                         }
-                        Ok(State::Slot {
+                        Ok(Resolved::Slot {
                             alloc: target,
                             path: Vec::new(),
                             ty: pointee,
@@ -394,33 +181,206 @@ impl Machine<'_> {
         }
     }
 
-    /// Reads the pointer a state currently holds and names.
-    fn pointer_of(&self, state: State, span: Span) -> Result<(AllocId, u64, TyId), VmError> {
-        let value = match &state {
-            State::Slot { alloc, path, ty } => {
-                let resolved = Resolved::Slot {
+    /// Returns the place a struct field occupies inside `place`.
+    ///
+    /// `ty` is the aggregate's type and `index` the field's declaration index;
+    /// the caller has already resolved both from the projection.
+    pub(crate) fn field_place(
+        &self,
+        place: &Resolved,
+        ty: TyId,
+        index: usize,
+        field_ty: TyId,
+        span: Span,
+    ) -> Result<Resolved, VmError> {
+        match place {
+            Resolved::Slot { alloc, path, .. } => {
+                let mut path = path.clone();
+                path.push(Step::Field(index));
+                Ok(Resolved::Slot {
                     alloc: *alloc,
-                    path: path.clone(),
-                    ty: *ty,
-                };
-                self.read_resolved(&resolved, span)?
+                    path,
+                    ty: field_ty,
+                })
             }
-            State::Heap {
-                cell,
-                base,
-                offset,
-                ty,
+            Resolved::Heap {
+                cell, base, offset, ..
             } => {
-                let resolved = Resolved::Heap {
+                let TyKind::Adt { adt, args } = self.kind(ty) else {
+                    return Err(self.projection_fault("field", span));
+                };
+                let layouts = self
+                    .layouts()
+                    .field_layouts_with(adt, args)
+                    .map_err(|error| self.layout_fault(error, span))?;
+                let delta = layouts
+                    .get(index)
+                    .ok_or_else(|| self.projection_fault("field", span))?
+                    .offset;
+                Ok(Resolved::Heap {
                     cell: *cell,
                     base: *base,
-                    offset: *offset,
-                    ty: *ty,
-                };
-                self.read_resolved(&resolved, span)?
+                    offset: offset + delta,
+                    ty: field_ty,
+                })
             }
-        };
-        match value {
+        }
+    }
+
+    /// Returns the place a variant field occupies inside `place`.
+    pub(crate) fn variant_field_place(
+        &self,
+        place: &Resolved,
+        ty: TyId,
+        variant: VariantIdx,
+        index: usize,
+        field_ty: TyId,
+        span: Span,
+    ) -> Result<Resolved, VmError> {
+        match place {
+            Resolved::Slot { alloc, path, .. } => {
+                let mut path = path.clone();
+                path.push(Step::VariantField(variant, index));
+                Ok(Resolved::Slot {
+                    alloc: *alloc,
+                    path,
+                    ty: field_ty,
+                })
+            }
+            Resolved::Heap {
+                cell, base, offset, ..
+            } => {
+                let TyKind::Adt { adt, args } = self.kind(ty) else {
+                    return Err(self.projection_fault("variant field", span));
+                };
+                let layout = self
+                    .layouts()
+                    .enum_layout_with(adt, args)
+                    .map_err(|error| self.layout_fault(error, span))?;
+                let delta = layout
+                    .variants
+                    .get(variant.index() as usize)
+                    .and_then(|active| active.fields.get(index))
+                    .ok_or_else(|| self.projection_fault("variant field", span))?
+                    .offset;
+                Ok(Resolved::Heap {
+                    cell: *cell,
+                    base: *base,
+                    offset: offset + delta,
+                    ty: field_ty,
+                })
+            }
+        }
+    }
+
+    /// Returns the place a tuple element occupies inside `place`.
+    pub(crate) fn tuple_field_place(
+        &self,
+        place: &Resolved,
+        ty: TyId,
+        index: usize,
+        element_ty: TyId,
+        span: Span,
+    ) -> Result<Resolved, VmError> {
+        match place {
+            Resolved::Slot { alloc, path, .. } => {
+                let mut path = path.clone();
+                path.push(Step::TupleField(index));
+                Ok(Resolved::Slot {
+                    alloc: *alloc,
+                    path,
+                    ty: element_ty,
+                })
+            }
+            Resolved::Heap {
+                cell, base, offset, ..
+            } => {
+                let layouts = self
+                    .layouts()
+                    .tuple_field_layouts(ty)
+                    .map_err(|error| self.layout_fault(error, span))?;
+                let delta = layouts
+                    .get(index)
+                    .ok_or_else(|| self.projection_fault("tuple field", span))?
+                    .offset;
+                Ok(Resolved::Heap {
+                    cell: *cell,
+                    base: *base,
+                    offset: offset + delta,
+                    ty: element_ty,
+                })
+            }
+        }
+    }
+
+    /// Returns the place an array element occupies inside `place`.
+    pub(crate) fn element_place(
+        &self,
+        place: &Resolved,
+        index: u64,
+        element_ty: TyId,
+        span: Span,
+    ) -> Result<Resolved, VmError> {
+        match place {
+            Resolved::Slot { alloc, path, .. } => {
+                let mut path = path.clone();
+                path.push(Step::Index(index));
+                Ok(Resolved::Slot {
+                    alloc: *alloc,
+                    path,
+                    ty: element_ty,
+                })
+            }
+            Resolved::Heap {
+                cell, base, offset, ..
+            } => {
+                let stride = self.size_of_ty(element_ty, span)?;
+                let delta = index
+                    .checked_mul(stride)
+                    .ok_or_else(|| self.projection_fault("index", span))?;
+                Ok(Resolved::Heap {
+                    cell: *cell,
+                    base: *base,
+                    offset: offset + delta,
+                    ty: element_ty,
+                })
+            }
+        }
+    }
+
+    /// Returns the place a union's active member occupies inside `place`.
+    ///
+    /// Every member starts at the union's first byte, so only the type changes.
+    pub(crate) fn union_field_place(
+        &self,
+        place: &Resolved,
+        field: DefId,
+        field_ty: TyId,
+    ) -> Result<Resolved, VmError> {
+        Ok(match place {
+            Resolved::Slot { alloc, path, .. } => {
+                let mut path = path.clone();
+                path.push(Step::UnionField(field));
+                Resolved::Slot {
+                    alloc: *alloc,
+                    path,
+                    ty: field_ty,
+                }
+            }
+            Resolved::Heap {
+                cell, base, offset, ..
+            } => Resolved::Heap {
+                cell: *cell,
+                base: *base,
+                offset: *offset,
+                ty: field_ty,
+            },
+        })
+    }
+
+    /// Reads the pointer a resolved place holds.
+    fn pointer_of(&self, place: &Resolved, span: Span) -> Result<(AllocId, u64, TyId), VmError> {
+        match self.read_resolved(place, span)? {
             ConstValue::Ref {
                 target,
                 offset,
@@ -448,6 +408,11 @@ impl Machine<'_> {
     ) -> Result<ConstValue, VmError> {
         match resolved {
             Resolved::Slot { alloc, path, .. } => {
+                // A path a move took out is as dead as a whole slot that was moved
+                // out: reading it is a fault, never a stale value.
+                if !path.is_empty() && self.store.is_moved(*alloc, path) {
+                    return Err(self.fault(FaultKind::UninitializedPlace, span));
+                }
                 let root = self
                     .store
                     .read(*alloc)
@@ -485,7 +450,10 @@ impl Machine<'_> {
                 write_at(&mut root, path, value).map_err(|kind| self.fault(kind, span))?;
                 self.store
                     .write(*alloc, root)
-                    .map_err(|kind| self.fault(kind, span))
+                    .map_err(|kind| self.fault(kind, span))?;
+                // The write revived the path and everything under it.
+                self.store.clear_moved(*alloc, path);
+                Ok(())
             }
             Resolved::Heap {
                 base, offset, ty, ..
@@ -507,9 +475,17 @@ impl Machine<'_> {
                 .store
                 .take(*alloc)
                 .map_err(|kind| self.fault(kind, span)),
-            _ => {
-                // A projection leaves its tree shape intact, and heap bytes have
-                // no uninitialized marker: both read the value and report a move.
+            Resolved::Slot { alloc, path, .. } => {
+                // A projection leaves its tree shape intact, so the move is what
+                // the slot's drop flags record: glue reads them to know which
+                // paths already left.
+                let value = self.read_resolved(resolved, span)?;
+                self.store.mark_moved(*alloc, path);
+                Ok(value)
+            }
+            Resolved::Heap { .. } => {
+                // Heap bytes have no uninitialized marker: a region is dropped as
+                // a whole, exactly as a pointee reached through a raw pointer is.
                 self.read_resolved(resolved, span)
             }
         }
@@ -542,6 +518,25 @@ impl Machine<'_> {
             )
         })?;
         Ok((alloc, ty))
+    }
+
+    /// Returns whether a resolved place currently holds a value.
+    ///
+    /// A whole slot records that it was moved out; a projection inside a tree and
+    /// a heap region have no such marker, so they answer from what is there.
+    pub(crate) fn is_initialized(&self, place: &Resolved) -> bool {
+        match place {
+            Resolved::Slot { alloc, path, .. } => {
+                if self.store.is_moved(*alloc, path) {
+                    return false;
+                }
+                let Ok(root) = self.store.read(*alloc) else {
+                    return false;
+                };
+                read_at(root, path).is_ok()
+            }
+            Resolved::Heap { .. } => true,
+        }
     }
 
     /// Reads the value of an index projection.

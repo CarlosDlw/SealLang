@@ -6,6 +6,7 @@ mod calls;
 mod control;
 mod determinism;
 mod differential;
+mod drop;
 mod faults;
 mod frames;
 mod heap;
