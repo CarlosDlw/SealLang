@@ -228,6 +228,27 @@ fn a_definition_on_a_struct_is_e2300() {
 }
 
 #[test]
+fn deriving_on_a_field_is_e2317() {
+    let fixture = Fixture::new(&source(
+        "@derive(Clone)\npublic struct Blanket {\n  @derive(Clone)\n  a: u64,\n}",
+    ));
+    let _ = fixture.lower();
+    assert_only(&fixture, &["E2317"]);
+    fixture.expect(
+        "E2317",
+        "applies to a struct, union, or enum, not to a field",
+    );
+}
+
+#[test]
+fn a_host_declaration_on_a_struct_is_e2300() {
+    let fixture = Fixture::new(&source("@host(\"token.len\")\nstruct S { a: u64 }"));
+    let _ = fixture.lower();
+    assert_only(&fixture, &["E2300"]);
+    fixture.expect("E2300", "`@host` must be declared on a free function");
+}
+
+#[test]
 fn a_definition_on_a_macro_is_e2300() {
     let fixture = Fixture::new(&source(
         "@supermacro\nmacro twice -> expr { ($x:expr) => $x + $x; }",
