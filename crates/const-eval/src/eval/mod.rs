@@ -20,6 +20,8 @@ use seal_span::Span;
 use seal_symbol::Interner;
 use seal_ty::{Instance, SubstsId, TraitRef, TyCtxt, TyId, TyKind, VariantIdx};
 
+use seal_interp::{Arena, ArenaError, StepCounter};
+
 use crate::error::{EvalError, EvalErrorKind};
 use crate::limits::EvalLimits;
 use crate::ops;
@@ -30,12 +32,15 @@ use crate::value::{
     TraitObjectKey,
 };
 
+mod arena;
 mod call;
 mod equality;
 mod execution;
 mod intrinsic;
 mod memory;
 mod rvalue;
+
+use arena::ConstArena;
 
 pub(super) use memory::PlaceAccess;
 
@@ -187,8 +192,8 @@ struct Interpreter<'a> {
     promoted: FxHashMap<DefId, u32>,
     vtables: Vec<TraitObjectKey>,
     frames: Vec<Frame>,
-    steps: u64,
-    allocated_bytes: u64,
+    steps: StepCounter,
+    arena: ConstArena,
 }
 
 impl<'a> Interpreter<'a> {
@@ -218,8 +223,8 @@ impl<'a> Interpreter<'a> {
             promoted: FxHashMap::default(),
             vtables: Vec::new(),
             frames: Vec::new(),
-            steps: 0,
-            allocated_bytes: 0,
+            steps: limits.step_counter(),
+            arena: ConstArena::new(limits.allocations, limits.value_bytes),
         }
     }
 
@@ -270,6 +275,7 @@ impl<'a> Interpreter<'a> {
                 .layout_of(allocation.ty)
                 .map(Layout::size)
                 .unwrap_or(0);
+            this.arena.restore(size);
             this.memory.push(Alloc {
                 ty: allocation.ty,
                 value: Some(allocation.value),
@@ -620,15 +626,18 @@ impl<'a> Interpreter<'a> {
         size: u64,
         span: Span,
     ) -> Result<AllocId, EvalError> {
-        if size > self.limits.value_bytes {
-            return Err(self.error(EvalErrorKind::ValueTooLarge, span));
-        }
-        if self.memory.len() >= self.limits.allocations
-            || self.allocated_bytes.saturating_add(size) > self.limits.value_bytes
-        {
-            return Err(self.error(EvalErrorKind::ResourceLimit, span));
-        }
-        self.allocated_bytes = self.allocated_bytes.saturating_add(size);
+        // Typed allocations have no byte geometry of their own: the arena charges
+        // the size the layout reported, and alignment is a byte-access concern
+        // that belongs to the VM heap.
+        self.arena.allocate(size, 1).map_err(|error| match error {
+            ArenaError::TooLarge => self.error(EvalErrorKind::ValueTooLarge, span),
+            ArenaError::Exhausted
+            | ArenaError::InvalidHandle
+            | ArenaError::StaleHandle
+            | ArenaError::NotReleasable
+            | ArenaError::OutOfBounds
+            | ArenaError::Misaligned => self.error(EvalErrorKind::ResourceLimit, span),
+        })?;
         Ok(self.memory.push(Alloc {
             ty,
             value,

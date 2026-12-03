@@ -68,11 +68,10 @@ impl<'a> Interpreter<'a> {
         loop {
             let basic = &body.blocks[block];
             for statement in &basic.statements {
-                self.steps = self.steps.saturating_add(1);
-                if self.steps > self.limits.steps {
+                if !self.steps.charge() {
                     return Err(self.error(
                         EvalErrorKind::StepLimit {
-                            limit: self.limits.steps,
+                            limit: self.steps.limit(),
                         },
                         statement.span,
                     ));
@@ -123,11 +122,10 @@ impl<'a> Interpreter<'a> {
                     }
                 }
             }
-            self.steps = self.steps.saturating_add(1);
-            if self.steps > self.limits.steps {
+            if !self.steps.charge() {
                 return Err(self.error(
                     EvalErrorKind::StepLimit {
-                        limit: self.limits.steps,
+                        limit: self.steps.limit(),
                     },
                     basic.terminator.span,
                 ));
@@ -344,17 +342,6 @@ impl<'a> Interpreter<'a> {
             ConstValue::Char(value) => Ok(u128::from(*value as u32)),
             ConstValue::Bool(value) => Ok(u128::from(*value)),
             _ => self.internal("expected an integer value", span),
-        }
-    }
-}
-
-impl ConstValue {
-    pub(super) fn bits(&self) -> u64 {
-        match self {
-            Self::Int { bits, .. } => *bits as u64,
-            Self::Bool(value) => u64::from(*value),
-            Self::Char(value) => u64::from(*value as u32),
-            _ => 0,
         }
     }
 }

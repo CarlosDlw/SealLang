@@ -1913,6 +1913,7 @@ dependencies = [
  "seal-hash",
  "seal-hir",
  "seal-index",
+ "seal-interp",
  "seal-layout",
  "seal-lexer",
  "seal-methods",
@@ -2095,6 +2096,16 @@ dependencies = [
 [[package]]
 name = "seal-index"
 version = "0.1.0"
+
+[[package]]
+name = "seal-interp"
+version = "0.1.0"
+dependencies = [
+ "seal-def",
+ "seal-index",
+ "seal-symbol",
+ "seal-ty",
+]
 
 [[package]]
 name = "seal-layout"

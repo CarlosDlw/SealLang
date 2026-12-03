@@ -1,0 +1,16 @@
+[package]
+name = "seal-interp"
+description = "Shared value, allocation, and step-accounting core for seal-const-eval and seal-vm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+seal-def.workspace = true
+seal-index.workspace = true
+seal-symbol.workspace = true
+seal-ty.workspace = true
+
+[lints]
+workspace = true

@@ -1,5 +1,7 @@
 //! Resource limits for const evaluation.
 
+use seal_interp::StepCounter;
+
 /// Deterministic bounds on one evaluation run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EvalLimits {
@@ -11,6 +13,16 @@ pub struct EvalLimits {
     pub allocations: usize,
     /// Maximum total size of allocated values, in bytes.
     pub value_bytes: u64,
+}
+
+impl EvalLimits {
+    /// Returns the step counter this limit describes.
+    ///
+    /// The counter is the shared core's, so the VM's budget is charged by the
+    /// same rule even though the diagnostic belongs to this crate.
+    pub fn step_counter(&self) -> StepCounter {
+        StepCounter::new(self.steps)
+    }
 }
 
 impl Default for EvalLimits {
