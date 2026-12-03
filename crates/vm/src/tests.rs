@@ -3,6 +3,7 @@
 mod support;
 
 mod calls;
+mod closures;
 mod control;
 mod determinism;
 mod differential;

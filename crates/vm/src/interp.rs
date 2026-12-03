@@ -339,6 +339,36 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Calls the closure a function-trait bound was instantiated with.
+    ///
+    /// The statement stays symbolic in the source body: the bound says what may
+    /// be called, not what is. After the body is instantiated the self type names
+    /// a concrete closure, and its lifted body runs on the ordinary call path with
+    /// the receiver the lowering already produced.
+    fn call_closure(
+        &mut self,
+        self_ty: TyId,
+        args: &[ConstValue],
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
+        let TyKind::Adt { adt, args: substs } = self.kind(self_ty) else {
+            return Err(self.unsupported(
+                "call through a function-trait bound whose self type is not a closure",
+                span,
+            ));
+        };
+        let Some(closure) = self.hir.closure_for_adt(adt) else {
+            return Err(self.fault(
+                FaultKind::ValueShape {
+                    operation: "call through a function-trait bound",
+                    found: "an aggregate that is not a closure",
+                },
+                span,
+            ));
+        };
+        self.call(Instance::new(closure, substs), args, span)
+    }
+
     /// Reads an integer argument of an allocator call.
     fn usize_arg(&self, value: &ConstValue, span: Span) -> Result<u64, VmError> {
         match value {
@@ -747,6 +777,10 @@ impl<'a> Machine<'a> {
                     CallTarget::Extern {
                         def, parameters, ..
                     } => self.call_allocator(*def, *parameters, &values, span),
+                    CallTarget::Closure { instance } => self.call(*instance, &values, span),
+                    CallTarget::FnTrait { trait_ref, .. } => {
+                        self.call_closure(trait_ref.self_ty, &values, span)
+                    }
                     other => {
                         Err(self.unsupported(format!("call through {}", call_kind(other)), span))
                     }
