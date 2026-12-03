@@ -2538,6 +2538,7 @@ dependencies = [
  "seal-hir",
  "seal-index",
  "seal-interp",
+ "seal-layout",
  "seal-lexer",
  "seal-mir",
  "seal-parser",

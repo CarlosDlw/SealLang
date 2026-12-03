@@ -374,17 +374,27 @@ pub(crate) fn cast(
             }),
         },
         CastKind::RawToRaw => match value {
+            // The cast retargets the pointee: the address is the same byte, and
+            // the new type decides how a dereference reads it.
             ConstValue::RawPtr {
                 target,
                 offset,
-                pointee,
                 mutable,
-            } => Ok(ConstValue::RawPtr {
-                target,
-                offset,
-                pointee,
-                mutable,
-            }),
+                ..
+            } => {
+                let TyKind::RawPtr { pointee, .. } = tcx.kind(to_ty) else {
+                    return Err(OpError::Shape {
+                        operation: "cast",
+                        found: "a target that is not a raw pointer",
+                    });
+                };
+                Ok(ConstValue::RawPtr {
+                    target,
+                    offset,
+                    pointee,
+                    mutable,
+                })
+            }
             other => Err(OpError::Shape {
                 operation: "cast",
                 found: crate::store::shape(&other),

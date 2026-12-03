@@ -11,6 +11,8 @@ pub struct Limits {
     pub steps: u64,
     /// Maximum number of active frames.
     pub call_depth: usize,
+    /// Maximum number of heap bytes live at once.
+    pub heap_bytes: u64,
 }
 
 impl Limits {
@@ -25,11 +27,29 @@ impl Limits {
     /// the host's stack size.
     pub const CALL_DEPTH: usize = 128;
 
+    /// The default heap budget of one chain, in bytes.
+    pub const DEFAULT_HEAP: u64 = 16 * 1024 * 1024;
+
+    /// The ceiling a macro may raise its heap budget to, in bytes.
+    pub const CEILING_HEAP: u64 = 256 * 1024 * 1024;
+
     /// Creates limits with `steps` steps, clamped to the ceiling.
     pub fn new(steps: u64) -> Self {
         Self {
             steps: steps.min(Self::CEILING_STEPS),
             call_depth: Self::CALL_DEPTH,
+            heap_bytes: Self::DEFAULT_HEAP,
+        }
+    }
+
+    /// Returns these limits with a different heap budget.
+    ///
+    /// A request above [`Limits::CEILING_HEAP`] is clamped; a zero request is
+    /// kept, which is how a test proves that the first allocation is refused.
+    pub fn with_heap(self, heap_bytes: u64) -> Self {
+        Self {
+            heap_bytes: heap_bytes.min(Self::CEILING_HEAP),
+            ..self
         }
     }
 

@@ -44,8 +44,10 @@ mod error;
 mod heap;
 mod interp;
 mod limits;
+mod memory;
 mod ops;
 mod place;
+mod projection;
 mod store;
 mod trace;
 
@@ -73,6 +75,8 @@ pub struct Outcome {
     pub value: ConstValue,
     /// How much of the chain's budget the run used.
     pub budget: BudgetView,
+    /// What the run did with the heap.
+    pub heap: HeapStats,
 }
 
 /// The result of a traced run.
@@ -82,6 +86,8 @@ pub struct TracedOutcome {
     pub value: ConstValue,
     /// How much of the chain's budget the run used.
     pub budget: BudgetView,
+    /// What the run did with the heap.
+    pub heap: HeapStats,
     /// The blocks the run entered, in execution order.
     pub trace: Trace,
 }
@@ -132,6 +138,7 @@ impl<'a> Vm<'a> {
         Ok(Outcome {
             value,
             budget: machine.budget(),
+            heap: machine.heap_stats(),
         })
     }
 
@@ -148,6 +155,7 @@ impl<'a> Vm<'a> {
         Ok(TracedOutcome {
             value,
             budget: machine.budget(),
+            heap: machine.heap_stats(),
             trace: machine.trace(),
         })
     }
@@ -165,6 +173,7 @@ impl<'a> Vm<'a> {
         Ok(Outcome {
             value,
             budget: machine.budget(),
+            heap: machine.heap_stats(),
         })
     }
 

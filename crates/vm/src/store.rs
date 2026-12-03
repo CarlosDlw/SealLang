@@ -1,21 +1,35 @@
-//! Typed slots and structural access to the values they hold.
+//! The address space: typed slots and heap regions.
 //!
-//! Every local is own slot in one store, so a reference to a local is an
+//! Every local is a cell in one store, so a reference to a local is an
 //! allocation identifier plus a path, exactly like a reference in constant
-//! evaluation. Slots hold [`ConstValue`]s, which means a place is a path into a
-//! tree rather than a byte range: the VM needs no layout to read `p.y` and cannot
-//! read outside a value.
+//! evaluation. A slot holds a [`ConstValue`], which means a place inside a frame
+//! is a path into a tree rather than a byte range: the VM needs no layout to read
+//! `p.y` and cannot read outside a value.
+//!
+//! A cell is either a typed slot of a frame or a heap region (whose bytes live in
+//! [`VmHeap`]), and both share the identifier space on purpose: a pointer value
+//! names either the same way, so `*p` and `*raw p` are one mechanism. A code
+//! address joins the same space when function pointers become values (S5e).
 //!
 //! A slot is never freed during a run. A borrow checker already proved that a
 //! live reference cannot outlive its frame, and the store's size is bounded by
 //! the number of frames and the size of their bodies.
 
+use std::collections::BTreeMap;
+
 use seal_def::DefId;
 use seal_index::{IndexVec, newtype_index};
-use seal_interp::{AllocId, ConstValue};
+use seal_interp::{AllocId, ConstValue, Handle};
 use seal_ty::VariantIdx;
 
 use crate::error::FaultKind;
+use crate::heap::{HeapPointer, HeapStats, VmHeap};
+
+/// How many heap regions one run may have slots for.
+///
+/// The byte budget is the limit that matters; this bounds the bookkeeping a run
+/// can accumulate from many tiny allocations.
+const REGION_CAPACITY: usize = 4096;
 
 newtype_index! {
     /// Index of a local's slot inside one frame's slot table.
@@ -31,47 +45,110 @@ pub(crate) struct Slot {
     pub(crate) value: Option<ConstValue>,
 }
 
-/// All slots of one run, in allocation order.
-#[derive(Clone, Debug, Default)]
+/// One cell of the address space.
+///
+/// A code address joins this enum when function pointers are values (S5e); the
+/// identifier space is already shared, so adding it changes no address.
+#[derive(Clone, Debug)]
+pub(crate) enum Cell {
+    /// A typed storage slot of a frame.
+    Slot(Slot),
+    /// A heap region, named by the pointer its allocation returned.
+    Heap(HeapPointer),
+}
+
+/// Every cell of one run, in allocation order.
+#[derive(Clone, Debug)]
 pub(crate) struct Store {
-    slots: IndexVec<AllocId, Slot>,
+    cells: IndexVec<AllocId, Cell>,
+    regions: BTreeMap<u32, AllocId>,
+    heap: VmHeap,
 }
 
 impl Store {
-    /// Creates an empty store.
-    pub(crate) fn new() -> Self {
-        Self::default()
+    /// Creates an empty store whose heap has `heap_bytes` of budget.
+    pub(crate) fn new(heap_bytes: u64, pointer_width: u8) -> Self {
+        Self {
+            cells: IndexVec::new(),
+            regions: BTreeMap::new(),
+            heap: VmHeap::new(REGION_CAPACITY, heap_bytes, pointer_width),
+        }
     }
 
-    /// Adds a slot and returns its identifier.
+    /// Adds a typed slot and returns its identifier.
     pub(crate) fn push(&mut self, ty: seal_ty::TyId, value: Option<ConstValue>) -> AllocId {
-        self.slots.push(Slot { ty, value })
+        self.cells.push(Cell::Slot(Slot { ty, value }))
+    }
+
+    /// Adds a heap region and returns the cell that names it.
+    pub(crate) fn push_heap(&mut self, pointer: HeapPointer) -> AllocId {
+        let id = self.cells.push(Cell::Heap(pointer));
+        self.regions.insert(pointer.region().index(), id);
+        id
+    }
+
+    /// Returns the heap region a cell names, when it names one.
+    pub(crate) fn heap_of(&self, id: AllocId) -> Option<HeapPointer> {
+        match self.cells.get(id) {
+            Some(Cell::Heap(pointer)) => Some(*pointer),
+            _ => None,
+        }
+    }
+
+    /// Returns the cell that names a heap region.
+    pub(crate) fn cell_of_region(&self, region: Handle) -> Option<AllocId> {
+        self.regions.get(&region.index()).copied()
+    }
+
+    /// Returns the heap.
+    pub(crate) fn heap(&self) -> &VmHeap {
+        &self.heap
+    }
+
+    /// Returns the heap for allocation and writing.
+    pub(crate) fn heap_mut(&mut self) -> &mut VmHeap {
+        &mut self.heap
+    }
+
+    /// Returns the heap stats a run reports.
+    pub(crate) fn heap_stats(&self) -> HeapStats {
+        self.heap.stats()
     }
 
     /// Returns a slot's declared type.
     pub(crate) fn ty(&self, id: AllocId) -> Option<seal_ty::TyId> {
-        self.slots.get(id).map(|slot| slot.ty)
+        match self.cells.get(id) {
+            Some(Cell::Slot(slot)) => Some(slot.ty),
+            _ => None,
+        }
     }
 
     /// Reads a slot's value.
     pub(crate) fn read(&self, id: AllocId) -> Result<&ConstValue, FaultKind> {
-        self.slots
-            .get(id)
-            .and_then(|slot| slot.value.as_ref())
-            .ok_or(FaultKind::UninitializedPlace)
+        match self.cells.get(id) {
+            Some(Cell::Slot(slot)) => slot.value.as_ref().ok_or(FaultKind::UninitializedPlace),
+            Some(_) => Err(FaultKind::InvalidPlace),
+            None => Err(FaultKind::UninitializedPlace),
+        }
     }
 
     /// Writes a slot's value.
     pub(crate) fn write(&mut self, id: AllocId, value: ConstValue) -> Result<(), FaultKind> {
-        let slot = self.slots.get_mut(id).ok_or(FaultKind::InvalidPlace)?;
-        slot.value = Some(value);
-        Ok(())
+        match self.cells.get_mut(id) {
+            Some(Cell::Slot(slot)) => {
+                slot.value = Some(value);
+                Ok(())
+            }
+            _ => Err(FaultKind::InvalidPlace),
+        }
     }
 
     /// Moves a slot's value out, leaving it uninitialized.
     pub(crate) fn take(&mut self, id: AllocId) -> Result<ConstValue, FaultKind> {
-        let slot = self.slots.get_mut(id).ok_or(FaultKind::InvalidPlace)?;
-        slot.value.take().ok_or(FaultKind::UninitializedPlace)
+        match self.cells.get_mut(id) {
+            Some(Cell::Slot(slot)) => slot.value.take().ok_or(FaultKind::UninitializedPlace),
+            _ => Err(FaultKind::InvalidPlace),
+        }
     }
 }
 

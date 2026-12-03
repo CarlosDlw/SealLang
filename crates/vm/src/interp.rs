@@ -65,7 +65,7 @@ impl<'a> Machine<'a> {
             pointer_width,
             limits,
             steps: StepCounter::new(limits.steps),
-            store: Store::new(),
+            store: Store::new(limits.heap_bytes, pointer_width),
             frames: Vec::new(),
             trace: trace.then(Trace::default),
             entry_span,
@@ -79,7 +79,27 @@ impl<'a> Machine<'a> {
         args: &[ConstValue],
         span: Span,
     ) -> Result<ConstValue, VmError> {
-        self.call(instance, args, span)
+        let value = self.call(instance, args, span)?;
+        self.finish_heap(span)?;
+        Ok(value)
+    }
+
+    /// Checks that the run released every heap region.
+    ///
+    /// A region still live when the entry function returned is an interpreter
+    /// bug rather than a program error: the language's owning types release what
+    /// they allocate, and the VM releases the rest when a frame is popped.
+    fn finish_heap(&mut self, span: Span) -> Result<(), VmError> {
+        let result = self.store.heap_mut().finish();
+        match result {
+            Ok(()) => Ok(()),
+            Err(fault) => Err(self.fault(FaultKind::Heap(fault), span)),
+        }
+    }
+
+    /// Returns what this run did with the heap.
+    pub(crate) fn heap_stats(&self) -> crate::heap::HeapStats {
+        self.store.heap_stats()
     }
 
     /// Returns the budget this run used.
@@ -228,6 +248,146 @@ impl<'a> Machine<'a> {
         result
     }
 
+    /// Runs one allocator symbol the runtime provides.
+    ///
+    /// The table is closed: a declaration naming any other symbol is `E2308`, so a
+    /// macro cannot reach the host by inventing a name. A failed allocation is a
+    /// diagnostic (`E2322`) rather than a null the program would have to check:
+    /// the heap budget is a language limit, and a program cannot recover from it.
+    fn call_allocator(
+        &mut self,
+        def: DefId,
+        parameters: usize,
+        args: &[ConstValue],
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
+        if args.len() != parameters {
+            return Err(self.fault(
+                FaultKind::ArgumentCount {
+                    expected: parameters,
+                    found: args.len(),
+                },
+                span,
+            ));
+        }
+        let declaration = self
+            .hir
+            .extern_function(def)
+            .ok_or_else(|| self.fault(FaultKind::MissingBody, span))?;
+        let name = self.interner.resolve(declaration.symbol).to_owned();
+        let ret = declaration.ret;
+        let Some(symbol) = crate::allocator::AllocatorSymbol::from_name(&name) else {
+            return Err(self.fault(
+                FaultKind::ForeignSymbol { symbol: name },
+                declaration.symbol_span,
+            ));
+        };
+        match symbol {
+            crate::allocator::AllocatorSymbol::Alloc
+            | crate::allocator::AllocatorSymbol::AllocZeroed => {
+                let size = self.usize_arg(&args[0], span)?;
+                let align = self.usize_arg(&args[1], span)?;
+                let zeroed = matches!(symbol, crate::allocator::AllocatorSymbol::AllocZeroed);
+                let result = if zeroed {
+                    self.store.heap_mut().allocate_zeroed(size, align)
+                } else {
+                    self.store.heap_mut().allocate(size, align)
+                };
+                let pointer = match result {
+                    Ok(pointer) => pointer,
+                    Err(fault) => return Err(self.fault(FaultKind::Heap(fault), span)),
+                };
+                let cell = self.store.push_heap(pointer);
+                self.pointer_value(cell, 0, ret, span)
+            }
+            crate::allocator::AllocatorSymbol::Realloc => {
+                let (cell, offset) = self.pointer_arg(&args[0], span)?;
+                let old_size = self.usize_arg(&args[1], span)?;
+                let align = self.usize_arg(&args[2], span)?;
+                let new_size = self.usize_arg(&args[3], span)?;
+                let base = self
+                    .store
+                    .heap_of(cell)
+                    .ok_or_else(|| self.fault(FaultKind::NotAPointer, span))?;
+                let pointer = base.offset_by(byte_delta(offset));
+                let result = self
+                    .store
+                    .heap_mut()
+                    .resize(pointer, old_size, new_size, align);
+                let moved = match result {
+                    Ok(pointer) => pointer,
+                    Err(fault) => return Err(self.fault(FaultKind::Heap(fault), span)),
+                };
+                let cell = self.store.push_heap(moved);
+                self.pointer_value(cell, 0, ret, span)
+            }
+            crate::allocator::AllocatorSymbol::Dealloc => {
+                let (cell, offset) = self.pointer_arg(&args[0], span)?;
+                let size = self.usize_arg(&args[1], span)?;
+                let _align = self.usize_arg(&args[2], span)?;
+                let base = self
+                    .store
+                    .heap_of(cell)
+                    .ok_or_else(|| self.fault(FaultKind::NotAPointer, span))?;
+                let pointer = base.offset_by(byte_delta(offset));
+                match self.store.heap_mut().release(pointer, size) {
+                    Ok(()) => Ok(ConstValue::Unit),
+                    Err(fault) => Err(self.fault(FaultKind::Heap(fault), span)),
+                }
+            }
+        }
+    }
+
+    /// Reads an integer argument of an allocator call.
+    fn usize_arg(&self, value: &ConstValue, span: Span) -> Result<u64, VmError> {
+        match value {
+            ConstValue::Int { bits, .. } => Ok(*bits as u64),
+            other => Err(self.fault(
+                FaultKind::ValueShape {
+                    operation: "allocator argument",
+                    found: shape(other),
+                },
+                span,
+            )),
+        }
+    }
+
+    /// Reads a pointer argument of an allocator call.
+    fn pointer_arg(&self, value: &ConstValue, span: Span) -> Result<(AllocId, u64), VmError> {
+        match value {
+            ConstValue::RawPtr { target, offset, .. } | ConstValue::Ref { target, offset, .. } => {
+                Ok((*target, *offset))
+            }
+            _ => Err(self.fault(FaultKind::NotAPointer, span)),
+        }
+    }
+
+    /// Builds the pointer value an allocator returns.
+    fn pointer_value(
+        &self,
+        cell: AllocId,
+        offset: u64,
+        ret: Option<TyId>,
+        span: Span,
+    ) -> Result<ConstValue, VmError> {
+        let ty = ret.ok_or_else(|| self.fault(FaultKind::MissingBody, span))?;
+        let TyKind::RawPtr { kind, pointee } = self.kind(ty) else {
+            return Err(self.fault(
+                FaultKind::ValueShape {
+                    operation: "allocator return",
+                    found: "a value that is not a pointer",
+                },
+                span,
+            ));
+        };
+        Ok(ConstValue::RawPtr {
+            target: cell,
+            offset,
+            pointee,
+            mutable: matches!(kind, seal_ty::RawPtrKind::Mut),
+        })
+    }
+
     /// Returns the body of one instance, specialized when it has arguments.
     fn body_for(&self, instance: Instance, span: Span) -> Result<Body, VmError> {
         let body = self
@@ -351,7 +511,7 @@ impl<'a> Machine<'a> {
             }
             StatementKind::Drop { place, .. } => {
                 let resolved = self.resolve_place(place, statement.span)?;
-                let ty = resolved.ty;
+                let ty = resolved.ty();
                 if self.tcx.needs_drop(ty) {
                     return Err(self.unsupported(
                         "drop of a value with a destructor (destructors run starting S5)",
@@ -489,43 +649,48 @@ impl<'a> Machine<'a> {
             }
             Rvalue::Ref { place, kind } => {
                 let resolved = self.resolve_place(place, span)?;
-                if !resolved.path.is_empty() {
+                let pointee = resolved.ty();
+                let Some((target, offset)) = resolved.address() else {
                     return Err(self.unsupported(
-                        "reference to a projection (places are structural until S5)",
+                        "reference to a projection inside a frame slot (a slot has no byte address)",
                         span,
                     ));
-                }
+                };
                 Ok(ConstValue::Ref {
-                    target: resolved.alloc,
-                    offset: 0,
-                    pointee: resolved.ty,
+                    target,
+                    offset,
+                    pointee,
                     kind: *kind,
                 })
             }
             Rvalue::Call { target, args, .. } => {
-                let CallTarget::Direct {
-                    instance,
-                    parameters,
-                } = target
-                else {
-                    return Err(
-                        self.unsupported(format!("call through {}", call_kind(target)), span)
-                    );
-                };
                 let mut values = Vec::with_capacity(args.len());
                 for argument in args {
                     values.push(self.read_operand(argument, span)?);
                 }
-                if values.len() != *parameters {
-                    return Err(self.fault(
-                        FaultKind::ArgumentCount {
-                            expected: *parameters,
-                            found: values.len(),
-                        },
-                        span,
-                    ));
+                match target {
+                    CallTarget::Direct {
+                        instance,
+                        parameters,
+                    } => {
+                        if values.len() != *parameters {
+                            return Err(self.fault(
+                                FaultKind::ArgumentCount {
+                                    expected: *parameters,
+                                    found: values.len(),
+                                },
+                                span,
+                            ));
+                        }
+                        self.call(*instance, &values, span)
+                    }
+                    CallTarget::Extern {
+                        def, parameters, ..
+                    } => self.call_allocator(*def, *parameters, &values, span),
+                    other => {
+                        Err(self.unsupported(format!("call through {}", call_kind(other)), span))
+                    }
                 }
-                self.call(*instance, &values, span)
             }
             Rvalue::Len { .. } => Err(self.unsupported("slice length", span)),
             Rvalue::SliceRef { .. } => Err(self.unsupported("slice reference", span)),
@@ -655,6 +820,11 @@ fn float_bits(value: f64, width: u32) -> u64 {
     } else {
         value.to_bits()
     }
+}
+
+/// Converts a byte offset into the delta a pointer accepts.
+fn byte_delta(offset: u64) -> i64 {
+    i64::try_from(offset).unwrap_or(i64::MAX)
 }
 
 fn call_kind(target: &CallTarget) -> &'static str {

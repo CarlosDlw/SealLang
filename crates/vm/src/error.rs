@@ -152,6 +152,26 @@ pub enum FaultKind {
     Unreachable,
     /// A heap operation failed.
     Heap(crate::heap::HeapFault),
+    /// A boolean slot held a byte that is neither zero nor one.
+    InvalidBoolean {
+        /// The byte that was read.
+        found: u8,
+    },
+    /// A character slot held bytes that are not a Unicode scalar value.
+    InvalidCharacter {
+        /// The scalar value that was read.
+        found: u32,
+    },
+    /// An enum tag names no variant.
+    InvalidVariant {
+        /// The tag that was read.
+        found: u64,
+    },
+    /// A type has no layout here, so its bytes cannot be read or written.
+    Layout {
+        /// What the layout computation reported.
+        message: String,
+    },
     /// A declaration named a foreign symbol the VM does not provide.
     ForeignSymbol {
         /// The symbol the declaration named.
@@ -203,6 +223,18 @@ impl fmt::Display for FaultKind {
             Self::ProcessExit => formatter.write_str("the program asked to exit"),
             Self::Unreachable => formatter.write_str("control reached an unreachable point"),
             Self::Heap(fault) => fault.fmt(formatter),
+            Self::InvalidBoolean { found } => {
+                write!(formatter, "a boolean slot holds the byte {found}")
+            }
+            Self::InvalidCharacter { found } => {
+                write!(formatter, "{found} is not a Unicode scalar value")
+            }
+            Self::InvalidVariant { found } => {
+                write!(formatter, "the enum tag {found} names no variant")
+            }
+            Self::Layout { message } => {
+                write!(formatter, "the type has no layout here: {message}")
+            }
             Self::ForeignSymbol { symbol } => {
                 write!(formatter, "`{symbol}` is not a symbol the runtime provides")
             }
