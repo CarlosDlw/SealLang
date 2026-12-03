@@ -19,6 +19,7 @@ seal-lexer = { path = "crates/lexer" }
 seal-ast = { path = "crates/ast" }
 seal-attributes = { path = "crates/attributes" }
 seal-parser = { path = "crates/parser" }
+seal-hygiene = { path = "crates/hygiene" }
 seal-expand = { path = "crates/expand" }
 seal-ty = { path = "crates/ty" }
 seal-def = { path = "crates/def" }

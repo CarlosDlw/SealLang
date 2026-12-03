@@ -2004,6 +2004,7 @@ dependencies = [
  "seal-diagnostics",
  "seal-error-codes",
  "seal-hash",
+ "seal-hygiene",
  "seal-lexer",
  "seal-parser",
  "seal-span",
@@ -2041,6 +2042,13 @@ dependencies = [
  "seal-target",
  "seal-ty",
  "seal-version",
+]
+
+[[package]]
+name = "seal-hygiene"
+version = "0.1.0"
+dependencies = [
+ "seal-hash",
 ]
 
 [[package]]

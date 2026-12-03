@@ -156,6 +156,32 @@ impl Fixture {
         compile(&source, &limits, &self.interner)
     }
 
+    /// Compiles a definition at an explicit site, failing the test if rejected.
+    pub(crate) fn definition_at(
+        &self,
+        site: DefSiteId,
+        kind: MacroKind,
+        rules: &[&str],
+    ) -> MacroDefinition {
+        let source = MacroSource {
+            name: self.interner.intern("sample"),
+            kind,
+            def_site: site,
+            def_ctx: seal_symbol::SyntaxContextId::ROOT,
+            rules: rules.iter().map(|text| self.rule(text)).collect(),
+        };
+        match compile(&source, &Limits::LANGUAGE, &self.interner) {
+            Ok(compiled) => compiled.definition,
+            Err(errors) => panic!(
+                "definition was rejected: {:?}",
+                errors
+                    .iter()
+                    .map(|error| (error.code().code(), error.message()))
+                    .collect::<Vec<_>>()
+            ),
+        }
+    }
+
     /// Compiles a definition, failing the test if it is rejected.
     pub(crate) fn definition(&self, kind: MacroKind, rules: &[&str]) -> MacroDefinition {
         match self.try_definition(kind, rules) {

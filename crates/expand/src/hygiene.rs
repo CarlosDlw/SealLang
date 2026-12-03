@@ -16,6 +16,9 @@
 //! types; the caller maps them.
 
 use seal_hash::FxHashMap;
+use seal_hygiene::{
+    ContextId as SetContextId, Contexts, DefSiteId as SetDefSiteId, MarkId as SetMarkId, ScopeSet,
+};
 use seal_symbol::SyntaxContextId;
 
 /// A fresh mark allocated for one expansion.
@@ -111,6 +114,13 @@ pub struct Hygiene {
     sites: Vec<DefSite>,
     interned: FxHashMap<(DefSiteId, MarkId), SyntaxContextId>,
     next_mark: u32,
+    /// The scope-set view of every context, owned per table so no process-global
+    /// state can leak between compilations.
+    sets: Contexts,
+    /// The set context of each definition site, allocated on first use.
+    site_contexts: FxHashMap<DefSiteId, SetContextId>,
+    /// The set context of each declarative context, indexed by its handle.
+    context_sets: Vec<SetContextId>,
 }
 
 impl Default for Hygiene {
@@ -124,6 +134,8 @@ impl Hygiene {
     pub fn new() -> Self {
         let mut interned = FxHashMap::default();
         interned.insert((DefSiteId::ROOT, MarkId::ROOT), SyntaxContextId::ROOT);
+        let sets = Contexts::new();
+        let root = sets.root();
         Self {
             info: vec![ContextInfo {
                 def_site: DefSiteId::ROOT,
@@ -132,6 +144,9 @@ impl Hygiene {
             sites: vec![DefSite::default()],
             interned,
             next_mark: 0,
+            sets,
+            site_contexts: FxHashMap::default(),
+            context_sets: vec![root],
         }
     }
 
@@ -141,6 +156,50 @@ impl Hygiene {
     /// produce different contexts.
     pub fn reset(&mut self) {
         *self = Self::new();
+    }
+
+    /// Returns the scope-set table behind the declarative contexts.
+    ///
+    /// The table is owned by this [`Hygiene`], so two engines in one process
+    /// cannot see each other's scopes.
+    pub fn sets(&self) -> &Contexts {
+        &self.sets
+    }
+
+    /// Returns the set context of one declarative context.
+    ///
+    /// A handle that this table never interned, such as one from another engine
+    /// or from a previous session, has no set and is reported as `None`.
+    pub fn set_context(&self, ctx: SyntaxContextId) -> Option<SetContextId> {
+        self.context_sets.get(ctx.index()).copied()
+    }
+
+    /// Returns the scopes of one declarative context.
+    pub fn scope_set(&self, ctx: SyntaxContextId) -> Option<&ScopeSet> {
+        let context = self.set_context(ctx)?;
+        self.sets.scopes_of(context).ok()
+    }
+
+    /// Returns the definition-site scope of a context, for traces and tests.
+    pub fn set_def_site_scope(&self, ctx: SyntaxContextId) -> Option<seal_hygiene::ScopeId> {
+        let context = self.set_context(ctx)?;
+        let set = self.sets.scopes_of(context).ok()?;
+        set.iter().find(|scope| {
+            self.sets
+                .scope_kind(*scope)
+                .is_ok_and(|kind| matches!(kind, seal_hygiene::ScopeKind::Definition(_)))
+        })
+    }
+
+    /// Returns the expansion scope of a context, for traces and tests.
+    pub fn set_expansion_scope(&self, ctx: SyntaxContextId) -> Option<seal_hygiene::ScopeId> {
+        let context = self.set_context(ctx)?;
+        let set = self.sets.scopes_of(context).ok()?;
+        set.iter().find(|scope| {
+            self.sets
+                .scope_kind(*scope)
+                .is_ok_and(|kind| matches!(kind, seal_hygiene::ScopeKind::Expansion(_)))
+        })
     }
 
     /// Interns a definition site.
@@ -181,6 +240,11 @@ impl Hygiene {
     }
 
     /// Interns `(def_site, mark)`.
+    ///
+    /// The scope-set view is built here, once per context: a definition site
+    /// contributes one `Definition` scope, an expansion contributes one
+    /// `Expansion` scope on top of it, and the root context contributes nothing.
+    /// A mark the table has not seen in this session is allocated on demand.
     pub fn intern(&mut self, def_site: DefSiteId, mark: MarkId) -> SyntaxContextId {
         if let Some(ctx) = self.interned.get(&(def_site, mark)) {
             return *ctx;
@@ -188,7 +252,30 @@ impl Hygiene {
         let ctx = SyntaxContextId::from_index(self.info.len());
         self.info.push(ContextInfo { def_site, mark });
         self.interned.insert((def_site, mark), ctx);
+        let set = self.set_context_of(def_site, mark);
+        self.context_sets.push(set);
         ctx
+    }
+
+    /// Builds the set context of one `(def_site, mark)` pair.
+    fn set_context_of(&mut self, def_site: DefSiteId, mark: MarkId) -> SetContextId {
+        let base = if def_site == DefSiteId::ROOT {
+            self.sets.root()
+        } else if let Some(context) = self.site_contexts.get(&def_site) {
+            *context
+        } else {
+            let context = self
+                .sets
+                .definition_context(SetDefSiteId::from_u32(def_site.as_u32()));
+            self.site_contexts.insert(def_site, context);
+            context
+        };
+        if mark == MarkId::ROOT {
+            return base;
+        }
+        self.sets
+            .apply_mark(base, SetMarkId::from_u32(mark.as_u32()))
+            .expect("the definition context is in the current session")
     }
 
     /// Allocates one fresh mark at `def_site` and returns its context.

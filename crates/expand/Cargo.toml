@@ -10,6 +10,7 @@ seal-ast.workspace = true
 seal-diagnostics.workspace = true
 seal-error-codes.workspace = true
 seal-hash.workspace = true
+seal-hygiene.workspace = true
 seal-lexer.workspace = true
 seal-parser.workspace = true
 seal-span.workspace = true

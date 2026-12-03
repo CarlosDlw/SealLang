@@ -3,6 +3,7 @@
 mod capture;
 mod determinism;
 mod hygiene;
+mod hygiene_sets;
 mod limits;
 mod matcher;
 mod print;
