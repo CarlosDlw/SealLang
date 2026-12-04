@@ -17,9 +17,11 @@
 
 #![warn(missing_docs)]
 
+mod resolve;
 mod value;
 
 #[cfg(test)]
 mod tests;
 
+pub use resolve::{IndexLookup, resolve};
 pub use value::{Path, PathError, Place, ProjectionStep};

@@ -288,6 +288,8 @@ pub enum PathError {
     },
     /// A dereference names an allocation, and this value is not one.
     DerefNeedsAnAllocation,
+    /// An index projection named a local that holds no value.
+    MissingIndex(seal_mir::LocalId),
 }
 
 /// Returns a name for the shape of `value`, for diagnostics and traces.
