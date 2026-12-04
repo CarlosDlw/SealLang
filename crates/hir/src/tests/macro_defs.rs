@@ -250,11 +250,12 @@ fn a_rejected_declaration_is_not_a_macro() {
 /// A fixture with the standard library's supermacro prelude and one user package.
 fn prelude_fixture(user: &str) -> Fixture {
     use crate::tests::support::PackageSpec;
-    let std_source = "module supermacro::prelude;\n\npublic func reveal() -> u64 { 7 }\n";
+    let std_root = "module supermacro;";
+    let std_prelude = "module supermacro::prelude;\n\npublic func reveal() -> u64 { 7 }";
     let specs = [
         PackageSpec {
             name: "std",
-            files: &[("std.sl", std_source)],
+            files: &[("supermacro.sl", std_root), ("prelude.sl", std_prelude)],
             exposed: &["supermacro::prelude"],
             dependencies: &[],
         },
@@ -269,7 +270,6 @@ fn prelude_fixture(user: &str) -> Fixture {
 }
 
 #[test]
-#[ignore = "fixture harness: a stdlib fixture package reports E2002 for the nested module; the lowering path is covered by an_explicit_import_shadows_the_prelude"]
 fn a_macro_body_sees_std_supermacro_prelude() {
     let source = format!(
         "{TYPES}@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{\n\
@@ -306,13 +306,12 @@ fn an_explicit_import_shadows_the_prelude() {
 }
 
 #[test]
-#[ignore = "fixture harness: the import fixture reports E1001; tracked for the prelude work"]
 fn a_definition_in_another_package_is_visible_when_imported() {
     let std_source = format!(
         "{TYPES}@supermacro\npublic func count(input: Invocation) -> Outcome<Expr> {{\n\
            let _ = input;\n}}\n"
     );
-    let user = format!("{TYPES}public use std::count;\n");
+    let user = format!("public use std::count;\n{TYPES}");
     let fixture = {
         use crate::tests::support::PackageSpec;
         let specs = [
@@ -350,5 +349,30 @@ fn a_flinched_body_is_not_lowered_twice() {
         hir.bodies().len(),
         2,
         "one body per function, however many passes ask for it"
+    );
+}
+
+#[test]
+fn a_qualified_call_resolves() {
+    // The module declaration has to come first, so the contract types are written
+    // inside the module instead of being prepended.
+    let known = format!(
+        "module app;\n{TYPES}\
+         @supermacro\npublic func other(input: Invocation) -> Outcome<Expr> {{ let _ = input; }}\n\
+         @supermacro\npublic func count(input: Invocation) -> Outcome<Expr> {{ let _ = input; app::other!(1); }}\n"
+    );
+    let fixture = Fixture::package(&[("app.sl", &known)]);
+    let _ = fixture.lower_package_exposing(&["app"]);
+    assert_eq!(
+        fixture.codes(),
+        Vec::<String>::new(),
+        "a qualified call reaches the definition it names"
+    );
+    let unknown = known.replace("app::other!", "app::missing!");
+    let fixture = Fixture::package(&[("app.sl", &unknown)]);
+    let _ = fixture.lower_package_exposing(&["app"]);
+    assert!(
+        !fixture.codes().is_empty(),
+        "an unknown qualified name is still reported"
     );
 }

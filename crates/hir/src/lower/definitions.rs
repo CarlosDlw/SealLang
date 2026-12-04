@@ -39,6 +39,13 @@ impl Lowering<'_> {
             .collect();
         for (index, (item, owner)) in owners.into_iter().enumerate() {
             let id = MacroDefId::new(index as u32);
+            // A macro body sees the supermacro prelude, and an ordinary body does
+            // not. The module is installed around this one body's lowering — the
+            // only lowering it has, since a second request finds the first result
+            // — so a name that is only in the prelude stays invisible everywhere
+            // else (finding F10).
+            let module = self.supermacro_prelude_module();
+            let previous = std::mem::replace(&mut self.macro_prelude, module);
             // The definition joins the ancestor chain before its body is lowered:
             // a call to itself inside that body is a repetition the chain can
             // name, and `E2315` is reported without running anything.
@@ -48,21 +55,19 @@ impl Lowering<'_> {
                 item,
                 kind: BodyRequestKind::Function,
             });
-            let Some(body) = self.hir.body_id_of(owner) else {
-                // A declaration without a body is not a macro: the contract pass
-                // reported it, and there is nothing to compile.
+            let body = self.hir.body_id_of(owner);
+            // A declaration without a body is not a macro: the contract pass
+            // reported it, and there is nothing to compile.
+            let spec = self
+                .hir
+                .supermacro_spec(owner)
+                .cloned()
+                .filter(|_| body.is_some());
+            let (Some(body), Some(spec)) = (body, spec) else {
                 self.macro_chain.pop();
+                self.macro_prelude = previous;
                 continue;
             };
-            let Some(spec) = self.hir.supermacro_spec(owner).cloned() else {
-                continue;
-            };
-            // A macro body sees the supermacro prelude, and an ordinary body does
-            // not. The module is installed around this one body, so a name that is
-            // only in the prelude stays invisible everywhere else (finding F10).
-            let module = self.supermacro_prelude_module();
-            let previous = std::mem::replace(&mut self.macro_prelude, module);
-            self.macro_chain.push(owner);
             let compiled = host.compile_definition(MacroDefinition {
                 id,
                 owner,
