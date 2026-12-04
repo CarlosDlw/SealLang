@@ -22,7 +22,7 @@ use seal_interp::ConstValue;
 use seal_span::{FileName, SourceMap};
 use seal_symbol::{Interner, Symbol};
 
-use super::support::{Arg, value_of};
+use super::support::{Arg, budget, value_of};
 use crate::{Limits, Outcome, Vm, VmError};
 
 /// The packages every program needs: the language core and the standard library.
@@ -228,7 +228,7 @@ impl StdFixture {
         self.vm().run(def, &values)
     }
 
-    /// Calls `name` with `args` under explicit limits.
+    /// Calls `name` with `args` under explicit limits and a fresh budget.
     pub(crate) fn call_with(
         &self,
         name: &str,
@@ -237,7 +237,7 @@ impl StdFixture {
     ) -> Result<Outcome, VmError> {
         let def = self.definition(name);
         let values = self.values(name, args);
-        self.vm().run_with(def, &values, limits)
+        self.vm().run_with(def, &values, &mut budget(), limits)
     }
 
     /// Builds the argument values for `name` from `args`.

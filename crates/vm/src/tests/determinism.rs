@@ -1,7 +1,7 @@
 //! Determinism: identical traces, no addresses, and program order.
 
 use super::stdlib::StdFixture;
-use super::support::{Arg, Fixture, int};
+use super::support::{Arg, Fixture, budget, int};
 use crate::{FaultKind, Limits, VmError};
 
 const LOOP: &str = "func count(n: i32) -> i32 { \
@@ -17,9 +17,11 @@ fn two_runs_produce_identical_traces() {
     let def = fixture.definition("count");
     let args = [fixture.value(fixture.parameter_ty("count", 0), Arg::Int(3))];
     let vm = fixture.vm();
-    let first = vm.run_traced(def, &args, Limits::default()).expect("first");
+    let first = vm
+        .run_traced(def, &args, &mut budget(), Limits::default())
+        .expect("first");
     let second = vm
-        .run_traced(def, &args, Limits::default())
+        .run_traced(def, &args, &mut budget(), Limits::default())
         .expect("second");
     assert_eq!(first.value, second.value);
     assert_eq!(first.budget, second.budget);
@@ -34,7 +36,7 @@ fn a_trace_contains_no_pointer_value() {
     let args = [fixture.value(fixture.parameter_ty("count", 0), Arg::Int(2))];
     let outcome = fixture
         .vm()
-        .run_traced(def, &args, Limits::default())
+        .run_traced(def, &args, &mut budget(), Limits::default())
         .expect("traced");
     for line in outcome.trace.render() {
         assert!(
@@ -57,7 +59,12 @@ fn iteration_order_follows_the_program() {
     let trace_len = |n: u128| {
         let outcome = fixture
             .vm()
-            .run_traced(def, &[fixture.value(ty, Arg::Int(n))], Limits::default())
+            .run_traced(
+                def,
+                &[fixture.value(ty, Arg::Int(n))],
+                &mut budget(),
+                Limits::default(),
+            )
             .expect("traced");
         assert_eq!(int(&outcome.value), (0..n).sum::<u128>());
         outcome.trace

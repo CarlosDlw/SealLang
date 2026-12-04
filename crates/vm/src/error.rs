@@ -469,7 +469,7 @@ pub struct BudgetView {
 }
 
 impl BudgetView {
-    /// Creates a view of a counter that has used `steps` of `limit`.
+    /// Creates a view of a chain that has spent `steps` of `limit` steps.
     pub fn new(steps: u64, limit: u64, call_depth: usize) -> Self {
         Self {
             steps,

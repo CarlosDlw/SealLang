@@ -68,15 +68,42 @@ pub struct BudgetLimits {
     pub expansions: u32,
 }
 
+impl BudgetLimits {
+    /// The default number of steps one chain may execute.
+    pub const DEFAULT_STEPS: u64 = 10_000_000;
+
+    /// The ceiling a chain's step budget may be raised to.
+    ///
+    /// A macro may lower its own budget; the invocation that builds the chain
+    /// clamps a request above this number, so no declaration can buy unbounded
+    /// execution by asking for it.
+    pub const CEILING_STEPS: u64 = 100_000_000;
+
+    /// The default number of tokens one chain may emit.
+    pub const DEFAULT_EMITTED_TOKENS: u64 = 1_000_000;
+
+    /// The number of host operations one chain may dispatch.
+    pub const DEFAULT_HOST_CALLS: u64 = 1_000_000;
+
+    /// The expansion depth of one chain.
+    pub const DEFAULT_DEPTH: u32 = 128;
+
+    /// The default number of bytes one chain may make the compiler hold.
+    pub const DEFAULT_HEAP: u64 = 64 * 1024 * 1024;
+
+    /// The number of invocations one chain may run.
+    pub const DEFAULT_EXPANSIONS: u32 = 10_000;
+}
+
 impl Default for BudgetLimits {
     fn default() -> Self {
         Self {
-            steps: 10_000_000,
-            emitted_tokens: 1_000_000,
-            host_calls: 1_000_000,
-            heap_bytes: 64 * 1024 * 1024,
-            depth: 128,
-            expansions: 10_000,
+            steps: Self::DEFAULT_STEPS,
+            emitted_tokens: Self::DEFAULT_EMITTED_TOKENS,
+            host_calls: Self::DEFAULT_HOST_CALLS,
+            heap_bytes: Self::DEFAULT_HEAP,
+            depth: Self::DEFAULT_DEPTH,
+            expansions: Self::DEFAULT_EXPANSIONS,
         }
     }
 }

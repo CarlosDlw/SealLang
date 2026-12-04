@@ -1,6 +1,12 @@
-//! Limits: the step budget, its granularity, and its reporting.
+//! Limits: the chain's step budget, its granularity, and its reporting.
+//!
+//! A run does not own its step count: the chain does. Every test here talks about
+//! the budget the run was given, which is why the numbers survive from one call
+//! to the next.
 
-use super::support::{Arg, Fixture, int};
+use seal_supermacro::BudgetLimits;
+
+use super::support::{Arg, Fixture, budget, budget_with_steps, int};
 use crate::{Limits, VmError};
 
 const LOOP: &str = "func count(n: i32) -> i32 { \
@@ -12,17 +18,21 @@ const LOOP: &str = "func count(n: i32) -> i32 { \
 
 #[test]
 fn ten_million_steps_is_e2321() {
-    // The language constant is asserted rather than re-run here: exercising ten
+    // The language constants are asserted rather than re-run here: exercising ten
     // million real steps is the benchmark's job, and a unit test that depended on
     // host speed would fail on a slow machine. The behavior is proven at a small
     // limit below.
-    assert_eq!(Limits::default().steps, 10_000_000);
-    assert_eq!(Limits::CEILING_STEPS, 100_000_000);
-    assert_eq!(Limits::new(u64::MAX).steps, Limits::CEILING_STEPS);
+    assert_eq!(BudgetLimits::DEFAULT_STEPS, 10_000_000);
+    assert_eq!(BudgetLimits::CEILING_STEPS, 100_000_000);
 
     let fixture = Fixture::clean(LOOP);
     let error = fixture
-        .call_with("count", &[Arg::Int(1_000)], Limits::new(1_000))
+        .call_with_budget(
+            "count",
+            &[Arg::Int(1_000)],
+            &mut budget_with_steps(1_000),
+            Limits::default(),
+        )
         .expect_err("the budget runs out");
     assert_eq!(error.code().code(), "E2321");
     assert!(
@@ -35,7 +45,7 @@ fn ten_million_steps_is_e2321() {
 fn the_limit_is_checked_before_the_step() {
     let fixture = Fixture::clean("func boom() -> i32 { panic(\"never reached\") }");
     let error = fixture
-        .call_with("boom", &[], Limits::new(0))
+        .call_with_budget("boom", &[], &mut budget_with_steps(0), Limits::default())
         .expect_err("no step is allowed");
     assert_eq!(
         error.code().code(),
@@ -47,8 +57,8 @@ fn the_limit_is_checked_before_the_step() {
             .budget()
             .expect("the limit reports its budget")
             .used_steps(),
-        1,
-        "the refused step is the one that would have run"
+        0,
+        "the refused step is never executed, so it is never charged"
     );
 }
 
@@ -76,30 +86,68 @@ fn the_counter_is_per_chain_not_per_frame() {
              if n == 0 { 0 } else { descend(n - 1) + 1 } \
          }",
     );
+    // One budget, two runs: the second run spends what the first did not use,
+    // which is what "per chain" means when a chain runs more than one body.
+    let mut budget = budget();
     let shallow = fixture
-        .call_with("descend", &[Arg::Int(1)], Limits::default())
+        .call_with_budget("descend", &[Arg::Int(1)], &mut budget, Limits::default())
         .expect("one call");
+    let after_shallow = budget.steps_used();
+    assert!(after_shallow > 0);
     let deep = fixture
-        .call_with("descend", &[Arg::Int(20)], Limits::default())
+        .call_with_budget("descend", &[Arg::Int(20)], &mut budget, Limits::default())
         .expect("many calls");
     assert!(
-        deep.budget.used_steps() > shallow.budget.used_steps() * 5,
-        "every frame draws from the same budget: {} vs {}",
-        deep.budget.used_steps(),
-        shallow.budget.used_steps()
+        budget.steps_used() > after_shallow * 5,
+        "every frame draws from the same budget: {} then {}",
+        after_shallow,
+        budget.steps_used()
     );
-    assert_eq!(deep.budget.step_limit(), Limits::default().steps);
+    assert_eq!(
+        deep.budget.used_steps(),
+        budget.steps_used(),
+        "the run reports the chain's counter, not a private copy"
+    );
+    assert!(shallow.budget.used_steps() < deep.budget.used_steps());
 }
 
 #[test]
 fn the_step_limit_is_reported_with_its_count() {
     let fixture = Fixture::clean(LOOP);
     let error = fixture
-        .call_with("count", &[Arg::Int(100)], Limits::new(10))
+        .call_with_budget(
+            "count",
+            &[Arg::Int(100)],
+            &mut budget_with_steps(10),
+            Limits::default(),
+        )
         .expect_err("ten steps is not enough");
     let VmError::StepLimit { used, limit, .. } = error else {
         panic!("expected a step limit, found {error:?}");
     };
     assert_eq!(limit, 10);
-    assert_eq!(used, 11, "the refused step is counted");
+    assert_eq!(
+        used, 10,
+        "the charge that crosses the bound spends nothing, so the report names the bound"
+    );
+}
+
+#[test]
+fn a_refused_budget_refuses_the_next_run() {
+    let fixture = Fixture::clean("func one() -> i32 { 1 }");
+    let mut budget = budget_with_steps(0);
+    fixture
+        .call_with_budget("one", &[], &mut budget, Limits::default())
+        .expect_err("no step is allowed");
+    let error = fixture
+        .call_with_budget("one", &[], &mut budget, Limits::default())
+        .expect_err("the chain stays refused");
+    assert_eq!(error.code().code(), "E2321");
+    assert_eq!(
+        error
+            .budget()
+            .expect("the refusal names the exhausted budget")
+            .step_limit(),
+        0
+    );
 }

@@ -141,12 +141,7 @@ fn a_fn_once_bound_consumes_the_closure() {
     );
     let fixture = Fixture::clean(&source);
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the environment's block is released once");
     assert_eq!(outcome.heap.live_regions, 0);
 }
@@ -179,12 +174,7 @@ fn fn_once_moves_its_environment_out() {
     );
     let fixture = Fixture::clean(&source);
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the block is released exactly once");
     assert_eq!(outcome.heap.live_regions, 0);
 }

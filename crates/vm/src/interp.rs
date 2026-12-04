@@ -2,12 +2,13 @@
 
 use seal_def::DefId;
 use seal_hir::Hir;
-use seal_interp::{AllocId, ConstValue, StepCounter};
+use seal_interp::{AllocId, ConstValue};
 use seal_mir::{
     BasicBlockId, Body, CallTarget, Constant, DropKind, Operand, Rvalue, Statement, StatementKind,
     TerminatorKind,
 };
 use seal_span::Span;
+use seal_supermacro::ChainBudget;
 use seal_symbol::Interner;
 use seal_ty::{Instance, TraitRef, TyCtxt, TyId, TyKind, UintTy};
 
@@ -40,7 +41,9 @@ pub(crate) struct Machine<'a> {
     pub(crate) tcx: &'a TyCtxt,
     pub(crate) pointer_width: u8,
     pub(crate) limits: Limits,
-    pub(crate) steps: StepCounter,
+    /// The chain's allowance. Steps and host calls are charged here and nowhere
+    /// else, so a nested run spends from the same counter its caller did.
+    pub(crate) budget: &'a mut ChainBudget,
     pub(crate) store: Store,
     pub(crate) frames: Vec<Frame>,
     /// The host the run dispatches into, when one was installed.
@@ -49,8 +52,6 @@ pub(crate) struct Machine<'a> {
     /// boundary crossing, so a call in a run with no host is a fault rather than
     /// a silent success.
     pub(crate) host: Option<&'a mut dyn seal_supermacro::Host>,
-    /// Host operations this run dispatched.
-    pub(crate) host_calls: u64,
     trace: Option<Trace>,
     entry_span: Span,
 }
@@ -62,6 +63,7 @@ pub(crate) struct Machine<'a> {
 /// records a trace, and which host it dispatches into.
 pub(crate) struct Setup<'h> {
     pub(crate) limits: Limits,
+    pub(crate) budget: &'h mut ChainBudget,
     pub(crate) entry_span: Span,
     pub(crate) trace: bool,
     pub(crate) host: Option<&'h mut dyn seal_supermacro::Host>,
@@ -69,9 +71,15 @@ pub(crate) struct Setup<'h> {
 
 impl<'h> Setup<'h> {
     /// Creates a run configuration with no host installed.
-    pub(crate) fn new(limits: Limits, entry_span: Span, trace: bool) -> Self {
+    pub(crate) fn new(
+        limits: Limits,
+        budget: &'h mut ChainBudget,
+        entry_span: Span,
+        trace: bool,
+    ) -> Self {
         Self {
             limits,
+            budget,
             entry_span,
             trace,
             host: None,
@@ -90,6 +98,7 @@ impl<'a> Machine<'a> {
     ) -> Self {
         let Setup {
             limits,
+            budget,
             entry_span,
             trace,
             host,
@@ -101,11 +110,10 @@ impl<'a> Machine<'a> {
             tcx: hir.ty_ctxt(),
             pointer_width,
             limits,
-            steps: StepCounter::new(limits.steps),
+            budget,
             store: Store::new(limits.heap_bytes, pointer_width),
             frames: Vec::new(),
             host,
-            host_calls: 0,
             trace: trace.then(Trace::default),
             entry_span,
         }
@@ -152,11 +160,15 @@ impl<'a> Machine<'a> {
         self.store.heap_stats()
     }
 
-    /// Returns the budget this run used.
-    pub(crate) fn budget(&self) -> BudgetView {
+    /// Returns what this run left of the chain's budget.
+    ///
+    /// The view is what a run reports; the chain's own counters stay the source
+    /// of truth for every kind of charge, including the host calls this view
+    /// does not repeat.
+    pub(crate) fn budget_view(&self) -> BudgetView {
         BudgetView::new(
-            self.steps.used(),
-            self.steps.limit(),
+            self.budget.steps_used(),
+            self.budget.limits().steps,
             self.limits.call_depth,
         )
     }
@@ -333,11 +345,10 @@ impl<'a> Machine<'a> {
             return Err(self.fault(FaultKind::MissingBody, span));
         };
         let operation = self.interner.resolve(declaration.op).to_owned();
-        self.host_calls += 1;
-        if self.host_calls > self.limits.host_calls {
+        if let Err(exhausted) = self.budget.charge_host_call() {
             return Err(VmError::HostCallLimit {
-                limit: self.limits.host_calls,
-                used: self.host_calls,
+                limit: exhausted.limit,
+                used: self.budget.host_calls(),
                 backtrace: self.backtrace(span),
             });
         }
@@ -1032,10 +1043,10 @@ impl<'a> Machine<'a> {
                         self.entry_span,
                     )
                 })?;
-            if !self.steps.charge() {
+            if let Err(exhausted) = self.budget.charge_step() {
                 return Err(VmError::StepLimit {
-                    limit: self.steps.limit(),
-                    used: self.steps.used(),
+                    limit: exhausted.limit,
+                    used: self.budget.steps_used(),
                     backtrace: self.backtrace(span),
                 });
             }

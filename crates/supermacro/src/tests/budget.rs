@@ -134,6 +134,16 @@ fn a_default_budget_allows_a_million_tokens() {
 }
 
 #[test]
+fn the_defaults_are_the_language_constants() {
+    let limits = BudgetLimits::default();
+    assert_eq!(limits.steps, BudgetLimits::DEFAULT_STEPS);
+    assert_eq!(limits.steps, 10_000_000);
+    assert_eq!(BudgetLimits::CEILING_STEPS, 100_000_000);
+    assert_eq!(limits.host_calls, 1_000_000);
+    assert_eq!(limits.depth, 128);
+}
+
+#[test]
 fn every_kind_has_a_name() {
     let kinds = [
         BudgetKind::Steps,

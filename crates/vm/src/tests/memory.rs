@@ -47,12 +47,7 @@ fn a_user_allocator_is_called_through_the_four_symbols() {
 fn the_run_reports_the_heap_it_used() {
     let fixture = Fixture::clean(&round_trip());
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("round_trip"),
-            &fixture.values("round_trip", &[Arg::Int(7)]),
-            Limits::default(),
-        )
+        .call_with("round_trip", &[Arg::Int(7)], Limits::default())
         .expect("the program runs");
     assert_eq!(outcome.heap.live_bytes, 0, "the program released its block");
     assert!(

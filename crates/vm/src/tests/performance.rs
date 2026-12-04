@@ -2,7 +2,9 @@
 
 use std::time::Instant;
 
-use super::support::{Arg, Fixture};
+use seal_supermacro::BudgetLimits;
+
+use super::support::{Arg, Fixture, budget_with_steps};
 use crate::Limits;
 
 /// Measures a tight loop's step rate.
@@ -24,10 +26,15 @@ fn a_simple_loop_reports_its_step_rate() {
              total \
          }",
     );
-    let limits = Limits::new(Limits::CEILING_STEPS);
+    let mut budget = budget_with_steps(BudgetLimits::CEILING_STEPS);
     let start = Instant::now();
     let outcome = fixture
-        .call_with("count", &[Arg::Int(1_000_000)], limits)
+        .call_with_budget(
+            "count",
+            &[Arg::Int(1_000_000)],
+            &mut budget,
+            Limits::default(),
+        )
         .expect("within the ceiling");
     let elapsed = start.elapsed();
     let steps = outcome.budget.used_steps();

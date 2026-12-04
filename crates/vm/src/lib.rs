@@ -10,9 +10,11 @@
 //! - **Deterministic.** No clock, no random source, no address, no hash
 //!   iteration. Two runs of one program produce the same value, the same step
 //!   count, and the same trace.
-//! - **Bounded.** Steps and call depth are checked before the work, and their
-//!   limits are language constants ([`Limits`]). A runaway macro becomes a
-//!   diagnostic, not a hang.
+//! - **Bounded.** Steps and host calls are charged to the invocation chain's
+//!   [`ChainBudget`], so a nested run spends from the same allowance as its
+//!   caller. The machine's own bounds — frame depth and arena bytes — are
+//!   [`Limits`]. Every bound is checked before the work, so a runaway macro
+//!   becomes a diagnostic, not a hang.
 //! - **Total.** Every failure is a [`VmError`]: a panic carries the program's
 //!   message, a fault names the invariant that broke, and a limit names the
 //!   budget. The interpreter never unwinds and never aborts.
@@ -21,19 +23,19 @@
 //!
 //! # Scope
 //!
-//! This slice runs scalar and aggregate code: constants, arithmetic, casts,
-//! comparisons, tuples, arrays, structs, enums, unions, references to whole
-//! locals, direct calls, and recursion. Heap objects, destructors, slices,
-//! string views, intrinsic methods, closure calls, and dynamic dispatch are
-//! reported as [`VmError::Unsupported`] rather than skipped; later slices add
-//! them, and a program that reaches one gets a diagnostic with the frames that
-//! led to it.
+//! The machine runs the language: scalars and their operators, aggregates,
+//! references and raw pointers, slices and string views, heap objects over the
+//! allocator symbols, destructors, closures, direct and indirect calls, and
+//! dynamic dispatch. An operation it does not model is reported as
+//! [`VmError::Unsupported`] rather than skipped, so a program that reaches one
+//! gets a diagnostic with the frames that led to it.
 //!
 //! # Example
 //!
 //! ```ignore
 //! let vm = seal_vm::Vm::new(&hir, &mir, &interner, 64);
-//! let value = vm.run(definition, &[argument])?;
+//! let mut budget = ChainBudget::new(BudgetLimits::default());
+//! let value = vm.run_with(definition, &[argument], &mut budget, Limits::default())?;
 //! ```
 
 #![warn(missing_docs)]
@@ -68,6 +70,7 @@ pub use trace::{Trace, TraceEvent};
 use seal_def::DefId;
 use seal_hir::Hir;
 use seal_interp::ConstValue;
+use seal_supermacro::{BudgetLimits, ChainBudget};
 use seal_symbol::Interner;
 use seal_ty::Instance;
 
@@ -124,25 +127,31 @@ impl<'a> Vm<'a> {
         }
     }
 
-    /// Calls `def` with `args` under the default limits and returns its value.
+    /// Calls `def` with `args` under a fresh default budget and returns its value.
+    ///
+    /// This is a run that starts the chain: a caller that already owns a chain
+    /// passes it to [`Vm::run_with`] instead, so a nested call spends from the
+    /// same allowance as the invocation that made it.
     pub fn run(&self, def: DefId, args: &[ConstValue]) -> Result<ConstValue, VmError> {
-        self.run_with(def, args, Limits::default())
+        let mut budget = ChainBudget::new(BudgetLimits::default());
+        self.run_with(def, args, &mut budget, Limits::default())
             .map(|outcome| outcome.value)
     }
 
-    /// Calls `def` with `args` and returns the value with the budget it used.
+    /// Calls `def` with `args`, charging `budget` and returning the value.
     pub fn run_with(
         &self,
         def: DefId,
         args: &[ConstValue],
+        budget: &mut ChainBudget,
         limits: Limits,
     ) -> Result<Outcome, VmError> {
         let span = self.entry_span(def);
-        let mut machine = self.machine(limits, span, false);
+        let mut machine = self.machine(limits, budget, span, false);
         let value = machine.run(self.instance(def), args, span)?;
         Ok(Outcome {
             value,
-            budget: machine.budget(),
+            budget: machine.budget_view(),
             heap: machine.heap_stats(),
         })
     }
@@ -152,14 +161,15 @@ impl<'a> Vm<'a> {
         &self,
         def: DefId,
         args: &[ConstValue],
+        budget: &mut ChainBudget,
         limits: Limits,
     ) -> Result<TracedOutcome, VmError> {
         let span = self.entry_span(def);
-        let mut machine = self.machine(limits, span, true);
+        let mut machine = self.machine(limits, budget, span, true);
         let value = machine.run(self.instance(def), args, span)?;
         Ok(TracedOutcome {
             value,
-            budget: machine.budget(),
+            budget: machine.budget_view(),
             heap: machine.heap_stats(),
             trace: machine.trace(),
         })
@@ -170,14 +180,15 @@ impl<'a> Vm<'a> {
         &self,
         instance: Instance,
         args: &[ConstValue],
+        budget: &mut ChainBudget,
         limits: Limits,
     ) -> Result<Outcome, VmError> {
         let span = self.hir.definitions().get(instance.def).span;
-        let mut machine = self.machine(limits, span, false);
+        let mut machine = self.machine(limits, budget, span, false);
         let value = machine.run(instance, args, span)?;
         Ok(Outcome {
             value,
-            budget: machine.budget(),
+            budget: machine.budget_view(),
             heap: machine.heap_stats(),
         })
     }
@@ -191,31 +202,39 @@ impl<'a> Vm<'a> {
         &self,
         def: DefId,
         args: &[ConstValue],
+        budget: &mut ChainBudget,
         limits: Limits,
         host: &mut dyn seal_supermacro::Host,
     ) -> Result<Outcome, VmError> {
         let span = self.entry_span(def);
-        let mut machine = self.machine_with_host(limits, span, false, Some(host));
+        let mut machine = self.machine_with_host(limits, budget, span, false, Some(host));
         let value = machine.run(self.instance(def), args, span)?;
         Ok(Outcome {
             value,
-            budget: machine.budget(),
+            budget: machine.budget_view(),
             heap: machine.heap_stats(),
         })
     }
 
-    fn machine(&self, limits: Limits, entry_span: seal_span::Span, trace: bool) -> Machine<'_> {
-        self.machine_with_host(limits, entry_span, trace, None)
+    fn machine<'h>(
+        &'h self,
+        limits: Limits,
+        budget: &'h mut ChainBudget,
+        entry_span: seal_span::Span,
+        trace: bool,
+    ) -> Machine<'h> {
+        self.machine_with_host(limits, budget, entry_span, trace, None)
     }
 
     fn machine_with_host<'h>(
         &'h self,
         limits: Limits,
+        budget: &'h mut ChainBudget,
         entry_span: seal_span::Span,
         trace: bool,
         host: Option<&'h mut dyn seal_supermacro::Host>,
     ) -> Machine<'h> {
-        let mut setup = interp::Setup::new(limits, entry_span, trace);
+        let mut setup = interp::Setup::new(limits, budget, entry_span, trace);
         setup.host = host;
         Machine::new(self.hir, self.mir, self.interner, self.pointer_width, setup)
     }

@@ -41,12 +41,7 @@ fn a_destructor_releases_what_the_value_owns() {
     let fixture = Fixture::clean(&source);
     assert_eq!(fixture.codes(), Vec::<String>::new());
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the destructor released the block");
     assert_eq!(outcome.heap.live_bytes, 0);
     assert_eq!(outcome.heap.live_regions, 0);
@@ -67,12 +62,7 @@ fn a_destructor_inside_a_field_runs_too() {
     let fixture = Fixture::clean(&source);
     assert_eq!(fixture.codes(), Vec::<String>::new());
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the field's destructor ran");
     assert_eq!(outcome.heap.live_bytes, 0);
 }
@@ -93,12 +83,7 @@ fn a_destructor_inside_a_variant_runs_too() {
     let fixture = Fixture::clean(&source);
     assert_eq!(fixture.codes(), Vec::<String>::new());
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the active variant's destructor ran");
     assert_eq!(outcome.heap.live_bytes, 0);
 }
@@ -115,12 +100,7 @@ fn a_destructor_inside_an_array_runs_per_element() {
     let fixture = Fixture::clean(&source);
     assert_eq!(fixture.codes(), Vec::<String>::new());
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("every element's destructor ran");
     assert_eq!(outcome.heap.live_regions, 0);
 }
@@ -196,12 +176,7 @@ fn a_by_value_loop_drops_what_it_did_not_consume() {
     );
     let fixture = Fixture::clean(&source);
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the loop released the first block and the glue the rest");
     assert_eq!(outcome.heap.live_regions, 0);
 }
@@ -233,12 +208,7 @@ fn a_moved_local_does_not_drop_twice() {
     let fixture = Fixture::clean(&source);
     for flag in [true, false] {
         let outcome = fixture
-            .vm()
-            .run_with(
-                fixture.definition("scope"),
-                &fixture.values("scope", &[Arg::Bool(flag)]),
-                crate::Limits::default(),
-            )
+            .call_with("scope", &[Arg::Bool(flag)], crate::Limits::default())
             .unwrap_or_else(|error| panic!("flag {flag}: {error:?}"));
         assert_eq!(outcome.heap.live_regions, 0, "flag {flag} freed the block");
     }
@@ -259,12 +229,7 @@ fn a_partially_moved_struct_drops_only_what_is_left() {
     );
     let fixture = Fixture::clean(&source);
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the block is released exactly once");
     assert_eq!(outcome.heap.live_regions, 0);
 }
@@ -284,12 +249,7 @@ fn rewriting_a_moved_field_revives_it() {
     let fixture = Fixture::clean(&source);
     assert_eq!(fixture.codes(), Vec::<String>::new());
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the new block is dropped by the scope glue");
     assert_eq!(outcome.heap.live_regions, 0);
 }
@@ -346,12 +306,7 @@ fn drop_in_place_runs_the_pointees_destructor() {
         }
     });
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the pointee's destructor released the block");
     assert_eq!(outcome.heap.live_regions, 0);
 }
@@ -371,12 +326,7 @@ fn a_generic_destructor_runs_for_its_instantiation() {
     );
     let fixture = Fixture::clean(&source);
     let outcome = fixture
-        .vm()
-        .run_with(
-            fixture.definition("scope"),
-            &fixture.values("scope", &[]),
-            crate::Limits::default(),
-        )
+        .call_with("scope", &[], crate::Limits::default())
         .expect("the generic destructor and its field both ran");
     assert_eq!(outcome.heap.live_regions, 0);
 }
