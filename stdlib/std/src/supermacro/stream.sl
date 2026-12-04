@@ -18,6 +18,7 @@ use supermacro::raw::token_at;
 use supermacro::raw::token_is_empty;
 use supermacro::raw::token_len;
 use supermacro::raw::token_slice;
+use supermacro::raw::token_stream;
 use supermacro::raw::token_to_text;
 use supermacro::token::Token;
 
@@ -47,6 +48,15 @@ impl TokenStream {
   /// operation that takes a stream.
   public func handle(self: *TokenStream) -> usize {
     (*self).handle
+  }
+
+  /// Returns a stream holding `token`.
+  ///
+  /// This is how a value that carries a token — an [`Ident`](supermacro::ident::Ident),
+  /// a [`Literal`](supermacro::literal::Literal) — goes back into an expansion.
+  @macro_helper
+  public func of(token: Token) -> TokenStream {
+    TokenStream::from_handle(token_stream(token.handle()))
   }
 
   /// Returns how many top-level tokens the stream holds.

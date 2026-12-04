@@ -607,6 +607,198 @@ func main() -> i32 {
     }
 
     #[test]
+    fn an_argument_struct_parses_with_the_cursor() {
+        // The shape the design recommends: a struct whose `parse` reads a name and
+        // then a delimited group, with `?` propagating a failure.
+        let source = "\
+use core::result::Result;
+use std::supermacro::{ok, Cursor, Expansion, Expr, Ident, Outcome, Parse, ParseError, parse_as, TokenStream};
+
+struct Pair {
+  name: Ident,
+  body: TokenStream,
+}
+
+impl Parse for Pair {
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<Pair, ParseError> {
+    let name = parse_as::<Ident>(cursor)?;
+    let content = cursor.delimited();
+    Result::Ok(Pair { name: name, body: content.rest() })
+  }
+}
+
+@supermacro
+func pair(input: Pair) -> Outcome<Expr> {
+  let _name = input.name.to_token();
+  ok(Expansion::of(input.body))
+}
+
+func main() -> i32 {
+  pair!(ignored(40 + 2)) as i32
+}
+";
+        assert_eq!(runs("supermacro-argument-struct", source), 42);
+    }
+
+    #[test]
+    fn an_ident_parameter_binds_the_name() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Ident, Outcome, TokenStream};
+
+@supermacro
+func named(input: Ident) -> Outcome<Expr> {
+  ok(Expansion::of(TokenStream::of(input.to_token())))
+}
+
+const ANSWER: i32 = 21;
+
+func main() -> i32 {
+  named!(ANSWER)
+}
+";
+        assert_eq!(runs("supermacro-ident", source), 21);
+    }
+
+    #[test]
+    fn a_literal_parameter_binds_the_text() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Literal, Outcome, TokenStream};
+
+@supermacro
+func number(input: Literal) -> Outcome<Expr> {
+  ok(Expansion::of(TokenStream::of(input.to_token())))
+}
+
+func main() -> i32 {
+  number!(42) as i32
+}
+";
+        assert_eq!(runs("supermacro-literal", source), 42);
+    }
+
+    #[test]
+    fn a_path_parameter_keeps_its_tokens() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Outcome, Path};
+
+@supermacro
+func route(input: Path) -> Outcome<Expr> {
+  ok(Expansion::of(input.tokens()))
+}
+
+const ANSWER: i32 = 21;
+
+func main() -> i32 {
+  route!(ANSWER)
+}
+";
+        assert_eq!(runs("supermacro-path", source), 21);
+    }
+
+    #[test]
+    fn a_path_that_does_not_parse_is_e2312() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Outcome, Path};
+
+@supermacro
+func route(input: Path) -> Outcome<Expr> {
+  ok(Expansion::of(input.tokens()))
+}
+
+func main() -> i32 {
+  route!(40 + 2) as i32
+}
+";
+        reject(
+            "supermacro-path-reject",
+            source,
+            "E2312",
+            "expected a path segment",
+        );
+    }
+
+    #[test]
+    fn a_token_and_a_stream_parse_with_the_cursor() {
+        // `parse_as` reaches `Parse for Token` and `Parse for TokenStream`: the
+        // macro skips the first token and expands the rest.
+        let source = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Outcome, Token, TokenStream, parse_as};
+
+@supermacro
+func tokens(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  match parse_as::<Token>(cursor) {
+    Result::Ok(token) => {
+      let _first = token;
+      match parse_as::<TokenStream>(cursor) {
+        Result::Ok(rest) => ok(Expansion::of(rest)),
+        Result::Err(error) => {
+          let _message = error.message();
+          failed(\"the rest did not parse\")
+        }
+      }
+    }
+    Result::Err(error) => {
+      let _message = error.message();
+      failed(\"the first token did not parse\")
+    }
+  }
+}
+
+func main() -> i32 {
+  tokens!(ignored 40 + 2) as i32
+}
+";
+        assert_eq!(runs("supermacro-token", source), 42);
+    }
+
+    #[test]
+    fn an_ident_that_is_not_a_name_is_e2312() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Ident, Outcome, TokenStream};
+
+@supermacro
+func named(input: Ident) -> Outcome<Expr> {
+  ok(Expansion::of(TokenStream::of(input.to_token())))
+}
+
+func main() -> i32 {
+  named!(40) as i32
+}
+";
+        reject(
+            "supermacro-ident-reject",
+            source,
+            "E2312",
+            "expected an identifier",
+        );
+    }
+
+    #[test]
+    fn a_literal_that_is_not_a_literal_is_e2312() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Literal, Outcome, TokenStream};
+
+@supermacro
+func number(input: Literal) -> Outcome<Expr> {
+  ok(Expansion::of(TokenStream::of(input.to_token())))
+}
+
+func main() -> i32 {
+  number!(identifier) as i32
+}
+";
+        reject(
+            "supermacro-literal-reject",
+            source,
+            "E2312",
+            "expected a literal",
+        );
+    }
+
+    #[test]
     fn a_parameter_type_without_the_protocol_is_e2301() {
         let source = "\
 use std::supermacro::{failed, Expr, Outcome};

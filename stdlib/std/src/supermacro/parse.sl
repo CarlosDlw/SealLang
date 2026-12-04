@@ -9,13 +9,23 @@
 //! The entry points call `Cursor::parse`, so they carry `@macro_helper` and are
 //! reachable only from a macro body. A token sequence that does not parse reports
 //! the parser's message and span as `E2312` at the invocation. A successful parse
-//! leaves any following tokens untouched, and the caller decides whether they are
-//! trailing.
+//! advances the cursor past what it consumed and leaves any following tokens
+//! untouched, so the caller decides whether they are trailing.
+//!
+//! A cursor is a handle: the parser advances the cursor it was given, which is
+//! what makes a `Parse` implementation usable as one step of another parser. A
+//! caller that wants to try something and discard it forks first.
 
 module supermacro::parse;
 
+use core::option::Option;
 use core::result::Result;
 use supermacro::cursor::Cursor;
+use supermacro::ident::Ident;
+use supermacro::literal::Literal;
+use supermacro::path::Path;
+use supermacro::stream::TokenStream;
+use supermacro::token::Token;
 
 /// The first failure of one parse.
 ///
@@ -48,10 +58,11 @@ impl ParseError {
 
 /// A type the compiler can parse from a cursor with the language's grammar.
 ///
-/// The cursor arrives by value, as a copy of the position: the parser advances
-/// the copy, and the caller's cursor keeps what it had. Reading the tokens takes
-/// a reference to that copy, so an implementation writes its parser the way any
-/// other cursor code reads them.
+/// The cursor arrives by value because it is a handle: the parser advances the
+/// position the caller holds, and the caller reads the result from that position.
+/// Reading the tokens takes a reference to it, so an implementation writes its
+/// parser the way any other cursor code reads them. A caller that must not be
+/// advanced passes a [`Cursor::fork`].
 public trait Parse {
   /// Parses one value, or reports where the input stopped matching.
   func parse(cursor: Cursor) -> Result<Self, ParseError>;
@@ -142,4 +153,85 @@ public func parse_literal(cursor: *Cursor) -> Parsed {
 @macro_helper
 public func parse_tt(cursor: *Cursor) -> Parsed {
   parse_kind(cursor, 10)
+}
+
+/// Parses `T` with its own `Parse` implementation.
+///
+/// This is the generic form of the entries above: a type that implements `Parse`
+/// is parsed by the implementation an author wrote, and the compiler's grammar
+/// does the work inside it. The cursor arrives by value and the parse advances
+/// the position the caller holds, so a caller that must keep the position passes
+/// a [`Cursor::fork`]. Taking it by value is also what makes the entry callable
+/// with a type parameter: a result that names `T` cannot be built from a borrow
+/// of a local (`E5004`), and a cursor is only a position, so nothing is lost.
+@macro_helper
+public func parse_as<T: Parse>(cursor: Cursor) -> Result<T, ParseError> {
+  T::parse(cursor)
+}
+
+impl Parse for Token {
+  /// Parses one token tree: a single token, or one balanced group.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<Token, ParseError> {
+    let probe = cursor.fork();
+    match probe.peek() {
+      Option::Some(token) => {
+        let _parsed = parse_tt(&cursor);
+        Result::Ok(token)
+      }
+      Option::None => Result::Err(ParseError::of("expected a token", cursor.span())),
+    }
+  }
+}
+
+impl Parse for TokenStream {
+  /// Parses every remaining token as the stream itself.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<TokenStream, ParseError> {
+    let rest = cursor.rest();
+    cursor.advance(rest.len());
+    Result::Ok(rest)
+  }
+}
+
+impl Parse for Ident {
+  /// Parses one identifier with the language's grammar.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<Ident, ParseError> {
+    let probe = cursor.fork();
+    match probe.peek() {
+      Option::Some(token) => {
+        let _parsed = parse_ident(&cursor);
+        Result::Ok(Ident::from_token(token))
+      }
+      Option::None => Result::Err(ParseError::of("expected an identifier", cursor.span())),
+    }
+  }
+}
+
+impl Parse for Literal {
+  /// Parses one literal with the language's grammar.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<Literal, ParseError> {
+    let probe = cursor.fork();
+    match probe.peek() {
+      Option::Some(token) => {
+        let _parsed = parse_literal(&cursor);
+        Result::Ok(Literal::from_token(token))
+      }
+      Option::None => Result::Err(ParseError::of("expected a literal", cursor.span())),
+    }
+  }
+}
+
+impl Parse for Path {
+  /// Parses one path and keeps the tokens it covered.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<Path, ParseError> {
+    let all = cursor.rest();
+    let parsed = parse_path(&cursor);
+    let after = cursor.rest();
+    let taken = all.len() - after.len();
+    Result::Ok(Path::of(all.slice(0, taken), parsed.span()))
+  }
 }
