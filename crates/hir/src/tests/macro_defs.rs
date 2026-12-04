@@ -50,6 +50,10 @@ impl MacroHost for Recording {
         });
         self.compiled
     }
+
+    fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<Vec<seal_lexer::Token>> {
+        None
+    }
 }
 
 /// Lowers `source`, asking `host` to compile its definitions.

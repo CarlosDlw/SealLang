@@ -20,10 +20,12 @@ use seal_attributes::{MacroForm, SupermacroSpec};
 use seal_def::DefId;
 use seal_diagnostics::DiagCtxt;
 use seal_hash::{Fingerprint, StableHasher, stable_hash_of};
-use seal_hir::{BodyId, Hir, MacroDefinition, MacroHost};
+use seal_hir::{BodyId, ExpansionRequest, Hir, MacroDefinition, MacroHost};
 use seal_query::{InputKind, QueryKey, QueryKind, QueryOutput};
 use seal_session::Session;
-use seal_supermacro::{Capability, Form, MacroDef, MacroDefId, MacroTable, Mode};
+use seal_supermacro::{
+    BudgetLimits, Capability, ChainBudget, Form, MacroDef, MacroDefId, MacroTable, Mode,
+};
 use seal_typeck::TypeckResults;
 
 use crate::body_cache;
@@ -39,6 +41,18 @@ pub(crate) struct DefinitionHost<'a> {
     declarations_fingerprint: Fingerprint,
     /// Every definition that compiled.
     table: MacroTable,
+    /// The bodies of those definitions, keyed by owner, built on the first
+    /// invocation.
+    ///
+    /// A run looks its body up by owner, so the definitions are compiled into one
+    /// table rather than one per call.
+    bodies: Option<seal_mir::Mir>,
+    /// The chain's allowance, shared by every invocation this package expands.
+    ///
+    /// One budget per chain is what makes nesting cost what it should: a macro
+    /// that calls another spends from the same allowance, and the depth the chain
+    /// reaches is the depth of the whole expansion.
+    budget: ChainBudget,
 }
 
 impl<'a> DefinitionHost<'a> {
@@ -50,6 +64,8 @@ impl<'a> DefinitionHost<'a> {
             declarations: None,
             declarations_fingerprint: Fingerprint::default(),
             table: MacroTable::new(),
+            bodies: None,
+            budget: ChainBudget::new(BudgetLimits::default()),
         }
     }
 
@@ -127,6 +143,26 @@ impl MacroHost for DefinitionHost<'_> {
         self.table
             .insert(MacroDefId::new(request.id.index()), definition);
         true
+    }
+
+    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Vec<seal_lexer::Token>> {
+        let id = MacroDefId::new(request.id.index());
+        let session = self.session;
+        let DefinitionHost {
+            table,
+            bodies,
+            budget,
+            ..
+        } = self;
+        let definition = table.get(id)?;
+        let mir = bodies.get_or_insert_with(|| {
+            let mut mir = seal_mir::Mir::new();
+            for (_, definition) in table.iter() {
+                mir.push_body(definition.body.clone());
+            }
+            mir
+        });
+        crate::expansion::run(session, request.hir, mir, definition, &request, budget)
     }
 }
 

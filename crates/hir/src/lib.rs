@@ -69,7 +69,9 @@ pub use generics::InherentImpl;
 pub use host::HostFunction;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::PackageHeaders;
-pub use macro_host::{EmptyHost, MacroDefId, MacroDefinition, MacroHost};
+pub use macro_host::{
+    EmptyHost, ExpansionRequest, InvocationPosition, MacroDefId, MacroDefinition, MacroHost,
+};
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
 pub use module::{
     ApiTable, ExportBinding, ExportTarget, ImportBinding, ImportTable, ImportTarget, ModuleData,

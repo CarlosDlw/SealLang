@@ -89,6 +89,40 @@ pub enum Mode {
     Items,
 }
 
+/// The syntactic position a bang invocation occupies.
+///
+/// The parser knows where the call stood, and the definition declares what it
+/// produces; the two are compared before the macro runs, so a misplaced call
+/// costs a diagnostic instead of an execution. The type is the engine's own
+/// vocabulary: the front end has its own equivalent, because it names no type
+/// from this crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Position {
+    /// An expression.
+    Expr,
+    /// A type.
+    Ty,
+    /// A pattern.
+    Pat,
+    /// A statement in a block.
+    Stmt,
+    /// An item of a module.
+    Item,
+}
+
+impl Position {
+    /// Returns the position as a diagnostic names it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Expr => "an expression",
+            Self::Ty => "a type",
+            Self::Pat => "a pattern",
+            Self::Stmt => "a statement",
+            Self::Item => "an item",
+        }
+    }
+}
+
 impl Mode {
     /// Returns the name written inside `Outcome<...>`.
     pub const fn name(self) -> &'static str {
@@ -100,6 +134,24 @@ impl Mode {
             Self::Pat => "Pat",
             Self::Items => "Items",
         }
+    }
+
+    /// Returns whether a call in `position` may produce this mode.
+    ///
+    /// The pairing is one-to-one for the value positions and folds the two
+    /// item-shaped modes into the item position: a bang macro declared
+    /// `Outcome<Items>` appends declarations, and one declared `Outcome<Item>`
+    /// produces a single declaration.
+    pub const fn accepts(self, position: Position) -> bool {
+        matches!(
+            (self, position),
+            (Self::Expr, Position::Expr)
+                | (Self::Ty, Position::Ty)
+                | (Self::Pat, Position::Pat)
+                | (Self::Stmt, Position::Stmt)
+                | (Self::Item, Position::Item)
+                | (Self::Items, Position::Item)
+        )
     }
 
     /// Returns the mode a spelled name names.

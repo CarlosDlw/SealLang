@@ -10,6 +10,7 @@ mod api;
 mod body_cache;
 mod cli;
 mod doc_text;
+mod expansion;
 mod frontend;
 mod macro_host;
 mod mono_cache;

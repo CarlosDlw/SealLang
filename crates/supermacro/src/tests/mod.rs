@@ -5,6 +5,7 @@
 //! the standard library's declarations and the compiler's table.
 
 mod budget;
+mod invoke;
 mod kernel;
 mod parity;
 mod spans;

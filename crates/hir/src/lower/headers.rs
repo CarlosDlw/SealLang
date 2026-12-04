@@ -106,9 +106,11 @@ impl<'a> PackageHeaders<'a> {
     /// This is the whole-package path: `lower_package` is exactly this call, and
     /// a compilation without a macro runtime uses it too. The definitions are
     /// still published and resolved; only their bodies stay uncompiled.
-    pub fn finish(self) -> Hir {
-        let mut host = EmptyHost;
-        self.finish_with(&mut host)
+    pub fn finish(mut self) -> Hir {
+        // Without a runtime no definition compiles, but each body is still
+        // lowered once here, under the module a macro body sees.
+        self.lowering.compile_macro_definitions(&mut EmptyHost);
+        self.finish_impl(None)
     }
 
     /// Lowers every macro definition through `host`, then every body, then the
@@ -121,8 +123,20 @@ impl<'a> PackageHeaders<'a> {
     ///
     /// Lowering bodies on demand first is allowed, but the ids of those bodies
     /// then follow the order they were requested in.
-    pub fn finish_with(mut self, host: &mut dyn MacroHost) -> Hir {
+    pub fn finish_with<'h>(mut self, host: &'h mut dyn MacroHost) -> Hir
+    where
+        'h: 'a,
+    {
         self.lowering.compile_macro_definitions(host);
+        self.finish_impl(Some(host))
+    }
+
+    /// The rest of the phase, with the host already installed for the bodies.
+    ///
+    /// A pass without a runtime keeps `None`: no definition is compiled, so no
+    /// invocation has a handle to run and none reaches a host.
+    fn finish_impl(mut self, host: Option<&'a mut dyn MacroHost>) -> Hir {
+        self.lowering.host = host;
         for request in self.requests.iter().copied() {
             self.lowering.lower_owner(request);
         }

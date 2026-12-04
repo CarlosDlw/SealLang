@@ -1969,6 +1969,7 @@ dependencies = [
  "seal-hash",
  "seal-hir",
  "seal-index",
+ "seal-interp",
  "seal-layout",
  "seal-lexer",
  "seal-metadata",
@@ -1988,6 +1989,7 @@ dependencies = [
  "seal-ty",
  "seal-typeck",
  "seal-version",
+ "seal-vm",
  "serde",
  "serde_json",
 ]

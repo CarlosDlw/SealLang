@@ -15,7 +15,7 @@ use seal_def::DefId;
 
 use crate::module::Namespace;
 use seal_error_codes::ErrorCode;
-use seal_parser::{FragmentKind, FragmentRoot, parse_fragment};
+use seal_parser::{FragmentKind, FragmentRoot, StopSet, parse_fragment, try_parse_fragment};
 use seal_span::Span;
 use seal_symbol::SyntaxContextId;
 
@@ -205,10 +205,10 @@ impl<'a> Lowering<'a> {
     /// only be lowered where statements exist.
     fn expand(&mut self, call: &MacroCall, expected: MacroKind) -> Option<ExpandedFragment> {
         let definition = self.resolve_macro(call)?;
-        // A supermacro is expanded by the driver, not by this engine. A call that
-        // repeats a definition already on the syntactic ancestor chain would
-        // never terminate, so it is reported here, before anything runs (PD13);
-        // every other call is left to the driver's expansion phase.
+        // A supermacro is run by the driver through the host, not by this
+        // engine. A call that repeats a definition already on the syntactic
+        // ancestor chain would never terminate, so it is reported here, before
+        // anything runs (PD13); every other call is handed to the host.
         if self.hir.is_supermacro(definition) {
             if self.macro_chain.contains(&definition) {
                 self.error(
@@ -221,8 +221,9 @@ impl<'a> Lowering<'a> {
                 )
                 .help("make the recursive call consume part of its input, so each expansion is smaller")
                 .emit();
+                return None;
             }
-            return None;
+            return self.expand_supermacro(definition, call, expected);
         }
         let macro_def = self.hir.macro_def(definition)?.clone();
         if macro_def.kind != expected {
@@ -325,7 +326,101 @@ impl<'a> Lowering<'a> {
         self.expansion_stack.push((definition, fingerprint));
         Some(ExpandedFragment {
             fragment,
-            trace: expansion.trace,
+            trace: Some(expansion.trace),
+            definition,
+            caller_module: self.current_module,
+        })
+    }
+
+    /// Expands one bang invocation of a supermacro definition.
+    ///
+    /// The front end resolves the definition, guards the syntactic chain, and
+    /// hands the invocation to the host, which owns the execution, the position
+    /// and form checks, the chain budget, and the outcome protocol. The tokens
+    /// that come back are parsed here, in the position's grammar, so a malformed
+    /// expansion is `E2330` at the token that broke it and never reaches
+    /// lowering.
+    ///
+    /// The definition's handle is what makes a call runnable: a definition whose
+    /// contract was rejected has none, and its diagnostic is the report already,
+    /// so the call becomes an error expression without a second message.
+    fn expand_supermacro(
+        &mut self,
+        definition: DefId,
+        call: &MacroCall,
+        expected: MacroKind,
+    ) -> Option<ExpandedFragment> {
+        let id = self.hir.supermacro_def(definition)?;
+        let arguments: &[TokenTree] = match &call.args {
+            TokenTree::Group { tokens, .. } => tokens,
+            single => std::slice::from_ref(single),
+        };
+        let fingerprint = argument_fingerprint(arguments);
+        if let Some(chain) = self.expansion_cycle(definition, fingerprint) {
+            self.report_expansion_cycle(&chain, call.path.span);
+            return None;
+        }
+        // The nesting limit is checked before anything runs: a chain that cannot
+        // grow keeps its budget for the diagnostic. The host checks the same
+        // bound on the chain budget, which is what a nested invocation shares.
+        let limit = seal_expand::Limits::LANGUAGE.expansion_depth;
+        if self.expansion_stack.len() >= limit {
+            self.report_expand_error(&seal_expand::ExpandError::Budget {
+                span: call.path.span,
+                kind: seal_expand::LimitKind::ExpansionDepth,
+                limit,
+                chain: Vec::new(),
+            });
+            return None;
+        }
+        let flat = seal_expand::flatten(arguments);
+        let caller_ctx = call.path.segments.last().unwrap_or(&call.path.root).ctx;
+        let chain: Vec<DefId> = self
+            .expansion_stack
+            .iter()
+            .map(|(definition, _)| *definition)
+            .collect();
+        let request = crate::ExpansionRequest {
+            id,
+            owner: definition,
+            hir: &self.hir,
+            position: invocation_position(expected),
+            arguments: &flat,
+            call_span: call.span,
+            caller_ctx,
+            chain: &chain,
+        };
+        let host = self.host.as_mut()?;
+        let tokens = host.expand(request)?;
+        let fragment = match try_parse_fragment(
+            FragmentKind::of_macro(expected),
+            &tokens,
+            StopSet::new(),
+            self.interner,
+        ) {
+            Ok(fragment) => fragment,
+            Err(error) => {
+                let name = self
+                    .interner
+                    .resolve(self.hir.definitions().name(definition))
+                    .to_owned();
+                self.error(
+                    seal_error_codes::E2330,
+                    error.span,
+                    format!(
+                        "the tokens `{name}` produced do not parse here: {}",
+                        error.message
+                    ),
+                )
+                .help("emit tokens that parse in the grammar the macro's mode declares")
+                .emit();
+                return None;
+            }
+        };
+        self.expansion_stack.push((definition, fingerprint));
+        Some(ExpandedFragment {
+            fragment,
+            trace: None,
             definition,
             caller_module: self.current_module,
         })
@@ -387,6 +482,7 @@ impl<'a> Lowering<'a> {
             definition,
             caller_module,
         } = expansion;
+        let traced = trace.is_some();
         // The body is now inside `definition`: a call that spells its name is a
         // recursive call, and a token of its template may reach the siblings of
         // the unit that declared it. The previous values are restored on every
@@ -407,14 +503,18 @@ impl<'a> Lowering<'a> {
                 ctx: unit.ctx,
             }
         });
-        self.expansion_traces.push(trace);
+        if let Some(trace) = trace {
+            self.expansion_traces.push(trace);
+        }
         self.expansion_callers.push(caller_module);
         let previous = std::mem::replace(&mut self.ast, AstRef::owned(fragment.ast));
         let result = lower(self, fragment.root);
         self.ast = previous;
         self.self_macro = saved_macro;
         self.fragment_scope = saved_scope;
-        self.expansion_traces.pop();
+        if traced {
+            self.expansion_traces.pop();
+        }
         self.expansion_callers.pop();
         self.expansion_stack.pop();
         if self.expansion_stack.is_empty() {
@@ -496,7 +596,11 @@ struct ExpandedFragment {
     /// The parsed tokens, in the declared output grammar.
     fragment: seal_parser::Fragment,
     /// The trace every call inside the body names as its parent.
-    trace: seal_expand::TraceId,
+    ///
+    /// A declarative expansion records one; a supermacro run is recorded by the
+    /// driver, so its body has no trace of this kind and inherits the enclosing
+    /// one.
+    trace: Option<seal_expand::TraceId>,
     /// The macro whose template the body is.
     definition: DefId,
     /// The module that made the call.
@@ -523,5 +627,16 @@ fn position_name(kind: MacroKind) -> &'static str {
         MacroKind::Pat => "a pattern",
         MacroKind::Stmt => "a statement",
         MacroKind::Item => "an item",
+    }
+}
+
+/// Returns the host's name for the position a call occupies.
+fn invocation_position(kind: MacroKind) -> crate::InvocationPosition {
+    match kind {
+        MacroKind::Expr => crate::InvocationPosition::Expr,
+        MacroKind::Ty => crate::InvocationPosition::Ty,
+        MacroKind::Pat => crate::InvocationPosition::Pat,
+        MacroKind::Stmt => crate::InvocationPosition::Stmt,
+        MacroKind::Item => crate::InvocationPosition::Item,
     }
 }

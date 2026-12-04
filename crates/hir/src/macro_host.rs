@@ -18,6 +18,9 @@
 
 use seal_attributes::SupermacroSpec;
 use seal_def::DefId;
+use seal_lexer::Token;
+use seal_span::Span;
+use seal_symbol::SyntaxContextId;
 
 use crate::{BodyId, Hir};
 
@@ -60,11 +63,57 @@ pub struct MacroDefinition<'a> {
     pub spec: &'a SupermacroSpec,
 }
 
-/// The host that compiles macro definitions for the front end.
+/// The syntactic position a bang invocation occupies.
+///
+/// This is the front end's vocabulary, not the runtime's: the two crates keep
+/// their own enums for the same reason [`MacroDefId`] exists twice, so the front
+/// end never names a type from the macro runtime. The driver maps one to the
+/// other when it checks the definition's mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InvocationPosition {
+    /// An expression.
+    Expr,
+    /// A type.
+    Ty,
+    /// A pattern.
+    Pat,
+    /// A statement in a block.
+    Stmt,
+    /// An item of a module.
+    Item,
+}
+
+/// One bang invocation the front end asks the host to expand.
+///
+/// Everything the expansion needs is here: the definition's handle, the tree the
+/// definition and its callees live in, the argument tokens in caller order, and
+/// where the call stood. The request is a borrow because the tree is live while
+/// the macro runs.
+pub struct ExpansionRequest<'a> {
+    /// The handle of the definition being expanded.
+    pub id: MacroDefId,
+    /// The declaration of the definition.
+    pub owner: DefId,
+    /// The tree the definition was compiled from.
+    pub hir: &'a Hir,
+    /// The position the call occupies.
+    pub position: InvocationPosition,
+    /// The argument tokens, flattened, with the contexts the caller wrote.
+    pub arguments: &'a [Token],
+    /// The source range of the whole call.
+    pub call_span: Span,
+    /// The context of the call's name token.
+    pub caller_ctx: SyntaxContextId,
+    /// The definitions already expanding, outermost first.
+    pub chain: &'a [DefId],
+}
+
+/// The host that compiles and runs macros for the front end.
 ///
 /// One host instance serves one package lowering: it may keep state (compiled
-/// definitions, diagnostics) for the whole package, and it is called once per
-/// definition, in declaration order.
+/// definitions, the chain's budget, diagnostics) for the whole package, and it is
+/// called once per definition, in declaration order, and once per invocation as
+/// bodies are lowered.
 pub trait MacroHost {
     /// Compiles the definition `request` describes.
     ///
@@ -73,6 +122,17 @@ pub trait MacroHost {
     /// front end records the failure and a call reports the definition's
     /// diagnostic instead of compiling it again.
     fn compile_definition(&mut self, request: MacroDefinition<'_>) -> bool;
+
+    /// Runs one invocation and returns the tokens it produced.
+    ///
+    /// The host owns the execution, the chain budget, and the outcome protocol,
+    /// so the front end stays free of the value model. `None` means the expansion
+    /// failed and the host has already reported why: the call becomes an error
+    /// expression, and the expansion is never half-applied.
+    ///
+    /// The tokens come back with the contexts the kernel gave them, so a token the
+    /// macro captured from the caller resolves where the caller wrote it.
+    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Vec<Token>>;
 }
 
 /// A host that compiles nothing.
@@ -87,5 +147,9 @@ pub struct EmptyHost;
 impl MacroHost for EmptyHost {
     fn compile_definition(&mut self, _request: MacroDefinition<'_>) -> bool {
         false
+    }
+
+    fn expand(&mut self, _request: ExpansionRequest<'_>) -> Option<Vec<Token>> {
+        None
     }
 }

@@ -14,6 +14,7 @@ seal-error-codes.workspace = true
 seal-expand.workspace = true
 seal-hash.workspace = true
 seal-index.workspace = true
+seal-lexer.workspace = true
 seal-parser.workspace = true
 seal-span.workspace = true
 seal-symbol.workspace = true
@@ -21,7 +22,6 @@ seal-ty.workspace = true
 seal-version.workspace = true
 
 [dev-dependencies]
-seal-lexer.workspace = true
 seal-target.workspace = true
 
 [lints]

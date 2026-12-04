@@ -125,6 +125,26 @@ impl<'a> Kernel<'a> {
         HostValue::Usize(self.spans.insert(span).to_word())
     }
 
+    /// Returns the tokens a stream handle names, groups included.
+    ///
+    /// The compiler reads what a macro returned through this accessor instead of
+    /// `token.to_text`: a returned stream is the compiler's input, not a
+    /// diagnostic, so no `emit` capability is involved and nothing is printed and
+    /// lexed again. The tokens keep their spans and contexts, so a token the macro
+    /// captured from its caller still resolves where the caller wrote it and a
+    /// diagnostic can point at the source that produced it.
+    ///
+    /// `None` means the value is not a live stream: a macro that returned
+    /// something other than a stream it kept, which the outcome validation
+    /// reports.
+    pub fn stream_tokens(&self, value: HostValue) -> Option<Vec<Token>> {
+        let handle = Handle::from_word(value.as_usize()?)?;
+        let handles = self.streams.get(handle).ok()?;
+        let mut flat = Vec::with_capacity(handles.len());
+        self.flat_handles("expand", handles, 0, &mut flat).ok()?;
+        Some(flat)
+    }
+
     /// Dispatches one host call.
     ///
     /// The order is fixed: name, arity, kinds, capability, handler.

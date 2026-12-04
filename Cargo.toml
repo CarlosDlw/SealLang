@@ -28,6 +28,7 @@ seal-hir = { path = "crates/hir" }
 seal-typeck = { path = "crates/typeck" }
 seal-mir = { path = "crates/mir" }
 seal-interp = { path = "crates/interp" }
+seal-vm = { path = "crates/vm" }
 seal-const-eval = { path = "crates/const-eval" }
 seal-methods = { path = "crates/methods" }
 seal-borrowck = { path = "crates/borrowck" }

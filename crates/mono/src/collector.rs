@@ -299,6 +299,13 @@ impl Collector<'_> {
             if body.kind != BodyKind::Function {
                 continue;
             }
+            // A macro definition is compile-time code: the macro runtime
+            // interprets its body when a call expands, so it is not part of the
+            // program and no `@host` operation inside it can reach code
+            // generation.
+            if self.hir.is_supermacro(body.owner) {
+                continue;
+            }
             let owner = body.owner;
             let name = self.interner.resolve(self.hir.definitions().name(owner));
             let parameters = self.hir.flattened_generics(owner).len();

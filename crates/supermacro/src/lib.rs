@@ -53,7 +53,7 @@ use seal_span::Span;
 
 pub use budget::{BudgetExhausted, BudgetKind, BudgetLimits, ChainBudget};
 pub use capability::{Capability, Grants};
-pub use def::{Form, MacroDef, MacroDefId, MacroTable, Mode};
+pub use def::{Form, MacroDef, MacroDefId, MacroTable, Mode, Position};
 pub use error::HostError;
 pub use handle::{Handle, HandleError, HandleKind, HandleTable};
 pub use kernel::{Kernel, KernelStats, MAX_GROUP_DEPTH};

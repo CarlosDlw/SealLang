@@ -382,6 +382,13 @@ pub(crate) struct Lowering<'a> {
     self_macro: Option<DefId>,
     /// The unit the enclosing generated macro was declared in.
     fragment_scope: Option<FragmentScope>,
+    /// The host that expands supermacro calls, when one is installed.
+    ///
+    /// The package's header phase installs it before any body is lowered, so an
+    /// expression-position invocation meets a host. A pass without one still
+    /// resolves the call and reports what it can without running anything; the
+    /// call becomes an error expression.
+    host: Option<&'a mut dyn crate::MacroHost>,
     /// Re-exports the generated units declare, collected when each unit is
     /// appended and resolved again after the fixed point.
     generated_reexports: Vec<reexports::Pending>,
@@ -668,6 +675,7 @@ impl<'a> Lowering<'a> {
             macro_group: FxHashMap::default(),
             self_macro: None,
             fragment_scope: None,
+            host: None,
             used_imports: RefCell::new(vec![FxHashSet::default(); import_count]),
             marked_used_imports: RefCell::new(FxHashMap::default()),
             used_globs: RefCell::new(vec![FxHashSet::default(); import_count]),
