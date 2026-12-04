@@ -96,6 +96,61 @@ public func token_group(stream: usize) -> usize;
 @host("token.to_text")
 public func token_to_text(stream: usize) -> *str;
 
+/// Opens a cursor at the start of `stream`.
+@host("cursor.new")
+public func cursor_new(stream: usize) -> usize;
+
+/// Returns whether the cursor passed every token of its stream.
+@host("cursor.is_eof")
+public func cursor_is_eof(cursor: usize) -> bool;
+
+/// Returns the token at the cursor without moving it.
+@host("cursor.peek")
+public func cursor_peek(cursor: usize) -> usize;
+
+/// Returns the token at the cursor and moves past it.
+@host("cursor.bump")
+public func cursor_bump(cursor: usize) -> usize;
+
+/// Moves past the current token when it has the given kind tag.
+@host("cursor.eat")
+public func cursor_eat(cursor: usize, kind: usize) -> bool;
+
+/// Returns the current token and moves past it, or fails when its kind differs.
+@host("cursor.expect")
+public func cursor_expect(cursor: usize, kind: usize) -> usize;
+
+/// Returns the position the cursor can return to.
+@host("cursor.mark")
+public func cursor_mark(cursor: usize) -> usize;
+
+/// Returns the cursor to a mark.
+@host("cursor.reset")
+public func cursor_reset(cursor: usize, mark: usize) -> usize;
+
+/// Moves the cursor forward by a number of top-level tokens.
+@host("cursor.advance")
+public func cursor_advance(cursor: usize, count: usize) -> usize;
+
+/// Returns the span the cursor passed.
+@host("cursor.span")
+public func cursor_span(cursor: usize) -> usize;
+
+/// Enters the delimited group at the cursor and returns its content.
+@host("cursor.delimited")
+public func cursor_delimited(cursor: usize) -> usize;
+
+/// Returns the tokens the cursor has not passed.
+@host("cursor.rest")
+public func cursor_rest(cursor: usize) -> usize;
+
+/// Parses the tokens the cursor has not passed and advances past them.
+///
+/// The kinds are the `parse_fragment` kinds, and the result is how many tokens
+/// the construct used. Tokens after it are left for the caller.
+@host("parse.cursor")
+public func parse_cursor(cursor: usize, kind: usize) -> usize;
+
 /// Returns the byte offset where a span starts.
 @host("span.start")
 public func span_start(span: usize) -> usize;

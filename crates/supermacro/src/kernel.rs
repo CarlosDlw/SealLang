@@ -20,6 +20,7 @@ use seal_span::{FileName, SourceMap, Span};
 use seal_symbol::Interner;
 
 use crate::capability::Grants;
+use crate::cursor::CursorState;
 use crate::error::HostError;
 use crate::handle::{Handle, HandleKind, HandleTable};
 use crate::op::{ArgKind, OpSpec, OpTable};
@@ -54,6 +55,7 @@ pub struct Kernel<'a> {
     streams: HandleTable<Vec<Handle>>,
     tokens: HandleTable<HostToken>,
     spans: HandleTable<Span>,
+    cursors: HandleTable<CursorState>,
     origins: HashMap<Handle, Origin>,
     capabilities: Grants,
     source_map: Arc<SourceMap>,
@@ -75,6 +77,7 @@ impl<'a> Kernel<'a> {
             streams: HandleTable::new(HandleKind::Stream),
             tokens: HandleTable::new(HandleKind::Token),
             spans: HandleTable::new(HandleKind::Span),
+            cursors: HandleTable::new(HandleKind::Cursor),
             origins: HashMap::new(),
             capabilities: grants,
             source_map,
@@ -103,6 +106,7 @@ impl<'a> Kernel<'a> {
         self.streams.clear();
         self.tokens.clear();
         self.spans.clear();
+        self.cursors.clear();
         self.origins.clear();
     }
 
@@ -222,6 +226,184 @@ impl<'a> Kernel<'a> {
         call_span: Span,
     ) -> Result<HostValue, HostError> {
         match spec.name {
+            "cursor.new" => {
+                let stream = self.stream(spec.name, &args[0])?.clone();
+                Ok(self.push_cursor(CursorState::new(stream)))
+            }
+            "cursor.is_eof" => {
+                let cursor = self.cursor(spec.name, &args[0])?;
+                Ok(HostValue::Bool(cursor.is_eof()))
+            }
+            "cursor.peek" => {
+                let cursor = self.cursor(spec.name, &args[0])?;
+                let Some(handle) = cursor.current() else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a peek past the end of the stream",
+                    });
+                };
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "cursor.bump" => {
+                let cursor = self.cursor_mut(spec.name, &args[0])?;
+                let Some(handle) = cursor.bump() else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a bump past the end of the stream",
+                    });
+                };
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "cursor.eat" => {
+                let kind = self.integer(spec.name, &args[1])?;
+                let current = self.cursor(spec.name, &args[0])?.current();
+                let Some(handle) = current else {
+                    return Ok(HostValue::Bool(false));
+                };
+                let token = self.token_at(spec.name, handle)?;
+                if token.tag() != kind {
+                    return Ok(HostValue::Bool(false));
+                }
+                self.cursor_mut(spec.name, &args[0])?.position += 1;
+                Ok(HostValue::Bool(true))
+            }
+            "cursor.expect" => {
+                let kind = self.integer(spec.name, &args[1])?;
+                let current = self.cursor(spec.name, &args[0])?.current();
+                let Some(handle) = current else {
+                    return Err(HostError::Parse {
+                        span: call_span,
+                        message: "the input ended before the expected token".to_owned(),
+                    });
+                };
+                let token = self.token_at(spec.name, handle)?;
+                if token.tag() != kind {
+                    return Err(HostError::Parse {
+                        span: token.token.span,
+                        message: "expected a token of another kind".to_owned(),
+                    });
+                }
+                self.cursor_mut(spec.name, &args[0])?.position += 1;
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "cursor.mark" => {
+                let cursor = self.cursor(spec.name, &args[0])?;
+                Ok(HostValue::Usize(cursor.position as u64))
+            }
+            "cursor.reset" => {
+                let mark = self.integer(spec.name, &args[1])? as usize;
+                let cursor = self.cursor_mut(spec.name, &args[0])?;
+                if !cursor.reset(mark) {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a mark past the end of the stream",
+                    });
+                }
+                Ok(HostValue::Usize(mark as u64))
+            }
+            "cursor.advance" => {
+                let count = self.integer(spec.name, &args[1])? as usize;
+                let cursor = self.cursor_mut(spec.name, &args[0])?;
+                let Some(position) = cursor.position.checked_add(count) else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an advance that overflows the position",
+                    });
+                };
+                if position > cursor.handles.len() {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an advance past the end of the stream",
+                    });
+                }
+                cursor.position = position;
+                Ok(HostValue::Usize(position as u64))
+            }
+            "cursor.span" => {
+                let cursor = self.cursor(spec.name, &args[0])?;
+                let span = self.cursor_span(spec.name, cursor, call_span)?;
+                Ok(self.push_span(span))
+            }
+            "cursor.delimited" => {
+                let inner = {
+                    let cursor = self.cursor(spec.name, &args[0])?;
+                    let Some(handle) = cursor.current() else {
+                        return Err(HostError::Parse {
+                            span: call_span,
+                            message: "the input ended before a delimited group".to_owned(),
+                        });
+                    };
+                    let token = self.token_at(spec.name, handle)?;
+                    token.group.map(|group| group.inner)
+                };
+                let Some(inner) = inner else {
+                    let cursor = self.cursor(spec.name, &args[0])?;
+                    let handle = cursor.current().expect("the cursor is not at the end");
+                    let token = self.token_at(spec.name, handle)?;
+                    return Err(HostError::Parse {
+                        span: token.token.span,
+                        message: "expected a delimited group".to_owned(),
+                    });
+                };
+                {
+                    let cursor = self.cursor_mut(spec.name, &args[0])?;
+                    cursor.position += 1;
+                }
+                let handles = self
+                    .streams
+                    .get(inner)
+                    .map_err(|error| {
+                        HostError::from_handle(spec.name, error, "a handle it did not create")
+                    })?
+                    .clone();
+                Ok(self.push_cursor(CursorState::new(handles)))
+            }
+            "cursor.rest" => {
+                let cursor = self.cursor(spec.name, &args[0])?;
+                let handles = cursor.handles[cursor.position..].to_vec();
+                Ok(self.push_stream_handles(handles))
+            }
+            "parse.cursor" => {
+                let kind = parse_kind(self.integer(spec.name, &args[1])?)?;
+                let (remaining, start) = {
+                    let cursor = self.cursor(spec.name, &args[0])?;
+                    (cursor.handles[cursor.position..].to_vec(), cursor.position)
+                };
+                let mut flat = Vec::new();
+                self.flat_handles(spec.name, &remaining, 0, &mut flat)?;
+                let tokens: Vec<Token> = flat.into_iter().map(|(token, _origin)| token).collect();
+                let consumed = match seal_parser::try_parse_fragment(
+                    kind,
+                    &tokens,
+                    seal_parser::StopSet::new(),
+                    self.interner,
+                ) {
+                    Ok(fragment) => fragment.consumed,
+                    Err(error) => {
+                        return Err(HostError::Parse {
+                            span: error.span,
+                            message: error.message,
+                        });
+                    }
+                };
+                let mut used = 0;
+                let mut taken = 0;
+                for handle in &remaining {
+                    if used >= consumed {
+                        break;
+                    }
+                    used += self.token_width(spec.name, *handle, 0)?;
+                    taken += 1;
+                }
+                if used != consumed {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a parse that stopped inside a group",
+                    });
+                }
+                self.cursor_mut(spec.name, &args[0])?.position = start + taken;
+                Ok(HostValue::Usize(consumed as u64))
+            }
             "parse.fragment" => {
                 let kind = self.integer(spec.name, &args[0])?;
                 let kind = parse_kind(kind)?;
@@ -508,6 +690,84 @@ impl<'a> Kernel<'a> {
         HostValue::Usize(self.streams.insert(handles).to_word())
     }
 
+    /// Adds a cursor the compiler created.
+    fn push_cursor(&mut self, state: CursorState) -> HostValue {
+        HostValue::Usize(self.cursors.insert(state).to_word())
+    }
+
+    /// Resolves a cursor argument.
+    fn cursor(&self, op: &'static str, value: &HostValue) -> Result<&CursorState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Cursor)?;
+        self.cursors
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a cursor argument for mutation.
+    fn cursor_mut(
+        &mut self,
+        op: &'static str,
+        value: &HostValue,
+    ) -> Result<&mut CursorState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Cursor)?;
+        self.cursors
+            .get_mut(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Returns the span the cursor passed.
+    ///
+    /// With no consumed token the span is the current token's, and at the end of
+    /// the stream it is the call site: there is no range a diagnostic could
+    /// point at, so the cursor reports where the invocation was written.
+    fn cursor_span(
+        &self,
+        op: &'static str,
+        cursor: &CursorState,
+        call_span: Span,
+    ) -> Result<Span, HostError> {
+        if cursor.position == 0 {
+            let Some(handle) = cursor.current() else {
+                return Ok(call_span);
+            };
+            return Ok(self.token_at(op, handle)?.token.span);
+        }
+        let first = self.token_at(op, cursor.handles[0])?.token.span;
+        let last = self
+            .token_at(op, cursor.handles[cursor.position - 1])?
+            .token
+            .span;
+        Ok(first.cover(last))
+    }
+
+    /// Returns how many flat tokens one cursor token covers.
+    fn token_width(
+        &self,
+        op: &'static str,
+        handle: Handle,
+        depth: u32,
+    ) -> Result<usize, HostError> {
+        if depth > MAX_GROUP_DEPTH {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a stream nested deeper than 128 groups",
+            });
+        }
+        let token = self.token_at(op, handle)?;
+        let Some(group) = token.group else {
+            return Ok(1);
+        };
+        let inner = self
+            .streams
+            .get(group.inner)
+            .map_err(|error| HostError::from_handle(op, error, "a group with no content"))?;
+        let mut width = 2;
+        for handle in inner {
+            width += self.token_width(op, *handle, depth + 1)?;
+        }
+        Ok(width)
+    }
+
     /// Resolves a stream argument.
     fn stream(&self, op: &'static str, value: &HostValue) -> Result<&Vec<Handle>, HostError> {
         let handle = self.stream_handle(op, value)?;
@@ -628,6 +888,8 @@ fn matches_kind(value: &HostValue, kind: ArgKind) -> bool {
         ArgKind::Usize => matches!(value, HostValue::Usize(_)),
         ArgKind::Bool => matches!(value, HostValue::Bool(_)),
         ArgKind::Text => matches!(value, HostValue::Text(_)),
-        ArgKind::Stream | ArgKind::Token | ArgKind::Span => matches!(value, HostValue::Usize(_)),
+        ArgKind::Stream | ArgKind::Token | ArgKind::Span | ArgKind::Cursor => {
+            matches!(value, HostValue::Usize(_))
+        }
     }
 }

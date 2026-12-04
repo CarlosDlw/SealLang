@@ -27,6 +27,8 @@ pub enum ArgKind {
     Token,
     /// A handle to a source span.
     Span,
+    /// A handle to a cursor.
+    Cursor,
 }
 
 impl ArgKind {
@@ -39,6 +41,7 @@ impl ArgKind {
             Self::Stream => "TokenStream",
             Self::Token => "Token",
             Self::Span => "Span",
+            Self::Cursor => "Cursor",
         }
     }
 }
@@ -70,6 +73,84 @@ impl OpSpec {
 /// diagnostics, hygiene, parsing, configuration, and tracing are later slices,
 /// and each one adds entries here instead of adding a second dispatch path.
 pub const OPERATIONS: &[OpSpec] = &[
+    OpSpec {
+        name: "cursor.advance",
+        args: &[ArgKind::Cursor, ArgKind::Usize],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.bump",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Token,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.delimited",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Cursor,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.eat",
+        args: &[ArgKind::Cursor, ArgKind::Usize],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.expect",
+        args: &[ArgKind::Cursor, ArgKind::Usize],
+        ret: ArgKind::Token,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.is_eof",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.mark",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.new",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Cursor,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.peek",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Token,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.reset",
+        args: &[ArgKind::Cursor, ArgKind::Usize],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.rest",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.span",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Span,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "parse.cursor",
+        args: &[ArgKind::Cursor, ArgKind::Usize],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
     OpSpec {
         name: "parse.fragment",
         args: &[ArgKind::Usize, ArgKind::Stream],

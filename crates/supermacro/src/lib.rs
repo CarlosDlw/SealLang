@@ -38,6 +38,7 @@
 
 pub mod budget;
 pub mod capability;
+mod cursor;
 pub mod def;
 pub mod error;
 pub mod handle;

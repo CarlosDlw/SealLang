@@ -20,11 +20,13 @@ pub enum HandleKind {
     Token,
     /// A source span.
     Span,
+    /// A cursor over one stream.
+    Cursor,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 3] = [Self::Stream, Self::Token, Self::Span];
+    pub const ALL: [Self; 4] = [Self::Stream, Self::Token, Self::Span, Self::Cursor];
 
     /// Returns the tag this kind occupies in a packed handle.
     const fn tag(self) -> u64 {
@@ -32,6 +34,7 @@ impl HandleKind {
             Self::Stream => 1,
             Self::Token => 2,
             Self::Span => 3,
+            Self::Cursor => 4,
         }
     }
 
@@ -41,6 +44,7 @@ impl HandleKind {
             1 => Self::Stream,
             2 => Self::Token,
             3 => Self::Span,
+            4 => Self::Cursor,
             _ => return None,
         })
     }

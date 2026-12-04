@@ -173,6 +173,7 @@ impl Declaration {
                     | crate::op::ArgKind::Stream
                     | crate::op::ArgKind::Token
                     | crate::op::ArgKind::Span
+                    | crate::op::ArgKind::Cursor
             ),
             Declared::Bool => kind == crate::op::ArgKind::Bool,
             Declared::Text => kind == crate::op::ArgKind::Text,
