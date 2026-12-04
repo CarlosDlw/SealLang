@@ -55,6 +55,24 @@ struct Unit {
     structures: Vec<Fingerprint>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static BUDGET_LIMITS: std::cell::Cell<Option<BudgetLimits>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `body` with a host built under `limits` instead of the language's.
+///
+/// The override is thread-local and restored afterwards, so a test cannot leak a
+/// budget into another one that shares the process.
+#[cfg(test)]
+pub(crate) fn with_budget_limits<T>(limits: BudgetLimits, body: impl FnOnce() -> T) -> T {
+    let previous = BUDGET_LIMITS.with(|cell| cell.replace(Some(limits)));
+    let value = body();
+    BUDGET_LIMITS.with(|cell| cell.set(previous));
+    value
+}
+
 /// One invocation's value, stored in the expansion query.
 ///
 /// The tokens and the record are what a hit returns; the diagnostics are the
@@ -102,6 +120,7 @@ pub(crate) struct DefinitionHost<'a> {
 impl<'a> DefinitionHost<'a> {
     /// Creates the host for one package lowering.
     pub(crate) fn new(session: &'a Session, unit_key: &'a str) -> Self {
+        let limits = Self::limits();
         Self {
             session,
             unit_key,
@@ -111,7 +130,23 @@ impl<'a> DefinitionHost<'a> {
             unit_bodies: Vec::new(),
             unit_owners: FxHashSet::default(),
             bodies: None,
-            budget: ChainBudget::new(BudgetLimits::default()),
+            budget: ChainBudget::new(limits),
+        }
+    }
+
+    /// Returns the chain limits a host built now uses.
+    ///
+    /// The production limits are the language constants; the override exists so
+    /// a test can reach a bound without spending a million tokens or nesting a
+    /// real recursion, and it is compiled only into this crate's tests.
+    fn limits() -> BudgetLimits {
+        #[cfg(test)]
+        {
+            BUDGET_LIMITS.with(|cell| cell.get()).unwrap_or_default()
+        }
+        #[cfg(not(test))]
+        {
+            BudgetLimits::default()
         }
     }
 

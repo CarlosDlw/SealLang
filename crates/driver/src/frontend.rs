@@ -355,6 +355,98 @@ mod tests {
     use seal_hir::PackagePlan;
 
     use super::{ast_dependency, declaration_source_fingerprint, lex, lower_package, parse};
+    use crate::macro_host::with_budget_limits;
+    use seal_supermacro::BudgetLimits;
+
+    /// An emitter that keeps the codes it saw, for a test about a refusal.
+    #[derive(Clone, Default)]
+    struct Codes(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl seal_diagnostics::Emitter for Codes {
+        fn emit(
+            &mut self,
+            diagnostic: &seal_diagnostics::Diagnostic,
+            _: &seal_span::SourceMap,
+        ) -> std::io::Result<()> {
+            if let Some(code) = diagnostic.code() {
+                self.0
+                    .lock()
+                    .expect("the code list is not poisoned")
+                    .push(code.as_str().to_owned());
+            }
+            Ok(())
+        }
+    }
+
+    /// Lowers one virtual source file through the package pipeline.
+    fn lower_one(session: &Session, text: &str, generation: u32) -> Option<super::Lowered> {
+        let name = FileName::virtual_name("macro-budget.sl");
+        let file_id = if generation == 1 {
+            session.add_file(name, text.to_owned())
+        } else {
+            session.add_file_distinct(name, text.to_owned())
+        }
+        .expect("source");
+        let file = session.source_map().file(file_id).expect("source file");
+        let tokens = lex(session, file_id, &file).expect("lex");
+        let ast = parse(session, file_id, &file, &tokens).expect("parse");
+        let plan = PackagePlan::single(session.interner().intern("main"), file_id);
+        let dependency = ast_dependency(session, file_id, &file).expect("parse dependency");
+        lower_package(
+            session,
+            "macro-budget",
+            &plan,
+            &[(file_id, Arc::unwrap_or_clone(ast))],
+            [dependency],
+        )
+    }
+
+    #[test]
+    fn emission_over_the_limit_is_e2324() {
+        let codes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let session = Session::with_emitter(
+            Options::default(),
+            Some(Box::new(Codes(Arc::clone(&codes)))),
+        )
+        .expect("session");
+        let source = SUPERMACRO_FIXTURE.replace("count!(1)", "count!(1 + 2)");
+        // The fixture emits three tokens; the bound is two, so the test reaches
+        // the language's limit without building a million-token source.
+        let limits = BudgetLimits {
+            emitted_tokens: 2,
+            ..BudgetLimits::default()
+        };
+        let _ = with_budget_limits(limits, || lower_one(&session, &source, 1));
+        let codes = codes.lock().expect("the code list is not poisoned");
+        assert!(
+            codes.iter().any(|code| code == "E2324"),
+            "the emitted-token limit is reported: {codes:?}"
+        );
+    }
+
+    #[test]
+    fn a_chain_that_cannot_open_an_expansion_is_e2326() {
+        // E2326 is the arm for every refusal the host reports itself (depth,
+        // expansions, host calls, heap). The expansions bound is the one an
+        // override reaches without nesting two invocations; the depth counter is
+        // pinned by the budget's own `depth_is_bounded`.
+        let codes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let session = Session::with_emitter(
+            Options::default(),
+            Some(Box::new(Codes(Arc::clone(&codes)))),
+        )
+        .expect("session");
+        let limits = BudgetLimits {
+            expansions: 0,
+            ..BudgetLimits::default()
+        };
+        let _ = with_budget_limits(limits, || lower_one(&session, SUPERMACRO_FIXTURE, 1));
+        let codes = codes.lock().expect("the code list is not poisoned");
+        assert!(
+            codes.iter().any(|code| code == "E2326"),
+            "the step limit is reported: {codes:?}"
+        );
+    }
 
     #[test]
     fn repeated_frontend_requests_hit_the_queries() {
