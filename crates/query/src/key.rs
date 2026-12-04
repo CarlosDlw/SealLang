@@ -98,6 +98,8 @@ pub enum QueryKind {
     CodegenCgu,
     /// Compiling one `@supermacro` definition into its compiled value.
     MacroDef,
+    /// Running one supermacro invocation into its expansion and record.
+    MacroExpansion,
 }
 
 impl QueryKind {
@@ -115,6 +117,7 @@ impl QueryKind {
             Self::MonoInstance => "mono-instance",
             Self::CodegenCgu => "codegen-cgu",
             Self::MacroDef => "macro-def",
+            Self::MacroExpansion => "macro-expansion",
         }
     }
 
@@ -134,6 +137,9 @@ impl QueryKind {
             // A new kind gets a new tag; no pre-existing tag moves, so a cache
             // written before this kind existed stays valid (finding F6).
             Self::MacroDef => 10,
+            // Tag 11 continues the pattern: a new kind never moves an existing
+            // tag, so a cache written before it stays valid (finding F6).
+            Self::MacroExpansion => 11,
         }
     }
 }
@@ -192,5 +198,32 @@ impl QueryKey {
 impl fmt::Display for QueryKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.kind, self.name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::QueryKind;
+
+    #[test]
+    fn a_new_kind_does_not_move_an_existing_tag() {
+        // The tag is part of the persistent cache format (finding F6): a new
+        // kind appends, and a failure here means a cache written before it
+        // would be read as another kind.
+        let kinds = [
+            QueryKind::Tokens,
+            QueryKind::Ast,
+            QueryKind::ModuleItems,
+            QueryKind::Signature,
+            QueryKind::BodyHir,
+            QueryKind::TypeckBody,
+            QueryKind::MirBody,
+            QueryKind::MonoInstance,
+            QueryKind::CodegenCgu,
+            QueryKind::MacroDef,
+            QueryKind::MacroExpansion,
+        ];
+        let tags: Vec<u8> = kinds.iter().map(|kind| kind.tag()).collect();
+        assert_eq!(tags, (1..=11).collect::<Vec<u8>>());
     }
 }

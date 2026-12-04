@@ -57,7 +57,7 @@ impl MacroHost for Recording {
         }
     }
 
-    fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<Vec<seal_lexer::Token>> {
+    fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<crate::Expansion> {
         None
     }
 }
@@ -194,6 +194,44 @@ fn a_definition_is_in_the_macro_namespace() {
 }
 
 #[test]
+fn a_supermacro_invocation_is_recorded() {
+    let (fixture, mut hir) =
+        lower("@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n");
+    let owner = definition(&fixture, &hir, "count");
+    let module = hir.module_of_def(owner);
+    let span = hir.definitions().get(owner).name_span;
+    hir.push_supermacro_expansion(crate::SupermacroExpansion {
+        definition: owner,
+        form: crate::ExpansionForm::Bang,
+        mode: crate::ExpansionMode::Expr,
+        position: crate::InvocationPosition::Expr,
+        call_span: span,
+        call_path: span,
+        module,
+        arguments: seal_hash::Fingerprint::default(),
+        output: seal_hash::Fingerprint::default(),
+        grants: vec!["lex"],
+        cost: crate::ExpansionCost {
+            steps: 3,
+            tokens: 1,
+            host_calls: 0,
+            expansions: 1,
+        },
+        diagnostics: 0,
+        printed: "1".to_owned(),
+        failed: false,
+    });
+    let records = hir.supermacro_expansions();
+    assert_eq!(records.len(), 1, "one invocation, one record");
+    assert_eq!(records[0].definition, owner);
+    assert_eq!(records[0].module, module);
+    assert_eq!(records[0].form, crate::ExpansionForm::Bang);
+    assert_eq!(records[0].cost.steps, 3);
+    assert_eq!(records[0].printed, "1");
+    assert!(!records[0].failed);
+}
+
+#[test]
 fn a_duplicate_definition_is_e2001() {
     let (fixture, _) = lower(
         "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n\
@@ -250,7 +288,7 @@ impl MacroHost for Needy {
         DefinitionOutcome::NeedsBodies(vec![self.needs])
     }
 
-    fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<Vec<seal_lexer::Token>> {
+    fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<crate::Expansion> {
         None
     }
 }

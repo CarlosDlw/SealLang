@@ -331,11 +331,16 @@ func refuses(input: Invocation) -> Outcome<Expr> {
 public func main() -> i32 { refuses!(x) as i32 }
 ",
     );
-    reject(
+    let output = reject(
         "supermacro-refused",
         &source,
         "E2301",
         "`refuses` refused the invocation: expected a literal",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("E2330"),
+        "the refusal is the report, not a parse error of the empty expansion: {stderr}"
     );
 }
 

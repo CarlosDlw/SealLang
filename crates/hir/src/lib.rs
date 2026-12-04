@@ -35,6 +35,7 @@ mod builtin;
 mod cfg;
 mod closure;
 mod deprecation;
+mod expansion;
 mod export;
 mod expr;
 mod extern_decl;
@@ -63,6 +64,7 @@ pub use builtin::wrappers::CompilerWrapper;
 pub use cfg::CfgEnvironment;
 pub use closure::{CaptureDef, CaptureSource, ClosureDef};
 pub use deprecation::warn_deprecated;
+pub use expansion::{ExpansionCost, ExpansionForm, ExpansionMode, SupermacroExpansion};
 pub use export::Export;
 pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
 pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
@@ -71,7 +73,7 @@ pub use host::HostFunction;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::PackageHeaders;
 pub use macro_host::{
-    DefinitionOutcome, EmptyHost, ExpansionRequest, InvocationPosition, MacroDefId,
+    DefinitionOutcome, EmptyHost, Expansion, ExpansionRequest, InvocationPosition, MacroDefId,
     MacroDefinition, MacroHost,
 };
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
@@ -233,6 +235,7 @@ pub struct Hir {
     declared_signatures: FxHashMap<DefId, signature::FunctionSignature>,
     /// Completed expansions, in call order.
     expansions: Vec<macros::ExpansionRecord>,
+    supermacro_expansions: Vec<expansion::SupermacroExpansion>,
     closures: FxHashMap<DefId, ClosureDef>,
     closure_adt: FxHashMap<AdtId, DefId>,
     packages: IndexVec<PackageId, module::PackageData>,
@@ -1116,6 +1119,16 @@ impl Hir {
         self.expansions.push(record);
     }
 
+    /// Records one supermacro invocation.
+    pub(crate) fn push_supermacro_expansion(&mut self, record: expansion::SupermacroExpansion) {
+        self.supermacro_expansions.push(record);
+    }
+
+    /// Returns every supermacro invocation that ran, in call order.
+    pub fn supermacro_expansions(&self) -> &[expansion::SupermacroExpansion] {
+        &self.supermacro_expansions
+    }
+
     /// Returns every expansion that ran, in call order.
     pub fn expansions(&self) -> &[macros::ExpansionRecord] {
         &self.expansions
@@ -1389,6 +1402,7 @@ impl Hir {
             supermacro_modes: FxHashMap::default(),
             declared_signatures: FxHashMap::default(),
             expansions: Vec::new(),
+            supermacro_expansions: Vec::new(),
             closures: FxHashMap::default(),
             closure_adt: FxHashMap::default(),
             packages: IndexVec::new(),

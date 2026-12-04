@@ -1119,6 +1119,33 @@ fn print_expansions(
             compiled.mode.name()
         );
     }
+    // Supermacros run code, so their record is the invocation, its cost, and the
+    // tokens it produced. The lines come after the declarative records so the
+    // declarative output of a file is byte-identical whether or not a supermacro
+    // ran.
+    for record in hir.supermacro_expansions() {
+        let name = interner.resolve(hir.definitions().name(record.definition));
+        let location = map
+            .span_to_string(record.call_span)
+            .unwrap_or_else(|| "<unknown>".to_owned());
+        let _ = writeln!(
+            output,
+            "{location}: {name}! (supermacro, form {}, mode {})",
+            record.form.name(),
+            record.mode.name()
+        );
+        if !record.printed.trim().is_empty() {
+            let _ = writeln!(output, "  printed: {}", one_line(&record.printed));
+        }
+        let _ = writeln!(
+            output,
+            "  cost: {} steps, {} tokens, {} host calls",
+            record.cost.steps, record.cost.tokens, record.cost.host_calls
+        );
+        if record.failed {
+            let _ = writeln!(output, "  failed: the invocation reported a diagnostic");
+        }
+    }
     for record in hir.expansions() {
         // A call whose template printed nothing contributes no line: the
         // command reports tokens, and there are none to show.

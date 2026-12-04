@@ -3,7 +3,7 @@
 //! Each test spends a bound to its edge, so the refusal is observed at the charge
 //! that crosses it and not one earlier or one later.
 
-use crate::budget::{BudgetKind, BudgetLimits, ChainBudget};
+use crate::budget::{BudgetKind, BudgetLimits, ChainBudget, Charge};
 
 /// A budget with every bound wide enough that a test can reach one of them.
 fn limits() -> BudgetLimits {
@@ -40,6 +40,35 @@ fn a_refused_chain_stays_refused() {
         .expect_err("a chain that was refused does not resume");
     assert_eq!(refused.kind, BudgetKind::EmittedTokens);
     assert_eq!(budget.steps_used(), 0, "the refused charge spent nothing");
+}
+
+#[test]
+fn a_replayed_cost_is_charged_like_the_run() {
+    let mut budget = ChainBudget::new(limits());
+    budget
+        .charge_record(Charge {
+            steps: 2,
+            tokens: 5,
+            host_calls: 1,
+            expansions: 1,
+        })
+        .expect("the recorded cost fits");
+    assert_eq!(budget.steps_used(), 2);
+    assert_eq!(budget.tokens_emitted(), 5);
+    assert_eq!(budget.host_calls(), 1);
+    assert_eq!(budget.expansions(), 1);
+    let refused = budget
+        .charge_record(Charge {
+            steps: 1,
+            ..Charge::default()
+        })
+        .expect_err("the next step crosses the bound");
+    assert_eq!(refused.kind, BudgetKind::Steps);
+    assert_eq!(
+        budget.tokens_emitted(),
+        5,
+        "the charges after the refusal spend nothing"
+    );
 }
 
 #[test]

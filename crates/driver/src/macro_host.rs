@@ -55,6 +55,17 @@ struct Unit {
     structures: Vec<Fingerprint>,
 }
 
+/// One invocation's value, stored in the expansion query.
+///
+/// The tokens and the record are what a hit returns; the diagnostics are the
+/// ones the run reported, replayed on every request so a cached expansion never
+/// hides why it failed.
+#[derive(Clone)]
+struct ReplayableExpansion {
+    tokens: Vec<seal_lexer::Token>,
+    record: seal_hir::SupermacroExpansion,
+}
+
 /// The host that compiles one package's macro definitions.
 pub(crate) struct DefinitionHost<'a> {
     session: &'a Session,
@@ -320,9 +331,10 @@ impl MacroHost for DefinitionHost<'_> {
         DefinitionOutcome::Compiled
     }
 
-    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Vec<seal_lexer::Token>> {
+    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
         let id = MacroDefId::new(request.id.index());
         let session = self.session;
+        let unit_key = self.unit_key;
         let DefinitionHost {
             table,
             bodies,
@@ -346,7 +358,115 @@ impl MacroHost for DefinitionHost<'_> {
             }
             mir
         });
-        crate::expansion::run(session, request.hir, mir, definition, &request, budget)
+        // One invocation is one query value: two requests for the same call
+        // (same definition, position, tokens, module, and call site) share the
+        // run, its diagnostics, and its record. The definition's fingerprint
+        // already hashes the form, mode, capabilities, and API version, so a
+        // declaration that changed cannot hit a value it did not produce.
+        let arguments = crate::expansion::tokens_fingerprint(request.arguments);
+        let position = match request.position {
+            seal_hir::InvocationPosition::Expr => 0u8,
+            seal_hir::InvocationPosition::Ty => 1,
+            seal_hir::InvocationPosition::Pat => 2,
+            seal_hir::InvocationPosition::Stmt => 3,
+            seal_hir::InvocationPosition::Item => 4,
+        };
+        let identity = stable_hash_of(&(
+            stable_hash_of(&(definition.fingerprint, position, arguments)),
+            stable_hash_of(&(
+                request.module.index(),
+                request.call_path.lo().to_u32(),
+                request.call_path.hi().to_u32(),
+                request.call_span.lo().to_u32(),
+                request.call_span.hi().to_u32(),
+            )),
+        ));
+        let name = format!(
+            "macro-expansion:{unit_key}:{}-{}",
+            request.call_span.lo().to_u32(),
+            request.call_span.hi().to_u32()
+        );
+        let input = session
+            .queries()
+            .set_input(
+                InputKind::Source,
+                name.clone(),
+                identity.as_u128().to_be_bytes(),
+            )
+            .ok()?;
+        let dependency = session.queries().input_dependency(input).ok()?;
+        let key = QueryKey::new(QueryKind::MacroExpansion, name);
+        let call_span = request.call_span;
+        let output = session
+            .queries()
+            .query(key, [dependency], || {
+                let (expansion, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+                    crate::expansion::run(
+                        session,
+                        dcx,
+                        request.hir,
+                        mir,
+                        definition,
+                        &request,
+                        budget,
+                    )
+                });
+                Ok(QueryOutput::new(
+                    Cached::new(
+                        ReplayableExpansion {
+                            tokens: expansion.tokens,
+                            record: expansion.record,
+                        },
+                        diagnostics,
+                    ),
+                    identity,
+                ))
+            })
+            .ok()?;
+        query_cache::replay(session, output.value());
+        let executed = output.executed();
+        let replayable = output.value().value.clone();
+        if !executed {
+            // A hit is not executed, but the chain is charged as if it had
+            // been: the counters a caller observes must not depend on the
+            // cache. The invocation itself is entered here, so the recorded
+            // nested count is one short of the run's.
+            let entered = match budget.enter() {
+                Ok(()) => true,
+                Err(exhausted) => {
+                    crate::expansion::report_budget(
+                        session.diag(),
+                        call_span,
+                        definition,
+                        &exhausted,
+                    );
+                    false
+                }
+            };
+            if !entered {
+                return None;
+            }
+            let cost = replayable.record.cost;
+            let charged = budget.charge_record(seal_supermacro::Charge {
+                steps: cost.steps,
+                tokens: cost.tokens,
+                host_calls: cost.host_calls,
+                expansions: cost
+                    .expansions
+                    .saturating_sub(1)
+                    .try_into()
+                    .unwrap_or(u32::MAX),
+            });
+            budget.leave();
+            if let Err(exhausted) = charged {
+                crate::expansion::report_budget(session.diag(), call_span, definition, &exhausted);
+                return None;
+            }
+        }
+        Some(seal_hir::Expansion {
+            tokens: replayable.tokens.clone(),
+            record: replayable.record.clone(),
+        })
     }
 }
 

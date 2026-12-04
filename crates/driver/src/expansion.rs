@@ -24,7 +24,11 @@
 
 use std::sync::Arc;
 
-use seal_hir::{ExpansionRequest, Hir, InvocationPosition};
+use seal_diagnostics::DiagCtxt;
+use seal_hir::{
+    Expansion, ExpansionCost, ExpansionForm, ExpansionMode, ExpansionRequest, Hir,
+    InvocationPosition, SupermacroExpansion,
+};
 use seal_interp::ConstValue;
 use seal_lexer::Token;
 use seal_session::Session;
@@ -42,32 +46,120 @@ use seal_vm::{Limits, Vm};
 /// point has exactly one.
 const INVOCATION_PARAMETER: u32 = 1;
 
-/// Runs `definition` for `request` and returns the tokens it produced.
+/// Runs `definition` for `request` and returns what it produced.
 ///
-/// `None` means the invocation failed and the diagnostic was reported; the front
-/// end turns the call into an error expression, so a failed expansion never
-/// leaves half of its output in the tree.
+/// The record always comes back, including for an invocation that refused the
+/// call: a build that failed still has to say which invocation failed and what
+/// it cost. `tokens` is empty when the invocation failed, and the front end
+/// turns the call into an error expression, so a failed expansion never leaves
+/// half of its output in the tree.
 pub(crate) fn run(
     session: &Session,
+    dcx: &DiagCtxt,
     hir: &Hir,
     mir: &seal_mir::Mir,
     definition: &MacroDef,
     request: &ExpansionRequest<'_>,
     budget: &mut ChainBudget,
-) -> Option<Vec<Token>> {
-    if !check_form(session, definition, request.call_span) {
-        return None;
+) -> Expansion {
+    let spent = cost(budget);
+    let errors_before = dcx.error_count();
+    let produced = if !check_form(dcx, definition, request.call_span)
+        || !check_position(dcx, definition, request)
+    {
+        None
+    } else if let Err(exhausted) = budget.enter() {
+        report_budget(dcx, request.call_span, definition, &exhausted);
+        None
+    } else {
+        let produced = execute(session, dcx, hir, mir, definition, request, budget);
+        budget.leave();
+        produced
+    };
+    let failed = produced.is_none();
+    let tokens = produced.unwrap_or_default();
+    let record = SupermacroExpansion {
+        definition: request.owner,
+        form: form_of(definition.form),
+        mode: mode_of(definition.mode),
+        position: request.position,
+        call_span: request.call_span,
+        call_path: request.call_path,
+        module: request.module,
+        arguments: tokens_fingerprint(request.arguments),
+        output: tokens_fingerprint(&tokens),
+        grants: grants_of(definition),
+        cost: cost_since(spent, budget),
+        diagnostics: dcx
+            .error_count()
+            .saturating_sub(errors_before)
+            .try_into()
+            .unwrap_or(u32::MAX),
+        printed: seal_expand::print_tokens(&tokens, session.interner()),
+        failed,
+    };
+    Expansion { tokens, record }
+}
+
+/// Returns what the chain has spent so far.
+fn cost(budget: &ChainBudget) -> ExpansionCost {
+    ExpansionCost {
+        steps: budget.steps_used(),
+        tokens: budget.tokens_emitted(),
+        host_calls: budget.host_calls(),
+        expansions: u64::from(budget.expansions()),
     }
-    if !check_position(session, definition, request) {
-        return None;
+}
+
+/// Returns what the invocation spent, as the difference from `spent`.
+fn cost_since(spent: ExpansionCost, budget: &ChainBudget) -> ExpansionCost {
+    let now = cost(budget);
+    ExpansionCost {
+        steps: now.steps.saturating_sub(spent.steps),
+        tokens: now.tokens.saturating_sub(spent.tokens),
+        host_calls: now.host_calls.saturating_sub(spent.host_calls),
+        expansions: now.expansions.saturating_sub(spent.expansions),
     }
-    if let Err(exhausted) = budget.enter() {
-        report_budget(session, request.call_span, definition, &exhausted);
-        return None;
+}
+
+/// Returns the fingerprint of `tokens`, ignoring spans and contexts.
+///
+/// Two calls that pass the same tokens are the same step of a chain; where they
+/// were written does not change what the macro sees.
+pub(crate) fn tokens_fingerprint(tokens: &[Token]) -> seal_hash::Fingerprint {
+    seal_expand::argument_fingerprint(&seal_expand::Input::new(tokens.to_vec()))
+}
+
+/// Returns the declared capabilities, in the order a tool prints them.
+fn grants_of(definition: &MacroDef) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = definition
+        .capabilities
+        .iter()
+        .map(|capability| capability.name())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Maps the engine's form onto the front end's vocabulary.
+fn form_of(form: Form) -> ExpansionForm {
+    match form {
+        Form::Bang => ExpansionForm::Bang,
+        Form::Attribute => ExpansionForm::Attribute,
+        Form::Derive => ExpansionForm::Derive,
     }
-    let produced = execute(session, hir, mir, definition, request, budget);
-    budget.leave();
-    produced
+}
+
+/// Maps the engine's mode onto the front end's vocabulary.
+fn mode_of(mode: seal_supermacro::Mode) -> ExpansionMode {
+    match mode {
+        seal_supermacro::Mode::Expr => ExpansionMode::Expr,
+        seal_supermacro::Mode::Ty => ExpansionMode::Ty,
+        seal_supermacro::Mode::Pat => ExpansionMode::Pat,
+        seal_supermacro::Mode::Stmt => ExpansionMode::Stmt,
+        seal_supermacro::Mode::Item => ExpansionMode::Item,
+        seal_supermacro::Mode::Items => ExpansionMode::Items,
+    }
 }
 
 /// Checks that the definition is called with the syntax its form declares.
@@ -76,12 +168,12 @@ pub(crate) fn run(
 /// other forms are invoked by an attribute, which the attribute slice owns. The
 /// check comes first because it needs nothing but the declaration, so a
 /// misplaced call costs no execution.
-fn check_form(session: &Session, definition: &MacroDef, call_span: Span) -> bool {
+fn check_form(dcx: &DiagCtxt, definition: &MacroDef, call_span: Span) -> bool {
     if definition.form == Form::Bang {
         return true;
     }
     error(
-        session,
+        dcx,
         call_span,
         seal_error_codes::E2316,
         format!(
@@ -99,17 +191,13 @@ fn check_form(session: &Session, definition: &MacroDef, call_span: Span) -> bool
 ///
 /// This is `E2311`: the invocation never runs, so a macro declared to produce
 /// items cannot run as an expression and then be refused after its effects.
-fn check_position(
-    session: &Session,
-    definition: &MacroDef,
-    request: &ExpansionRequest<'_>,
-) -> bool {
+fn check_position(dcx: &DiagCtxt, definition: &MacroDef, request: &ExpansionRequest<'_>) -> bool {
     let position = position_of(request.position);
     if definition.mode.accepts(position) {
         return true;
     }
     error(
-        session,
+        dcx,
         request.call_span,
         seal_error_codes::E2311,
         format!(
@@ -132,6 +220,7 @@ fn check_position(
 /// Runs the macro body and reads its outcome.
 fn execute(
     session: &Session,
+    dcx: &DiagCtxt,
     hir: &Hir,
     mir: &seal_mir::Mir,
     definition: &MacroDef,
@@ -143,7 +232,7 @@ fn execute(
         session.interner(),
         grants(definition),
     );
-    let argument = bind_invocation(session, hir, definition, request, &mut kernel)?;
+    let argument = bind_invocation(dcx, hir, definition, request, &mut kernel)?;
     let vm = Vm::new(
         hir,
         mir,
@@ -159,11 +248,19 @@ fn execute(
     ) {
         Ok(outcome) => outcome.value,
         Err(failure) => {
-            report_runtime(session, request.call_span, definition, &failure);
+            report_runtime(dcx, request.call_span, definition, &failure);
             return None;
         }
     };
-    let produced = read_outcome(session, hir, definition, request, &kernel, &value, budget);
+    let produced = read_outcome(
+        Report { session, dcx },
+        hir,
+        definition,
+        request,
+        &kernel,
+        &value,
+        budget,
+    );
     kernel.finish();
     produced
 }
@@ -175,7 +272,7 @@ fn execute(
 /// one is rejected here instead of running with a value that cannot mean
 /// anything.
 fn bind_invocation(
-    session: &Session,
+    dcx: &DiagCtxt,
     hir: &Hir,
     definition: &MacroDef,
     request: &ExpansionRequest<'_>,
@@ -194,7 +291,7 @@ fn bind_invocation(
     let word = stream.as_usize()?;
     let Some(value) = invocation_value(hir, parameter.ty, word) else {
         error(
-            session,
+            dcx,
             request.call_span,
             seal_error_codes::E2301,
             format!(
@@ -245,9 +342,16 @@ fn invocation_value(hir: &Hir, ty: seal_ty::TyId, word: u64) -> Option<ConstValu
     }
 }
 
+/// The session and the sink one expansion reports through.
+#[derive(Clone, Copy)]
+struct Report<'a> {
+    session: &'a Session,
+    dcx: &'a DiagCtxt,
+}
+
 /// Reads the outcome a macro returned.
 fn read_outcome(
-    session: &Session,
+    report: Report<'_>,
     hir: &Hir,
     definition: &MacroDef,
     request: &ExpansionRequest<'_>,
@@ -263,25 +367,31 @@ fn read_outcome(
     } = value
     else {
         report_contract(
-            session,
+            report.dcx,
             request.call_span,
             definition,
             "it returned a value that is not an outcome",
         );
         return None;
     };
-    let variant_of = |name: &str| hir.variant(*adt, session.interner().intern(name));
+    let variant_of = |name: &str| hir.variant(*adt, report.session.interner().intern(name));
     let ok = variant_of("Ok");
     let failed = variant_of("Failed");
     let partial = variant_of("Partial");
     if Some(*variant) == ok && fields.len() == 1 {
-        let tokens = stream_field(session, definition, request.call_span, kernel, &fields[0].1)?;
-        return charge(session, request.call_span, definition, budget, tokens);
+        let tokens = stream_field(
+            report.dcx,
+            definition,
+            request.call_span,
+            kernel,
+            &fields[0].1,
+        )?;
+        return charge(report.dcx, request.call_span, definition, budget, tokens);
     }
     if Some(*variant) == failed && fields.len() == 1 {
-        let message = text_field(session, &fields[0].1).unwrap_or_default();
+        let message = text_field(report.session, &fields[0].1).unwrap_or_default();
         error(
-            session,
+            report.dcx,
             request.call_span,
             seal_error_codes::E2301,
             format!("`{}` refused the invocation: {message}", definition.name),
@@ -291,20 +401,26 @@ fn read_outcome(
         return None;
     }
     if Some(*variant) == partial && fields.len() == 2 {
-        let tokens = stream_field(session, definition, request.call_span, kernel, &fields[0].1)?;
-        let message = text_field(session, &fields[1].1).unwrap_or_default();
+        let tokens = stream_field(
+            report.dcx,
+            definition,
+            request.call_span,
+            kernel,
+            &fields[0].1,
+        )?;
+        let message = text_field(report.session, &fields[1].1).unwrap_or_default();
         // A message the macro chose is not a compiler code: the diagnostics the
         // standard library's surface reports carry the macro's own code, which
         // arrives with that surface.
-        session
-            .diag()
+        report
+            .dcx
             .warning(format!("`{}`: {message}", definition.name))
             .primary(request.call_span, "reported by this expansion")
             .emit();
-        return charge(session, request.call_span, definition, budget, tokens);
+        return charge(report.dcx, request.call_span, definition, budget, tokens);
     }
     report_contract(
-        session,
+        report.dcx,
         request.call_span,
         definition,
         "it returned an outcome without `Ok`, `Failed`, or `Partial`",
@@ -314,7 +430,7 @@ fn read_outcome(
 
 /// Reads a stream payload, reporting a payload that is not a live stream.
 fn stream_field(
-    session: &Session,
+    dcx: &DiagCtxt,
     definition: &MacroDef,
     call_span: Span,
     kernel: &Kernel<'_>,
@@ -323,7 +439,7 @@ fn stream_field(
     let tokens = stream_word(field).and_then(|word| kernel.stream_tokens(HostValue::Usize(word)));
     if tokens.is_none() {
         report_contract(
-            session,
+            dcx,
             call_span,
             definition,
             "its outcome does not carry a token stream",
@@ -359,22 +475,22 @@ fn text_field(session: &Session, field: &ConstValue) -> Option<String> {
 /// more than the invocation can use is refused before the front end parses any of
 /// it.
 fn charge(
-    session: &Session,
+    dcx: &DiagCtxt,
     call_span: Span,
     definition: &MacroDef,
     budget: &mut ChainBudget,
     tokens: Vec<Token>,
 ) -> Option<Vec<Token>> {
     if let Err(exhausted) = budget.charge_tokens(tokens.len() as u64) {
-        report_budget(session, call_span, definition, &exhausted);
+        report_budget(dcx, call_span, definition, &exhausted);
         return None;
     }
     Some(tokens)
 }
 
 /// Reports an exhausted chain budget at the invocation.
-fn report_budget(
-    session: &Session,
+pub(crate) fn report_budget(
+    dcx: &DiagCtxt,
     call_span: Span,
     definition: &MacroDef,
     exhausted: &BudgetExhausted,
@@ -384,7 +500,7 @@ fn report_budget(
         _ => seal_error_codes::E2326,
     };
     error(
-        session,
+        dcx,
         call_span,
         code,
         format!(
@@ -400,13 +516,13 @@ fn report_budget(
 
 /// Reports a run that failed in the interpreter.
 fn report_runtime(
-    session: &Session,
+    dcx: &DiagCtxt,
     call_span: Span,
     definition: &MacroDef,
     failure: &seal_vm::VmError,
 ) {
     let mut builder = error(
-        session,
+        dcx,
         call_span,
         failure.code(),
         format!("`{}` failed while running: {failure}", definition.name),
@@ -421,9 +537,9 @@ fn report_runtime(
 }
 
 /// Reports an outcome that does not follow the contract.
-fn report_contract(session: &Session, call_span: Span, definition: &MacroDef, detail: &str) {
+fn report_contract(dcx: &DiagCtxt, call_span: Span, definition: &MacroDef, detail: &str) {
     error(
-        session,
+        dcx,
         call_span,
         seal_error_codes::E2301,
         format!(
@@ -469,14 +585,12 @@ fn position_of(position: InvocationPosition) -> Position {
 
 /// Starts an error at `span` with the given code.
 fn error<'a>(
-    session: &'a Session,
+    dcx: &'a DiagCtxt,
     span: Span,
     code: seal_error_codes::ErrorCode,
     message: impl Into<String>,
 ) -> seal_diagnostics::ErrorBuilder<'a> {
-    session
-        .diag()
-        .error(message)
+    dcx.error(message)
         .code(code.diag_code())
         .primary(span, "here")
 }

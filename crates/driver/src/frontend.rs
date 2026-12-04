@@ -535,6 +535,75 @@ mod tests {
         assert_eq!(first, third, "a comment compiles to the same helper");
     }
 
+    /// The contract types and a passthrough definition, so a fixture has one
+    /// invocation the query can reuse.
+    const SUPERMACRO_FIXTURE: &str = "\
+public struct Expansion<M> { stream: usize }
+\
+public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }
+\
+public struct Expr { a: u64 }
+\
+public struct Invocation { stream: usize }
+\
+@supermacro
+\
+func count(input: Invocation) -> Outcome<Expr> {
+  \
+Outcome::Ok(Expansion { stream: input.stream })
+\
+}
+\
+func main() -> i32 { count!(1) as i32 }
+";
+
+    #[test]
+    fn an_unchanged_supermacro_call_is_not_executed_twice() {
+        let source = SUPERMACRO_FIXTURE.to_owned();
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let lower = |text: &str, generation: u32| {
+            let name = FileName::virtual_name("macro-expansion.sl");
+            let file_id = if generation == 1 {
+                session.add_file(name, text.to_owned())
+            } else {
+                session.add_file_distinct(name, text.to_owned())
+            }
+            .expect("source");
+            let file = session.source_map().file(file_id).expect("source file");
+            let tokens = lex(&session, file_id, &file).expect("lex");
+            let ast = parse(&session, file_id, &file, &tokens).expect("parse");
+            let plan = PackagePlan::single(session.interner().intern("main"), file_id);
+            let dependency = ast_dependency(&session, file_id, &file).expect("parse dependency");
+            lower_package(
+                &session,
+                "macro-expansion",
+                &plan,
+                &[(file_id, Arc::unwrap_or_clone(ast))],
+                [dependency],
+            )
+            .expect("hir")
+        };
+        lower(&source, 1);
+        session.queries().reset_stats();
+        // A comment after the call forces the HIR to be recomputed while the
+        // invocation's inputs stay identical, which is what the query answers.
+        let edited = format!("{source}// a note\n");
+        let second = lower(&edited, 2);
+        let stats = session.queries().stats();
+        let expansions = &stats.by_kind[&QueryKind::MacroExpansion];
+        assert_eq!(
+            expansions.misses, 0,
+            "the second lowering reuses the expansion: {stats:?}"
+        );
+        assert_eq!(
+            expansions.hits, 1,
+            "an unchanged call is one expansion value: {stats:?}"
+        );
+        drop(second);
+    }
+
     #[test]
     fn an_unchanged_definition_is_reused_across_checks() {
         let source = format!("{MACRO_TYPES}{MACRO_DEFINITION}");

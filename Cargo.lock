@@ -1965,6 +1965,7 @@ dependencies = [
  "seal-def",
  "seal-diagnostics",
  "seal-error-codes",
+ "seal-expand",
  "seal-fs",
  "seal-hash",
  "seal-hir",

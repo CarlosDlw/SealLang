@@ -1,0 +1,128 @@
+//! What one supermacro invocation did.
+//!
+//! The declarative engine records its expansions in [`crate::ExpansionRecord`],
+//! which is a rule match: captures, the matched rule, the printed template. A
+//! supermacro invocation is a program run, so its record is different: what the
+//! declaration promised, where the call stood, what the run cost, and whether it
+//! produced tokens or refused the call.
+//!
+//! The record is a value because two consumers need it: the expansion query
+//! stores it with the tokens it produced, and `seal expand` prints it. Keeping
+//! the declarative record untouched means the declarative output cannot change
+//! because a supermacro was recorded next to it.
+
+use seal_def::DefId;
+use seal_hash::Fingerprint;
+use seal_span::Span;
+
+use crate::{InvocationPosition, ModuleId};
+
+/// The invocation surface the definition serves.
+///
+/// The engine has its own form enum; this one is the front end's copy, for the
+/// same reason [`crate::MacroDefId`] exists twice: `seal-hir` names no type from
+/// the macro runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ExpansionForm {
+    /// `name!(...)`.
+    Bang,
+    /// `@name(...)` on a declaration.
+    Attribute,
+    /// `@derive(Name)` on a type.
+    Derive,
+}
+
+impl ExpansionForm {
+    /// Returns the spelling a tool prints.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Bang => "bang",
+            Self::Attribute => "attribute",
+            Self::Derive => "derive",
+        }
+    }
+}
+
+/// The grammar the definition declared it produces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ExpansionMode {
+    /// An expression.
+    Expr,
+    /// A type.
+    Ty,
+    /// A pattern.
+    Pat,
+    /// A statement.
+    Stmt,
+    /// One declaration.
+    Item,
+    /// A sequence of declarations.
+    Items,
+}
+
+impl ExpansionMode {
+    /// Returns the name written inside `Outcome<...>`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Expr => "Expr",
+            Self::Ty => "Ty",
+            Self::Pat => "Pat",
+            Self::Stmt => "Stmt",
+            Self::Item => "Item",
+            Self::Items => "Items",
+        }
+    }
+}
+
+/// What one invocation spent.
+///
+/// The numbers are deltas of the chain budget across the run, so a nested
+/// invocation reports what it and its callees spent, and the outermost
+/// invocation reports the whole chain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExpansionCost {
+    /// Interpreter steps executed.
+    pub steps: u64,
+    /// Tokens the invocation emitted.
+    pub tokens: u64,
+    /// Host operations dispatched.
+    pub host_calls: u64,
+    /// Invocations entered, including this one and its callees.
+    pub expansions: u64,
+}
+
+/// One invocation, as the compiler observed it.
+#[derive(Clone, Debug)]
+pub struct SupermacroExpansion {
+    /// The definition that ran.
+    pub definition: DefId,
+    /// The form it was invoked through.
+    pub form: ExpansionForm,
+    /// The grammar it declared.
+    pub mode: ExpansionMode,
+    /// The position the call occupied.
+    pub position: InvocationPosition,
+    /// The span of the whole call, argument group included.
+    pub call_span: Span,
+    /// The span of the macro path, without the arguments.
+    pub call_path: Span,
+    /// The module the call was written in.
+    pub module: ModuleId,
+    /// The fingerprint of the caller's argument tokens, ignoring spans.
+    pub arguments: Fingerprint,
+    /// The fingerprint of the tokens the invocation produced.
+    pub output: Fingerprint,
+    /// The capabilities the declaration grants, sorted by name.
+    pub grants: Vec<&'static str>,
+    /// What the run spent.
+    pub cost: ExpansionCost,
+    /// How many diagnostics the run reported.
+    pub diagnostics: u32,
+    /// The tokens the run produced, printed the way `seal expand` shows them.
+    pub printed: String,
+    /// Whether the invocation refused the call.
+    ///
+    /// A refusal expands to nothing and its record still exists: a tool that
+    /// explains a failed build needs to show the invocation that failed.
+    pub failed: bool,
+}

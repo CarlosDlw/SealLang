@@ -186,6 +186,48 @@ fn prints_the_printed_tokens() {
 }
 
 #[test]
+fn prints_a_supermacro_record() {
+    let source = Source::new(
+        "supermacro-record",
+        "public struct Expansion<M> { stream: usize }\n\
+         public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }\n\
+         public struct Expr { a: u64 }\n\
+         public struct Invocation { stream: usize }\n\n\
+         @supermacro\n\
+         func pass(input: Invocation) -> Outcome<Expr> {\n\
+         \x20   Outcome::Ok(Expansion { stream: input.stream })\n\
+         }\n\n\
+         func main() -> i32 { pass!(7 + 2) as i32 }\n",
+    );
+    let records = source.records();
+
+    let header = records
+        .lines()
+        .find(|line| line.contains("pass! (supermacro"))
+        .unwrap_or_else(|| panic!("the invocation is recorded: {records}"));
+    assert!(
+        header.contains("form bang") && header.contains("mode Expr"),
+        "the record names the form and the mode: {header}"
+    );
+    let cost = records
+        .lines()
+        .find(|line| line.trim_start().starts_with("cost: "))
+        .unwrap_or_else(|| panic!("the record carries its cost: {records}"));
+    assert!(
+        cost.contains("steps") && cost.contains("tokens") && cost.contains("host calls"),
+        "the cost names every counter: {cost}"
+    );
+    let printed = records
+        .lines()
+        .find(|line| line.trim_start().starts_with("printed: "))
+        .unwrap_or_else(|| panic!("the record shows the produced tokens: {records}"));
+    assert!(
+        printed.contains('7') && printed.contains('+') && printed.contains('2'),
+        "the printed line keeps the produced tokens: {printed}"
+    );
+}
+
+#[test]
 fn prints_nothing_for_no_calls() {
     let source = Source::new("no-calls", "func main() -> i32 { 1 }\n");
     let output = source.expand();

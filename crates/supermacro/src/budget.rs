@@ -117,6 +117,25 @@ pub struct BudgetExhausted {
     pub limit: u64,
 }
 
+/// A cost another invocation already paid, replayed on a cache hit.
+///
+/// A hit does not execute the macro again, but the chain is charged as if it
+/// had: the counters a caller observes must not depend on whether the query
+/// database had the value. The invocation that observes the hit is entered once
+/// by the caller, so `expansions` is the number of *nested* invocations the
+/// recorded run entered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Charge {
+    /// Steps the recorded run executed.
+    pub steps: u64,
+    /// Tokens the recorded run emitted.
+    pub tokens: u64,
+    /// Host operations the recorded run dispatched.
+    pub host_calls: u64,
+    /// Nested invocations the recorded run entered.
+    pub expansions: u32,
+}
+
 /// One chain's allowance and its spending.
 #[derive(Clone, Debug)]
 pub struct ChainBudget {
@@ -190,6 +209,30 @@ impl ChainBudget {
         self.host_calls = self.host_calls.saturating_add(1);
         if self.host_calls > self.limits.host_calls {
             return Err(self.refuse(BudgetKind::HostCalls));
+        }
+        Ok(())
+    }
+
+    /// Charges a cost another invocation already paid.
+    ///
+    /// The charges land in the same order a run produces them, and a refusal
+    /// names the resource that ran out first. The step count is charged in bulk
+    /// because replaying a million steps must not cost a million calls.
+    pub fn charge_record(&mut self, charge: Charge) -> Result<(), BudgetExhausted> {
+        if let Some(refused) = self.already_refused(BudgetKind::Steps) {
+            return Err(refused);
+        }
+        if !self.steps.charge_many(charge.steps) {
+            return Err(self.refuse(BudgetKind::Steps));
+        }
+        self.charge_tokens(charge.tokens)?;
+        self.host_calls = self.host_calls.saturating_add(charge.host_calls);
+        if self.host_calls > self.limits.host_calls {
+            return Err(self.refuse(BudgetKind::HostCalls));
+        }
+        self.expansions = self.expansions.saturating_add(charge.expansions);
+        if self.expansions > self.limits.expansions {
+            return Err(self.refuse(BudgetKind::Expansions));
         }
         Ok(())
     }

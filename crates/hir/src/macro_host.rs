@@ -102,6 +102,10 @@ pub struct ExpansionRequest<'a> {
     pub arguments: &'a [Token],
     /// The source range of the whole call.
     pub call_span: Span,
+    /// The source range of the macro path, without the arguments.
+    pub call_path: Span,
+    /// The module the call was written in.
+    pub module: crate::ModuleId,
     /// The context of the call's name token.
     pub caller_ctx: SyntaxContextId,
     /// The definitions already expanding, outermost first.
@@ -153,8 +157,23 @@ pub trait MacroHost {
     /// expression, and the expansion is never half-applied.
     ///
     /// The tokens come back with the contexts the kernel gave them, so a token the
-    /// macro captured from the caller resolves where the caller wrote it.
-    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Vec<Token>>;
+    /// macro captured from the caller resolves where the caller wrote it. The
+    /// record comes back with them, and `None` means the invocation failed and
+    /// the host has already reported why.
+    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Expansion>;
+}
+
+/// What one invocation produced, once the host is done with it.
+///
+/// The tokens are what the front end lowers; the record is what the tools read.
+/// Both come back together because the driver builds the record from the same
+/// run that produced the tokens, and splitting them would let a caller keep one
+/// without the other.
+pub struct Expansion {
+    /// The tokens the invocation emitted, in the order the macro produced them.
+    pub tokens: Vec<Token>,
+    /// What the invocation did.
+    pub record: crate::SupermacroExpansion,
 }
 
 /// A host that compiles nothing.
@@ -171,7 +190,7 @@ impl MacroHost for EmptyHost {
         DefinitionOutcome::Failed
     }
 
-    fn expand(&mut self, _request: ExpansionRequest<'_>) -> Option<Vec<Token>> {
+    fn expand(&mut self, _request: ExpansionRequest<'_>) -> Option<Expansion> {
         None
     }
 }

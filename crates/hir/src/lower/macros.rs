@@ -439,11 +439,21 @@ impl<'a> Lowering<'a> {
             position: invocation_position(expected),
             arguments: &flat,
             call_span: call.span,
+            call_path: call.path.span,
+            module: self.current_module,
             caller_ctx,
             chain: &chain,
         };
         let host = self.host.as_mut()?;
-        let tokens = host.expand(request)?;
+        let crate::Expansion { tokens, record } = host.expand(request)?;
+        let failed = record.failed;
+        self.hir.push_supermacro_expansion(record);
+        // A refused invocation expands to nothing; its diagnostic was already
+        // reported, and its record is kept for the tools. Parsing the empty
+        // stream would replace that diagnostic with a parse error.
+        if failed {
+            return None;
+        }
         let fragment = match try_parse_fragment(
             FragmentKind::of_macro(expected),
             &tokens,
