@@ -448,6 +448,106 @@ mod tests {
         );
     }
 
+    /// Two definitions and one call to each, so an edit can be observed to
+    /// reach only the callers of the definition it touched.
+    const TWO_DEFINITIONS: &str = "\
+public struct Expansion<M> { stream: usize }
+\
+public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }
+\
+public struct Expr { a: u64 }
+\
+public struct Invocation { stream: usize }
+\
+public func bump(value: usize) -> usize { value + 1 }
+\
+@supermacro
+\
+func count(input: Invocation) -> Outcome<Expr> {
+  \
+let _guard = bump(0);
+  \
+Outcome::Ok(Expansion { stream: input.stream })
+\
+}
+\
+@supermacro
+\
+func other(input: Invocation) -> Outcome<Expr> {
+  \
+Outcome::Ok(Expansion { stream: input.stream })
+\
+}
+\
+func main() -> i32 { (count!(1) + other!(2)) as i32 }
+";
+
+    #[test]
+    fn a_definition_edit_recompiles_only_its_callers() {
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let _ = lower_one(&session, TWO_DEFINITIONS, 1);
+        session.queries().reset_stats();
+        // The guard changes the body, not its length: the calls keep their spans
+        // and `other` stays structurally identical.
+        let edited = TWO_DEFINITIONS.replace("let _guard = bump(0);", "let _guard = bump(1);");
+        let _ = lower_one(&session, &edited, 2);
+        let stats = session.queries().stats();
+        let definitions = &stats.by_kind[&QueryKind::MacroDef];
+        assert_eq!(definitions.misses, 1, "only `count` recompiles: {stats:?}");
+        assert_eq!(definitions.hits, 1, "`other` is reused: {stats:?}");
+        let expansions = &stats.by_kind[&QueryKind::MacroExpansion];
+        assert_eq!(
+            expansions.misses, 1,
+            "only `count`'s caller re-expands: {stats:?}"
+        );
+        assert_eq!(
+            expansions.hits, 1,
+            "`other`'s caller reuses its expansion: {stats:?}"
+        );
+    }
+
+    #[test]
+    fn a_macro_body_edit_changes_the_caller_expansion() {
+        let first =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let first = lower_one(&first, TWO_DEFINITIONS, 1).expect("hir");
+        let second =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let edited =
+            TWO_DEFINITIONS.replace("let _guard = bump(0);", "let _guard = bump(bump(0));");
+        let second = lower_one(&second, &edited, 1).expect("hir");
+        let first = first
+            .hir
+            .lock()
+            .expect("hir")
+            .supermacro_expansions()
+            .first()
+            .cloned()
+            .expect("record");
+        let second = second
+            .hir
+            .lock()
+            .expect("hir")
+            .supermacro_expansions()
+            .first()
+            .cloned()
+            .expect("record");
+        assert!(
+            second.cost.steps > first.cost.steps,
+            "the edited body costs more: {} vs {}",
+            first.cost.steps,
+            second.cost.steps
+        );
+        assert_eq!(
+            first.output, second.output,
+            "the produced tokens are the same; only the body changed"
+        );
+    }
+
     #[test]
     fn repeated_frontend_requests_hit_the_queries() {
         let session =

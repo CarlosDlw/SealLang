@@ -360,6 +360,134 @@ public func main() -> i32 {
 }
 
 #[test]
+fn the_pair_maps_to_the_innermost_shape() {
+    // PD13: one definition, two shapes. A repetition inside the expansion is
+    // E2315; the same pair closing a cycle through a helper body is E2360.
+    let direct = bang(
+        "\
+@supermacro
+func recur(input: Invocation) -> Outcome<Expr> {
+    let _ = input;
+    let _ = recur!(1);
+    Outcome::Failed(\"unreachable\")
+}
+
+func main() -> i32 { recur!(1) as i32 }
+",
+    );
+    reject(
+        "supermacro-pd13-direct",
+        &direct,
+        "E2315",
+        "expands to a call to itself",
+    );
+
+    let through_helper = bang(
+        "\
+public func helper() -> Outcome<Expr> {
+    let _ = recur!(1);
+    Outcome::Failed(\"unreachable\")
+}
+
+@supermacro
+func recur(input: Invocation) -> Outcome<Expr> {
+    let _ = input;
+    helper()
+}
+
+func main() -> i32 { recur!(1) as i32 }
+",
+    );
+    reject(
+        "supermacro-pd13-helper",
+        &through_helper,
+        "E2360",
+        "`helper` invokes `recur` while `recur` is being compiled",
+    );
+}
+
+#[test]
+fn a_self_expansion_with_a_different_input_terminates() {
+    // PD13: the same definition may appear on the chain again when the input
+    // shrank, so this is not E2315; each expansion consumes one argument and the
+    // innermost one emits `0`.
+    let source = bang(
+        "\
+@supermacro
+func countdown(input: Invocation) -> Outcome<Expr> {
+    let length = token_len(input.stream);
+    if length <= 1 {
+        Outcome::Ok(Expansion { stream: token_lex(\"0\") })
+    } else {
+        let rest = token_group(token_slice(input.stream, 2, length));
+        Outcome::Ok(Expansion { stream: token_concat(token_lex(\"countdown!\"), rest) })
+    }
+}
+
+func main() -> i32 { countdown!(1, 2, 3) as i32 }
+",
+    );
+    let program = Program::new("supermacro-countdown", &source);
+    let compile = program.build();
+    let stderr = String::from_utf8_lossy(&compile.stderr);
+    assert!(
+        compile.status.success(),
+        "a shrinking recursion terminates: {stderr}"
+    );
+    assert!(
+        !stderr.contains("E2315"),
+        "a call with a different input is not a repetition: {stderr}"
+    );
+    assert_eq!(program.run("countdown"), 0);
+}
+
+#[test]
+fn a_nested_call_in_a_macro_body_expands_through_the_host() {
+    let source = bang(
+        "\
+@supermacro
+func inner(input: Invocation) -> Outcome<Expr> {
+    Outcome::Ok(Expansion { stream: input.stream })
+}
+
+@supermacro
+func outer(input: Invocation) -> Outcome<Expr> {
+    let _ = inner!(1);
+    Outcome::Ok(Expansion { stream: input.stream })
+}
+
+func main() -> i32 { outer!(2) as i32 }
+",
+    );
+    let source = SourceFile::new("supermacro-nested-body", &source);
+    let output = source.check();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expanded = Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .arg("expand")
+        .arg(source.path())
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        expanded.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&expanded.stderr)
+    );
+    let records = String::from_utf8_lossy(&expanded.stdout);
+    assert!(
+        records.contains("inner! (supermacro"),
+        "the body's call has its own record: {records}"
+    );
+    assert!(
+        records.contains("outer! (supermacro"),
+        "the caller has its record: {records}"
+    );
+}
+
+#[test]
 fn a_failed_outcome_expands_to_unit() {
     // A refusal leaves an error expression, which type-checks as unit instead of
     // adding a second diagnostic about the surrounding statement.
@@ -495,7 +623,7 @@ public func main() -> i32 { outer!(0) as i32 }
 }
 
 #[test]
-fn a_cycle_through_a_helper_is_reported_once() {
+fn the_ancestor_chain_names_both_definitions() {
     // `outer`'s body calls `helper`, and `helper` invokes `outer`. The cycle is
     // named at the invocation that closes it, and the definition that could not
     // be built adds no second diagnostic at the call site.
