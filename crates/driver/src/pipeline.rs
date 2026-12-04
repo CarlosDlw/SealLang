@@ -450,7 +450,11 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
     if session.diag().error_count() != errors {
         return;
     }
-    let Lowered { hir, dependency } = lowered;
+    let Lowered {
+        hir,
+        dependency,
+        macro_defs,
+    } = lowered;
     let hir = hir
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -459,6 +463,7 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
         session,
         request,
         &hir,
+        &macro_defs,
         dependency,
         &unit_key,
         file_id,
@@ -573,7 +578,11 @@ fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileA
     if session.diag().error_count() != errors {
         return;
     }
-    let Lowered { hir, dependency } = lowered;
+    let Lowered {
+        hir,
+        dependency,
+        macro_defs,
+    } = lowered;
     let hir = hir
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -581,6 +590,7 @@ fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileA
         session,
         request,
         &hir,
+        &macro_defs,
         dependency,
         &unit_key,
         primary_file,
@@ -952,7 +962,11 @@ fn compile_plan_file(
     if session.diag().error_count() != errors {
         return false;
     }
-    let Lowered { hir, dependency } = lowered;
+    let Lowered {
+        hir,
+        dependency,
+        macro_defs,
+    } = lowered;
     let hir = hir
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -968,6 +982,7 @@ fn compile_plan_file(
         session,
         request,
         &hir,
+        &macro_defs,
         dependency,
         &unit_key,
         primary_file,
@@ -1076,12 +1091,34 @@ impl Drop for ArenaSnapshot<'_> {
 /// carries. Each capture line shows the extent the call supplied and the tokens
 /// it matched, the printed line shows what the template produced, and a nested
 /// call names the record that contains it.
-fn print_expansions(session: &Session, hir: &seal_hir::Hir) {
+fn print_expansions(
+    session: &Session,
+    hir: &seal_hir::Hir,
+    macro_defs: &seal_supermacro::MacroTable,
+) {
     use std::fmt::Write as _;
 
     let interner = session.interner();
     let map = session.source_map();
     let mut output = String::new();
+    // A compiled definition is part of what the compiler saw: it has no
+    // invocation line, but the command lists it with the form and mode it serves,
+    // so an expansion can be traced back to the declaration that produced it.
+    for (definition, id) in hir.supermacro_defs() {
+        let Some(compiled) = macro_defs.get(seal_supermacro::MacroDefId::new(id.index())) else {
+            continue;
+        };
+        let name = interner.resolve(hir.definitions().name(definition));
+        let location = map
+            .span_to_string(hir.definitions().get(definition).name_span)
+            .unwrap_or_else(|| "<unknown>".to_owned());
+        let _ = writeln!(
+            output,
+            "{location}: @supermacro {name} (form {}, mode {})",
+            compiled.form.name(),
+            compiled.mode.name()
+        );
+    }
     for record in hir.expansions() {
         // A call whose template printed nothing contributes no line: the
         // command reports tokens, and there are none to show.
@@ -1132,10 +1169,12 @@ fn one_line(tokens: &str) -> String {
     tokens.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_hir(
     session: &Session,
     request: Request<'_>,
     hir: &seal_hir::Hir,
+    macro_defs: &seal_supermacro::MacroTable,
     hir_dependency: seal_query::Dependency,
     unit_key: &str,
     file_id: seal_span::FileId,
@@ -1150,7 +1189,7 @@ fn compile_hir(
     // Expansion ends the request: the records are what the user asked for, and
     // type checking would only add diagnostics the command does not report.
     if matches!(&request, Request::Expand) {
-        print_expansions(session, hir);
+        print_expansions(session, hir, macro_defs);
         return;
     }
     let errors = session.diag().error_count();

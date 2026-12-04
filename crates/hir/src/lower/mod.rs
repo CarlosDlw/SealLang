@@ -152,6 +152,7 @@ mod closure;
 mod coerce_unsized;
 mod coherence;
 mod copy;
+mod definitions;
 mod enums;
 mod expr;
 mod externs;
@@ -518,6 +519,25 @@ pub(crate) struct Lowering<'a> {
     /// Collection marks the definition, and the pass after generic registration
     /// lowers the operation name and the parameter and return types.
     host_items: Vec<(ItemRef, DefId)>,
+    /// Items whose `@supermacro` contract was rejected, keyed by unit and item.
+    ///
+    /// The contract is checked while the attributes are validated, before the
+    /// item has a definition, so the record is by item and translated to the
+    /// definition when the item is collected.
+    invalid_supermacro_items: FxHashSet<(usize, ItemId)>,
+    /// Definitions whose `@supermacro` contract was rejected.
+    invalid_supermacros: FxHashSet<DefId>,
+    /// The module whose public names a macro body sees unqualified.
+    ///
+    /// Installed only while a macro owner's body is lowered, so the supermacro
+    /// prelude never reaches an ordinary body (finding F10).
+    macro_prelude: Option<ModuleId>,
+    /// The macro definitions whose bodies are being lowered, outermost first.
+    ///
+    /// The chain is the syntactic ancestor list `E2315` compares a call with: a
+    /// definition inside its own chain that calls itself can never terminate, and
+    /// the diagnostic names it before any expansion runs.
+    macro_chain: Vec<DefId>,
     /// The closures whose bodies are currently being lowered, outermost first.
     ///
     /// One frame is pushed per closure. The top frame receives every capture the
@@ -709,6 +729,10 @@ impl<'a> Lowering<'a> {
             field_attributes: FxHashMap::default(),
             variant_attributes: FxHashMap::default(),
             host_items: Vec::new(),
+            invalid_supermacro_items: FxHashSet::default(),
+            invalid_supermacros: FxHashSet::default(),
+            macro_prelude: None,
+            macro_chain: Vec::new(),
             closure_env: Vec::new(),
             capture: None,
         }
@@ -1641,6 +1665,14 @@ impl<'a> Lowering<'a> {
         namespace: Namespace,
         ctx: SyntaxContextId,
     ) -> Option<DefId> {
+        // A macro body sees the supermacro surface first and the package prelude
+        // second; an ordinary body never has a macro prelude installed. Both are
+        // last in precedence, so a local name and an explicit import shadow them.
+        if let Some(module) = self.macro_prelude {
+            if let Some((definition, _)) = self.module_item(module, name, namespace) {
+                return Some(definition);
+            }
+        }
         let package = self
             .body_scope(ctx)
             .map_or(self.current_package, |scope| scope.package);
@@ -2546,6 +2578,20 @@ impl<'a> Lowering<'a> {
         definition
     }
 
+    /// Returns the validated `@supermacro` contract of `item_id`, if any.
+    pub(super) fn supermacro_spec_of(
+        &self,
+        item_id: ItemId,
+    ) -> Option<&seal_attributes::SupermacroSpec> {
+        self.item_attributes
+            .get(&(self.current_unit, item_id))?
+            .iter()
+            .find_map(|attribute| match &attribute.kind {
+                AttributeKind::Supermacro(spec) => Some(spec),
+                _ => None,
+            })
+    }
+
     /// Creates a top-level item definition and records its declared visibility.
     pub(super) fn define_item(&mut self, item_id: ItemId, data: DefData) -> DefId {
         let modifiers = self.ast.item(item_id).modifiers;
@@ -2574,6 +2620,15 @@ impl<'a> Lowering<'a> {
                 _ => None,
             });
         self.hir.insert_attributes(definition, attributes);
+        // A rejected macro contract leaves an ordinary function behind. The
+        // record is by definition so collection and definition compilation can
+        // ask one question: is this declaration a macro?
+        if self
+            .invalid_supermacro_items
+            .contains(&(self.current_unit, item_id))
+        {
+            self.invalid_supermacros.insert(definition);
+        }
         // The generated harness lives in the package root, outside the module
         // that declares a test or benchmark. Making an entry point internal
         // under its own configuration keeps it reachable without exposing it in

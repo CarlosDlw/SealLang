@@ -313,6 +313,61 @@ impl Lowering<'_> {
     /// against its own output grammar rather than per call site. A definition
     /// that fails to compile still exists as a definition, so duplicate checks
     /// and name resolution keep working; only expansion is rejected.
+    /// Publishes a `@supermacro` function in its module's macro namespace.
+    ///
+    /// A macro definition is an item in the macro namespace whatever engine
+    /// implements it (D12): the call site writes one name, and two definitions
+    /// with that name are `E2001` regardless of kind. The definition stays a
+    /// function in the value namespace too, which is what lets the front end
+    /// reject a value reference with a precise diagnostic instead of an
+    /// unresolved name.
+    ///
+    /// A declaration whose contract was rejected is not published: the contract
+    /// pass already reported it, and a call must not resolve to a macro that
+    /// cannot exist.
+    fn record_macro_definition(
+        &mut self,
+        item_id: ItemId,
+        definition: DefId,
+        name: Symbol,
+        name_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
+    ) {
+        if self.supermacro_spec_of(item_id).is_none() {
+            return;
+        }
+        if !self.is_macro_definition(definition) {
+            return;
+        }
+        // The mode is the one the return type names, recorded once here so a
+        // compiled definition and a diagnostic read the same answer.
+        if let Some(mode) = self.supermacro_mode_of(item_id) {
+            self.hir.insert_supermacro_mode(definition, mode);
+        }
+        if let Some(first) = self.module_name_conflict(Namespace::Macro, name, ctx) {
+            self.duplicate(
+                first,
+                name_span,
+                format!(
+                    "the macro `{}` is defined twice",
+                    self.interner.resolve(name)
+                ),
+                codes::E2001,
+            );
+            return;
+        }
+        self.insert_module_name(Namespace::Macro, name, ctx, definition);
+    }
+
+    /// Returns the mode a valid `@supermacro` declaration returns.
+    fn supermacro_mode_of(&self, item_id: ItemId) -> Option<Symbol> {
+        let ItemKind::Func(declaration) = &self.ast.item(item_id).kind else {
+            return None;
+        };
+        let ret = declaration.ret?;
+        self.outcome_mode(&self.ast, ret).map(|(mode, _)| mode)
+    }
+
     fn collect_macro(&mut self, item_id: ItemId, declaration: &seal_ast::MacroDecl, span: Span) {
         let name = declaration.name;
         let name_span = declaration.name_span;
@@ -3020,6 +3075,7 @@ impl Lowering<'_> {
         if kind == DefKind::HostFunction {
             self.host_items.push((item, definition));
         }
+        self.record_macro_definition(item_id, definition, name, name_span, ctx);
         let (generics, where_clause, is_const) = match &self.ast.item(item_id).kind {
             ItemKind::Func(declaration) => (
                 declaration.generics.clone(),

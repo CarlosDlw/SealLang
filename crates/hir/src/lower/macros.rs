@@ -205,6 +205,25 @@ impl<'a> Lowering<'a> {
     /// only be lowered where statements exist.
     fn expand(&mut self, call: &MacroCall, expected: MacroKind) -> Option<ExpandedFragment> {
         let definition = self.resolve_macro(call)?;
+        // A supermacro is expanded by the driver, not by this engine. A call that
+        // repeats a definition already on the syntactic ancestor chain would
+        // never terminate, so it is reported here, before anything runs (PD13);
+        // every other call is left to the driver's expansion phase.
+        if self.hir.is_supermacro(definition) {
+            if self.macro_chain.contains(&definition) {
+                self.error(
+                    seal_error_codes::E2315,
+                    call.path.span,
+                    format!(
+                        "the macro `{}` expands to a call to itself",
+                        self.interner.resolve(self.hir.definitions().name(definition))
+                    ),
+                )
+                .help("make the recursive call consume part of its input, so each expansion is smaller")
+                .emit();
+            }
+            return None;
+        }
         let macro_def = self.hir.macro_def(definition)?.clone();
         if macro_def.kind != expected {
             self.report_wrong_position(call.bang_span, macro_def.kind, expected);

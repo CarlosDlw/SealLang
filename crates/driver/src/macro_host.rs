@@ -1,0 +1,219 @@
+//! Compiling macro definitions for the front end.
+//!
+//! [`MacroHost`] is implemented here because this is the lowest layer that owns
+//! the type checker and MIR lowering. The front end hands over one lowered body
+//! at a time; this module type-checks it against the package's declarations,
+//! lowers it to MIR, and stores the result as a [`MacroDef`].
+//!
+//! Each definition is its own query. The key is stable (unit and definition
+//! handle), and the input is the package's declaration fingerprint mixed with the
+//! body's HIR structure, so a definition is recompiled exactly when the source
+//! that produced it changed: an unchanged definition keeps its compiled value
+//! across checks, and a change elsewhere does not recompile it.
+//!
+//! The declarations table is built once per package, before the first definition,
+//! because every definition is checked against the same package.
+
+use std::sync::Arc;
+
+use seal_attributes::{MacroForm, SupermacroSpec};
+use seal_def::DefId;
+use seal_diagnostics::DiagCtxt;
+use seal_hash::{Fingerprint, StableHasher, stable_hash_of};
+use seal_hir::{BodyId, Hir, MacroDefinition, MacroHost};
+use seal_query::{InputKind, QueryKey, QueryKind, QueryOutput};
+use seal_session::Session;
+use seal_supermacro::{Capability, Form, MacroDef, MacroDefId, MacroTable, Mode};
+use seal_typeck::TypeckResults;
+
+use crate::body_cache;
+use crate::query_cache::{self, Cached};
+
+/// The host that compiles one package's macro definitions.
+pub(crate) struct DefinitionHost<'a> {
+    session: &'a Session,
+    unit_key: &'a str,
+    /// The package's checked declarations, built on the first definition.
+    declarations: Option<Arc<TypeckResults>>,
+    /// The declaration fingerprint, the identity of `declarations`.
+    declarations_fingerprint: Fingerprint,
+    /// Every definition that compiled.
+    table: MacroTable,
+}
+
+impl<'a> DefinitionHost<'a> {
+    /// Creates the host for one package lowering.
+    pub(crate) fn new(session: &'a Session, unit_key: &'a str) -> Self {
+        Self {
+            session,
+            unit_key,
+            declarations: None,
+            declarations_fingerprint: Fingerprint::default(),
+            table: MacroTable::new(),
+        }
+    }
+
+    /// Returns the definitions that compiled.
+    pub(crate) fn into_table(self) -> MacroTable {
+        self.table
+    }
+
+    /// Type-checks the package's declarations once.
+    fn declarations(&mut self, hir: &Hir, dcx: &DiagCtxt) -> Arc<TypeckResults> {
+        if let Some(declarations) = &self.declarations {
+            return Arc::clone(declarations);
+        }
+        let results = seal_typeck::check_declarations(
+            hir,
+            dcx,
+            self.session.interner(),
+            self.session.target().pointer_width(),
+        );
+        self.declarations_fingerprint = seal_typeck::declarations_fingerprint(&results);
+        let results = Arc::new(results);
+        self.declarations = Some(Arc::clone(&results));
+        results
+    }
+}
+
+impl MacroHost for DefinitionHost<'_> {
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> bool {
+        let session = self.session;
+        let structure = body_cache::body_structure(request.hir, request.body);
+        let (declarations, diagnostics) =
+            query_cache::with_diagnostics(session, |dcx| self.declarations(request.hir, dcx));
+        session.diag().replay(&diagnostics);
+
+        let fingerprint_input = stable_hash_of(&(
+            structure,
+            self.declarations_fingerprint,
+            request.spec.form.name(),
+            request.spec.api,
+        ));
+        let Ok(input) = session.queries().set_input(
+            InputKind::Source,
+            format!("macro-def:{}:{}", self.unit_key, request.id.index()),
+            fingerprint_input.as_u128().to_be_bytes(),
+        ) else {
+            return false;
+        };
+        let Ok(input_dependency) = session.queries().input_dependency(input) else {
+            return false;
+        };
+        let key = QueryKey::new(
+            QueryKind::MacroDef,
+            format!("macro-def:{}:{}", self.unit_key, request.id.index()),
+        );
+        let hir = request.hir;
+        let body = request.body;
+        let owner = request.owner;
+        let spec = request.spec.clone();
+        let output = session.queries().query(key, [input_dependency], || {
+            let (definition, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+                compile_definition(session, dcx, hir, &declarations, owner, body, &spec)
+            });
+            Ok(QueryOutput::new(
+                Cached::new(definition, diagnostics),
+                fingerprint_input,
+            ))
+        });
+        let Ok(output) = output else {
+            return false;
+        };
+        query_cache::replay(session, output.value());
+        let Some(definition) = output.value().value.clone() else {
+            return false;
+        };
+        self.table
+            .insert(MacroDefId::new(request.id.index()), definition);
+        true
+    }
+}
+
+/// Type-checks and lowers one definition, then describes it.
+///
+/// The steps are the compiler's own: the body is checked against the package's
+/// declarations, lowered to MIR against the checked body, and described by what
+/// its declaration promised. Nothing here is specific to an invocation, so a
+/// definition is compiled by exactly the code path a user body takes.
+fn compile_definition(
+    session: &Session,
+    dcx: &DiagCtxt,
+    hir: &Hir,
+    declarations: &TypeckResults,
+    owner: DefId,
+    body: BodyId,
+    spec: &SupermacroSpec,
+) -> Option<MacroDef> {
+    let typeck = seal_typeck::check_body(
+        hir,
+        dcx,
+        session.interner(),
+        session.target().pointer_width(),
+        declarations,
+        body,
+    );
+    let mir =
+        seal_mir::lower_body_with_declarations(hir, &typeck, declarations, &hir.bodies()[body]);
+    // The contract pass validated the return type, so a definition with no mode
+    // is one it already rejected; there is nothing to compile and the definition's
+    // diagnostic is the report.
+    let mode = hir
+        .supermacro_mode(owner)
+        .map(|mode| session.interner().resolve(mode).to_owned())
+        .and_then(|mode| Mode::from_name(&mode))?;
+    let name = session
+        .interner()
+        .resolve(hir.definitions().name(owner))
+        .to_owned();
+    let form = match spec.form {
+        MacroForm::Bang => Form::Bang,
+        MacroForm::Attribute => Form::Attribute,
+        MacroForm::Derive => Form::Derive,
+    };
+    let mut capabilities: Vec<Capability> = Vec::with_capacity(spec.capabilities.len());
+    for capability in &spec.capabilities {
+        let Some(capability) = Capability::from_name(capability.name()) else {
+            continue;
+        };
+        if !capabilities.contains(&capability) {
+            capabilities.push(capability);
+        }
+    }
+    let api = spec.api.unwrap_or(1);
+    let fingerprint = definition_fingerprint(&name, form, mode, &capabilities, api, &mir);
+    Some(MacroDef {
+        name,
+        form,
+        mode,
+        capabilities,
+        api,
+        fingerprint,
+        body: mir,
+    })
+}
+
+/// Hashes everything that makes two compilations of a definition the same macro.
+///
+/// The body is hashed through its lowered form, so a comment, or an edit that
+/// leaves the MIR unchanged, keeps the fingerprint: the definition still expands
+/// to the same tokens.
+fn definition_fingerprint(
+    name: &str,
+    form: Form,
+    mode: Mode,
+    capabilities: &[Capability],
+    api: u32,
+    body: &seal_mir::Body,
+) -> Fingerprint {
+    let mut hasher = StableHasher::new();
+    hasher.write_str(name);
+    hasher.write_str(form.name());
+    hasher.write_str(mode.name());
+    for capability in capabilities {
+        hasher.write_str(capability.name());
+    }
+    hasher.write_u32(api);
+    hasher.write_str(&format!("{body:?}"));
+    hasher.finish()
+}

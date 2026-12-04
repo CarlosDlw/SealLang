@@ -42,6 +42,7 @@ mod generics;
 mod host;
 mod id;
 mod lower;
+mod macro_host;
 mod macros;
 mod module;
 mod module_scope;
@@ -68,6 +69,7 @@ pub use generics::InherentImpl;
 pub use host::HostFunction;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::PackageHeaders;
+pub use macro_host::{EmptyHost, MacroDefId, MacroDefinition, MacroHost};
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
 pub use module::{
     ApiTable, ExportBinding, ExportTarget, ImportBinding, ImportTable, ImportTarget, ModuleData,
@@ -206,6 +208,18 @@ pub struct Hir {
     extern_structs: Vec<AdtId>,
     /// Compiled declarative macros, keyed by definition.
     macro_defs: macros::MacroTable,
+    /// The handle of every compiled `@supermacro` definition.
+    ///
+    /// The front end assigns the handle in declaration order and records it here
+    /// only when the host produced a definition, so a call site can tell "this is
+    /// a macro" from "this macro failed to compile".
+    supermacro_defs: FxHashMap<DefId, MacroDefId>,
+    /// The mode each `@supermacro` declaration returns, by definition.
+    ///
+    /// The mode is read from the return type once, during collection, so a
+    /// compiled definition and the call sites that consume it never re-read the
+    /// declaration's syntax.
+    supermacro_modes: FxHashMap<DefId, Symbol>,
     /// Completed expansions, in call order.
     expansions: Vec<macros::ExpansionRecord>,
     closures: FxHashMap<DefId, ClosureDef>,
@@ -1015,6 +1029,54 @@ impl Hir {
         self.macro_defs.get(&def)
     }
 
+    /// Returns the handle of `def`'s compiled definition, if it is a macro.
+    ///
+    /// The handle exists only when the host produced a definition, which is what
+    /// tells a call site that the macro is callable. A definition that failed to
+    /// compile has none, and its own diagnostic is the report.
+    pub fn supermacro_def(&self, def: DefId) -> Option<MacroDefId> {
+        self.supermacro_defs.get(&def).copied()
+    }
+
+    /// Returns whether `def` is a macro definition, compiled or not.
+    ///
+    /// The answer is the declaration's: a macro whose body was not compiled (a
+    /// package lowered without a runtime, or a compilation that failed) is still
+    /// a macro, and a declaration the contract pass rejected is an ordinary
+    /// function. The recorded mode is what separates the two, because only an
+    /// accepted contract has one.
+    pub fn is_supermacro(&self, def: DefId) -> bool {
+        self.supermacro_mode(def).is_some()
+    }
+
+    /// Returns every compiled definition as `(definition, handle)`, in
+    /// declaration order.
+    pub fn supermacro_defs(&self) -> impl Iterator<Item = (DefId, MacroDefId)> + '_ {
+        let mut entries: Vec<(DefId, MacroDefId)> = self
+            .supermacro_defs
+            .iter()
+            .map(|(definition, id)| (*definition, *id))
+            .collect();
+        entries.sort_by_key(|(_, id)| *id);
+        entries.into_iter()
+    }
+
+    /// Records the handle of a compiled definition.
+    pub(crate) fn insert_supermacro_def(&mut self, def: DefId, id: MacroDefId) {
+        self.supermacro_defs.insert(def, id);
+    }
+
+    /// Returns the mode a macro definition produces, as written in
+    /// `Outcome<M>`.
+    pub fn supermacro_mode(&self, def: DefId) -> Option<Symbol> {
+        self.supermacro_modes.get(&def).copied()
+    }
+
+    /// Records the mode a macro definition produces.
+    pub(crate) fn insert_supermacro_mode(&mut self, def: DefId, mode: Symbol) {
+        self.supermacro_modes.insert(def, mode);
+    }
+
     /// Returns whether an expansion produced `def`.
     pub fn is_generated_def(&self, def: DefId) -> bool {
         self.generated_defs.binary_search(&def).is_ok()
@@ -1312,6 +1374,8 @@ impl Hir {
             link_directives: Vec::new(),
             extern_structs: Vec::new(),
             macro_defs: FxHashMap::default(),
+            supermacro_defs: FxHashMap::default(),
+            supermacro_modes: FxHashMap::default(),
             expansions: Vec::new(),
             closures: FxHashMap::default(),
             closure_adt: FxHashMap::default(),

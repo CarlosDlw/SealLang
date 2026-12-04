@@ -96,6 +96,8 @@ pub enum QueryKind {
     MonoInstance,
     /// Emitting one code generation unit.
     CodegenCgu,
+    /// Compiling one `@supermacro` definition into its compiled value.
+    MacroDef,
 }
 
 impl QueryKind {
@@ -112,6 +114,7 @@ impl QueryKind {
             Self::MirBody => "mir-body",
             Self::MonoInstance => "mono-instance",
             Self::CodegenCgu => "codegen-cgu",
+            Self::MacroDef => "macro-def",
         }
     }
 
@@ -128,6 +131,9 @@ impl QueryKind {
             Self::MirBody => 7,
             Self::MonoInstance => 8,
             Self::CodegenCgu => 9,
+            // A new kind gets a new tag; no pre-existing tag moves, so a cache
+            // written before this kind existed stays valid (finding F6).
+            Self::MacroDef => 10,
         }
     }
 }

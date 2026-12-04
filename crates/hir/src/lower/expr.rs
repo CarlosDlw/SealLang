@@ -515,6 +515,35 @@ impl Lowering<'_> {
             AstExprKind::Error => ExprKind::Error,
         };
 
+        // A macro definition is not a value: it has no run-time body, no
+        // address, and no function pointer. The check runs here, on every path
+        // that produced a function reference, so a call, an argument, and a
+        // coercion all report the same thing at the place the name is written.
+        if let ExprKind::Path {
+            res: crate::Res::Function(function),
+            ..
+        } = &kind
+        {
+            if self.hir.is_supermacro(*function) {
+                let name = self
+                    .interner
+                    .resolve(self.hir.definitions().name(*function));
+                self.error(
+                    codes::E2314,
+                    span,
+                    format!("`{name}` is a macro, not a function"),
+                )
+                .help(format!(
+                    "invoke it with `{name}!(...)`, `@{name}(...)`, or `@derive({name})`"
+                ))
+                .emit();
+                return self.push_expr(Expr {
+                    kind: ExprKind::Error,
+                    span,
+                });
+            }
+        }
+
         self.push_expr(Expr { kind, span })
     }
 

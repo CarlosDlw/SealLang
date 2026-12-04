@@ -224,6 +224,10 @@ pub(crate) fn mir_body(
 /// body owns its arenas, so this walks only that body's nodes and the cost is
 /// linear in them. The spans it hashes make an edit that moves the body miss
 /// too, which keeps replayed diagnostics on the current source generation.
+pub(crate) fn body_structure(hir: &Hir, body: BodyId) -> Fingerprint {
+    body_hir_fingerprint(hir, body)
+}
+
 fn body_hir_fingerprint(hir: &Hir, body: BodyId) -> Fingerprint {
     let body_data = &hir.bodies()[body];
     // Spans are file-local, so an unchanged body in a new source generation

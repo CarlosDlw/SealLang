@@ -10,4 +10,13 @@ implicit-prelude = false
 core = { path = "../core" }
 
 [package.api]
-expose = ["root", "prelude", "alloc", "boxed", "string", "vec", "supermacro::raw"]
+expose = [
+  "root",
+  "prelude",
+  "alloc",
+  "boxed",
+  "string",
+  "vec",
+  "supermacro::raw",
+  "supermacro::prelude",
+]

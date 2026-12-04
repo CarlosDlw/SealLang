@@ -35,6 +35,7 @@
 #![warn(missing_docs)]
 
 pub mod capability;
+pub mod def;
 pub mod error;
 pub mod handle;
 pub mod kernel;
@@ -48,6 +49,7 @@ mod tests;
 use seal_span::Span;
 
 pub use capability::{Capability, Grants};
+pub use def::{Form, MacroDef, MacroDefId, MacroTable, Mode};
 pub use error::HostError;
 pub use handle::{Handle, HandleError, HandleKind, HandleTable};
 pub use kernel::{Kernel, KernelStats, MAX_GROUP_DEPTH};

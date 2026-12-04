@@ -14,7 +14,7 @@ use seal_def::DefId;
 use seal_hash::FxHashMap;
 
 use super::{ItemRef, Lowering};
-use crate::{BodyId, Hir};
+use crate::{BodyId, EmptyHost, Hir, MacroHost};
 
 /// One body the header phase found and the body phase lowers.
 ///
@@ -103,10 +103,26 @@ impl<'a> PackageHeaders<'a> {
     /// Lowers every body that is not lowered yet, then the passes that read
     /// them, and returns the finished tree.
     ///
-    /// This is the whole-package path: `lower_package` is exactly this call.
+    /// This is the whole-package path: `lower_package` is exactly this call, and
+    /// a compilation without a macro runtime uses it too. The definitions are
+    /// still published and resolved; only their bodies stay uncompiled.
+    pub fn finish(self) -> Hir {
+        let mut host = EmptyHost;
+        self.finish_with(&mut host)
+    }
+
+    /// Lowers every macro definition through `host`, then every body, then the
+    /// passes that read them, and returns the finished tree.
+    ///
+    /// The order is the design's: headers, then the macro definitions, then the
+    /// rest of the bodies. A definition is compiled from its own lowered body, so
+    /// the host sees exactly what the compiler would run, and the definitions
+    /// exist before any body that calls one is lowered.
+    ///
     /// Lowering bodies on demand first is allowed, but the ids of those bodies
     /// then follow the order they were requested in.
-    pub fn finish(mut self) -> Hir {
+    pub fn finish_with(mut self, host: &mut dyn MacroHost) -> Hir {
+        self.lowering.compile_macro_definitions(host);
         for request in self.requests.iter().copied() {
             self.lowering.lower_owner(request);
         }

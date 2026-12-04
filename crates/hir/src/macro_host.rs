@@ -1,0 +1,91 @@
+//! The host the front end asks to compile macro definitions.
+//!
+//! A `@supermacro` declaration is ordinary Seal source, but its body is not part
+//! of the program: it runs inside the compiler, during expansion. The front end
+//! owns the declaration and its lowered body; compiling a body into a callable
+//! macro needs the type checker and MIR lowering, which sit above this crate.
+//!
+//! [`MacroHost`] is that seam. It is inverted on purpose: `seal-hir` names no
+//! type from the macro runtime, so the front end stays free of the value model
+//! and the dependency graph stays acyclic. The definition is handed over as an
+//! opaque request carrying the tree, the owner, and the lowered body, and the
+//! answer is whether a definition was compiled; the handle the front end keeps is
+//! [`MacroDefId`], a number it assigned itself.
+//!
+//! A definition whose compilation failed is not compiled again by a call site:
+//! the call reports the definition's own diagnostic, so one mistake is one
+//! message.
+
+use seal_attributes::SupermacroSpec;
+use seal_def::DefId;
+
+use crate::{BodyId, Hir};
+
+/// The opaque identity of one macro definition inside its unit.
+///
+/// The front end assigns the ids in declaration order, which is what makes them
+/// stable across a recompilation that does not add or remove a definition. The
+/// driver's compiled-definition table uses the same number, so the two sides
+/// never have to agree on an ordering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MacroDefId(u32);
+
+impl MacroDefId {
+    /// Builds the id of the definition at `index` in declaration order.
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    /// Returns the index the id was built from.
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// One definition the front end asks the host to compile.
+///
+/// The request is a borrow, not a value: the tree is live, and the host reads the
+/// body, the signature, and the declaration through it. Everything the host needs
+/// to decide is here, so the host never searches the tree for the owner.
+pub struct MacroDefinition<'a> {
+    /// The handle the front end assigned to this definition.
+    pub id: MacroDefId,
+    /// The declaration the body belongs to.
+    pub owner: DefId,
+    /// The lowered body of the macro.
+    pub body: BodyId,
+    /// The tree the definition lives in.
+    pub hir: &'a Hir,
+    /// The validated `@supermacro` contract of the declaration.
+    pub spec: &'a SupermacroSpec,
+}
+
+/// The host that compiles macro definitions for the front end.
+///
+/// One host instance serves one package lowering: it may keep state (compiled
+/// definitions, diagnostics) for the whole package, and it is called once per
+/// definition, in declaration order.
+pub trait MacroHost {
+    /// Compiles the definition `request` describes.
+    ///
+    /// Returns whether a definition was produced. `false` means the body could
+    /// not be compiled into a macro, which the host has already reported: the
+    /// front end records the failure and a call reports the definition's
+    /// diagnostic instead of compiling it again.
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> bool;
+}
+
+/// A host that compiles nothing.
+///
+/// [`crate::PackageHeaders::finish`] uses it, so lowering a package without a
+/// macro runtime keeps working for every consumer that does not need one: the
+/// definitions are still published, resolved, and rejected as values, and only
+/// their bodies stay uncompiled.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EmptyHost;
+
+impl MacroHost for EmptyHost {
+    fn compile_definition(&mut self, _request: MacroDefinition<'_>) -> bool {
+        false
+    }
+}

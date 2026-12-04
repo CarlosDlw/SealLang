@@ -1,0 +1,35 @@
+//! The names a macro body sees without an import.
+//!
+//! A macro body is ordinary Seal code, and the operations it may call come from
+//! the compiler. This module is where they are declared as the names an author
+//! writes: a macro body resolves a name here before the package prelude, while an
+//! ordinary body never sees these names at all. That is what keeps a macro's
+//! authority visible—the operations are the ones the declaration grants—without
+//! putting the boundary into every module of a package.
+//!
+//! The re-exports carry the canonical identities of `supermacro::raw`, so a body
+//! and the raw module name the same definition.
+
+module supermacro::prelude;
+
+public use supermacro::raw::token_empty;
+public use supermacro::raw::token_lex;
+public use supermacro::raw::token_len;
+public use supermacro::raw::token_is_empty;
+public use supermacro::raw::token_at;
+public use supermacro::raw::token_stream;
+public use supermacro::raw::token_kind;
+public use supermacro::raw::token_text;
+public use supermacro::raw::token_span;
+public use supermacro::raw::token_slice;
+public use supermacro::raw::token_concat;
+public use supermacro::raw::token_group;
+public use supermacro::raw::token_to_text;
+public use supermacro::raw::span_start;
+public use supermacro::raw::span_end;
+public use supermacro::raw::span_file;
+public use supermacro::raw::span_line;
+public use supermacro::raw::span_column;
+public use supermacro::raw::span_is_empty;
+public use supermacro::raw::span_join;
+public use supermacro::raw::span_text;

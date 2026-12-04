@@ -38,6 +38,7 @@ mod imports;
 mod item_macros;
 mod lints;
 mod macro_calls;
+mod macro_defs;
 mod macros;
 mod match_advanced;
 mod match_expr;

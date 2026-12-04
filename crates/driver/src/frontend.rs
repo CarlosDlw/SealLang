@@ -25,6 +25,7 @@ use seal_query::{Dependency, InputKind, QueryError, QueryKey, QueryKind, QueryOu
 use seal_session::Session;
 use seal_span::{FileId, SourceFile};
 
+use crate::macro_host::DefinitionHost;
 use crate::query_cache::{self, Cached};
 
 /// A lowered HIR value and the dependency stamp that names it.
@@ -33,6 +34,12 @@ pub(crate) struct Lowered {
     pub(crate) hir: Arc<Mutex<Hir>>,
     /// The query stamp for use as a dependency of later phases.
     pub(crate) dependency: Dependency,
+    /// The macro definitions this package compiled.
+    ///
+    /// The definitions are not part of the tree: the tree keeps their handles,
+    /// and the values live here because they carry MIR, which no front-end
+    /// consumer reads.
+    pub(crate) macro_defs: Arc<seal_supermacro::MacroTable>,
 }
 
 /// A source file's stable key inside one session.
@@ -163,9 +170,18 @@ pub(crate) fn lower_package(
     let name = format!("hir-package:{}:{unit_key}", session.target().triple());
     let lowered = query_hir(session, &name, dependencies, || {
         let ty_ctxt = session.take_type_arena(unit_key);
-        query_cache::with_diagnostics(session, |dcx| {
-            seal_hir::lower_package_in_arena(plan, loaded, dcx, session.interner(), ty_ctxt)
-        })
+        let mut host = DefinitionHost::new(session, unit_key);
+        let (hir, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+            let headers = seal_hir::lower_package_headers_in_arena(
+                plan,
+                loaded,
+                dcx,
+                session.interner(),
+                ty_ctxt,
+            );
+            headers.finish_with(&mut host)
+        });
+        (hir, host.into_table(), diagnostics)
     })?;
     // Diagnostics can stop compilation before the phase runner installs its own
     // snapshot. Store the arena produced by lowering so a cached body from this
@@ -188,14 +204,21 @@ fn query_hir<F>(
     compute: F,
 ) -> Option<Lowered>
 where
-    F: FnOnce() -> (Hir, Vec<seal_diagnostics::Diagnostic>),
+    F: FnOnce() -> (
+        Hir,
+        seal_supermacro::MacroTable,
+        Vec<seal_diagnostics::Diagnostic>,
+    ),
 {
     let key = QueryKey::new(QueryKind::ModuleItems, name);
     let output = session.queries().query(key.clone(), dependencies, || {
-        let (hir, diagnostics) = compute();
+        let (hir, macro_defs, diagnostics) = compute();
         let fingerprint = declaration_source_fingerprint(session, &hir);
         Ok(QueryOutput::new(
-            Cached::new(Arc::new(Mutex::new(hir)), diagnostics),
+            Cached::new(
+                (Arc::new(Mutex::new(hir)), Arc::new(macro_defs)),
+                diagnostics,
+            ),
             fingerprint,
         ))
     });
@@ -209,9 +232,11 @@ where
                     return None;
                 }
             };
+            let (hir, macro_defs) = &output.value().value;
             Some(Lowered {
-                hir: Arc::clone(&output.value().value),
+                hir: Arc::clone(hir),
                 dependency,
+                macro_defs: Arc::clone(macro_defs),
             })
         }
         Err(error) => {
@@ -230,6 +255,13 @@ where
 pub(crate) fn declaration_source_fingerprint(session: &Session, hir: &Hir) -> Fingerprint {
     let mut ranges: Vec<(FileId, Range<u32>)> = Vec::new();
     for body in hir.bodies() {
+        // A macro body is a declaration: changing it changes what every call
+        // expands to, so it stays in the hashed text (finding F3, PD4). An
+        // ordinary body stays stripped, because its content is a body query's
+        // business and not a declaration's.
+        if hir.supermacro_mode(body.owner).is_some() {
+            continue;
+        }
         let span = body.block(body.root).span;
         let Some(snippet) = session.source_map().snippet(span) else {
             continue;

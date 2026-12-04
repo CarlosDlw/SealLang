@@ -1,0 +1,248 @@
+//! Definition compilation: the host seam, the macro namespace, and the value
+//! rejection.
+//!
+//! A macro definition is compiled between the header phase and the rest of
+//! lowering, so these tests drive [`crate::PackageHeaders`] with a host that
+//! records what it was asked for. The recording host is a stub on purpose: what
+//! is under test is the front end's half of the seam, not the type checker.
+
+use seal_def::DefId;
+
+use crate::tests::support::Fixture;
+use crate::{BodyId, EmptyHost, Hir, MacroDefId, MacroDefinition, MacroHost, Namespace};
+
+/// The types the definition contract names, so the fixtures report nothing else.
+const TYPES: &str = "\
+public struct Outcome<T> { value: T }
+public struct Expr { a: u64 }
+public struct Invocation { a: u64 }
+";
+
+/// One definition the host was asked to compile.
+#[derive(Clone, Debug)]
+struct Requested {
+    id: MacroDefId,
+    owner: DefId,
+    body: BodyId,
+}
+
+/// A host that records every request and answers with `compiled`.
+struct Recording {
+    compiled: bool,
+    requests: Vec<Requested>,
+}
+
+impl Recording {
+    fn new(compiled: bool) -> Self {
+        Self {
+            compiled,
+            requests: Vec::new(),
+        }
+    }
+}
+
+impl MacroHost for Recording {
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> bool {
+        self.requests.push(Requested {
+            id: request.id,
+            owner: request.owner,
+            body: request.body,
+        });
+        self.compiled
+    }
+}
+
+/// Lowers `source`, asking `host` to compile its definitions.
+fn lower_hosted(source: &str, host: &mut dyn MacroHost) -> Hir {
+    let source = format!("{TYPES}{source}");
+    let fixture = Fixture::package(&[("main.sl", &source)]);
+    let (plan, asts) = fixture.package_plan(&[]);
+    let headers = crate::lower_package_headers(
+        &plan,
+        &asts,
+        fixture.dcx(),
+        fixture.interner(),
+        seal_ty::CAbiProperties::default(),
+    );
+    headers.finish_with(host)
+}
+
+/// Lowers `source` without a macro runtime.
+fn lower(source: &str) -> (Fixture, Hir) {
+    let mut source = source.to_owned();
+    source.insert_str(0, TYPES);
+    let fixture = Fixture::package(&[("main.sl", &source)]);
+    let hir = fixture.lower_package();
+    (fixture, hir)
+}
+
+/// Returns the definition called `name`.
+fn definition(fixture: &Fixture, hir: &Hir, name: &str) -> DefId {
+    let symbol = fixture.interner().intern(name);
+    hir.definitions()
+        .iter_enumerated()
+        .find(|(_, data)| data.name == symbol)
+        .map(|(definition, _)| definition)
+        .expect("the fixture declares the definition")
+}
+
+#[test]
+fn a_definition_produces_a_macro_def() {
+    let mut host = Recording::new(true);
+    let hir = lower_hosted(
+        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n",
+        &mut host,
+    );
+    assert_eq!(host.requests.len(), 1, "one definition, one request");
+    let request = &host.requests[0];
+    assert_eq!(
+        hir.supermacro_def(request.owner),
+        Some(request.id),
+        "the compiled definition is published under its handle"
+    );
+    assert_eq!(
+        request.body,
+        hir.body_id_of(request.owner).expect("the body is lowered"),
+        "the host compiles the body the tree lowered"
+    );
+}
+
+#[test]
+fn a_definition_that_fails_to_compile_has_no_handle() {
+    let mut host = Recording::new(false);
+    let hir = lower_hosted(
+        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n",
+        &mut host,
+    );
+    let owner = host.requests[0].owner;
+    assert!(hir.is_supermacro(owner), "the declaration is still a macro");
+    assert_eq!(
+        hir.supermacro_def(owner),
+        None,
+        "a failed compilation leaves no handle, so the call reports the definition's diagnostic"
+    );
+}
+
+#[test]
+fn the_empty_host_keeps_finish_working() {
+    let (fixture, hir) =
+        lower("@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n");
+    assert_eq!(fixture.codes(), Vec::<String>::new());
+    let owner = definition(&fixture, &hir, "count");
+    assert!(hir.is_supermacro(owner));
+    assert_eq!(hir.supermacro_def(owner), None);
+    let mut empty = EmptyHost;
+    assert!(!empty.compile_definition(MacroDefinition {
+        id: MacroDefId::new(0),
+        owner,
+        body: hir.body_id_of(owner).expect("the body is lowered"),
+        hir: &hir,
+        spec: hir.supermacro_spec(owner).expect("the contract is stored"),
+    }));
+}
+
+#[test]
+fn the_macro_def_carries_mode_and_form() {
+    let mut host = Recording::new(true);
+    let hir = lower_hosted(
+        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n",
+        &mut host,
+    );
+    let owner = host.requests[0].owner;
+    let mode = hir.supermacro_mode(owner).expect("the mode is recorded");
+    assert!(mode.index() != 0, "the mode names a grammar");
+}
+
+#[test]
+fn a_definition_is_in_the_macro_namespace() {
+    let (fixture, hir) =
+        lower("@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n");
+    let owner = definition(&fixture, &hir, "count");
+    let module = hir.module_of_def(owner);
+    let scope = hir.module_scope(module).expect("the module has a scope");
+    assert_eq!(
+        scope.get(Namespace::Macro, hir.definitions().name(owner)),
+        Some(owner),
+        "a macro definition is published where a call looks for a macro"
+    );
+}
+
+#[test]
+fn a_duplicate_definition_is_e2001() {
+    let (fixture, _) = lower(
+        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n\
+         @supermacro\nfunc count(second: Invocation) -> Outcome<Expr> { let _ = second; }\n",
+    );
+    fixture.expect("E2001", "the macro `count` is defined twice");
+}
+
+#[test]
+fn a_declarative_macro_with_the_same_name_is_e2001() {
+    let (fixture, _) = lower(
+        "macro count -> expr { ($value:expr) => $value }\n\
+         @supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n",
+    );
+    fixture.expect("E2001", "the macro `count` is defined twice");
+}
+
+#[test]
+fn a_value_use_is_e2314() {
+    let (fixture, _) = lower(
+        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n\
+         func main() { let maker = count; let _ = maker; }\n",
+    );
+    fixture.expect("E2314", "is a macro, not a function");
+}
+
+#[test]
+fn a_function_pointer_to_a_definition_is_e2314() {
+    let (fixture, _) = lower(
+        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n\
+         func main() { let maker: func(Invocation) -> Outcome<Expr> = count; let _ = maker; }\n",
+    );
+    fixture.expect("E2314", "is a macro, not a function");
+}
+
+#[test]
+fn a_macro_body_that_calls_itself_is_e2315() {
+    let (fixture, _) = lower(
+        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {\n\
+           let _ = input;\n\
+           count!(1)\n\
+         }\n",
+    );
+    fixture.expect("E2315", "expands to a call to itself");
+}
+
+#[test]
+fn a_macro_body_may_call_another_macro() {
+    // The body of a macro is ordinary Seal code, so a declarative macro expands
+    // inside it exactly as it does anywhere else. This is what keeps the two
+    // engines one system: the composed call has no special case.
+    let (fixture, hir) = lower(
+        "macro twice -> expr { ($value:expr) => $value + $value }\n\
+         @supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {\n\
+           let _ = input;\n\
+           twice!(1)\n\
+         }\n",
+    );
+    assert_eq!(fixture.codes(), Vec::<String>::new());
+    let expansions = hir.expansions();
+    assert_eq!(
+        expansions.len(),
+        1,
+        "the inner call expanded: {expansions:?}"
+    );
+}
+
+#[test]
+fn a_rejected_declaration_is_not_a_macro() {
+    // Two parameters break the contract, so the declaration is an ordinary
+    // function: it is not published, not compiled, and not a value error either.
+    let (fixture, hir) = lower(
+        "@supermacro\nfunc bad(first: Invocation, second: Invocation) -> Outcome<Expr> {\n\
+           let _ = first;\n  let _ = second;\n}\n",
+    );
+    let owner = definition(&fixture, &hir, "bad");
+    assert!(!hir.is_supermacro(owner));
+}

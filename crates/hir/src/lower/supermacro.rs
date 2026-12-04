@@ -207,7 +207,7 @@ impl Lowering<'_> {
     /// and that the parameter implements `MacroInput` is a type-checking
     /// question, so it stays in the type checker and this pass only rejects a
     /// declaration that cannot even name an `Outcome`.
-    fn outcome_mode(&self, ast: &Ast, ty: TypeId) -> Option<(Symbol, Span)> {
+    pub(super) fn outcome_mode(&self, ast: &Ast, ty: TypeId) -> Option<(Symbol, Span)> {
         let TypeKind::Path(path) = &ast.ty(ty).kind else {
             return None;
         };

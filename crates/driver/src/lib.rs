@@ -11,6 +11,7 @@ mod body_cache;
 mod cli;
 mod doc_text;
 mod frontend;
+mod macro_host;
 mod mono_cache;
 mod options;
 mod output;

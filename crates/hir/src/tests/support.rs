@@ -255,6 +255,16 @@ impl Fixture {
     ///
     /// The header facade borrows both, so a test that lowers bodies one at a
     /// time keeps them alive instead of letting the fixture lower every body.
+    /// Returns the diagnostic context the fixture records into.
+    pub(crate) fn dcx(&self) -> &DiagCtxt {
+        &self.dcx
+    }
+
+    /// Returns the interners the fixture's sources are lowered against.
+    pub(crate) fn interner(&self) -> &Interner {
+        &self.interner
+    }
+
     pub(crate) fn package_plan(
         &self,
         exposed: &[&str],

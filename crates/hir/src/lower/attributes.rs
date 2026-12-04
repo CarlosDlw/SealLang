@@ -171,7 +171,12 @@ impl Lowering<'_> {
             _ => false,
         };
         self.check_attribute_conflicts(modifiers, legacy_deprecated, unsafe_function, &typed);
-        self.check_supermacro_contract(ast, item, &typed);
+        // A rejected contract leaves an ordinary function behind, so the item is
+        // recorded here: item collection reads the record when it decides
+        // whether the declaration is a macro definition.
+        if !self.check_supermacro_contract(ast, item, &typed) {
+            self.invalid_supermacro_items.insert((unit, item_id));
+        }
         if !typed.is_empty() {
             self.item_attributes.insert((unit, item_id), typed);
         }
