@@ -43,6 +43,7 @@ pub mod error;
 pub mod handle;
 pub mod kernel;
 pub mod op;
+pub mod origin;
 pub mod token;
 pub mod value;
 
@@ -58,6 +59,7 @@ pub use error::HostError;
 pub use handle::{Handle, HandleError, HandleKind, HandleTable};
 pub use kernel::{Kernel, KernelStats, MAX_GROUP_DEPTH};
 pub use op::{ArgKind, OpSpec, OpTable};
+pub use origin::Origin;
 pub use token::{GROUP_TAG, Group, HostToken, kind_tag};
 pub use value::HostValue;
 

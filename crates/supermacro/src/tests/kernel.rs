@@ -3,8 +3,66 @@
 use crate::capability::{Capability, Grants};
 use crate::error::HostError;
 use crate::handle::Handle;
+use crate::origin::Origin;
 use crate::tests::support::{Fixture, call, integer, lex, word};
 use crate::value::HostValue;
+use seal_lexer::{Token, TokenKind};
+use seal_span::Span;
+
+#[test]
+fn a_lexed_token_carries_the_macro_body_site() {
+    let fixture = Fixture::new();
+    // Registering the caller first keeps the synthetic file from being file 0,
+    // which is the site's file here.
+    fixture
+        .source_map
+        .add_file_distinct(
+            seal_span::FileName::virtual_name("caller.sl"),
+            "m".to_owned(),
+        )
+        .expect("caller file");
+    let mut kernel = fixture.kernel();
+    let site = Span::default();
+    let stream = match kernel.call("token.lex", &[HostValue::Text("a".to_owned())], site) {
+        Ok(HostValue::Usize(word)) => word,
+        other => panic!("`token.lex` did not return a handle: {other:?}"),
+    };
+    let tokens = kernel
+        .stream_tokens(HostValue::Usize(stream))
+        .expect("a live stream");
+    assert_eq!(tokens.len(), 1);
+    match tokens[0].1 {
+        Origin::Expanded {
+            site: recorded,
+            span,
+        } => {
+            assert_eq!(recorded, site, "the site is the macro-body call");
+            assert_ne!(
+                span.file(),
+                site.file(),
+                "the lexed token lives in its synthetic file"
+            );
+        }
+        other => panic!("a lexed token is generated, not passed through: {other:?}"),
+    }
+}
+
+#[test]
+fn a_caller_token_keeps_its_own_span() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let span = Span::default();
+    let token = Token::new(TokenKind::Comma, span, false);
+    let token = crate::token::HostToken::plain(token);
+    let stream = kernel.push_stream(vec![token]);
+    let tokens = kernel.stream_tokens(stream).expect("a live stream");
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(
+        tokens[0].1,
+        Origin::Source(span),
+        "a token the caller wrote keeps its own source"
+    );
+}
 
 #[test]
 fn an_unknown_op_is_e2328() {

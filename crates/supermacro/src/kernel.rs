@@ -10,6 +10,7 @@
 //! packs of `(kind, index, generation)`, and no operation reads a clock, an
 //! address, or a hash order.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use seal_diagnostics::{DiagCtxt, SilentEmitter};
@@ -22,6 +23,7 @@ use crate::capability::Grants;
 use crate::error::HostError;
 use crate::handle::{Handle, HandleKind, HandleTable};
 use crate::op::{ArgKind, OpSpec, OpTable};
+use crate::origin::Origin;
 use crate::token::{GROUP_TAG, Group, HostToken};
 use crate::value::HostValue;
 
@@ -52,6 +54,7 @@ pub struct Kernel<'a> {
     streams: HandleTable<Vec<Handle>>,
     tokens: HandleTable<HostToken>,
     spans: HandleTable<Span>,
+    origins: HashMap<Handle, Origin>,
     capabilities: Grants,
     source_map: Arc<SourceMap>,
     interner: &'a Interner,
@@ -72,6 +75,7 @@ impl<'a> Kernel<'a> {
             streams: HandleTable::new(HandleKind::Stream),
             tokens: HandleTable::new(HandleKind::Token),
             spans: HandleTable::new(HandleKind::Span),
+            origins: HashMap::new(),
             capabilities: grants,
             source_map,
             interner,
@@ -99,6 +103,7 @@ impl<'a> Kernel<'a> {
         self.streams.clear();
         self.tokens.clear();
         self.spans.clear();
+        self.origins.clear();
     }
 
     /// Returns how many streams, tokens, and spans are still live.
@@ -107,12 +112,36 @@ impl<'a> Kernel<'a> {
     }
 
     /// Adds a stream the compiler produced, such as an invocation's tokens.
+    ///
+    /// Each token is a caller token, so its origin is its own span. A token a
+    /// macro generated goes through [`Self::push_generated_stream`], which
+    /// records the macro-body site instead.
     pub fn push_stream(&mut self, tokens: Vec<HostToken>) -> HostValue {
+        self.push_stream_with(tokens, |token| Origin::Source(token.token.span))
+    }
+
+    /// Adds a stream the invocation generated at `site`.
+    fn push_generated_stream(&mut self, tokens: Vec<HostToken>, site: Span) -> HostValue {
+        self.push_stream_with(tokens, |token| Origin::Expanded {
+            site,
+            span: token.token.span,
+        })
+    }
+
+    /// Inserts the tokens and records the origin each one gets.
+    fn push_stream_with(
+        &mut self,
+        tokens: Vec<HostToken>,
+        origin: impl Fn(&HostToken) -> Origin,
+    ) -> HostValue {
         let handles: Vec<Handle> = tokens
             .into_iter()
             .map(|token| {
                 self.stats.tokens += 1;
-                self.tokens.insert(token)
+                let origin = origin(&token);
+                let handle = self.tokens.insert(token);
+                self.origins.insert(handle, origin);
+                handle
             })
             .collect();
         self.stats.streams += 1;
@@ -137,7 +166,7 @@ impl<'a> Kernel<'a> {
     /// `None` means the value is not a live stream: a macro that returned
     /// something other than a stream it kept, which the outcome validation
     /// reports.
-    pub fn stream_tokens(&self, value: HostValue) -> Option<Vec<Token>> {
+    pub fn stream_tokens(&self, value: HostValue) -> Option<Vec<(Token, Origin)>> {
         let handle = Handle::from_word(value.as_usize()?)?;
         let handles = self.streams.get(handle).ok()?;
         let mut flat = Vec::with_capacity(handles.len());
@@ -196,7 +225,7 @@ impl<'a> Kernel<'a> {
             "token.empty" => Ok(self.push_stream(Vec::new())),
             "token.lex" => {
                 let text = args[0].as_text().unwrap_or_default().to_owned();
-                self.lex(&text)
+                self.lex(&text, call_span)
             }
             "token.len" => {
                 let stream = self.stream(spec.name, &args[0])?;
@@ -219,7 +248,7 @@ impl<'a> Kernel<'a> {
             }
             "token.stream" => {
                 let handle = self.token(spec.name, &args[0])?;
-                Ok(self.push_stream(vec![self.owned(handle, spec.name)?]))
+                Ok(self.push_stream_handles(vec![handle]))
             }
             "token.kind" => {
                 let handle = self.token(spec.name, &args[0])?;
@@ -272,13 +301,21 @@ impl<'a> Kernel<'a> {
                 );
                 self.stats.tokens += 1;
                 let handle = self.tokens.insert(token);
+                self.origins.insert(
+                    handle,
+                    Origin::Expanded {
+                        site: call_span,
+                        span: group_span,
+                    },
+                );
                 Ok(self.push_stream_handles(vec![handle]))
             }
             "token.to_text" => {
                 let handles = self.stream(spec.name, &args[0])?.clone();
                 let mut flat = Vec::with_capacity(handles.len());
                 self.flat_handles(spec.name, &handles, 0, &mut flat)?;
-                Ok(HostValue::Text(print_tokens(&flat, self.interner)))
+                let tokens: Vec<Token> = flat.into_iter().map(|(token, _)| token).collect();
+                Ok(HostValue::Text(print_tokens(&tokens, self.interner)))
             }
             "span.start" => Ok(HostValue::Usize(
                 self.span(spec.name, &args[0])?.lo().to_u32() as u64,
@@ -334,7 +371,7 @@ impl<'a> Kernel<'a> {
     /// was lexed even when the session's source map already holds a file with the
     /// same name. The lexer's trailing `Eof` is not part of the stream: it marks
     /// the end of input, which a stream already is.
-    fn lex(&mut self, text: &str) -> Result<HostValue, HostError> {
+    fn lex(&mut self, text: &str, site: Span) -> Result<HostValue, HostError> {
         let name = FileName::virtual_name(format!("<supermacro:{}>", self.synthetic));
         self.synthetic += 1;
         let file = self
@@ -355,7 +392,7 @@ impl<'a> Kernel<'a> {
             .filter(|token| token.kind != TokenKind::Eof)
             .map(HostToken::plain)
             .collect();
-        Ok(self.push_stream(tokens))
+        Ok(self.push_generated_stream(tokens, site))
     }
 
     /// Flattens token handles into the sequence the printer reads.
@@ -370,7 +407,7 @@ impl<'a> Kernel<'a> {
         op: &'static str,
         handles: &[Handle],
         depth: u32,
-        out: &mut Vec<Token>,
+        out: &mut Vec<(Token, Origin)>,
     ) -> Result<(), HostError> {
         if depth > MAX_GROUP_DEPTH {
             return Err(HostError::Invalid {
@@ -380,29 +417,50 @@ impl<'a> Kernel<'a> {
         }
         for handle in handles {
             let token = self.token_at(op, *handle)?;
+            let origin = self.origin_of(op, *handle)?;
             let Some(group) = token.group else {
-                out.push(token.token);
+                out.push((token.token, origin));
                 continue;
             };
-            out.push(Token {
-                kind: group.open,
-                span: token.token.span,
-                preceded_by_newline: token.token.preceded_by_newline,
-                ctx: token.token.ctx,
-            });
+            out.push((
+                Token {
+                    kind: group.open,
+                    span: token.token.span,
+                    preceded_by_newline: token.token.preceded_by_newline,
+                    ctx: token.token.ctx,
+                },
+                origin,
+            ));
             let inner = self
                 .streams
                 .get(group.inner)
                 .map_err(|error| HostError::from_handle(op, error, "a group with no content"))?;
             self.flat_handles(op, inner, depth + 1, out)?;
-            out.push(Token {
-                kind: group.close,
-                span: token.token.span,
-                preceded_by_newline: false,
-                ctx: token.token.ctx,
-            });
+            out.push((
+                Token {
+                    kind: group.close,
+                    span: token.token.span,
+                    preceded_by_newline: false,
+                    ctx: token.token.ctx,
+                },
+                origin,
+            ));
         }
         Ok(())
+    }
+
+    /// Returns the origin recorded for a token handle.
+    ///
+    /// Every token handle is inserted with one, so a missing origin is a kernel
+    /// invariant violation rather than a macro's mistake.
+    fn origin_of(&self, op: &'static str, handle: Handle) -> Result<Origin, HostError> {
+        self.origins
+            .get(&handle)
+            .copied()
+            .ok_or(HostError::Invalid {
+                op,
+                detail: "a token with no recorded origin",
+            })
     }
 
     /// Returns the source text a span covers.
@@ -454,11 +512,6 @@ impl<'a> Kernel<'a> {
         self.tokens
             .get(handle)
             .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
-    }
-
-    /// Returns an owned copy of one token, for the printer.
-    fn owned(&self, handle: Handle, op: &'static str) -> Result<HostToken, HostError> {
-        self.token_at(op, handle).cloned()
     }
 
     /// Resolves a span argument.

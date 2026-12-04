@@ -500,6 +500,14 @@ pub(crate) struct CheckArgs {
 pub(crate) struct ExpandArgs {
     #[command(flatten)]
     pub(crate) selection: Selection,
+
+    /// Print the `expand.v1` JSON document instead of text.
+    #[arg(long, conflicts_with = "trace")]
+    pub(crate) json: bool,
+
+    /// Print the expansion chain identifiers with the text records.
+    #[arg(long)]
+    pub(crate) trace: bool,
 }
 
 /// Report format for `seal test` and `seal bench`.

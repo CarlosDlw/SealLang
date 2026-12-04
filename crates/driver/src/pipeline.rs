@@ -55,7 +55,12 @@ enum Request<'a> {
     /// Write a JSON API snapshot after analysis.
     Api { path: PathBuf },
     /// Print the expansion records and stop before type checking.
-    Expand,
+    Expand {
+        /// Print the `expand.v1` document instead of text.
+        json: bool,
+        /// Print the chain identifiers with the text records.
+        trace: bool,
+    },
 }
 
 /// Project-level settings that accompany a lowered HIR body.
@@ -100,7 +105,7 @@ impl Request<'_> {
     /// Returns the output options that affect session configuration, if any.
     fn output(&self) -> Option<&OutputArgs> {
         match self {
-            Self::Check { .. } | Self::Api { .. } | Self::Expand => None,
+            Self::Check { .. } | Self::Api { .. } | Self::Expand { .. } => None,
             Self::Build { output, .. } => Some(output),
         }
     }
@@ -109,7 +114,7 @@ impl Request<'_> {
     fn action(&self) -> &'static str {
         match self {
             Self::Check { .. } => "check",
-            Self::Expand => "expand",
+            Self::Expand { .. } => "expand",
             Self::Build { .. } => "compile",
             Self::Api { .. } => "snapshot",
         }
@@ -277,7 +282,14 @@ pub(crate) fn check(args: &CheckArgs) -> Result<ExitCode, String> {
 
 /// Prints the expansion records of every input without writing anything.
 pub(crate) fn expand(args: &ExpandArgs) -> Result<ExitCode, String> {
-    compile(&args.compile, Request::Expand).map(Outcome::code)
+    compile(
+        &args.compile,
+        Request::Expand {
+            json: args.json,
+            trace: args.trace,
+        },
+    )
+    .map(Outcome::code)
 }
 
 /// Creates the session, compiles each input, and reports the final status.
@@ -1095,6 +1107,7 @@ fn print_expansions(
     session: &Session,
     hir: &seal_hir::Hir,
     macro_defs: &seal_supermacro::MacroTable,
+    trace: bool,
 ) {
     use std::fmt::Write as _;
 
@@ -1134,6 +1147,11 @@ fn print_expansions(
             record.form.name(),
             record.mode.name()
         );
+        if trace {
+            // A supermacro record has no declarative trace id; saying so keeps
+            // the flag's output complete instead of silently omitting the line.
+            let _ = writeln!(output, "  trace: none");
+        }
         if !record.printed.trim().is_empty() {
             let _ = writeln!(output, "  printed: {}", one_line(&record.printed));
         }
@@ -1162,6 +1180,12 @@ fn print_expansions(
             record.rule_index,
             record.mark.as_u32()
         );
+        if trace {
+            let _ = writeln!(output, "  trace: {}", record.trace.as_u32());
+            if let Some(parent) = record.parent {
+                let _ = writeln!(output, "  parent trace: {parent}");
+            }
+        }
         for capture in &record.captures {
             let extent = map
                 .span_to_string(capture.extent)
@@ -1215,8 +1239,12 @@ fn compile_hir(
     } = planned;
     // Expansion ends the request: the records are what the user asked for, and
     // type checking would only add diagnostics the command does not report.
-    if matches!(&request, Request::Expand) {
-        print_expansions(session, hir, macro_defs);
+    if let Request::Expand { json, trace } = &request {
+        if *json {
+            print!("{}", crate::expand_json::expand_json(session, hir));
+        } else {
+            print_expansions(session, hir, macro_defs, *trace);
+        }
         return;
     }
     let errors = session.diag().error_count();

@@ -17,4 +17,12 @@ use super::compile::CompileArgs;
 pub(crate) struct ExpandArgs {
     #[command(flatten)]
     pub(crate) compile: CompileArgs,
+
+    /// Print the `expand.v1` JSON document instead of text.
+    #[arg(long, conflicts_with = "trace")]
+    pub(crate) json: bool,
+
+    /// Print the expansion chain identifiers with the text records.
+    #[arg(long)]
+    pub(crate) trace: bool,
 }

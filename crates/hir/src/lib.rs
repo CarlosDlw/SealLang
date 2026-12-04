@@ -64,7 +64,9 @@ pub use builtin::wrappers::CompilerWrapper;
 pub use cfg::CfgEnvironment;
 pub use closure::{CaptureDef, CaptureSource, ClosureDef};
 pub use deprecation::warn_deprecated;
-pub use expansion::{ExpansionCost, ExpansionForm, ExpansionMode, SupermacroExpansion};
+pub use expansion::{
+    ExpansionCost, ExpansionForm, ExpansionMode, ExpansionOrigin, Provenance, SupermacroExpansion,
+};
 pub use export::Export;
 pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
 pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};

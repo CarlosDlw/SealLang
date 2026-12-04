@@ -83,6 +83,19 @@ pub enum InvocationPosition {
     Item,
 }
 
+impl InvocationPosition {
+    /// Returns the name a tool prints.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Expr => "expr",
+            Self::Ty => "ty",
+            Self::Pat => "pat",
+            Self::Stmt => "stmt",
+            Self::Item => "item",
+        }
+    }
+}
+
 /// One bang invocation the front end asks the host to expand.
 ///
 /// Everything the expansion needs is here: the definition's handle, the tree the

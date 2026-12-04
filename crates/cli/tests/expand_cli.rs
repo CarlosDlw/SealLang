@@ -156,6 +156,42 @@ fn selects_a_target() {
 }
 
 #[test]
+fn forwards_the_output_flags_to_the_compiler() {
+    let fixture = workspace("flags");
+    let json = output(
+        seal()
+            .arg("expand")
+            .arg("--project")
+            .arg(&fixture.root)
+            .args(["-p", "alpha", "--json"]),
+    );
+    assert!(json.status.success(), "stderr: {}", stderr(&json));
+    let document = stdout(&json);
+    assert!(
+        document.contains("\"version\": 1") && document.contains("\"kind\": \"declarative\""),
+        "the project command prints the compiler's document: {document}"
+    );
+    assert!(
+        document.contains("crates/alpha/src/lib.sl"),
+        "the document names the selected package's file: {document}"
+    );
+
+    let trace = output(
+        seal()
+            .arg("expand")
+            .arg("--project")
+            .arg(&fixture.root)
+            .args(["-p", "alpha", "--trace"]),
+    );
+    assert!(trace.status.success(), "stderr: {}", stderr(&trace));
+    assert!(
+        stdout(&trace).contains("trace: "),
+        "the trace flag reaches the text printer: {}",
+        stdout(&trace)
+    );
+}
+
+#[test]
 fn reports_a_missing_package() {
     let fixture = workspace("missing-package");
     let output = output(

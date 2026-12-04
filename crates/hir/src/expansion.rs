@@ -91,6 +91,33 @@ pub struct ExpansionCost {
     pub expansions: u64,
 }
 
+/// Where one emitted token came from.
+///
+/// The invocation's own record cannot name the kernel's types, so this is the
+/// front end's copy of the origin: a caller token the invocation passed through,
+/// or a token it generated at a macro-body site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpansionOrigin {
+    /// A caller token the invocation passed through, at its own source span.
+    Source(Span),
+    /// A token the invocation generated.
+    Expanded {
+        /// The macro-body call that generated the token.
+        site: Span,
+        /// The range the generated token covers.
+        span: Span,
+    },
+}
+
+/// The origin of one token the invocation emitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Provenance {
+    /// The index of the token in the emitted stream.
+    pub token: u32,
+    /// Where that token came from.
+    pub origin: ExpansionOrigin,
+}
+
 /// One invocation, as the compiler observed it.
 #[derive(Clone, Debug)]
 pub struct SupermacroExpansion {
@@ -120,6 +147,8 @@ pub struct SupermacroExpansion {
     pub diagnostics: u32,
     /// The tokens the run produced, printed the way `seal expand` shows them.
     pub printed: String,
+    /// Where every emitted token came from, in stream order.
+    pub provenance: Vec<Provenance>,
     /// Whether the invocation refused the call.
     ///
     /// A refusal expands to nothing and its record still exists: a tool that

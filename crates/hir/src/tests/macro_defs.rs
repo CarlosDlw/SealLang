@@ -219,6 +219,10 @@ fn a_supermacro_invocation_is_recorded() {
         },
         diagnostics: 0,
         printed: "1".to_owned(),
+        provenance: vec![crate::Provenance {
+            token: 0,
+            origin: crate::ExpansionOrigin::Source(span),
+        }],
         failed: false,
     });
     let records = hir.supermacro_expansions();
@@ -228,6 +232,11 @@ fn a_supermacro_invocation_is_recorded() {
     assert_eq!(records[0].form, crate::ExpansionForm::Bang);
     assert_eq!(records[0].cost.steps, 3);
     assert_eq!(records[0].printed, "1");
+    assert_eq!(
+        records[0].provenance[0].origin,
+        crate::ExpansionOrigin::Source(span),
+        "a record says where its token came from"
+    );
     assert!(!records[0].failed);
 }
 

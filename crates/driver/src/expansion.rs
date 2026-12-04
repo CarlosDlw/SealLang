@@ -26,13 +26,14 @@ use std::sync::Arc;
 
 use seal_diagnostics::DiagCtxt;
 use seal_hir::{
-    Expansion, ExpansionCost, ExpansionForm, ExpansionMode, ExpansionRequest, Hir,
-    InvocationPosition, SupermacroExpansion,
+    Expansion, ExpansionCost, ExpansionForm, ExpansionMode, ExpansionOrigin, ExpansionRequest, Hir,
+    InvocationPosition, Provenance, SupermacroExpansion,
 };
 use seal_interp::ConstValue;
 use seal_lexer::Token;
 use seal_session::Session;
 use seal_span::Span;
+use seal_supermacro::Origin as HostOrigin;
 use seal_supermacro::{
     BudgetExhausted, BudgetKind, Capability, ChainBudget, Form, Grants, HostToken, HostValue,
     Kernel, MacroDef, Position,
@@ -77,7 +78,8 @@ pub(crate) fn run(
         produced
     };
     let failed = produced.is_none();
-    let tokens = produced.unwrap_or_default();
+    let produced = produced.unwrap_or_default();
+    let tokens: Vec<Token> = produced.iter().map(|(token, _)| *token).collect();
     let record = SupermacroExpansion {
         definition: request.owner,
         form: form_of(definition.form),
@@ -96,9 +98,25 @@ pub(crate) fn run(
             .try_into()
             .unwrap_or(u32::MAX),
         printed: seal_expand::print_tokens(&tokens, session.interner()),
+        provenance: provenance_of(&produced),
         failed,
     };
     Expansion { tokens, record }
+}
+
+/// Maps the kernel's origins onto the record's, in stream order.
+fn provenance_of(produced: &[(Token, HostOrigin)]) -> Vec<Provenance> {
+    produced
+        .iter()
+        .enumerate()
+        .map(|(index, (_, origin))| Provenance {
+            token: index.try_into().unwrap_or(u32::MAX),
+            origin: match *origin {
+                HostOrigin::Source(span) => ExpansionOrigin::Source(span),
+                HostOrigin::Expanded { site, span } => ExpansionOrigin::Expanded { site, span },
+            },
+        })
+        .collect()
 }
 
 /// Returns what the chain has spent so far.
@@ -226,7 +244,7 @@ fn execute(
     definition: &MacroDef,
     request: &ExpansionRequest<'_>,
     budget: &mut ChainBudget,
-) -> Option<Vec<Token>> {
+) -> Option<Vec<(Token, HostOrigin)>> {
     let mut kernel = Kernel::new(
         Arc::clone(session.source_map()),
         session.interner(),
@@ -358,7 +376,7 @@ fn read_outcome(
     kernel: &Kernel<'_>,
     value: &ConstValue,
     budget: &mut ChainBudget,
-) -> Option<Vec<Token>> {
+) -> Option<Vec<(Token, HostOrigin)>> {
     let ConstValue::Variant {
         adt,
         variant,
@@ -435,7 +453,7 @@ fn stream_field(
     call_span: Span,
     kernel: &Kernel<'_>,
     field: &ConstValue,
-) -> Option<Vec<Token>> {
+) -> Option<Vec<(Token, HostOrigin)>> {
     let tokens = stream_word(field).and_then(|word| kernel.stream_tokens(HostValue::Usize(word)));
     if tokens.is_none() {
         report_contract(
@@ -479,8 +497,8 @@ fn charge(
     call_span: Span,
     definition: &MacroDef,
     budget: &mut ChainBudget,
-    tokens: Vec<Token>,
-) -> Option<Vec<Token>> {
+    tokens: Vec<(Token, HostOrigin)>,
+) -> Option<Vec<(Token, HostOrigin)>> {
     if let Err(exhausted) = budget.charge_tokens(tokens.len() as u64) {
         report_budget(dcx, call_span, definition, &exhausted);
         return None;

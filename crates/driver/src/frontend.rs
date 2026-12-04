@@ -605,6 +605,47 @@ func main() -> i32 { count!(1) as i32 }
     }
 
     #[test]
+    fn a_passthrough_records_where_its_token_came_from() {
+        let source = SUPERMACRO_FIXTURE.to_owned();
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let name = FileName::virtual_name("macro-provenance.sl");
+        let file_id = session.add_file(name, source).expect("source");
+        let file = session.source_map().file(file_id).expect("source file");
+        let tokens = lex(&session, file_id, &file).expect("lex");
+        let ast = parse(&session, file_id, &file, &tokens).expect("parse");
+        let plan = PackagePlan::single(session.interner().intern("main"), file_id);
+        let dependency = ast_dependency(&session, file_id, &file).expect("parse dependency");
+        let lowered = lower_package(
+            &session,
+            "macro-provenance",
+            &plan,
+            &[(file_id, Arc::unwrap_or_clone(ast))],
+            [dependency],
+        )
+        .expect("hir");
+        let record = lowered
+            .hir
+            .lock()
+            .expect("hir")
+            .supermacro_expansions()
+            .first()
+            .cloned()
+            .expect("one record");
+        assert_eq!(record.provenance.len(), 1, "one token, one origin");
+        let seal_hir::ExpansionOrigin::Source(span) = record.provenance[0].origin else {
+            panic!("a passthrough token keeps its caller span");
+        };
+        let text = file.text();
+        assert_eq!(
+            &text[span.lo().to_usize()..span.hi().to_usize()],
+            "1",
+            "the recorded span is the argument the caller wrote"
+        );
+    }
+
+    #[test]
     fn an_unchanged_definition_is_reused_across_checks() {
         let source = format!("{MACRO_TYPES}{MACRO_DEFINITION}");
         let session =

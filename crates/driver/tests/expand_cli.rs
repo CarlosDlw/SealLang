@@ -26,11 +26,28 @@ impl Source {
     }
 
     fn expand(&self) -> Output {
+        self.expand_with(&[])
+    }
+
+    /// Runs the expansion with extra command-line flags.
+    fn expand_with(&self, extra: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_sealc"))
             .arg("expand")
+            .args(extra)
             .arg(&self.0)
             .output()
             .expect("the compiler runs")
+    }
+
+    /// Returns the parsed `expand.v1` document.
+    fn json(&self) -> serde_json::Value {
+        let output = self.expand_with(&["--json"]);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("the output is one JSON document")
     }
 
     /// Returns the stdout of a successful expansion.
@@ -224,6 +241,106 @@ fn prints_a_supermacro_record() {
     assert!(
         printed.contains('7') && printed.contains('+') && printed.contains('2'),
         "the printed line keeps the produced tokens: {printed}"
+    );
+}
+
+#[test]
+fn prints_the_expand_v1_document() {
+    let source = Source::new(
+        "declarative-json",
+        "macro make -> expr { () => 1 }\nfunc main() -> i32 { make!() }\n",
+    );
+    let document = source.json();
+    assert_eq!(document["version"], 1, "the schema is versioned");
+    let records = document["records"].as_array().expect("a record list");
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(record["kind"], "declarative");
+    assert_eq!(record["macro"], "make");
+    assert_eq!(
+        record["printed"].as_str().map(str::trim),
+        Some("1"),
+        "the record keeps the produced tokens"
+    );
+    assert_eq!(record["call"]["start"]["line"], 2);
+    assert_eq!(record["call"]["start"]["column"], 22);
+    assert!(
+        record["call"]["file"]
+            .as_str()
+            .is_some_and(|file| file.ends_with("declarative-json.sl")),
+        "the span names the source file: {record}"
+    );
+}
+
+#[test]
+fn the_json_document_records_supermacro_provenance() {
+    let source = Source::new(
+        "supermacro-json",
+        "public struct Expansion<M> { stream: usize }\n\
+         public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }\n\
+         public struct Expr { a: u64 }\n\
+         public struct Invocation { stream: usize }\n\n\
+         @supermacro\n\
+         func pass(input: Invocation) -> Outcome<Expr> {\n\
+         \x20   Outcome::Ok(Expansion { stream: input.stream })\n\
+         }\n\n\
+         func main() -> i32 { pass!(7) as i32 }\n",
+    );
+    let document = source.json();
+    let record = document["records"]
+        .as_array()
+        .expect("a record list")
+        .iter()
+        .find(|record| record["kind"] == "supermacro")
+        .unwrap_or_else(|| panic!("the invocation is recorded: {document}"));
+    assert_eq!(record["form"], "bang");
+    assert_eq!(record["mode"], "Expr");
+    assert_eq!(record["position"], "expr");
+    assert_eq!(record["failed"], false);
+    assert_eq!(record["cost"]["tokens"], 1);
+    let origin = &record["provenance"][0]["origin"];
+    assert!(
+        origin["source"]["file"]
+            .as_str()
+            .is_some_and(|file| file.ends_with("supermacro-json.sl")),
+        "a passed-through token points at the caller: {origin}"
+    );
+    assert_eq!(origin["source"]["start"]["column"], 28);
+    let stdout = source.expand_with(&["--json"]).stdout;
+    let again = source.expand_with(&["--json"]).stdout;
+    assert_eq!(stdout, again, "two runs print the same bytes");
+}
+
+#[test]
+fn the_declarative_json_matches_its_golden() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .current_dir(manifest)
+        .arg("expand")
+        .arg("--json")
+        .arg("tests/golden/expand/declarative.sl")
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let golden = include_str!("golden/expand/declarative.json");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        golden,
+        "the declarative schema is pinned"
+    );
+}
+
+#[test]
+fn json_and_trace_are_rejected_together() {
+    let source = Source::new("both-flags", "func main() -> i32 { 1 }\n");
+    let output = source.expand_with(&["--json", "--trace"]);
+    assert!(
+        !output.status.success(),
+        "the two output modes are exclusive"
     );
 }
 

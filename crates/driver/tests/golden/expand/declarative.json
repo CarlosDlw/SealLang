@@ -1,0 +1,42 @@
+{
+  "records": [
+    {
+      "arguments": "2b91df2c408666a27605d9585b0195b6",
+      "call": {
+        "end": {
+          "column": 29,
+          "line": 3,
+          "offset": 65
+        },
+        "file": "tests/golden/expand/declarative.sl",
+        "start": {
+          "column": 22,
+          "line": 3,
+          "offset": 58
+        }
+      },
+      "captures": [],
+      "definition": {
+        "end": {
+          "column": 11,
+          "line": 1,
+          "offset": 10
+        },
+        "file": "tests/golden/expand/declarative.sl",
+        "start": {
+          "column": 7,
+          "line": 1,
+          "offset": 6
+        }
+      },
+      "kind": "declarative",
+      "macro": "make",
+      "mark": 1,
+      "parent": null,
+      "printed": "41 + 1\n",
+      "rule": 0,
+      "trace": 0
+    }
+  ],
+  "version": 1
+}

@@ -26,7 +26,7 @@ pub(crate) fn expand(cli: &crate::cli::Cli, root: &std::path::Path, args: &Expan
         Err(code) => return code,
     };
     for job in &jobs {
-        if let Err(code) = expand_job(cli, &project, job, &args.selection) {
+        if let Err(code) = expand_job(cli, &project, job, &args.selection, args.json, args.trace) {
             return code;
         }
     }
@@ -39,6 +39,8 @@ fn expand_job(
     project: &seal_project::Project,
     job: &Job,
     selection: &crate::cli::Selection,
+    json: bool,
+    trace: bool,
 ) -> Result<(), ExitCode> {
     let target = project
         .package(job.package)
@@ -70,6 +72,12 @@ fn expand_job(
         "--plan-file".to_owned(),
         plan_path.display().to_string(),
     ];
+    if json {
+        arguments.push("--json".to_owned());
+    }
+    if trace {
+        arguments.push("--trace".to_owned());
+    }
     if cli.message_format == MessageFormat::Json {
         arguments.push("--error-format=json".to_owned());
     }
