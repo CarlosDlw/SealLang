@@ -22,6 +22,7 @@
 
 module supermacro::prelude;
 
+public use supermacro::comment as comment;
 public use supermacro::cursor::Cursor;
 public use supermacro::expansion::Expansion;
 public use supermacro::invocation::Invocation;
@@ -62,6 +63,10 @@ public use supermacro::raw::cursor_reset;
 public use supermacro::raw::cursor_advance;
 public use supermacro::raw::cursor_span;
 public use supermacro::raw::cursor_delimited;
+public use supermacro::raw::cursor_fork;
+public use supermacro::raw::cursor_is_group;
+public use supermacro::raw::cursor_trivia;
+public use supermacro::raw::cursor_ungroup;
 public use supermacro::raw::cursor_rest;
 public use supermacro::raw::parse_cursor;
 public use supermacro::raw::parse_fragment;

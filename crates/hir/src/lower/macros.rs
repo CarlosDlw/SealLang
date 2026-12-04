@@ -403,9 +403,11 @@ impl<'a> Lowering<'a> {
             }
         }
         let id = self.hir.supermacro_def(definition)?;
-        let arguments: &[TokenTree] = match &call.args {
-            TokenTree::Group { tokens, .. } => tokens,
-            single => std::slice::from_ref(single),
+        let (arguments, arguments_span): (&[TokenTree], Span) = match &call.args {
+            // The opening delimiter is where the call's own trivia starts: the
+            // comments between `(` and the first token belong to the call.
+            TokenTree::Group { open, tokens, .. } => (tokens, open.span),
+            single => (std::slice::from_ref(single), single.span()),
         };
         let fingerprint = argument_fingerprint(arguments);
         if let Some(chain) = self.expansion_cycle(definition, fingerprint) {
@@ -439,6 +441,7 @@ impl<'a> Lowering<'a> {
             position: invocation_position(expected),
             arguments: &flat,
             tree: arguments,
+            arguments_span,
             call_span: call.span,
             call_path: call.path.span,
             module: self.current_module,

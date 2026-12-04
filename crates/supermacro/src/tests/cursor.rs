@@ -320,6 +320,137 @@ fn a_cursor_handle_is_not_a_stream() {
     assert!(matches!(error, HostError::Invalid { .. }));
 }
 
+#[test]
+fn a_fork_does_not_move_its_parent() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let cursor = cursor(&mut kernel, "a b c");
+    let fork = word(&mut kernel, "cursor.fork", &[HostValue::Usize(cursor)]);
+    let before = word(&mut kernel, "cursor.peek", &[HostValue::Usize(cursor)]);
+    let _ = word(
+        &mut kernel,
+        "cursor.advance",
+        &[HostValue::Usize(fork), HostValue::Usize(3)],
+    );
+    assert!(boolean(
+        &mut kernel,
+        "cursor.is_eof",
+        &[HostValue::Usize(fork)]
+    ));
+    assert!(!boolean(
+        &mut kernel,
+        "cursor.is_eof",
+        &[HostValue::Usize(cursor)]
+    ));
+    assert_eq!(
+        integer(&mut kernel, "cursor.mark", &[HostValue::Usize(cursor)]),
+        0,
+        "the parent position is untouched"
+    );
+    assert_eq!(
+        word(&mut kernel, "cursor.peek", &[HostValue::Usize(cursor)]),
+        before,
+        "the parent still stands at its first token"
+    );
+}
+
+#[test]
+fn a_group_can_be_read_without_consuming_it() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let content = lex(&mut kernel, "a, b");
+    let group = word(&mut kernel, "token.group", &[HostValue::Usize(content)]);
+    let cursor = word(&mut kernel, "cursor.new", &[HostValue::Usize(group)]);
+    assert!(boolean(
+        &mut kernel,
+        "cursor.is_group",
+        &[HostValue::Usize(cursor)]
+    ));
+    let inner = word(&mut kernel, "cursor.ungroup", &[HostValue::Usize(cursor)]);
+    assert_eq!(
+        integer(&mut kernel, "token.len", &[HostValue::Usize(inner)]),
+        3,
+        "the group's content is its three tokens"
+    );
+    assert_eq!(
+        integer(&mut kernel, "cursor.mark", &[HostValue::Usize(cursor)]),
+        0,
+        "the cursor stays at the group"
+    );
+}
+
+#[test]
+fn a_plain_token_is_not_a_group() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let cursor = cursor(&mut kernel, "a");
+    assert!(!boolean(
+        &mut kernel,
+        "cursor.is_group",
+        &[HostValue::Usize(cursor)]
+    ));
+    let error = call(&mut kernel, "cursor.ungroup", &[HostValue::Usize(cursor)])
+        .expect_err("an identifier has no content to ungroup");
+    assert!(matches!(error, HostError::Invalid { .. }));
+}
+
+#[test]
+fn trivia_is_the_comments_between_two_tokens() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let cursor = cursor(&mut kernel, "a /* c */ b");
+    let _ = word(&mut kernel, "cursor.bump", &[HostValue::Usize(cursor)]);
+    let comments = word(&mut kernel, "cursor.trivia", &[HostValue::Usize(cursor)]);
+    assert_eq!(
+        integer(&mut kernel, "token.len", &[HostValue::Usize(comments)]),
+        1
+    );
+    let comment = word(
+        &mut kernel,
+        "token.at",
+        &[HostValue::Usize(comments), HostValue::Usize(0)],
+    );
+    assert_eq!(
+        integer(&mut kernel, "token.kind", &[HostValue::Usize(comment)]),
+        crate::token::trivia_tag(seal_lexer::TriviaKind::BlockComment)
+    );
+    assert_eq!(
+        text(&mut kernel, "token.text", &[HostValue::Usize(comment)]),
+        "/* c */"
+    );
+}
+
+#[test]
+fn trivia_stops_at_the_stream_boundary() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    // The stream starts at its first token, so the comment before it is not part
+    // of it: a call's leading trivia needs the group's opening delimiter, which
+    // only the compiler knows.
+    let cursor = cursor(&mut kernel, "/* c */ a");
+    let comments = word(&mut kernel, "cursor.trivia", &[HostValue::Usize(cursor)]);
+    assert_eq!(
+        integer(&mut kernel, "token.len", &[HostValue::Usize(comments)]),
+        0
+    );
+}
+
+#[test]
+fn a_stream_holding_a_comment_is_refused() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let cursor = cursor(&mut kernel, "a /* c */ b");
+    let _ = word(&mut kernel, "cursor.bump", &[HostValue::Usize(cursor)]);
+    let comments = word(&mut kernel, "cursor.trivia", &[HostValue::Usize(cursor)]);
+    let error = call(&mut kernel, "token.to_text", &[HostValue::Usize(comments)])
+        .expect_err("a comment is trivia, not an expansion");
+    assert!(matches!(error, HostError::Invalid { .. }));
+    assert!(
+        kernel.stream_tokens(HostValue::Usize(comments)).is_none(),
+        "the outcome reader refuses a comment too"
+    );
+}
+
 fn kind_at(kernel: &mut crate::kernel::Kernel<'_>, source: &str, index: usize) -> u64 {
     let stream = lex(kernel, source);
     let token = word(

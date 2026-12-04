@@ -104,7 +104,19 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Emit,
     },
     OpSpec {
+        name: "cursor.fork",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Cursor,
+        capability: Capability::Emit,
+    },
+    OpSpec {
         name: "cursor.is_eof",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.is_group",
         args: &[ArgKind::Cursor],
         ret: ArgKind::Bool,
         capability: Capability::Emit,
@@ -143,6 +155,18 @@ pub const OPERATIONS: &[OpSpec] = &[
         name: "cursor.span",
         args: &[ArgKind::Cursor],
         ret: ArgKind::Span,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.trivia",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "cursor.ungroup",
+        args: &[ArgKind::Cursor],
+        ret: ArgKind::Stream,
         capability: Capability::Emit,
     },
     OpSpec {

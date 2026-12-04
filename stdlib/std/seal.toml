@@ -20,6 +20,7 @@ expose = [
   "supermacro",
   "supermacro::raw",
   "supermacro::prelude",
+  "supermacro::comment",
   "supermacro::mode",
   "supermacro::stream",
   "supermacro::invocation",

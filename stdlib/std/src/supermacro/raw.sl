@@ -120,6 +120,38 @@ public func cursor_eat(cursor: usize, kind: usize) -> bool;
 @host("cursor.expect")
 public func cursor_expect(cursor: usize, kind: usize) -> usize;
 
+/// Returns a cursor with the same stream and position, independent of this one.
+///
+/// Advancing the fork never moves the original, which is what makes a
+/// speculative parse cheap and reversible.
+@host("cursor.fork")
+public func cursor_fork(cursor: usize) -> usize;
+
+/// Returns whether the token at the cursor is a delimited group.
+@host("cursor.is_group")
+public func cursor_is_group(cursor: usize) -> bool;
+
+/// Returns the content of the delimited group at the cursor.
+///
+/// The cursor does not move, and a token that is not a group is an invalid
+/// handle error: callers ask `cursor_is_group` first.
+@host("cursor.ungroup")
+public func cursor_ungroup(cursor: usize) -> usize;
+
+/// Returns the comments between the previous token and the one at the cursor.
+///
+/// A comment is trivia, so it reaches a macro as a token whose kind is one of
+/// the tags `100`–`105`: line comment, block comment, outer line doc, inner
+/// line doc, outer block doc, inner block doc. `token.text` returns the comment
+/// exactly as written. The leading comments of a cursor the compiler opened at
+/// an invocation start at the argument group's opening delimiter.
+///
+/// A stream that holds a comment cannot become an expansion: a comment is
+/// trivia, so a returned stream that carried one is refused instead of being
+/// printed as a token that is not a comment.
+@host("cursor.trivia")
+public func cursor_trivia(cursor: usize) -> usize;
+
 /// Returns the position the cursor can return to.
 @host("cursor.mark")
 public func cursor_mark(cursor: usize) -> usize;

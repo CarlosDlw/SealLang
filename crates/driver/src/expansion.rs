@@ -344,7 +344,9 @@ impl Parameter<'_, '_> {
         };
         match macro_input::binding(self.hir, &surface, parameter) {
             macro_input::Binding::Stream => {
-                let stream = self.kernel.push_tree(self.request.tree);
+                let stream = self
+                    .kernel
+                    .push_tree_at(self.request.tree, self.request.arguments_span);
                 let Some(word) = stream.as_usize() else {
                     self.report
                         .dcx
@@ -376,7 +378,12 @@ impl Parameter<'_, '_> {
         parameter: seal_ty::TyId,
         instance: seal_ty::Instance,
     ) -> Option<ConstValue> {
-        let stream = self.kernel.push_tree(self.request.tree);
+        // The stream starts at the argument group's opening delimiter, which is
+        // where the call's own leading comments are: the parser can read them
+        // with `trivia` without reaching into the source before the call.
+        let stream = self
+            .kernel
+            .push_tree_at(self.request.tree, self.request.arguments_span);
         let Some(cursor) = self.kernel.open_cursor(stream) else {
             self.report
                 .dcx

@@ -8,7 +8,7 @@
 //! Text is the token's own source range, so a token keeps exactly the spelling it
 //! had, including a literal's suffix and an identifier's context-free text.
 
-use seal_lexer::{Token, TokenKind};
+use seal_lexer::{Token, TokenKind, TriviaKind};
 
 use crate::handle::Handle;
 
@@ -18,6 +18,27 @@ use crate::handle::Handle;
 /// group tag for it, and its delimiters are what `token.to_text` prints around
 /// the content.
 pub const GROUP_TAG: u64 = 0;
+
+/// The first tag a comment reports.
+///
+/// Comments are trivia in the lexer, not token kinds, but a macro reads one as a
+/// `Token`, so the boundary gives them tags after every lexical kind. The range
+/// is a contract with the standard library's `supermacro::comment` module and is
+/// pinned by [`crate::token::tests`].
+pub const TRIVIA_TAG_BASE: u64 = 100;
+
+/// Returns the stable tag of a comment kind.
+pub fn trivia_tag(kind: TriviaKind) -> u64 {
+    TRIVIA_TAG_BASE
+        + match kind {
+            TriviaKind::LineComment => 0,
+            TriviaKind::BlockComment => 1,
+            TriviaKind::OuterLineDoc => 2,
+            TriviaKind::InnerLineDoc => 3,
+            TriviaKind::OuterBlockDoc => 4,
+            TriviaKind::InnerBlockDoc => 5,
+        }
+}
 
 /// One group: its delimiters and the stream they enclose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,12 +74,18 @@ pub struct HostToken {
     pub token: Token,
     /// The delimiters and content, when this token is a group.
     pub group: Option<Group>,
+    /// The comment kind, when this token is trivia rather than source.
+    pub trivia: Option<TriviaKind>,
 }
 
 impl HostToken {
     /// Creates a token that is not a group.
     pub fn plain(token: Token) -> Self {
-        Self { token, group: None }
+        Self {
+            token,
+            group: None,
+            trivia: None,
+        }
     }
 
     /// Creates a group token covering `span`.
@@ -66,14 +93,38 @@ impl HostToken {
         Self {
             token: span,
             group: Some(group),
+            trivia: None,
         }
+    }
+
+    /// Creates a token that reports a comment.
+    ///
+    /// The span is the comment's own range, so `token.text` returns the comment
+    /// exactly as written. The lexer keeps comments outside its token kinds, so
+    /// the token's kind is `Error` and the tag comes from the trivia, not from
+    /// it: nothing but the boundary reads the kind.
+    pub fn trivia(kind: TriviaKind, span: seal_span::Span) -> Self {
+        Self {
+            token: Token::new(TokenKind::Error, span, false),
+            group: None,
+            trivia: Some(kind),
+        }
+    }
+
+    /// Returns whether this token is a comment.
+    pub fn is_trivia(&self) -> bool {
+        self.trivia.is_some()
     }
 
     /// Returns the tag `token.kind` reports.
     ///
     /// A group has its own tag so a macro can tell `( ... )` from a token that
-    /// happens to be a parenthesis.
+    /// happens to be a parenthesis, and a comment has one so a macro can tell a
+    /// doc comment from a line comment without reading its text.
     pub fn tag(&self) -> u64 {
+        if let Some(kind) = self.trivia {
+            return trivia_tag(kind);
+        }
         match self.group {
             Some(_) => GROUP_TAG,
             None => kind_tag(self.token.kind),
@@ -315,5 +366,29 @@ mod tests {
         let host = HostToken::plain(token(TokenKind::Comma));
         assert_eq!(host.tag(), kind_tag(TokenKind::Comma));
         assert_ne!(host.tag(), kind_tag(TokenKind::Semicolon));
+    }
+
+    #[test]
+    fn trivia_tags_are_stable() {
+        // The numbers are the boundary contract with `supermacro::comment`.
+        let tags = [
+            (seal_lexer::TriviaKind::LineComment, 100),
+            (seal_lexer::TriviaKind::BlockComment, 101),
+            (seal_lexer::TriviaKind::OuterLineDoc, 102),
+            (seal_lexer::TriviaKind::InnerLineDoc, 103),
+            (seal_lexer::TriviaKind::OuterBlockDoc, 104),
+            (seal_lexer::TriviaKind::InnerBlockDoc, 105),
+        ];
+        for (kind, tag) in tags {
+            assert_eq!(crate::token::trivia_tag(kind), tag);
+            let host = HostToken::trivia(kind, Span::default());
+            assert_eq!(host.tag(), tag);
+            assert!(host.is_trivia());
+            assert!(host.group.is_none());
+        }
+        assert!(
+            tags.iter().all(|(_, tag)| *tag > 87),
+            "a comment tag never collides with a lexical kind"
+        );
     }
 }

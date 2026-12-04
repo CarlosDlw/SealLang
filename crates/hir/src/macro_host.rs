@@ -125,6 +125,13 @@ pub struct ExpansionRequest<'a> {
     /// the caller wrote. The flattened list stays for everything that compares
     /// tokens, which must not depend on how they were nested.
     pub tree: &'a [TokenTree],
+    /// Where the argument group starts: its opening delimiter, or the single
+    /// tree when the call has no group.
+    ///
+    /// A cursor opened over `tree` reads leading trivia from here, so the
+    /// comments between `(` and the first token belong to the call instead of
+    /// being missed or borrowed from the source before it.
+    pub arguments_span: Span,
     /// The source range of the whole call.
     pub call_span: Span,
     /// The source range of the macro path, without the arguments.

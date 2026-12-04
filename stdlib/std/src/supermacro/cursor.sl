@@ -9,9 +9,14 @@
 //! Every method that reaches the kernel carries `@macro_helper`: it is callable
 //! only from a macro body or from another helper, so a host operation always has
 //! an invocation to dispatch into. A failed `expect` or `delimited` reports the
-//! parser's failure (`E2312`) at the token that did not match. A failed `parse`
-//! leaves the position where it was, so a probe can be attempted and backtracked
-//! from.
+//! parser's failure (`E2312`) at the token that did not match.
+//!
+//! A cursor is a handle, so a copy of one names the same position: advancing a
+//! copy advances the original. That is what makes `parse` usable as a method —
+//! the parser moves the cursor it was given — and it is why a speculative parse
+//! starts from [`Cursor::fork`], which gets a position of its own. A parse that
+//! reports a failure leaves the cursor wherever it stopped, so a fork is also
+//! the way to discard a half-consumed attempt.
 
 module supermacro::cursor;
 
@@ -21,13 +26,17 @@ use supermacro::raw::cursor_bump;
 use supermacro::raw::cursor_delimited;
 use supermacro::raw::cursor_eat;
 use supermacro::raw::cursor_expect;
+use supermacro::raw::cursor_fork;
 use supermacro::raw::cursor_is_eof;
+use supermacro::raw::cursor_is_group;
 use supermacro::raw::cursor_mark;
 use supermacro::raw::cursor_new;
 use supermacro::raw::cursor_peek;
 use supermacro::raw::cursor_reset;
 use supermacro::raw::cursor_rest;
 use supermacro::raw::cursor_span;
+use supermacro::raw::cursor_trivia;
+use supermacro::raw::cursor_ungroup;
 use supermacro::raw::parse_cursor;
 use supermacro::stream::TokenStream;
 use supermacro::token::Token;
@@ -57,10 +66,29 @@ impl Cursor {
     (*self).handle
   }
 
+  /// Returns a cursor with this cursor's stream and position.
+  ///
+  /// The fork is independent: a bump, a parse, or a reset on it leaves this
+  /// cursor where it was. Use it for a speculative parse, and use `mark` and
+  /// `reset` when the decision never leaves the current cursor.
+  @macro_helper
+  public func fork(self: *Cursor) -> Cursor {
+    Cursor { handle: cursor_fork((*self).handle) }
+  }
+
   /// Returns whether the cursor passed every token.
   @macro_helper
   public func is_eof(self: *Cursor) -> bool {
     cursor_is_eof((*self).handle)
+  }
+
+  /// Returns whether the token at the cursor is a delimited group.
+  ///
+  /// A group is one token, so the cursor stands at the whole `( ... )` rather
+  /// than at its opening delimiter.
+  @macro_helper
+  public func is_group(self: *Cursor) -> bool {
+    cursor_is_group((*self).handle)
   }
 
   /// Returns the token at the cursor without moving it.
@@ -123,6 +151,30 @@ impl Cursor {
   @macro_helper
   public func delimited(self: *Cursor) -> Cursor {
     Cursor { handle: cursor_delimited((*self).handle) }
+  }
+
+  /// Returns the content of the delimited group at the cursor without moving it.
+  ///
+  /// The token has to be a group; ask `is_group` first, because this operation
+  /// refuses anything else rather than guessing.
+  @macro_helper
+  public func ungroup(self: *Cursor) -> TokenStream {
+    TokenStream::from_handle(cursor_ungroup((*self).handle))
+  }
+
+  /// Returns the comments between the previous token and the one at the cursor.
+  ///
+  /// A comment is trivia, so it is not part of any token stream the compiler
+  /// parsed. The returned stream holds one token per comment, in source order;
+  /// its kind is one of the tags [`supermacro::comment`] names, and its text is
+  /// the comment exactly as written. Before the first token of a call the
+  /// comments start at the argument group's opening delimiter.
+  ///
+  /// A stream that holds a comment cannot be an expansion: a comment is trivia,
+  /// so returning one is refused instead of being printed.
+  @macro_helper
+  public func trivia(self: *Cursor) -> TokenStream {
+    TokenStream::from_handle(cursor_trivia((*self).handle))
   }
 
   /// Returns the tokens the cursor has not passed.

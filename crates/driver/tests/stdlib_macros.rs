@@ -504,6 +504,109 @@ func parens(input: Parens) -> Outcome<Expr> {
     }
 
     #[test]
+    fn a_fork_backtracks_without_moving_the_cursor() {
+        // A speculative parse runs on a fork, so the decision is discarded with
+        // it: the parent cursor is still at the call's first token.
+        let source = "\
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func probe(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let fork = cursor.fork();
+  fork.advance(3);
+  if cursor.is_eof() {
+    failed(\"the fork moved its parent\")
+  } else {
+    ok(Expansion::of(input))
+  }
+}
+
+func main() -> i32 {
+  probe!(40 + 2) as i32
+}
+";
+        assert_eq!(runs("supermacro-fork", source), 42);
+    }
+
+    #[test]
+    fn a_group_can_be_read_without_entering_it() {
+        // The cursor stands on the whole group; reading its content does not
+        // move it, which is what makes an `is_group` probe safe.
+        let source = "\
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func ungrouped(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  if cursor.is_group() {
+    let inner = cursor.ungroup();
+    if cursor.is_eof() {
+      failed(\"the ungroup moved the cursor\")
+    } else {
+      ok(Expansion::of(inner))
+    }
+  } else {
+    failed(\"expected a group\")
+  }
+}
+
+func main() -> i32 {
+  ungrouped!((40 + 2)) as i32
+}
+";
+        assert_eq!(runs("supermacro-ungroup", source), 42);
+    }
+
+    #[test]
+    fn trivia_returns_the_comments_before_a_token() {
+        // Comments never reach a token stream, so the only way to see one is the
+        // cursor's trivia: the call's leading comment is between the argument
+        // group's opening parenthesis and the first token.
+        let source = "\
+use std::supermacro::{comment, failed, ok, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func lead(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let comments = cursor.trivia();
+  if comments.len() == 1 && comment::is_comment(comments.at(0).kind()) {
+    ok(Expansion::of(input))
+  } else {
+    failed(\"the call's leading comment was not readable\")
+  }
+}
+
+func main() -> i32 {
+  lead!(/* leading */ 40 + 2) as i32
+}
+";
+        assert_eq!(runs("supermacro-trivia", source), 42);
+    }
+
+    #[test]
+    fn a_token_stream_can_be_walked() {
+        let source = "\
+use std::supermacro::{failed, ok, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func walk(input: TokenStream) -> Outcome<Expr> {
+  let count = input.len();
+  if count == 3 && !input.is_empty() {
+    ok(Expansion::of(input.slice(0, count)))
+  } else {
+    failed(\"the stream did not have three tokens\")
+  }
+}
+
+func main() -> i32 {
+  walk!(40 + 2) as i32
+}
+";
+        assert_eq!(runs("supermacro-walk", source), 42);
+    }
+
+    #[test]
     fn a_parameter_type_without_the_protocol_is_e2301() {
         let source = "\
 use std::supermacro::{failed, Expr, Outcome};
