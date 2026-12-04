@@ -342,3 +342,57 @@ mod stdlib {
         assert!(readme.contains("../../language/prelude.md"));
     }
 }
+
+mod supermacro {
+    use std::process::Command;
+
+    use super::SourceFile;
+
+    /// Builds `source` and returns the exit status of the program it produces.
+    fn runs(name: &str, source: &str) -> i32 {
+        let file = SourceFile::new(name, source);
+        let binary = file.path().with_extension("bin");
+        let build = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("build")
+            .arg(file.path())
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            build.status.success(),
+            "{name}: the program did not build:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&binary)
+            .output()
+            .expect("the built program runs");
+        let _ = std::fs::remove_file(&binary);
+        run.status
+            .code()
+            .unwrap_or_else(|| panic!("{name}: the program exited by signal: {run:?}"))
+    }
+
+    #[test]
+    fn a_macro_body_runs_the_standard_library_helpers() {
+        // The definition's unit compiles `wrap`, `ok`, and `Expansion::of` with
+        // the body, so a macro body is ordinary code over the library surface.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, TokenStream};
+
+public func wrap(stream: TokenStream) -> Expansion<Expr> {
+    Expansion::of(stream)
+}
+
+@supermacro
+func pass(input: Invocation) -> Outcome<Expr> {
+    ok(wrap(input.tokens()))
+}
+
+func main() -> i32 {
+    pass!(20 + 22) as i32
+}
+";
+        assert_eq!(runs("supermacro-stdlib-helpers", source), 42);
+    }
+}

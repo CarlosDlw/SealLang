@@ -14,7 +14,7 @@ use seal_def::DefId;
 use seal_hash::FxHashMap;
 
 use super::{ItemRef, Lowering};
-use crate::{BodyId, EmptyHost, Hir, MacroHost};
+use crate::{BodyId, Hir, MacroHost};
 
 /// One body the header phase found and the body phase lowers.
 ///
@@ -109,8 +109,8 @@ impl<'a> PackageHeaders<'a> {
     pub fn finish(mut self) -> Hir {
         // Without a runtime no definition compiles, but each body is still
         // lowered once here, under the module a macro body sees.
-        self.lowering.compile_macro_definitions(&mut EmptyHost);
-        self.finish_impl(None)
+        self.lowering.compile_macro_definitions();
+        self.finish_impl()
     }
 
     /// Lowers every macro definition through `host`, then every body, then the
@@ -127,16 +127,19 @@ impl<'a> PackageHeaders<'a> {
     where
         'h: 'a,
     {
-        self.lowering.compile_macro_definitions(host);
-        self.finish_impl(Some(host))
+        // The host is installed before the first definition compiles: a body
+        // lowered for a definition's unit may expand an invocation, and a
+        // definition a unit invokes may be compiled on demand (design D40).
+        self.lowering.host = Some(host);
+        self.lowering.compile_macro_definitions();
+        self.finish_impl()
     }
 
     /// The rest of the phase, with the host already installed for the bodies.
     ///
     /// A pass without a runtime keeps `None`: no definition is compiled, so no
     /// invocation has a handle to run and none reaches a host.
-    fn finish_impl(mut self, host: Option<&'a mut dyn MacroHost>) -> Hir {
-        self.lowering.host = host;
+    fn finish_impl(mut self) -> Hir {
         for request in self.requests.iter().copied() {
             self.lowering.lower_owner(request);
         }

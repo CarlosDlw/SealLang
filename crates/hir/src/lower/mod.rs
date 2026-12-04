@@ -389,6 +389,17 @@ pub(crate) struct Lowering<'a> {
     /// resolves the call and reports what it can without running anything; the
     /// call becomes an error expression.
     host: Option<&'a mut dyn crate::MacroHost>,
+    /// Every `@supermacro` definition of this pass, in declaration order.
+    ///
+    /// The pass records the plan before compiling the first definition, so a
+    /// body lowered for a unit can compile a definition it invokes even when
+    /// that definition has not run yet (design D40's fixed point).
+    macro_definitions: Vec<(crate::MacroDefId, ItemRef, DefId)>,
+    /// The definitions whose units are being compiled, outermost first.
+    ///
+    /// A reached body that invokes one of these depends on code that depends on
+    /// it, which the design reports as `E2360` with both ends named (D11).
+    compiling_definitions: Vec<DefId>,
     /// Re-exports the generated units declare, collected when each unit is
     /// appended and resolved again after the fixed point.
     generated_reexports: Vec<reexports::Pending>,
@@ -676,6 +687,8 @@ impl<'a> Lowering<'a> {
             self_macro: None,
             fragment_scope: None,
             host: None,
+            macro_definitions: Vec::new(),
+            compiling_definitions: Vec::new(),
             used_imports: RefCell::new(vec![FxHashSet::default(); import_count]),
             marked_used_imports: RefCell::new(FxHashMap::default()),
             used_globs: RefCell::new(vec![FxHashSet::default(); import_count]),

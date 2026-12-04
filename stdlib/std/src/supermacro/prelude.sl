@@ -11,8 +11,9 @@
 //! and the raw module name the same definition. The authoring types are re-exported
 //! here too, so a body can write `Outcome`, `Expansion`, `Invocation`, and the mode
 //! markers without importing the surface: the values and the operations that
-//! produce them stay together. A body builds those values with literals, because
-//! it runs before the program's own functions exist (`E2363`).
+//! produce them stay together. The constructors are ordinary functions, and a
+//! macro body calls them: they compile into the definition's unit like any other
+//! helper the body reaches.
 //!
 //! A declaration's signature is outside this module's reach, because the
 //! prelude is installed around the body. A macro that names `Invocation` or
@@ -30,6 +31,9 @@ public use supermacro::mode::Pat;
 public use supermacro::mode::Stmt;
 public use supermacro::mode::Ty;
 public use supermacro::outcome::Outcome;
+public use supermacro::outcome::failed;
+public use supermacro::outcome::ok;
+public use supermacro::outcome::partial;
 public use supermacro::stream::TokenStream;
 public use supermacro::raw::token_empty;
 public use supermacro::raw::token_lex;

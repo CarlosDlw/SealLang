@@ -127,28 +127,6 @@ impl Checker<'_> {
         args
     }
 
-    /// Reports a call only an ordinary body can make.
-    ///
-    /// The definition's own compiled body and the host operations are the whole
-    /// callable world while an expansion runs; everything else is lowered after
-    /// the definition has already run.
-    fn reject_macro_call(&mut self, function: DefId, span: Span) {
-        let name = self
-            .interner
-            .resolve(self.hir.definitions().name(function))
-            .to_owned();
-        self.error(
-            codes::E2363,
-            span,
-            format!("`{name}` is not available while a macro runs"),
-        )
-        .note("a macro body runs while the program is still being compiled")
-        .help(
-            "build the value with a literal, an operator, or a standard library host operation, and emit the call from the expansion instead",
-        )
-        .emit();
-    }
-
     /// Reports a call to a function whose signature was never built.
     ///
     /// Every declaration records its signature with the headers, so this means
@@ -266,14 +244,6 @@ impl Checker<'_> {
         span: Span,
     ) -> Option<(Vec<TyId>, TyId, SubstsId)> {
         let args = self.finish_arguments(&instantiated.generics, &instantiated.args, span)?;
-        // A macro body runs inside the compiler on its own compiled code and the
-        // host operations, so an ordinary callee has no code there. The call is
-        // reported where it is written instead of faulting in the interpreter.
-        if self.hir.supermacro_spec(self.body().owner).is_some()
-            && !self.hir.is_host_function(function)
-        {
-            self.reject_macro_call(function, span);
-        }
         let substs = self.hir.ty_ctxt().substs(&args);
         let signature = match self.signature(function) {
             Some(signature) => signature.clone(),

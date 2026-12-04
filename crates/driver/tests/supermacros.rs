@@ -340,10 +340,10 @@ public func main() -> i32 { refuses!(x) as i32 }
 }
 
 #[test]
-fn a_macro_body_cannot_call_an_ordinary_function() {
-    // The definition is compiled before the package's bodies, so an ordinary
-    // callee has no code in the interpreter. The call is reported at the call
-    // site instead of faulting while the macro runs.
+fn a_macro_body_calls_a_generic_helper() {
+    // The helper's body is lowered for the definition's unit, so the interpreter
+    // has code to call. The helper is generic, and the interpreter specializes
+    // the body with the call's instance.
     let source = bang(
         "\
 public func make<M>(stream: usize) -> Outcome<M> {
@@ -355,19 +355,15 @@ func forwarded(input: Invocation) -> Outcome<Expr> {
     make(input.stream)
 }
 
-public func choose() -> u64 { forwarded!(1 + 2) }
+public func main() -> i32 { forwarded!(1 + 2) as i32 }
 ",
     );
-    reject(
-        "supermacro-ordinary-call",
-        &source,
-        "E2363",
-        "`make` is not available while a macro runs",
-    );
+    let program = Program::new("supermacro-helper-run", &source);
+    assert_eq!(program.run("helper"), 3, "the helper's tokens evaluate");
 }
 
 #[test]
-fn a_macro_body_cannot_call_a_method() {
+fn a_macro_body_calls_an_inherent_method() {
     let source = bang(
         "\
 public struct Tokens { length: usize }
@@ -384,15 +380,136 @@ func counted(input: Invocation) -> Outcome<Expr> {
     Outcome::Ok(Expansion { stream: tokens.len() })
 }
 
-public func choose() -> u64 { counted!(1) }
+public func main() -> i32 { counted!(9) as i32 }
+",
+    );
+    let program = Program::new("supermacro-method-run", &source);
+    assert_eq!(program.run("method"), 9, "the method ran for the unit");
+}
+
+#[test]
+fn a_macro_body_calls_a_definition_declared_later() {
+    // `outer` is compiled first and its body invokes `inner`, whose declaration
+    // comes later. The call compiles the definition on demand, so the order the
+    // source declares them in does not matter.
+    let source = bang(
+        "\
+@supermacro
+func outer(input: Invocation) -> Outcome<Expr> {
+    let _ = input;
+    let marker = inner!(0);
+    if marker == 1 {
+        Outcome::Ok(Expansion { stream: token_lex(\"7 + 2\") })
+    } else {
+        Outcome::Failed(\"unexpected marker\")
+    }
+}
+
+@supermacro
+func inner(input: Invocation) -> Outcome<Expr> {
+    let _ = input;
+    Outcome::Ok(Expansion { stream: token_lex(\"1\") })
+}
+
+public func main() -> i32 { outer!(0) as i32 }
+",
+    );
+    let program = Program::new("supermacro-declared-later", &source);
+    assert_eq!(program.run("later"), 9, "the later definition expanded");
+}
+
+#[test]
+fn a_cycle_through_a_helper_is_reported_once() {
+    // `outer`'s body calls `helper`, and `helper` invokes `outer`. The cycle is
+    // named at the invocation that closes it, and the definition that could not
+    // be built adds no second diagnostic at the call site.
+    let source = bang(
+        "\
+public func helper() -> Outcome<Expr> {
+    outer!(1)
+}
+
+@supermacro
+func outer(input: Invocation) -> Outcome<Expr> {
+    let _ = input;
+    helper()
+}
+
+public func main() -> i32 { outer!(2) as i32 }
 ",
     );
     reject(
-        "supermacro-method-call",
+        "supermacro-definition-cycle",
         &source,
-        "E2363",
-        "`len` is not available while a macro runs",
+        "E2360",
+        "`helper` invokes `outer` while `outer` is being compiled",
     );
+}
+
+#[test]
+fn a_macro_body_calls_a_closure_and_a_function_pointer() {
+    // A closure and a function address are values, not calls: the unit finds
+    // both by the expressions that name them, so neither faults at run time.
+    let source = bang(
+        "\
+public func bump(value: usize) -> usize { value + 1 }
+
+@supermacro
+func counted(input: Invocation) -> Outcome<Expr> {
+    let add = |value: usize| value + 9;
+    let pointer: func(usize) -> usize = bump;
+    let total = add(0) + pointer(0);
+    if total == 10 {
+        Outcome::Ok(Expansion { stream: input.stream })
+    } else {
+        Outcome::Failed(\"the helpers did not run\")
+    }
+}
+
+public func main() -> i32 { counted!(7 + 2) as i32 }
+",
+    );
+    let program = Program::new("supermacro-closure-pointer", &source);
+    assert_eq!(program.run("closure"), 9, "both helpers ran for the unit");
+}
+
+#[test]
+fn a_macro_body_calls_a_trait_method() {
+    // The call stays symbolic in the generic helper's MIR, so the unit includes
+    // every implementation that can answer it, and the interpreter dispatches
+    // from the receiver's type while the macro runs.
+    let source = bang(
+        "\
+public trait Size {
+    func size(self: *Self) -> usize;
+}
+
+public struct Seven { a: u64 }
+
+impl Size for Seven {
+    public func size(self: *Seven) -> usize { 7 }
+}
+
+public func measure<T: Size>(value: *T) -> usize {
+    value.size()
+}
+
+@supermacro
+func counted(input: Invocation) -> Outcome<Expr> {
+    let seven = Seven { a: 1 };
+    let total = measure(&seven);
+    if total == 7 {
+        Outcome::Ok(Expansion { stream: input.stream })
+    } else {
+        Outcome::Failed(\"the method did not run\")
+    }
+}
+
+public func main() -> i32 { counted!(9) as i32 }
+",
+    );
+    let program = Program::new("supermacro-trait-method", &source);
+    assert_eq!(program.run("trait"), 9, "the implementation ran");
 }
 
 #[test]

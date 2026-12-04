@@ -19,10 +19,10 @@
 //! `supermacro::raw`, which a macro body sees without an import through
 //! `supermacro::prelude`; the types here are the values those operations act on.
 //!
-//! A macro body builds those values with literals: it runs while the program is
-//! still being compiled, so the program's functions — accessors and constructors
-//! included — are not available to it (`E2363`). The handle fields are public for
-//! that reason, and every handle is checked at the boundary (`E2328`).
+//! A macro body is compiled together with the code it calls, so these constructors
+//! and accessors are ordinary functions: a body builds `ok(Expansion::of(tokens))`
+//! and the compiler compiles the helpers into the definition's unit. The handles
+//! stay private, and every word is checked at the boundary (`E2328`).
 
 module supermacro;
 
@@ -35,4 +35,7 @@ public use supermacro::mode::Pat;
 public use supermacro::mode::Stmt;
 public use supermacro::mode::Ty;
 public use supermacro::outcome::Outcome;
+public use supermacro::outcome::failed;
+public use supermacro::outcome::ok;
+public use supermacro::outcome::partial;
 public use supermacro::stream::TokenStream;

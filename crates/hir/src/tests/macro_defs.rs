@@ -9,7 +9,9 @@
 use seal_def::DefId;
 
 use crate::tests::support::Fixture;
-use crate::{BodyId, EmptyHost, Hir, MacroDefId, MacroDefinition, MacroHost, Namespace};
+use crate::{
+    BodyId, DefinitionOutcome, EmptyHost, Hir, MacroDefId, MacroDefinition, MacroHost, Namespace,
+};
 
 /// The types the definition contract names, so the fixtures report nothing else.
 const TYPES: &str = "\
@@ -42,13 +44,17 @@ impl Recording {
 }
 
 impl MacroHost for Recording {
-    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> bool {
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome {
         self.requests.push(Requested {
             id: request.id,
             owner: request.owner,
             body: request.body,
         });
-        self.compiled
+        if self.compiled {
+            DefinitionOutcome::Compiled
+        } else {
+            DefinitionOutcome::Failed
+        }
     }
 
     fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<Vec<seal_lexer::Token>> {
@@ -60,6 +66,19 @@ impl MacroHost for Recording {
 fn lower_hosted(source: &str, host: &mut dyn MacroHost) -> Hir {
     let source = format!("{TYPES}{source}");
     let fixture = Fixture::package(&[("main.sl", &source)]);
+    let (plan, asts) = fixture.package_plan(&[]);
+    let headers = crate::lower_package_headers(
+        &plan,
+        &asts,
+        fixture.dcx(),
+        fixture.interner(),
+        seal_ty::CAbiProperties::default(),
+    );
+    headers.finish_with(host)
+}
+
+/// Lowers the fixture's package with `host`.
+fn lower_with(fixture: &Fixture, host: &mut dyn MacroHost) -> Hir {
     let (plan, asts) = fixture.package_plan(&[]);
     let headers = crate::lower_package_headers(
         &plan,
@@ -136,13 +155,16 @@ fn the_empty_host_keeps_finish_working() {
     assert!(hir.is_supermacro(owner));
     assert_eq!(hir.supermacro_def(owner), None);
     let mut empty = EmptyHost;
-    assert!(!empty.compile_definition(MacroDefinition {
-        id: MacroDefId::new(0),
-        owner,
-        body: hir.body_id_of(owner).expect("the body is lowered"),
-        hir: &hir,
-        spec: hir.supermacro_spec(owner).expect("the contract is stored"),
-    }));
+    assert_eq!(
+        empty.compile_definition(MacroDefinition {
+            id: MacroDefId::new(0),
+            owner,
+            body: hir.body_id_of(owner).expect("the body is lowered"),
+            hir: &hir,
+            spec: hir.supermacro_spec(owner).expect("the contract is stored"),
+        }),
+        DefinitionOutcome::Failed,
+    );
 }
 
 #[test]
@@ -205,6 +227,74 @@ fn a_function_pointer_to_a_definition_is_e2314() {
          func main() { let maker: func(Invocation) -> Outcome<Expr> = count; let _ = maker; }\n",
     );
     fixture.expect("E2314", "is a macro, not a function");
+}
+
+/// A host that names one body it needs once, then compiles.
+struct Needy {
+    needs: DefId,
+    asked: bool,
+    requests: Vec<Requested>,
+}
+
+impl MacroHost for Needy {
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome {
+        self.requests.push(Requested {
+            id: request.id,
+            owner: request.owner,
+            body: request.body,
+        });
+        if self.asked {
+            return DefinitionOutcome::Compiled;
+        }
+        self.asked = true;
+        DefinitionOutcome::NeedsBodies(vec![self.needs])
+    }
+
+    fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<Vec<seal_lexer::Token>> {
+        None
+    }
+}
+
+#[test]
+fn a_host_that_names_a_body_gets_it_before_the_second_attempt() {
+    // A definition's unit is discovered by the host, which cannot lower bodies:
+    // it names the missing callee and the pass lowers it before asking again.
+    let source = format!(
+        "{TYPES}public func helper() -> u64 {{ 1 }}\n\
+         @supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{ let _ = input; helper() }}\n"
+    );
+    let fixture = Fixture::package(&[("main.sl", &source)]);
+    // The first pass has no runtime, so it only publishes the declarations; it
+    // gives the test the helper's handle.
+    let mut empty = EmptyHost;
+    let hir = lower_with(&fixture, &mut empty);
+    let helper = definition(&fixture, &hir, "helper");
+    drop(hir);
+
+    let mut host = Needy {
+        needs: helper,
+        asked: false,
+        requests: Vec::new(),
+    };
+    let hir = lower_with(&fixture, &mut host);
+    assert_eq!(
+        host.requests.len(),
+        2,
+        "the pass asked again after lowering"
+    );
+    assert_eq!(
+        host.requests[0].body, host.requests[1].body,
+        "both attempts compile the definition's own body"
+    );
+    assert!(
+        hir.body_id_of(helper).is_some(),
+        "the named body was lowered"
+    );
+    assert_eq!(
+        hir.supermacro_def(host.requests[0].owner),
+        Some(host.requests[0].id),
+        "the definition is published once its unit is complete"
+    );
 }
 
 #[test]

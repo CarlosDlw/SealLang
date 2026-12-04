@@ -507,6 +507,34 @@ mod tests {
         );
     }
 
+    /// A definition that calls a package helper, so the helper's body belongs
+    /// to the compiled unit.
+    const HELPER_DEFINITION: &str = "@supermacro\n\
+                                    func count(input: Invocation) -> Outcome<Expr> {\n  \
+                                    let _ = input;\n  \
+                                    Outcome { value: Expr { a: value() } }\n\
+                                    }\n";
+
+    #[test]
+    fn a_helper_body_changes_the_package_fingerprint() {
+        let before =
+            format!("{MACRO_TYPES}public func value() -> u64 {{ 1 }}\n{HELPER_DEFINITION}");
+        let after = before.replace("() -> u64 { 1 }", "() -> u64 { 2 }");
+        let first = macro_package("macro-helper.sl", &before);
+        let second = macro_package("macro-helper.sl", &after);
+        assert_ne!(
+            first, second,
+            "the helper's body is part of the compiled macro"
+        );
+
+        let commented = before.replace(
+            "public func value() -> u64 { 1 }",
+            "public func value() -> u64 {\n  // a note\n  1\n}",
+        );
+        let third = macro_package("macro-helper.sl", &commented);
+        assert_eq!(first, third, "a comment compiles to the same helper");
+    }
+
     #[test]
     fn an_unchanged_definition_is_reused_across_checks() {
         let source = format!("{MACRO_TYPES}{MACRO_DEFINITION}");

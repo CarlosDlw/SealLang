@@ -17,7 +17,7 @@
 //! cannot compile is reported by the host. Neither is compiled twice: the call
 //! site reports the definition's own diagnostic.
 
-use crate::{MacroDefId, MacroDefinition, MacroHost};
+use crate::{BodyId, DefinitionOutcome, MacroDefId, MacroDefinition};
 
 use super::headers::{BodyRequest, BodyRequestKind};
 use super::{ItemRef, Lowering};
@@ -30,7 +30,7 @@ impl Lowering<'_> {
     /// the driver's compiled-definition table and the tree agree on the number
     /// even when a definition fails: the failure is a missing entry, not a
     /// missing definition.
-    pub(super) fn compile_macro_definitions(&mut self, host: &mut dyn MacroHost) {
+    pub(super) fn compile_macro_definitions(&mut self) {
         // A macro body is type-checked before the rest of the package's bodies
         // exist, so every declaration's signature is lowered first: a body that
         // calls a function declared anywhere in the plan sees its declared types
@@ -42,50 +42,160 @@ impl Lowering<'_> {
             .copied()
             .filter(|(_, owner)| self.is_macro_definition(*owner))
             .collect();
-        for (index, (item, owner)) in owners.into_iter().enumerate() {
-            let id = MacroDefId::new(index as u32);
-            // A macro body sees the supermacro prelude, and an ordinary body does
-            // not. The module is installed around this one body's lowering — the
-            // only lowering it has, since a second request finds the first result
-            // — so a name that is only in the prelude stays invisible everywhere
-            // else (finding F10).
-            let module = self.supermacro_prelude_module();
-            let previous = std::mem::replace(&mut self.macro_prelude, module);
-            // The definition joins the ancestor chain before its body is lowered:
-            // a call to itself inside that body is a repetition the chain can
-            // name, and `E2315` is reported without running anything.
-            self.macro_chain.push(owner);
-            self.lower_owner(BodyRequest {
-                owner,
-                item,
-                kind: BodyRequestKind::Function,
-            });
-            let body = self.hir.body_id_of(owner);
-            // A declaration without a body is not a macro: the contract pass
-            // reported it, and there is nothing to compile.
-            let spec = self
-                .hir
-                .supermacro_spec(owner)
-                .cloned()
-                .filter(|_| body.is_some());
-            let (Some(body), Some(spec)) = (body, spec) else {
-                self.macro_chain.pop();
-                self.macro_prelude = previous;
-                continue;
+        // The plan is recorded before the first definition compiles: a body
+        // lowered for a unit may invoke a definition that has not run yet, and
+        // the fixed point compiles it first (design D40).
+        self.macro_definitions = owners
+            .iter()
+            .enumerate()
+            .map(|(index, (item, owner))| (MacroDefId::new(index as u32), *item, *owner))
+            .collect();
+        for (id, item, owner) in self.macro_definitions.clone() {
+            self.compile_definition(id, item, owner);
+        }
+        self.macro_definitions.clear();
+    }
+
+    /// Compiles one definition with the code its unit reaches.
+    ///
+    /// The host may answer that the unit calls bodies the pass has not lowered;
+    /// the pass lowers them and asks again. A definition invoked by one of those
+    /// bodies is compiled on demand before it is needed, which is the design's
+    /// fixed point over macro bodies (D40). A body that invokes a definition
+    /// whose unit is already being compiled is a cycle the invocation reports as
+    /// `E2360`, not something this pass can resolve.
+    pub(super) fn compile_definition(
+        &mut self,
+        id: MacroDefId,
+        item: ItemRef,
+        owner: seal_def::DefId,
+    ) -> bool {
+        if self.hir.supermacro_def(owner).is_some() {
+            return true;
+        }
+        if self.compiling_definitions.contains(&owner) {
+            return false;
+        }
+        self.compiling_definitions.push(owner);
+        let errors_before = self.dcx.error_count();
+        // A body the unit reached may have reported a diagnostic while it was
+        // lowered (a cycle, an unresolved name, a failed expansion). The unit is
+        // not runnable then, and running it would report the same mistake again
+        // at the call site.
+        let compiled = self.compile_definition_unit(id, item, owner)
+            && self.dcx.error_count() == errors_before;
+        self.compiling_definitions.pop();
+        if compiled {
+            self.hir.insert_supermacro_def(owner, id);
+        }
+        compiled
+    }
+
+    /// Lowers the definition's own body and asks the host until the unit is done.
+    fn compile_definition_unit(
+        &mut self,
+        id: MacroDefId,
+        item: ItemRef,
+        owner: seal_def::DefId,
+    ) -> bool {
+        // A macro body sees the supermacro prelude, and an ordinary body does
+        // not. The module is installed around this one body's lowering — the
+        // only lowering it has, since a second request finds the first result
+        // — so a name that is only in the prelude stays invisible everywhere
+        // else (finding F10). A helper lowered for the unit is ordinary code
+        // and sees no prelude.
+        let module = self.supermacro_prelude_module();
+        let previous = std::mem::replace(&mut self.macro_prelude, module);
+        // The definition joins the ancestor chain before its body is lowered:
+        // a call to itself inside that body is a repetition the chain can
+        // name, and `E2315` is reported without running anything.
+        self.macro_chain.push(owner);
+        self.lower_owner(BodyRequest {
+            owner,
+            item,
+            kind: BodyRequestKind::Function,
+        });
+        let body = self.hir.body_id_of(owner);
+        self.macro_chain.pop();
+        self.macro_prelude = previous;
+        // A declaration without a body is not a macro: the contract pass
+        // reported it, and there is nothing to compile.
+        let Some(spec) = self.hir.supermacro_spec(owner).cloned() else {
+            return false;
+        };
+        let Some(body) = body else {
+            return false;
+        };
+        loop {
+            let outcome = match self.host.as_deref_mut() {
+                Some(host) => host.compile_definition(MacroDefinition {
+                    id,
+                    owner,
+                    body,
+                    hir: &self.hir,
+                    spec: &spec,
+                }),
+                // Without a runtime the body is still lowered, under the module
+                // a macro body sees, but no definition is compiled.
+                None => return false,
             };
-            let compiled = host.compile_definition(MacroDefinition {
-                id,
-                owner,
-                body,
-                hir: &self.hir,
-                spec: &spec,
-            });
-            self.macro_chain.pop();
-            self.macro_prelude = previous;
-            if compiled {
-                self.hir.insert_supermacro_def(owner, id);
+            match outcome {
+                DefinitionOutcome::Compiled => return true,
+                DefinitionOutcome::Failed => return false,
+                DefinitionOutcome::NeedsBodies(bodies) => {
+                    let mut progressed = false;
+                    for requested in bodies {
+                        let before = self.hir.body_id_of(requested).is_some();
+                        let lowered = self.lower_body_of(requested);
+                        if lowered.is_some() && !before {
+                            progressed = true;
+                        }
+                    }
+                    if !progressed {
+                        // The host asked for a body the pass cannot lower, and
+                        // asking again would loop forever. This is a compiler
+                        // bug, not a program error.
+                        self.dcx.bug(format!(
+                            "the unit of `{}` asked for bodies that cannot be lowered",
+                            self.interner.resolve(self.hir.definitions().name(owner))
+                        ));
+                    }
+                }
             }
         }
+    }
+
+    /// Lowers the body of `owner`, when this package declares one.
+    ///
+    /// The definition pass reaches functions and trait-method defaults; a body
+    /// that belongs to another owner (a closure, a value) is lowered with the
+    /// body that creates it. Returns the body id either way, so a caller can
+    /// tell "already lowered" from "this owner has no body".
+    fn lower_body_of(&mut self, owner: seal_def::DefId) -> Option<BodyId> {
+        if let Some(body) = self.hir.body_id_of(owner) {
+            return Some(body);
+        }
+        let request = self
+            .function_items
+            .iter()
+            .find(|(_, candidate)| *candidate == owner)
+            .map(|(item, _)| BodyRequest {
+                owner,
+                item: *item,
+                kind: BodyRequestKind::Function,
+            })
+            .or_else(|| {
+                self.trait_method_items
+                    .iter()
+                    .find(|(_, candidate)| *candidate == owner)
+                    .map(|(item, _)| BodyRequest {
+                        owner,
+                        item: *item,
+                        kind: BodyRequestKind::TraitMethod,
+                    })
+            })?;
+        self.lower_owner(request);
+        self.hir.body_id_of(owner)
     }
 
     /// Returns the module whose public names a macro body sees unqualified.

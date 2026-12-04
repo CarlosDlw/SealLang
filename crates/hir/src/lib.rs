@@ -71,7 +71,8 @@ pub use host::HostFunction;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::PackageHeaders;
 pub use macro_host::{
-    EmptyHost, ExpansionRequest, InvocationPosition, MacroDefId, MacroDefinition, MacroHost,
+    DefinitionOutcome, EmptyHost, ExpansionRequest, InvocationPosition, MacroDefId,
+    MacroDefinition, MacroHost,
 };
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
 pub use module::{

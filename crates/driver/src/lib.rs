@@ -13,6 +13,7 @@ mod doc_text;
 mod expansion;
 mod frontend;
 mod macro_host;
+mod macro_unit;
 mod mono_cache;
 mod options;
 mod output;

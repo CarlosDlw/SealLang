@@ -8,11 +8,9 @@
 //!
 //! The type carries no position of its own: the position comes from where the
 //! call stands, and the mode is what the definition declared. The compiler
-//! compares the two before the body runs (`E2311`).
-//!
-//! The stream is a public field because the macro body is the one place an
-//! expansion is built, and it runs before the program's functions exist: the body
-//! writes the literal, so no constructor function is called (`E2363`).
+//! compares the two before the body runs (`E2311`). The representation is
+//! private; a body builds one with [`of`](Expansion::of) and reads it with
+//! [`tokens`](Expansion::tokens).
 
 module supermacro::expansion;
 
@@ -20,9 +18,23 @@ use supermacro::stream::TokenStream;
 
 /// The tokens of a finished expansion, in the mode they are meant to be read.
 public struct Expansion<M> {
-  /// The tokens the compiler parses in the mode `M` names.
-  public stream: TokenStream,
+  stream: TokenStream,
 }
 
 // An expansion is a handle, so it is copied rather than moved into a call.
 impl<M> Copy for Expansion<M> {}
+
+impl<M> Expansion<M> {
+  /// Wraps the tokens the macro produced.
+  ///
+  /// The tokens are parsed when the call is finished, in the mode `M` names, so
+  /// the compiler — not the macro — decides whether they fit.
+  public func of(stream: TokenStream) -> Expansion<M> {
+    Expansion { stream: stream }
+  }
+
+  /// Returns the tokens the expansion carries.
+  public func tokens(self: *Expansion<M>) -> TokenStream {
+    (*self).stream
+  }
+}

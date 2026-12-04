@@ -108,20 +108,42 @@ pub struct ExpansionRequest<'a> {
     pub chain: &'a [DefId],
 }
 
+/// What the host needs from the front end to finish a definition.
+///
+/// A definition is compiled together with the bodies its code can call, and the
+/// front end is the only side that can lower a body. When the unit calls a
+/// function whose body does not exist yet, the host names it and the front end
+/// lowers it before asking again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefinitionOutcome {
+    /// The host compiled the definition.
+    Compiled,
+    /// The front end must lower these bodies, then ask again.
+    ///
+    /// Every name is a function or method declaration of the package plan whose
+    /// body the pass has not lowered. The list is deduplicated and ordered by
+    /// the host, so the same request produces the same lowering order.
+    NeedsBodies(Vec<DefId>),
+    /// The definition was not compiled. The host already reported why, and the
+    /// front end records the failure so a call reports that diagnostic instead
+    /// of compiling the definition again.
+    Failed,
+}
+
 /// The host that compiles and runs macros for the front end.
 ///
 /// One host instance serves one package lowering: it may keep state (compiled
-/// definitions, the chain's budget, diagnostics) for the whole package, and it is
-/// called once per definition, in declaration order, and once per invocation as
-/// bodies are lowered.
+/// definitions, the unit's bodies, the chain's budget, diagnostics) for the
+/// whole package, and it is called once per definition, in declaration order,
+/// and once per invocation as bodies are lowered.
 pub trait MacroHost {
-    /// Compiles the definition `request` describes.
+    /// Compiles the definition `request` describes with the code it calls.
     ///
-    /// Returns whether a definition was produced. `false` means the body could
-    /// not be compiled into a macro, which the host has already reported: the
-    /// front end records the failure and a call reports the definition's
-    /// diagnostic instead of compiling it again.
-    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> bool;
+    /// [`DefinitionOutcome::NeedsBodies`] is the pull half of the protocol: the
+    /// front end lowers the named bodies and calls again.
+    /// [`DefinitionOutcome::Failed`] means the body could not be compiled into a
+    /// macro, which the host has already reported.
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome;
 
     /// Runs one invocation and returns the tokens it produced.
     ///
@@ -145,8 +167,8 @@ pub trait MacroHost {
 pub struct EmptyHost;
 
 impl MacroHost for EmptyHost {
-    fn compile_definition(&mut self, _request: MacroDefinition<'_>) -> bool {
-        false
+    fn compile_definition(&mut self, _request: MacroDefinition<'_>) -> DefinitionOutcome {
+        DefinitionOutcome::Failed
     }
 
     fn expand(&mut self, _request: ExpansionRequest<'_>) -> Option<Vec<Token>> {

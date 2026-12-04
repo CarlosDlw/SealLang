@@ -2,25 +2,32 @@
 //!
 //! [`MacroHost`] is implemented here because this is the lowest layer that owns
 //! the type checker and MIR lowering. The front end hands over one lowered body
-//! at a time; this module type-checks it against the package's declarations,
-//! lowers it to MIR, and stores the result as a [`MacroDef`].
+//! at a time; this module type-checks it, lowers the code it can call, and stores
+//! the result as a [`MacroDef`].
 //!
-//! Each definition is its own query. The key is stable (unit and definition
-//! handle), and the input is the package's declaration fingerprint mixed with the
-//! body's HIR structure, so a definition is recompiled exactly when the source
-//! that produced it changed: an unchanged definition keeps its compiled value
-//! across checks, and a change elsewhere does not recompile it.
+//! A definition is compiled as a **unit**: its own body plus every body its code
+//! reaches ([`macro_unit`]). The interpreter that runs the definition can only
+//! execute code in its table, so a call to a helper of the package — or of the
+//! standard library — needs that helper's body there. The front end is the only
+//! side that can lower a body, so a unit that needs one answers
+//! [`DefinitionOutcome::NeedsBodies`]; the front end lowers the named bodies and
+//! asks again.
 //!
-//! The declarations table is built once per package, before the first definition,
-//! because every definition is checked against the same package.
+//! The definition's identity is the macro it produces, which now includes what
+//! its helpers compute: [`definition_fingerprint`] hashes every body of the unit,
+//! and the query's input includes their HIR fingerprints, so editing a helper
+//! recompiles the definition and editing an unrelated function does not.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
-use seal_attributes::{MacroForm, SupermacroSpec};
+use seal_attributes::MacroForm;
 use seal_def::DefId;
 use seal_diagnostics::DiagCtxt;
-use seal_hash::{Fingerprint, StableHasher, stable_hash_of};
-use seal_hir::{BodyId, ExpansionRequest, Hir, MacroDefinition, MacroHost};
+use seal_hash::{Fingerprint, FxHashSet, StableHasher, stable_hash_of};
+use seal_hir::{
+    BodyId, BodyKind, DefinitionOutcome, ExpansionRequest, Hir, MacroDefinition, MacroHost,
+};
 use seal_query::{InputKind, QueryKey, QueryKind, QueryOutput};
 use seal_session::Session;
 use seal_supermacro::{
@@ -29,7 +36,24 @@ use seal_supermacro::{
 use seal_typeck::TypeckResults;
 
 use crate::body_cache;
+use crate::macro_unit;
 use crate::query_cache::{self, Cached};
+
+/// The unit a definition compiled.
+///
+/// `bodies` starts with the definition's own body and continues with every body
+/// it reaches, in discovery order. `structures` is the HIR fingerprint of each
+/// body in the same order, and it is the definition's identity input: a helper
+/// edit changes it, so the query recompiles the definition.
+#[derive(Clone)]
+struct Unit {
+    /// The definition's compiled value, unless its body failed to check.
+    definition: Option<MacroDef>,
+    /// The definition body first, then the reached bodies.
+    bodies: Vec<seal_mir::Body>,
+    /// The HIR fingerprint of each body, aligned with `bodies`.
+    structures: Vec<Fingerprint>,
+}
 
 /// The host that compiles one package's macro definitions.
 pub(crate) struct DefinitionHost<'a> {
@@ -41,11 +65,20 @@ pub(crate) struct DefinitionHost<'a> {
     declarations_fingerprint: Fingerprint,
     /// Every definition that compiled.
     table: MacroTable,
+    /// Every body a compiled unit reached, deduplicated by owner.
+    ///
+    /// The table is per package lowering, and it grows as definitions compile:
+    /// a definition compiled on demand while a body is lowered adds its own
+    /// unit here like any other.
+    unit_bodies: Vec<seal_mir::Body>,
+    /// The owners already in `unit_bodies`.
+    unit_owners: FxHashSet<DefId>,
     /// The bodies of those definitions, keyed by owner, built on the first
     /// invocation.
     ///
     /// A run looks its body up by owner, so the definitions are compiled into one
-    /// table rather than one per call.
+    /// table rather than one per call. A unit that added a body after this was
+    /// built drops it, so the next invocation sees the new body.
     bodies: Option<seal_mir::Mir>,
     /// The chain's allowance, shared by every invocation this package expands.
     ///
@@ -64,6 +97,8 @@ impl<'a> DefinitionHost<'a> {
             declarations: None,
             declarations_fingerprint: Fingerprint::default(),
             table: MacroTable::new(),
+            unit_bodies: Vec::new(),
+            unit_owners: FxHashSet::default(),
             bodies: None,
             budget: ChainBudget::new(BudgetLimits::default()),
         }
@@ -90,59 +125,199 @@ impl<'a> DefinitionHost<'a> {
         self.declarations = Some(Arc::clone(&results));
         results
     }
+
+    /// Type-checks and lowers one definition's unit.
+    ///
+    /// Returns `Err` with the bodies the front end must lower first. Diagnostics
+    /// are collected, not emitted: the caller replays the ones stored with the
+    /// unit, so a recompilation that is reused does not report twice.
+    fn analyze(
+        &self,
+        dcx: &DiagCtxt,
+        hir: &Hir,
+        declarations: &TypeckResults,
+        request: &MacroDefinition<'_>,
+    ) -> Result<Unit, Vec<DefId>> {
+        let session = self.session;
+        let mut unit = Unit {
+            definition: None,
+            bodies: Vec::new(),
+            structures: Vec::new(),
+        };
+        let errors_before = dcx.error_count();
+        let mut typeck = declarations.clone();
+        let mut queue: VecDeque<BodyId> = VecDeque::from([request.body]);
+        let mut missing: Vec<DefId> = Vec::new();
+        let mut seen: FxHashSet<DefId> = FxHashSet::default();
+        seen.insert(request.owner);
+        while let Some(body) = queue.pop_front() {
+            let node = &hir.bodies()[body];
+            // A closure body is checked from the expression that creates it, so
+            // its results are already in the table: the body that creates the
+            // closure was checked before its callees were queued.
+            if node.kind != BodyKind::Closure {
+                let checked = seal_typeck::check_body(
+                    hir,
+                    dcx,
+                    session.interner(),
+                    session.target().pointer_width(),
+                    declarations,
+                    body,
+                );
+                // A body that did not check has no complete instantiation record,
+                // and its MIR is only ever executed: there is nothing to compile,
+                // and the emitted diagnostic is the report.
+                if dcx.error_count() > errors_before {
+                    return Ok(unit);
+                }
+                typeck.merge(checked);
+            }
+            let mir = seal_mir::lower_body_with_declarations(hir, &typeck, declarations, node);
+            unit.structures.push(body_cache::body_structure(hir, body));
+            for callee in macro_unit::callees(hir, &mir) {
+                if !seen.insert(callee) {
+                    continue;
+                }
+                match hir.body_id_of(callee) {
+                    Some(next) => queue.push_back(next),
+                    // The body exists in this package plan; the front end has not
+                    // lowered it yet, so the unit cannot be finished now.
+                    None => missing.push(callee),
+                }
+            }
+            unit.bodies.push(mir);
+        }
+        if !missing.is_empty() {
+            missing.sort_unstable_by_key(|definition| definition.index());
+            missing.dedup();
+            return Err(missing);
+        }
+        unit.definition = self.describe(hir, request, &unit.bodies);
+        Ok(unit)
+    }
+
+    /// Describes the compiled unit as a macro.
+    ///
+    /// The steps are the compiler's own: the body was checked against the
+    /// package's declarations and lowered to MIR, and the declaration says which
+    /// mode it produces. Nothing here is specific to an invocation.
+    fn describe(
+        &self,
+        hir: &Hir,
+        request: &MacroDefinition<'_>,
+        bodies: &[seal_mir::Body],
+    ) -> Option<MacroDef> {
+        let owner = request.owner;
+        // The contract pass validated the return type, so a definition with no
+        // mode is one it already rejected; there is nothing to compile and the
+        // definition's diagnostic is the report.
+        let mode = hir
+            .supermacro_mode(owner)
+            .map(|mode| self.session.interner().resolve(mode).to_owned())
+            .and_then(|mode| Mode::from_name(&mode))?;
+        let name = self
+            .session
+            .interner()
+            .resolve(hir.definitions().name(owner))
+            .to_owned();
+        let form = match request.spec.form {
+            MacroForm::Bang => Form::Bang,
+            MacroForm::Attribute => Form::Attribute,
+            MacroForm::Derive => Form::Derive,
+        };
+        let mut capabilities: Vec<Capability> = Vec::with_capacity(request.spec.capabilities.len());
+        for capability in &request.spec.capabilities {
+            let Some(capability) = Capability::from_name(capability.name()) else {
+                continue;
+            };
+            if !capabilities.contains(&capability) {
+                capabilities.push(capability);
+            }
+        }
+        let api = request.spec.api.unwrap_or(1);
+        let body = bodies.first().cloned()?;
+        let fingerprint = definition_fingerprint(&name, form, mode, &capabilities, api, bodies);
+        Some(MacroDef {
+            name,
+            form,
+            mode,
+            capabilities,
+            api,
+            fingerprint,
+            body,
+        })
+    }
+
+    /// Adds the unit's bodies to the interpreter's table.
+    ///
+    /// Discovery order is preserved and an owner is inserted once, so a body
+    /// reached by two definitions is lowered once and the table is deterministic.
+    fn store(&mut self, bodies: Vec<seal_mir::Body>) {
+        for body in bodies {
+            if self.unit_owners.insert(body.owner) {
+                self.unit_bodies.push(body);
+                // A table built before this insertion is stale.
+                self.bodies = None;
+            }
+        }
+    }
 }
 
 impl MacroHost for DefinitionHost<'_> {
-    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> bool {
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome {
         let session = self.session;
-        let structure = body_cache::body_structure(request.hir, request.body);
         let (declarations, diagnostics) =
             query_cache::with_diagnostics(session, |dcx| self.declarations(request.hir, dcx));
         session.diag().replay(&diagnostics);
 
-        let fingerprint_input = stable_hash_of(&(
-            structure,
-            self.declarations_fingerprint,
+        let (analysis, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+            self.analyze(dcx, request.hir, &declarations, &request)
+        });
+        let unit = match analysis {
+            Ok(unit) => unit,
+            // The unit needs bodies this pass has not lowered. Diagnostics from
+            // the part that did check are replayed by the next attempt, which
+            // caches the completed unit once.
+            Err(missing) => return DefinitionOutcome::NeedsBodies(missing),
+        };
+
+        // The definition's identity includes every body of the unit: a helper
+        // edit changes what the macro produces, and an unrelated edit does not.
+        let input = stable_hash_of(&(
             request.spec.form.name(),
             request.spec.api,
+            self.declarations_fingerprint,
+            &unit.structures,
         ));
-        let Ok(input) = session.queries().set_input(
+        let Ok(input_id) = session.queries().set_input(
             InputKind::Source,
             format!("macro-def:{}:{}", self.unit_key, request.id.index()),
-            fingerprint_input.as_u128().to_be_bytes(),
+            input.as_u128().to_be_bytes(),
         ) else {
-            return false;
+            return DefinitionOutcome::Failed;
         };
-        let Ok(input_dependency) = session.queries().input_dependency(input) else {
-            return false;
+        let Ok(input_dependency) = session.queries().input_dependency(input_id) else {
+            return DefinitionOutcome::Failed;
         };
         let key = QueryKey::new(
             QueryKind::MacroDef,
             format!("macro-def:{}:{}", self.unit_key, request.id.index()),
         );
-        let hir = request.hir;
-        let body = request.body;
-        let owner = request.owner;
-        let spec = request.spec.clone();
         let output = session.queries().query(key, [input_dependency], || {
-            let (definition, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
-                compile_definition(session, dcx, hir, &declarations, owner, body, &spec)
-            });
-            Ok(QueryOutput::new(
-                Cached::new(definition, diagnostics),
-                fingerprint_input,
-            ))
+            Ok(QueryOutput::new(Cached::new(unit, diagnostics), input))
         });
         let Ok(output) = output else {
-            return false;
+            return DefinitionOutcome::Failed;
         };
         query_cache::replay(session, output.value());
-        let Some(definition) = output.value().value.clone() else {
-            return false;
+        let unit = output.value().value.clone();
+        let Some(definition) = unit.definition else {
+            return DefinitionOutcome::Failed;
         };
         self.table
             .insert(MacroDefId::new(request.id.index()), definition);
-        true
+        self.store(unit.bodies);
+        DefinitionOutcome::Compiled
     }
 
     fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Vec<seal_lexer::Token>> {
@@ -152,13 +327,22 @@ impl MacroHost for DefinitionHost<'_> {
             table,
             bodies,
             budget,
+            unit_bodies,
             ..
         } = self;
         let definition = table.get(id)?;
         let mir = bodies.get_or_insert_with(|| {
             let mut mir = seal_mir::Mir::new();
+            let mut owners: FxHashSet<DefId> = FxHashSet::default();
             for (_, definition) in table.iter() {
-                mir.push_body(definition.body.clone());
+                if owners.insert(definition.body.owner) {
+                    mir.push_body(definition.body.clone());
+                }
+            }
+            for body in unit_bodies.iter() {
+                if owners.insert(body.owner) {
+                    mir.push_body(body.clone());
+                }
             }
             mir
         });
@@ -166,88 +350,18 @@ impl MacroHost for DefinitionHost<'_> {
     }
 }
 
-/// Type-checks and lowers one definition, then describes it.
-///
-/// The steps are the compiler's own: the body is checked against the package's
-/// declarations, lowered to MIR against the checked body, and described by what
-/// its declaration promised. Nothing here is specific to an invocation, so a
-/// definition is compiled by exactly the code path a user body takes.
-fn compile_definition(
-    session: &Session,
-    dcx: &DiagCtxt,
-    hir: &Hir,
-    declarations: &TypeckResults,
-    owner: DefId,
-    body: BodyId,
-    spec: &SupermacroSpec,
-) -> Option<MacroDef> {
-    let errors_before = dcx.error_count();
-    let typeck = seal_typeck::check_body(
-        hir,
-        dcx,
-        session.interner(),
-        session.target().pointer_width(),
-        declarations,
-        body,
-    );
-    // A body that did not check has no complete instantiation record, and its
-    // MIR is only ever executed: there is nothing to compile, and the emitted
-    // diagnostic is the report.
-    if dcx.error_count() > errors_before {
-        return None;
-    }
-    let mir =
-        seal_mir::lower_body_with_declarations(hir, &typeck, declarations, &hir.bodies()[body]);
-    // The contract pass validated the return type, so a definition with no mode
-    // is one it already rejected; there is nothing to compile and the definition's
-    // diagnostic is the report.
-    let mode = hir
-        .supermacro_mode(owner)
-        .map(|mode| session.interner().resolve(mode).to_owned())
-        .and_then(|mode| Mode::from_name(&mode))?;
-    let name = session
-        .interner()
-        .resolve(hir.definitions().name(owner))
-        .to_owned();
-    let form = match spec.form {
-        MacroForm::Bang => Form::Bang,
-        MacroForm::Attribute => Form::Attribute,
-        MacroForm::Derive => Form::Derive,
-    };
-    let mut capabilities: Vec<Capability> = Vec::with_capacity(spec.capabilities.len());
-    for capability in &spec.capabilities {
-        let Some(capability) = Capability::from_name(capability.name()) else {
-            continue;
-        };
-        if !capabilities.contains(&capability) {
-            capabilities.push(capability);
-        }
-    }
-    let api = spec.api.unwrap_or(1);
-    let fingerprint = definition_fingerprint(&name, form, mode, &capabilities, api, &mir);
-    Some(MacroDef {
-        name,
-        form,
-        mode,
-        capabilities,
-        api,
-        fingerprint,
-        body: mir,
-    })
-}
-
 /// Hashes everything that makes two compilations of a definition the same macro.
 ///
-/// The body is hashed through its lowered form, so a comment, or an edit that
+/// The bodies are hashed through their lowered form, so a comment, or an edit that
 /// leaves the MIR unchanged, keeps the fingerprint: the definition still expands
-/// to the same tokens.
+/// to the same tokens, and a helper that changed is a different macro.
 fn definition_fingerprint(
     name: &str,
     form: Form,
     mode: Mode,
     capabilities: &[Capability],
     api: u32,
-    body: &seal_mir::Body,
+    bodies: &[seal_mir::Body],
 ) -> Fingerprint {
     let mut hasher = StableHasher::new();
     hasher.write_str(name);
@@ -257,7 +371,10 @@ fn definition_fingerprint(
         hasher.write_str(capability.name());
     }
     hasher.write_u32(api);
-    hasher.write_str(&without_spans(&format!("{body:?}")));
+    hasher.write_usize(bodies.len());
+    for body in bodies {
+        hasher.write_str(&without_spans(&format!("{body:?}")));
+    }
     hasher.finish()
 }
 

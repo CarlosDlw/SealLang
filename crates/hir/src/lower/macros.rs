@@ -107,6 +107,36 @@ impl<'a> Lowering<'a> {
         names
     }
 
+    /// Reports an invocation that closes a cycle through the unit being compiled.
+    ///
+    /// The two ends are named: the definition whose unit reaches this body, and
+    /// the body that invokes it. Moving the helper out of the code the definition
+    /// calls breaks the cycle (design D11).
+    fn report_definition_cycle(&mut self, definition: DefId, call: &MacroCall) {
+        let name = self
+            .interner
+            .resolve(self.hir.definitions().name(definition))
+            .to_owned();
+        let helper = self
+            .function
+            .map(|owner| {
+                self.interner
+                    .resolve(self.hir.definitions().name(owner))
+                    .to_owned()
+            })
+            .unwrap_or_default();
+        self.error(
+            seal_error_codes::E2360,
+            call.path.span,
+            format!("`{helper}` invokes `{name}` while `{name}` is being compiled"),
+        )
+        .note(format!(
+            "`{name}` is compiled together with the code it calls, and `{helper}` is one of those bodies"
+        ))
+        .help("move the helper out of the code the macro calls, or pass the value in instead of expanding")
+        .emit();
+    }
+
     /// Reports a call in a position its macro does not produce.
     ///
     /// Both positions are named because either side may be the mistake: the
@@ -350,6 +380,28 @@ impl<'a> Lowering<'a> {
         call: &MacroCall,
         expected: MacroKind,
     ) -> Option<ExpandedFragment> {
+        // A body reached by a unit that invokes the definition being compiled is
+        // a cycle: the definition needs the body, and the body needs the
+        // expansion (design D11).
+        if self.compiling_definitions.contains(&definition) {
+            self.report_definition_cycle(definition, call);
+            return None;
+        }
+        // A definition this pass has not compiled yet is compiled now, before the
+        // body that invokes it: a macro body may use another macro declared
+        // anywhere in the package (design D40).
+        if self.hir.supermacro_def(definition).is_none() {
+            let plan = self
+                .macro_definitions
+                .iter()
+                .find(|(_, _, owner)| *owner == definition)
+                .copied();
+            if let Some((id, item, owner)) = plan
+                && !self.compile_definition(id, item, owner)
+            {
+                return None;
+            }
+        }
         let id = self.hir.supermacro_def(definition)?;
         let arguments: &[TokenTree] = match &call.args {
             TokenTree::Group { tokens, .. } => tokens,

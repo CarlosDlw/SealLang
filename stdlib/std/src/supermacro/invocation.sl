@@ -8,12 +8,8 @@
 //!
 //! The tokens keep the spans the caller wrote, so a diagnostic about one of them
 //! points at the caller's source, and a name the macro keeps resolves where the
-//! caller wrote it.
-//!
-//! The stream is a public field because a macro body forwards it with a literal:
-//! the body runs before the program's functions exist, so it cannot call an
-//! accessor (`E2363`). The compiler fills the field when it binds the parameter,
-//! and every handle it holds is validated at the boundary (`E2328`).
+//! caller wrote it. The representation is private: a body reads the stream
+//! through [`tokens`](Invocation::tokens).
 
 module supermacro::invocation;
 
@@ -21,9 +17,19 @@ use supermacro::stream::TokenStream;
 
 /// The tokens of one call, in the order the caller wrote them.
 public struct Invocation {
-  /// The whole argument group, delimiters removed.
-  public stream: TokenStream,
+  stream: TokenStream,
 }
 
 // An invocation is a handle, so it is copied rather than moved into a call.
 impl Copy for Invocation {}
+
+impl Invocation {
+  /// Returns the tokens the call passed.
+  ///
+  /// The stream is the whole argument group, delimiters removed: a call with no
+  /// arguments yields an empty stream, and a call with commas yields the names
+  /// and the commas between them.
+  public func tokens(self: *Invocation) -> TokenStream {
+    (*self).stream
+  }
+}
