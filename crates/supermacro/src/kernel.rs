@@ -222,6 +222,31 @@ impl<'a> Kernel<'a> {
         call_span: Span,
     ) -> Result<HostValue, HostError> {
         match spec.name {
+            "parse.fragment" => {
+                let kind = self.integer(spec.name, &args[0])?;
+                let kind = parse_kind(kind)?;
+                let tokens: Vec<Token> = self
+                    .stream_tokens(args[1].clone())
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    })?
+                    .into_iter()
+                    .map(|(token, _origin)| token)
+                    .collect();
+                match seal_parser::try_parse_fragment(
+                    kind,
+                    &tokens,
+                    seal_parser::StopSet::new(),
+                    self.interner,
+                ) {
+                    Ok(fragment) => Ok(HostValue::Usize(fragment.consumed as u64)),
+                    Err(error) => Err(HostError::Parse {
+                        span: error.span,
+                        message: error.message,
+                    }),
+                }
+            }
             "token.empty" => Ok(self.push_stream(Vec::new())),
             "token.lex" => {
                 let text = args[0].as_text().unwrap_or_default().to_owned();
@@ -558,6 +583,37 @@ impl<'a> Kernel<'a> {
             detail: "a value that is not an integer",
         })
     }
+}
+
+/// Maps the stable kind tag of `parse.fragment` to a fragment grammar.
+///
+/// The tags are part of the host contract: `1` expression, `2` type, `3`
+/// pattern, `4` item, `5` statement, `6` block, `7` path, `8` identifier, `9`
+/// literal, `10` token tree. A tag outside the range is a boundary error, not a
+/// parse failure.
+fn parse_kind(tag: u64) -> Result<seal_parser::FragmentKind, HostError> {
+    use seal_ast::CaptureKind;
+    use seal_parser::FragmentKind;
+
+    let kind = match tag {
+        1 => CaptureKind::Expr,
+        2 => CaptureKind::Ty,
+        3 => CaptureKind::Pat,
+        4 => CaptureKind::Item,
+        5 => CaptureKind::Stmt,
+        6 => CaptureKind::Block,
+        7 => CaptureKind::Path,
+        8 => CaptureKind::Ident,
+        9 => CaptureKind::Literal,
+        10 => CaptureKind::Tt,
+        _ => {
+            return Err(HostError::Invalid {
+                op: "parse.fragment",
+                detail: "an unknown fragment kind",
+            });
+        }
+    };
+    Ok(FragmentKind::Capture(kind))
 }
 
 /// Returns the tag a group token reports.

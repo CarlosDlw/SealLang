@@ -35,6 +35,7 @@ public use supermacro::outcome::failed;
 public use supermacro::outcome::ok;
 public use supermacro::outcome::partial;
 public use supermacro::stream::TokenStream;
+public use supermacro::raw::parse_fragment;
 public use supermacro::raw::token_empty;
 public use supermacro::raw::token_lex;
 public use supermacro::raw::token_len;

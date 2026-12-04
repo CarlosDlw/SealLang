@@ -16,6 +16,16 @@
 
 module supermacro::raw;
 
+/// Parses the tokens of `stream` as one construct of the grammar named by `kind`.
+///
+/// The kinds are stable: `1` expression, `2` type, `3` pattern, `4` item,
+/// `5` statement, `6` block, `7` path, `8` identifier, `9` literal, `10` token
+/// tree. The result is how many tokens the construct used. Tokens after it are
+/// not an error: the caller decides whether they are trailing. A token sequence
+/// that does not parse fails with the parser's own message and span.
+@host("parse.fragment")
+public func parse_fragment(kind: usize, stream: usize) -> usize;
+
 /// Returns an empty token stream.
 @host("token.empty")
 public func token_empty() -> usize;

@@ -10,6 +10,7 @@
 use std::fmt;
 
 use seal_error_codes as codes;
+use seal_span::Span;
 
 use crate::capability::Capability;
 use crate::handle::HandleError;
@@ -66,6 +67,13 @@ pub enum HostError {
         /// The operation.
         op: &'static str,
     },
+    /// The parser rejected the tokens the operation was given.
+    Parse {
+        /// Where the parser stopped.
+        span: Span,
+        /// The parser's message for the first failure.
+        message: String,
+    },
 }
 
 impl HostError {
@@ -81,6 +89,7 @@ impl HostError {
     pub fn code(&self) -> codes::ErrorCode {
         match self {
             Self::Stale { .. } => codes::E2327,
+            Self::Parse { .. } => codes::E2312,
             Self::Denied { .. } => codes::E2351,
             Self::UnknownOperation { .. }
             | Self::WrongArity { .. }
@@ -100,6 +109,7 @@ impl HostError {
             | Self::Invalid { op, .. }
             | Self::Denied { op, .. }
             | Self::Unsupported { op } => op,
+            Self::Parse { .. } => "parse.fragment",
         }
     }
 }
@@ -140,6 +150,9 @@ impl fmt::Display for HostError {
             ),
             Self::Unsupported { op } => {
                 write!(formatter, "`{op}` is not supported in this build")
+            }
+            Self::Parse { message, .. } => {
+                write!(formatter, "the tokens do not parse: {message}")
             }
         }
     }

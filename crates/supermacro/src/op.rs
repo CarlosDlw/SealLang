@@ -71,6 +71,12 @@ impl OpSpec {
 /// and each one adds entries here instead of adding a second dispatch path.
 pub const OPERATIONS: &[OpSpec] = &[
     OpSpec {
+        name: "parse.fragment",
+        args: &[ArgKind::Usize, ArgKind::Stream],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
         name: "span.column",
         args: &[ArgKind::Span],
         ret: ArgKind::Usize,

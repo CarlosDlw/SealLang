@@ -8,6 +8,7 @@ mod budget;
 mod invoke;
 mod kernel;
 mod parity;
+mod parse;
 mod spans;
 mod support;
 mod tokens;
