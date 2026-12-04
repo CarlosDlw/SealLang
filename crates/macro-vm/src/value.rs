@@ -291,7 +291,7 @@ pub enum PathError {
 }
 
 /// Returns a name for the shape of `value`, for diagnostics and traces.
-pub fn shape_of(value: &ConstValue) -> &'static str {
+pub(crate) fn shape_of(value: &ConstValue) -> &'static str {
     match value {
         ConstValue::Int { .. } => "an integer",
         ConstValue::Float { .. } => "a float",
