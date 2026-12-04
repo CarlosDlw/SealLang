@@ -4,6 +4,7 @@
 //! it owns, the token operations, the span operations, and the agreement between
 //! the standard library's declarations and the compiler's table.
 
+mod budget;
 mod kernel;
 mod parity;
 mod spans;

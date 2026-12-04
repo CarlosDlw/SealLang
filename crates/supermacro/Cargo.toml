@@ -11,6 +11,7 @@ seal-diagnostics.workspace = true
 seal-error-codes.workspace = true
 seal-expand.workspace = true
 seal-hash.workspace = true
+seal-interp.workspace = true
 seal-lexer.workspace = true
 seal-mir.workspace = true
 seal-span.workspace = true

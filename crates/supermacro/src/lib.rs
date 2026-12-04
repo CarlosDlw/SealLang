@@ -16,6 +16,8 @@
 //!   invocation uses.
 //! - [`capability`] is the authority vocabulary, and the grant set a macro's
 //!   declaration produces.
+//! - [`budget`] is what one invocation chain may spend, shared by nested calls
+//!   instead of granted per level.
 //!
 //! Values that cross are integers, booleans, text, and handles. No Rust type, no
 //! address, and no borrow reaches a macro, which is what makes the boundary
@@ -34,6 +36,7 @@
 
 #![warn(missing_docs)]
 
+pub mod budget;
 pub mod capability;
 pub mod def;
 pub mod error;
@@ -48,6 +51,7 @@ mod tests;
 
 use seal_span::Span;
 
+pub use budget::{BudgetExhausted, BudgetKind, BudgetLimits, ChainBudget};
 pub use capability::{Capability, Grants};
 pub use def::{Form, MacroDef, MacroDefId, MacroTable, Mode};
 pub use error::HostError;

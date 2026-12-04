@@ -1,0 +1,276 @@
+//! The budget one invocation chain may spend.
+//!
+//! A macro runs inside the compiler, so every resource it touches needs a bound
+//! that belongs to the *chain* rather than to a single invocation: a macro that
+//! calls another macro must not get a fresh allowance at every level, or a
+//! recursive shape with a changing input would terminate only by exhausting the
+//! machine. One [`ChainBudget`] is therefore created where a chain starts and
+//! passed down by reference.
+//!
+//! Steps come from the shared core's [`StepCounter`] — the same counter
+//! constant evaluation uses — so both engines charge by the same rule even
+//! though they loop over different units. The remaining counters are written
+//! here, and each one saturates: a budget that has reached its limit keeps
+//! refusing instead of wrapping back to zero.
+
+use seal_interp::StepCounter;
+
+/// The resource a charge was refused for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BudgetKind {
+    /// Executed steps.
+    Steps,
+    /// Tokens a macro emitted.
+    EmittedTokens,
+    /// Host operations dispatched.
+    HostCalls,
+    /// Bytes a macro made the compiler hold.
+    HeapBytes,
+    /// Open invocations in this chain.
+    Depth,
+    /// Invocations in this chain, nested ones included.
+    Expansions,
+}
+
+impl BudgetKind {
+    /// Returns the operation's name in trace output.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Steps => "steps",
+            Self::EmittedTokens => "emitted tokens",
+            Self::HostCalls => "host calls",
+            Self::HeapBytes => "heap bytes",
+            Self::Depth => "expansion depth",
+            Self::Expansions => "expansions",
+        }
+    }
+}
+
+/// The bounds of one chain.
+///
+/// The values are the design's: a million emitted tokens, a chain of 128
+/// invocations, and ten million steps, which is the same step limit constant
+/// evaluation uses. A caller that needs different bounds builds them, because a
+/// budget is a value and never a global.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BudgetLimits {
+    /// Maximum number of executed steps.
+    pub steps: u64,
+    /// Maximum number of tokens emitted by the chain.
+    pub emitted_tokens: u64,
+    /// Maximum number of host operations dispatched.
+    pub host_calls: u64,
+    /// Maximum number of bytes the chain makes the compiler hold.
+    pub heap_bytes: u64,
+    /// Maximum number of open invocations.
+    pub depth: u32,
+    /// Maximum number of invocations in the chain.
+    pub expansions: u32,
+}
+
+impl Default for BudgetLimits {
+    fn default() -> Self {
+        Self {
+            steps: 10_000_000,
+            emitted_tokens: 1_000_000,
+            host_calls: 1_000_000,
+            heap_bytes: 64 * 1024 * 1024,
+            depth: 128,
+            expansions: 10_000,
+        }
+    }
+}
+
+/// A charge that exceeded one of the chain's bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BudgetExhausted {
+    /// The resource that ran out.
+    pub kind: BudgetKind,
+    /// The bound it ran out of.
+    pub limit: u64,
+}
+
+/// One chain's allowance and its spending.
+#[derive(Clone, Debug)]
+pub struct ChainBudget {
+    limits: BudgetLimits,
+    steps: StepCounter,
+    emitted_tokens: u64,
+    host_calls: u64,
+    heap_bytes: u64,
+    depth: u32,
+    expansions: u32,
+    refused: Option<BudgetKind>,
+}
+
+impl ChainBudget {
+    /// Creates a budget with `limits` and nothing spent.
+    pub fn new(limits: BudgetLimits) -> Self {
+        Self {
+            limits,
+            steps: StepCounter::new(limits.steps),
+            emitted_tokens: 0,
+            host_calls: 0,
+            heap_bytes: 0,
+            depth: 0,
+            expansions: 0,
+            refused: None,
+        }
+    }
+
+    /// Returns the bounds this budget enforces.
+    pub const fn limits(&self) -> BudgetLimits {
+        self.limits
+    }
+
+    /// Returns the kind that was refused first, if any.
+    ///
+    /// The first refusal is remembered so a caller can report one diagnostic per
+    /// chain instead of one per level: a body that ran out of steps runs out at
+    /// every level above it too, and repeating that is noise.
+    pub const fn refused(&self) -> Option<BudgetKind> {
+        self.refused
+    }
+
+    /// Charges one executed step.
+    pub fn charge_step(&mut self) -> Result<(), BudgetExhausted> {
+        if let Some(refused) = self.already_refused(BudgetKind::Steps) {
+            return Err(refused);
+        }
+        if !self.steps.charge() {
+            return Err(self.refuse(BudgetKind::Steps));
+        }
+        Ok(())
+    }
+
+    /// Charges `count` emitted tokens.
+    pub fn charge_tokens(&mut self, count: u64) -> Result<(), BudgetExhausted> {
+        if let Some(refused) = self.already_refused(BudgetKind::EmittedTokens) {
+            return Err(refused);
+        }
+        self.emitted_tokens = self.emitted_tokens.saturating_add(count);
+        if self.emitted_tokens > self.limits.emitted_tokens {
+            return Err(self.refuse(BudgetKind::EmittedTokens));
+        }
+        Ok(())
+    }
+
+    /// Charges one dispatched host operation.
+    pub fn charge_host_call(&mut self) -> Result<(), BudgetExhausted> {
+        if let Some(refused) = self.already_refused(BudgetKind::HostCalls) {
+            return Err(refused);
+        }
+        self.host_calls = self.host_calls.saturating_add(1);
+        if self.host_calls > self.limits.host_calls {
+            return Err(self.refuse(BudgetKind::HostCalls));
+        }
+        Ok(())
+    }
+
+    /// Charges `bytes` of heap the chain keeps alive.
+    ///
+    /// The charge is cumulative rather than peak: a macro that allocates a
+    /// hundred streams of a megabyte each has spent a hundred megabytes of the
+    /// compiler's memory even if it dropped every one of them.
+    pub fn charge_heap(&mut self, bytes: u64) -> Result<(), BudgetExhausted> {
+        if let Some(refused) = self.already_refused(BudgetKind::HeapBytes) {
+            return Err(refused);
+        }
+        self.heap_bytes = self.heap_bytes.saturating_add(bytes);
+        if self.heap_bytes > self.limits.heap_bytes {
+            return Err(self.refuse(BudgetKind::HeapBytes));
+        }
+        Ok(())
+    }
+
+    /// Opens one invocation, charging it against depth and expansions.
+    ///
+    /// The two counters are separate because they answer different questions:
+    /// depth bounds the stack a nested chain may build, expansions bound the
+    /// total work a wide chain may do.
+    pub fn enter(&mut self) -> Result<(), BudgetExhausted> {
+        if let Some(refused) = self.already_refused(BudgetKind::Depth) {
+            return Err(refused);
+        }
+        if self.depth >= self.limits.depth {
+            return Err(self.refuse(BudgetKind::Depth));
+        }
+        if self.expansions >= self.limits.expansions {
+            return Err(self.refuse(BudgetKind::Expansions));
+        }
+        self.depth += 1;
+        self.expansions = self.expansions.saturating_add(1);
+        Ok(())
+    }
+
+    /// Closes the invocation [`ChainBudget::enter`] opened.
+    pub fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Returns how many steps the chain has spent.
+    pub const fn steps_used(&self) -> u64 {
+        self.steps.used()
+    }
+
+    /// Returns how many tokens the chain has emitted.
+    pub const fn tokens_emitted(&self) -> u64 {
+        self.emitted_tokens
+    }
+
+    /// Returns how many host operations the chain has dispatched.
+    pub const fn host_calls(&self) -> u64 {
+        self.host_calls
+    }
+
+    /// Returns how many bytes the chain has charged.
+    pub const fn heap_charged(&self) -> u64 {
+        self.heap_bytes
+    }
+
+    /// Returns how many invocations are open.
+    pub const fn depth(&self) -> u32 {
+        self.depth
+    }
+
+    /// Returns how many invocations the chain has run.
+    pub const fn expansions(&self) -> u32 {
+        self.expansions
+    }
+
+    /// Returns the refusal a charge of `kind` must answer with, if any.
+    ///
+    /// A chain that was refused once stays refused, and it answers with the kind
+    /// that was refused first: the caller reports one diagnostic per chain, and a
+    /// body that ran out of steps runs out at every level above it too.
+    fn already_refused(&self, kind: BudgetKind) -> Option<BudgetExhausted> {
+        if let Some(refused) = self.refused {
+            return Some(self.exhausted_error(refused));
+        }
+        let exceeded = match kind {
+            BudgetKind::Steps => self.steps.is_exhausted(),
+            BudgetKind::EmittedTokens => self.emitted_tokens > self.limits.emitted_tokens,
+            BudgetKind::HostCalls => self.host_calls > self.limits.host_calls,
+            BudgetKind::HeapBytes => self.heap_bytes > self.limits.heap_bytes,
+            BudgetKind::Depth | BudgetKind::Expansions => false,
+        };
+        exceeded.then(|| self.exhausted_error(kind))
+    }
+
+    fn refuse(&mut self, kind: BudgetKind) -> BudgetExhausted {
+        self.refused.get_or_insert(kind);
+        self.exhausted_error(kind)
+    }
+
+    fn exhausted_error(&self, kind: BudgetKind) -> BudgetExhausted {
+        let limit = match kind {
+            BudgetKind::Steps => self.limits.steps,
+            BudgetKind::EmittedTokens => self.limits.emitted_tokens,
+            BudgetKind::HostCalls => self.limits.host_calls,
+            BudgetKind::HeapBytes => self.limits.heap_bytes,
+            BudgetKind::Depth => u64::from(self.limits.depth),
+            BudgetKind::Expansions => u64::from(self.limits.expansions),
+        };
+        BudgetExhausted { kind, limit }
+    }
+}
