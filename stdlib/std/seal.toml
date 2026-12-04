@@ -25,4 +25,7 @@ expose = [
   "supermacro::invocation",
   "supermacro::expansion",
   "supermacro::outcome",
+  "supermacro::token",
+  "supermacro::cursor",
+  "supermacro::parse",
 ]

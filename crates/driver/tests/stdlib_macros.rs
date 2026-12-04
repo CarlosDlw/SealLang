@@ -346,7 +346,7 @@ mod stdlib {
 mod supermacro {
     use std::process::Command;
 
-    use super::SourceFile;
+    use super::{SourceFile, reject};
 
     /// Builds `source` and returns the exit status of the program it produces.
     fn runs(name: &str, source: &str) -> i32 {
@@ -394,5 +394,70 @@ func main() -> i32 {
 }
 ";
         assert_eq!(runs("supermacro-stdlib-helpers", source), 42);
+    }
+
+    #[test]
+    fn a_macro_body_parses_with_the_compiler_grammar() {
+        // `parse_expr` reaches the kernel through `Cursor::parse`; the helper
+        // markers are what make the host call legal outside the definition's
+        // own file.
+        let source = "\
+use std::supermacro::{parse_expr, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func first(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let parsed = parse_expr(&cursor);
+  let _count = parsed.consumed();
+  Outcome::Ok(Expansion::of(input))
+}
+
+func main() -> i32 {
+  first!(40 + 2) as i32
+}
+";
+        assert_eq!(runs("supermacro-cursor", source), 42);
+    }
+
+    #[test]
+    fn a_parse_failure_is_e2312_at_the_invocation() {
+        let source = "\
+use std::supermacro::{parse_expr, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func first(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let _parsed = parse_expr(&cursor);
+  Outcome::Ok(Expansion::of(input))
+}
+
+func main() -> i32 {
+  first!(40 +) as i32
+}
+";
+        reject(
+            "supermacro-cursor-reject",
+            source,
+            "E2312",
+            "does not parse",
+        );
+    }
+
+    #[test]
+    fn a_macro_helper_outside_a_macro_body_is_e2308() {
+        let source = "\
+use std::supermacro::Cursor;
+
+func main() -> i32 {
+  let cursor = Cursor::from_handle(0);
+  if cursor.is_eof() { 0 } else { 1 }
+}
+";
+        reject(
+            "supermacro-helper-reject",
+            source,
+            "E2308",
+            "only callable from a macro body",
+        );
     }
 }

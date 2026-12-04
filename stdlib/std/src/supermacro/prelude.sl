@@ -22,6 +22,7 @@
 
 module supermacro::prelude;
 
+public use supermacro::cursor::Cursor;
 public use supermacro::expansion::Expansion;
 public use supermacro::invocation::Invocation;
 public use supermacro::mode::Expr;
@@ -34,7 +35,19 @@ public use supermacro::outcome::Outcome;
 public use supermacro::outcome::failed;
 public use supermacro::outcome::ok;
 public use supermacro::outcome::partial;
+public use supermacro::parse::Parsed;
+public use supermacro::parse::parse_block;
+public use supermacro::parse::parse_expr;
+public use supermacro::parse::parse_ident;
+public use supermacro::parse::parse_item;
+public use supermacro::parse::parse_literal;
+public use supermacro::parse::parse_pat;
+public use supermacro::parse::parse_path;
+public use supermacro::parse::parse_stmt;
+public use supermacro::parse::parse_tt;
+public use supermacro::parse::parse_ty;
 public use supermacro::stream::TokenStream;
+public use supermacro::token::Token;
 public use supermacro::raw::cursor_new;
 public use supermacro::raw::cursor_is_eof;
 public use supermacro::raw::cursor_peek;

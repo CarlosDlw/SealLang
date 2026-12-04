@@ -1,0 +1,142 @@
+//! A position over a stream of tokens.
+//!
+//! A cursor is the input side of parsing. It never copies the tokens: the kernel
+//! owns them and the cursor remembers where it stands, so a mark and a reset are
+//! cheap and a group is entered without flattening its delimiters. The surface
+//! hides the handle, but the operations are the kernel's, which is what keeps a
+//! macro from reading a token the compiler did not give it.
+//!
+//! Every method that reaches the kernel carries `@macro_helper`: it is callable
+//! only from a macro body or from another helper, so a host operation always has
+//! an invocation to dispatch into. A failed `expect` or `delimited` reports the
+//! parser's failure (`E2312`) at the token that did not match. A failed `parse`
+//! leaves the position where it was, so a probe can be attempted and backtracked
+//! from.
+
+module supermacro::cursor;
+
+use core::option::Option;
+use supermacro::raw::cursor_advance;
+use supermacro::raw::cursor_bump;
+use supermacro::raw::cursor_delimited;
+use supermacro::raw::cursor_eat;
+use supermacro::raw::cursor_expect;
+use supermacro::raw::cursor_is_eof;
+use supermacro::raw::cursor_mark;
+use supermacro::raw::cursor_new;
+use supermacro::raw::cursor_peek;
+use supermacro::raw::cursor_reset;
+use supermacro::raw::cursor_rest;
+use supermacro::raw::cursor_span;
+use supermacro::raw::parse_cursor;
+use supermacro::stream::TokenStream;
+use supermacro::token::Token;
+
+/// A position over one stream's tokens.
+public struct Cursor {
+  handle: usize,
+}
+
+// A cursor is a handle, so copying one copies the number, not the stream.
+impl Copy for Cursor {}
+
+impl Cursor {
+  /// Opens a cursor before the first token of `stream`.
+  @macro_helper
+  public func new(stream: TokenStream) -> Cursor {
+    Cursor { handle: cursor_new(stream.handle()) }
+  }
+
+  /// Wraps the handle a kernel operation returned.
+  public func from_handle(handle: usize) -> Cursor {
+    Cursor { handle: handle }
+  }
+
+  /// Returns the handle the cursor is known by.
+  public func handle(self: *Cursor) -> usize {
+    (*self).handle
+  }
+
+  /// Returns whether the cursor passed every token.
+  @macro_helper
+  public func is_eof(self: *Cursor) -> bool {
+    cursor_is_eof((*self).handle)
+  }
+
+  /// Returns the token at the cursor without moving it.
+  @macro_helper
+  public func peek(self: *Cursor) -> Option<Token> {
+    if cursor_is_eof((*self).handle) {
+      Option::None
+    } else {
+      Option::Some(Token::from_handle(cursor_peek((*self).handle)))
+    }
+  }
+
+  /// Returns the token at the cursor and moves past it.
+  @macro_helper
+  public func bump(self: *Cursor) -> Option<Token> {
+    if cursor_is_eof((*self).handle) {
+      Option::None
+    } else {
+      Option::Some(Token::from_handle(cursor_bump((*self).handle)))
+    }
+  }
+
+  /// Moves past the current token when it has the given kind tag.
+  @macro_helper
+  public func eat(self: *Cursor, kind: usize) -> bool {
+    cursor_eat((*self).handle, kind)
+  }
+
+  /// Returns the current token and moves past it, or reports the mismatch.
+  @macro_helper
+  public func expect(self: *Cursor, kind: usize) -> Token {
+    Token::from_handle(cursor_expect((*self).handle, kind))
+  }
+
+  /// Returns the position the cursor can return to.
+  @macro_helper
+  public func mark(self: *Cursor) -> usize {
+    cursor_mark((*self).handle)
+  }
+
+  /// Returns the cursor to a mark.
+  @macro_helper
+  public func reset(self: *Cursor, mark: usize) {
+    let _position = cursor_reset((*self).handle, mark);
+  }
+
+  /// Moves the cursor forward by a number of top-level tokens.
+  @macro_helper
+  public func advance(self: *Cursor, count: usize) {
+    let _position = cursor_advance((*self).handle, count);
+  }
+
+  /// Returns a span handle covering the tokens the cursor passed.
+  @macro_helper
+  public func span(self: *Cursor) -> usize {
+    cursor_span((*self).handle)
+  }
+
+  /// Enters the delimited group at the cursor and returns a cursor over its content.
+  @macro_helper
+  public func delimited(self: *Cursor) -> Cursor {
+    Cursor { handle: cursor_delimited((*self).handle) }
+  }
+
+  /// Returns the tokens the cursor has not passed.
+  @macro_helper
+  public func rest(self: *Cursor) -> TokenStream {
+    TokenStream::from_handle(cursor_rest((*self).handle))
+  }
+
+  /// Parses the remaining tokens as one construct and advances past it.
+  ///
+  /// The kind is the `parse.fragment` kind, and the result is how many tokens the
+  /// construct used. Tokens after it are left for the caller.
+  @macro_helper
+  public func parse(self: *Cursor, kind: usize) -> usize {
+    parse_cursor((*self).handle, kind)
+  }
+}
