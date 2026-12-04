@@ -353,6 +353,78 @@ fn an_associated_constant_read_gets_the_declared_type() {
 }
 
 #[test]
+fn a_host_operation_declared_by_another_package_has_a_signature() {
+    // A `@host` declaration has no body, so its signature comes from the
+    // declaration alone; a body that calls it must find that signature even
+    // though the declaration lives in another package.
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let core = open(
+        &mut host,
+        "/ws/core.sl",
+        "@host(\"token.len\")\npublic func token_len(stream: usize) -> usize;\n",
+    );
+    let main = open(
+        &mut host,
+        "/ws/main.sl",
+        "use core::token_len;\n\nfunc main() {\n  let length = token_len(3);\n  let _ = length;\n}\n",
+    );
+    host.set_project(Project {
+        packages: vec![
+            Package {
+                name: "core".to_owned(),
+                edition: Edition::CURRENT,
+                files: vec![PackageFile {
+                    file: core,
+                    primary: true,
+                }],
+                exposed: vec![Vec::new()],
+                dependencies: Vec::new(),
+                cfg: Default::default(),
+                prelude: None,
+                stdlib: true,
+            },
+            Package {
+                name: "main".to_owned(),
+                edition: Edition::CURRENT,
+                files: vec![PackageFile {
+                    file: main,
+                    primary: true,
+                }],
+                exposed: vec![Vec::new()],
+                dependencies: vec![seal_ide::Dependency {
+                    alias: "core".to_owned(),
+                    package: 0,
+                }],
+                cfg: Default::default(),
+                prelude: None,
+                stdlib: false,
+            },
+        ],
+        primary: 1,
+    })
+    .expect("the project is valid");
+
+    let result = host
+        .snapshot()
+        .inlay_hints(main, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the file has text");
+    assert!(result.complete);
+    assert!(has(&result.hints, InlayHintCategory::Type, ": usize"));
+}
+
+#[test]
+fn a_call_to_a_rejected_host_declaration_still_has_a_signature() {
+    // The declaration is rejected because a package cannot add to the operation
+    // set, but the call in the macro body still resolves to it. The rejection is
+    // the diagnostic; the call must not also fail an internal invariant.
+    let result = hints(
+        "type Invocation = usize;\nstruct Expr { length: usize }\nenum Outcome<T> { Ok(T) }\n\n@host(\"token.len\")\nfunc token_len(stream: usize) -> usize;\n\n@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {\n  let length = token_len(3);\n  let _ = input;\n  Outcome::Ok(Expr { length: length })\n}\n",
+    );
+    assert!(result.complete, "a complete package is marked complete");
+}
+
+#[test]
 fn an_empty_file_has_no_result() {
     let (host, file) = host("");
     let result = host

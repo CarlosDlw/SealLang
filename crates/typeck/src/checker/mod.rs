@@ -286,24 +286,56 @@ impl<'a> Checker<'a> {
         // declaration alone. Callers must still see the declared types: a macro
         // body calls these the way it calls any other function, and the boundary
         // converts arguments by exactly these types.
-        for function in self.hir.host_functions().to_vec() {
-            let Some(declaration) = self.hir.host_function(function).cloned() else {
+        //
+        // The loop walks every host definition, not only the registered ones. A
+        // declaration the front end rejected has no record, and the reason is
+        // already reported; its signature is the error signature so a call to it
+        // cascades no further instead of failing an invariant that only holds for
+        // accepted declarations.
+        let hosts: Vec<seal_def::DefId> = self
+            .hir
+            .definitions()
+            .iter_enumerated()
+            .filter(|(_, definition)| definition.kind == seal_def::DefKind::HostFunction)
+            .map(|(id, _)| id)
+            .collect();
+        for function in hosts {
+            if self.results.signature(function).is_some() {
                 continue;
-            };
-            self.env = self.hir.param_env(function);
-            let span = self.hir.definitions().get(function).span;
-            let ret = match declaration.ret {
-                Some(ty) => {
-                    let ty = self.normalize(ty);
-                    self.storage_ty(ty, span, "return type")
-                }
-                None => self.unit(),
-            };
-            let mut params = Vec::with_capacity(declaration.params.len());
-            for ty in &declaration.params {
-                let ty = self.normalize(*ty);
-                params.push(self.storage_ty(ty, span, "parameter"));
             }
+            let span = self.hir.definitions().get(function).span;
+            let declaration = self.hir.host_function(function).cloned();
+            let (params, ret) = match declaration {
+                Some(declaration) => {
+                    self.env = self.hir.param_env(function);
+                    let ret = match declaration.ret {
+                        Some(ty) => {
+                            let ty = self.normalize(ty);
+                            self.storage_ty(ty, span, "return type")
+                        }
+                        None => self.unit(),
+                    };
+                    let mut params = Vec::with_capacity(declaration.params.len());
+                    for ty in &declaration.params {
+                        let ty = self.normalize(*ty);
+                        params.push(self.storage_ty(ty, span, "parameter"));
+                    }
+                    (params, ret)
+                }
+                None => {
+                    let arity = self
+                        .hir
+                        .definitions()
+                        .iter_enumerated()
+                        .filter(|(_, definition)| {
+                            definition.kind == seal_def::DefKind::Param
+                                && definition.parent == Some(function)
+                        })
+                        .count();
+                    let error = self.error_ty();
+                    (vec![error; arity], error)
+                }
+            };
             self.results.insert_signature(
                 function,
                 Signature {
