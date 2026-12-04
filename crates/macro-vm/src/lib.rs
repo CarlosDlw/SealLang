@@ -17,11 +17,13 @@
 
 #![warn(missing_docs)]
 
+mod frame;
 mod resolve;
 mod value;
 
 #[cfg(test)]
 mod tests;
 
+pub use frame::{Frame, FrameError};
 pub use resolve::{IndexLookup, resolve};
 pub use value::{Path, PathError, Place, ProjectionStep};
