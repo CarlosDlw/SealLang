@@ -2164,6 +2164,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "seal-macro-vm"
+version = "0.1.0"
+dependencies = [
+ "seal-def",
+ "seal-diagnostics",
+ "seal-index",
+ "seal-interp",
+ "seal-mir",
+ "seal-span",
+ "seal-supermacro",
+ "seal-ty",
+]
+
+[[package]]
 name = "seal-macros"
 version = "0.1.0"
 dependencies = [
@@ -2441,6 +2455,7 @@ dependencies = [
  "seal-error-codes",
  "seal-expand",
  "seal-hash",
+ "seal-interp",
  "seal-lexer",
  "seal-mir",
  "seal-parser",
