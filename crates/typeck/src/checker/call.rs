@@ -82,6 +82,9 @@ impl Checker<'_> {
         if self.hir.is_host_function(function) {
             self.check_host_call(function, span);
         }
+        if self.hir.is_macro_helper(function) {
+            self.check_macro_helper_call(function, span);
+        }
 
         if self.hir.definitions().kind(function) != DefKind::TraitMethod {
             let is_unsafe = self
@@ -211,7 +214,7 @@ impl Checker<'_> {
     /// reported where it is written instead of failing at run time.
     fn check_host_call(&mut self, function: DefId, span: Span) {
         let owner = self.body().owner;
-        if self.hir.supermacro_spec(owner).is_some() {
+        if self.hir.supermacro_spec(owner).is_some() || self.hir.is_macro_helper(owner) {
             return;
         }
         let name = self.hir.definitions().name(function);
@@ -226,6 +229,30 @@ impl Checker<'_> {
             format!("the host operation `{op}` is only callable from a macro body"),
         )
         .help("call it from a `@supermacro` function, or use the standard library helper that wraps it")
+        .emit();
+    }
+
+    /// Rejects a macro helper called from an ordinary body.
+    ///
+    /// A helper exists to wrap host operations for macro authors. Calling it
+    /// outside a macro body would have no invocation to dispatch into, so the
+    /// call is reported where it is written; another helper is allowed because
+    /// its own callers are checked the same way.
+    pub(super) fn check_macro_helper_call(&mut self, function: DefId, span: Span) {
+        let owner = self.body().owner;
+        if self.hir.supermacro_spec(owner).is_some() || self.hir.is_macro_helper(owner) {
+            return;
+        }
+        let name = self.hir.definitions().name(function);
+        self.error(
+            codes::E2308,
+            span,
+            format!(
+                "the macro helper `{}` is only callable from a macro body",
+                self.interner.resolve(name)
+            ),
+        )
+        .help("call it from a `@supermacro` function, or mark the caller `@macro_helper`")
         .emit();
     }
 

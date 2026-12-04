@@ -72,7 +72,7 @@ fn the_builtin_table_is_unique_and_every_entry_has_a_target() {
 
 #[test]
 fn the_builtin_table_contains_the_declaration_attributes() {
-    assert_eq!(BUILTIN_ATTRIBUTES.len(), 8);
+    assert_eq!(BUILTIN_ATTRIBUTES.len(), 9);
     let spec = lookup("test").expect("test is registered");
     assert_eq!(spec.name, "test");
     assert_eq!(spec.targets, [AttributeTarget::FreeFunction]);

@@ -213,6 +213,11 @@ pub enum FaultKind {
         /// The capability it needs.
         capability: String,
     },
+    /// The parser rejected the tokens a macro operation was given.
+    ParseFailure {
+        /// The parser's message for the first failure.
+        message: String,
+    },
     /// A trait object names no implementation for the method it was called with.
     VtableMismatch {
         /// The trait method that could not be selected.
@@ -245,6 +250,7 @@ impl FaultKind {
             Self::StaleHandle { .. } => codes::E2327,
             Self::HostBoundary { .. } => codes::E2328,
             Self::CapabilityDenied { .. } => codes::E2351,
+            Self::ParseFailure { .. } => codes::E2312,
             _ => codes::E2329,
         }
     }
@@ -311,6 +317,9 @@ impl fmt::Display for FaultKind {
                 formatter,
                 "`{operation}` used a handle that is no longer live"
             ),
+            Self::ParseFailure { message } => {
+                write!(formatter, "the macro input does not parse: {message}")
+            }
             Self::HostBoundary { operation, detail } => {
                 write!(formatter, "`{operation}` was refused: {detail}")
             }

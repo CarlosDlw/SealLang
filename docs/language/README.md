@@ -20,7 +20,7 @@ wins and the guide is corrected.
 |---------|--------|
 | [`overview.md`](overview.md) | Philosophy, goals, design principles, safe-code guarantees, accepted trade-offs, and the rules for extending the language |
 | [`editions.md`](editions.md) | Package-scoped editions, `deprecated(...)` placement, use-site warnings, lint control, API/docs metadata, and removal policy |
-| [`attributes.md`](attributes.md) | Compiler-owned declaration attributes: `@test`, `@bench`, `@cfg`, `@deprecated`, and `@track_caller`, their targets and argument rules, legacy aliases, diagnostics, and the expansion point reserved for `@derive` |
+| [`attributes.md`](attributes.md) | Compiler-owned declaration attributes: `@test`, `@bench`, `@cfg`, `@deprecated`, `@track_caller`, and `@macro_helper`, their targets and argument rules, legacy aliases, diagnostics, and the expansion point reserved for `@derive` |
 | [`copy.md`](copy.md) | Opt-in `Copy` for structs, enums, and unions, generic bounds, fields and variants, `Drop`, references, patterns, loops, statics, and diagnostics |
 | [`unions.md`](unions.md) | Untagged unions: declaration and field rules, offset-zero layout, active-field analysis, safe and `unsafe` access, writes, moves, borrows, patterns, `Copy`/`Drop`, constants and statics, FFI, and diagnostics |
 | [`raw-pointers.md`](raw-pointers.md) | `*raw T` and `*raw mut T`, casts, arithmetic, thin and fat pointees, generic `?Sized` pointees, owned views, `NonNull`, `unsafe`, constants, provenance, diagnostics, and patterns |

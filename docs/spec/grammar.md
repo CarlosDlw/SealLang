@@ -586,6 +586,7 @@ Attributes may appear in the prefix of an item, module declaration, import,
 field, variant, trait method, impl method, or extern member; they are kept in
 source order and documentation comments must precede the prefix. `@test`,
 `@bench`, `@cfg(...)`, `@deprecated(...)`, `@track_caller`, `@supermacro(...)`,
+`@macro_helper`,
 `@host("...")`, and `@derive(...)` are the built-in attributes. `@test`,
 `@bench`, and `@track_caller` are word-only; `@cfg` takes one condition;
 `@deprecated` takes the named string entries `since`, `note`, and `replacement`;

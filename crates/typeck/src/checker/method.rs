@@ -1183,6 +1183,11 @@ impl Checker<'_> {
         if let Some(def) = visibility_def {
             let _ = self.require_item_visible(def, span);
         }
+        if let UserMethod::Concrete { function, .. } = &target {
+            if self.hir.is_macro_helper(*function) {
+                self.check_macro_helper_call(*function, span);
+            }
+        }
         let is_unsafe = match &target {
             UserMethod::Concrete { function, .. } => self
                 .signature(*function)

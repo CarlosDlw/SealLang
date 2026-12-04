@@ -302,8 +302,9 @@ impl Collector<'_> {
             // A macro definition is compile-time code: the macro runtime
             // interprets its body when a call expands, so it is not part of the
             // program and no `@host` operation inside it can reach code
-            // generation.
-            if self.hir.is_supermacro(body.owner) {
+            // generation. A macro helper is the same kind of code: it is only
+            // reachable from a macro body, so it never runs in the program.
+            if self.hir.is_supermacro(body.owner) || self.hir.is_macro_helper(body.owner) {
                 continue;
             }
             let owner = body.owner;

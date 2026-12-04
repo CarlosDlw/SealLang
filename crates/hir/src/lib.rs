@@ -359,6 +359,14 @@ impl Hir {
         self.has_attribute(def, AttributeKind::TrackCaller)
     }
 
+    /// Returns whether `def` may call host operations as a macro helper.
+    ///
+    /// A macro helper is reachable only from a macro body or from another
+    /// helper, so its host calls always have an invocation to dispatch into.
+    pub fn is_macro_helper(&self, def: DefId) -> bool {
+        self.has_attribute(def, AttributeKind::MacroHelper)
+    }
+
     /// Returns every package in the compilation.
     pub fn packages(&self) -> &IndexVec<PackageId, module::PackageData> {
         &self.packages

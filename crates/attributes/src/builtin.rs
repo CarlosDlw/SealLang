@@ -60,6 +60,8 @@ const TRACK_CALLER_TARGETS: &[AttributeTarget] =
     &[AttributeTarget::FreeFunction, AttributeTarget::ImplFunction];
 const SUPERMACRO_TARGETS: &[AttributeTarget] = &[AttributeTarget::FreeFunction];
 const HOST_TARGETS: &[AttributeTarget] = &[AttributeTarget::FreeFunction];
+const MACRO_HELPER_TARGETS: &[AttributeTarget] =
+    &[AttributeTarget::FreeFunction, AttributeTarget::ImplFunction];
 const DERIVE_TARGETS: &[AttributeTarget] = &[
     AttributeTarget::Struct,
     AttributeTarget::Union,
@@ -155,6 +157,15 @@ pub static BUILTIN_ATTRIBUTES: &[AttributeSpec] = &[
         lower: lower_host,
     },
     AttributeSpec {
+        name: "macro_helper",
+        targets: MACRO_HELPER_TARGETS,
+        arguments: ArgumentSpec::None,
+        duplicate: DuplicatePolicy::Error,
+        gate: None,
+        phase: AttributePhase::Inert,
+        lower: lower_macro_helper,
+    },
+    AttributeSpec {
         name: "derive",
         targets: DERIVE_TARGETS,
         arguments: ArgumentSpec::Structured(&DERIVE_ARGUMENTS),
@@ -206,6 +217,14 @@ pub fn lower_derive(
     attribute: &AstAttribute,
 ) -> Result<AttributeKind, ArgumentError> {
     collapse(crate::supermacro::parse_derive(context, attribute))
+}
+
+/// Lowers a validated `@macro_helper` attribute.
+pub(crate) fn lower_macro_helper(
+    _context: &crate::LowerContext<'_>,
+    _attribute: &AstAttribute,
+) -> Result<AttributeKind, ArgumentError> {
+    Ok(AttributeKind::MacroHelper)
 }
 
 /// Lowers a validated `@host("namespace.op")` attribute.

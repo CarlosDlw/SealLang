@@ -24,6 +24,9 @@ pub enum AttributeKind {
     Supermacro(SupermacroSpec),
     /// The declaration is a host operation with this stable operation name.
     Host(Symbol),
+    /// The declaration may call host operations and is only callable from a
+    /// macro body or another helper.
+    MacroHelper,
     /// The declaration asks for these derives, in source order.
     Derive(Vec<AttributePath>),
 }

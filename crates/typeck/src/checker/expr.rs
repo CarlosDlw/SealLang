@@ -640,6 +640,22 @@ impl Checker<'_> {
             .emit();
             return self.error_ty();
         }
+        // A macro helper may only be called from a macro body, so a value of it
+        // could be invoked where no invocation exists.
+        if self.hir.is_macro_helper(function) {
+            let name = self.hir.definitions().name(function);
+            self.error(
+                codes::E2308,
+                span,
+                format!(
+                    "the macro helper `{}` cannot be used as a value",
+                    self.interner.resolve(name)
+                ),
+            )
+            .help("call the helper from a `@supermacro` function instead of storing it")
+            .emit();
+            return self.error_ty();
+        }
         // A host operation has no body in the program, so it has no address: it
         // exists only as a call the interpreter dispatches into the host.
         if self.hir.is_host_function(function) {

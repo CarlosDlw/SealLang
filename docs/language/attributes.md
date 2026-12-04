@@ -2,10 +2,12 @@
 
 Status: implemented in the current language version. The built-in registry
 contains `@test`, `@bench`, `@cfg(...)`, `@deprecated(...)`,
-`@track_caller`, `@supermacro(...)`, `@host("...")`, and `@derive(...)`.
-The first five describe run-time and build-time behavior. The last three are
+`@track_caller`, `@supermacro(...)`, `@host("...")`, `@macro_helper`, and
+`@derive(...)`.
+The first five describe run-time and build-time behavior. The next three are
 the macro surface: `@supermacro` declares a compile-time macro, `@host`
-declares a host operation, and `@derive` requests generated implementations.
+declares a host operation, and `@macro_helper` wraps one for macro authors.
+`@derive` requests generated implementations.
 They are parsed, validated, and stored on the declaration; expansion consumes
 them in the macro pipeline.
 
@@ -261,6 +263,30 @@ the members or the named declaration instead.
 
 `@deprecated(...)` and `deprecated(...)` are alternative spellings and cannot be
 combined on one declaration; the combination is `E2122`.
+
+## 6.1. `@macro_helper`
+
+`@macro_helper` marks a function that may call host operations and may only be
+called from a macro body or from another helper. It exists for the standard
+library wrappers such as `Cursor::new` and `parse_expr`: the body needs the
+kernel, but an ordinary program has no invocation to dispatch into.
+
+```seal
+impl Cursor {
+  @macro_helper
+  public func new(stream: TokenStream) -> Cursor {
+    Cursor { handle: cursor_new(stream.handle()) }
+  }
+}
+```
+
+A host call inside a helper is accepted, and the helper itself is not lowered to
+object code: it is compile-time code, like a macro definition. Calling a helper
+from an ordinary body is `E2308`, and taking one as a function pointer is also
+`E2308`. A helper may call another helper, because the same rule applies to the
+outermost caller. The attribute is accepted on a free function and on an
+inherent impl method or associated function, takes no arguments, and appears at
+most once (`E2122`).
 
 ## 7. `@track_caller`
 

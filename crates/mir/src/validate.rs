@@ -1463,7 +1463,9 @@ fn check_rvalue(
             // A host operation is not callable from ordinary code: it exists only
             // while a macro body runs, so a call inside any other body is a
             // declaration that reached a place it does not belong.
-            if hir.is_some_and(|hir| hir.supermacro_spec(body.owner).is_none()) {
+            if hir.is_some_and(|hir| {
+                hir.supermacro_spec(body.owner).is_none() && !hir.is_macro_helper(body.owner)
+            }) {
                 return Err(ValidationError::HostCallOutsideMacro { block });
             }
             for arg in args {
