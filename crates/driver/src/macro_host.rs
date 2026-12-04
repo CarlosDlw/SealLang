@@ -214,6 +214,44 @@ fn definition_fingerprint(
         hasher.write_str(capability.name());
     }
     hasher.write_u32(api);
-    hasher.write_str(&format!("{body:?}"));
+    hasher.write_str(&without_spans(&format!("{body:?}")));
     hasher.finish()
+}
+
+/// Renders `debug` without the source ranges it carries.
+///
+/// A definition's identity is the macro it produces, not where it was written:
+/// adding a comment inside the body moves every span after it, and the macro is
+/// the same macro. Spans render as `lo..hi`, so blanking those ranges is the
+/// whole normalization; every other field of the rendering still distinguishes
+/// two definitions that differ in behaviour.
+fn without_spans(debug: &str) -> String {
+    let bytes = debug.as_bytes();
+    let mut text = String::with_capacity(debug.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if !bytes[index].is_ascii_digit() {
+            text.push(bytes[index] as char);
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        let digits_end = index;
+        if bytes.get(index) == Some(&b'.')
+            && bytes.get(index + 1) == Some(&b'.')
+            && bytes.get(index + 2).is_some_and(u8::is_ascii_digit)
+        {
+            index += 2;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            text.push_str("..");
+            continue;
+        }
+        text.push_str(&debug[start..digits_end]);
+    }
+    text
 }

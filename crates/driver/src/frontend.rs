@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use seal_ast::Ast;
-use seal_hash::{Fingerprint, StableHasher};
+use seal_hash::{Fingerprint, StableHasher, stable_hash_of};
 use seal_hir::{Hir, PackagePlan};
 use seal_lexer::Lexed;
 use seal_query::{Dependency, InputKind, QueryError, QueryKey, QueryKind, QueryOutput};
@@ -213,7 +213,13 @@ where
     let key = QueryKey::new(QueryKind::ModuleItems, name);
     let output = session.queries().query(key.clone(), dependencies, || {
         let (hir, macro_defs, diagnostics) = compute();
-        let fingerprint = declaration_source_fingerprint(session, &hir);
+        // The package's identity is its declarations plus the macros they compile
+        // to: editing a macro body changes what its callers expand to, and a
+        // comment inside one changes neither.
+        let fingerprint = stable_hash_of(&(
+            declaration_source_fingerprint(session, &hir),
+            macro_definition_fingerprints(&macro_defs),
+        ));
         Ok(QueryOutput::new(
             Cached::new(
                 (Arc::new(Mutex::new(hir)), Arc::new(macro_defs)),
@@ -246,6 +252,21 @@ where
     }
 }
 
+/// Returns a fingerprint of every compiled macro definition.
+///
+/// The definitions are ordered by handle, so two runs that compiled the same
+/// macros hash the same bytes. A definition that did not compile contributes
+/// nothing, which is honest: it has no expansion for a caller to observe.
+fn macro_definition_fingerprints(definitions: &seal_supermacro::MacroTable) -> Fingerprint {
+    let mut hasher = StableHasher::new();
+    hasher.write_usize(definitions.len());
+    for (id, definition) in definitions.iter() {
+        hasher.write_u32(id.index());
+        hasher.write_u128(definition.fingerprint.as_u128());
+    }
+    hasher.finish()
+}
+
 /// Returns a fingerprint of every declaration in `hir`, excluding body text.
 ///
 /// Body content is removed from each source file before hashing. The remaining
@@ -254,14 +275,12 @@ where
 /// value and its body spans but not this fingerprint.
 pub(crate) fn declaration_source_fingerprint(session: &Session, hir: &Hir) -> Fingerprint {
     let mut ranges: Vec<(FileId, Range<u32>)> = Vec::new();
+    // Every body is stripped from the text. A macro body is still a declaration
+    // for invalidation (finding F3, PD4), but the part of it that matters is the
+    // macro it compiles to, which [`macro_definition_fingerprints`] hashes: a
+    // comment inside the body changes the text and nothing else, so it must not
+    // reach the callers.
     for body in hir.bodies() {
-        // A macro body is a declaration: changing it changes what every call
-        // expands to, so it stays in the hashed text (finding F3, PD4). An
-        // ordinary body stays stripped, because its content is a body query's
-        // business and not a declaration's.
-        if hir.supermacro_mode(body.owner).is_some() {
-            continue;
-        }
         let span = body.block(body.root).span;
         let Some(snippet) = session.source_map().snippet(span) else {
             continue;
@@ -423,6 +442,115 @@ mod tests {
             first, second,
             "the tokens a call generates are not declarations"
         );
+    }
+
+    /// Lowers one macro source and returns the package fingerprint and the
+    /// compiled definitions.
+    fn macro_package(name: &str, source: &str) -> seal_hash::Fingerprint {
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let file_id = session
+            .add_file(FileName::virtual_name(name), source.to_owned())
+            .expect("source");
+        let file = session.source_map().file(file_id).expect("source file");
+        let tokens = lex(&session, file_id, &file).expect("lex");
+        let ast = parse(&session, file_id, &file, &tokens).expect("parse");
+        let plan = PackagePlan::single(session.interner().intern("main"), file_id);
+        let dependency = ast_dependency(&session, file_id, &file).expect("parse dependency");
+        let lowered = lower_package(
+            &session,
+            "macro-defs",
+            &plan,
+            &[(file_id, Arc::unwrap_or_clone(ast))],
+            [dependency],
+        )
+        .expect("hir");
+        lowered.dependency.fingerprint()
+    }
+
+    /// The types a definition contract names, so a fixture reports nothing else.
+    const MACRO_TYPES: &str = "public struct Outcome<T> { value: T }\n\
+                               public struct Expr { a: u64 }\n\
+                               public struct Invocation { a: u64 }\n";
+
+    #[test]
+    fn a_macro_body_edit_changes_the_package_fingerprint() {
+        let before = format!(
+            "{MACRO_TYPES}@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{\n  let _ = input;\n  1\n}}\n"
+        );
+        let after = before.replace("  1\n}", "  2\n}");
+        let first = macro_package("macro-body.sl", &before);
+        let second = macro_package("macro-body.sl", &after);
+        assert_ne!(
+            first, second,
+            "a macro body edit must reach the callers of the macro"
+        );
+    }
+
+    #[test]
+    fn a_comment_edit_in_a_macro_body_is_ignored() {
+        let before = format!(
+            "{MACRO_TYPES}@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{\n  let _ = input;\n  1\n}}\n"
+        );
+        let after = before.replace("  let _ = input;", "  // a note\n  let _ = input;");
+        let first = macro_package("macro-comment.sl", &before);
+        let second = macro_package("macro-comment.sl", &after);
+        assert_eq!(
+            first, second,
+            "a comment inside a macro body compiles to the same macro"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_definition_is_reused_across_checks() {
+        let source = format!(
+            "{MACRO_TYPES}@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{\n  let _ = input;\n  1\n}}\n"
+        );
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let lower = |text: &str, generation: u32| {
+            let name = FileName::virtual_name("macro-reuse.sl");
+            let file_id = if generation == 1 {
+                session.add_file(name, text.to_owned())
+            } else {
+                session.add_file_distinct(name, text.to_owned())
+            }
+            .expect("source");
+            let file = session.source_map().file(file_id).expect("source file");
+            let tokens = lex(&session, file_id, &file).expect("lex");
+            let ast = parse(&session, file_id, &file, &tokens).expect("parse");
+            let plan = PackagePlan::single(session.interner().intern("main"), file_id);
+            let dependency = ast_dependency(&session, file_id, &file).expect("parse dependency");
+            lower_package(
+                &session,
+                "macro-reuse",
+                &plan,
+                &[(file_id, Arc::unwrap_or_clone(ast))],
+                [dependency],
+            )
+            .expect("hir")
+        };
+        lower(&source, 1);
+        session.queries().reset_stats();
+        let edited = source.replace("  1\n}", "  2\n}");
+        lower(&edited, 2);
+        let stats = session.queries().stats();
+        let definitions = &stats.by_kind[&QueryKind::MacroDef];
+        assert_eq!(
+            definitions.misses, 1,
+            "the edited definition is recompiled: {stats:?}"
+        );
+
+        let second = lower(&edited, 3);
+        let stats = session.queries().stats();
+        let definitions = &stats.by_kind[&QueryKind::MacroDef];
+        assert_eq!(
+            definitions.hits, 1,
+            "an unchanged definition keeps its compiled value: {stats:?}"
+        );
+        drop(second);
     }
 
     #[test]
