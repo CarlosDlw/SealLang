@@ -206,13 +206,10 @@ fn prints_the_printed_tokens() {
 fn prints_a_supermacro_record() {
     let source = Source::new(
         "supermacro-record",
-        "public struct Expansion<M> { stream: usize }\n\
-         public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }\n\
-         public struct Expr { a: u64 }\n\
-         public struct Invocation { stream: usize }\n\n\
+        "use std::supermacro::{Expansion, Expr, Invocation, Outcome};\n\n\
          @supermacro\n\
          func pass(input: Invocation) -> Outcome<Expr> {\n\
-         \x20   Outcome::Ok(Expansion { stream: input.stream })\n\
+         \x20   Outcome::Ok(Expansion::of(input.tokens()))\n\
          }\n\n\
          func main() -> i32 { pass!(7 + 2) as i32 }\n",
     );
@@ -276,13 +273,10 @@ fn prints_the_expand_v1_document() {
 fn the_json_document_records_supermacro_provenance() {
     let source = Source::new(
         "supermacro-json",
-        "public struct Expansion<M> { stream: usize }\n\
-         public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }\n\
-         public struct Expr { a: u64 }\n\
-         public struct Invocation { stream: usize }\n\n\
+        "use std::supermacro::{Expansion, Expr, Invocation, Outcome};\n\n\
          @supermacro\n\
          func pass(input: Invocation) -> Outcome<Expr> {\n\
-         \x20   Outcome::Ok(Expansion { stream: input.stream })\n\
+         \x20   Outcome::Ok(Expansion::of(input.tokens()))\n\
          }\n\n\
          func main() -> i32 { pass!(7) as i32 }\n",
     );

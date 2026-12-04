@@ -438,6 +438,7 @@ impl<'a> Lowering<'a> {
             hir: &self.hir,
             position: invocation_position(expected),
             arguments: &flat,
+            tree: arguments,
             call_span: call.span,
             call_path: call.path.span,
             module: self.current_module,

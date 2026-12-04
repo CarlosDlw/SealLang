@@ -35,10 +35,12 @@ use seal_session::Session;
 use seal_span::Span;
 use seal_supermacro::Origin as HostOrigin;
 use seal_supermacro::{
-    BudgetExhausted, BudgetKind, Capability, ChainBudget, Form, Grants, HostToken, HostValue,
-    Kernel, MacroDef, Position,
+    BudgetExhausted, BudgetKind, Capability, ChainBudget, Form, Grants, HostValue, Kernel,
+    MacroDef, Position,
 };
 use seal_vm::{Limits, Vm};
+
+use crate::macro_input;
 
 /// The local index the invocation's tokens are bound to.
 ///
@@ -250,7 +252,18 @@ fn execute(
         session.interner(),
         grants(definition),
     );
-    let argument = bind_invocation(dcx, hir, definition, request, &mut kernel)?;
+    let argument = {
+        let mut parameter = Parameter {
+            report: Report { session, dcx },
+            hir,
+            mir,
+            definition,
+            request,
+            budget: &mut *budget,
+            kernel: &mut kernel,
+        };
+        parameter.bind()?
+    };
     let vm = Vm::new(
         hir,
         mir,
@@ -283,81 +296,291 @@ fn execute(
     produced
 }
 
-/// Builds the value the definition's parameter receives: the caller's tokens.
+/// One expansion's parameter, which the compiler binds before the body runs.
 ///
-/// The parameter is the invocation's token stream, so its declared type is an
-/// integer the kernel hands out as a handle. A definition whose parameter is not
-/// one is rejected here instead of running with a value that cannot mean
-/// anything.
-fn bind_invocation(
-    dcx: &DiagCtxt,
+/// The parts travel together because every step of the binding needs them: the
+/// surface comes from the standard library, the dispatch runs inside the
+/// definition's unit and its budget, and every failure is a diagnostic about
+/// the call.
+struct Parameter<'a, 'b> {
+    report: Report<'a>,
+    hir: &'a Hir,
+    mir: &'a seal_mir::Mir,
+    definition: &'a MacroDef,
+    request: &'a ExpansionRequest<'a>,
+    budget: &'a mut ChainBudget,
+    kernel: &'a mut Kernel<'b>,
+}
+
+impl Parameter<'_, '_> {
+    /// Builds the value the definition's parameter receives.
+    ///
+    /// A handle parameter receives the invocation's tokens themselves; every
+    /// other parameter receives the value the language's parser built from
+    /// them. A parameter the compiler cannot build is a contract the definition
+    /// cannot keep, so the call is rejected instead of running the body with a
+    /// value that does not mean what its type says.
+    fn bind(&mut self) -> Option<ConstValue> {
+        let Some(parameter) = seal_mir::LocalId::from_u32(INVOCATION_PARAMETER)
+            .and_then(|local| self.definition.body.locals.get(local))
+            .map(|local| local.ty)
+        else {
+            report_contract(
+                self.report.dcx,
+                self.request.call_span,
+                self.definition,
+                "it declares no parameter for the invocation",
+            );
+            return None;
+        };
+        let Some(surface) = macro_input::surface(self.hir, self.report.session.interner()) else {
+            report_contract(
+                self.report.dcx,
+                self.request.call_span,
+                self.definition,
+                "the standard library's macro surface is not part of this compilation",
+            );
+            return None;
+        };
+        match macro_input::binding(self.hir, &surface, parameter) {
+            macro_input::Binding::Stream => {
+                let stream = self.kernel.push_tree(self.request.tree);
+                let Some(word) = stream.as_usize() else {
+                    self.report
+                        .dcx
+                        .bug("a stream the compiler pushed has no handle")
+                };
+                let Some(value) = macro_input::stream_value(self.hir, &surface, parameter, word)
+                else {
+                    self.report.dcx.bug(format!(
+                        "`{}` binds a handle the macro surface does not describe",
+                        self.definition.name
+                    ))
+                };
+                Some(value)
+            }
+            macro_input::Binding::Parsed(instance) => self.parse(parameter, instance),
+        }
+    }
+
+    /// Runs the language's parser over the invocation's tokens.
+    ///
+    /// The entry is the standard library's and the implementation is the
+    /// author's: the dispatch selects it from the parameter's type while the
+    /// call runs, which is why the definition's unit contains the entry and
+    /// every implementation the dispatch can reach. The answer is the
+    /// parameter's value, or the failure the compiler reports as `E2312` at the
+    /// invocation.
+    fn parse(
+        &mut self,
+        parameter: seal_ty::TyId,
+        instance: seal_ty::Instance,
+    ) -> Option<ConstValue> {
+        let stream = self.kernel.push_tree(self.request.tree);
+        let Some(cursor) = self.kernel.open_cursor(stream) else {
+            self.report
+                .dcx
+                .bug("a stream the compiler pushed has no cursor")
+        };
+        let Some(word) = cursor.as_usize() else {
+            self.report
+                .dcx
+                .bug("a cursor the compiler opened has no handle")
+        };
+        // The entry takes the cursor's handle, and its declared parameter type
+        // is the type of the value the compiler passes it.
+        let Some(argument_ty) = self
+            .hir
+            .body_of(instance.def)
+            .and_then(|body| body.params.first())
+            .map(|parameter| parameter.ty)
+        else {
+            self.report.dcx.bug(format!(
+                "the input parser of `{}` has no parameter",
+                self.definition.name
+            ))
+        };
+        let argument = ConstValue::Int {
+            bits: u128::from(word),
+            ty: argument_ty,
+        };
+        let vm = Vm::new(
+            self.hir,
+            self.mir,
+            self.report.session.interner(),
+            self.report.session.target().pointer_width(),
+        );
+        let value = match vm.run_instance_with_host(
+            instance,
+            std::slice::from_ref(&argument),
+            self.budget,
+            Limits::default(),
+            self.kernel,
+        ) {
+            Ok(outcome) => outcome.value,
+            Err(failure) => {
+                if failure.missing_implementation().is_some() {
+                    // The entry's only dispatch is the input protocol, so a type
+                    // that names no implementation is a contract the definition
+                    // cannot keep, not a fault of the parser's code.
+                    let name_span = self.hir.definitions().get(self.request.owner).name_span;
+                    error(
+                        self.report.dcx,
+                        name_span,
+                        seal_error_codes::E2301,
+                        format!(
+                            "`{}` cannot build its parameter: `{}` does not implement \
+                             `MacroInput`",
+                            self.definition.name,
+                            self.hir
+                                .ty_ctxt()
+                                .display_with(parameter, self.report.session.interner())
+                        ),
+                    )
+                    .help(
+                        "implement `Parse` for the type, so the compiler can parse the \
+                         invocation into it",
+                    )
+                    .emit();
+                    return None;
+                }
+                report_runtime(
+                    self.report.dcx,
+                    self.request.call_span,
+                    self.definition,
+                    &failure,
+                );
+                return None;
+            }
+        };
+        read_parameter(
+            self.report,
+            self.hir,
+            self.definition,
+            self.request,
+            self.kernel,
+            cursor,
+            &value,
+        )
+    }
+}
+
+/// Reads the value a parse returned as the parameter's value.
+///
+/// `Ok(value)` is the value, provided the parse consumed every token: a macro
+/// never receives "almost" its input, so a token left behind is `E2312` at that
+/// token. `Err(error)` is the macro's own refusal, reported where it says.
+fn read_parameter(
+    report: Report<'_>,
     hir: &Hir,
     definition: &MacroDef,
     request: &ExpansionRequest<'_>,
-    kernel: &mut Kernel<'_>,
+    kernel: &Kernel<'_>,
+    cursor: HostValue,
+    value: &ConstValue,
 ) -> Option<ConstValue> {
-    let parameter = seal_mir::LocalId::from_u32(INVOCATION_PARAMETER)
-        .and_then(|local| definition.body.locals.get(local))?;
-    let stream = kernel.push_stream(
-        request
-            .arguments
-            .iter()
-            .copied()
-            .map(HostToken::plain)
-            .collect(),
-    );
-    let word = stream.as_usize()?;
-    let Some(value) = invocation_value(hir, parameter.ty, word) else {
-        error(
-            dcx,
+    let ConstValue::Variant {
+        adt,
+        variant,
+        fields,
+        ..
+    } = value
+    else {
+        report_contract(
+            report.dcx,
             request.call_span,
-            seal_error_codes::E2301,
-            format!(
-                "`{}` cannot receive the invocation: its parameter has type `{}`, which does not \
-                 hold a token stream",
-                definition.name,
-                hir.ty_ctxt().display(parameter.ty)
-            ),
-        )
-        .help("declare the parameter as the input type of the form, such as `Invocation`")
-        .emit();
+            definition,
+            "its parser returned a value that is not a result",
+        );
         return None;
     };
-    Some(value)
+    let interner = report.session.interner();
+    if Some(*variant) == hir.variant(*adt, interner.intern("Ok")) && fields.len() == 1 {
+        if kernel.cursor_at_end(cursor.clone()) != Some(true) {
+            let span = kernel
+                .cursor_token_span(cursor)
+                .unwrap_or(request.call_span);
+            error(
+                report.dcx,
+                span,
+                seal_error_codes::E2312,
+                format!("`{}` has tokens after its input", definition.name),
+            )
+            .note("the parameter's parse stopped before the end of the call")
+            .help(
+                "read the extra tokens in the parameter's `Parse` implementation, or remove \
+                 them from the call",
+            )
+            .emit();
+            return None;
+        }
+        return Some(fields[0].1.clone());
+    }
+    if Some(*variant) == hir.variant(*adt, interner.intern("Err")) && fields.len() == 1 {
+        let Some((span, message)) = parse_failure(report.session, kernel, &fields[0].1) else {
+            report_contract(
+                report.dcx,
+                request.call_span,
+                definition,
+                "its parser failed with an error that carries no message and span",
+            );
+            return None;
+        };
+        error(
+            report.dcx,
+            span,
+            seal_error_codes::E2312,
+            format!(
+                "`{}` cannot parse the invocation: {message}",
+                definition.name
+            ),
+        )
+        .help(
+            "fix the invocation, or read it differently in the parameter's `Parse` \
+             implementation",
+        )
+        .emit();
+        return None;
+    }
+    report_contract(
+        report.dcx,
+        request.call_span,
+        definition,
+        "its parser returned a result without `Ok` or `Err`",
+    );
+    None
 }
 
-/// Builds the parameter's value from the stream handle.
+/// Reads the message and the span a parse error names.
 ///
-/// The input type is opaque to the macro, and its runtime representation is the
-/// handle the kernel handed out: an integer, or a newtype over one. A type that
-/// holds anything else cannot be built from the invocation's tokens, so it is
-/// rejected instead of being given a value that does not mean what its type says.
-fn invocation_value(hir: &Hir, ty: seal_ty::TyId, word: u64) -> Option<ConstValue> {
-    let tcx = hir.ty_ctxt();
-    match tcx.kind(ty) {
-        seal_ty::TyKind::Int(int) => Some(ConstValue::Int {
-            bits: truncate(word, int.bits().map_or(64, u32::from)),
-            ty,
-        }),
-        seal_ty::TyKind::Uint(uint) => Some(ConstValue::Int {
-            bits: truncate(word, uint.bits().map_or(64, u32::from)),
-            ty,
-        }),
-        seal_ty::TyKind::Adt { adt, args } => {
-            let declaration = tcx.adt(adt);
-            if !declaration.is_struct() || declaration.fields.len() != 1 {
-                return None;
+/// The error is a message and a span handle, so the diagnostic carries the
+/// parser's own words and points at the token that broke the construct. `None`
+/// means the value is not the surface's error type, which the contract check
+/// reports instead of inventing a location.
+fn parse_failure(
+    session: &Session,
+    kernel: &Kernel<'_>,
+    field: &ConstValue,
+) -> Option<(Span, String)> {
+    let ConstValue::Struct { fields, .. } = field else {
+        return None;
+    };
+    let mut message = None;
+    let mut span = None;
+    for (_, value) in fields {
+        match value {
+            ConstValue::Str { value, .. } => {
+                message = Some(session.interner().resolve(*value).to_owned());
             }
-            let field = &declaration.fields[0];
-            let inner = invocation_value(hir, tcx.substitute(field.ty, args), word)?;
-            Some(ConstValue::Struct {
-                adt: declaration.def,
-                args,
-                fields: vec![(field.def, inner)],
-            })
+            ConstValue::Int { bits, .. } => {
+                span = u64::try_from(*bits)
+                    .ok()
+                    .and_then(|word| kernel.span_of(HostValue::Usize(word)));
+            }
+            _ => {}
         }
-        _ => None,
     }
+    Some((span?, message?))
 }
 
 /// The session and the sink one expansion reports through.
@@ -539,9 +762,12 @@ fn report_runtime(
     definition: &MacroDef,
     failure: &seal_vm::VmError,
 ) {
+    // A parser failure is reported where the parser stopped: the point of the
+    // diagnostic is the token that broke the construct, not the whole call.
+    let span = failure.parse_failure().map_or(call_span, |(span, _)| span);
     let mut builder = error(
         dcx,
-        call_span,
+        span,
         failure.code(),
         format!("`{}` failed while running: {failure}", definition.name),
     );
@@ -580,14 +806,6 @@ fn grants(definition: &MacroDef) -> Grants {
         grants.insert(*capability);
     }
     grants
-}
-
-/// Truncates `bits` to an integer of `width` bits, as the type requires.
-fn truncate(bits: u64, width: u32) -> u128 {
-    match width {
-        64 => u128::from(bits),
-        width => u128::from(bits & ((1u64 << width) - 1)),
-    }
 }
 
 /// Maps the front end's position onto the runtime's.

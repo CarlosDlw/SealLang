@@ -152,10 +152,117 @@ impl<'a> Kernel<'a> {
         HostValue::Usize(self.streams.insert(handles).to_word())
     }
 
+    /// Adds a stream the compiler built from a token tree.
+    ///
+    /// The tree keeps the delimiters the caller wrote: a group is one token
+    /// whose content is its own stream, which is what `cursor.delimited`
+    /// descends into. [`Self::push_stream`] is the flat form, for tokens that
+    /// carry no structure.
+    pub fn push_tree(&mut self, tokens: &[seal_ast::TokenTree]) -> HostValue {
+        let handle = self.push_tree_stream(tokens);
+        HostValue::Usize(handle.to_word())
+    }
+
+    /// Adds one tree as a stream and returns the stream's handle.
+    fn push_tree_stream(&mut self, tokens: &[seal_ast::TokenTree]) -> Handle {
+        self.stats.streams += 1;
+        let handles: Vec<Handle> = tokens
+            .iter()
+            .map(|tree| self.push_tree_token(tree))
+            .collect();
+        self.streams.insert(handles)
+    }
+
+    /// Adds one tree and returns the handle it was given.
+    fn push_tree_token(&mut self, tree: &seal_ast::TokenTree) -> Handle {
+        self.stats.tokens += 1;
+        match tree {
+            seal_ast::TokenTree::Token(token) => {
+                let handle = self.tokens.insert(HostToken::plain(*token));
+                self.origins.insert(handle, Origin::Source(token.span));
+                handle
+            }
+            seal_ast::TokenTree::Group {
+                open,
+                close,
+                tokens,
+                ..
+            } => {
+                let inner = self.push_tree_stream(tokens);
+                let span = open.span.cover(close.span);
+                // The parser matched the delimiters before the tree reached the
+                // kernel, so the pair is kept as written rather than re-checked.
+                let handle = self.tokens.insert(HostToken::group(
+                    Token::new(open.kind, span, false),
+                    Group {
+                        open: open.kind,
+                        close: close.kind,
+                        inner,
+                    },
+                ));
+                self.origins.insert(handle, Origin::Source(span));
+                handle
+            }
+        }
+    }
+
     /// Adds a span the compiler produced.
     pub fn push_span(&mut self, span: Span) -> HostValue {
         self.stats.spans += 1;
         HostValue::Usize(self.spans.insert(span).to_word())
+    }
+
+    /// Opens a cursor before the first token of `stream`.
+    ///
+    /// The typed-input binding opens the cursor itself, so the parse leaves its
+    /// position in the kernel and the compiler can ask whether it reached the
+    /// end: the macro never has to hand the cursor back. `None` means the value
+    /// is not a live stream, which the caller rejects instead of parsing it.
+    pub fn open_cursor(&mut self, stream: HostValue) -> Option<HostValue> {
+        let handle = Handle::from_word(stream.as_usize()?)?;
+        if handle.kind() != HandleKind::Stream {
+            return None;
+        }
+        let handles = self.streams.get(handle).ok()?.clone();
+        Some(self.push_cursor(CursorState::new(handles)))
+    }
+
+    /// Returns whether the cursor passed every token it holds.
+    ///
+    /// `None` means the value is not a live cursor of this invocation.
+    pub fn cursor_at_end(&self, cursor: HostValue) -> Option<bool> {
+        Some(self.cursor_state(cursor)?.is_eof())
+    }
+
+    /// Returns the span of the token at the cursor, when there is one.
+    ///
+    /// This is the first token a parse left behind, which is where a trailing
+    /// token is reported.
+    pub fn cursor_token_span(&self, cursor: HostValue) -> Option<Span> {
+        let handle = self.cursor_state(cursor)?.current()?;
+        Some(self.token_at("cursor.peek", handle).ok()?.token.span)
+    }
+
+    /// Returns the span a span handle names, when it is live.
+    ///
+    /// The binding reads a failure's span through this accessor: the failure is
+    /// a value the macro built, so the handle is the only way it carries a
+    /// location back to the compiler.
+    pub fn span_of(&self, value: HostValue) -> Option<Span> {
+        let handle = Handle::from_word(value.as_usize()?)?;
+        if handle.kind() != HandleKind::Span {
+            return None;
+        }
+        self.spans.get(handle).copied().ok()
+    }
+
+    /// Resolves a cursor value, without an operation name to report.
+    fn cursor_state(&self, cursor: HostValue) -> Option<&CursorState> {
+        let handle = Handle::from_word(cursor.as_usize()?)?;
+        if handle.kind() != HandleKind::Cursor {
+            return None;
+        }
+        self.cursors.get(handle).ok()
     }
 
     /// Returns the tokens a stream handle names, groups included.

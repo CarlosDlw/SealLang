@@ -443,6 +443,92 @@ func main() -> i32 {
         );
     }
 
+    /// A macro whose parameter is one delimited group, parsed by its own type.
+    const PARENS: &str = "\
+use core::result::Result;
+use std::supermacro::{ok, Cursor, Expansion, Expr, Outcome, Parse, ParseError, TokenStream};
+
+struct Parens {
+  inner: TokenStream,
+}
+
+impl Parse for Parens {
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<Parens, ParseError> {
+    let content = cursor.delimited();
+    Result::Ok(Parens { inner: content.rest() })
+  }
+}
+
+@supermacro
+func parens(input: Parens) -> Outcome<Expr> {
+  ok(Expansion::of(input.inner))
+}
+
+";
+
+    #[test]
+    fn a_typed_parameter_is_parsed_before_the_body_runs() {
+        // The parameter type is not a handle, so the compiler runs its `Parse`
+        // implementation over the call's tokens: the body receives a value it
+        // could not have built from a stream.
+        let source = format!("{PARENS}func main() -> i32 {{\n  parens!((40 + 2)) as i32\n}}");
+        assert_eq!(runs("supermacro-typed-parameter", &source), 42);
+    }
+
+    #[test]
+    fn a_typed_parameter_that_does_not_parse_is_e2312() {
+        let source = format!("{PARENS}func main() -> i32 {{\n  parens!(40 + 2) as i32\n}}");
+        let output = reject(
+            "supermacro-typed-reject",
+            &source,
+            "E2312",
+            "expected a delimited group",
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("parens!(40 + 2)"),
+            "the failure is reported at the call: {stderr}"
+        );
+    }
+
+    #[test]
+    fn tokens_after_a_typed_parameter_are_e2312() {
+        let source = format!("{PARENS}func main() -> i32 {{\n  parens!((40 + 2) 7) as i32\n}}");
+        reject(
+            "supermacro-typed-trailing",
+            &source,
+            "E2312",
+            "has tokens after its input",
+        );
+    }
+
+    #[test]
+    fn a_parameter_type_without_the_protocol_is_e2301() {
+        let source = "\
+use std::supermacro::{failed, Expr, Outcome};
+
+struct Value {
+  code: i32,
+}
+
+@supermacro
+func take(input: Value) -> Outcome<Expr> {
+  failed(\"unused\")
+}
+
+func main() -> i32 {
+  take!(1) as i32
+}
+";
+        reject(
+            "supermacro-typed-unimplemented",
+            source,
+            "E2301",
+            "does not implement `MacroInput`",
+        );
+    }
+
     #[test]
     fn a_macro_helper_outside_a_macro_body_is_e2308() {
         let source = "\

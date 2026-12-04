@@ -36,6 +36,7 @@ use seal_supermacro::{
 use seal_typeck::TypeckResults;
 
 use crate::body_cache;
+use crate::macro_input::{self, Binding};
 use crate::macro_unit;
 use crate::query_cache::{self, Cached};
 
@@ -196,6 +197,24 @@ impl<'a> DefinitionHost<'a> {
         let mut missing: Vec<DefId> = Vec::new();
         let mut seen: FxHashSet<DefId> = FxHashSet::default();
         seen.insert(request.owner);
+        // A parsed parameter is built by the language before the body runs, so
+        // the entry that parses it and every implementation its dispatch can
+        // reach are compiled into the same unit: the run that binds the
+        // parameter executes the table the body does.
+        let parameter = hir.bodies()[request.body]
+            .params
+            .first()
+            .map(|parameter| parameter.ty);
+        if let Some(parameter) = parameter
+            && let Some(surface) = macro_input::surface(hir, session.interner())
+            && let Binding::Parsed(instance) = macro_input::binding(hir, &surface, parameter)
+            && seen.insert(instance.def)
+        {
+            match hir.body_id_of(instance.def) {
+                Some(body) => queue.push_back(body),
+                None => missing.push(instance.def),
+            }
+        }
         while let Some(body) = queue.pop_front() {
             let node = &hir.bodies()[body];
             // A closure body is checked from the expression that creates it, so

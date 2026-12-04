@@ -16,6 +16,7 @@
 //! the call reports the definition's own diagnostic, so one mistake is one
 //! message.
 
+use seal_ast::TokenTree;
 use seal_attributes::SupermacroSpec;
 use seal_def::DefId;
 use seal_lexer::Token;
@@ -112,7 +113,18 @@ pub struct ExpansionRequest<'a> {
     /// The position the call occupies.
     pub position: InvocationPosition,
     /// The argument tokens, flattened, with the contexts the caller wrote.
+    ///
+    /// The list is what the fingerprint and the record cover, so two calls that
+    /// pass the same tokens are the same step of a chain however they nested
+    /// them.
     pub arguments: &'a [Token],
+    /// The argument tokens as a tree, with each group in one token.
+    ///
+    /// A macro reads the invocation through a cursor, and `delimited` descends
+    /// into a group: flattening the tree for the run would erase the delimiters
+    /// the caller wrote. The flattened list stays for everything that compares
+    /// tokens, which must not depend on how they were nested.
+    pub tree: &'a [TokenTree],
     /// The source range of the whole call.
     pub call_span: Span,
     /// The source range of the macro path, without the arguments.

@@ -14,6 +14,7 @@ mod expand_json;
 mod expansion;
 mod frontend;
 mod macro_host;
+mod macro_input;
 mod macro_unit;
 mod mono_cache;
 mod options;

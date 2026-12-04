@@ -216,6 +216,31 @@ impl<'a> Vm<'a> {
         })
     }
 
+    /// Calls `instance` with `args` and dispatches host operations into `host`.
+    ///
+    /// The compiler builds a value before a macro body runs — the parameter
+    /// parsed from the invocation — by running a definition it did not start
+    /// from. The body is in the same table as the macro's own, and the run
+    /// spends the invocation's budget, so a nested call cannot escape the
+    /// chain it belongs to.
+    pub fn run_instance_with_host(
+        &self,
+        instance: Instance,
+        args: &[ConstValue],
+        budget: &mut ChainBudget,
+        limits: Limits,
+        host: &mut dyn seal_supermacro::Host,
+    ) -> Result<Outcome, VmError> {
+        let span = self.hir.definitions().get(instance.def).span;
+        let mut machine = self.machine_with_host(limits, budget, span, false, Some(host));
+        let value = machine.run(instance, args, span)?;
+        Ok(Outcome {
+            value,
+            budget: machine.budget_view(),
+            heap: machine.heap_stats(),
+        })
+    }
+
     fn machine<'h>(
         &'h self,
         limits: Limits,

@@ -20,12 +20,16 @@ use support::{SourceFile, reject};
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// The contract types a bang fixture declares.
+///
+/// The parameter is the standard library's `Invocation`: the compiler knows a
+/// handle by the declaration it is, not by its shape, so a fixture that declared
+/// its own would be a type the parser has to build.
 const BANG_TYPES: &str = "\
+use std::supermacro::Invocation;
 public struct Expansion<M> { stream: usize }
 public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }
 public struct Expr { a: u64 }
 public struct Item { a: u64 }
-public struct Invocation { stream: usize }
 ";
 
 /// The contract types an attribute fixture declares.
@@ -102,7 +106,7 @@ impl Drop for Program {
 const PASSTHROUGH: &str = "\
 @supermacro
 func pass(input: Invocation) -> Outcome<Expr> {
-    Outcome::Ok(Expansion { stream: input.stream })
+    Outcome::Ok(Expansion { stream: input.tokens().handle() })
 }
 
 ";
@@ -173,7 +177,7 @@ fn an_invocation_without_arguments_has_an_empty_stream() {
 @supermacro
 func emptiness(input: Invocation) -> Outcome<Expr> {
     let mut tokens = token_lex(\"22\");
-    if token_is_empty(input.stream) {
+    if token_is_empty(input.tokens().handle()) {
         tokens = token_lex(\"11\");
     }
     Outcome::Ok(Expansion { stream: tokens })
@@ -212,7 +216,7 @@ fn a_comma_separated_argument_group_is_one_token_stream() {
 @supermacro
 func count(input: Invocation) -> Outcome<Expr> {
     let mut tokens = token_lex(\"0\");
-    if token_len(input.stream) == 3 {
+    if token_len(input.tokens().handle()) == 3 {
         tokens = token_lex(\"1\");
     }
     Outcome::Ok(Expansion { stream: tokens })
@@ -326,7 +330,7 @@ fn any_delimiter_group_is_one_invocation() {
         "\
 @supermacro
 func pass(input: Invocation) -> Outcome<Expr> {
-    Outcome::Ok(Expansion { stream: input.stream })
+    Outcome::Ok(Expansion { stream: input.tokens().handle() })
 }
 
 public func main() -> i32 { pass!{1} + pass![2] }
@@ -342,7 +346,7 @@ fn a_call_inside_a_closure_body_lowers() {
         "\
 @supermacro
 func pass(input: Invocation) -> Outcome<Expr> {
-    Outcome::Ok(Expansion { stream: input.stream })
+    Outcome::Ok(Expansion { stream: input.tokens().handle() })
 }
 
 public func main() -> i32 {
@@ -415,11 +419,11 @@ fn a_self_expansion_with_a_different_input_terminates() {
         "\
 @supermacro
 func countdown(input: Invocation) -> Outcome<Expr> {
-    let length = token_len(input.stream);
+    let length = token_len(input.tokens().handle());
     if length <= 1 {
         Outcome::Ok(Expansion { stream: token_lex(\"0\") })
     } else {
-        let rest = token_group(token_slice(input.stream, 2, length));
+        let rest = token_group(token_slice(input.tokens().handle(), 2, length));
         Outcome::Ok(Expansion { stream: token_concat(token_lex(\"countdown!\"), rest) })
     }
 }
@@ -447,13 +451,13 @@ fn a_nested_call_in_a_macro_body_expands_through_the_host() {
         "\
 @supermacro
 func inner(input: Invocation) -> Outcome<Expr> {
-    Outcome::Ok(Expansion { stream: input.stream })
+    Outcome::Ok(Expansion { stream: input.tokens().handle() })
 }
 
 @supermacro
 func outer(input: Invocation) -> Outcome<Expr> {
     let _ = inner!(1);
-    Outcome::Ok(Expansion { stream: input.stream })
+    Outcome::Ok(Expansion { stream: input.tokens().handle() })
 }
 
 func main() -> i32 { outer!(2) as i32 }
@@ -556,7 +560,7 @@ public func make<M>(stream: usize) -> Outcome<M> {
 
 @supermacro
 func forwarded(input: Invocation) -> Outcome<Expr> {
-    make(input.stream)
+    make(input.tokens().handle())
 }
 
 public func main() -> i32 { forwarded!(1 + 2) as i32 }
@@ -580,7 +584,7 @@ impl Tokens {
 
 @supermacro
 func counted(input: Invocation) -> Outcome<Expr> {
-    let tokens = Tokens { length: input.stream };
+    let tokens = Tokens { length: input.tokens().handle() };
     Outcome::Ok(Expansion { stream: tokens.len() })
 }
 
@@ -664,7 +668,7 @@ func counted(input: Invocation) -> Outcome<Expr> {
     let pointer: func(usize) -> usize = bump;
     let total = add(0) + pointer(0);
     if total == 10 {
-        Outcome::Ok(Expansion { stream: input.stream })
+        Outcome::Ok(Expansion { stream: input.tokens().handle() })
     } else {
         Outcome::Failed(\"the helpers did not run\")
     }
@@ -703,7 +707,7 @@ func counted(input: Invocation) -> Outcome<Expr> {
     let seven = Seven { a: 1 };
     let total = measure(&seven);
     if total == 7 {
-        Outcome::Ok(Expansion { stream: input.stream })
+        Outcome::Ok(Expansion { stream: input.tokens().handle() })
     } else {
         Outcome::Failed(\"the method did not run\")
     }

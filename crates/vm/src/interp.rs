@@ -464,8 +464,8 @@ impl<'a> Machine<'a> {
                 operation: op.to_owned(),
                 capability: capability.name().to_owned(),
             },
-            seal_supermacro::HostError::Parse { message, .. } => {
-                FaultKind::ParseFailure { message }
+            seal_supermacro::HostError::Parse { span, message } => {
+                FaultKind::ParseFailure { span, message }
             }
             other => FaultKind::HostBoundary {
                 operation: other.operation().to_owned(),

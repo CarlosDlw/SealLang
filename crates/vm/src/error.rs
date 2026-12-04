@@ -215,6 +215,8 @@ pub enum FaultKind {
     },
     /// The parser rejected the tokens a macro operation was given.
     ParseFailure {
+        /// Where the parser stopped.
+        span: Span,
         /// The parser's message for the first failure.
         message: String,
     },
@@ -317,7 +319,7 @@ impl fmt::Display for FaultKind {
                 formatter,
                 "`{operation}` used a handle that is no longer live"
             ),
-            Self::ParseFailure { message } => {
+            Self::ParseFailure { message, .. } => {
                 write!(formatter, "the macro input does not parse: {message}")
             }
             Self::HostBoundary { operation, detail } => {
@@ -411,6 +413,35 @@ impl VmError {
             Self::Panic(report) => Some(report.span),
             Self::Fault { span, .. } | Self::Unsupported { span, .. } => Some(*span),
             Self::StepLimit { .. } | Self::DepthLimit { .. } | Self::HostCallLimit { .. } => None,
+        }
+    }
+
+    /// Returns where the input stopped parsing and the parser's message.
+    ///
+    /// `None` means the failure is not a rejected input, so a caller that
+    /// reports this invocation as a parse failure falls back to the call site.
+    pub fn parse_failure(&self) -> Option<(Span, &str)> {
+        match self {
+            Self::Fault {
+                kind: FaultKind::ParseFailure { span, message },
+                ..
+            } => Some((*span, message.as_str())),
+            _ => None,
+        }
+    }
+
+    /// Returns the trait method the run could not dispatch.
+    ///
+    /// `None` means every call the run made found an implementation. A
+    /// protocol the declaration must satisfy — the input binding — is reported
+    /// from this answer instead of as a fault of the macro's own code.
+    pub fn missing_implementation(&self) -> Option<seal_def::DefId> {
+        match self {
+            Self::Fault {
+                kind: FaultKind::VtableMismatch { method },
+                ..
+            } => Some(*method),
+            _ => None,
         }
     }
 

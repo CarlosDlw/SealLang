@@ -616,12 +616,12 @@ fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileA
 }
 
 /// The standard-library contribution to one single-package compilation.
-struct Injection {
-    entries: Vec<seal_hir::PackagePlanEntry>,
-    loaded: Vec<(seal_span::FileId, seal_ast::Ast)>,
-    parse_dependencies: Vec<seal_query::Dependency>,
-    package_dependencies: Vec<seal_hir::PackagePlanDependency>,
-    prelude: Option<seal_hir::PreludeSource>,
+pub(crate) struct Injection {
+    pub(crate) entries: Vec<seal_hir::PackagePlanEntry>,
+    pub(crate) loaded: Vec<(seal_span::FileId, seal_ast::Ast)>,
+    pub(crate) parse_dependencies: Vec<seal_query::Dependency>,
+    pub(crate) package_dependencies: Vec<seal_hir::PackagePlanDependency>,
+    pub(crate) prelude: Option<seal_hir::PreludeSource>,
 }
 
 /// Selects the standard-library mode requested on the `sealc` command line.
@@ -636,7 +636,7 @@ fn stdlib_mode(arguments: &CompileArgs) -> seal_plan::PlanStdlibMode {
 }
 
 /// Loads the standard-library packages and prelude for one user package.
-fn inject_single(
+pub(crate) fn inject_single(
     session: &Session,
     mode: seal_plan::PlanStdlibMode,
     no_prelude: bool,

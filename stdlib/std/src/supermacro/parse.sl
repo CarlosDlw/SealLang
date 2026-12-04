@@ -47,9 +47,14 @@ impl ParseError {
 }
 
 /// A type the compiler can parse from a cursor with the language's grammar.
+///
+/// The cursor arrives by value, as a copy of the position: the parser advances
+/// the copy, and the caller's cursor keeps what it had. Reading the tokens takes
+/// a reference to that copy, so an implementation writes its parser the way any
+/// other cursor code reads them.
 public trait Parse {
   /// Parses one value, or reports where the input stopped matching.
-  func parse(cursor: *Cursor) -> Result<Self, ParseError>;
+  func parse(cursor: Cursor) -> Result<Self, ParseError>;
 }
 
 /// The result of one parse: its token count and the span it covered.

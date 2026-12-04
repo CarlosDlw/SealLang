@@ -1,0 +1,178 @@
+//! Binding a macro's parameter from its invocation.
+//!
+//! A bang macro declares exactly one parameter, and the compiler builds its
+//! value before the body runs. The parameter is one of two things:
+//!
+//! - a token handle — `Invocation` or `TokenStream` — which the compiler
+//!   builds from the stream it handed out, with no parse: the macro receives
+//!   the call's tokens exactly as they were written.
+//! - a type that implements `MacroInput`, which the compiler builds by running
+//!   the language's parser over those tokens. The implementation is the
+//!   author's, and `Parse` supplies it for a type that parses with the
+//!   grammar, so an author writes the parser once.
+//!
+//! The surface named here is the standard library's: the two handle types are
+//! declared in `supermacro::invocation` and `supermacro::stream`, and the
+//! entry that parses is `supermacro::input::parse_input`. The compiler reads
+//! the declarations instead of guessing from a shape, because an author's
+//! struct that happens to hold one `usize` is not an invocation.
+//!
+//! The entry exists for one reason: the compiler holds a handle, not a cursor,
+//! and only code compiled into the unit can turn one into the other. The
+//! protocol takes the cursor by value, so the entry passes it along instead of
+//! handing out a place the callee would have to borrow, and the parse is one
+//! ordinary call inside the invocation's unit and budget.
+
+use seal_def::{DefId, ModuleId};
+use seal_hir::{Hir, Namespace};
+use seal_interp::ConstValue;
+use seal_symbol::{Interner, Symbol};
+use seal_ty::{Instance, TyId, TyKind};
+
+/// The standard library's binding surface.
+///
+/// The declarations are found once per invocation and per definition, by
+/// package fact and by path, never by a name a package could shadow: a
+/// declaration called `Invocation` in a user's package is that package's.
+#[derive(Clone, Copy)]
+pub(crate) struct Surface {
+    /// `supermacro::invocation::Invocation`.
+    invocation: DefId,
+    /// `supermacro::stream::TokenStream`.
+    stream: DefId,
+    /// `supermacro::input::parse_input`.
+    parser: DefId,
+}
+
+/// What the compiler does with a definition's parameter.
+pub(crate) enum Binding {
+    /// The parameter receives the invocation's tokens themselves.
+    Stream,
+    /// The parameter is built by the language's parser.
+    Parsed(Instance),
+}
+
+/// Returns the standard library's surface, when the compilation has it.
+///
+/// `None` means no standard library is part of the compilation, so no
+/// definition has a contract the compiler can keep.
+pub(crate) fn surface(hir: &Hir, interner: &Interner) -> Option<Surface> {
+    // The standard library is more than one package (`core` and `std`), and the
+    // surface is in exactly one of them: the one that declares the module.
+    for package in hir.packages().iter().filter(|package| package.stdlib) {
+        let Some(module) = hir.child_module(package.root, interner.intern("supermacro")) else {
+            continue;
+        };
+        let invocation = declared(
+            hir,
+            module,
+            Namespace::Type,
+            "invocation",
+            "Invocation",
+            interner,
+        );
+        let stream = declared(
+            hir,
+            module,
+            Namespace::Type,
+            "stream",
+            "TokenStream",
+            interner,
+        );
+        let parser = declared(
+            hir,
+            module,
+            Namespace::Value,
+            "input",
+            "parse_input",
+            interner,
+        );
+        if let (Some(invocation), Some(stream), Some(parser)) = (invocation, stream, parser) {
+            return Some(Surface {
+                invocation,
+                stream,
+                parser,
+            });
+        }
+    }
+    None
+}
+
+/// Returns the declaration of `name` inside `parent::child`.
+fn declared(
+    hir: &Hir,
+    parent: ModuleId,
+    namespace: Namespace,
+    child: &str,
+    name: &str,
+    interner: &Interner,
+) -> Option<DefId> {
+    let module = hir.child_module(parent, child_symbol(interner, child))?;
+    hir.module_scope(module)?
+        .get(namespace, child_symbol(interner, name))
+}
+
+/// Returns the symbol `name` is interned as.
+fn child_symbol(interner: &Interner, name: &str) -> Symbol {
+    interner.intern(name)
+}
+
+/// Returns what the compiler does with `parameter`.
+///
+/// A handle type receives the invocation's tokens; every other type is parsed
+/// by the language, because that is the only way a value of it can be built
+/// from tokens.
+pub(crate) fn binding(hir: &Hir, surface: &Surface, parameter: TyId) -> Binding {
+    if is_handle(hir, surface, parameter) {
+        return Binding::Stream;
+    }
+    Binding::Parsed(Instance::new(
+        surface.parser,
+        hir.ty_ctxt().substs(&[parameter]),
+    ))
+}
+
+/// Returns whether `ty` is one of the two token handles.
+fn is_handle(hir: &Hir, surface: &Surface, ty: TyId) -> bool {
+    let tcx = hir.ty_ctxt();
+    let TyKind::Adt { adt, .. } = tcx.kind(ty) else {
+        return false;
+    };
+    let declaration = tcx.adt(adt);
+    declaration.def == surface.invocation || declaration.def == surface.stream
+}
+
+/// Builds the value a handle parameter receives from the stream's handle.
+///
+/// The representation is the standard library's: `TokenStream` holds the
+/// number, and `Invocation` holds a stream. `None` means the type is not a
+/// handle the compiler recognized, which is an internal invariant: a stream
+/// binding is only chosen for one of the two.
+pub(crate) fn stream_value(
+    hir: &Hir,
+    surface: &Surface,
+    ty: TyId,
+    handle: u64,
+) -> Option<ConstValue> {
+    let tcx = hir.ty_ctxt();
+    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+        return None;
+    };
+    let declaration = tcx.adt(adt);
+    let field = *declaration.fields.first()?;
+    let value = if declaration.def == surface.stream {
+        ConstValue::Int {
+            bits: u128::from(handle),
+            ty: tcx.substitute(field.ty, args),
+        }
+    } else if declaration.def == surface.invocation {
+        stream_value(hir, surface, tcx.substitute(field.ty, args), handle)?
+    } else {
+        return None;
+    };
+    Some(ConstValue::Struct {
+        adt: declaration.def,
+        args,
+        fields: vec![(field.def, value)],
+    })
+}

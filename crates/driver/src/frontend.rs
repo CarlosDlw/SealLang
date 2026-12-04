@@ -348,6 +348,7 @@ mod tests {
     use std::sync::Arc;
 
     use seal_diagnostics::SilentEmitter;
+    use seal_index::Idx;
     use seal_query::QueryKind;
     use seal_session::{Options, Session};
     use seal_span::FileName;
@@ -379,8 +380,18 @@ mod tests {
     }
 
     /// Lowers one virtual source file through the package pipeline.
-    fn lower_one(session: &Session, text: &str, generation: u32) -> Option<super::Lowered> {
-        let name = FileName::virtual_name("macro-budget.sl");
+    ///
+    /// The plan carries the standard library, because a macro definition's
+    /// parameter is one of its types: without the surface the definition has no
+    /// input to receive and no invocation to run.
+    fn lower_source(
+        session: &Session,
+        name: &str,
+        unit_key: &str,
+        text: &str,
+        generation: u32,
+    ) -> Option<(seal_span::FileId, super::Lowered)> {
+        let name = FileName::virtual_name(name);
         let file_id = if generation == 1 {
             session.add_file(name, text.to_owned())
         } else {
@@ -390,15 +401,33 @@ mod tests {
         let file = session.source_map().file(file_id).expect("source file");
         let tokens = lex(session, file_id, &file).expect("lex");
         let ast = parse(session, file_id, &file, &tokens).expect("parse");
-        let plan = PackagePlan::single(session.interner().intern("main"), file_id);
         let dependency = ast_dependency(session, file_id, &file).expect("parse dependency");
-        lower_package(
-            session,
-            "macro-budget",
-            &plan,
-            &[(file_id, Arc::unwrap_or_clone(ast))],
-            [dependency],
-        )
+        let injection =
+            crate::pipeline::inject_single(session, seal_plan::PlanStdlibMode::Std, false)
+                .expect("the standard library loads");
+        let mut packages = PackagePlan::single(session.interner().intern("main"), file_id).packages;
+        let entry = &mut packages[0];
+        entry.dependencies = injection.package_dependencies;
+        entry.prelude = injection.prelude;
+        let mut all_packages = injection.entries;
+        all_packages.append(&mut packages);
+        let primary = seal_def::PackageId::from_usize(all_packages.len() - 1);
+        let plan = PackagePlan {
+            packages: all_packages,
+            primary,
+        };
+        let mut loaded = injection.loaded;
+        loaded.push((file_id, Arc::unwrap_or_clone(ast)));
+        let mut dependencies = injection.parse_dependencies;
+        dependencies.push(dependency);
+        let lowered = lower_package(session, unit_key, &plan, &loaded, dependencies)?;
+        Some((file_id, lowered))
+    }
+
+    /// Lowers the fixed test file, discarding its identity.
+    fn lower_one(session: &Session, text: &str, generation: u32) -> Option<super::Lowered> {
+        lower_source(session, "macro-budget.sl", "macro-budget", text, generation)
+            .map(|(_, lowered)| lowered)
     }
 
     #[test]
@@ -451,13 +480,7 @@ mod tests {
     /// Two definitions and one call to each, so an edit can be observed to
     /// reach only the callers of the definition it touched.
     const TWO_DEFINITIONS: &str = "\
-public struct Expansion<M> { stream: usize }
-\
-public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }
-\
-public struct Expr { a: u64 }
-\
-public struct Invocation { stream: usize }
+use std::supermacro::{Expansion, Expr, Invocation, Outcome};
 \
 public func bump(value: usize) -> usize { value + 1 }
 \
@@ -467,7 +490,7 @@ func count(input: Invocation) -> Outcome<Expr> {
   \
 let _guard = bump(0);
   \
-Outcome::Ok(Expansion { stream: input.stream })
+Outcome::Ok(Expansion::of(input.tokens()))
 \
 }
 \
@@ -475,7 +498,7 @@ Outcome::Ok(Expansion { stream: input.stream })
 \
 func other(input: Invocation) -> Outcome<Expr> {
   \
-Outcome::Ok(Expansion { stream: input.stream })
+Outcome::Ok(Expansion::of(input.tokens()))
 \
 }
 \
@@ -730,19 +753,13 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
     /// The contract types and a passthrough definition, so a fixture has one
     /// invocation the query can reuse.
     const SUPERMACRO_FIXTURE: &str = "\
-public struct Expansion<M> { stream: usize }
-\
-public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }
-\
-public struct Expr { a: u64 }
-\
-public struct Invocation { stream: usize }
+use std::supermacro::{Expansion, Expr, Invocation, Outcome};
 \
 @supermacro
 \
 func count(input: Invocation) -> Outcome<Expr> {
   \
-Outcome::Ok(Expansion { stream: input.stream })
+Outcome::Ok(Expansion::of(input.tokens()))
 \
 }
 \
@@ -756,25 +773,14 @@ func main() -> i32 { count!(1) as i32 }
             Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
                 .expect("session");
         let lower = |text: &str, generation: u32| {
-            let name = FileName::virtual_name("macro-expansion.sl");
-            let file_id = if generation == 1 {
-                session.add_file(name, text.to_owned())
-            } else {
-                session.add_file_distinct(name, text.to_owned())
-            }
-            .expect("source");
-            let file = session.source_map().file(file_id).expect("source file");
-            let tokens = lex(&session, file_id, &file).expect("lex");
-            let ast = parse(&session, file_id, &file, &tokens).expect("parse");
-            let plan = PackagePlan::single(session.interner().intern("main"), file_id);
-            let dependency = ast_dependency(&session, file_id, &file).expect("parse dependency");
-            lower_package(
+            lower_source(
                 &session,
+                "macro-expansion.sl",
                 "macro-expansion",
-                &plan,
-                &[(file_id, Arc::unwrap_or_clone(ast))],
-                [dependency],
+                text,
+                generation,
             )
+            .map(|(_, lowered)| lowered)
             .expect("hir")
         };
         lower(&source, 1);
@@ -802,21 +808,15 @@ func main() -> i32 { count!(1) as i32 }
         let session =
             Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
                 .expect("session");
-        let name = FileName::virtual_name("macro-provenance.sl");
-        let file_id = session.add_file(name, source).expect("source");
-        let file = session.source_map().file(file_id).expect("source file");
-        let tokens = lex(&session, file_id, &file).expect("lex");
-        let ast = parse(&session, file_id, &file, &tokens).expect("parse");
-        let plan = PackagePlan::single(session.interner().intern("main"), file_id);
-        let dependency = ast_dependency(&session, file_id, &file).expect("parse dependency");
-        let lowered = lower_package(
+        let (file_id, lowered) = lower_source(
             &session,
+            "macro-provenance.sl",
             "macro-provenance",
-            &plan,
-            &[(file_id, Arc::unwrap_or_clone(ast))],
-            [dependency],
+            &source,
+            1,
         )
         .expect("hir");
+        let file = session.source_map().file(file_id).expect("source file");
         let record = lowered
             .hir
             .lock()
