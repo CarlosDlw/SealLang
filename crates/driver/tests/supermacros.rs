@@ -319,6 +319,77 @@ public func main() -> i32 { broken!() as i32 }
 }
 
 #[test]
+fn any_delimiter_group_is_one_invocation() {
+    // The invocation's group is the argument token stream, so braces and
+    // brackets are as valid as parentheses; the parser already accepts them.
+    let source = bang(
+        "\
+@supermacro
+func pass(input: Invocation) -> Outcome<Expr> {
+    Outcome::Ok(Expansion { stream: input.stream })
+}
+
+public func main() -> i32 { pass!{1} + pass![2] }
+",
+    );
+    let program = Program::new("supermacro-delimiters", &source);
+    assert_eq!(program.run("delimiters"), 3);
+}
+
+#[test]
+fn a_call_inside_a_closure_body_lowers() {
+    let source = bang(
+        "\
+@supermacro
+func pass(input: Invocation) -> Outcome<Expr> {
+    Outcome::Ok(Expansion { stream: input.stream })
+}
+
+public func main() -> i32 {
+    let closure = || pass!(1 + 2) as i32;
+    closure()
+}
+",
+    );
+    let program = Program::new("supermacro-closure-call", &source);
+    assert_eq!(
+        program.run("closure"),
+        3,
+        "the call inside the body expanded"
+    );
+}
+
+#[test]
+fn a_failed_outcome_expands_to_unit() {
+    // A refusal leaves an error expression, which type-checks as unit instead of
+    // adding a second diagnostic about the surrounding statement.
+    let source = bang(
+        "\
+@supermacro
+func refuses(input: Invocation) -> Outcome<Expr> {
+    let _ = input;
+    Outcome::Failed(\"no\")
+}
+
+public func main() {
+    refuses!(x);
+}
+",
+    );
+    let output = reject(
+        "supermacro-failed-unit",
+        &source,
+        "E2301",
+        "`refuses` refused the invocation: no",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("E3001"),
+        "the error expression stands for the failed expansion: {stderr}"
+    );
+}
+
+#[test]
 fn a_refused_invocation_is_e2301() {
     let source = bang(
         "\
