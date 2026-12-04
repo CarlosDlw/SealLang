@@ -14,7 +14,43 @@
 
 module supermacro::parse;
 
+use core::result::Result;
 use supermacro::cursor::Cursor;
+
+/// The first failure of one parse.
+///
+/// The message is the parser's own, and the span names the token that broke the
+/// construct. The compiler reports both at the invocation as `E2312`.
+public struct ParseError {
+  message: *str,
+  span: usize,
+}
+
+// An error is a message and a span, so it is copied rather than moved.
+impl Copy for ParseError {}
+
+impl ParseError {
+  /// Creates an error with the parser's message and span.
+  public func of(message: *str, span: usize) -> ParseError {
+    ParseError { message: message, span: span }
+  }
+
+  /// Returns the parser's message.
+  public func message(self: *ParseError) -> *str {
+    (*self).message
+  }
+
+  /// Returns a span handle covering the token that broke the parse.
+  public func span(self: *ParseError) -> usize {
+    (*self).span
+  }
+}
+
+/// A type the compiler can parse from a cursor with the language's grammar.
+public trait Parse {
+  /// Parses one value, or reports where the input stopped matching.
+  func parse(cursor: *Cursor) -> Result<Self, ParseError>;
+}
 
 /// The result of one parse: its token count and the span it covered.
 public struct Parsed {

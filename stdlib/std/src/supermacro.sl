@@ -28,6 +28,7 @@ module supermacro;
 
 public use supermacro::cursor::Cursor;
 public use supermacro::expansion::Expansion;
+public use supermacro::input::MacroInput;
 public use supermacro::invocation::Invocation;
 public use supermacro::mode::Expr;
 public use supermacro::mode::Item;
@@ -39,6 +40,8 @@ public use supermacro::outcome::Outcome;
 public use supermacro::outcome::failed;
 public use supermacro::outcome::ok;
 public use supermacro::outcome::partial;
+public use supermacro::parse::Parse;
+public use supermacro::parse::ParseError;
 public use supermacro::parse::Parsed;
 public use supermacro::parse::parse_block;
 public use supermacro::parse::parse_expr;
