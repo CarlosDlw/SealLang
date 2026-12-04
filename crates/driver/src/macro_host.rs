@@ -181,6 +181,7 @@ fn compile_definition(
     body: BodyId,
     spec: &SupermacroSpec,
 ) -> Option<MacroDef> {
+    let errors_before = dcx.error_count();
     let typeck = seal_typeck::check_body(
         hir,
         dcx,
@@ -189,6 +190,12 @@ fn compile_definition(
         declarations,
         body,
     );
+    // A body that did not check has no complete instantiation record, and its
+    // MIR is only ever executed: there is nothing to compile, and the emitted
+    // diagnostic is the report.
+    if dcx.error_count() > errors_before {
+        return None;
+    }
     let mir =
         seal_mir::lower_body_with_declarations(hir, &typeck, declarations, &hir.bodies()[body]);
     // The contract pass validated the return type, so a definition with no mode

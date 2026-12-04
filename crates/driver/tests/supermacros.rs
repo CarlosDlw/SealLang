@@ -340,6 +340,62 @@ public func main() -> i32 { refuses!(x) as i32 }
 }
 
 #[test]
+fn a_macro_body_cannot_call_an_ordinary_function() {
+    // The definition is compiled before the package's bodies, so an ordinary
+    // callee has no code in the interpreter. The call is reported at the call
+    // site instead of faulting while the macro runs.
+    let source = bang(
+        "\
+public func make<M>(stream: usize) -> Outcome<M> {
+    Outcome::Ok(Expansion { stream: stream })
+}
+
+@supermacro
+func forwarded(input: Invocation) -> Outcome<Expr> {
+    make(input.stream)
+}
+
+public func choose() -> u64 { forwarded!(1 + 2) }
+",
+    );
+    reject(
+        "supermacro-ordinary-call",
+        &source,
+        "E2363",
+        "`make` is not available while a macro runs",
+    );
+}
+
+#[test]
+fn a_macro_body_cannot_call_a_method() {
+    let source = bang(
+        "\
+public struct Tokens { length: usize }
+
+impl Tokens {
+    public func len(self: *Tokens) -> usize {
+        (*self).length
+    }
+}
+
+@supermacro
+func counted(input: Invocation) -> Outcome<Expr> {
+    let tokens = Tokens { length: input.stream };
+    Outcome::Ok(Expansion { stream: tokens.len() })
+}
+
+public func choose() -> u64 { counted!(1) }
+",
+    );
+    reject(
+        "supermacro-method-call",
+        &source,
+        "E2363",
+        "`len` is not available while a macro runs",
+    );
+}
+
+#[test]
 fn a_partial_expansion_reports_a_warning() {
     let source = bang(
         "\

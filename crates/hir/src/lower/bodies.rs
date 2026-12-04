@@ -6,6 +6,7 @@ use seal_ty::TyId;
 
 use super::{ItemRef, Lowering};
 use crate::body::{Body, BodyKind, ParamData};
+use crate::signature::FunctionSignature;
 
 /// The two signature markers that are copied onto a lowered body.
 #[derive(Clone, Copy)]
@@ -90,6 +91,98 @@ impl Lowering<'_> {
         );
     }
 
+    /// Lowers the signature of every function declaration that has no body yet.
+    ///
+    /// The header phase knows every declaration but no body, and type checking a
+    /// macro definition happens before the body phase: a macro body may call any
+    /// function of the plan, and the call needs the callee's declared types. The
+    /// types are lowered here, in the owner's generic scope, and the body reuses
+    /// them, so a declaration is lowered once however many phases read it.
+    ///
+    /// Trait methods with default bodies are included: a macro body can call one
+    /// through an implementation, and the default body is lowered with the rest.
+    pub(super) fn lower_declared_signatures(&mut self) {
+        let owners: Vec<(ItemRef, DefId)> = self
+            .function_items
+            .iter()
+            .chain(self.trait_method_items.iter())
+            .copied()
+            .filter(|(_, owner)| {
+                self.hir.declared_signature(*owner).is_none()
+                    && self.hir.body_id_of(*owner).is_none()
+            })
+            .collect();
+        for (item, owner) in owners {
+            self.enter_unit(item.unit);
+            let Some((ret, params, is_unsafe, is_const)) = self.function_declaration(item) else {
+                continue;
+            };
+            let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
+            let signature = self.lower_signature(owner, ret, &params, self_ty, is_unsafe, is_const);
+            self.hir.insert_declared_signature(owner, signature);
+        }
+    }
+
+    /// Returns the declaration a function or trait-method item writes.
+    fn function_declaration(
+        &self,
+        item: ItemRef,
+    ) -> Option<(Option<AstTypeId>, Vec<ParamId>, bool, bool)> {
+        match &self.ast.item(item.id).kind {
+            ItemKind::Func(declaration) => Some((
+                declaration.ret,
+                declaration.params.clone(),
+                declaration.is_unsafe,
+                declaration.is_const,
+            )),
+            ItemKind::TraitMethod(declaration) => Some((
+                declaration.ret,
+                declaration.params.clone(),
+                declaration.is_unsafe,
+                false,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Lowers one declaration's signature in its owner's environment.
+    fn lower_signature(
+        &mut self,
+        owner: DefId,
+        ret: Option<AstTypeId>,
+        params: &[ParamId],
+        self_ty: Option<TyId>,
+        is_unsafe: bool,
+        is_const: bool,
+    ) -> FunctionSignature {
+        let saved_function = self.function.replace(owner);
+        let generic_levels = self.push_generic_scope(owner);
+        let saved_self = self.self_ty;
+        let saved_trait = std::mem::replace(
+            &mut self.current_impl_trait,
+            self.impl_trait_of_member.get(&owner).copied(),
+        );
+        self.self_ty = self_ty;
+        let ret = ret.map(|ty| self.lower_type(ty));
+        let params = params
+            .iter()
+            .map(|param| {
+                let ty = self.ast.param(*param).ty;
+                self.lower_type(ty)
+            })
+            .collect();
+        self.self_ty = saved_self;
+        self.current_impl_trait = saved_trait;
+        self.pop_generic_scope(generic_levels);
+        self.function = saved_function;
+        FunctionSignature {
+            params,
+            ret,
+            is_unsafe,
+            is_const,
+        }
+    }
+
     /// Lowers one body under its owner's generic scope.
     ///
     /// `self_ty` replaces `Self` for an impl member; trait methods and free
@@ -111,6 +204,7 @@ impl Lowering<'_> {
         let saved_closures = std::mem::take(&mut self.closure_env);
         let saved_function = self.function.replace(owner);
         let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
+        let declared = self.hir.declared_signature(owner).cloned();
         let generic_levels = self.push_generic_scope(owner);
         let saved_self = self.self_ty;
         let saved_trait = std::mem::replace(
@@ -121,10 +215,17 @@ impl Lowering<'_> {
         self.scopes.push();
         self.body_frames
             .push(Body::unfinished(owner, BodyKind::Function));
-        let ret = ret.map(|ty| self.lower_type(ty));
+        let ret = match &declared {
+            Some(signature) => signature.ret,
+            None => ret.map(|ty| self.lower_type(ty)),
+        };
         let params = params
             .iter()
-            .map(|param| self.lower_param(*param, owner))
+            .enumerate()
+            .map(|(index, param)| {
+                let ty = declared.as_ref().map(|signature| signature.params[index]);
+                self.lower_param(*param, owner, ty)
+            })
             .collect();
         let root = self.lower_block(body);
         self.scopes.pop();
@@ -148,7 +249,14 @@ impl Lowering<'_> {
         self.hir.set_body_of(owner, body);
     }
 
-    fn lower_param(&mut self, param: seal_ast::ParamId, function: DefId) -> ParamData {
+    /// Defines one parameter, reusing a declared type when the signature pass
+    /// already lowered it.
+    fn lower_param(
+        &mut self,
+        param: seal_ast::ParamId,
+        function: DefId,
+        lowered: Option<TyId>,
+    ) -> ParamData {
         let (name, name_span, name_ctx, ty, span) = {
             let param = self.ast.param(param);
             (
@@ -159,7 +267,10 @@ impl Lowering<'_> {
                 param.span,
             )
         };
-        let ty = self.lower_type(ty);
+        let ty = match lowered {
+            Some(ty) => ty,
+            None => self.lower_type(ty),
+        };
         self.define_param(function, name, name_span, name_ctx, span, ty)
     }
 }

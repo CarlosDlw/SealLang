@@ -474,12 +474,19 @@ mod tests {
                                public struct Expr { a: u64 }\n\
                                public struct Invocation { a: u64 }\n";
 
+    /// A definition whose body type-checks, so the tests observe a compiled
+    /// macro: a body that does not check is not compiled, and then the package
+    /// has no expansion for a caller to see.
+    const MACRO_DEFINITION: &str = "@supermacro\n\
+                                    func count(input: Invocation) -> Outcome<Expr> {\n  \
+                                    let _ = input;\n  \
+                                    Outcome { value: Expr { a: 1 } }\n\
+                                    }\n";
+
     #[test]
     fn a_macro_body_edit_changes_the_package_fingerprint() {
-        let before = format!(
-            "{MACRO_TYPES}@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{\n  let _ = input;\n  1\n}}\n"
-        );
-        let after = before.replace("  1\n}", "  2\n}");
+        let before = format!("{MACRO_TYPES}{MACRO_DEFINITION}");
+        let after = before.replace("a: 1", "a: 2");
         let first = macro_package("macro-body.sl", &before);
         let second = macro_package("macro-body.sl", &after);
         assert_ne!(
@@ -490,9 +497,7 @@ mod tests {
 
     #[test]
     fn a_comment_edit_in_a_macro_body_is_ignored() {
-        let before = format!(
-            "{MACRO_TYPES}@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{\n  let _ = input;\n  1\n}}\n"
-        );
+        let before = format!("{MACRO_TYPES}{MACRO_DEFINITION}");
         let after = before.replace("  let _ = input;", "  // a note\n  let _ = input;");
         let first = macro_package("macro-comment.sl", &before);
         let second = macro_package("macro-comment.sl", &after);
@@ -504,9 +509,7 @@ mod tests {
 
     #[test]
     fn an_unchanged_definition_is_reused_across_checks() {
-        let source = format!(
-            "{MACRO_TYPES}@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{\n  let _ = input;\n  1\n}}\n"
-        );
+        let source = format!("{MACRO_TYPES}{MACRO_DEFINITION}");
         let session =
             Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
                 .expect("session");
@@ -534,7 +537,7 @@ mod tests {
         };
         lower(&source, 1);
         session.queries().reset_stats();
-        let edited = source.replace("  1\n}", "  2\n}");
+        let edited = source.replace("a: 1", "a: 2");
         lower(&edited, 2);
         let stats = session.queries().stats();
         let definitions = &stats.by_kind[&QueryKind::MacroDef];

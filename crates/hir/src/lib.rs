@@ -49,6 +49,7 @@ mod module_scope;
 mod pattern;
 mod primitives;
 mod res;
+mod signature;
 mod traits;
 
 #[cfg(test)]
@@ -83,6 +84,7 @@ pub use module_scope::ModuleScope;
 pub use pattern::{MatchArm, Pattern, PatternKind};
 pub use primitives::primitive_kind;
 pub use res::Res;
+pub use signature::FunctionSignature;
 pub(crate) use traits::ImplOwner;
 pub use traits::{TraitConstLookup, TraitMethodLookup};
 
@@ -222,6 +224,12 @@ pub struct Hir {
     /// compiled definition and the call sites that consume it never re-read the
     /// declaration's syntax.
     supermacro_modes: FxHashMap<DefId, Symbol>,
+    /// The signature every function declaration promises, lowered once.
+    ///
+    /// A macro definition is type-checked before the rest of the package's
+    /// bodies exist, so a callee's types cannot be read from its body there.
+    /// The declaration is the source of truth for both paths.
+    declared_signatures: FxHashMap<DefId, signature::FunctionSignature>,
     /// Completed expansions, in call order.
     expansions: Vec<macros::ExpansionRecord>,
     closures: FxHashMap<DefId, ClosureDef>,
@@ -1378,6 +1386,7 @@ impl Hir {
             macro_defs: FxHashMap::default(),
             supermacro_defs: FxHashMap::default(),
             supermacro_modes: FxHashMap::default(),
+            declared_signatures: FxHashMap::default(),
             expansions: Vec::new(),
             closures: FxHashMap::default(),
             closure_adt: FxHashMap::default(),
@@ -1400,6 +1409,34 @@ impl Hir {
 
     pub(crate) fn define(&mut self, data: DefData) -> DefId {
         self.definitions.push(data)
+    }
+
+    /// Records the signature a function declaration promises.
+    pub(crate) fn insert_declared_signature(
+        &mut self,
+        owner: DefId,
+        signature: signature::FunctionSignature,
+    ) {
+        self.declared_signatures.insert(owner, signature);
+    }
+
+    /// Returns the declared signature of `owner`, when it was recorded.
+    pub fn declared_signature(&self, owner: DefId) -> Option<&signature::FunctionSignature> {
+        self.declared_signatures.get(&owner)
+    }
+
+    /// Returns every declared signature, in definition order.
+    ///
+    /// The order is the definition table's, not the map's, so a pass that reads
+    /// every declaration produces the same order on every run.
+    pub fn declared_signatures(
+        &self,
+    ) -> impl Iterator<Item = (DefId, &signature::FunctionSignature)> + '_ {
+        self.definitions.iter_enumerated().filter_map(|(id, _)| {
+            self.declared_signatures
+                .get(&id)
+                .map(|signature| (id, signature))
+        })
     }
 
     /// Records the associated constants one trait declares, in order.

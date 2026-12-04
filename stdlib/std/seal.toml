@@ -17,6 +17,12 @@ expose = [
   "boxed",
   "string",
   "vec",
+  "supermacro",
   "supermacro::raw",
   "supermacro::prelude",
+  "supermacro::mode",
+  "supermacro::stream",
+  "supermacro::invocation",
+  "supermacro::expansion",
+  "supermacro::outcome",
 ]

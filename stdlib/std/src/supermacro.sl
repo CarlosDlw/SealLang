@@ -1,0 +1,38 @@
+//! The authoring surface for supermacros.
+//!
+//! A supermacro is a function the compiler runs when a call expands. Its input is
+//! the call's tokens, its output is the tokens that replace the call, and the
+//! declarations here are the types that make that exchange explicit:
+//!
+//! - [`Invocation`] is what a bang macro's parameter is bound to: the call's
+//!   tokens.
+//! - [`Expansion`] is what the macro produced, in the mode its definition
+//!   promised.
+//! - [`Outcome`] is what the body returns: an expansion, a refusal, or an
+//!   expansion with a warning.
+//! - The mode markers ([`Expr`], [`Item`], [`Items`], [`Stmt`], [`Ty`], [`Pat`])
+//!   name the grammar the expansion is parsed with, and the position a call to
+//!   the macro may occupy.
+//! - [`TokenStream`] is the token sequence a macro reads and builds.
+//!
+//! The compiler's operations on tokens and spans are declared in
+//! `supermacro::raw`, which a macro body sees without an import through
+//! `supermacro::prelude`; the types here are the values those operations act on.
+//!
+//! A macro body builds those values with literals: it runs while the program is
+//! still being compiled, so the program's functions — accessors and constructors
+//! included — are not available to it (`E2363`). The handle fields are public for
+//! that reason, and every handle is checked at the boundary (`E2328`).
+
+module supermacro;
+
+public use supermacro::expansion::Expansion;
+public use supermacro::invocation::Invocation;
+public use supermacro::mode::Expr;
+public use supermacro::mode::Item;
+public use supermacro::mode::Items;
+public use supermacro::mode::Pat;
+public use supermacro::mode::Stmt;
+public use supermacro::mode::Ty;
+public use supermacro::outcome::Outcome;
+public use supermacro::stream::TokenStream;

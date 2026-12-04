@@ -378,11 +378,19 @@ macro does not have (`E2120`). `public`, `internal`, `private`, `@cfg`,
 `@deprecated`, and documentation comments are allowed. A second `@supermacro`
 on the same declaration is `E2122`.
 
-Current stage: the grammar, the targets, the argument contract, and the shape
-contract are enforced. Namespace registration, the `MacroInput` and mode bounds,
-capability checks inside the body, and expansion itself belong to the macro
-pipeline and are not active in this build; until they land, a valid declaration
-lowers as an ordinary function and a call site does not expand.
+Current stage: the grammar, the targets, the argument contract, the shape
+contract, namespace registration, and bang-form expansion in expression
+position are enforced. A definition is compiled when the package's declarations
+are collected and runs when one of its calls expands.
+
+The definition is compiled before the package's own functions exist, so the
+interpreter that runs it can reach only the definition's body, the definitions
+it calls, and the `@host` operations. A macro body therefore builds its values
+with literals and operators — `Outcome::Ok(Expansion { stream: input.stream })` —
+and calls host operations for token and span work. Calling an ordinary function
+there is `E2363`: it is reported at the call in the macro body, not as a fault
+while the expansion runs. Attribute and derive expansion, and the capability
+checks inside the body, belong to later slices of the macro pipeline.
 
 ## 9. `@host`
 
@@ -450,6 +458,7 @@ source order, and duplicate resolution never depends on hash iteration order.
 | A `@supermacro` parameter or return type does not fit its form | `E2301` | HIR |
 | A `@supermacro`, `@host`, or `@derive` argument is unknown, repeated, or out of range | `E2302` | HIR |
 | `@derive` is written on something other than a struct, union, or enum | `E2317` | HIR |
+| A macro body calls a function that has no code while the macro runs | `E2363` | type checking |
 | `@test` or `@bench` entry point has parameters, generics, or a non-unit return | `E8107` | harness |
 | `@track_caller` function used as a function pointer | `E3099` | type checking |
 | `assert` outside a test or benchmark build | `E8105` | type checking |

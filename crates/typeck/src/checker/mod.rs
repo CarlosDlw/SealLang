@@ -358,13 +358,20 @@ impl<'a> Checker<'a> {
             self.mut_ref_reported = false;
             let owner_span = self.hir.definitions().get(body.owner).span;
             let is_value = !matches!(body.kind, BodyKind::Function);
+            // The declaration is the source of truth for a function's types: the
+            // same signature is read by the macro definition check, which runs
+            // before this body exists.
+            let declared = self.hir.declared_signature(body.owner).cloned();
             // A signature is normalized once, in its own environment, so every
             // body and every call site observes the type the implementation or
             // the bound chooses instead of the projection the source wrote. A
             // parameter-rooted projection without a binding stays rigid, which is
             // its correct meaning in a generic body.
             self.env = self.hir.param_env(body.owner);
-            let ret = match body.ret {
+            let declared_ret = declared
+                .as_ref()
+                .map_or(body.ret, |signature| signature.ret);
+            let ret = match declared_ret {
                 Some(ty) => {
                     let ty = if is_value {
                         self.value_decl_ty(ty, owner_span, body.kind)
@@ -380,9 +387,10 @@ impl<'a> Checker<'a> {
                 None => self.unit(),
             };
             let mut params = Vec::with_capacity(body.params.len());
-            for param in &body.params {
+            for (index, param) in body.params.iter().enumerate() {
                 let span = self.hir.definitions().get(param.def).span;
-                let ty = self.normalize(param.ty);
+                let declared = declared.as_ref().map(|signature| signature.params[index]);
+                let ty = self.normalize(declared.unwrap_or(param.ty));
                 let ty = self.storage_ty(ty, span, "parameter");
                 if body.is_const {
                     self.note_declared_mut_ref(ty, span, true);
@@ -416,13 +424,53 @@ impl<'a> Checker<'a> {
                 .emit();
             }
         }
+        // A declaration whose body is lowered later still answers a call: a
+        // macro definition is checked between the header phase and the body
+        // phase, and a callee's body may not exist yet.
+        let declared: Vec<(seal_def::DefId, seal_hir::FunctionSignature)> = self
+            .hir
+            .declared_signatures()
+            .map(|(owner, signature)| (owner, signature.clone()))
+            .collect();
+        for (owner, declaration) in declared {
+            if self.results.signature(owner).is_some() {
+                continue;
+            }
+            let span = self.hir.definitions().get(owner).span;
+            self.env = self.hir.param_env(owner);
+            let ret = match declaration.ret {
+                Some(ty) => {
+                    let ty = self.normalize(ty);
+                    self.storage_ty(ty, span, "return type")
+                }
+                None => self.unit(),
+            };
+            let mut params = Vec::with_capacity(declaration.params.len());
+            for ty in &declaration.params {
+                let ty = self.normalize(*ty);
+                params.push(self.storage_ty(ty, span, "parameter"));
+            }
+            self.results.insert_signature(
+                owner,
+                Signature {
+                    params,
+                    ret,
+                    is_unsafe: declaration.is_unsafe,
+                    generics: self.hir.flattened_generics(owner),
+                },
+            );
+        }
     }
 
     fn check_body(&mut self, body: &Body) {
-        let signature = self
-            .signature(body.owner)
-            .expect("every body receives a signature")
-            .clone();
+        let signature = match self.signature(body.owner) {
+            Some(signature) => signature.clone(),
+            None => self.dcx.bug(format!(
+                "the body of `{}` is checked before its signature was built",
+                self.interner
+                    .resolve(self.hir.definitions().name(body.owner))
+            )),
+        };
         self.ret = signature.ret;
         self.infer = InferCtxt::new();
         self.env = self.hir.param_env(body.owner);

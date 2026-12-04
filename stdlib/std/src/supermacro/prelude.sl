@@ -8,10 +8,29 @@
 //! putting the boundary into every module of a package.
 //!
 //! The re-exports carry the canonical identities of `supermacro::raw`, so a body
-//! and the raw module name the same definition.
+//! and the raw module name the same definition. The authoring types are re-exported
+//! here too, so a body can write `Outcome`, `Expansion`, `Invocation`, and the mode
+//! markers without importing the surface: the values and the operations that
+//! produce them stay together. A body builds those values with literals, because
+//! it runs before the program's own functions exist (`E2363`).
+//!
+//! A declaration's signature is outside this module's reach, because the
+//! prelude is installed around the body. A macro that names `Invocation` or
+//! `Outcome<Expr>` in its signature imports those names from
+//! `std::supermacro`, which is the surface a reader of the program sees.
 
 module supermacro::prelude;
 
+public use supermacro::expansion::Expansion;
+public use supermacro::invocation::Invocation;
+public use supermacro::mode::Expr;
+public use supermacro::mode::Item;
+public use supermacro::mode::Items;
+public use supermacro::mode::Pat;
+public use supermacro::mode::Stmt;
+public use supermacro::mode::Ty;
+public use supermacro::outcome::Outcome;
+public use supermacro::stream::TokenStream;
 public use supermacro::raw::token_empty;
 public use supermacro::raw::token_lex;
 public use supermacro::raw::token_len;

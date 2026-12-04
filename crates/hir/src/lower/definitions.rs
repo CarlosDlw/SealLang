@@ -31,6 +31,11 @@ impl Lowering<'_> {
     /// even when a definition fails: the failure is a missing entry, not a
     /// missing definition.
     pub(super) fn compile_macro_definitions(&mut self, host: &mut dyn MacroHost) {
+        // A macro body is type-checked before the rest of the package's bodies
+        // exist, so every declaration's signature is lowered first: a body that
+        // calls a function declared anywhere in the plan sees its declared types
+        // instead of a missing entry.
+        self.lower_declared_signatures();
         let owners: Vec<(ItemRef, seal_def::DefId)> = self
             .function_items
             .iter()
