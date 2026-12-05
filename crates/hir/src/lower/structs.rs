@@ -13,6 +13,9 @@ impl Lowering<'_> {
     pub(super) fn lower_structs(&mut self) {
         let items = self.struct_items.clone();
         for (item, definition) in items {
+            if !self.lowered_types.insert(definition) {
+                continue;
+            }
             self.enter_unit(item.unit);
             let item_id = item.id;
             let (declaration, span) = {

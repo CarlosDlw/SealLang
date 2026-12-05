@@ -30,7 +30,63 @@ enum Outcome {
     Deferred,
 }
 
+/// One generated unit, as the call that wrote it describes it.
+struct GeneratedUnit {
+    ast: Ast,
+    definition: DefId,
+    arguments: Fingerprint,
+    ctx: seal_symbol::SyntaxContextId,
+    trace: Option<TraceId>,
+    host: Option<super::HostUnit>,
+}
+
 impl Lowering<'_> {
+    /// Appends the units item calls produce, and lower their declarations.
+    ///
+    /// The item fixed point runs here rather than in the header phase because
+    /// a supermacro call needs the host, and the host is installed only for the
+    /// definition and body phases. The generated units then need the header
+    /// passes that source units already ran, so the passes that can run twice
+    /// skip the source declarations they filled before.
+    pub(super) fn lower_deferred_item_calls(&mut self) {
+        if !self.has_item_calls {
+            return;
+        }
+        // A macro body compiled for the fixed point sees the signatures and
+        // structural types of the package, exactly as it does in the normal
+        // definition phase. The generated declarations are not here yet; the
+        // passes below run again for them.
+        self.lower_host_declarations();
+        self.lower_pending_defaults();
+        self.lower_pending_bounds();
+        self.lower_signatures_for_expansion();
+        self.lower_type_aliases();
+        self.lower_structs();
+        self.lower_unions();
+        self.lower_opaque_types();
+        self.lower_enums();
+        let units_before = self.files.len();
+        self.expand_item_calls();
+        if self.files.len() == units_before {
+            return;
+        }
+        self.deferred_item_calls = true;
+        self.finish_generated_reexports();
+        self.lower_pending_defaults();
+        self.collect_impls();
+        self.lower_pending_defaults();
+        self.lower_pending_bounds();
+        self.lower_type_aliases();
+        self.lower_structs();
+        self.lower_unions();
+        self.lower_opaque_types();
+        self.lower_enums();
+        self.lower_impl_assoc_types();
+        self.lower_host_declarations();
+        self.collect_extern_items();
+        self.lower_extern_declarations();
+    }
+
     /// Expands every item-position call to a fixed point.
     ///
     /// Calls are visited in item order, once each. A round that expands nothing
@@ -55,8 +111,10 @@ impl Lowering<'_> {
                 }
             }
             if !progress {
-                for call in deferred {
-                    self.report_pending_item_call(call);
+                if !self.defer_host_item_calls {
+                    for call in deferred {
+                        self.report_pending_item_call(call);
+                    }
                 }
                 break;
             }
@@ -76,6 +134,10 @@ impl Lowering<'_> {
             .into_iter()
             .filter(|item| self.is_item_call(*item))
             .filter(|item| !self.expanded_item_calls.contains(&(item.unit, item.id)))
+            .filter(|item| {
+                !self.defer_host_item_calls
+                    || !self.deferred_host_calls.contains(&(item.unit, item.id))
+            })
             .collect()
     }
 
@@ -102,6 +164,13 @@ impl Lowering<'_> {
         let Some(definition) = self.macro_binding(&call, false) else {
             return Outcome::Deferred;
         };
+        if self.hir.is_supermacro(definition) {
+            if self.defer_host_item_calls {
+                self.deferred_host_calls.insert((item.unit, item.id));
+                return Outcome::Done;
+            }
+            return self.expand_host_item(item, definition, &call);
+        }
         let Some(macro_def) = self.hir.macro_def(definition).cloned() else {
             // The declaration failed to compile and already reported why. The
             // call does not repeat that diagnostic.
@@ -208,13 +277,100 @@ impl Lowering<'_> {
         }
         self.append_generated_unit(
             item,
-            fragment.ast,
-            definition,
-            fingerprint,
-            expansion.ctx,
-            expansion.trace,
+            GeneratedUnit {
+                ast: fragment.ast,
+                definition,
+                arguments: fingerprint,
+                ctx: expansion.ctx,
+                trace: Some(expansion.trace),
+                host: None,
+            },
         );
         Outcome::Done
+    }
+
+    /// Expands one host supermacro in item position.
+    fn expand_host_item(&mut self, item: ItemRef, definition: DefId, call: &MacroCall) -> Outcome {
+        let arguments: &[seal_ast::TokenTree] = match &call.args {
+            seal_ast::TokenTree::Group { tokens, .. } => tokens,
+            single => std::slice::from_ref(single),
+        };
+        let fingerprint = super::macros::argument_fingerprint(arguments);
+        let chain = self.item_call_chain(item.unit);
+        if let Some(start) = chain
+            .iter()
+            .position(|(def, arguments)| *def == definition && *arguments == fingerprint)
+        {
+            let mut cycle: Vec<DefId> = chain[start..].iter().map(|(def, _)| *def).collect();
+            cycle.push(definition);
+            self.report_expansion_cycle(&cycle, call.path.span);
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        if chain.len() >= Limits::LANGUAGE.expansion_depth {
+            let limit = Limits::LANGUAGE.expansion_depth;
+            self.report_expand_error(&seal_expand::ExpandError::Budget {
+                span: call.path.span,
+                kind: seal_expand::LimitKind::ExpansionDepth,
+                limit,
+                chain: Vec::new(),
+            });
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        self.warn_deprecated(definition, call.path.span);
+        let caller_ctx = call.path.segments.last().unwrap_or(&call.path.root).ctx;
+        let Some(expansion) = self.expand_supermacro(definition, call, MacroKind::Item) else {
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        };
+        self.expansion_stack.pop();
+        let fragment = expansion.fragment;
+        if let Some(span) = self.generated_module(&fragment.ast) {
+            self.error(codes::E2331, span, "a macro cannot generate a module")
+                .help(
+                    "declare the module in source; an item macro may generate items, \
+                     implementations, and macros inside the invoking module",
+                )
+                .emit();
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        if let Some(span) = self.generated_supermacro(&fragment.ast) {
+            self.error(
+                codes::E2331,
+                span,
+                "a macro cannot generate a `@supermacro` declaration",
+            )
+            .help("declare the macro in source, before the call that uses it")
+            .emit();
+            self.expanded_item_calls.insert((item.unit, item.id));
+            return Outcome::Done;
+        }
+        let record = self.hir.supermacro_expansions().len() - 1;
+        let ctx = self.supermacro_ctx;
+        self.append_generated_unit(
+            item,
+            GeneratedUnit {
+                ast: fragment.ast,
+                definition,
+                arguments: fingerprint,
+                ctx,
+                trace: None,
+                host: Some(super::HostUnit { record, caller_ctx }),
+            },
+        );
+        Outcome::Done
+    }
+
+    /// Returns the span of a generated `@supermacro` declaration, if any.
+    fn generated_supermacro(&self, ast: &Ast) -> Option<seal_span::Span> {
+        ast.program()
+            .items()
+            .iter()
+            .flat_map(|item| ast.item(*item).attributes.iter())
+            .find(|attribute| self.interner.resolve(attribute.name) == "supermacro")
+            .map(|attribute| attribute.name_span)
     }
 
     /// Returns the span of a module declaration in a generated fragment.
@@ -231,15 +387,15 @@ impl Lowering<'_> {
     }
 
     /// Appends the unit one call produced and collects its declarations.
-    fn append_generated_unit(
-        &mut self,
-        item: ItemRef,
-        ast: Ast,
-        definition: DefId,
-        arguments: Fingerprint,
-        ctx: seal_symbol::SyntaxContextId,
-        trace: TraceId,
-    ) {
+    fn append_generated_unit(&mut self, item: ItemRef, generated: GeneratedUnit) {
+        let GeneratedUnit {
+            ast,
+            definition,
+            arguments,
+            ctx,
+            trace,
+            host,
+        } = generated;
         let def_site = self.expander.hygiene().def_site_of(ctx);
         let invocation = &self.files[item.unit];
         let (file_index, file, module, package, instance) = (
@@ -268,6 +424,7 @@ impl Lowering<'_> {
             origin: Some((item.unit, item.id, index)),
             ctx,
             def_site: Some(def_site),
+            host,
         });
         self.item_call_expansions.insert(
             (item.unit, item.id),
@@ -275,6 +432,7 @@ impl Lowering<'_> {
                 definition,
                 arguments,
                 trace,
+                record: host.map(|host| host.record),
             },
         );
         self.expanded_item_calls.insert((item.unit, item.id));
@@ -322,7 +480,20 @@ impl Lowering<'_> {
     /// A generated unit's declarations carry the call that wrote them, so a
     /// diagnostic about one of them can point at that call.
     pub(super) fn unit_expansion(&self) -> Option<seal_diagnostics::ExpansionInfo> {
-        let trace = self.item_call_trace(self.current_unit)?;
+        let expansion = self.item_call_expansions.get(&(
+            self.files[self.current_unit].origin?.0,
+            self.files[self.current_unit].origin?.1,
+        ))?;
+        if let Some(record) = expansion.record {
+            let record = self.hir.supermacro_expansions().get(record)?;
+            return Some(seal_diagnostics::ExpansionInfo {
+                rule: 0,
+                mark: 0,
+                parent: None,
+                call_site: record.call_span,
+            });
+        }
+        let trace = expansion.trace?;
         let record = self
             .hir
             .expansions()
@@ -339,7 +510,7 @@ impl Lowering<'_> {
     /// Returns the trace of the expansion that produced `unit`.
     pub(super) fn item_call_trace(&self, unit: usize) -> Option<TraceId> {
         let (parent, item, _) = self.files[unit].origin?;
-        Some(self.item_call_expansions.get(&(parent, item))?.trace)
+        self.item_call_expansions.get(&(parent, item))?.trace
     }
 
     /// Reports a call that no round could resolve.

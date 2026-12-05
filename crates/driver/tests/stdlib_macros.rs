@@ -1436,7 +1436,7 @@ use std::supermacro::{ok, Expansion, Invocation, Item, Outcome};
 
 @supermacro
 func declare(_input: Invocation) -> Outcome<Item> {
-  let stream = quote! { public func generated() -> i32 { 42 } };
+  let stream = quote! { func generated() -> i32 { 42 } };
   ok(Expansion::of(stream))
 }
 

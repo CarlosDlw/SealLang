@@ -32,6 +32,7 @@ public struct Diagnostic { handle: usize }
 public enum Outcome<M> { Ok(Expansion<M>), Failed(Diagnostic), Partial(Expansion<M>, Diagnostic) }
 public struct Expr { a: u64 }
 public struct Item { a: u64 }
+public struct Items { a: u64 }
 
 @macro_helper
 public func refusal(message: *str) -> Diagnostic {
@@ -57,6 +58,24 @@ public struct AttributeInput { a: u64 }
 public func refusal(message: *str) -> Diagnostic {
     Diagnostic { handle: diag_new(0, 0, message) }
 }
+";
+
+/// A definition that emits the caller's tokens as a list of items.
+const CAPTURE_ITEMS: &str = "\
+@supermacro
+func emit(input: Invocation) -> Outcome<Items> {
+    Outcome::Ok(Expansion { stream: input.tokens().handle() })
+}
+
+";
+
+/// A definition that emits the caller's tokens as exactly one item.
+const CAPTURE_ITEM: &str = "\
+@supermacro
+func emit_one(input: Invocation) -> Outcome<Item> {
+    Outcome::Ok(Expansion { stream: input.tokens().handle() })
+}
+
 ";
 
 /// Returns a bang fixture: the contract types, then `body`.
@@ -747,6 +766,146 @@ public func main() -> i32 { counted!(9) as i32 }
     );
     let program = Program::new("supermacro-trait-method", &source);
     assert_eq!(program.run("trait"), 9, "the implementation ran");
+}
+
+#[test]
+fn an_items_expansion_emits_every_declaration() {
+    let source = bang(&format!(
+        "{CAPTURE_ITEMS}emit!(func first() -> u64 {{ 1 }} func second() -> u64 {{ 2 }});\npublic func main() -> i32 {{ (first() + second()) as i32 }}\n"
+    ));
+    let program = Program::new("supermacro-items", &source);
+    assert_eq!(program.run("items"), 3);
+}
+
+#[test]
+fn an_item_expansion_with_two_items_is_e2330() {
+    let source = bang(&format!(
+        "{CAPTURE_ITEM}emit_one!(func first() -> u64 {{ 1 }} func second() -> u64 {{ 2 }});\npublic func main() -> i32 {{ 0 }}\n"
+    ));
+    reject(
+        "supermacro-item-strict",
+        &source,
+        "E2330",
+        "do not parse here",
+    );
+}
+
+#[test]
+fn an_items_expansion_may_be_empty() {
+    let source = bang(
+        "\
+@supermacro
+func nothing(input: Invocation) -> Outcome<Items> {
+    let _ = input;
+    Outcome::Ok(Expansion { stream: token_empty() })
+}
+
+nothing!();
+
+public func main() -> i32 { 0 }
+",
+    );
+    let program = Program::new("supermacro-items-empty", &source);
+    assert_eq!(program.run("empty"), 0);
+}
+
+#[test]
+fn a_generated_module_is_e2331() {
+    let source = bang(&format!(
+        "{CAPTURE_ITEM}emit_one!(module child;);\n\npublic func main() -> i32 {{ 0 }}\n"
+    ));
+    reject(
+        "supermacro-generated-module",
+        &source,
+        "E2331",
+        "a macro cannot generate a module",
+    );
+}
+
+#[test]
+fn a_generated_supermacro_is_e2331() {
+    let source = bang(&format!(
+        "{CAPTURE_ITEM}emit_one!(@supermacro func inner(input: Invocation) -> Outcome<Expr> {{ Outcome::Failed(refusal(\"never\")) }});\n\npublic func main() -> i32 {{ 0 }}\n"
+    ));
+    reject(
+        "supermacro-generated-supermacro",
+        &source,
+        "E2331",
+        "a macro cannot generate a `@supermacro` declaration",
+    );
+}
+
+#[test]
+fn a_generated_orphan_impl_is_e2331() {
+    let source = bang(&format!(
+        "{CAPTURE_ITEM}emit_one!(impl Copy for u64 {{}});\n\npublic func main() -> i32 {{ 0 }}\n"
+    ));
+    reject(
+        "supermacro-generated-orphan",
+        &source,
+        "E2331",
+        "a macro cannot generate an implementation",
+    );
+}
+
+#[test]
+fn a_generated_duplicate_name_is_e2332() {
+    let source = bang(&format!(
+        "{CAPTURE_ITEMS}emit!(func repeat() -> u64 {{ 1 }} func repeat() -> u64 {{ 2 }});\npublic func main() -> i32 {{ 0 }}\n"
+    ));
+    reject(
+        "supermacro-generated-duplicate",
+        &source,
+        "E2332",
+        "is defined twice",
+    );
+}
+
+#[test]
+fn a_generated_literal_public_name_is_e2333() {
+    let source = bang(
+        "\
+@supermacro
+func make(input: Invocation) -> Outcome<Item> {
+    let _ = input;
+    Outcome::Ok(Expansion { stream: token_lex(\"public func hidden() -> u64 { 1 }\") })
+}
+
+make!();
+
+public func main() -> i32 { 0 }
+",
+    );
+    reject(
+        "supermacro-generated-public-literal",
+        &source,
+        "E2333",
+        "is not visible to the code around the call",
+    );
+}
+
+#[test]
+fn a_generated_literal_private_name_is_accepted() {
+    let source = bang(
+        "\
+@supermacro
+func make(input: Invocation) -> Outcome<Item> {
+    let _ = input;
+    Outcome::Ok(Expansion { stream: token_lex(\"func hidden() -> u64 { 1 }\") })
+}
+
+make!();
+
+public func main() -> i32 { 0 }
+",
+    );
+    let file = SourceFile::new("supermacro-generated-private", &source);
+    let output = file.check();
+    assert!(
+        output.status.success(),
+        "a private generated name is not caller-visible, and that is allowed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

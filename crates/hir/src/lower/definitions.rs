@@ -122,6 +122,7 @@ impl Lowering<'_> {
         // a call to itself inside that body is a repetition the chain can
         // name, and `E2315` is reported without running anything.
         self.macro_chain.push(owner);
+        self.lower_declared_signature_of(item, owner);
         self.lower_owner(BodyRequest {
             owner,
             item,
@@ -206,6 +207,7 @@ impl Lowering<'_> {
                         kind: BodyRequestKind::TraitMethod,
                     })
             })?;
+        self.lower_declared_signature_of(request.item, owner);
         self.lower_owner(request);
         self.hir.body_id_of(owner)
     }

@@ -36,6 +36,9 @@ impl Lowering<'_> {
         for (item, definition) in items {
             self.enter_unit(item.unit);
             let item_id = item.id;
+            if self.hir.declared_signature(definition).is_some() {
+                continue;
+            }
             let host_op = self
                 .item_attribute(self.current_unit, item_id, |kind| {
                     matches!(kind, AttributeKind::Host(_))

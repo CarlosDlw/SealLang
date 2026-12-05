@@ -139,10 +139,11 @@ fn a_derive_form_with_outcome_items_is_accepted() {
 }
 
 #[test]
-fn a_bang_form_with_outcome_items_is_e2301() {
-    let (fixture, _) = lower("@supermacro\nfunc bad(input: Invocation) -> Outcome<Items> {}");
-    assert_only(&fixture, &["E2301"]);
-    fixture.expect("E2301", "cannot produce `Items`");
+fn a_bang_form_with_outcome_items_is_accepted() {
+    let (fixture, hir) = lower("@supermacro\nfunc list(input: Invocation) -> Outcome<Items> {}");
+    fixture.assert_clean();
+    let (definition, _) = function(&fixture, &hir, "list");
+    assert!(hir.supermacro_spec(definition).is_some());
 }
 
 #[test]

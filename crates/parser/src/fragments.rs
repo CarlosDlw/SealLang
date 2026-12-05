@@ -264,6 +264,35 @@ pub fn try_parse_fragment(
     Ok(fragment)
 }
 
+/// Parses exactly one declaration, reporting a trailing token as a failure.
+///
+/// The non-strict parse tolerates a trailing token because a capture and a
+/// template are probes; an item the compiler will commit must be one declaration
+/// and nothing else.
+pub fn try_parse_item_fragment(
+    tokens: &[Token],
+    interner: &Interner,
+) -> Result<Fragment, FragmentError> {
+    let probe = Probe::default();
+    let dcx = DiagCtxt::new(Box::new(probe.clone()), Arc::new(SourceMap::new()));
+    let lexed = fragment_stream(tokens);
+    let fragment = Parser::new(&lexed, &dcx, interner)
+        .with_stop(StopSet::new())
+        .with_trailing(false)
+        .parse_fragment_root(FragmentKind::Item);
+    if let Some(diagnostic) = probe.first() {
+        let span = diagnostic
+            .labels()
+            .first()
+            .map_or(Span::default(), |label| label.span);
+        return Err(FragmentError {
+            span,
+            message: diagnostic.message().to_owned(),
+        });
+    }
+    Ok(fragment)
+}
+
 /// Returns the message of an `E2207` diagnostic.
 ///
 /// One text serves both paths: the definition parser reports the failure while

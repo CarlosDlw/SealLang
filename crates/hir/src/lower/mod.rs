@@ -213,6 +213,17 @@ pub(crate) struct AstUnit<'a> {
     /// name, so this is the site their contexts resolve at; the unit's own
     /// module is where its declarations land. A source unit has none.
     pub(crate) def_site: Option<seal_expand::DefSiteId>,
+    /// The host call that produced the unit, when it ran through the host.
+    pub(crate) host: Option<HostUnit>,
+}
+
+/// The host invocation that produced one generated unit.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HostUnit {
+    /// The index of the invocation record in `hir.expansions()`.
+    pub(crate) record: usize,
+    /// The context of the call, which decides caller visibility.
+    pub(crate) caller_ctx: SyntaxContextId,
 }
 
 /// The unit a generated macro was declared in, and the context it carries.
@@ -263,7 +274,7 @@ pub(crate) fn lower_ast(
     let name = interner.intern("main");
     let plan = crate::module::PackagePlan::single(name, file);
     let asts = [(file, ast)];
-    lower_plan(&plan, &asts, dcx, interner, TyCtxt::with_c_abi(c_abi)).finish()
+    lower_plan(&plan, &asts, dcx, interner, TyCtxt::with_c_abi(c_abi), None).finish()
 }
 
 /// Lowers every file of a package plan into one HIR.
@@ -286,7 +297,19 @@ pub(crate) fn lower_package_headers<'a>(
     ty_ctxt: TyCtxt,
 ) -> headers::PackageHeaders<'a> {
     let views: Vec<(FileId, &'a Ast)> = asts.iter().map(|(file, ast)| (*file, ast)).collect();
-    lower_plan(plan, &views, dcx, interner, ty_ctxt)
+    lower_plan(plan, &views, dcx, interner, ty_ctxt, None)
+}
+
+pub(crate) fn lower_package_headers_with_host<'a>(
+    plan: &crate::module::PackagePlan,
+    asts: &'a [(FileId, Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    ty_ctxt: TyCtxt,
+    host: &'a mut dyn crate::MacroHost,
+) -> headers::PackageHeaders<'a> {
+    let views: Vec<(FileId, &'a Ast)> = asts.iter().map(|(file, ast)| (*file, ast)).collect();
+    lower_plan(plan, &views, dcx, interner, ty_ctxt, Some(host))
 }
 
 fn lower_plan<'a>(
@@ -295,6 +318,7 @@ fn lower_plan<'a>(
     dcx: &'a DiagCtxt,
     interner: &'a Interner,
     ty_ctxt: TyCtxt,
+    host: Option<&'a mut dyn crate::MacroHost>,
 ) -> headers::PackageHeaders<'a> {
     crate::cfg::validate_env(plan, asts, dcx, interner);
     let mut graph = crate::module::ModuleGraph::build(plan, asts, dcx, interner);
@@ -318,10 +342,13 @@ fn lower_plan<'a>(
                 origin: None,
                 ctx: SyntaxContextId::ROOT,
                 def_site: None,
+                host: None,
             }
         })
         .collect();
-    Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt).lower_headers()
+    let mut lowering = Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt);
+    lowering.host = host;
+    lowering.lower_headers()
 }
 
 /// One lowering pass over every file of a package plan.
@@ -346,6 +373,25 @@ pub(crate) struct Lowering<'a> {
     /// names here, so a later round resolves a generated item through the same
     /// lookups a source item uses.
     pub(super) graph: crate::module::ModuleGraph,
+    /// Type declarations whose aggregate has been lowered. A macro body may
+    /// need the declarations of its package before item expansion finishes, so
+    /// the structural passes run twice; this set keeps a source declaration
+    /// from being filled twice.
+    lowered_types: FxHashSet<DefId>,
+    /// Impl items whose impl block has been collected. The item fixed point
+    /// appends units after the header collectors ran, so the generated impls
+    /// are collected once more, and a source impl must not be duplicated.
+    collected_impls: FxHashSet<(usize, ItemId)>,
+    /// Extern items collected before the item fixed point ran.
+    collected_externs: FxHashSet<(usize, ItemId)>,
+    /// Whether item expansion appended a unit after the header phase.
+    pub(super) deferred_item_calls: bool,
+    /// Whether the current fixed point leaves host calls for the deferred pass.
+    pub(super) defer_host_item_calls: bool,
+    /// Host item calls the header phase left for the deferred pass.
+    deferred_host_calls: FxHashSet<(usize, ItemId)>,
+    /// The context of the last supermacro invocation's fragment.
+    pub(super) supermacro_ctx: SyntaxContextId,
     pub(super) ast: ast_ref::AstRef<'a>,
     /// The position of the unit being lowered among `files`.
     pub(super) current_unit: usize,
@@ -599,7 +645,9 @@ struct ItemExpansion {
     arguments: seal_hash::Fingerprint,
     /// The trace allocated for the expansion, the parent of any call the unit
     /// itself contains.
-    trace: seal_expand::TraceId,
+    trace: Option<seal_expand::TraceId>,
+    /// The host invocation record, for a unit a supermacro produced.
+    record: Option<usize>,
 }
 
 /// One declared default and the file that owns its syntax.
@@ -666,6 +714,13 @@ impl<'a> Lowering<'a> {
         let ast = files[0].ast.clone();
         Self {
             files,
+            lowered_types: FxHashSet::default(),
+            collected_impls: FxHashSet::default(),
+            collected_externs: FxHashSet::default(),
+            deferred_item_calls: false,
+            defer_host_item_calls: false,
+            deferred_host_calls: FxHashSet::default(),
+            supermacro_ctx: SyntaxContextId::ROOT,
             expanded_item_calls: FxHashSet::default(),
             has_item_calls: false,
             has_extern_items: false,
@@ -771,10 +826,13 @@ impl<'a> Lowering<'a> {
     fn lower_headers(mut self) -> headers::PackageHeaders<'a> {
         self.lower_attributes();
         self.collect_items();
-        // Item calls append units before any body is lowered, so a generated
-        // declaration is indistinguishable from a source one afterwards.
+        // Declarative item calls append their units in the header phase. A host
+        // call needs the runtime, which is installed only for the definition and
+        // body phases, so it stays pending until then.
         if self.has_item_calls {
+            self.defer_host_item_calls = true;
             self.expand_item_calls();
+            self.defer_host_item_calls = false;
         }
         self.finish_generated_reexports();
         if self.has_extern_items {
@@ -2013,6 +2071,35 @@ impl<'a> Lowering<'a> {
         name_span: Span,
         ctx: SyntaxContextId,
     ) {
+        let host = self.files[self.current_unit].host;
+        if let Some(host) = host {
+            let visible = ctx == SyntaxContextId::ROOT
+                || self
+                    .expander
+                    .hygiene()
+                    .scope_set(ctx)
+                    .zip(self.expander.hygiene().scope_set(host.caller_ctx))
+                    .is_some_and(|(name, caller)| name.is_subset(caller));
+            if visible {
+                return;
+            }
+            let declared =
+                crate::module::visibility_from(self.ast.item(item_id).modifiers.visibility);
+            if declared == seal_def::Visibility::Private {
+                return;
+            }
+            self.error(
+                codes::E2333,
+                name_span,
+                format!(
+                    "the generated name `{}` is not visible to the code around the call",
+                    self.interner.resolve(name)
+                ),
+            )
+            .help("capture the name from the call, or make the declaration private")
+            .emit();
+            return;
+        }
         if ctx == SyntaxContextId::ROOT {
             return;
         }
@@ -2568,7 +2655,9 @@ impl<'a> Lowering<'a> {
         let first_span = self.hir.definitions().get(first).name_span;
         let first_file = self.hir.definitions().file(first);
         let file = self.files[self.current_unit].file;
-        let code = if first_file.is_some_and(|first_file| first_file != file) {
+        let code = if self.files[self.current_unit].host.is_some() {
+            codes::E2332
+        } else if first_file.is_some_and(|first_file| first_file != file) {
             codes::E2083
         } else {
             same_namespace
@@ -2718,13 +2807,22 @@ impl<'a> Lowering<'a> {
             (_, Some(_)) => "neither the type nor the trait",
             _ => "the type",
         };
-        self.error(
-            codes::E2082,
-            span,
-            format!("this implementation is an orphan: {what} is declared in another package"),
-        )
-        .help("move the implementation into the package that declares it, or wrap the type in a local struct")
-        .emit();
+        let generated = self.files[self.current_unit].host.is_some();
+        let code = if generated {
+            codes::E2331
+        } else {
+            codes::E2082
+        };
+        let message = if generated {
+            format!(
+                "a macro cannot generate an implementation: {what} is declared in another package"
+            )
+        } else {
+            format!("this implementation is an orphan: {what} is declared in another package")
+        };
+        self.error(code, span, message)
+            .help("move the implementation into the package that declares it, or wrap the type in a local struct")
+            .emit();
         true
     }
 

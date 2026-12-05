@@ -109,7 +109,9 @@ impl<'a> PackageHeaders<'a> {
     pub fn finish(mut self) -> Hir {
         // Without a runtime no definition compiles, but each body is still
         // lowered once here, under the module a macro body sees.
+        self.lowering.lower_deferred_item_calls();
         self.lowering.compile_macro_definitions();
+        self.refresh_requests();
         self.finish_impl()
     }
 
@@ -131,7 +133,9 @@ impl<'a> PackageHeaders<'a> {
         // lowered for a definition's unit may expand an invocation, and a
         // definition a unit invokes may be compiled on demand (design D40).
         self.lowering.host = Some(host);
+        self.lowering.lower_deferred_item_calls();
         self.lowering.compile_macro_definitions();
+        self.refresh_requests();
         self.finish_impl()
     }
 
@@ -139,6 +143,20 @@ impl<'a> PackageHeaders<'a> {
     ///
     /// A pass without a runtime keeps `None`: no definition is compiled, so no
     /// invocation has a handle to run and none reaches a host.
+    /// Rebuilds the body requests after item expansion appended units.
+    fn refresh_requests(&mut self) {
+        if !self.lowering.deferred_item_calls {
+            return;
+        }
+        self.requests = self.lowering.body_requests();
+        self.request_index = self
+            .requests
+            .iter()
+            .enumerate()
+            .map(|(index, request)| (request.owner, index))
+            .collect();
+    }
+
     fn finish_impl(mut self) -> Hir {
         for request in self.requests.iter().copied() {
             self.lowering.lower_owner(request);

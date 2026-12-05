@@ -20,6 +20,9 @@ impl Lowering<'_> {
     pub(super) fn lower_enums(&mut self) {
         let items = self.enum_items.clone();
         for (item, definition) in items {
+            if !self.lowered_types.insert(definition) {
+                continue;
+            }
             self.enter_unit(item.unit);
             let item_id = item.id;
             let (declaration, span) = {

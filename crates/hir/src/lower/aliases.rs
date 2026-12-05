@@ -22,6 +22,9 @@ impl Lowering<'_> {
     pub(super) fn lower_type_aliases(&mut self) {
         let items = self.type_alias_items.clone();
         for (item, definition) in items {
+            if !self.lowered_types.insert(definition) {
+                continue;
+            }
             self.enter_unit(item.unit);
             let span = self.ast.item(item.id).span;
             let _ = self.ensure_type_alias_target(definition, span);

@@ -113,14 +113,50 @@ impl Lowering<'_> {
             })
             .collect();
         for (item, owner) in owners {
-            self.enter_unit(item.unit);
-            let Some((ret, params, is_unsafe, is_const)) = self.function_declaration(item) else {
-                continue;
-            };
-            let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
-            let signature = self.lower_signature(owner, ret, &params, self_ty, is_unsafe, is_const);
-            self.hir.insert_declared_signature(owner, signature);
+            self.lower_declared_signature_of(item, owner);
         }
+    }
+
+    /// Lowers the signatures a macro body can reach before item expansion.
+    ///
+    /// The definitions and the standard library are enough for the macro body
+    /// itself; a source signature that names a generated item cannot be lowered
+    /// yet, so it waits for the regular signature pass after expansion.
+    pub(super) fn lower_signatures_for_expansion(&mut self) {
+        let primary = self.hir.primary_package();
+        let owners: Vec<(ItemRef, DefId)> = self
+            .function_items
+            .iter()
+            .chain(self.trait_method_items.iter())
+            .copied()
+            .filter(|(item, owner)| {
+                self.hir.definitions().package(*owner) != primary
+                    || self.is_macro_definition(*owner)
+                    || self.files[item.unit]
+                        .ast
+                        .item(item.id)
+                        .attributes
+                        .iter()
+                        .any(|attribute| self.interner.resolve(attribute.name) == "macro_helper")
+            })
+            .collect();
+        for (item, owner) in owners {
+            self.lower_declared_signature_of(item, owner);
+        }
+    }
+
+    /// Lowers one declaration's signature if it has none yet.
+    pub(super) fn lower_declared_signature_of(&mut self, item: ItemRef, owner: DefId) {
+        if self.hir.declared_signature(owner).is_some() || self.hir.body_id_of(owner).is_some() {
+            return;
+        }
+        self.enter_unit(item.unit);
+        let Some((ret, params, is_unsafe, is_const)) = self.function_declaration(item) else {
+            return;
+        };
+        let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
+        let signature = self.lower_signature(owner, ret, &params, self_ty, is_unsafe, is_const);
+        self.hir.insert_declared_signature(owner, signature);
     }
 
     /// Returns the declaration a function or trait-method item writes.

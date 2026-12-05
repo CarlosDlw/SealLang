@@ -15,7 +15,10 @@ use seal_def::DefId;
 
 use crate::module::Namespace;
 use seal_error_codes::ErrorCode;
-use seal_parser::{FragmentKind, FragmentRoot, StopSet, parse_fragment, try_parse_fragment};
+use seal_parser::{
+    FragmentKind, FragmentRoot, StopSet, parse_fragment, try_parse_fragment,
+    try_parse_item_fragment,
+};
 use seal_span::Span;
 use seal_symbol::SyntaxContextId;
 
@@ -374,7 +377,7 @@ impl<'a> Lowering<'a> {
     /// The definition's handle is what makes a call runnable: a definition whose
     /// contract was rejected has none, and its diagnostic is the report already,
     /// so the call becomes an error expression without a second message.
-    fn expand_supermacro(
+    pub(super) fn expand_supermacro(
         &mut self,
         definition: DefId,
         call: &MacroCall,
@@ -395,14 +398,34 @@ impl<'a> Lowering<'a> {
                 .macro_definitions
                 .iter()
                 .find(|(_, _, owner)| *owner == definition)
-                .copied();
+                .copied()
+                .or_else(|| {
+                    let owners: Vec<(crate::MacroDefId, super::ItemRef, DefId)> = self
+                        .function_items
+                        .iter()
+                        .copied()
+                        .filter(|(_, owner)| self.is_macro_definition(*owner))
+                        .enumerate()
+                        .map(|(index, (item, owner))| {
+                            (crate::MacroDefId::new(index as u32), item, owner)
+                        })
+                        .collect();
+                    owners
+                        .into_iter()
+                        .find(|(_, _, owner)| *owner == definition)
+                });
             if let Some((id, item, owner)) = plan
                 && !self.compile_definition(id, item, owner)
             {
                 return None;
             }
         }
-        let id = self.hir.supermacro_def(definition)?;
+        let id = match self.hir.supermacro_def(definition) {
+            Some(id) => id,
+            None => {
+                return None;
+            }
+        };
         // Every invocation allocates one context over the definition's site: a
         // template literal carries it, so a generated name is invisible to the
         // caller and a generated reference resolves at the macro.
@@ -455,8 +478,18 @@ impl<'a> Lowering<'a> {
             chain: &chain,
         };
         let host = self.host.as_mut()?;
-        let crate::Expansion { tokens, record } = host.expand(request)?;
+        let crate::Expansion { mut tokens, record } = host.expand(request)?;
         let failed = record.failed;
+        // A token the macro generated carries the invocation's context, so a
+        // name written in the body cannot be spelled by the caller. A token the
+        // macro passed through keeps the caller's context and stays visible.
+        for provenance in &record.provenance {
+            if matches!(provenance.origin, crate::ExpansionOrigin::Expanded { .. })
+                && let Some(token) = tokens.get_mut(provenance.token as usize)
+            {
+                token.ctx = ctx;
+            }
+        }
         self.hir.push_supermacro_expansion(record);
         // A refused invocation expands to nothing; its diagnostic was already
         // reported, and its record is kept for the tools. Parsing the empty
@@ -464,12 +497,25 @@ impl<'a> Lowering<'a> {
         if failed {
             return None;
         }
-        let fragment = match try_parse_fragment(
-            FragmentKind::of_macro(expected),
-            &tokens,
-            StopSet::new(),
-            self.interner,
-        ) {
+        let fragment_kind = if expected == MacroKind::Item {
+            self.hir
+                .supermacro_mode(definition)
+                .map(|mode| self.interner.resolve(mode))
+                .and_then(|mode| match mode {
+                    "Item" => Some(FragmentKind::Item),
+                    "Items" => Some(FragmentKind::Items),
+                    _ => None,
+                })
+                .unwrap_or_else(|| FragmentKind::of_macro(expected))
+        } else {
+            FragmentKind::of_macro(expected)
+        };
+        let parsed = if fragment_kind == FragmentKind::Item {
+            try_parse_item_fragment(&tokens, self.interner)
+        } else {
+            try_parse_fragment(fragment_kind, &tokens, StopSet::new(), self.interner)
+        };
+        let fragment = match parsed {
             Ok(fragment) => fragment,
             Err(error) => {
                 let name = self
@@ -489,6 +535,15 @@ impl<'a> Lowering<'a> {
                 return None;
             }
         };
+        let fragment = if fragment_kind == FragmentKind::Item {
+            match try_parse_fragment(FragmentKind::Items, &tokens, StopSet::new(), self.interner) {
+                Ok(fragment) => fragment,
+                Err(_) => return None,
+            }
+        } else {
+            fragment
+        };
+        self.supermacro_ctx = ctx;
         self.expansion_stack.push((definition, fingerprint));
         Some(ExpandedFragment {
             fragment,
@@ -686,9 +741,9 @@ impl<'a> Lowering<'a> {
 }
 
 /// What one successful expansion hands to the body lowering.
-struct ExpandedFragment {
+pub(super) struct ExpandedFragment {
     /// The parsed tokens, in the declared output grammar.
-    fragment: seal_parser::Fragment,
+    pub(super) fragment: seal_parser::Fragment,
     /// The trace every call inside the body names as its parent.
     ///
     /// A declarative expansion records one; a supermacro run is recorded by the

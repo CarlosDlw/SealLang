@@ -1790,6 +1790,23 @@ pub fn lower_package_headers_in_arena<'a>(
     lower::lower_package_headers(plan, asts, dcx, interner, ty_ctxt)
 }
 
+/// Lowers a package plan into an existing type arena with a host installed.
+///
+/// The host is live while the headers are lowered, so a supermacro call in item
+/// position can run and append its declarations before the body requests are
+/// built. The returned value borrows the host until it is finished.
+pub fn lower_package_headers_in_arena_with_host<'a>(
+    plan: &PackagePlan,
+    asts: &'a [(FileId, Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    ty_ctxt: TyCtxt,
+    host: &'a mut dyn MacroHost,
+) -> PackageHeaders<'a> {
+    ty_ctxt.reset_hir_registries();
+    lower::lower_package_headers_with_host(plan, asts, dcx, interner, ty_ctxt, host)
+}
+
 /// Lowers a package plan into an existing type arena.
 ///
 /// The arena keeps every [`TyId`] of the previous HIR for the same unit, which

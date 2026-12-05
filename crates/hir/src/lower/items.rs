@@ -500,6 +500,9 @@ impl Lowering<'_> {
     pub(super) fn collect_impls(&mut self) {
         let items = self.top_level_items();
         for item in items {
+            if !self.collected_impls.insert((item.unit, item.id)) {
+                continue;
+            }
             self.enter_unit(item.unit);
             let item_id = item.id;
             let ItemKind::Impl(declaration) = &self.ast.item(item_id).kind else {
