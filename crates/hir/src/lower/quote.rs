@@ -16,6 +16,7 @@
 //! a template name in the caller's scope; a hole does resolve, because a hole is
 //! an expression of the body, written where the body can read it.
 
+use crate::body::BodyKind;
 use crate::{Expr, ExprKind, HirExprId, Namespace, Res};
 use seal_ast::{MacroCall, TokenTree};
 use seal_lexer::TokenKind;
@@ -34,6 +35,29 @@ impl super::Lowering<'_> {
             return false;
         }
         self.macro_binding(call, false).is_none()
+    }
+
+    /// Returns whether the template stands where it can run when the macro runs.
+    ///
+    /// A template lowers into constructor calls, so it needs a function body: a
+    /// constant or static initializer is evaluated before the expansion and
+    /// cannot call them. Without a body at all, as in a type-level expression,
+    /// there is nothing for the constructors to run in either.
+    pub(super) fn quote_can_run(&self) -> bool {
+        self.body_frames
+            .last()
+            .is_some_and(|body| !matches!(body.kind, BodyKind::Const | BodyKind::Static { .. }))
+    }
+
+    /// Reports `quote!` in an initializer, where the constructors cannot run.
+    pub(super) fn report_quote_in_initializer(&mut self, call: &MacroCall) {
+        self.error(
+            seal_error_codes::E2314,
+            call.path.span,
+            "`quote!` cannot be evaluated in a constant or static initializer",
+        )
+        .help("build the template in the macro body; an initializer runs before the expansion does")
+        .emit();
     }
 
     /// Reports `quote!` written where no macro body is being lowered.

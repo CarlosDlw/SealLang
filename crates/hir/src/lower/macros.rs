@@ -608,6 +608,15 @@ impl<'a> Lowering<'a> {
                     span: call.span,
                 });
             }
+            // The template is built while the macro runs, and an initializer is
+            // evaluated before it does.
+            if !self.quote_can_run() {
+                self.report_quote_in_initializer(call);
+                return self.push_expr(crate::Expr {
+                    kind: crate::ExprKind::Error,
+                    span: call.span,
+                });
+            }
             return self.lower_quote(call);
         }
         let Some(expansion) = self.expand(call, MacroKind::Expr) else {

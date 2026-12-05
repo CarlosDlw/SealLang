@@ -490,7 +490,9 @@ kernel calls, so a body can build a list wherever it runs. A `*str` has no such
 conversion, because turning text into an identifier is exactly the capture this
 rule closes, so the splice fails at `to_stream` (`E3027`). A bare `$name` is
 refused with the `#` spelling named, and `quote!` outside a body is `E2314`: the
-stream it builds is only meaningful while an expansion is running.
+stream it builds is only meaningful while an expansion is running. A template in
+a `const` or `static` initializer is `E2314` for the same reason: an initializer
+is evaluated before the expansion, so the constructors have nowhere to run.
 
 A splice that lands inside a template group is checked when it is joined. The
 stream is flat, so a spliced closer would close the template's group early and

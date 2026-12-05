@@ -1217,6 +1217,39 @@ func main() -> i32 {
     }
 
     #[test]
+    fn quote_in_a_const_is_e2314() {
+        // The template lowers to constructor calls that run with the expansion,
+        // and an initializer is evaluated before it does: the call is rejected
+        // instead of lowering and faulting in the VM when the macro runs.
+        for (name, declaration) in [
+            ("const", "const STREAM: TokenStream = quote! { 42 };"),
+            ("static", "static STREAM: TokenStream = quote! { 42 };"),
+        ] {
+            let source = format!(
+                "\
+use std::supermacro::{{ok, Expansion, Expr, Invocation, Outcome, TokenStream}};
+
+@supermacro
+func broken(_input: Invocation) -> Outcome<Expr> {{
+  {declaration}
+  ok(Expansion::of(STREAM))
+}}
+
+func main() -> i32 {{
+  broken!() as i32
+}}
+"
+            );
+            reject(
+                &format!("supermacro-quote-{name}"),
+                &source,
+                "E2314",
+                "`quote!` cannot be evaluated in a constant or static initializer",
+            );
+        }
+    }
+
+    #[test]
     fn a_dollar_hole_is_e2314() {
         // `$` is the declarative template's sigil. Accepting it would splice
         // something a reader of the body cannot predict.
