@@ -162,6 +162,25 @@ mod extent {
     }
 
     #[test]
+    fn a_function_fixture_exposes_every_construct() {
+        let fixture = Fixture::new("func f(a: i32) -> i32 { let b = a + 1; match b { _ => 0 } }");
+        let tree = fixture.tree();
+        let kinds: Vec<NodeKind> = nodes(&tree)
+            .into_iter()
+            .filter_map(|id| tree.kind(id))
+            .collect();
+        for kind in [
+            NodeKind::Block,
+            NodeKind::Stmt,
+            NodeKind::Expr,
+            NodeKind::Type,
+            NodeKind::Pattern,
+        ] {
+            assert!(kinds.contains(&kind), "the fixture exposes {kind}");
+        }
+    }
+
+    #[test]
     fn an_extent_indexes_only_its_own_fragment() {
         let fixture = Fixture::new("struct A { x: i32 }");
         let tree = fixture.tree();

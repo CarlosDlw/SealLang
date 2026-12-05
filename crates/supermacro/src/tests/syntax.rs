@@ -143,6 +143,16 @@ fn a_parse_is_charged() {
 }
 
 #[test]
+fn a_handle_of_another_kind_is_refused() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let stream = lex(&mut kernel, "struct A {}");
+    let error = call(&mut kernel, "syntax.kind", &[HostValue::Usize(stream)])
+        .expect_err("a stream is not a syntax node");
+    assert_eq!(error.code().code(), "E2328");
+}
+
+#[test]
 fn a_root_has_no_parent() {
     let fixture = Fixture::new();
     let mut kernel = fixture.kernel();
