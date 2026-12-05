@@ -501,6 +501,50 @@ func main() -> i32 {
     }
 
     #[test]
+    fn every_declaration_kind_keeps_its_view_and_syntax_tag() {
+        // The syntax tree numbers declarations as 1=struct through 10=use.
+        // `Decl::parse` must dispatch on those tags; a builder kind and a
+        // syntax kind share the numbering only by coincidence for some kinds,
+        // and a mismatch turns a valid declaration into an invalid node.
+        let source = "\
+use std::supermacro::{Decl, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func classify(input: Invocation) -> Outcome<Expr> {
+  let s = Decl::from_tokens(quote_text(\"struct S { x: i32 }\"));
+  let e = Decl::from_tokens(quote_text(\"enum E { A }\"));
+  let u = Decl::from_tokens(quote_text(\"union U { a: i32 }\"));
+  let f = Decl::from_tokens(quote_text(\"func f() {}\"));
+  let t = Decl::from_tokens(quote_text(\"trait T {}\"));
+  let i = Decl::from_tokens(quote_text(\"impl S {}\"));
+  let c = Decl::from_tokens(quote_text(\"const C: i32 = 1;\"));
+  let g = Decl::from_tokens(quote_text(\"static G: i32 = 2;\"));
+  let a = Decl::from_tokens(quote_text(\"type A = i32;\"));
+  let n = Decl::from_tokens(quote_text(\"use std::mem;\"));
+  if s.is_known() && s.kind() == 1
+    && e.is_known() && e.kind() == 2
+    && u.is_known() && u.kind() == 3
+    && f.is_known() && f.kind() == 4
+    && t.is_known() && t.kind() == 5
+    && i.is_known() && i.kind() == 6
+    && c.is_known() && c.kind() == 7
+    && g.is_known() && g.kind() == 8
+    && a.is_known() && a.kind() == 9
+    && n.is_known() && n.kind() == 10 {
+    Outcome::Ok(Expansion::of(quote_text(\"42\")))
+  } else {
+    Outcome::Ok(Expansion::of(quote_text(\"0\")))
+  }
+}
+
+func main() -> i32 {
+  classify!(1) as i32
+}
+";
+        assert_eq!(runs("supermacro-decl-every-kind", source), 42);
+    }
+
+    #[test]
     fn a_macro_body_parses_with_the_compiler_grammar() {
         // `parse_expr` reaches the kernel through `Cursor::parse`; the helper
         // markers are what make the host call legal outside the definition's

@@ -831,25 +831,25 @@ impl Decl {
   @macro_helper
   public func parse(node: Node) -> Decl {
     let kind = node.kind();
-    if kind.tag() == 6 {
+    if kind.tag() == 1 {
       Decl::Struct(StructView::cast(node))
-    } else if kind.tag() == 10 {
+    } else if kind.tag() == 2 {
       Decl::Enum(EnumView::cast(node))
-    } else if kind.tag() == 7 {
-      Decl::Union(UnionView::cast(node))
     } else if kind.tag() == 3 {
-      Decl::Func(FuncView::cast(node))
-    } else if kind.tag() == 12 {
-      Decl::Trait(TraitView::cast(node))
-    } else if kind.tag() == 11 {
-      Decl::Impl(ImplView::cast(node))
+      Decl::Union(UnionView::cast(node))
     } else if kind.tag() == 4 {
-      Decl::Const(ConstView::cast(node))
+      Decl::Func(FuncView::cast(node))
     } else if kind.tag() == 5 {
+      Decl::Trait(TraitView::cast(node))
+    } else if kind.tag() == 6 {
+      Decl::Impl(ImplView::cast(node))
+    } else if kind.tag() == 7 {
+      Decl::Const(ConstView::cast(node))
+    } else if kind.tag() == 8 {
       Decl::Static(StaticView::cast(node))
     } else if kind.tag() == 9 {
       Decl::TypeAlias(TypeAliasView::cast(node))
-    } else if kind.tag() == 2 {
+    } else if kind.tag() == 10 {
       Decl::Use(UseView::cast(node))
     } else {
       Decl::Unknown(UnknownDecl::of(node))
