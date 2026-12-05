@@ -104,10 +104,26 @@ impl Lowering<'_> {
             }
             let mut progress = false;
             let mut deferred = Vec::new();
+            // The header phase has no host, so the first host call and every
+            // call after it wait for the deferred pass. Expanding a later
+            // declarative call here would append its unit first and reverse
+            // source order across the two engines.
+            let mut blocked = false;
             for call in calls {
+                if blocked {
+                    self.deferred_header_calls.insert((call.unit, call.id));
+                    continue;
+                }
                 match self.expand_item_call(call) {
                     Outcome::Done => progress = true,
-                    Outcome::Deferred => deferred.push(call),
+                    Outcome::Deferred => {
+                        // Only a host call opens the deferred region. An
+                        // unknown macro stays pending without holding back a
+                        // later declarative call that may generate its name.
+                        blocked = self.defer_host_item_calls
+                            && self.deferred_header_calls.contains(&(call.unit, call.id));
+                        deferred.push(call);
+                    }
                 }
             }
             if !progress {
@@ -136,7 +152,7 @@ impl Lowering<'_> {
             .filter(|item| !self.expanded_item_calls.contains(&(item.unit, item.id)))
             .filter(|item| {
                 !self.defer_host_item_calls
-                    || !self.deferred_host_calls.contains(&(item.unit, item.id))
+                    || !self.deferred_header_calls.contains(&(item.unit, item.id))
             })
             .collect()
     }
@@ -166,8 +182,8 @@ impl Lowering<'_> {
         };
         if self.hir.is_supermacro(definition) {
             if self.defer_host_item_calls {
-                self.deferred_host_calls.insert((item.unit, item.id));
-                return Outcome::Done;
+                self.deferred_header_calls.insert((item.unit, item.id));
+                return Outcome::Deferred;
             }
             return self.expand_host_item(item, definition, &call);
         }
@@ -199,13 +215,7 @@ impl Lowering<'_> {
             return Outcome::Done;
         }
         if chain.len() >= Limits::LANGUAGE.expansion_depth {
-            let limit = Limits::LANGUAGE.expansion_depth;
-            self.report_expand_error(&seal_expand::ExpandError::Budget {
-                span: call.path.span,
-                kind: seal_expand::LimitKind::ExpansionDepth,
-                limit,
-                chain: Vec::new(),
-            });
+            self.report_item_depth_limit(call.path.span, Limits::LANGUAGE.expansion_depth);
             self.expanded_item_calls.insert((item.unit, item.id));
             return Outcome::Done;
         }
@@ -308,13 +318,7 @@ impl Lowering<'_> {
             return Outcome::Done;
         }
         if chain.len() >= Limits::LANGUAGE.expansion_depth {
-            let limit = Limits::LANGUAGE.expansion_depth;
-            self.report_expand_error(&seal_expand::ExpandError::Budget {
-                span: call.path.span,
-                kind: seal_expand::LimitKind::ExpansionDepth,
-                limit,
-                chain: Vec::new(),
-            });
+            self.report_item_depth_limit(call.path.span, Limits::LANGUAGE.expansion_depth);
             self.expanded_item_calls.insert((item.unit, item.id));
             return Outcome::Done;
         }
@@ -605,6 +609,21 @@ impl Lowering<'_> {
             false,
         );
         self.generated_reexports.extend(pending);
+    }
+
+    /// Reports that the item-call ancestor chain reached the nesting limit.
+    ///
+    /// The logical chain of generated units is bounded like any other
+    /// expansion chain. A cycle is `E2226`; a chain that is merely too long is
+    /// the chain-limit code, so a reader can tell a loop from a deep program.
+    fn report_item_depth_limit(&mut self, span: seal_span::Span, limit: usize) {
+        self.error(
+            codes::E2326,
+            span,
+            format!("item macro expansion is nested more than {limit} levels deep"),
+        )
+        .help("make the nested calls produce less code, or stop the chain with a `cfg` or a rule")
+        .emit();
     }
 
     /// Reports that the fixed point did not settle within the round limit.

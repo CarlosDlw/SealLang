@@ -388,8 +388,12 @@ pub(crate) struct Lowering<'a> {
     pub(super) deferred_item_calls: bool,
     /// Whether the current fixed point leaves host calls for the deferred pass.
     pub(super) defer_host_item_calls: bool,
-    /// Host item calls the header phase left for the deferred pass.
-    deferred_host_calls: FxHashSet<(usize, ItemId)>,
+    /// Item calls the header phase left for the deferred pass.
+    ///
+    /// It includes every call after the first host call, not only host calls:
+    /// expanding a later declarative call before the host is available would
+    /// append its unit before the host unit and reverse source order.
+    deferred_header_calls: FxHashSet<(usize, ItemId)>,
     /// The context of the last supermacro invocation's fragment.
     pub(super) supermacro_ctx: SyntaxContextId,
     pub(super) ast: ast_ref::AstRef<'a>,
@@ -719,7 +723,7 @@ impl<'a> Lowering<'a> {
             collected_externs: FxHashSet::default(),
             deferred_item_calls: false,
             defer_host_item_calls: false,
-            deferred_host_calls: FxHashSet::default(),
+            deferred_header_calls: FxHashSet::default(),
             supermacro_ctx: SyntaxContextId::ROOT,
             expanded_item_calls: FxHashSet::default(),
             has_item_calls: false,
