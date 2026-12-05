@@ -507,6 +507,13 @@ for it — the run or the hole in the macro body, never the library function tha
 builds the stream — so a diagnostic on generated code names the template line.
 An empty template (`quote! {}`) is the empty stream.
 
+An item a macro emits keeps the same link back to the invocation. When its
+signature or body fails to check, the diagnostic names the macro call under the
+generated span even though the generated tokens live in a synthetic file, and
+`seal expand` lists the invocation with its position, grants, cost, and output.
+This provenance is a property of the run that produced the unit, so it survives
+the fixed point and does not depend on the declaration being reparsed.
+
 ## 9. `@host`
 
 `@host("namespace.op")` declares a host operation: a typed function whose

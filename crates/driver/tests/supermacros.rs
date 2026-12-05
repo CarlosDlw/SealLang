@@ -909,6 +909,92 @@ public func main() -> i32 { 0 }
 }
 
 #[test]
+fn a_generated_body_error_points_at_the_macro() {
+    let source = bang(
+        "\
+@supermacro
+func make(input: Invocation) -> Outcome<Item> {
+    let _ = input;
+    Outcome::Ok(Expansion { stream: token_lex(\"func generated() -> u64 { missing_name }\") })
+}
+
+make!();
+
+public func main() -> i32 { 0 }
+",
+    );
+    let file = SourceFile::new("supermacro-generated-body-error", &source);
+    let output = file.check();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the body fails to check: {stderr}"
+    );
+    assert!(
+        stderr.contains("error[E2002]") && stderr.contains("missing_name"),
+        "the generated body's error is reported: {stderr}"
+    );
+    assert!(
+        stderr.contains("<supermacro:0>"),
+        "the label stays on the generated declaration: {stderr}"
+    );
+    let call_line = source
+        .lines()
+        .position(|line| line == "make!();")
+        .expect("the fixture has the call")
+        + 1;
+    let call_site = format!("{}:{call_line}:1", file.path().display());
+    assert!(
+        stderr.contains("this error is inside the expansion at") && stderr.contains(&call_site),
+        "the error names the macro call at {call_site}: {stderr}"
+    );
+}
+
+#[test]
+fn a_generated_signature_error_names_the_macro() {
+    let source = bang(
+        "\
+@supermacro
+func make(input: Invocation) -> Outcome<Item> {
+    let _ = input;
+    Outcome::Ok(Expansion { stream: token_lex(\"func generated(value: MissingType) {}\") })
+}
+
+make!();
+
+public func main() -> i32 { 0 }
+",
+    );
+    let file = SourceFile::new("supermacro-generated-signature-error", &source);
+    let output = file.check();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the signature fails to check: {stderr}"
+    );
+    assert!(
+        stderr.contains("error[E2002]") && stderr.contains("MissingType"),
+        "the generated signature's error is reported: {stderr}"
+    );
+    assert!(
+        stderr.contains("<supermacro:0>"),
+        "the label stays on the generated declaration: {stderr}"
+    );
+    let call_line = source
+        .lines()
+        .position(|line| line == "make!();")
+        .expect("the fixture has the call")
+        + 1;
+    let call_site = format!("{}:{call_line}:1", file.path().display());
+    assert!(
+        stderr.contains("this error is inside the expansion at") && stderr.contains(&call_site),
+        "the error names the macro call at {call_site}: {stderr}"
+    );
+}
+
+#[test]
 fn a_partial_expansion_reports_a_warning() {
     let source = bang(
         "\

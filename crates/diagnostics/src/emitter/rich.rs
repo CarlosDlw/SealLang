@@ -249,6 +249,18 @@ impl<W: Write> RichEmitter<W> {
             let _ = writeln!(out, "   = note: diagnostic has no source location");
         }
 
+        if let Some(expansion) = diagnostic.expansion() {
+            // A token a macro generated can point at a synthetic file, so the
+            // call that produced it is the only source location a reader can
+            // open. It is the same fact the JSON output carries as `call_site`.
+            let location = map
+                .span_to_string(expansion.call_site)
+                .unwrap_or_else(|| "<unknown>".to_owned());
+            let _ = writeln!(
+                out,
+                "   = note: this error is inside the expansion at {location}"
+            );
+        }
         for note in diagnostic.notes() {
             let _ = writeln!(out, "   = note: {note}");
         }

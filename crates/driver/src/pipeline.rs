@@ -1147,6 +1147,13 @@ fn print_expansions(
             record.form.name(),
             record.mode.name()
         );
+        let _ = writeln!(output, "  position: {}", record.position.name());
+        let grants = if record.grants.is_empty() {
+            "none".to_owned()
+        } else {
+            record.grants.join(", ")
+        };
+        let _ = writeln!(output, "  grants: {grants}");
         if trace {
             // A supermacro record has no declarative trace id; saying so keeps
             // the flag's output complete instead of silently omitting the line.
@@ -1160,6 +1167,7 @@ fn print_expansions(
             "  cost: {} steps, {} tokens, {} host calls",
             record.cost.steps, record.cost.tokens, record.cost.host_calls
         );
+        let _ = writeln!(output, "  output: {}", record.output);
         if record.failed {
             let _ = writeln!(output, "  failed: the invocation reported a diagnostic");
         }

@@ -242,6 +242,97 @@ fn prints_a_supermacro_record() {
 }
 
 #[test]
+fn a_generated_unit_records_its_expansion() {
+    let source = Source::new(
+        "supermacro-item-json",
+        "use std::supermacro::Invocation;\n\
+         public struct Expansion<M> { stream: usize }\n\
+         public enum Outcome<M> { Ok(Expansion<M>) }\n\
+         public struct Item { a: u64 }\n\n\
+         @supermacro\n\
+         func make(input: Invocation) -> Outcome<Item> {\n\
+         \x20   Outcome::Ok(Expansion { stream: input.tokens().handle() })\n\
+         }\n\n\
+         make!(func generated() -> u64 { 1 });\n\n\
+         func main() -> i32 { generated() as i32 }\n",
+    );
+    let document = source.json();
+    let records: Vec<_> = document["records"]
+        .as_array()
+        .expect("a record list")
+        .iter()
+        .filter(|record| record["kind"] == "supermacro")
+        .collect();
+    assert_eq!(
+        records.len(),
+        1,
+        "one host item call, one record: {document}"
+    );
+    let record = records[0];
+    assert_eq!(record["macro"], "make");
+    assert_eq!(record["mode"], "Item");
+    assert_eq!(record["position"], "item");
+    assert_eq!(record["failed"], false);
+    assert!(
+        record["output"]
+            .as_str()
+            .is_some_and(|output| !output.is_empty()),
+        "the record carries the output fingerprint: {record}"
+    );
+    assert!(
+        record["provenance"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty()),
+        "the emitted tokens carry provenance: {record}"
+    );
+    assert!(
+        record["cost"]["tokens"]
+            .as_u64()
+            .is_some_and(|tokens| tokens > 0),
+        "the run reports the tokens it emitted: {record}"
+    );
+}
+
+#[test]
+fn seal_expand_shows_an_item_call() {
+    let source = Source::new(
+        "supermacro-item-text",
+        "use std::supermacro::Invocation;\n\
+         public struct Expansion<M> { stream: usize }\n\
+         public enum Outcome<M> { Ok(Expansion<M>) }\n\
+         public struct Item { a: u64 }\n\n\
+         @supermacro\n\
+         func make(input: Invocation) -> Outcome<Item> {\n\
+         \x20   Outcome::Ok(Expansion { stream: input.tokens().handle() })\n\
+         }\n\n\
+         make!(func generated() -> u64 { 1 });\n\n\
+         func main() -> i32 { generated() as i32 }\n",
+    );
+    let records = source.records();
+    let body = record_body(&records, "make! (supermacro");
+    assert!(
+        body.iter()
+            .any(|line| line.trim_start() == "position: item"),
+        "the record names the invocation position: {body:?}"
+    );
+    assert!(
+        body.iter()
+            .any(|line| line.trim_start().starts_with("grants: ")),
+        "the record carries the grants: {body:?}"
+    );
+    assert!(
+        body.iter()
+            .any(|line| line.trim_start().starts_with("cost: ")),
+        "the record carries the cost: {body:?}"
+    );
+    assert!(
+        body.iter()
+            .any(|line| line.trim_start().starts_with("output: ")),
+        "the record carries the output: {body:?}"
+    );
+}
+
+#[test]
 fn prints_the_expand_v1_document() {
     let source = Source::new(
         "declarative-json",
