@@ -430,6 +430,78 @@ mod tests {
             .map(|(_, lowered)| lowered)
     }
 
+    /// The generated record fixture and its hand-written counterpart.
+    const RECORD_MACRO: &str = include_str!("../tests/fixtures/record_macro.sl");
+    const RECORD_HANDWRITTEN: &str = include_str!("../tests/fixtures/record_handwritten.sl");
+
+    /// Returns the definitions named `name` in the primary package as a stable
+    /// shape: kind, parent, visibility, and receiver.
+    fn definition_shape(
+        hir: &seal_hir::Hir,
+        interner: &seal_symbol::Interner,
+        name: &str,
+    ) -> Vec<String> {
+        let mut rows = Vec::new();
+        for (def, data) in hir.definitions().iter_enumerated() {
+            if data.package != hir.primary_package() || interner.resolve(data.name) != name {
+                continue;
+            }
+            let parent = data.parent.map_or_else(
+                || "-".to_owned(),
+                |parent| {
+                    let parent = hir.definitions().get(parent);
+                    format!("{:?}:{}", parent.kind, interner.resolve(parent.name))
+                },
+            );
+            let receiver = hir
+                .receiver(def)
+                .map_or_else(|| "-".to_owned(), |kind| format!("{kind:?}"));
+            rows.push(format!(
+                "{:?}|{parent}|{:?}|{receiver}",
+                data.kind, data.visibility
+            ));
+        }
+        rows.sort();
+        rows
+    }
+
+    #[test]
+    fn a_generated_item_has_the_same_hir_shape() {
+        let generated_session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let (_, generated) = lower_source(
+            &generated_session,
+            "record-generated.sl",
+            "record-generated",
+            RECORD_MACRO,
+            1,
+        )
+        .expect("the generated record lowers");
+
+        let hand_written_session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let (_, hand_written) = lower_source(
+            &hand_written_session,
+            "record-hand-written.sl",
+            "record-hand-written",
+            RECORD_HANDWRITTEN,
+            1,
+        )
+        .expect("the hand-written record lowers");
+
+        let generated = generated.hir.lock().expect("hir");
+        let hand_written = hand_written.hir.lock().expect("hir");
+        for name in ["Record", "value", "new", "get", "make_record", "main"] {
+            assert_eq!(
+                definition_shape(&generated, generated_session.interner(), name),
+                definition_shape(&hand_written, hand_written_session.interner(), name),
+                "`{name}` has the same definitions, kinds, parents, visibility, and receivers"
+            );
+        }
+    }
+
     #[test]
     fn emission_over_the_limit_is_e2324() {
         let codes = Arc::new(std::sync::Mutex::new(Vec::new()));

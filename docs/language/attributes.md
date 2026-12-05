@@ -404,6 +404,81 @@ macro does not have (`E2120`). `public`, `internal`, `private`, `@cfg`,
 `@deprecated`, and documentation comments are allowed. A second `@supermacro`
 on the same declaration is `E2122`.
 
+The two item modes differ in how much a call may produce:
+
+| Mode | Expansion | Position |
+|------|-----------|----------|
+| `Item` | exactly one declaration | item position |
+| `Items` | zero or more declarations | item position |
+
+An item call is expanded where it stands, and its declarations join the module
+that made the call. `Item` requires exactly one declaration: two declarations,
+an expression, or a trailing token are `E2330` at the token that broke the
+grammar. `Items` accepts an empty expansion, one declaration, or any number of
+items. An item-mode call anywhere else is `E2311`; expression, statement, type,
+and pattern modes keep their own positions.
+
+### 8.1. Reading a declaration
+
+A declaration can be read without re-parsing it. `Node::decl` parses one item
+strictly and reports a parse failure at the call; `Decl::from_tokens` is the
+lossy form that always returns a declaration, with `UnknownDecl` when the
+tokens do not form an item. `Decl::parse` view-casts a node by its syntax kind,
+so `is_known` is false only for a node no declaration view claims.
+
+`Decl::node`, `Decl::kind`, and `Decl::to_tokens` expose the wrapped node, its
+stable kind tag, and its tokens. The views add typed accessors over the same
+node: a struct's fields, a function's parameters and return type, an impl's
+self type and items, and a trait's supertraits and items. A cast never
+re-parses, so reading a declaration costs no second parse.
+
+`Node::text` prints the node. A source-backed node prints byte for byte,
+including its documentation comments; a generated node prints its canonical
+spelling. `Node::tokens` returns the same range as a stream, and `Decl` adds
+`to_tokens` for the common case. This is what lets a macro inspect one part of
+a declaration and re-emit the rest unchanged.
+
+### 8.2. Building a declaration
+
+A builder assembles a new declaration from a name and its pieces. Each builder
+starts from a name token (`StructBuilder::new`, `FuncBuilder::new`,
+`ImplBuilder::new`, and the corresponding builders for the other declaration
+kinds), accepts roles such as a field, a variant, a parameter, a return type, a
+body, an impl item, or a visibility, and ends with `build()`:
+
+```seal
+let builder = FuncBuilder::new(name.to_token());
+let _ = builder.visibility(Visibility::Public);
+let _ = builder.param(quote_text("value: i32"));
+let _ = builder.return_type(quote! { i32 });
+let _ = builder.body(quote_text("{ value }"));
+let decl = match builder.build() {
+  Result::Ok(decl) => decl,
+  Result::Err(error) => return Outcome::Failed(Diagnostic::error(0, error.rule())),
+};
+```
+
+The builder checks that each piece has the shape its role requires, that a name
+is present, that fields and parameters have names and types, that a function has
+one body, and that duplicates within the same declaration are refused. A refused
+build returns `Err(BuildError)`; the value names the rule and the span of the
+piece that broke it, and no declaration is produced. A successful build returns
+a `Decl` whose tokens are the declaration it built.
+
+Builders enforce local syntax only. The rules that need the module or the whole
+package stay with the compiler at emission: a generated name may duplicate an
+existing one (`E2332`), an impl may target a type outside the package (`E2331`),
+and a generated public name may not be caller-visible (`E2333`).
+
+The emission pass reports these failures:
+
+| Code | Failure |
+|------|---------|
+| `E2330` | the emitted tokens do not parse in the mode's grammar |
+| `E2331` | the expansion emits a forbidden declaration: a module, a `@supermacro`, or a foreign impl |
+| `E2332` | a generated name duplicates a name in the same namespace |
+| `E2333` | a generated `public` or `internal` name is not caller-visible |
+
 An expansion reports what it found with structure, not with a formatted string.
 `Outcome` has three variants — `Ok(expansion)`, `Failed(diagnostic)`, and
 `Partial(expansion, diagnostic)` — and a `Diagnostic` carries a severity, a
@@ -417,9 +492,11 @@ lint-shaped macro can report several findings in one call. A failed expansion
 produces nothing and does not stop a later one.
 
 Current stage: the grammar, the targets, the argument contract, the shape
-contract, namespace registration, and bang-form expansion in expression
-position are enforced. A definition is compiled when the package's declarations
-are collected and runs when one of its calls expands.
+contract, namespace registration, and bang-form expansion in expression and
+item position are enforced. `Item` and `Items` expansions join the invoking
+module, participate in the fixed point, and carry their provenance back to the
+call. A definition is compiled when the package's declarations are collected and
+runs when one of its calls expands.
 
 A definition is compiled as a unit: its own body plus the bodies of the
 functions, methods, and helpers it calls, from its own package and from its
@@ -431,7 +508,7 @@ named; moving the helper out of the code the macro calls breaks it. Attribute
 and derive expansion, and the capability checks inside the body, belong to later
 slices of the macro pipeline.
 
-### 8.1. `quote!`
+### 8.3. `quote!`
 
 A macro body builds the tokens it emits with `quote!`:
 

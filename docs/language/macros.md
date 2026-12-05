@@ -420,6 +420,13 @@ that macro; a round ends when no call made progress, and the calls still pending
 are then reported as unknown macros (`E2220`). The limit is 64 rounds, and a
 chain that keeps generating new calls without repeating a step is `E2226`.
 
+Both engines share that fixed point: a host `@supermacro` item call and a
+declarative item call are expanded in one round order, and either may generate a
+call for the other. A host call that emits a declarative call is therefore
+resolved in the next round, and the reverse is true. The round, source-order,
+cycle, and limit rules are the same for both engines; the body-level syntactic
+cycle of a single expansion stays `E2315`.
+
 A generated declaration is an ordinary declaration after that: it may be
 private or public, carry `@cfg`, `@deprecated`, `@test`, `@bench`,
 `@track_caller`, be an `impl`, a trait implementation, an `extern` block, or a
