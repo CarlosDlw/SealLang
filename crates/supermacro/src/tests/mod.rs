@@ -15,4 +15,5 @@ mod parse;
 mod quote;
 mod spans;
 mod support;
+mod syntax;
 mod tokens;

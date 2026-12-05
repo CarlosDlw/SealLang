@@ -2450,6 +2450,7 @@ dependencies = [
  "seal-parser",
  "seal-span",
  "seal-symbol",
+ "seal-syntax",
 ]
 
 [[package]]
@@ -2457,6 +2458,18 @@ name = "seal-symbol"
 version = "0.1.0"
 dependencies = [
  "seal-hash",
+]
+
+[[package]]
+name = "seal-syntax"
+version = "0.1.0"
+dependencies = [
+ "seal-ast",
+ "seal-diagnostics",
+ "seal-lexer",
+ "seal-parser",
+ "seal-span",
+ "seal-symbol",
 ]
 
 [[package]]

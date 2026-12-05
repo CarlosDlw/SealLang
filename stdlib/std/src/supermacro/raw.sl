@@ -335,3 +335,88 @@ public func diag_suggest(
 /// still fails the build: the severity decides that, not the outcome's variant.
 @host("diag.emit")
 public func diag_emit(diagnostic: usize) -> usize;
+
+/// Parses the tokens of `stream` as one item and builds its syntax tree.
+///
+/// A trailing token, an empty stream, or a syntax error is refused at the
+/// boundary with the parser's message and span; the caller reports it as the
+/// expansion's own failure.
+@host("syntax.decl")
+public func syntax_decl(stream: usize) -> usize;
+
+/// Parses one item and keeps an error node when it does not parse.
+///
+/// The tree holds one `Error` node covering the stream, and its message is
+/// readable through `syntax_error_message`.
+@host("syntax.decl_lossy")
+public func syntax_decl_lossy(stream: usize) -> usize;
+
+/// Parses `stream` as one construct of the grammar named by `kind`.
+///
+/// The kinds are stable: `1` item, `2` items, `3` type, `4` expression, `5`
+/// pattern, `6` statement, `7` block, `8` path. A strict parse refuses trailing
+/// tokens; `syntax_parse_lossy` keeps an error node instead.
+@host("syntax.parse")
+public func syntax_parse(kind: usize, stream: usize) -> usize;
+
+/// Parses a construct and keeps an error node when it does not parse.
+@host("syntax.parse_lossy")
+public func syntax_parse_lossy(kind: usize, stream: usize) -> usize;
+
+/// Returns the stable kind tag of a syntax node.
+@host("syntax.kind")
+public func syntax_kind(node: usize) -> usize;
+
+/// Returns the finer kind of an expression, type, or pattern node.
+///
+/// A declaration or member has no detail, and the result is empty for it.
+@host("syntax.detail")
+public func syntax_detail(node: usize) -> *str;
+
+/// Returns a span covering the node's tokens.
+@host("syntax.span")
+public func syntax_span(node: usize) -> usize;
+
+/// Returns the node's source text, or its canonical spelling when it has no
+/// single source slice.
+///
+/// Reading source text is the `source` capability.
+@host("syntax.text")
+public func syntax_text(node: usize) -> *str;
+
+/// Returns the tokens the node covers, as a new stream.
+@host("syntax.tokens")
+public func syntax_tokens(node: usize) -> usize;
+
+/// Returns the node's children, in source order.
+@host("syntax.children")
+public func syntax_children(node: usize) -> usize;
+
+/// Returns the node that contains this one.
+///
+/// A root has no parent; the result is an invalid handle, which
+/// `syntax_valid` reports as `false`.
+@host("syntax.parent")
+public func syntax_parent(node: usize) -> usize;
+
+/// Returns how many nodes a child list holds.
+@host("syntax.list_len")
+public func syntax_list_len(list: usize) -> usize;
+
+/// Returns the node at `index` in a child list.
+///
+/// An index at or past the end is refused at the boundary.
+@host("syntax.list_at")
+public func syntax_list_at(list: usize, index: usize) -> usize;
+
+/// Returns whether a syntax handle names a live node.
+@host("syntax.valid")
+public func syntax_valid(node: usize) -> bool;
+
+/// Returns the span of the first parse failure in a lossy tree.
+@host("syntax.error_span")
+public func syntax_error_span(node: usize) -> usize;
+
+/// Returns the parser's message from a lossy tree.
+@host("syntax.error_message")
+public func syntax_error_message(node: usize) -> *str;

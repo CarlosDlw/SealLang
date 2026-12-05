@@ -37,6 +37,10 @@ pub enum ArgKind {
     Cursor,
     /// A handle to a diagnostic.
     Diagnostic,
+    /// A handle to one node of a lossless syntax tree.
+    Syntax,
+    /// A handle to a list of syntax nodes.
+    SyntaxList,
 }
 
 impl ArgKind {
@@ -54,6 +58,8 @@ impl ArgKind {
             Self::Span => "Span",
             Self::Cursor => "Cursor",
             Self::Diagnostic => "Diagnostic",
+            Self::Syntax => "Syntax",
+            Self::SyntaxList => "SyntaxList",
         }
     }
 }
@@ -310,6 +316,102 @@ pub const OPERATIONS: &[OpSpec] = &[
         args: &[ArgKind::Span],
         ret: ArgKind::Text,
         capability: Capability::Source,
+    },
+    OpSpec {
+        name: "syntax.children",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::SyntaxList,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.decl",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Syntax,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.decl_lossy",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Syntax,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.detail",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Text,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.error_message",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Text,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.error_span",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Span,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.kind",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.list_at",
+        args: &[ArgKind::SyntaxList, ArgKind::Usize],
+        ret: ArgKind::Syntax,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.list_len",
+        args: &[ArgKind::SyntaxList],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.parent",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Syntax,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.parse",
+        args: &[ArgKind::Usize, ArgKind::Stream],
+        ret: ArgKind::Syntax,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.parse_lossy",
+        args: &[ArgKind::Usize, ArgKind::Stream],
+        ret: ArgKind::Syntax,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.span",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Span,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.text",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Text,
+        capability: Capability::Source,
+    },
+    OpSpec {
+        name: "syntax.tokens",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "syntax.valid",
+        args: &[ArgKind::Syntax],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
     },
     OpSpec {
         name: "token.at",

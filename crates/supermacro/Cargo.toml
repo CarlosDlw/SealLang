@@ -18,6 +18,7 @@ seal-mir.workspace = true
 seal-parser.workspace = true
 seal-span.workspace = true
 seal-symbol.workspace = true
+seal-syntax.workspace = true
 
 [dev-dependencies]
 seal-ast.workspace = true

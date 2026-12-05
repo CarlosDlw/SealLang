@@ -24,6 +24,7 @@ mod attribute;
 mod block;
 mod cfg;
 mod expr;
+mod extent;
 mod extern_item;
 mod generics;
 mod id;
@@ -44,6 +45,7 @@ pub use cfg::{CfgCmpOp, CfgExpr, CfgExprKind, CfgLiteral};
 pub use expr::{
     AssignOp, BinaryOp, ClosureParam, Expr, ExprKind, FieldInit, Literal, UnaryOp, UpdateOp,
 };
+pub use extent::{ExtentKey, Extents, TokenRange};
 pub use extern_item::{ExternBlockDecl, ExternFnDecl, ExternStaticDecl, LinkDirective, LinkName};
 pub use generics::{
     AssocBinding, Bound, BoundKind, GenericArgs, GenericParamDecl, GenericParams, PathSegment,

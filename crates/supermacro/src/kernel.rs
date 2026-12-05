@@ -16,8 +16,10 @@ use std::sync::Arc;
 use seal_diagnostics::{DiagCtxt, SilentEmitter};
 use seal_expand::print_tokens;
 use seal_lexer::{NumericBase, NumericSuffix, Token, TokenKind, Trivia, TriviaKind};
+use seal_parser::FragmentKind;
 use seal_span::{FileId, FileName, SourceMap, Span};
 use seal_symbol::{Interner, SyntaxContextId};
+use seal_syntax::{NodeId, Tree};
 
 use crate::capability::Grants;
 use crate::cursor::CursorState;
@@ -41,6 +43,13 @@ use crate::value::HostValue;
 struct StreamState {
     handles: Vec<Handle>,
     boundary: Span,
+}
+
+/// One syntax node handle: a shared tree and the node inside it.
+#[derive(Clone, Debug)]
+struct SyntaxState {
+    tree: Arc<Tree>,
+    node: NodeId,
 }
 
 /// The deepest group nesting the printer follows.
@@ -67,6 +76,10 @@ pub struct KernelStats {
     pub diagnostics: u64,
     /// Stream lists created.
     pub lists: u64,
+    /// Fragment parses charged to the invocation.
+    pub parses: u64,
+    /// Syntax trees built.
+    pub trees: u64,
 }
 
 /// The host side of one invocation.
@@ -75,6 +88,13 @@ pub struct Kernel<'a> {
     tokens: HandleTable<HostToken>,
     spans: HandleTable<Span>,
     cursors: HandleTable<CursorState>,
+    /// The syntax nodes a macro holds, each with the tree it belongs to.
+    ///
+    /// A node handle names a tree and a node; the tree is shared by every
+    /// handle it produced, so a parent, a child, and the root do not copy it.
+    syntaxes: HandleTable<SyntaxState>,
+    /// The syntax lists a macro built, in creation order.
+    syntax_lists: HandleTable<Vec<SyntaxState>>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -127,6 +147,8 @@ impl<'a> Kernel<'a> {
             spans: HandleTable::new(HandleKind::Span),
             cursors: HandleTable::new(HandleKind::Cursor),
             lists: HandleTable::new(HandleKind::StreamList),
+            syntaxes: HandleTable::new(HandleKind::Syntax),
+            syntax_lists: HandleTable::new(HandleKind::SyntaxList),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -172,6 +194,8 @@ impl<'a> Kernel<'a> {
         self.spans.clear();
         self.cursors.clear();
         self.lists.clear();
+        self.syntaxes.clear();
+        self.syntax_lists.clear();
         self.reported.clear();
         self.emitted.clear();
         self.origins.clear();
@@ -308,6 +332,102 @@ impl<'a> Kernel<'a> {
     pub fn push_span(&mut self, span: Span) -> HostValue {
         self.stats.spans += 1;
         HostValue::Usize(self.spans.insert(span).to_word())
+    }
+
+    /// Adds one syntax node handle over a shared tree.
+    fn push_syntax(&mut self, state: SyntaxState) -> HostValue {
+        HostValue::Usize(self.syntaxes.insert(state).to_word())
+    }
+
+    /// Resolves a syntax argument, checking the kind and the node.
+    fn syntax(&self, op: &'static str, value: &HostValue) -> Result<SyntaxState, HostError> {
+        let word = value.as_usize().ok_or(HostError::Invalid {
+            op,
+            detail: "a value that is not a syntax handle",
+        })?;
+        let handle = Handle::from_word(word).ok_or(HostError::Invalid {
+            op,
+            detail: "a forged handle",
+        })?;
+        if handle.kind() != HandleKind::Syntax {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a handle of another kind",
+            });
+        }
+        let state = self
+            .syntaxes
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))?;
+        if state.tree.node(state.node).is_none() {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a syntax handle for a node that does not exist",
+            });
+        }
+        Ok(state.clone())
+    }
+
+    /// Resolves a syntax-list argument.
+    fn syntax_list(
+        &self,
+        op: &'static str,
+        value: &HostValue,
+    ) -> Result<Vec<SyntaxState>, HostError> {
+        let word = value.as_usize().ok_or(HostError::Invalid {
+            op,
+            detail: "a value that is not a syntax list",
+        })?;
+        let handle = Handle::from_word(word).ok_or(HostError::Invalid {
+            op,
+            detail: "a forged handle",
+        })?;
+        if handle.kind() != HandleKind::SyntaxList {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a handle of another kind",
+            });
+        }
+        self.syntax_lists
+            .get(handle)
+            .cloned()
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Parses a stream as one fragment and builds its tree.
+    fn parse_syntax(
+        &mut self,
+        op: &'static str,
+        kind: FragmentKind,
+        stream: &HostValue,
+        lossy: bool,
+    ) -> Result<HostValue, HostError> {
+        let tokens: Vec<Token> = self
+            .stream_tokens(stream.clone())
+            .ok_or(HostError::Invalid {
+                op,
+                detail: "a value that is not a live stream",
+            })?
+            .into_iter()
+            .map(|(token, _origin)| token)
+            .collect();
+        self.stats.parses += 1;
+        if lossy {
+            let tree = Arc::new(Tree::build_lossy(kind, &tokens, self.interner));
+            self.stats.trees += 1;
+            return Ok(self.push_syntax(SyntaxState {
+                tree,
+                node: NodeId::from_u32(0),
+            }));
+        }
+        let tree = Tree::build(kind, &tokens, self.interner).map_err(|error| HostError::Parse {
+            span: error.span,
+            message: error.message,
+        })?;
+        self.stats.trees += 1;
+        let tree = Arc::new(tree);
+        let node = tree.roots().first().copied().unwrap_or(NodeId::from_u32(0));
+        Ok(self.push_syntax(SyntaxState { tree, node }))
     }
 
     /// Opens a cursor before the first token of `stream`.
@@ -865,6 +985,132 @@ impl<'a> Kernel<'a> {
                     (cursor.handles[cursor.position..].to_vec(), boundary)
                 };
                 Ok(self.push_stream_at(handles, boundary))
+            }
+            "syntax.children" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let list: Vec<SyntaxState> = state
+                    .tree
+                    .children(state.node)
+                    .iter()
+                    .map(|node| SyntaxState {
+                        tree: Arc::clone(&state.tree),
+                        node: *node,
+                    })
+                    .collect();
+                Ok(HostValue::Usize(self.syntax_lists.insert(list).to_word()))
+            }
+            "syntax.decl" => self.parse_syntax(spec.name, FragmentKind::Item, &args[0], false),
+            "syntax.decl_lossy" => self.parse_syntax(spec.name, FragmentKind::Item, &args[0], true),
+            "syntax.detail" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let detail = state
+                    .tree
+                    .detail(state.node)
+                    .map_or_else(String::new, |symbol| {
+                        self.interner.resolve(symbol).to_owned()
+                    });
+                Ok(HostValue::Text(detail))
+            }
+            "syntax.error_message" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let message = state
+                    .tree
+                    .error()
+                    .map_or_else(String::new, |error| error.message.clone());
+                Ok(HostValue::Text(message))
+            }
+            "syntax.error_span" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let span = state
+                    .tree
+                    .error()
+                    .map_or_else(Span::default, |error| error.span);
+                Ok(self.push_span(span))
+            }
+            "syntax.kind" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let kind = state.tree.kind(state.node).ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a syntax handle for a node that does not exist",
+                })?;
+                Ok(HostValue::Usize(kind.tag()))
+            }
+            "syntax.list_at" => {
+                let list = self.syntax_list(spec.name, &args[0])?;
+                let index = self.integer(spec.name, &args[1])? as usize;
+                let state = list.get(index).cloned().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a child index past the end of the list",
+                })?;
+                Ok(self.push_syntax(state))
+            }
+            "syntax.list_len" => {
+                let list = self.syntax_list(spec.name, &args[0])?;
+                Ok(HostValue::Usize(list.len() as u64))
+            }
+            "syntax.parent" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let parent = state.tree.node(state.node).and_then(|node| node.parent);
+                match parent {
+                    Some(node) => Ok(self.push_syntax(SyntaxState {
+                        tree: state.tree,
+                        node,
+                    })),
+                    None => Ok(HostValue::Usize(0)),
+                }
+            }
+            "syntax.parse" => {
+                let kind = syntax_grammar(self.integer(spec.name, &args[0])?)?;
+                self.parse_syntax(spec.name, kind, &args[1], false)
+            }
+            "syntax.parse_lossy" => {
+                let kind = syntax_grammar(self.integer(spec.name, &args[0])?)?;
+                self.parse_syntax(spec.name, kind, &args[1], true)
+            }
+            "syntax.span" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let span = state.tree.span(state.node).ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a syntax handle for a node that does not exist",
+                })?;
+                Ok(self.push_span(span))
+            }
+            "syntax.text" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                Ok(HostValue::Text(seal_syntax::text(
+                    &state.tree,
+                    state.node,
+                    &self.source_map,
+                    self.interner,
+                )))
+            }
+            "syntax.tokens" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let tokens = state
+                    .tree
+                    .tokens_of(state.node)
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a syntax handle for a node that does not exist",
+                    })?
+                    .iter()
+                    .map(|token| HostToken::plain(*token))
+                    .collect();
+                Ok(self.push_stream(tokens))
+            }
+            "syntax.valid" => {
+                let Some(word) = args[0].as_usize() else {
+                    return Ok(HostValue::Bool(false));
+                };
+                let Some(handle) = Handle::from_word(word) else {
+                    return Ok(HostValue::Bool(false));
+                };
+                let valid = handle.kind() == HandleKind::Syntax
+                    && self
+                        .syntaxes
+                        .get(handle)
+                        .is_ok_and(|state| state.tree.node(state.node).is_some());
+                Ok(HostValue::Bool(valid))
             }
             "parse.cursor" => {
                 let kind = parse_kind(self.integer(spec.name, &args[1])?)?;
@@ -1614,6 +1860,32 @@ fn parse_kind(tag: u64) -> Result<seal_parser::FragmentKind, HostError> {
     Ok(FragmentKind::Capture(kind))
 }
 
+/// Maps the stable tag of `syntax.parse` to a fragment grammar.
+///
+/// The tags are the host contract: `1` item, `2` items, `3` type, `4`
+/// expression, `5` pattern, `6` statement, `7` block, `8` path. A tag outside
+/// the range is a boundary error, not a parse failure.
+fn syntax_grammar(tag: u64) -> Result<FragmentKind, HostError> {
+    use seal_ast::CaptureKind;
+
+    Ok(match tag {
+        1 => FragmentKind::Item,
+        2 => FragmentKind::Items,
+        3 => FragmentKind::Capture(CaptureKind::Ty),
+        4 => FragmentKind::Capture(CaptureKind::Expr),
+        5 => FragmentKind::Capture(CaptureKind::Pat),
+        6 => FragmentKind::Capture(CaptureKind::Stmt),
+        7 => FragmentKind::Capture(CaptureKind::Block),
+        8 => FragmentKind::Capture(CaptureKind::Path),
+        _ => {
+            return Err(HostError::Invalid {
+                op: "syntax.parse",
+                detail: "an unknown grammar kind",
+            });
+        }
+    })
+}
+
 /// Returns the tag a group token reports.
 pub const GROUP_KIND: u64 = GROUP_TAG;
 
@@ -1633,6 +1905,8 @@ fn matches_kind(value: &HostValue, kind: ArgKind) -> bool {
         | ArgKind::Token
         | ArgKind::Span
         | ArgKind::Cursor
-        | ArgKind::Diagnostic => matches!(value, HostValue::Usize(_)),
+        | ArgKind::Diagnostic
+        | ArgKind::Syntax
+        | ArgKind::SyntaxList => matches!(value, HostValue::Usize(_)),
     }
 }

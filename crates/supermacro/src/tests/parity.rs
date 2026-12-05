@@ -87,14 +87,14 @@ fn capabilities_match() {
             assert_eq!(declaration.ret, crate::tests::support::Declared::Text);
         }
     }
-    // Reading source text is the one capability the default grant withholds, and
-    // `span.text` is the only operation that needs it in this slice.
+    // Reading source text is the authority the default grant withholds: the
+    // span accessor and the tree printer are the only operations that need it.
     let source: Vec<&str> = OpTable::operations()
         .iter()
         .filter(|operation| operation.capability == Capability::Source)
         .map(|operation| operation.name)
         .collect();
-    assert_eq!(source, ["span.text"]);
+    assert_eq!(source, ["span.text", "syntax.text"]);
 }
 
 #[test]

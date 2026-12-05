@@ -623,6 +623,25 @@ fn an_identifier_hole_in_a_field_name_is_legal() {
 }
 
 #[test]
+fn a_single_item_fragment_accepts_exactly_one_item() {
+    let fixture = Fixture::new("public struct A { x: i32 }");
+    let tokens = fixture.tokens();
+    let fragment = parse_fragment(FragmentKind::Item, &tokens, &fixture.dcx, &fixture.interner);
+    fixture.assert_clean();
+    assert!(matches!(fragment.root, FragmentRoot::Item(_)));
+    assert_eq!(fragment.consumed, tokens.len());
+}
+
+#[test]
+fn a_single_item_fragment_rejects_a_trailing_item() {
+    let fixture = Fixture::new("struct A {} struct B {}");
+    let tokens = fixture.tokens();
+    let fragment = parse_fragment(FragmentKind::Item, &tokens, &fixture.dcx, &fixture.interner);
+    fixture.expect("E2206", "unexpected");
+    assert!(matches!(fragment.root, FragmentRoot::Item(_)));
+}
+
+#[test]
 fn a_tt_hole_is_accepted_everywhere() {
     for (source, kind) in [
         ("[ H ]", MacroKind::Expr),

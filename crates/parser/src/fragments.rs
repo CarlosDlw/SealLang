@@ -48,7 +48,9 @@ use crate::parser::Parser;
 pub enum FragmentKind {
     /// One construct of the given capture grammar.
     Capture(CaptureKind),
-    /// A list of items.
+    /// Exactly one item, with no trailing token.
+    Item,
+    /// A list of items, possibly empty.
     Items,
     /// A list of statements.
     Stmts,
@@ -62,6 +64,9 @@ impl FragmentKind {
             MacroKind::Ty => Self::Capture(CaptureKind::Ty),
             MacroKind::Pat => Self::Capture(CaptureKind::Pat),
             MacroKind::Stmt => Self::Stmts,
+            // A declaration's mode, not its position, chooses between `Item` and
+            // `Items` when the item host path lands; a declarative item macro
+            // keeps producing a list.
             MacroKind::Item => Self::Items,
         }
     }
@@ -380,6 +385,11 @@ impl Parser<'_> {
     fn parse_fragment_root(mut self, kind: FragmentKind) -> Fragment {
         let root = match kind {
             FragmentKind::Capture(capture) => self.parse_capture(capture),
+            FragmentKind::Item => {
+                let item = self.parse_one_item();
+                self.check_fragment_end();
+                FragmentRoot::Item(item)
+            }
             FragmentKind::Items => FragmentRoot::Items(self.parse_item_fragment()),
             FragmentKind::Stmts => FragmentRoot::Stmts(self.parse_statement_fragment()),
         };

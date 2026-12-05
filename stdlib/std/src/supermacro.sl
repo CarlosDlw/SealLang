@@ -65,4 +65,8 @@ public use supermacro::parse::parse_tt;
 public use supermacro::parse::parse_ty;
 public use supermacro::path::Path;
 public use supermacro::stream::TokenStream;
+public use supermacro::syntax::Node;
+public use supermacro::syntax::NodeKind;
+public use supermacro::syntax::NodeList;
+public use supermacro::syntax::NodeView;
 public use supermacro::token::Token;

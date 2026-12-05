@@ -26,17 +26,23 @@ pub enum HandleKind {
     Diagnostic,
     /// A list of streams a macro built, for `quote!` repetition.
     StreamList,
+    /// One node of a lossless syntax tree.
+    Syntax,
+    /// A list of syntax nodes a macro built.
+    SyntaxList,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Stream,
         Self::Token,
         Self::Span,
         Self::Cursor,
         Self::Diagnostic,
         Self::StreamList,
+        Self::Syntax,
+        Self::SyntaxList,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -48,6 +54,8 @@ impl HandleKind {
             Self::Cursor => 4,
             Self::Diagnostic => 5,
             Self::StreamList => 6,
+            Self::Syntax => 7,
+            Self::SyntaxList => 8,
         }
     }
 
@@ -60,6 +68,8 @@ impl HandleKind {
             4 => Self::Cursor,
             5 => Self::Diagnostic,
             6 => Self::StreamList,
+            7 => Self::Syntax,
+            8 => Self::SyntaxList,
             _ => return None,
         })
     }
