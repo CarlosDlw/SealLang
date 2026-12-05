@@ -431,6 +431,43 @@ named; moving the helper out of the code the macro calls breaks it. Attribute
 and derive expansion, and the capability checks inside the body, belong to later
 slices of the macro pipeline.
 
+### 8.1. `quote!`
+
+A macro body builds the tokens it emits with `quote!`:
+
+```seal
+@supermacro
+func declare(input: Ident) -> Outcome<Expr> {
+  let stream = quote! { { let #input = 42; #input } };
+  ok(Expansion::of(stream))
+}
+```
+
+A template is not an expansion: the body builds a `TokenStream`, one run at a
+time, and emits it like any other stream. A maximal run of literal tokens
+becomes one `quote_text` call, and every `#name` becomes `quote_join` over the
+value's `to_stream` conversion. The constructors are the ones the body sees in
+its prelude (`quote_empty`, `quote_text`, `quote_join`).
+
+The literal tokens are lexed by the kernel and carry **the invocation's
+context**: a name the template writes resolves at the macro's definition site,
+so it binds the generated code and never the caller's binding. A spliced token
+keeps the context it was written with, so a name the caller passed still means
+what it meant at the call site. The two rules together are what makes a
+template hygienic: the generated `x` and the caller's `x` are different names.
+
+A hole is a name: a parameter, a local, a constant, or a function item visible
+where the template stands. Its value must be a `TokenStream`, `Token`, `Ident`,
+`Literal`, or `Path`; the hole converts it with `to_stream`. A `*str` has no such
+conversion, because turning text into an identifier is exactly the capture this
+rule closes, so the splice fails at `to_stream` (`E3027`). A bare `$name` is
+refused with the `#` spelling named, and `quote!` outside a body is `E2314`: the
+stream it builds is only meaningful while an expansion is running.
+
+The span of a literal token is the span of the run that wrote it, so a
+diagnostic on the macro's output names the template line. An empty template
+(`quote! {}`) is the empty stream.
+
 ## 9. `@host`
 
 `@host("namespace.op")` declares a host operation: a typed function whose

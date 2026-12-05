@@ -30,6 +30,15 @@ public func parse_fragment(kind: usize, stream: usize) -> usize;
 @host("token.empty")
 public func token_empty() -> usize;
 
+/// Lexes `text` into tokens the current expansion owns.
+///
+/// The tokens carry the invocation's context and the span of the call, so a
+/// `quote!` literal resolves at the macro that wrote it. An invocation without a
+/// context refuses the operation instead of producing tokens that would capture
+/// the caller's names.
+@host("token.quote")
+public func token_quote(text: *str) -> usize;
+
 /// Lexes `text` into a synthetic file and returns it as a stream.
 ///
 /// The text is registered as its own file, so the spans of the tokens it

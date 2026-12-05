@@ -6111,9 +6111,7 @@ program. Referring to it as a value, storing it, or taking a function pointer
 from it would require a run-time body that does not exist. The check runs at the
 invocation, before the call is lowered.\n\nInvoke it with `name!(...)`, `@name(...)`, or `@derive(name)`. The same code also
 reports `quote!` outside a macro body, because the template it builds is only
-meaningful while an expansion is running, and a `*str` hole inside `quote!`,
-because an implicit identifier from text is exactly the capture hole the design
-closes.",
+meaningful while an expansion is running.",
 };
 
 /// Recursive expansion with the same macro and input.

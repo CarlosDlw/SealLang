@@ -255,11 +255,15 @@ fn execute(
     request: &ExpansionRequest<'_>,
     budget: &mut ChainBudget,
 ) -> Option<Vec<(Token, HostOrigin)>> {
+    // The front end allocated one context over the definition's site for this
+    // invocation; a quoted literal takes it, so its names resolve at the macro
+    // and never capture the caller's.
     let mut kernel = Kernel::new(
         Arc::clone(session.source_map()),
         session.interner(),
         grants(definition),
-    );
+    )
+    .with_quote_context(request.ctx);
     let argument = {
         let mut parameter = Parameter {
             report: Report { session, dcx },

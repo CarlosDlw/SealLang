@@ -11,6 +11,7 @@ mod invoke;
 mod kernel;
 mod parity;
 mod parse;
+mod quote;
 mod spans;
 mod support;
 mod tokens;

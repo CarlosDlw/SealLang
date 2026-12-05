@@ -1,0 +1,274 @@
+//! Lowering `quote!` templates inside a macro body.
+//!
+//! A template is not an expansion: it is a value the body builds, one stream at
+//! a time. A maximal run of literal tokens becomes one `quote_text` call, and a
+//! hole becomes `quote_join` over the value's `to_stream` conversion, so the
+//! lowering's depth is proportional to the number of runs and holes rather than
+//! to the template's length.
+//!
+//! The constructors are resolved by name in the macro prelude, the module a body
+//! sees and an ordinary body does not. A name that is missing is `E2314`: the
+//! surface and the compiler would disagree, and a silently unresolved call is a
+//! worse outcome than the error.
+//!
+//! The template's literal tokens are lexed by the kernel when the macro runs, so
+//! they carry the invocation's context and the run's span. Nothing here resolves
+//! a template name in the caller's scope; a hole does resolve, because a hole is
+//! an expression of the body, written where the body can read it.
+
+use crate::{Expr, ExprKind, HirExprId, Namespace, Res};
+use seal_ast::{MacroCall, TokenTree};
+use seal_lexer::TokenKind;
+
+impl super::Lowering<'_> {
+    /// Returns whether `call` is the `quote!` builtin at this site.
+    ///
+    /// A macro with that name in scope wins: resolution runs first, so the
+    /// builtin only applies when the call names no macro at all.
+    pub(super) fn is_quote_builtin(&mut self, call: &MacroCall) -> bool {
+        if !call.path.segments.is_empty() {
+            return false;
+        }
+        if self.interner.resolve(call.path.root.name) != "quote" {
+            return false;
+        }
+        self.macro_binding(call, false).is_none()
+    }
+
+    /// Reports `quote!` written where no macro body is being lowered.
+    pub(super) fn report_quote_outside_body(&mut self, call: &MacroCall) {
+        self.error(
+            seal_error_codes::E2314,
+            call.path.span,
+            "`quote!` is only usable inside a `@supermacro` body",
+        )
+        .help(
+            "move the template into the macro definition, or build the stream with `TokenStream` operations",
+        )
+        .emit();
+    }
+
+    /// Lowers `quote!` in a macro body into token-construction calls.
+    ///
+    /// Every failure is reported where it happened and lowers to an error
+    /// expression, so the pass continues and a second mistake still surfaces.
+    pub(super) fn lower_quote(&mut self, call: &MacroCall) -> HirExprId {
+        let trees: &[TokenTree] = match &call.args {
+            TokenTree::Group { tokens, .. } => tokens,
+            single => std::slice::from_ref(single),
+        };
+        let mut stream: Option<HirExprId> = None;
+        let mut run: Vec<TokenTree> = Vec::new();
+        if self.walk_quote(trees, &mut run, &mut stream).is_none() {
+            return self.quote_error(call);
+        }
+        self.flush_quote_run(&mut run, &mut stream);
+        match stream {
+            Some(stream) => stream,
+            // `quote!{}` is a valid, empty template.
+            None => match self.quote_call("quote_empty", Vec::new(), call.args.span()) {
+                Some(empty) => empty,
+                None => self.quote_error(call),
+            },
+        }
+    }
+
+    /// Walks the template, flattening groups into the run they belong to.
+    ///
+    /// Delimiters are tokens too: a group contributes its open token, its
+    /// content, and its close token, so a hole nested inside `{ ... }` still
+    /// splices in place. The emitted stream is a token list, so the delimiters
+    /// regroup themselves when the expansion is parsed.
+    fn walk_quote(
+        &mut self,
+        trees: &[TokenTree],
+        run: &mut Vec<TokenTree>,
+        stream: &mut Option<HirExprId>,
+    ) -> Option<()> {
+        let mut index = 0;
+        while index < trees.len() {
+            match &trees[index] {
+                TokenTree::Group {
+                    open,
+                    close,
+                    tokens,
+                    ..
+                } => {
+                    run.push(TokenTree::Token(*open));
+                    self.walk_quote(tokens, run, stream)?;
+                    run.push(TokenTree::Token(*close));
+                    index += 1;
+                }
+                TokenTree::Token(hash) if hash.kind == TokenKind::Hash => {
+                    self.flush_quote_run(run, stream);
+                    index += 1;
+                    let Some(TokenTree::Token(hole)) = trees.get(index) else {
+                        self.report_quote_hole_error(
+                            hash.span,
+                            "a `#` in a template must be followed by the value to splice",
+                        );
+                        return None;
+                    };
+                    let TokenKind::Ident(name) = hole.kind else {
+                        self.report_quote_hole_error(
+                            hole.span,
+                            "a `quote!` hole must name a value in scope",
+                        );
+                        return None;
+                    };
+                    let value = self.quote_hole(name, hole)?;
+                    let spliced = self.push_expr(Expr {
+                        kind: ExprKind::MethodCall {
+                            receiver: value,
+                            name: self.interner.intern("to_stream"),
+                            name_span: hole.span,
+                            generic_args: None,
+                            args: Vec::new(),
+                        },
+                        span: hole.span,
+                    });
+                    let left = stream.take();
+                    *stream = Some(self.quote_join(left, spliced, hole.span, hole.span));
+                    index += 1;
+                }
+                // `$name` is the declarative template's capture syntax. Reusing
+                // it here would silently splice something else, so the template
+                // reports the sigil instead of guessing.
+                TokenTree::Token(dollar) if dollar.kind == TokenKind::Dollar => {
+                    self.report_quote_hole_error(
+                        dollar.span,
+                        "a `quote!` hole is written `#`, not `$`",
+                    );
+                    return None;
+                }
+                tree => {
+                    run.push(tree.clone());
+                    index += 1;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Lowers a maximal run of literal tokens into one `quote_text` call.
+    fn flush_quote_run(&mut self, run: &mut Vec<TokenTree>, stream: &mut Option<HirExprId>) {
+        let Some(first) = run.first() else {
+            return;
+        };
+        let span = first.span().cover(run[run.len() - 1].span());
+        // The text lexes back to the same tokens: the printer separates tokens
+        // with the spaces the lexer needs, and reproduces delimiters.
+        let text = seal_expand::print_tree(run, self.interner);
+        run.clear();
+        let literal = self.push_expr(Expr {
+            kind: ExprKind::Lit(seal_ast::Literal::Str(self.interner.intern(&text))),
+            span,
+        });
+        let Some(run_stream) = self.quote_call("quote_text", vec![literal], span) else {
+            return;
+        };
+        let left = stream.take();
+        *stream = Some(self.quote_join(left, run_stream, span, span));
+    }
+
+    /// Resolves the value a hole names, reporting a name that is not in scope.
+    ///
+    /// The hole is written in the template, so it resolves in the template's own
+    /// context: a name the body could not see where the template stands is not a
+    /// splice, and treating it as one would capture the caller's binding.
+    fn quote_hole(
+        &mut self,
+        name: seal_symbol::Symbol,
+        hole: &seal_lexer::Token,
+    ) -> Option<HirExprId> {
+        // `resolve_in` reports a name that resolves to nothing, with the ordinary
+        // unresolved-name diagnostic: a hole that names nothing is the same
+        // mistake as an expression that names nothing, so it is not reported
+        // twice.
+        let res = self.resolve_in(name, hole.ctx, hole.span)?;
+        Some(self.push_expr(Expr {
+            kind: ExprKind::Path {
+                res,
+                args: None,
+                function_args: None,
+            },
+            span: hole.span,
+        }))
+    }
+
+    /// Builds `quote_join(left, right)`, or `right` when there is no left side.
+    fn quote_join(
+        &mut self,
+        left: Option<HirExprId>,
+        right: HirExprId,
+        span: seal_span::Span,
+        whole: seal_span::Span,
+    ) -> HirExprId {
+        let Some(left) = left else {
+            return right;
+        };
+        match self.quote_call("quote_join", vec![left, right], span) {
+            Some(joined) => joined,
+            None => self.push_expr(Expr {
+                kind: ExprKind::Error,
+                span: whole,
+            }),
+        }
+    }
+
+    /// Resolves one constructor in the macro prelude and calls it.
+    fn quote_call(
+        &mut self,
+        name: &str,
+        args: Vec<HirExprId>,
+        span: seal_span::Span,
+    ) -> Option<HirExprId> {
+        let Some(module) = self.macro_prelude else {
+            self.error(
+                seal_error_codes::E2314,
+                span,
+                "`quote!` is only usable inside a `@supermacro` body",
+            )
+            .emit();
+            return None;
+        };
+        let name = self.interner.intern(name);
+        let Some((definition, _)) = self.module_item(module, name, Namespace::Value) else {
+            self.error(
+                seal_error_codes::E2314,
+                span,
+                "`quote!` needs the token constructors, and this compilation has no prelude for them",
+            )
+            .help("compile with the standard library, which provides `quote_text` and `quote_join`")
+            .emit();
+            return None;
+        };
+        let callee = self.push_expr(Expr {
+            kind: ExprKind::Path {
+                res: Res::Function(definition),
+                args: None,
+                function_args: None,
+            },
+            span,
+        });
+        Some(self.push_expr(Expr {
+            kind: ExprKind::Call { callee, args },
+            span,
+        }))
+    }
+
+    /// Reports a template hole the lowering cannot build.
+    fn report_quote_hole_error(&mut self, span: seal_span::Span, message: &str) {
+        self.error(seal_error_codes::E2314, span, message)
+            .help("splice `#name`, where `name` is a `TokenStream`, `Token`, `Ident`, `Literal`, or `Path`")
+            .emit();
+    }
+
+    /// Lowers a failed template to an error expression over the whole call.
+    fn quote_error(&mut self, call: &MacroCall) -> HirExprId {
+        self.push_expr(Expr {
+            kind: ExprKind::Error,
+            span: call.span,
+        })
+    }
+}

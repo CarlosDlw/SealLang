@@ -104,6 +104,18 @@ impl Lowering<'_> {
         // — so a name that is only in the prelude stays invisible everywhere
         // else (finding F10). A helper lowered for the unit is ordinary code
         // and sees no prelude.
+        // The body's template tokens resolve at the definition, so the site is
+        // interned once here; every invocation allocates a fresh context over
+        // it, and a `quote!` literal carries that context.
+        let unit = &self.files[item.unit];
+        let site = seal_expand::DefSite {
+            package: unit.package.index(),
+            instance: unit.instance.index(),
+            module: unit.module.index(),
+            file: unit.file_index as u32,
+        };
+        let site = self.expander.intern_def_site(site);
+        self.hir.insert_supermacro_site(owner, site);
         let module = self.supermacro_prelude_module();
         let previous = std::mem::replace(&mut self.macro_prelude, module);
         // The definition joins the ancestor chain before its body is lowered:

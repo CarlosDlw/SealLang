@@ -403,6 +403,11 @@ impl<'a> Lowering<'a> {
             }
         }
         let id = self.hir.supermacro_def(definition)?;
+        // Every invocation allocates one context over the definition's site: a
+        // template literal carries it, so a generated name is invisible to the
+        // caller and a generated reference resolves at the macro.
+        let site = self.hir.supermacro_site(definition)?;
+        let ctx = self.expander.hygiene_mut().fresh(site).0;
         let (arguments, arguments_span): (&[TokenTree], Span) = match &call.args {
             // The opening delimiter is where the call's own trivia starts: the
             // comments between `(` and the first token belong to the call.
@@ -446,6 +451,7 @@ impl<'a> Lowering<'a> {
             call_path: call.path.span,
             module: self.current_module,
             caller_ctx,
+            ctx,
             chain: &chain,
         };
         let host = self.host.as_mut()?;
@@ -591,6 +597,19 @@ impl<'a> Lowering<'a> {
 
     /// Lowers an expression-position call.
     pub(super) fn lower_macro_expr(&mut self, call: &MacroCall) -> crate::HirExprId {
+        // `quote!` is a builtin of a macro body, not a macro to expand. The call
+        // names no macro when it reaches here, and outside a body it has no
+        // expansion to build into.
+        if self.is_quote_builtin(call) {
+            if self.compiling_definitions.is_empty() {
+                self.report_quote_outside_body(call);
+                return self.push_expr(crate::Expr {
+                    kind: crate::ExprKind::Error,
+                    span: call.span,
+                });
+            }
+            return self.lower_quote(call);
+        }
         let Some(expansion) = self.expand(call, MacroKind::Expr) else {
             return self.push_expr(Expr {
                 kind: crate::ExprKind::Error,

@@ -169,6 +169,7 @@ mod params;
 mod paths;
 mod patterns;
 mod prelude;
+mod quote;
 mod reexports;
 mod scope;
 mod stmt;

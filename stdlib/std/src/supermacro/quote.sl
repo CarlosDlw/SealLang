@@ -1,0 +1,92 @@
+//! Token construction for `quote!` templates.
+//!
+//! A `quote!` template is lowered into calls to these functions: the template
+//! starts from [`quote_empty`], a maximal run of literal tokens becomes
+//! [`quote_text`], and every hole becomes [`quote_join`] over the value's
+//! [`to_stream`] conversion. The constructors carry `@macro_helper` because they
+//! call the kernel.
+//!
+//! The kernel stamps every token [`quote_text`] produces with the invocation's
+//! context, so a name the template writes resolves at the macro's definition
+//! site. A spliced value's tokens keep the contexts they arrived with, so a
+//! token the caller wrote still names what it named at the call site.
+//!
+//! The conversions are inherent methods rather than a protocol: a protocol impl
+//! method cannot carry `@macro_helper`, and every conversion but a stream's
+//! calls a kernel operation. When protocol impls can be helpers the methods move
+//! behind `impl Tokenize for ...` with no change to the templates.
+
+module supermacro::quote;
+
+use supermacro::ident::Ident;
+use supermacro::literal::Literal;
+use supermacro::path::Path;
+use supermacro::raw::token_concat;
+use supermacro::raw::token_empty;
+use supermacro::raw::token_quote;
+use supermacro::stream::TokenStream;
+use supermacro::token::Token;
+
+/// Returns a stream with no tokens.
+@macro_helper
+public func quote_empty() -> TokenStream {
+  TokenStream::from_handle(token_empty())
+}
+
+/// Lexes `text` into tokens that resolve at the macro's definition site.
+///
+/// The compiler lexes the text, so a template reproduces the tokens it spells.
+/// Every token carries the invocation's context; the span of each one is the
+/// span of the run that wrote it, which is what makes a diagnostic on generated
+/// code name the template line.
+@macro_helper
+public func quote_text(text: *str) -> TokenStream {
+  TokenStream::from_handle(token_quote(text))
+}
+
+/// Returns the tokens of `left` followed by the tokens of `right`.
+///
+/// A splice uses this: the left side is the stream built so far, the right side
+/// is the spliced value's tokens with the contexts they already carry.
+@macro_helper
+public func quote_join(left: TokenStream, right: TokenStream) -> TokenStream {
+  TokenStream::from_handle(token_concat(left.handle(), right.handle()))
+}
+
+impl TokenStream {
+  /// Returns the stream itself: a stream is already a splice.
+  public func to_stream(self: *TokenStream) -> TokenStream {
+    *self
+  }
+}
+
+impl Token {
+  /// Returns a stream holding the token, with the context it carries.
+  @macro_helper
+  public func to_stream(self: *Token) -> TokenStream {
+    TokenStream::of(*self)
+  }
+}
+
+impl Ident {
+  /// Returns a stream holding the identifier's token.
+  @macro_helper
+  public func to_stream(self: *Ident) -> TokenStream {
+    TokenStream::of((*self).to_token())
+  }
+}
+
+impl Literal {
+  /// Returns a stream holding the literal's token.
+  @macro_helper
+  public func to_stream(self: *Literal) -> TokenStream {
+    TokenStream::of((*self).to_token())
+  }
+}
+
+impl Path {
+  /// Returns a stream holding the path's tokens.
+  public func to_stream(self: *Path) -> TokenStream {
+    (*self).tokens()
+  }
+}

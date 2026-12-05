@@ -1094,4 +1094,221 @@ func main() -> i32 {
             &["the first finding", "the second finding"],
         );
     }
+
+    #[test]
+    fn quote_builds_the_template_tokens() {
+        // The whole pipeline: the body writes a template, the kernel lexes it
+        // with the invocation's context, and the emitted tokens are the program.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func answer(_input: Invocation) -> Outcome<Expr> {
+  let stream = quote! { 40 + 2 };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  answer!() as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-literals", source), 42);
+    }
+
+    #[test]
+    fn quote_splices_a_caller_identifier() {
+        // A hole evaluates in the body's frame and its token keeps the context
+        // it was written with, so the invocation's `value` is what doubles.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Ident, Outcome};
+
+@supermacro
+func twice(input: Ident) -> Outcome<Expr> {
+  let stream = quote! { #input + #input };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  let value = 21;
+  twice!(value) as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-splice", source), 42);
+    }
+
+    #[test]
+    fn quote_splices_inside_a_nested_group() {
+        // The template's delimiters are tokens of their own, so a hole written
+        // inside a group splices in place and the group survives the splice.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Ident, Outcome};
+
+@supermacro
+func triple(input: Ident) -> Outcome<Expr> {
+  let stream = quote! { (#input) * 3 };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  let value = 14;
+  triple!(value) as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-nested", source), 42);
+    }
+
+    #[test]
+    fn quote_keeps_the_templates_names_to_itself() {
+        // `inner` is the template's, with the invocation's context: it binds the
+        // generated tokens and never the caller's `inner`.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func scoped(_input: Invocation) -> Outcome<Expr> {
+  let stream = quote! { { let inner = 1; inner } };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  let inner = 5;
+  let generated = scoped!() as i32;
+  if generated == 1 && inner == 5 { 0 } else { 1 }
+}
+";
+        assert_eq!(runs("supermacro-quote-hygiene", source), 0);
+    }
+
+    #[test]
+    fn a_spliced_caller_name_still_names_the_callers_binding() {
+        // The template binds its own `value`; the spliced token keeps the
+        // caller's context, so it reads the caller's `value`, not the template's.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Ident, Outcome};
+
+@supermacro
+func pick(input: Ident) -> Outcome<Expr> {
+  let stream = quote! { { let value = 100; #input } };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  let value = 42;
+  pick!(value) as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-capture", source), 42);
+    }
+
+    #[test]
+    fn quote_outside_a_macro_body_is_e2314() {
+        let source = "\
+func main() -> i32 {
+  let stream = quote! { 1 + 2 };
+  0
+}
+";
+        reject(
+            "supermacro-quote-outside",
+            source,
+            "E2314",
+            "`quote!` is only usable inside a `@supermacro` body",
+        );
+    }
+
+    #[test]
+    fn a_dollar_hole_is_e2314() {
+        // `$` is the declarative template's sigil. Accepting it would splice
+        // something a reader of the body cannot predict.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Ident, Outcome};
+
+@supermacro
+func wrong(input: Ident) -> Outcome<Expr> {
+  let stream = quote! { $input };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  0
+}
+";
+        reject(
+            "supermacro-quote-dollar",
+            source,
+            "E2314",
+            "a `quote!` hole is written `#`, not `$`",
+        );
+    }
+
+    #[test]
+    fn a_template_without_a_hole_value_is_e2314() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func wrong(_input: Invocation) -> Outcome<Expr> {
+  let stream = quote! { # };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  0
+}
+";
+        reject(
+            "supermacro-quote-short",
+            source,
+            "E2314",
+            "a `#` in a template must be followed by the value to splice",
+        );
+    }
+
+    #[test]
+    fn a_string_hole_does_not_convert() {
+        // Text that becomes an identifier is the capture the design closes, so a
+        // string has no `to_stream`: the splice fails at the conversion, naming
+        // the method rather than pretending the string was tokens.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func wrong(_input: Invocation) -> Outcome<Expr> {
+  let text: *str = \"name\";
+  let stream = quote! { #text };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  0
+}
+";
+        reject(
+            "supermacro-quote-string",
+            source,
+            "E3027",
+            "no method named `to_stream`",
+        );
+    }
+
+    #[test]
+    fn an_item_template_declares_an_item() {
+        // Item mode: the template's tokens parse as the item the mode declares.
+        let source = "\
+use std::supermacro::{ok, Expansion, Invocation, Item, Outcome};
+
+@supermacro
+func declare(_input: Invocation) -> Outcome<Item> {
+  let stream = quote! { public func generated() -> i32 { 42 } };
+  ok(Expansion::of(stream))
+}
+
+declare!();
+
+func main() -> i32 {
+  0
+}
+";
+        crate::compiles("supermacro-quote-item", source, &[]);
+    }
 }

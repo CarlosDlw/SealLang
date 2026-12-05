@@ -327,6 +327,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Emit,
     },
     OpSpec {
+        name: "token.quote",
+        args: &[ArgKind::Text],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
         name: "token.slice",
         args: &[ArgKind::Stream, ArgKind::Usize, ArgKind::Usize],
         ret: ArgKind::Stream,

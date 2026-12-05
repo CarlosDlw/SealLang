@@ -17,7 +17,7 @@ use seal_diagnostics::{DiagCtxt, SilentEmitter};
 use seal_expand::print_tokens;
 use seal_lexer::{Token, TokenKind, Trivia, TriviaKind};
 use seal_span::{FileId, FileName, SourceMap, Span};
-use seal_symbol::Interner;
+use seal_symbol::{Interner, SyntaxContextId};
 
 use crate::capability::Grants;
 use crate::cursor::CursorState;
@@ -90,6 +90,13 @@ pub struct Kernel<'a> {
     /// token linear instead of re-lexing the file each time.
     comments: HashMap<FileId, Arc<Vec<Trivia>>>,
     capabilities: Grants,
+    /// The context every token a `quote!` literal produces carries.
+    ///
+    /// The front end allocates one fresh context over the definition's site per
+    /// invocation and passes it here. A quoted token takes it, so a name the
+    /// template writes resolves at the macro and stays invisible to the caller;
+    /// a token the caller spliced keeps the context it arrived with.
+    quote_context: Option<SyntaxContextId>,
     source_map: Arc<SourceMap>,
     interner: &'a Interner,
     diagnostics: DiagCtxt,
@@ -115,6 +122,7 @@ impl<'a> Kernel<'a> {
             origins: HashMap::new(),
             comments: HashMap::new(),
             capabilities: grants,
+            quote_context: None,
             source_map,
             interner,
             diagnostics,
@@ -126,6 +134,17 @@ impl<'a> Kernel<'a> {
     /// Returns the capabilities this invocation holds.
     pub fn capabilities(&self) -> Grants {
         self.capabilities
+    }
+
+    /// Sets the context a `quote!` literal's tokens carry.
+    ///
+    /// The front end allocates it per invocation, so it is set once, before the
+    /// macro runs. A kernel without one refuses `token.quote` instead of
+    /// inventing a context, because source-context tokens would capture the
+    /// caller's names.
+    pub fn with_quote_context(mut self, ctx: SyntaxContextId) -> Self {
+        self.quote_context = Some(ctx);
+        self
     }
 
     /// Returns what this kernel did.
@@ -903,6 +922,27 @@ impl<'a> Kernel<'a> {
                 }
             }
             "token.empty" => Ok(self.push_stream(Vec::new())),
+            "token.quote" => {
+                let Some(ctx) = self.quote_context else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an invocation without a definition site",
+                    });
+                };
+                let text = args[0].as_text().unwrap_or_default().to_owned();
+                let tokens = self
+                    .lex_text(&text, spec.name)?
+                    .into_iter()
+                    .map(|token| Token {
+                        kind: token.kind,
+                        span: call_span,
+                        preceded_by_newline: token.preceded_by_newline,
+                        ctx,
+                    })
+                    .map(HostToken::plain)
+                    .collect();
+                Ok(self.push_generated_stream(tokens, call_span))
+            }
             "token.lex" => {
                 let text = args[0].as_text().unwrap_or_default().to_owned();
                 self.lex(&text, call_span)
@@ -1061,27 +1101,39 @@ impl<'a> Kernel<'a> {
     /// same name. The lexer's trailing `Eof` is not part of the stream: it marks
     /// the end of input, which a stream already is.
     fn lex(&mut self, text: &str, site: Span) -> Result<HostValue, HostError> {
+        let tokens = self
+            .lex_text(text, "token.lex")?
+            .into_iter()
+            .map(HostToken::plain)
+            .collect();
+        Ok(self.push_generated_stream(tokens, site))
+    }
+
+    /// Lexes `text` into a synthetic file and returns its tokens.
+    ///
+    /// The text is registered as its own file, so comments and token spellings
+    /// are the lexer's; the caller decides which context and span the tokens
+    /// carry.
+    fn lex_text(&mut self, text: &str, op: &'static str) -> Result<Vec<Token>, HostError> {
         let name = FileName::virtual_name(format!("<supermacro:{}>", self.synthetic));
         self.synthetic += 1;
         let file = self
             .source_map
             .add_file_distinct(name, text.to_owned())
             .map_err(|_| HostError::Invalid {
-                op: "token.lex",
+                op,
                 detail: "text that cannot be registered",
             })?;
         let file = self.source_map.file(file).ok_or(HostError::Invalid {
-            op: "token.lex",
+            op,
             detail: "a file the source map did not keep",
         })?;
         let lexed = seal_lexer::lex(&file, &self.diagnostics, self.interner);
-        let tokens = lexed
+        Ok(lexed
             .tokens
             .into_iter()
             .filter(|token| token.kind != TokenKind::Eof)
-            .map(HostToken::plain)
-            .collect();
-        Ok(self.push_generated_stream(tokens, site))
+            .collect())
     }
 
     /// Flattens token handles into the sequence the printer reads.
@@ -1304,6 +1356,13 @@ impl<'a> Kernel<'a> {
         self.tokens
             .get(handle)
             .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Returns the context a token handle carries, for the tests.
+    #[cfg(test)]
+    pub(crate) fn quoted_context(&self, word: u64) -> Option<SyntaxContextId> {
+        let handle = crate::handle::Handle::from_word(word)?;
+        self.tokens.get(handle).ok().map(|token| token.token.ctx)
     }
 
     /// Resolves a span argument.

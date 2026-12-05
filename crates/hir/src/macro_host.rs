@@ -140,6 +140,12 @@ pub struct ExpansionRequest<'a> {
     pub module: crate::ModuleId,
     /// The context of the call's name token.
     pub caller_ctx: SyntaxContextId,
+    /// The context the expansion's generated tokens carry.
+    ///
+    /// One fresh context over the definition's site per invocation: a `quote!`
+    /// literal resolves at the macro and is invisible to the caller, while a
+    /// captured token keeps the context it was written with.
+    pub ctx: SyntaxContextId,
     /// The definitions already expanding, outermost first.
     pub chain: &'a [DefId],
 }

@@ -229,6 +229,12 @@ pub struct Hir {
     /// compiled definition and the call sites that consume it never re-read the
     /// declaration's syntax.
     supermacro_modes: FxHashMap<DefId, Symbol>,
+    /// The definition site each `@supermacro` body belongs to.
+    ///
+    /// A token a `quote!` template produces resolves at the macro's own site,
+    /// so the site is interned once, when the definition is compiled, and a
+    /// fresh context over it is allocated for every invocation.
+    supermacro_sites: FxHashMap<DefId, seal_expand::DefSiteId>,
     /// The signature every function declaration promises, lowered once.
     ///
     /// A macro definition is type-checked before the rest of the package's
@@ -1096,6 +1102,19 @@ impl Hir {
         self.supermacro_modes.get(&def).copied()
     }
 
+    /// Returns the definition site a `@supermacro` body was compiled at.
+    ///
+    /// `None` means the definition was never compiled, so no invocation can run
+    /// it and no `quote!` can name the site it would resolve at.
+    pub fn supermacro_site(&self, def: DefId) -> Option<seal_expand::DefSiteId> {
+        self.supermacro_sites.get(&def).copied()
+    }
+
+    /// Records the definition site of a `@supermacro` body.
+    pub(crate) fn insert_supermacro_site(&mut self, def: DefId, site: seal_expand::DefSiteId) {
+        self.supermacro_sites.insert(def, site);
+    }
+
     /// Records the mode a macro definition produces.
     pub(crate) fn insert_supermacro_mode(&mut self, def: DefId, mode: Symbol) {
         self.supermacro_modes.insert(def, mode);
@@ -1410,6 +1429,7 @@ impl Hir {
             macro_defs: FxHashMap::default(),
             supermacro_defs: FxHashMap::default(),
             supermacro_modes: FxHashMap::default(),
+            supermacro_sites: FxHashMap::default(),
             declared_signatures: FxHashMap::default(),
             expansions: Vec::new(),
             supermacro_expansions: Vec::new(),
