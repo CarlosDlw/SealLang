@@ -21,6 +21,7 @@ use seal_span::{FileId, FileName, SourceMap, Span};
 use seal_symbol::{Interner, SyntaxContextId};
 use seal_syntax::{NodeId, NodeKind, Tree};
 
+use crate::builder::BuilderState;
 use crate::capability::Grants;
 use crate::cursor::CursorState;
 use crate::diagnostic::{Applicability, DiagnosticState, Severity};
@@ -95,6 +96,8 @@ pub struct Kernel<'a> {
     syntaxes: HandleTable<SyntaxState>,
     /// The syntax lists a macro built, in creation order.
     syntax_lists: HandleTable<Vec<SyntaxState>>,
+    /// The declaration builders a macro is filling in.
+    builders: HandleTable<BuilderState>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -149,6 +152,7 @@ impl<'a> Kernel<'a> {
             lists: HandleTable::new(HandleKind::StreamList),
             syntaxes: HandleTable::new(HandleKind::Syntax),
             syntax_lists: HandleTable::new(HandleKind::SyntaxList),
+            builders: HandleTable::new(HandleKind::Builder),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -392,6 +396,18 @@ impl<'a> Kernel<'a> {
                 node: *node,
             }),
             None => HostValue::Usize(0),
+        }
+    }
+
+    /// Resolves a builder handle.
+    fn builder_handle(&self, op: &'static str, value: &HostValue) -> Result<Handle, HostError> {
+        self.handle_of(op, value, HandleKind::Builder)
+    }
+
+    /// Records a builder failure that the parse step found.
+    fn fail_builder(&mut self, handle: Handle, rule: &'static str, span: Span) {
+        if let Ok(builder) = self.builders.get_mut(handle) {
+            builder.fail(rule, span);
         }
     }
 
@@ -1167,6 +1183,146 @@ impl<'a> Kernel<'a> {
                         .get(handle)
                         .is_ok_and(|state| state.tree.node(state.node).is_some());
                 Ok(HostValue::Bool(valid))
+            }
+            "builder.new" => {
+                let kind = self.integer(spec.name, &args[0])?;
+                if !(1..=10).contains(&kind) {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a builder kind outside the declaration table",
+                    });
+                }
+                let token_handle = self.token(spec.name, &args[1])?;
+                let token = self.token_at(spec.name, token_handle)?.clone();
+                if token.group.is_some() {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a group is not a builder anchor",
+                    });
+                }
+                let handle = self.builders.insert(BuilderState::new(kind, token.token));
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "builder.push" => {
+                let handle = self.builder_handle(spec.name, &args[0])?;
+                let role = self.integer(spec.name, &args[1])?;
+                let tokens: Vec<Token> = self
+                    .stream_tokens(args[2].clone())
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    })?
+                    .into_iter()
+                    .map(|(token, _origin)| token)
+                    .collect();
+                let builder = self.builders.get_mut(handle).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                Ok(HostValue::Bool(builder.push(role, tokens)))
+            }
+            "builder.visibility" => {
+                let handle = self.builder_handle(spec.name, &args[0])?;
+                let visibility = self.integer(spec.name, &args[1])?;
+                let builder = self.builders.get_mut(handle).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                Ok(HostValue::Bool(builder.visibility(visibility)))
+            }
+            "builder.attribute" => {
+                let handle = self.builder_handle(spec.name, &args[0])?;
+                let tokens: Vec<Token> = self
+                    .stream_tokens(args[1].clone())
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    })?
+                    .into_iter()
+                    .map(|(token, _origin)| token)
+                    .collect();
+                let builder = self.builders.get_mut(handle).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                Ok(HostValue::Bool(builder.attribute(tokens)))
+            }
+            "builder.build" => {
+                let handle = self.builder_handle(spec.name, &args[0])?;
+                let kind = self
+                    .builders
+                    .get(handle)
+                    .map_err(|error| {
+                        HostError::from_handle(spec.name, error, "a handle it did not create")
+                    })?
+                    .kind();
+                let outcome = {
+                    let builder = self.builders.get_mut(handle).map_err(|error| {
+                        HostError::from_handle(spec.name, error, "a handle it did not create")
+                    })?;
+                    builder.build(self.interner)
+                };
+                let tokens = match outcome {
+                    Ok(tokens) => tokens,
+                    Err(_) => return Ok(HostValue::Usize(0)),
+                };
+                let tree = Tree::build_lossy(FragmentKind::Item, &tokens, self.interner);
+                if let Some(error) = tree.error() {
+                    self.fail_builder(handle, "parse", error.span);
+                    return Ok(HostValue::Usize(0));
+                }
+                let Some(root) = tree.roots().first().copied() else {
+                    self.fail_builder(handle, "parse", Span::default());
+                    return Ok(HostValue::Usize(0));
+                };
+                if tree.kind(root).map(NodeKind::tag) != Some(kind) {
+                    self.fail_builder(handle, "kind", tree.span(root).unwrap_or_default());
+                    return Ok(HostValue::Usize(0));
+                }
+                let tree = Arc::new(tree);
+                Ok(self.push_syntax(SyntaxState { tree, node: root }))
+            }
+            "builder.error_rule" => {
+                let handle = self.builder_handle(spec.name, &args[0])?;
+                let builder = self.builders.get(handle).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                let rule = builder.error().map_or("", |error| error.rule);
+                Ok(HostValue::Text(rule.to_owned()))
+            }
+            "builder.error_span" => {
+                let handle = self.builder_handle(spec.name, &args[0])?;
+                let builder = self.builders.get(handle).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                let span = builder
+                    .error()
+                    .map_or_else(|| builder.anchor_span(), |error| error.span);
+                Ok(self.push_span(span))
+            }
+            "items.new" => {
+                let list: Vec<SyntaxState> = Vec::new();
+                Ok(HostValue::Usize(self.syntax_lists.insert(list).to_word()))
+            }
+            "items.push" => {
+                let list = self.handle_of(spec.name, &args[0], HandleKind::SyntaxList)?;
+                let state = self.syntax(spec.name, &args[1])?;
+                let entries = self.syntax_lists.get_mut(list).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                entries.push(state);
+                Ok(HostValue::Bool(true))
+            }
+            "items.build" => {
+                let states = self.syntax_list(spec.name, &args[0])?;
+                let mut tokens = Vec::new();
+                for state in states {
+                    let Some(node_tokens) = state.tree.tokens_of(state.node) else {
+                        return Err(HostError::Invalid {
+                            op: spec.name,
+                            detail: "a syntax handle for a node that does not exist",
+                        });
+                    };
+                    tokens.extend(node_tokens.iter().map(|token| HostToken::plain(*token)));
+                }
+                Ok(self.push_stream(tokens))
             }
             "view.cast" => {
                 let state = self.syntax(spec.name, &args[0])?;
@@ -2244,6 +2400,7 @@ fn matches_kind(value: &HostValue, kind: ArgKind) -> bool {
         | ArgKind::Cursor
         | ArgKind::Diagnostic
         | ArgKind::Syntax
-        | ArgKind::SyntaxList => matches!(value, HostValue::Usize(_)),
+        | ArgKind::SyntaxList
+        | ArgKind::Builder => matches!(value, HostValue::Usize(_)),
     }
 }

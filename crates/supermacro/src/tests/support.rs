@@ -186,6 +186,7 @@ impl Declaration {
                     | crate::op::ArgKind::Diagnostic
                     | crate::op::ArgKind::Syntax
                     | crate::op::ArgKind::SyntaxList
+                    | crate::op::ArgKind::Builder
             ),
             Declared::Int => kind == crate::op::ArgKind::Int,
             Declared::UInt => kind == crate::op::ArgKind::UInt,

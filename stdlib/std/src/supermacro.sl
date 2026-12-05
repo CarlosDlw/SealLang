@@ -27,7 +27,26 @@
 module supermacro;
 
 public use supermacro::cursor::Cursor;
+public use supermacro::decl::AttributeBuilder;
 public use supermacro::decl::AttributeView;
+public use supermacro::decl::FieldBuilder;
+public use supermacro::decl::ParamBuilder;
+public use supermacro::decl::VariantBuilder;
+public use supermacro::decl::BuildError;
+public use supermacro::decl::BuilderCore;
+public use supermacro::decl::ConstBuilder;
+public use supermacro::decl::DeclList;
+public use supermacro::decl::EnumBuilder;
+public use supermacro::decl::FuncBuilder;
+public use supermacro::decl::ImplBuilder;
+public use supermacro::decl::StaticBuilder;
+public use supermacro::decl::StructBuilder;
+public use supermacro::decl::TraitBuilder;
+public use supermacro::decl::TypeAliasBuilder;
+public use supermacro::decl::UnionBuilder;
+public use supermacro::decl::UseBuilder;
+public use supermacro::decl::Visibility;
+public use supermacro::decl::items;
 public use supermacro::decl::BlockView;
 public use supermacro::decl::ConstView;
 public use supermacro::decl::Decl;

@@ -470,6 +470,37 @@ func main() -> i32 {
     }
 
     #[test]
+    fn a_struct_builder_runs_in_a_macro_body() {
+        // The typed wrapper assembles through the kernel and hands back a Decl;
+        // the body reads the declaration it built without expanding it.
+        let source = "\
+use std::supermacro::{Expansion, Expr, Invocation, Outcome, StructBuilder, Visibility};
+
+@supermacro
+func build_struct(input: Invocation) -> Outcome<Expr> {
+  let builder = StructBuilder::new(quote_text(\"Made\").at(0));
+  let _visibility = builder.visibility(Visibility::Public);
+  let added = builder.field(quote_text(\"x: i32\"));
+  match builder.build() {
+    Result::Ok(decl) => {
+      if added && decl.kind() == 1 {
+        Outcome::Ok(Expansion::of(quote_text(\"42\")))
+      } else {
+        Outcome::Ok(Expansion::of(quote_text(\"0\")))
+      }
+    }
+    Result::Err(_) => Outcome::Ok(Expansion::of(quote_text(\"0\"))),
+  }
+}
+
+func main() -> i32 {
+  build_struct!(1) as i32
+}
+";
+        assert_eq!(runs("supermacro-struct-builder", source), 42);
+    }
+
+    #[test]
     fn a_macro_body_parses_with_the_compiler_grammar() {
         // `parse_expr` reaches the kernel through `Cursor::parse`; the helper
         // markers are what make the host call legal outside the definition's

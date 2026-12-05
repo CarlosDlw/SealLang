@@ -41,6 +41,8 @@ pub enum ArgKind {
     Syntax,
     /// A handle to a list of syntax nodes.
     SyntaxList,
+    /// A handle to a declaration builder.
+    Builder,
 }
 
 impl ArgKind {
@@ -60,6 +62,7 @@ impl ArgKind {
             Self::Diagnostic => "Diagnostic",
             Self::Syntax => "Syntax",
             Self::SyntaxList => "SyntaxList",
+            Self::Builder => "Builder",
         }
     }
 }
@@ -91,6 +94,48 @@ impl OpSpec {
 /// diagnostics, hygiene, parsing, configuration, and tracing are later slices,
 /// and each one adds entries here instead of adding a second dispatch path.
 pub const OPERATIONS: &[OpSpec] = &[
+    OpSpec {
+        name: "builder.attribute",
+        args: &[ArgKind::Builder, ArgKind::Stream],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "builder.build",
+        args: &[ArgKind::Builder],
+        ret: ArgKind::Syntax,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "builder.error_rule",
+        args: &[ArgKind::Builder],
+        ret: ArgKind::Text,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "builder.error_span",
+        args: &[ArgKind::Builder],
+        ret: ArgKind::Span,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "builder.new",
+        args: &[ArgKind::Usize, ArgKind::Token],
+        ret: ArgKind::Builder,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "builder.push",
+        args: &[ArgKind::Builder, ArgKind::Usize, ArgKind::Stream],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "builder.visibility",
+        args: &[ArgKind::Builder, ArgKind::Usize],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
     OpSpec {
         name: "cursor.advance",
         args: &[ArgKind::Cursor, ArgKind::Usize],
@@ -232,6 +277,24 @@ pub const OPERATIONS: &[OpSpec] = &[
         ],
         ret: ArgKind::Diagnostic,
         capability: Capability::Diag,
+    },
+    OpSpec {
+        name: "items.build",
+        args: &[ArgKind::SyntaxList],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "items.new",
+        args: &[],
+        ret: ArgKind::SyntaxList,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "items.push",
+        args: &[ArgKind::SyntaxList, ArgKind::Syntax],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
     },
     OpSpec {
         name: "list.at",

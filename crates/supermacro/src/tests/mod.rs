@@ -5,6 +5,7 @@
 //! the standard library's declarations and the compiler's table.
 
 mod budget;
+mod builders;
 mod cursor;
 mod diagnostic;
 mod invoke;

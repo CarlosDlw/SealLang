@@ -30,11 +30,13 @@ pub enum HandleKind {
     Syntax,
     /// A list of syntax nodes a macro built.
     SyntaxList,
+    /// A declaration builder a macro is filling in.
+    Builder,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Stream,
         Self::Token,
         Self::Span,
@@ -43,6 +45,7 @@ impl HandleKind {
         Self::StreamList,
         Self::Syntax,
         Self::SyntaxList,
+        Self::Builder,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -56,6 +59,7 @@ impl HandleKind {
             Self::StreamList => 6,
             Self::Syntax => 7,
             Self::SyntaxList => 8,
+            Self::Builder => 9,
         }
     }
 
@@ -70,6 +74,7 @@ impl HandleKind {
             6 => Self::StreamList,
             7 => Self::Syntax,
             8 => Self::SyntaxList,
+            9 => Self::Builder,
             _ => return None,
         })
     }

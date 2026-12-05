@@ -12,7 +12,20 @@
 
 module supermacro::decl;
 
+use core::result::Result;
+use supermacro::raw::builder_attribute;
+use supermacro::raw::builder_build;
+use supermacro::raw::builder_error_rule;
+use supermacro::raw::builder_error_span;
+use supermacro::raw::builder_new;
+use supermacro::raw::builder_push;
+use supermacro::raw::builder_visibility;
+use supermacro::raw::items_build;
+use supermacro::raw::items_new;
+use supermacro::raw::items_push;
+use supermacro::raw::token_empty;
 use supermacro::stream::TokenStream;
+use supermacro::token::Token;
 use supermacro::syntax::Node;
 use supermacro::syntax::NodeView;
 
@@ -885,4 +898,573 @@ impl Decl {
 @macro_helper
 public func decl_of(node: Node) -> Decl {
   Decl::parse(node)
+}
+
+/// A written visibility.
+public enum Visibility {
+  /// Visible in the declaring module and its descendants.
+  Private,
+  /// Visible anywhere in the declaring package.
+  Internal,
+  /// Visible outside the package when the module is exposed.
+  Public,
+}
+
+impl Copy for Visibility {}
+
+impl Visibility {
+  /// Returns the stable tag the builder operation takes.
+  public func tag(self: *Visibility) -> usize {
+    match (*self) {
+      Visibility::Private => 0,
+      Visibility::Internal => 1,
+      Visibility::Public => 2,
+    }
+  }
+}
+
+/// Why a builder refused its pieces.
+public struct BuildError {
+  rule: *str,
+  span: usize,
+}
+
+impl Copy for BuildError {}
+
+impl BuildError {
+  /// Records a rule and the span of the offending piece.
+  public func of(rule: *str, span: usize) -> BuildError {
+    BuildError { rule: rule, span: span }
+  }
+
+  /// Returns the stable rule name.
+  public func rule(self: *BuildError) -> *str {
+    (*self).rule
+  }
+
+  /// Returns the span of the piece that broke the rule.
+  public func span(self: *BuildError) -> usize {
+    (*self).span
+  }
+}
+
+/// The state every typed builder shares.
+public struct BuilderCore {
+  handle: usize,
+}
+
+impl Copy for BuilderCore {}
+
+impl BuilderCore {
+  /// Sets the written visibility.
+  @macro_helper
+  public func visibility(self: *BuilderCore, visibility: Visibility) -> bool {
+    builder_visibility((*self).handle, visibility.tag())
+  }
+
+  /// Adds an attribute piece that starts with `@`.
+  @macro_helper
+  public func attribute(self: *BuilderCore, pieces: TokenStream) -> bool {
+    builder_attribute((*self).handle, pieces.handle())
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *BuilderCore) -> Result<Decl, BuildError> {
+    let built = builder_build((*self).handle);
+    if built != 0 {
+      Result::Ok(Decl::parse(Node::from_handle(built)))
+    } else {
+      Result::Err(build_failure((*self).handle))
+    }
+  }
+}
+
+/// Reads the rule and span a failed build recorded.
+@macro_helper
+func build_failure(handle: usize) -> BuildError {
+  BuildError::of(builder_error_rule(handle), builder_error_span(handle))
+}
+
+/// Builds a struct declaration.
+public struct StructBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for StructBuilder {}
+
+impl StructBuilder {
+  /// Starts a struct builder whose name is `name`.
+  @macro_helper
+  public func new(name: Token) -> StructBuilder {
+    StructBuilder { core: BuilderCore { handle: builder_new(1, name.handle()) } }
+  }
+
+  /// Adds one field, written as `name: Type`.
+  @macro_helper
+  public func field(self: *StructBuilder, field: TokenStream) -> bool {
+    builder_push((*self).core.handle, 3, field.handle())
+  }
+
+  /// Sets the written visibility.
+  @macro_helper
+  public func visibility(self: *StructBuilder, visibility: Visibility) -> bool {
+    (*self).core.visibility(visibility)
+  }
+
+  /// Adds an attribute piece that starts with `@`.
+  @macro_helper
+  public func attribute(self: *StructBuilder, pieces: TokenStream) -> bool {
+    (*self).core.attribute(pieces)
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *StructBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds an enum declaration.
+public struct EnumBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for EnumBuilder {}
+
+impl EnumBuilder {
+  /// Starts an enum builder whose name is `name`.
+  @macro_helper
+  public func new(name: Token) -> EnumBuilder {
+    EnumBuilder { core: BuilderCore { handle: builder_new(2, name.handle()) } }
+  }
+
+  /// Adds one variant, written as `Name`, `Name(Types)`, or `Name { fields }`.
+  @macro_helper
+  public func variant(self: *EnumBuilder, variant: TokenStream) -> bool {
+    builder_push((*self).core.handle, 4, variant.handle())
+  }
+
+  /// Sets the written visibility.
+  @macro_helper
+  public func visibility(self: *EnumBuilder, visibility: Visibility) -> bool {
+    (*self).core.visibility(visibility)
+  }
+
+  /// Adds an attribute piece that starts with `@`.
+  @macro_helper
+  public func attribute(self: *EnumBuilder, pieces: TokenStream) -> bool {
+    (*self).core.attribute(pieces)
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *EnumBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds a union declaration.
+public struct UnionBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for UnionBuilder {}
+
+impl UnionBuilder {
+  /// Starts a union builder whose name is `name`.
+  @macro_helper
+  public func new(name: Token) -> UnionBuilder {
+    UnionBuilder { core: BuilderCore { handle: builder_new(3, name.handle()) } }
+  }
+
+  /// Adds one field, written as `name: Type`.
+  @macro_helper
+  public func field(self: *UnionBuilder, field: TokenStream) -> bool {
+    builder_push((*self).core.handle, 3, field.handle())
+  }
+
+  /// Sets the written visibility.
+  @macro_helper
+  public func visibility(self: *UnionBuilder, visibility: Visibility) -> bool {
+    (*self).core.visibility(visibility)
+  }
+
+  /// Adds an attribute piece that starts with `@`.
+  @macro_helper
+  public func attribute(self: *UnionBuilder, pieces: TokenStream) -> bool {
+    (*self).core.attribute(pieces)
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *UnionBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds a function declaration.
+public struct FuncBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for FuncBuilder {}
+
+impl FuncBuilder {
+  /// Starts a function builder whose name is `name`.
+  @macro_helper
+  public func new(name: Token) -> FuncBuilder {
+    FuncBuilder { core: BuilderCore { handle: builder_new(4, name.handle()) } }
+  }
+
+  /// Adds one parameter, written as `name: Type` or `self: Type`.
+  @macro_helper
+  public func param(self: *FuncBuilder, param: TokenStream) -> bool {
+    builder_push((*self).core.handle, 5, param.handle())
+  }
+
+  /// Sets the declared return type.
+  @macro_helper
+  public func return_type(self: *FuncBuilder, ty: TokenStream) -> bool {
+    builder_push((*self).core.handle, 6, ty.handle())
+  }
+
+  /// Sets the body block.
+  @macro_helper
+  public func body(self: *FuncBuilder, body: TokenStream) -> bool {
+    builder_push((*self).core.handle, 7, body.handle())
+  }
+
+  /// Sets the written visibility.
+  @macro_helper
+  public func visibility(self: *FuncBuilder, visibility: Visibility) -> bool {
+    (*self).core.visibility(visibility)
+  }
+
+  /// Adds an attribute piece that starts with `@`.
+  @macro_helper
+  public func attribute(self: *FuncBuilder, pieces: TokenStream) -> bool {
+    (*self).core.attribute(pieces)
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *FuncBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds an impl block.
+public struct ImplBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for ImplBuilder {}
+
+impl ImplBuilder {
+  /// Starts an impl builder anchored at `self_ty`.
+  @macro_helper
+  public func new(self_ty: TokenStream) -> ImplBuilder {
+    let anchor = self_ty.at(0);
+    ImplBuilder { core: BuilderCore { handle: builder_new(6, anchor.handle()) } }
+  }
+
+  /// Sets the implemented type.
+  @macro_helper
+  public func self_type(self: *ImplBuilder, ty: TokenStream) -> bool {
+    builder_push((*self).core.handle, 1, ty.handle())
+  }
+
+  /// Sets the optional trait path.
+  @macro_helper
+  public func trait_path(self: *ImplBuilder, path: TokenStream) -> bool {
+    builder_push((*self).core.handle, 2, path.handle())
+  }
+
+  /// Adds one item.
+  @macro_helper
+  public func item(self: *ImplBuilder, item: TokenStream) -> bool {
+    builder_push((*self).core.handle, 15, item.handle())
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *ImplBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds a trait declaration.
+public struct TraitBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for TraitBuilder {}
+
+impl TraitBuilder {
+  /// Starts a trait builder whose name is `name`.
+  @macro_helper
+  public func new(name: Token) -> TraitBuilder {
+    TraitBuilder { core: BuilderCore { handle: builder_new(5, name.handle()) } }
+  }
+
+  /// Adds one supertrait path.
+  @macro_helper
+  public func supertrait(self: *TraitBuilder, path: TokenStream) -> bool {
+    builder_push((*self).core.handle, 14, path.handle())
+  }
+
+  /// Adds one item.
+  @macro_helper
+  public func item(self: *TraitBuilder, item: TokenStream) -> bool {
+    builder_push((*self).core.handle, 15, item.handle())
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *TraitBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds a type alias declaration.
+public struct TypeAliasBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for TypeAliasBuilder {}
+
+impl TypeAliasBuilder {
+  /// Starts a type alias builder whose name is `name`.
+  @macro_helper
+  public func new(name: Token) -> TypeAliasBuilder {
+    TypeAliasBuilder { core: BuilderCore { handle: builder_new(9, name.handle()) } }
+  }
+
+  /// Sets the target type.
+  @macro_helper
+  public func target_type(self: *TypeAliasBuilder, ty: TokenStream) -> bool {
+    builder_push((*self).core.handle, 8, ty.handle())
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *TypeAliasBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds a const declaration.
+public struct ConstBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for ConstBuilder {}
+
+impl ConstBuilder {
+  /// Starts a const builder whose name is `name`.
+  @macro_helper
+  public func new(name: Token) -> ConstBuilder {
+    ConstBuilder { core: BuilderCore { handle: builder_new(7, name.handle()) } }
+  }
+
+  /// Sets the declared type.
+  @macro_helper
+  public func type_syntax(self: *ConstBuilder, ty: TokenStream) -> bool {
+    builder_push((*self).core.handle, 9, ty.handle())
+  }
+
+  /// Sets the initializer.
+  @macro_helper
+  public func value(self: *ConstBuilder, value: TokenStream) -> bool {
+    builder_push((*self).core.handle, 10, value.handle())
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *ConstBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds a static declaration.
+public struct StaticBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for StaticBuilder {}
+
+impl StaticBuilder {
+  /// Starts a static builder whose name is `name`.
+  @macro_helper
+  public func new(name: Token) -> StaticBuilder {
+    StaticBuilder { core: BuilderCore { handle: builder_new(8, name.handle()) } }
+  }
+
+  /// Sets the declared type.
+  @macro_helper
+  public func type_syntax(self: *StaticBuilder, ty: TokenStream) -> bool {
+    builder_push((*self).core.handle, 9, ty.handle())
+  }
+
+  /// Sets the initializer.
+  @macro_helper
+  public func value(self: *StaticBuilder, value: TokenStream) -> bool {
+    builder_push((*self).core.handle, 10, value.handle())
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *StaticBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// Builds a use declaration.
+public struct UseBuilder {
+  core: BuilderCore,
+}
+
+impl Copy for UseBuilder {}
+
+impl UseBuilder {
+  /// Starts a use builder anchored at `path`.
+  @macro_helper
+  public func new(path: TokenStream) -> UseBuilder {
+    let anchor = path.at(0);
+    UseBuilder { core: BuilderCore { handle: builder_new(10, anchor.handle()) } }
+  }
+
+  /// Sets the imported path.
+  @macro_helper
+  public func path(self: *UseBuilder, path: TokenStream) -> bool {
+    builder_push((*self).core.handle, 11, path.handle())
+  }
+
+  /// Sets the alias name.
+  @macro_helper
+  public func alias(self: *UseBuilder, name: TokenStream) -> bool {
+    builder_push((*self).core.handle, 12, name.handle())
+  }
+
+  /// Makes the import a glob.
+  @macro_helper
+  public func glob(self: *UseBuilder) -> bool {
+    builder_push((*self).core.handle, 13, TokenStream::from_handle(token_empty()).handle())
+  }
+
+  /// Builds the declaration, or reports the rule that refused it.
+  @macro_helper
+  public func build(self: *UseBuilder) -> Result<Decl, BuildError> {
+    (*self).core.build()
+  }
+}
+
+/// A named field piece for a record builder.
+public struct FieldBuilder {
+  tokens: TokenStream,
+}
+
+impl Copy for FieldBuilder {}
+
+impl FieldBuilder {
+  /// Wraps one field written as `name: Type`.
+  public func of(tokens: TokenStream) -> FieldBuilder {
+    FieldBuilder { tokens: tokens }
+  }
+
+  /// Returns the field's tokens.
+  public func tokens(self: *FieldBuilder) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// A named variant piece for an enum builder.
+public struct VariantBuilder {
+  tokens: TokenStream,
+}
+
+impl Copy for VariantBuilder {}
+
+impl VariantBuilder {
+  /// Wraps one variant.
+  public func of(tokens: TokenStream) -> VariantBuilder {
+    VariantBuilder { tokens: tokens }
+  }
+
+  /// Returns the variant's tokens.
+  public func tokens(self: *VariantBuilder) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// A named parameter piece for a function builder.
+public struct ParamBuilder {
+  tokens: TokenStream,
+}
+
+impl Copy for ParamBuilder {}
+
+impl ParamBuilder {
+  /// Wraps one parameter written as `name: Type` or `self: Type`.
+  public func of(tokens: TokenStream) -> ParamBuilder {
+    ParamBuilder { tokens: tokens }
+  }
+
+  /// Returns the parameter's tokens.
+  public func tokens(self: *ParamBuilder) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// An attribute piece, which starts with `@`.
+public struct AttributeBuilder {
+  tokens: TokenStream,
+}
+
+impl Copy for AttributeBuilder {}
+
+impl AttributeBuilder {
+  /// Wraps one attribute's tokens.
+  public func of(tokens: TokenStream) -> AttributeBuilder {
+    AttributeBuilder { tokens: tokens }
+  }
+
+  /// Returns the attribute's tokens.
+  public func tokens(self: *AttributeBuilder) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// A list of built declarations.
+public struct DeclList {
+  handle: usize,
+}
+
+impl Copy for DeclList {}
+
+impl DeclList {
+  /// Creates an empty list.
+  @macro_helper
+  public func new() -> DeclList {
+    DeclList { handle: items_new() }
+  }
+
+  /// Appends one declaration.
+  @macro_helper
+  public func push(self: *DeclList, item: Decl) -> bool {
+    items_push((*self).handle, item.node().handle())
+  }
+
+  /// Returns the declarations as one stream.
+  @macro_helper
+  public func to_tokens(self: *DeclList) -> TokenStream {
+    TokenStream::from_handle(items_build((*self).handle))
+  }
+}
+
+/// Returns a new declaration list.
+@macro_helper
+public func items() -> DeclList {
+  DeclList::new()
 }

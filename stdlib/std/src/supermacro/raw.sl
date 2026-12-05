@@ -510,3 +510,56 @@ public func view_path_segments(node: usize) -> usize;
 /// Returns the finer kind of an expression, type, or pattern node.
 @host("view.detail")
 public func view_detail(node: usize) -> *str;
+
+/// Starts a declaration builder for `kind` with `anchor`.
+///
+/// The kinds are stable: `1` struct through `10` use. The anchor is the name
+/// for a named declaration, and the first token of the anchor piece for an
+/// impl (`self` type) or a use (path).
+@host("builder.new")
+public func builder_new(kind: usize, anchor: usize) -> usize;
+
+/// Pushes one role-tagged piece into a builder.
+///
+/// The roles are stable: `1` self type, `2` trait path, `3` field, `4`
+/// variant, `5` parameter, `6` return type, `7` body, `8` target type, `9`
+/// type, `10` value, `11` path, `12` alias, `13` glob, `14` supertrait,
+/// `15` item. A role the declaration kind does not use returns `false`.
+@host("builder.push")
+public func builder_push(builder: usize, role: usize, pieces: usize) -> bool;
+
+/// Sets the builder's written visibility: `0` private, `1` internal, `2` public.
+@host("builder.visibility")
+public func builder_visibility(builder: usize, visibility: usize) -> bool;
+
+/// Adds an attribute piece, which starts with `@`.
+@host("builder.attribute")
+public func builder_attribute(builder: usize, pieces: usize) -> bool;
+
+/// Assembles and parses the declaration.
+///
+/// A successful build returns a syntax node; a rejected build returns an
+/// invalid handle whose rule and span are read with `builder_error_rule` and
+/// `builder_error_span`.
+@host("builder.build")
+public func builder_build(builder: usize) -> usize;
+
+/// Returns the rule that rejected the build, or an empty string.
+@host("builder.error_rule")
+public func builder_error_rule(builder: usize) -> *str;
+
+/// Returns the span of the piece that broke the rule.
+@host("builder.error_span")
+public func builder_error_span(builder: usize) -> usize;
+
+/// Creates an empty declaration list.
+@host("items.new")
+public func items_new() -> usize;
+
+/// Appends a built declaration to a list.
+@host("items.push")
+public func items_push(list: usize, item: usize) -> bool;
+
+/// Concatenates the list's declarations into one stream.
+@host("items.build")
+public func items_build(list: usize) -> usize;
