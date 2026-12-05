@@ -60,7 +60,7 @@ impl super::Lowering<'_> {
         };
         let mut stream: Option<HirExprId> = None;
         let mut run: Vec<TokenTree> = Vec::new();
-        if self.walk_quote(trees, &mut run, &mut stream).is_none() {
+        if self.walk_quote(trees, &mut run, &mut stream, 0).is_none() {
             return self.quote_error(call);
         }
         self.flush_quote_run(&mut run, &mut stream);
@@ -85,6 +85,7 @@ impl super::Lowering<'_> {
         trees: &[TokenTree],
         run: &mut Vec<TokenTree>,
         stream: &mut Option<HirExprId>,
+        depth: usize,
     ) -> Option<()> {
         let mut index = 0;
         while index < trees.len() {
@@ -96,7 +97,7 @@ impl super::Lowering<'_> {
                     ..
                 } => {
                     run.push(TokenTree::Token(*open));
-                    self.walk_quote(tokens, run, stream)?;
+                    self.walk_quote(tokens, run, stream, depth + 1)?;
                     run.push(TokenTree::Token(*close));
                     index += 1;
                 }
@@ -108,7 +109,8 @@ impl super::Lowering<'_> {
                         // streams: one element per iteration, the separator
                         // between them.
                         Some(TokenTree::Group { tokens, .. }) => {
-                            index = self.walk_quote_repetition(trees, index, tokens, stream)?;
+                            index =
+                                self.walk_quote_repetition(trees, index, tokens, stream, depth)?;
                         }
                         Some(TokenTree::Token(hole)) => {
                             let TokenKind::Ident(name) = hole.kind else {
@@ -130,7 +132,16 @@ impl super::Lowering<'_> {
                                 span: hole.span,
                             });
                             let left = stream.take();
-                            *stream = Some(self.quote_join(left, spliced, hole.span, hole.span));
+                            // A splice inside a group must stay inside it: a
+                            // flat stream with an extra closer would close the
+                            // template's group early and rebalance outside.
+                            *stream = Some(self.quote_join(
+                                left,
+                                spliced,
+                                hole.span,
+                                hole.span,
+                                depth > 0,
+                            ));
                             index += 1;
                         }
                         None => {
@@ -178,6 +189,7 @@ impl super::Lowering<'_> {
         group: usize,
         inner: &[TokenTree],
         stream: &mut Option<HirExprId>,
+        depth: usize,
     ) -> Option<usize> {
         let [TokenTree::Token(hash), TokenTree::Token(hole)] = inner else {
             let span = inner.first().map_or_else(Span::default, TokenTree::span);
@@ -234,9 +246,19 @@ impl super::Lowering<'_> {
         // The separator is what stands between the body and the terminal: `,` in
         // `#( #values ),*`, nothing in `#( #values )*`. The printer adds a
         // trailing newline, so the token count, not the text, says whether the
-        // template wrote one.
+        // template wrote one. The separator is a template run of its own, so it
+        // is lexed here and carries the span of the tokens it names.
         let has_separator = cursor > group + 1;
+        let separator_span = match trees.get(group + 1) {
+            Some(first) if has_separator => first.span().cover(trees[cursor - 1].span()),
+            _ => hole.span,
+        };
         let separator = seal_expand::print_tree(&trees[group + 1..cursor], self.interner);
+        let separator = self.push_expr(Expr {
+            kind: ExprKind::Lit(seal_ast::Literal::Str(self.interner.intern(&separator))),
+            span: separator_span,
+        });
+        let separator = self.quote_call("quote_text", vec![separator], separator_span)?;
         let (function, mut arguments) = match terminal.kind {
             TokenKind::Plus => ("quote_repeat_one_or_more", vec![value]),
             TokenKind::Question => ("quote_repeat_optional", vec![value]),
@@ -247,14 +269,11 @@ impl super::Lowering<'_> {
             return None;
         }
         if terminal.kind != TokenKind::Question {
-            arguments.push(self.push_expr(Expr {
-                kind: ExprKind::Lit(seal_ast::Literal::Str(self.interner.intern(&separator))),
-                span: hole.span,
-            }));
+            arguments.push(separator);
         }
         let repeated = self.quote_call(function, arguments, hole.span)?;
         let left = stream.take();
-        *stream = Some(self.quote_join(left, repeated, hole.span, hole.span));
+        *stream = Some(self.quote_join(left, repeated, hole.span, hole.span, depth > 0));
         Some(cursor + 1)
     }
 
@@ -276,7 +295,7 @@ impl super::Lowering<'_> {
             return;
         };
         let left = stream.take();
-        *stream = Some(self.quote_join(left, run_stream, span, span));
+        *stream = Some(self.quote_join(left, run_stream, span, span, false));
     }
 
     /// Resolves the value a hole names, reporting a name that is not in scope.
@@ -305,17 +324,38 @@ impl super::Lowering<'_> {
     }
 
     /// Builds `quote_join(left, right)`, or `right` when there is no left side.
+    ///
+    /// `inside_group` picks the checked join: a splice that lands inside a
+    /// template group must be balanced, or its tokens would close the group and
+    /// rebalance outside. Template runs are joined unchecked because they are
+    /// the group's own delimiters and are balanced as a whole.
     fn quote_join(
         &mut self,
         left: Option<HirExprId>,
         right: HirExprId,
         span: seal_span::Span,
         whole: seal_span::Span,
+        inside_group: bool,
     ) -> HirExprId {
-        let Some(left) = left else {
-            return right;
+        let left = match left {
+            Some(left) => left,
+            None if !inside_group => return right,
+            None => match self.quote_call("quote_empty", Vec::new(), span) {
+                Some(empty) => empty,
+                None => {
+                    return self.push_expr(Expr {
+                        kind: ExprKind::Error,
+                        span: whole,
+                    });
+                }
+            },
         };
-        match self.quote_call("quote_join", vec![left, right], span) {
+        let function = if inside_group {
+            "quote_join_in_group"
+        } else {
+            "quote_join"
+        };
+        match self.quote_call(function, vec![left, right], span) {
             Some(joined) => joined,
             None => self.push_expr(Expr {
                 kind: ExprKind::Error,

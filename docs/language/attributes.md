@@ -471,11 +471,12 @@ A template repeats with `#( #values )<separator><terminal>`, where the body is
 one hole naming a `StreamList`, which the body builds with `StreamList::new()`
 and `push`. The terminal states how many elements are allowed: `*` takes any
 number, `+` requires at least one, and `?` takes zero or one and no separator.
-The list's streams are spliced once each, with the separator — the tokens
+The list's streams are spliced once each, with the separator — the template run
 between the closing parenthesis and the terminal, empty when there are none —
-between iterations and nowhere else. An element count outside the terminal's
-range is the macro's own diagnostic, reported at the call site; it is not a
-silent empty expansion. An empty list contributes nothing for `*` and `?`, so
+between iterations and nowhere else. The separator is a run like any other, so
+it carries the invocation's context and the span of the tokens it names. An
+element count outside the terminal's range is the macro's own diagnostic,
+reported at the call site; it is not a silent empty expansion. An empty list contributes nothing for `*` and `?`, so
 `quote! { 42 #( #values )* }` is just `42`; a missing terminal and a body with
 more than one hole are `E2314`. `*` and `+` may themselves be separators, in
 which case the terminal is the last of a run — `#( #values )+*` repeats with `+`
@@ -491,9 +492,18 @@ rule closes, so the splice fails at `to_stream` (`E3027`). A bare `$name` is
 refused with the `#` spelling named, and `quote!` outside a body is `E2314`: the
 stream it builds is only meaningful while an expansion is running.
 
-The span of a literal token is the span of the run that wrote it, so a
-diagnostic on the macro's output names the template line. An empty template
-(`quote! {}`) is the empty stream.
+A splice that lands inside a template group is checked when it is joined. The
+stream is flat, so a spliced closer would close the template's group early and
+the tokens after it would rebalance outside: the template would read differently
+from what it wrote. The macro reports the unbalanced splice at the call —
+`a splice inside a group has unbalanced delimiters` — instead of emitting the
+rebracketed code. Outside a group the stream has no boundary to escape, so two
+holes may still supply an opener and a closer around the template's own tokens.
+
+Every token the template produces carries the span of the expression that asked
+for it — the run or the hole in the macro body, never the library function that
+builds the stream — so a diagnostic on generated code names the template line.
+An empty template (`quote! {}`) is the empty stream.
 
 ## 9. `@host`
 

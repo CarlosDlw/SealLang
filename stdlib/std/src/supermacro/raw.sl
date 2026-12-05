@@ -108,6 +108,15 @@ public func token_len(stream: usize) -> usize;
 @host("token.is_empty")
 public func token_is_empty(stream: usize) -> bool;
 
+/// Returns whether every delimiter in `stream` is matched inside it.
+///
+/// A stream is flat: delimiters are tokens, and a group is flattened into its
+/// open token, its content, and its close token. A stream closes early when a
+/// closer arrives with nothing open, and is unbalanced when it ends inside a
+/// group; both let the tokens escape the group the template wrote around them.
+@host("token.balanced")
+public func token_balanced(stream: usize) -> bool;
+
 /// Returns the token at `index`, in stream order.
 ///
 /// An index at or past the end of the stream is an invalid handle error, not a

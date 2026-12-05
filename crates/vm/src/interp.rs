@@ -366,10 +366,26 @@ impl<'a> Machine<'a> {
                 span,
             ));
         };
-        let result = host.call(&operation, &values, span);
+        let result = host.call(&operation, &values, self.host_span(span));
         self.host = Some(host);
         let value = result.map_err(|error| self.host_failure(error, span))?;
         self.host_result(declaration.ret, value, span)
+    }
+
+    /// Returns the span a host operation stamps on what it produces.
+    ///
+    /// The operation runs inside a helper of the standard library, so the span
+    /// of its own call instruction is a library line. The expression that asked
+    /// for the helper — the `quote!` splice or template in the macro body — is
+    /// the span of the call that entered the helper, which is what a generated
+    /// token carries: a diagnostic on the macro's output names the template,
+    /// never `quote.sl`. A host operation called from the body itself has no
+    /// intervening frame, so its own instruction span is the answer.
+    fn host_span(&self, span: Span) -> Span {
+        self.frames
+            .last()
+            .and_then(|frame| frame.call_span)
+            .unwrap_or(span)
     }
 
     /// Converts one argument from a VM value to a host value.

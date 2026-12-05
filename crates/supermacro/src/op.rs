@@ -318,6 +318,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Emit,
     },
     OpSpec {
+        name: "token.balanced",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Bool,
+        capability: Capability::Emit,
+    },
+    OpSpec {
         name: "token.concat",
         args: &[ArgKind::Stream, ArgKind::Stream],
         ret: ArgKind::Stream,

@@ -1,7 +1,7 @@
 //! Token and stream operations.
 
 use crate::error::HostError;
-use crate::tests::support::{Fixture, call, integer, lex, printed, text, tokens, word};
+use crate::tests::support::{Fixture, boolean, call, integer, lex, printed, text, tokens, word};
 use crate::token::{GROUP_TAG, kind_tag};
 use crate::value::HostValue;
 use seal_lexer::TokenKind;
@@ -152,6 +152,44 @@ fn printing_round_trips_a_stream() {
             "`{source}` prints the same bytes twice"
         );
     }
+}
+
+#[test]
+fn a_stream_answers_whether_its_delimiters_are_balanced() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    for (source, expected) in [
+        ("a + b", true),
+        ("()", true),
+        ("f(a, [b])", true),
+        ("(", false),
+        (")", false),
+        (")(", false),
+        ("(]", false),
+    ] {
+        let stream = lex(&mut kernel, source);
+        assert_eq!(
+            boolean(&mut kernel, "token.balanced", &[HostValue::Usize(stream)]),
+            expected,
+            "`{source}` answers for its own delimiters"
+        );
+    }
+    // A group is flattened into its open token, its content, and its close token,
+    // so a group whose content is unbalanced is unbalanced too.
+    let inner = lex(&mut kernel, "a + b");
+    let balanced = word(&mut kernel, "token.group", &[HostValue::Usize(inner)]);
+    assert!(boolean(
+        &mut kernel,
+        "token.balanced",
+        &[HostValue::Usize(balanced)]
+    ));
+    let inner = lex(&mut kernel, "(");
+    let unbalanced = word(&mut kernel, "token.group", &[HostValue::Usize(inner)]);
+    assert!(!boolean(
+        &mut kernel,
+        "token.balanced",
+        &[HostValue::Usize(unbalanced)]
+    ));
 }
 
 #[test]

@@ -1611,4 +1611,144 @@ func main() -> i32 {
             &["splicing the caller's name"],
         );
     }
+
+    #[test]
+    fn a_generated_token_carries_the_template_expression_span() {
+        // A token the template writes is attributed to the template's line in
+        // the macro body, never to the library helper that builds the stream.
+        let source = "\
+use std::supermacro::{ok, Diagnostic, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func stamp(_input: Invocation) -> Outcome<Expr> {
+  let stream = quote! { 40 + 2 };
+  Diagnostic::error(stream.at(0).span(), \"the template wrote this\").emit();
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  stamp!() as i32
+}
+";
+        let stderr = rejects(
+            "supermacro-quote-span",
+            source,
+            &["the template wrote this"],
+        );
+        assert!(
+            !stderr.contains("<stdlib>"),
+            "a generated token names the template, not the library: {stderr}"
+        );
+        assert!(
+            stderr.contains("let stream = quote! { 40 + 2 };"),
+            "the snippet is the template line: {stderr}"
+        );
+    }
+
+    #[test]
+    fn a_scalar_token_carries_the_hole_span() {
+        let source = "\
+use std::supermacro::{ok, Diagnostic, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func stamp(_input: Invocation) -> Outcome<Expr> {
+  let count: usize = 40;
+  let stream = quote! { #count + 2 };
+  Diagnostic::error(stream.at(0).span(), \"the hole stands here\").emit();
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  stamp!() as i32
+}
+";
+        let stderr = rejects(
+            "supermacro-quote-scalar-span",
+            source,
+            &["the hole stands here"],
+        );
+        assert!(
+            !stderr.contains("<stdlib>"),
+            "a scalar token names the hole, not the library: {stderr}"
+        );
+        assert!(
+            stderr.contains("let stream = quote! { #count + 2 };"),
+            "the snippet is the template line: {stderr}"
+        );
+    }
+
+    #[test]
+    fn a_splice_inside_a_group_must_be_balanced() {
+        // The stream is flat, so an extra closer would close the template's
+        // group early and the tokens after it would rebalance outside. The splice
+        // is checked instead of being silently rebracketed.
+        let source = "\
+use std::supermacro::raw::token_quote;
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList, TokenStream};
+
+func add(left: i32, right: i32) -> i32 {
+  left + right
+}
+
+@supermacro
+func call(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  parts.push(TokenStream::from_handle(token_quote(\"1) + (2\")));
+  ok(Expansion::of(quote! { add(#( #parts ),*) }))
+}
+
+func main() -> i32 {
+  call!() as i32
+}
+";
+        rejects(
+            "supermacro-quote-group-escape",
+            source,
+            &[
+                "a splice inside a group has unbalanced delimiters; move them into the template or splice a balanced value",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_balanced_group_splices_inside_a_group() {
+        let source = "\
+use std::supermacro::raw::token_quote;
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList, TokenStream};
+
+@supermacro
+func nested(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  parts.push(TokenStream::from_handle(token_quote(\"(1 + 2)\")));
+  ok(Expansion::of(quote! { (#( #parts )*) * 1 }))
+}
+
+func main() -> i32 {
+  nested!() as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-group-balanced", source), 3);
+    }
+
+    #[test]
+    fn an_unbalanced_splice_at_the_top_level_combines_with_the_template() {
+        // Outside a group the stream has no boundary to escape, so two holes may
+        // supply an opener and a closer around the template's own tokens.
+        let source = "\
+use std::supermacro::raw::token_quote;
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, TokenStream};
+
+@supermacro
+func pair(_input: Invocation) -> Outcome<Expr> {
+  let open = TokenStream::from_handle(token_quote(\"(\"));
+  let close = TokenStream::from_handle(token_quote(\")\"));
+  ok(Expansion::of(quote! { #open 1 + 2 #close }))
+}
+
+func main() -> i32 {
+  pair!() as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-top-level-balance", source), 3);
+    }
 }

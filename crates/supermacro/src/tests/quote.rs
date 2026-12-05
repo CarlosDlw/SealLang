@@ -206,6 +206,35 @@ fn a_scalar_splice_rejects_a_value_of_another_kind() {
 }
 
 #[test]
+fn a_scalar_token_carries_the_span_it_was_quoted_at() {
+    let fixture = Fixture::new();
+    let file = fixture
+        .source_map
+        .add_file(FileName::virtual_name("<scalar-site>"), "site".to_owned())
+        .expect("a registerable file");
+    let site = fixture
+        .source_map
+        .span(file, 0..4)
+        .expect("a span inside the file");
+    let mut kernel = quoting(&fixture);
+    let quoted = match kernel.call("token.quote_usize", &[HostValue::Usize(7)], site) {
+        Ok(HostValue::Usize(stream)) => stream,
+        other => panic!("`token.quote_usize` did not return a stream: {other:?}"),
+    };
+    let token = word(
+        &mut kernel,
+        "token.at",
+        &[HostValue::Usize(quoted), HostValue::Usize(0)],
+    );
+    let span = word(&mut kernel, "token.span", &[HostValue::Usize(token)]);
+    assert_eq!(
+        text(&mut kernel, "span.text", &[HostValue::Usize(span)]),
+        "site",
+        "a constructed token is attributed to the expression that asked for it"
+    );
+}
+
+#[test]
 fn quoting_without_a_context_is_invalid() {
     let fixture = Fixture::new();
     let mut kernel = fixture.kernel();

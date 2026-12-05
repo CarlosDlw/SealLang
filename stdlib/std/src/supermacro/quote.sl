@@ -22,6 +22,7 @@ use supermacro::diagnostic::Diagnostic;
 use supermacro::ident::Ident;
 use supermacro::literal::Literal;
 use supermacro::path::Path;
+use supermacro::raw::token_balanced;
 use supermacro::raw::token_concat;
 use supermacro::raw::token_empty;
 use supermacro::raw::token_quote;
@@ -58,6 +59,27 @@ public func quote_text(text: *str) -> TokenStream {
 @macro_helper
 public func quote_join(left: TokenStream, right: TokenStream) -> TokenStream {
   TokenStream::from_handle(token_concat(left.handle(), right.handle()))
+}
+
+/// Returns the tokens of `left` followed by the tokens of `right`, when `right`
+/// stays inside the group it is spliced into.
+///
+/// A stream is flat, so an unbalanced splice does not fail on its own: its
+/// closer would close the template's group early and the tokens after it would
+/// rebalance outside, silently changing what the template wrote. A splice inside
+/// a group is therefore checked when it is joined. The macro's diagnostic names
+/// the mistake at the call, and the expansion fails instead of producing code
+/// that reads differently from the template.
+@macro_helper
+public func quote_join_in_group(left: TokenStream, right: TokenStream) -> TokenStream {
+  if !token_balanced(right.handle()) {
+    Diagnostic::error(
+      0,
+      "a splice inside a group has unbalanced delimiters; move them into the template or splice a balanced value",
+    )
+    .emit();
+  }
+  quote_join(left, right)
 }
 
 impl TokenStream {
@@ -145,12 +167,12 @@ impl char {
 /// directly. The separator is lexed like a template run, so it carries the
 /// invocation's context like any other literal.
 @macro_helper
-public func quote_repeat(values: StreamList, separator: *str) -> TokenStream {
+public func quote_repeat(values: StreamList, separator: TokenStream) -> TokenStream {
   let mut stream = quote_empty();
   let mut index: usize = 0;
   while index < values.len() {
     if index > 0 && !separator.is_empty() {
-      stream = quote_join(stream, quote_text(separator));
+      stream = quote_join(stream, separator);
     }
     stream = quote_join(stream, values.at(index));
     index += 1;
@@ -165,7 +187,7 @@ public func quote_repeat(values: StreamList, separator: *str) -> TokenStream {
 /// the macro's input, and the diagnostic is the macro's own: the expansion
 /// reports it at the call site instead of producing nothing.
 @macro_helper
-public func quote_repeat_one_or_more(values: StreamList, separator: *str) -> TokenStream {
+public func quote_repeat_one_or_more(values: StreamList, separator: TokenStream) -> TokenStream {
   if values.len() == 0 {
     Diagnostic::error(0, "a `+` repetition needs at least one element").emit();
     return quote_empty();

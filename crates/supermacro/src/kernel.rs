@@ -1112,6 +1112,36 @@ impl<'a> Kernel<'a> {
                 let slice = stream.handles[start as usize..end as usize].to_vec();
                 Ok(self.push_stream_at(slice, boundary))
             }
+            "token.balanced" => {
+                let handles = self.stream(spec.name, &args[0])?.handles.clone();
+                let mut flat = Vec::with_capacity(handles.len());
+                self.flat_handles(spec.name, &handles, 0, &mut flat)?;
+                // A group token is flattened into its open token, its content,
+                // and its close token, so walking the flat list answers for the
+                // whole stream: an opener pushes, a closer must pop the same
+                // kind, and the stack must be empty at the end. A splice that
+                // closes early escapes its group even when the total is zero.
+                let mut open: Vec<TokenKind> = Vec::new();
+                for (token, _origin) in &flat {
+                    match token.kind {
+                        TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                            open.push(token.kind);
+                        }
+                        TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                            let expected = match token.kind {
+                                TokenKind::RParen => TokenKind::LParen,
+                                TokenKind::RBracket => TokenKind::LBracket,
+                                _ => TokenKind::LBrace,
+                            };
+                            if open.pop() != Some(expected) {
+                                return Ok(HostValue::Bool(false));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(HostValue::Bool(open.is_empty()))
+            }
             "token.concat" => {
                 let left = self.stream(spec.name, &args[0])?.clone();
                 let right = self.stream(spec.name, &args[1])?.clone();
