@@ -101,6 +101,111 @@ fn quoted_tokens_carry_the_call_span() {
 }
 
 #[test]
+fn scalar_splices_build_the_literal_from_the_value() {
+    let fixture = Fixture::new();
+    let mut kernel = quoting(&fixture);
+    let cases = [
+        ("token.quote_usize", HostValue::Usize(42), "42usize"),
+        // The printer separates the sign from the magnitude; the tokens are
+        // the same two a template writing `- 5i128` produces.
+        ("token.quote_int", HostValue::Int(-5), "- 5i128"),
+        (
+            "token.quote_uint",
+            HostValue::UInt(u128::MAX),
+            "340282366920938463463374607431768211455u128",
+        ),
+        ("token.quote_bool", HostValue::Bool(true), "true"),
+        ("token.quote_char", HostValue::Char('x'), "'x'"),
+    ];
+    for (op, value, expected) in cases {
+        let stream = word(&mut kernel, op, std::slice::from_ref(&value));
+        assert_eq!(
+            text(&mut kernel, "token.to_text", &[HostValue::Usize(stream)]).trim_end(),
+            expected,
+            "`{op}` spells {value:?} as the literal a template would have written"
+        );
+    }
+}
+
+#[test]
+fn the_smallest_signed_integer_quotes_itself() {
+    let fixture = Fixture::new();
+    let mut kernel = quoting(&fixture);
+    let stream = word(&mut kernel, "token.quote_int", &[HostValue::Int(i128::MIN)]);
+    assert_eq!(
+        text(&mut kernel, "token.to_text", &[HostValue::Usize(stream)]).trim_end(),
+        "- 170141183460469231731687303715884105728i128",
+        "the magnitude of the smallest value fits its own literal"
+    );
+}
+
+#[test]
+fn a_character_splice_escapes_the_value_it_holds() {
+    let fixture = Fixture::new();
+    let mut kernel = quoting(&fixture);
+    for (value, expected) in [('\'', "'\\''"), ('\n', "'\\n'"), ('é', "'é'")] {
+        let stream = word(&mut kernel, "token.quote_char", &[HostValue::Char(value)]);
+        assert_eq!(
+            text(&mut kernel, "token.to_text", &[HostValue::Usize(stream)]).trim_end(),
+            expected,
+            "the token is built from the value, so it is escaped once"
+        );
+    }
+}
+
+#[test]
+fn a_scalar_splice_carries_the_invocations_context() {
+    let fixture = Fixture::new();
+    let ctx = context();
+    let mut kernel = fixture
+        .kernel_with(Grants::always())
+        .with_quote_context(ctx);
+    let stream = word(&mut kernel, "token.quote_usize", &[HostValue::Usize(7)]);
+    let token = word(
+        &mut kernel,
+        "token.at",
+        &[HostValue::Usize(stream), HostValue::Usize(0)],
+    );
+    assert_eq!(
+        kernel.quoted_context(token),
+        Some(ctx),
+        "a constructed token resolves where the template was written"
+    );
+}
+
+#[test]
+fn a_scalar_splice_without_a_context_is_invalid() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel_with(Grants::always());
+    let error = call(&mut kernel, "token.quote_int", &[HostValue::Int(1)])
+        .expect_err("a kernel without a definition site cannot quote");
+    assert_eq!(
+        error,
+        HostError::Invalid {
+            op: "token.quote_int",
+            detail: "an invocation without a definition site",
+        }
+    );
+}
+
+#[test]
+fn a_scalar_splice_rejects_a_value_of_another_kind() {
+    let fixture = Fixture::new();
+    let mut kernel = quoting(&fixture);
+    let error = call(&mut kernel, "token.quote_int", &[HostValue::Usize(1)])
+        .expect_err("a `usize` is not an `i128`");
+    assert_eq!(
+        error,
+        HostError::WrongArgument {
+            op: "token.quote_int",
+            position: 0,
+            expected: "i128",
+            found: "usize",
+        }
+    );
+}
+
+#[test]
 fn quoting_without_a_context_is_invalid() {
     let fixture = Fixture::new();
     let mut kernel = fixture.kernel();

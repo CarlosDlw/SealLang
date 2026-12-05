@@ -16,6 +16,7 @@ fn core_fixture(source: &'static str) -> Fixture {
         exposed: &[],
         dependencies: &[],
     }])
+    .stdlib(0)
 }
 
 fn user_fixture(source: &'static str) -> Fixture {
@@ -58,7 +59,7 @@ fn impl_str_is_rejected_outside_core() {
          func main() {}",
     );
     let hir = fixture.lower_package();
-    fixture.expect("E2082", "only be declared in the core package");
+    fixture.expect("E2082", "only be declared in a standard-library package");
 
     let name = fixture.interner.intern("is_empty");
     assert!(hir.str_methods(name).is_empty());

@@ -458,14 +458,29 @@ template hygienic: the generated `x` and the caller's `x` are different names.
 
 A hole is a name: a parameter, a local, a constant, or a function item visible
 where the template stands. Its value must be a `TokenStream`, `Token`, `Ident`,
-`Literal`, or `Path`; the hole converts it with `to_stream`.
+`Literal`, or `Path`, or a scalar — `usize`, `i128`, `u128`, `bool`, or `char`.
+The hole converts it with `to_stream`, and a scalar becomes its literal: for a
+`usize` named `count` holding 40, `#count` splices `40usize`; a `char` holding
+`!` splices `'!'`. The value is the source of truth, so there is no text to
+escape: a quote or a newline in a character is already the character the macro
+holds. A negative integer splices as the sign and the magnitude, and the literal
+keeps its type, so `#low` for an `i128` does not fall back to the default
+integer.
 
-A template repeats with `#( #values )<separator>*`: the body is one hole naming a
-`StreamList`, which the body builds with `StreamList::new()` and `push`. The list's
-streams are spliced once each, with the separator — the tokens between the
-closing parenthesis and the `*`, empty when there are none — between iterations
-and nowhere else. An empty list contributes nothing, so `quote! { 42 #( #values )+* }`
-is just `42`; a missing `*` and a body with more than one hole are `E2314`.
+A template repeats with `#( #values )<separator><terminal>`, where the body is
+one hole naming a `StreamList`, which the body builds with `StreamList::new()`
+and `push`. The terminal states how many elements are allowed: `*` takes any
+number, `+` requires at least one, and `?` takes zero or one and no separator.
+The list's streams are spliced once each, with the separator — the tokens
+between the closing parenthesis and the terminal, empty when there are none —
+between iterations and nowhere else. An element count outside the terminal's
+range is the macro's own diagnostic, reported at the call site; it is not a
+silent empty expansion. An empty list contributes nothing for `*` and `?`, so
+`quote! { 42 #( #values )* }` is just `42`; a missing terminal and a body with
+more than one hole are `E2314`. `*` and `+` may themselves be separators, in
+which case the terminal is the last of a run — `#( #values )+*` repeats with `+`
+between elements — while `?` is never a separator, because the postfix operators
+of the code around the template follow it directly.
 
 The list lives in the kernel rather than in `Vec` because a macro unit carries the
 concrete bodies its code reaches, and `Vec`'s methods reach the allocator's

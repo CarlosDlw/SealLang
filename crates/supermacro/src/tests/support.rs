@@ -127,8 +127,14 @@ pub(crate) fn tokens(kernel: &mut Kernel<'_>, source: &str) -> Vec<u64> {
 pub(crate) enum Declared {
     /// `usize`, or a handle that crosses as one.
     Usize,
+    /// `i128`.
+    Int,
+    /// `u128`.
+    UInt,
     /// `bool`.
     Bool,
+    /// `char`.
+    Char,
     /// `*str`.
     Text,
 }
@@ -138,7 +144,10 @@ impl Declared {
     pub(crate) fn of(ast: &seal_ast::Ast, id: seal_ast::TypeId) -> Self {
         match &ast.ty(id).kind {
             seal_ast::TypeKind::Primitive(seal_ast::PrimitiveType::Usize) => Self::Usize,
+            seal_ast::TypeKind::Primitive(seal_ast::PrimitiveType::I128) => Self::Int,
+            seal_ast::TypeKind::Primitive(seal_ast::PrimitiveType::U128) => Self::UInt,
             seal_ast::TypeKind::Primitive(seal_ast::PrimitiveType::Bool) => Self::Bool,
+            seal_ast::TypeKind::Primitive(seal_ast::PrimitiveType::Char) => Self::Char,
             seal_ast::TypeKind::Pointer { pointee, .. }
                 if matches!(
                     ast.ty(*pointee).kind,
@@ -176,7 +185,10 @@ impl Declaration {
                     | crate::op::ArgKind::Cursor
                     | crate::op::ArgKind::Diagnostic
             ),
+            Declared::Int => kind == crate::op::ArgKind::Int,
+            Declared::UInt => kind == crate::op::ArgKind::UInt,
             Declared::Bool => kind == crate::op::ArgKind::Bool,
+            Declared::Char => kind == crate::op::ArgKind::Char,
             Declared::Text => kind == crate::op::ArgKind::Text,
         }
     }

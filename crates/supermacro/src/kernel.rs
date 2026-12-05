@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use seal_diagnostics::{DiagCtxt, SilentEmitter};
 use seal_expand::print_tokens;
-use seal_lexer::{Token, TokenKind, Trivia, TriviaKind};
+use seal_lexer::{NumericBase, NumericSuffix, Token, TokenKind, Trivia, TriviaKind};
 use seal_span::{FileId, FileName, SourceMap, Span};
 use seal_symbol::{Interner, SyntaxContextId};
 
@@ -937,6 +937,84 @@ impl<'a> Kernel<'a> {
                 let text = args[0].as_text().unwrap_or_default().to_owned();
                 self.quoted(spec.name, &text, call_span)
             }
+            "token.quote_bool" => {
+                let value = args[0].as_bool().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a value that is not a boolean",
+                })?;
+                let kind = if value {
+                    TokenKind::True
+                } else {
+                    TokenKind::False
+                };
+                self.quote_tokens(
+                    spec.name,
+                    vec![Token::new(kind, call_span, false)],
+                    call_span,
+                )
+            }
+            "token.quote_char" => {
+                let value = args[0].as_char().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a value that is not a character",
+                })?;
+                self.quote_tokens(
+                    spec.name,
+                    vec![Token::new(TokenKind::Char(value), call_span, false)],
+                    call_span,
+                )
+            }
+            "token.quote_int" => {
+                let value = args[0].as_int().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a value that is not a signed integer",
+                })?;
+                let mut tokens = Vec::new();
+                // A literal's token holds the magnitude; a negative value is the
+                // sign token followed by it, exactly as the source writes it.
+                if value < 0 {
+                    tokens.push(Token::new(TokenKind::Minus, call_span, false));
+                }
+                tokens.push(Token::new(
+                    TokenKind::Int {
+                        value: value.unsigned_abs(),
+                        base: NumericBase::Decimal,
+                        suffix: Some(NumericSuffix::I128),
+                    },
+                    call_span,
+                    false,
+                ));
+                self.quote_tokens(spec.name, tokens, call_span)
+            }
+            "token.quote_uint" => {
+                let value = args[0].as_uint().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a value that is not an unsigned integer",
+                })?;
+                let tokens = vec![Token::new(
+                    TokenKind::Int {
+                        value,
+                        base: NumericBase::Decimal,
+                        suffix: Some(NumericSuffix::U128),
+                    },
+                    call_span,
+                    false,
+                )];
+                self.quote_tokens(spec.name, tokens, call_span)
+            }
+            "token.quote_usize" => {
+                let value = self.integer(spec.name, &args[0])?;
+                let tokens = vec![Token::new(
+                    TokenKind::Int {
+                        value: u128::from(value),
+                        base: NumericBase::Decimal,
+                        suffix: Some(NumericSuffix::Usize),
+                    },
+                    call_span,
+                    false,
+                )];
+                self.quote_tokens(spec.name, tokens, call_span)
+            }
             "list.new" => {
                 self.stats.lists += 1;
                 let handle = self.lists.insert(Vec::new());
@@ -1140,26 +1218,34 @@ impl<'a> Kernel<'a> {
 
     /// Lexes `text` into a stream whose tokens carry the invocation's context.
     ///
-    /// This is the one place a quoted token is built: `token.quote` reads the
-    /// template's text, and the scalar constructors read a canonical spelling of
-    /// a value. Without a context the operation is refused, because tokens that
-    /// resolved in the caller's scope would capture its names.
+    /// This is where a template's text becomes tokens. Without a context the
+    /// operation is refused, because a token that resolved in the caller's scope
+    /// would capture its names.
     fn quoted(&mut self, op: &'static str, text: &str, span: Span) -> Result<HostValue, HostError> {
+        let tokens = self.lex_text(text, op)?;
+        self.quote_tokens(op, tokens, span)
+    }
+
+    /// Stamps quoted tokens with the invocation's context and its span.
+    ///
+    /// Every scalar constructor goes through here: the token is built from the
+    /// value directly, so there is no text to parse twice and no spelling the
+    /// lexer could reject.
+    fn quote_tokens(
+        &mut self,
+        op: &'static str,
+        tokens: Vec<Token>,
+        span: Span,
+    ) -> Result<HostValue, HostError> {
         let Some(ctx) = self.quote_context else {
             return Err(HostError::Invalid {
                 op,
                 detail: "an invocation without a definition site",
             });
         };
-        let tokens = self
-            .lex_text(text, op)?
+        let tokens = tokens
             .into_iter()
-            .map(|token| Token {
-                kind: token.kind,
-                span,
-                preceded_by_newline: token.preceded_by_newline,
-                ctx,
-            })
+            .map(|token| Token { ctx, span, ..token })
             .map(HostToken::plain)
             .collect();
         Ok(self.push_generated_stream(tokens, span))
@@ -1508,7 +1594,10 @@ pub const GROUP_KIND: u64 = GROUP_TAG;
 fn matches_kind(value: &HostValue, kind: ArgKind) -> bool {
     match kind {
         ArgKind::Usize => matches!(value, HostValue::Usize(_)),
+        ArgKind::Int => matches!(value, HostValue::Int(_)),
+        ArgKind::UInt => matches!(value, HostValue::UInt(_)),
         ArgKind::Bool => matches!(value, HostValue::Bool(_)),
+        ArgKind::Char => matches!(value, HostValue::Char(_)),
         ArgKind::Text => matches!(value, HostValue::Text(_)),
         ArgKind::Stream
         | ArgKind::Token

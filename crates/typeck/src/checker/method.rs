@@ -782,6 +782,9 @@ impl Checker<'_> {
         name: Symbol,
         name_span: Span,
     ) -> UserLookup {
+        if let Some(found) = self.inherent_method_target(base, name, name_span) {
+            return found;
+        }
         let candidates = self.trait_impl_candidates(receiver_ty, base, name);
         match candidates.len() {
             0 => UserLookup::NotAStruct,
@@ -905,14 +908,19 @@ impl Checker<'_> {
         )
     }
 
-    fn adimpl_method_target(
+    /// Looks up an inherent impl method whose target matches `base`.
+    ///
+    /// Inherent methods are the first answer for every receiver: an impl the
+    /// standard library registered for a primitive is the method the source
+    /// asked for, exactly as a nominal inherent method wins over a trait method.
+    /// `None` means no impl declares the name for this receiver, so the caller
+    /// falls through to the trait and catalog paths.
+    fn inherent_method_target(
         &mut self,
         base: TyId,
-        receiver_ty: TyId,
         name: Symbol,
         name_span: Span,
-        diagnose_missing: bool,
-    ) -> UserLookup {
+    ) -> Option<UserLookup> {
         let mut inherent = Vec::new();
         for implementation in self.hir.inherent_impls() {
             let Some(function) = implementation
@@ -939,22 +947,34 @@ impl Checker<'_> {
             )
             .help("remove one of the overlapping inherent methods")
             .emit();
-            return UserLookup::Rejected;
+            return Some(UserLookup::Rejected);
         }
-        if let Some((function, seed)) = inherent.pop() {
-            return match self.hir.receiver(function) {
-                Some(receiver) => UserLookup::Method(UserMethod::Concrete {
-                    function,
-                    receiver,
-                    source: MethodSource::Inherent,
-                    self_ty: base,
-                    seed,
-                }),
-                None => {
-                    self.report_associated_as_method(base, name, name_span);
-                    UserLookup::Rejected
-                }
-            };
+        let (function, seed) = inherent.pop()?;
+        Some(match self.hir.receiver(function) {
+            Some(receiver) => UserLookup::Method(UserMethod::Concrete {
+                function,
+                receiver,
+                source: MethodSource::Inherent,
+                self_ty: base,
+                seed,
+            }),
+            None => {
+                self.report_associated_as_method(base, name, name_span);
+                UserLookup::Rejected
+            }
+        })
+    }
+
+    fn adimpl_method_target(
+        &mut self,
+        base: TyId,
+        receiver_ty: TyId,
+        name: Symbol,
+        name_span: Span,
+        diagnose_missing: bool,
+    ) -> UserLookup {
+        if let Some(found) = self.inherent_method_target(base, name, name_span) {
+            return found;
         }
 
         let candidates = self.trait_impl_candidates(receiver_ty, base, name);

@@ -736,7 +736,7 @@ fn an_inherent_impl_rejects_structural_targets_while_a_trait_impl_accepts_them()
     // package is rejected for ownership rather than for the shape of the type.
     fixture.expect(
         "E2082",
-        "inherent implementations for `i32` may only be declared in the core package",
+        "inherent implementations for `i32` may only be declared in a standard-library package",
     );
     let fixture = Fixture::new("impl (i32, bool) { func f() {} }");
     let _ = fixture.lower();

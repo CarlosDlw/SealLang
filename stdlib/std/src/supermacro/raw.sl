@@ -39,6 +39,34 @@ public func token_empty() -> usize;
 @host("token.quote")
 public func token_quote(text: *str) -> usize;
 
+/// Returns a stream holding `value` as an `i128` literal.
+///
+/// A negative value is the sign token followed by the magnitude, exactly as the
+/// source writes it; the literal carries the `i128` suffix, so the splice keeps
+/// its type instead of falling back to the default integer.
+@host("token.quote_int")
+public func token_quote_int(value: i128) -> usize;
+
+/// Returns a stream holding `value` as a `u128` literal.
+@host("token.quote_uint")
+public func token_quote_uint(value: u128) -> usize;
+
+/// Returns a stream holding `value` as a `usize` literal.
+@host("token.quote_usize")
+public func token_quote_usize(value: usize) -> usize;
+
+/// Returns a stream holding `value` as `true` or `false`.
+@host("token.quote_bool")
+public func token_quote_bool(value: bool) -> usize;
+
+/// Returns a stream holding `value` as a character literal.
+///
+/// The token is built from the value, not from text, so a quote, a backslash, or
+/// a control character needs no escaping here: the lexer already produced the
+/// character the macro holds.
+@host("token.quote_char")
+public func token_quote_char(value: char) -> usize;
+
 /// Returns a new, empty list of streams.
 @host("list.new")
 public func list_new() -> usize;

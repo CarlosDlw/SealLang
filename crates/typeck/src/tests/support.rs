@@ -142,6 +142,9 @@ impl Fixture {
         let asts = self.parse_all();
         let mut plan = seal_hir::PackagePlan::single(self.interner.intern(package), self.file_id);
         plan.packages[0].cfg = cfg;
+        // The driver marks the packages the plan calls the standard library; a
+        // fixture that compiles `core` models the same plan fact.
+        plan.packages[0].stdlib = package == "core";
         plan.packages[0].files = self
             .files
             .iter()

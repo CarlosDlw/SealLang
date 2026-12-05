@@ -10,7 +10,7 @@ use seal_mir::{
 use seal_span::Span;
 use seal_supermacro::ChainBudget;
 use seal_symbol::Interner;
-use seal_ty::{Instance, TraitRef, TyCtxt, TyId, TyKind, UintTy};
+use seal_ty::{Instance, IntTy, TraitRef, TyCtxt, TyId, TyKind, UintTy};
 
 use crate::error::{Backtrace, BudgetView, FaultKind, FrameInfo, PanicReport, VmError};
 use crate::limits::Limits;
@@ -395,8 +395,16 @@ impl<'a> Machine<'a> {
             ));
         }
         match value {
-            ConstValue::Int { bits, .. } => Ok(seal_supermacro::HostValue::Usize(bits as u64)),
+            // The declared parameter type decides how the integer crosses: a
+            // handle word and a `usize` travel as one word, while a 128-bit
+            // argument keeps its full value, which is what a scalar splice needs.
+            ConstValue::Int { bits, .. } => match self.kind(ty) {
+                TyKind::Int(IntTy::I128) => Ok(seal_supermacro::HostValue::Int(bits as i128)),
+                TyKind::Uint(UintTy::U128) => Ok(seal_supermacro::HostValue::UInt(bits)),
+                _ => Ok(seal_supermacro::HostValue::Usize(bits as u64)),
+            },
             ConstValue::Bool(value) => Ok(seal_supermacro::HostValue::Bool(value)),
+            ConstValue::Char(value) => Ok(seal_supermacro::HostValue::Char(value)),
             ConstValue::Str { value, .. } => Ok(seal_supermacro::HostValue::Text(
                 self.interner.resolve(value).to_owned(),
             )),
@@ -436,7 +444,13 @@ impl<'a> Machine<'a> {
                 bits: u128::from(bits),
                 ty,
             },
+            seal_supermacro::HostValue::Int(value) => ConstValue::Int {
+                bits: value as u128,
+                ty,
+            },
+            seal_supermacro::HostValue::UInt(value) => ConstValue::Int { bits: value, ty },
             seal_supermacro::HostValue::Bool(value) => ConstValue::Bool(value),
+            seal_supermacro::HostValue::Char(value) => ConstValue::Char(value),
             seal_supermacro::HostValue::Text(text) => ConstValue::Str {
                 value: self.interner.intern(&text),
                 ty,

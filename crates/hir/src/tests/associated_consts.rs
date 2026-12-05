@@ -668,6 +668,7 @@ fn with_core(source: &'static str, main: &'static str) -> Fixture {
             dependencies: &[("core", 0)],
         },
     ])
+    .stdlib(0)
 }
 
 #[test]
@@ -695,6 +696,40 @@ fn the_core_package_gives_a_primitive_an_inherent_constant() {
     };
     assert_eq!(constant, max);
     assert_eq!(trait_ref, None, "an inherent constant has no trait");
+}
+
+#[test]
+fn a_standard_library_package_other_than_core_may_give_a_primitive_an_inherent_function() {
+    fn files(entry: (&'static str, &'static str)) -> &'static [(&'static str, &'static str)] {
+        Box::leak(Box::new([entry]))
+    }
+    let fixture = Fixture::from_packages(&[
+        PackageSpec {
+            name: "core",
+            files: files(("lib.sl", "// the core package is present and empty")),
+            exposed: &[],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "std",
+            files: files((
+                "lib.sl",
+                "impl i32 { func doubled(self: *i32) -> i32 { *self * 2 } }",
+            )),
+            exposed: &[],
+            dependencies: &[("core", 0)],
+        },
+        PackageSpec {
+            name: "app",
+            files: files(("main.sl", "func main() -> i32 { 21.doubled() }")),
+            exposed: &[],
+            dependencies: &[("std", 1)],
+        },
+    ])
+    .stdlib(0)
+    .stdlib(1);
+    let _ = fixture.lower_packages();
+    fixture.assert_clean();
 }
 
 #[test]
@@ -735,7 +770,7 @@ fn another_package_cannot_give_a_primitive_an_inherent_impl() {
     let _ = fixture.lower_packages();
     fixture.expect(
         "E2082",
-        "inherent implementations for `i32` may only be declared in the core package",
+        "inherent implementations for `i32` may only be declared in a standard-library package",
     );
     fixture.expect("E2018", "has no associated function or constant `MAX`");
 }

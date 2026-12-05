@@ -17,8 +17,14 @@ use crate::capability::Capability;
 pub enum ArgKind {
     /// A `usize`, which is also how a handle travels.
     Usize,
+    /// An `i128`.
+    Int,
+    /// A `u128`.
+    UInt,
     /// A `bool`.
     Bool,
+    /// A `char`.
+    Char,
     /// A `*str`, borrowed text.
     Text,
     /// A handle to a token stream.
@@ -38,7 +44,10 @@ impl ArgKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Usize => "usize",
+            Self::Int => "i128",
+            Self::UInt => "u128",
             Self::Bool => "bool",
+            Self::Char => "char",
             Self::Text => "text",
             Self::Stream => "TokenStream",
             Self::Token => "Token",
@@ -353,6 +362,36 @@ pub const OPERATIONS: &[OpSpec] = &[
     OpSpec {
         name: "token.quote",
         args: &[ArgKind::Text],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.quote_bool",
+        args: &[ArgKind::Bool],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.quote_char",
+        args: &[ArgKind::Char],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.quote_int",
+        args: &[ArgKind::Int],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.quote_uint",
+        args: &[ArgKind::UInt],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.quote_usize",
+        args: &[ArgKind::Usize],
         ret: ArgKind::Stream,
         capability: Capability::Emit,
     },

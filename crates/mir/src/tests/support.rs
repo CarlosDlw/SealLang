@@ -74,8 +74,13 @@ impl Fixture {
         seal_parser::parse(&lexed, &self.dcx, &self.interner)
     }
 
+    /// Lowers the file as `package`, marking `core` as the standard library.
+    ///
+    /// The driver marks the standard-library packages in the plan, and `core`
+    /// is one of them; a fixture that leaves the flag off would reject the
+    /// inherent impls the real plan accepts.
     fn lower_in_package(&self, package: &str) -> (Hir, Mir) {
-        self.lower_in_package_flagged(package, false)
+        self.lower_in_package_flagged(package, package == "core")
     }
 
     /// Lowers the file as a standard-library package, which is the only place a

@@ -161,15 +161,17 @@ impl super::Lowering<'_> {
         Some(())
     }
 
-    /// Lowers `#( #values )<separator>*` into a repetition call.
+    /// Lowers `#( #values )<separator><terminal>` into a repetition call.
     ///
     /// The body is one hole naming a `StreamList`: the list is the driver, and
-    /// the separator (the tokens between the closing parenthesis and the `*`,
-    /// empty when there are none) goes between iterations. A body with anything
-    /// else in it is refused instead of being flattened into one splice, which is
-    /// what keeps the iteration's shape readable.
+    /// the separator (the tokens between the closing parenthesis and the
+    /// terminal, empty when there are none) goes between iterations. The
+    /// terminal states how many elements are allowed: `*` takes any number,
+    /// `+` needs at least one, and `?` takes at most one and no separator. A body
+    /// with anything else in it is refused instead of being flattened into one
+    /// splice, which is what keeps the iteration's shape readable.
     ///
-    /// Returns the index just past the `*`.
+    /// Returns the index just past the terminal.
     fn walk_quote_repetition(
         &mut self,
         trees: &[TokenTree],
@@ -198,27 +200,59 @@ impl super::Lowering<'_> {
         };
         let value = self.quote_hole(name, hole)?;
         let mut cursor = group + 1;
-        while !matches!(
-            trees.get(cursor),
-            Some(TokenTree::Token(token)) if token.kind == TokenKind::Star
-        ) {
-            if trees.get(cursor).is_none() {
-                self.report_quote_hole_error(
-                    hole.span,
-                    "a repetition ends with `*`, after its separator",
-                );
-                return None;
+        let terminal = loop {
+            match trees.get(cursor) {
+                Some(TokenTree::Token(token)) if is_repetition_terminal(token.kind) => {
+                    // `*` and `+` can also be a separator: in `#( #values )+*`
+                    // the repetition ends with `*` and `+` separates. The
+                    // terminal is then the last of the run, which keeps the
+                    // reading the template's author wrote instead of stopping
+                    // early. `?` is never a separator: the postfix operators of
+                    // the code around the template come right after it, so a
+                    // skipped `?` would swallow them.
+                    let followed = token.kind != TokenKind::Question
+                        && matches!(
+                            trees.get(cursor + 1),
+                            Some(TokenTree::Token(next)) if is_repetition_terminal(next.kind)
+                        );
+                    if followed {
+                        cursor += 1;
+                        continue;
+                    }
+                    break token;
+                }
+                None => {
+                    self.report_quote_hole_error(
+                        hole.span,
+                        "a repetition ends with `*`, `+`, or `?`, after its separator",
+                    );
+                    return None;
+                }
+                Some(_) => cursor += 1,
             }
-            cursor += 1;
-        }
-        // The separator is what stands between the body and the `*`: `,` in
-        // `#( #values ),*`, nothing in `#( #values )*`.
+        };
+        // The separator is what stands between the body and the terminal: `,` in
+        // `#( #values ),*`, nothing in `#( #values )*`. The printer adds a
+        // trailing newline, so the token count, not the text, says whether the
+        // template wrote one.
+        let has_separator = cursor > group + 1;
         let separator = seal_expand::print_tree(&trees[group + 1..cursor], self.interner);
-        let separator = self.push_expr(Expr {
-            kind: ExprKind::Lit(seal_ast::Literal::Str(self.interner.intern(&separator))),
-            span: hole.span,
-        });
-        let repeated = self.quote_call("quote_repeat", vec![value, separator], hole.span)?;
+        let (function, mut arguments) = match terminal.kind {
+            TokenKind::Plus => ("quote_repeat_one_or_more", vec![value]),
+            TokenKind::Question => ("quote_repeat_optional", vec![value]),
+            _ => ("quote_repeat", vec![value]),
+        };
+        if terminal.kind == TokenKind::Question && has_separator {
+            self.report_quote_hole_error(terminal.span, "a `?` repetition takes no separator");
+            return None;
+        }
+        if terminal.kind != TokenKind::Question {
+            arguments.push(self.push_expr(Expr {
+                kind: ExprKind::Lit(seal_ast::Literal::Str(self.interner.intern(&separator))),
+                span: hole.span,
+            }));
+        }
+        let repeated = self.quote_call(function, arguments, hole.span)?;
         let left = stream.take();
         *stream = Some(self.quote_join(left, repeated, hole.span, hole.span));
         Some(cursor + 1)
@@ -345,4 +379,12 @@ impl super::Lowering<'_> {
             span: call.span,
         })
     }
+}
+
+/// Returns whether a token kind states how many times a repetition runs.
+fn is_repetition_terminal(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Star | TokenKind::Plus | TokenKind::Question
+    )
 }

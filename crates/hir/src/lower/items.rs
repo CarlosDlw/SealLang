@@ -1125,24 +1125,30 @@ impl Lowering<'_> {
 
         let is_str = self.is_str_ty(self_ty);
         let is_primitive = self.is_primitive_ty(self_ty);
-        let owned_by_core = (is_str || is_primitive) && self.current_package_named("core");
+        // A compiler-owned type may gain inherent methods in any package the
+        // plan marks as the standard library, not only in `core`: `std` builds
+        // the authoring surface `core` cannot reach, such as the token
+        // constructors behind `quote!`'s scalar splices. The flag is a plan
+        // fact, so a user package named `std` gains nothing.
+        let owned_by_stdlib =
+            (is_str || is_primitive) && self.hir.package(self.current_package).stdlib;
         let nominal = self.nominal_impl_target(self_ty);
         let _orphan = if is_str || is_primitive {
             false
         } else {
             self.check_orphan_impl(nominal, None, span)
         };
-        if (is_str || is_primitive) && !owned_by_core {
+        if (is_str || is_primitive) && !owned_by_stdlib {
             let display = self.display_ty(self_ty);
             self.error(
                 codes::E2082,
                 span,
                 format!(
-                    "inherent implementations for `{display}` may only be declared in the core package"
+                    "inherent implementations for `{display}` may only be declared in a standard-library package"
                 ),
             )
             .help(format!(
-                "`{display}` is compiler-owned; move this impl into `core`"
+                "`{display}` is compiler-owned; move this impl into `core` or `std`"
             ))
             .emit();
         }

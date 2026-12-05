@@ -18,12 +18,18 @@
 
 module supermacro::quote;
 
+use supermacro::diagnostic::Diagnostic;
 use supermacro::ident::Ident;
 use supermacro::literal::Literal;
 use supermacro::path::Path;
 use supermacro::raw::token_concat;
 use supermacro::raw::token_empty;
 use supermacro::raw::token_quote;
+use supermacro::raw::token_quote_bool;
+use supermacro::raw::token_quote_char;
+use supermacro::raw::token_quote_int;
+use supermacro::raw::token_quote_uint;
+use supermacro::raw::token_quote_usize;
 use supermacro::stream::TokenStream;
 use supermacro::streams::StreamList;
 use supermacro::token::Token;
@@ -92,6 +98,46 @@ impl Path {
   }
 }
 
+impl usize {
+  /// Returns a stream holding the value as a `usize` literal.
+  @macro_helper
+  public func to_stream(self: *usize) -> TokenStream {
+    TokenStream::from_handle(token_quote_usize(*self))
+  }
+}
+
+impl i128 {
+  /// Returns a stream holding the value as an `i128` literal.
+  @macro_helper
+  public func to_stream(self: *i128) -> TokenStream {
+    TokenStream::from_handle(token_quote_int(*self))
+  }
+}
+
+impl u128 {
+  /// Returns a stream holding the value as a `u128` literal.
+  @macro_helper
+  public func to_stream(self: *u128) -> TokenStream {
+    TokenStream::from_handle(token_quote_uint(*self))
+  }
+}
+
+impl bool {
+  /// Returns a stream holding `true` or `false`.
+  @macro_helper
+  public func to_stream(self: *bool) -> TokenStream {
+    TokenStream::from_handle(token_quote_bool(*self))
+  }
+}
+
+impl char {
+  /// Returns a stream holding the value as a character literal.
+  @macro_helper
+  public func to_stream(self: *char) -> TokenStream {
+    TokenStream::from_handle(token_quote_char(*self))
+  }
+}
+
 /// Returns the list's streams, with `separator` between one and the next.
 ///
 /// This is what `#( #values )<separator>*` lowers to. An empty list is the empty
@@ -110,4 +156,37 @@ public func quote_repeat(values: StreamList, separator: *str) -> TokenStream {
     index += 1;
   }
   stream
+}
+
+/// Repeats over `values`, requiring at least one element.
+///
+/// `+` is the range `*` already covers minus the empty case, so this checks the
+/// length and hands the rest to [`quote_repeat`]. An empty list is a mistake in
+/// the macro's input, and the diagnostic is the macro's own: the expansion
+/// reports it at the call site instead of producing nothing.
+@macro_helper
+public func quote_repeat_one_or_more(values: StreamList, separator: *str) -> TokenStream {
+  if values.len() == 0 {
+    Diagnostic::error(0, "a `+` repetition needs at least one element").emit();
+    return quote_empty();
+  }
+  quote_repeat(values, separator)
+}
+
+/// Returns the single element of `values`, or nothing when the list is empty.
+///
+/// `?` is the empty-or-one form: zero elements produce nothing, one element is
+/// spliced as it is, and more than one is the macro's error, because the
+/// template asked for at most one.
+@macro_helper
+public func quote_repeat_optional(values: StreamList) -> TokenStream {
+  let count = values.len();
+  if count == 0 {
+    return quote_empty();
+  }
+  if count > 1 {
+    Diagnostic::error(0, "a `?` repetition accepts at most one element").emit();
+    return quote_empty();
+  }
+  values.at(0)
 }

@@ -87,6 +87,8 @@ public use supermacro::quote::quote_empty;
 public use supermacro::quote::quote_text;
 public use supermacro::quote::quote_join;
 public use supermacro::quote::quote_repeat;
+public use supermacro::quote::quote_repeat_one_or_more;
+public use supermacro::quote::quote_repeat_optional;
 public use supermacro::streams::StreamList;
 public use supermacro::raw::token_len;
 public use supermacro::raw::token_is_empty;

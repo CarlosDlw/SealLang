@@ -1416,7 +1416,7 @@ pub const E2082: ErrorCode = ErrorCode {
     code: "E2082",
     title: "orphan implementation",
     explanation: "\
-An implementation may be written only in the package that declares the type or\nthe trait. This rule keeps a type's behavior independent of which packages are\nlinked and prevents two packages from providing conflicting implementations.\n\nMove the implementation into the crate that declares the type or the trait, or\nwrap the foreign type in a local newtype.",
+An implementation may be written only in the package that declares the type or\nthe trait. This rule keeps a type's behavior independent of which packages are\nlinked and prevents two packages from providing conflicting implementations.\n\nA compiler-owned type such as `i32` or `str` has no declaring package. Its\ninherent implementations belong to the standard library, so they are accepted\nonly in a package the plan marks as such, which is why user code cannot give a\nprimitive a method that shadows the language's own.\n\nMove the implementation into the crate that declares the type or the trait, or\nwrap the foreign type in a local newtype.",
 };
 
 /// Two fragments of one module declare the same item.

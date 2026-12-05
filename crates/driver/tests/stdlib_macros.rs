@@ -1402,7 +1402,7 @@ func main() -> i32 {
             "supermacro-quote-repeat-star",
             source,
             "E2314",
-            "a repetition ends with `*`, after its separator",
+            "a repetition ends with `*`, `+`, or `?`, after its separator",
         );
     }
 
@@ -1428,6 +1428,187 @@ func main() -> i32 {
             source,
             "E2314",
             "a repetition body must be one hole naming a `StreamList`",
+        );
+    }
+
+    #[test]
+    fn a_plus_repetition_repeats_at_least_once() {
+        let source = "\
+use std::supermacro::raw::token_quote;
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList, TokenStream};
+
+func add(left: i32, right: i32) -> i32 {
+  left + right
+}
+
+@supermacro
+func call(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  parts.push(TokenStream::from_handle(token_quote(\"20\")));
+  parts.push(TokenStream::from_handle(token_quote(\"22\")));
+  ok(Expansion::of(quote! { add(#( #parts ),+) }))
+}
+
+func main() -> i32 {
+  call!() as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-repeat-plus", source), 42);
+    }
+
+    #[test]
+    fn a_plus_repetition_needs_an_element() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList};
+
+@supermacro
+func broken(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  ok(Expansion::of(quote! { 42 #( #parts ),+ }))
+}
+
+func main() -> i32 {
+  broken!() as i32
+}
+";
+        rejects(
+            "supermacro-quote-repeat-plus-empty",
+            source,
+            &["a `+` repetition needs at least one element"],
+        );
+    }
+
+    #[test]
+    fn a_question_repetition_splices_one_element() {
+        let source = "\
+use std::supermacro::raw::token_quote;
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList, TokenStream};
+
+@supermacro
+func maybe(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  parts.push(TokenStream::from_handle(token_quote(\"41\")));
+  ok(Expansion::of(quote! { #( #parts )? + 1 }))
+}
+
+func main() -> i32 {
+  maybe!() as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-repeat-question", source), 42);
+    }
+
+    #[test]
+    fn a_question_repetition_splices_nothing_when_empty() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList};
+
+@supermacro
+func alone(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  ok(Expansion::of(quote! { 42 #( #parts )? }))
+}
+
+func main() -> i32 {
+  alone!() as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-repeat-question-empty", source), 42);
+    }
+
+    #[test]
+    fn a_question_repetition_refuses_two_elements() {
+        let source = "\
+use std::supermacro::raw::token_quote;
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList, TokenStream};
+
+@supermacro
+func twice(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  parts.push(TokenStream::from_handle(token_quote(\"1\")));
+  parts.push(TokenStream::from_handle(token_quote(\"2\")));
+  ok(Expansion::of(quote! { #( #parts )? }))
+}
+
+func main() -> i32 {
+  twice!() as i32
+}
+";
+        rejects(
+            "supermacro-quote-repeat-question-two",
+            source,
+            &["a `?` repetition accepts at most one element"],
+        );
+    }
+
+    #[test]
+    fn a_question_repetition_takes_no_separator() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList};
+
+@supermacro
+func broken(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  ok(Expansion::of(quote! { 42 #( #parts ),? }))
+}
+
+func main() -> i32 {
+  broken!() as i32
+}
+";
+        reject(
+            "supermacro-quote-repeat-question-separator",
+            source,
+            "E2314",
+            "a `?` repetition takes no separator",
+        );
+    }
+
+    #[test]
+    fn a_hole_splices_a_scalar_as_its_literal() {
+        // The hole is a value in the body, not only a macro parameter: every
+        // scalar the body can name goes through `to_stream` into its literal.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func values(_input: Invocation) -> Outcome<Expr> {
+  let count: usize = 40;
+  let two: u128 = 2;
+  let mark: char = '!';
+  let yes: bool = true;
+  let low: i128 = -5;
+  let stream = quote! { #count + 2 == 42 && #yes && #mark == '!' && #two == 2 && #low < 0 };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  if values!() { 0 } else { 1 }
+}
+";
+        assert_eq!(runs("supermacro-quote-scalars", source), 0);
+    }
+
+    #[test]
+    fn a_quote_template_and_a_diagnostic_share_one_expansion() {
+        let source = "\
+use std::supermacro::{ok, Diagnostic, Expansion, Expr, Ident, Outcome};
+
+@supermacro
+func echo(input: Ident) -> Outcome<Expr> {
+  Diagnostic::warning(0, \"splicing the caller's name\").emit();
+  ok(Expansion::of(quote! { #input }))
+}
+
+func main() -> i32 {
+  let value = 42;
+  echo!(value) as i32
+}
+";
+        accepts(
+            "supermacro-quote-diagnostic",
+            source,
+            &["splicing the caller's name"],
         );
     }
 }

@@ -434,7 +434,9 @@ until a caller fails.
 
 An implementation is allowed only in the package that declares its type or its
 trait. A foreign implementation is `E2082`; wrap the foreign type in a local
-struct when the behavior must live in the current package.
+struct when the behavior must live in the current package. A compiler-owned type
+such as `i32` or `str` has no declaring package, so its inherent implementations
+are accepted only in a package the plan marks as the standard library.
 
 ## Deprecation
 
