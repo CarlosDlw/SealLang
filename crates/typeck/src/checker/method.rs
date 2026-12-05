@@ -230,6 +230,7 @@ impl Checker<'_> {
         for arg in args {
             self.infer_expr(*arg, None, flow);
         }
+        self.report_missing_method(receiver_ty, name, name_span);
         self.error_ty()
     }
 
