@@ -39,6 +39,28 @@ public func token_empty() -> usize;
 @host("token.quote")
 public func token_quote(text: *str) -> usize;
 
+/// Returns a new, empty list of streams.
+@host("list.new")
+public func list_new() -> usize;
+
+/// Appends `stream` to `list` and returns the new length.
+///
+/// The list keeps the stream's handle: the tokens are the ones the macro built,
+/// with the contexts they already carry.
+@host("list.push")
+public func list_push(list: usize, stream: usize) -> usize;
+
+/// Returns how many streams `list` holds.
+@host("list.len")
+public func list_len(list: usize) -> usize;
+
+/// Returns the stream at `index` in `list`.
+///
+/// An index at or past the end is refused at the boundary rather than wrapping
+/// around.
+@host("list.at")
+public func list_at(list: usize, index: usize) -> usize;
+
 /// Lexes `text` into a synthetic file and returns it as a stream.
 ///
 /// The text is registered as its own file, so the spans of the tokens it

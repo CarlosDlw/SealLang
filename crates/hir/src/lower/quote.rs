@@ -19,6 +19,7 @@
 use crate::{Expr, ExprKind, HirExprId, Namespace, Res};
 use seal_ast::{MacroCall, TokenTree};
 use seal_lexer::TokenKind;
+use seal_span::Span;
 
 impl super::Lowering<'_> {
     /// Returns whether `call` is the `quote!` builtin at this site.
@@ -102,34 +103,44 @@ impl super::Lowering<'_> {
                 TokenTree::Token(hash) if hash.kind == TokenKind::Hash => {
                     self.flush_quote_run(run, stream);
                     index += 1;
-                    let Some(TokenTree::Token(hole)) = trees.get(index) else {
-                        self.report_quote_hole_error(
-                            hash.span,
-                            "a `#` in a template must be followed by the value to splice",
-                        );
-                        return None;
-                    };
-                    let TokenKind::Ident(name) = hole.kind else {
-                        self.report_quote_hole_error(
-                            hole.span,
-                            "a `quote!` hole must name a value in scope",
-                        );
-                        return None;
-                    };
-                    let value = self.quote_hole(name, hole)?;
-                    let spliced = self.push_expr(Expr {
-                        kind: ExprKind::MethodCall {
-                            receiver: value,
-                            name: self.interner.intern("to_stream"),
-                            name_span: hole.span,
-                            generic_args: None,
-                            args: Vec::new(),
-                        },
-                        span: hole.span,
-                    });
-                    let left = stream.take();
-                    *stream = Some(self.quote_join(left, spliced, hole.span, hole.span));
-                    index += 1;
+                    match trees.get(index) {
+                        // `#( #values )<separator>*` repeats over a list of
+                        // streams: one element per iteration, the separator
+                        // between them.
+                        Some(TokenTree::Group { tokens, .. }) => {
+                            index = self.walk_quote_repetition(trees, index, tokens, stream)?;
+                        }
+                        Some(TokenTree::Token(hole)) => {
+                            let TokenKind::Ident(name) = hole.kind else {
+                                self.report_quote_hole_error(
+                                    hole.span,
+                                    "a `quote!` hole must name a value in scope",
+                                );
+                                return None;
+                            };
+                            let value = self.quote_hole(name, hole)?;
+                            let spliced = self.push_expr(Expr {
+                                kind: ExprKind::MethodCall {
+                                    receiver: value,
+                                    name: self.interner.intern("to_stream"),
+                                    name_span: hole.span,
+                                    generic_args: None,
+                                    args: Vec::new(),
+                                },
+                                span: hole.span,
+                            });
+                            let left = stream.take();
+                            *stream = Some(self.quote_join(left, spliced, hole.span, hole.span));
+                            index += 1;
+                        }
+                        None => {
+                            self.report_quote_hole_error(
+                                hash.span,
+                                "a `#` in a template must be followed by the value to splice",
+                            );
+                            return None;
+                        }
+                    }
                 }
                 // `$name` is the declarative template's capture syntax. Reusing
                 // it here would silently splice something else, so the template
@@ -148,6 +159,69 @@ impl super::Lowering<'_> {
             }
         }
         Some(())
+    }
+
+    /// Lowers `#( #values )<separator>*` into a repetition call.
+    ///
+    /// The body is one hole naming a `StreamList`: the list is the driver, and
+    /// the separator (the tokens between the closing parenthesis and the `*`,
+    /// empty when there are none) goes between iterations. A body with anything
+    /// else in it is refused instead of being flattened into one splice, which is
+    /// what keeps the iteration's shape readable.
+    ///
+    /// Returns the index just past the `*`.
+    fn walk_quote_repetition(
+        &mut self,
+        trees: &[TokenTree],
+        group: usize,
+        inner: &[TokenTree],
+        stream: &mut Option<HirExprId>,
+    ) -> Option<usize> {
+        let [TokenTree::Token(hash), TokenTree::Token(hole)] = inner else {
+            let span = inner.first().map_or_else(Span::default, TokenTree::span);
+            self.report_quote_hole_error(
+                span,
+                "a repetition body must be one hole naming a `StreamList`",
+            );
+            return None;
+        };
+        if hash.kind != TokenKind::Hash {
+            self.report_quote_hole_error(
+                hash.span,
+                "a repetition body must be one hole naming a `StreamList`",
+            );
+            return None;
+        }
+        let TokenKind::Ident(name) = hole.kind else {
+            self.report_quote_hole_error(hole.span, "a repetition hole must name a value in scope");
+            return None;
+        };
+        let value = self.quote_hole(name, hole)?;
+        let mut cursor = group + 1;
+        while !matches!(
+            trees.get(cursor),
+            Some(TokenTree::Token(token)) if token.kind == TokenKind::Star
+        ) {
+            if trees.get(cursor).is_none() {
+                self.report_quote_hole_error(
+                    hole.span,
+                    "a repetition ends with `*`, after its separator",
+                );
+                return None;
+            }
+            cursor += 1;
+        }
+        // The separator is what stands between the body and the `*`: `,` in
+        // `#( #values ),*`, nothing in `#( #values )*`.
+        let separator = seal_expand::print_tree(&trees[group + 1..cursor], self.interner);
+        let separator = self.push_expr(Expr {
+            kind: ExprKind::Lit(seal_ast::Literal::Str(self.interner.intern(&separator))),
+            span: hole.span,
+        });
+        let repeated = self.quote_call("quote_repeat", vec![value, separator], hole.span)?;
+        let left = stream.take();
+        *stream = Some(self.quote_join(left, repeated, hole.span, hole.span));
+        Some(cursor + 1)
     }
 
     /// Lowers a maximal run of literal tokens into one `quote_text` call.

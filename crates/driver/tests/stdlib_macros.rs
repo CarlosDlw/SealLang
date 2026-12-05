@@ -1311,4 +1311,123 @@ func main() -> i32 {
 ";
         crate::compiles("supermacro-quote-item", source, &[]);
     }
+
+    #[test]
+    fn a_repetition_builds_one_item_per_element() {
+        // The list is the driver: one iteration per stream, in push order, with
+        // the separator between iterations and nowhere else.
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Ident, Outcome, StreamList};
+
+@supermacro
+func thrice(input: Ident) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  parts.push(input.to_stream());
+  parts.push(input.to_stream());
+  parts.push(input.to_stream());
+  let stream = quote! { #( #parts )+* };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  let value = 14;
+  thrice!(value) as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-repeat", source), 42);
+    }
+
+    #[test]
+    fn a_separator_between_repetitions() {
+        let source = "\
+use std::supermacro::raw::token_quote;
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList, TokenStream};
+
+func add(left: i32, right: i32) -> i32 {
+  left + right
+}
+
+@supermacro
+func call(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  parts.push(TokenStream::from_handle(token_quote(\"20\")));
+  parts.push(TokenStream::from_handle(token_quote(\"22\")));
+  let stream = quote! { add(#( #parts ),*) };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  call!() as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-repeat-separator", source), 42);
+    }
+
+    #[test]
+    fn an_empty_repetition_is_the_empty_stream() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList};
+
+@supermacro
+func alone(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  let stream = quote! { 42 #( #parts )+* };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  alone!() as i32
+}
+";
+        assert_eq!(runs("supermacro-quote-repeat-empty", source), 42);
+    }
+
+    #[test]
+    fn a_repetition_without_a_star_is_e2314() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList};
+
+@supermacro
+func broken(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  let stream = quote! { #( #parts ) };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  0
+}
+";
+        reject(
+            "supermacro-quote-repeat-star",
+            source,
+            "E2314",
+            "a repetition ends with `*`, after its separator",
+        );
+    }
+
+    #[test]
+    fn a_repetition_body_must_be_one_hole() {
+        let source = "\
+use std::supermacro::{ok, Expansion, Expr, Invocation, Outcome, StreamList};
+
+@supermacro
+func broken(_input: Invocation) -> Outcome<Expr> {
+  let parts = StreamList::new();
+  let other = StreamList::new();
+  let stream = quote! { #( #parts #other )* };
+  ok(Expansion::of(stream))
+}
+
+func main() -> i32 {
+  0
+}
+";
+        reject(
+            "supermacro-quote-repeat-body",
+            source,
+            "E2314",
+            "a repetition body must be one hole naming a `StreamList`",
+        );
+    }
 }

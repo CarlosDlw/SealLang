@@ -24,16 +24,19 @@ pub enum HandleKind {
     Cursor,
     /// A diagnostic a macro built.
     Diagnostic,
+    /// A list of streams a macro built, for `quote!` repetition.
+    StreamList,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Stream,
         Self::Token,
         Self::Span,
         Self::Cursor,
         Self::Diagnostic,
+        Self::StreamList,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -44,6 +47,7 @@ impl HandleKind {
             Self::Span => 3,
             Self::Cursor => 4,
             Self::Diagnostic => 5,
+            Self::StreamList => 6,
         }
     }
 
@@ -55,6 +59,7 @@ impl HandleKind {
             3 => Self::Span,
             4 => Self::Cursor,
             5 => Self::Diagnostic,
+            6 => Self::StreamList,
             _ => return None,
         })
     }

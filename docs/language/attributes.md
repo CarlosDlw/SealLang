@@ -458,7 +458,19 @@ template hygienic: the generated `x` and the caller's `x` are different names.
 
 A hole is a name: a parameter, a local, a constant, or a function item visible
 where the template stands. Its value must be a `TokenStream`, `Token`, `Ident`,
-`Literal`, or `Path`; the hole converts it with `to_stream`. A `*str` has no such
+`Literal`, or `Path`; the hole converts it with `to_stream`.
+
+A template repeats with `#( #values )<separator>*`: the body is one hole naming a
+`StreamList`, which the body builds with `StreamList::new()` and `push`. The list's
+streams are spliced once each, with the separator — the tokens between the
+closing parenthesis and the `*`, empty when there are none — between iterations
+and nowhere else. An empty list contributes nothing, so `quote! { 42 #( #values )+* }`
+is just `42`; a missing `*` and a body with more than one hole are `E2314`.
+
+The list lives in the kernel rather than in `Vec` because a macro unit carries the
+concrete bodies its code reaches, and `Vec`'s methods reach the allocator's
+generic machinery, which the unit does not have. `push`, `len`, and `at` are
+kernel calls, so a body can build a list wherever it runs. A `*str` has no such
 conversion, because turning text into an identifier is exactly the capture this
 rule closes, so the splice fails at `to_stream` (`E3027`). A bare `$name` is
 refused with the `#` spelling named, and `quote!` outside a body is `E2314`: the

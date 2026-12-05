@@ -65,6 +65,8 @@ pub struct KernelStats {
     pub denied: u64,
     /// Diagnostics the invocation built.
     pub diagnostics: u64,
+    /// Stream lists created.
+    pub lists: u64,
 }
 
 /// The host side of one invocation.
@@ -73,6 +75,13 @@ pub struct Kernel<'a> {
     tokens: HandleTable<HostToken>,
     spans: HandleTable<Span>,
     cursors: HandleTable<CursorState>,
+    /// The stream lists a macro built, in creation order.
+    ///
+    /// `quote!` repetition needs a growable collection of streams, and a macro
+    /// body cannot run the standard library's generic `Vec` methods: a unit
+    /// carries concrete bodies only. The list lives here instead, as a handle,
+    /// so pushing and reading are kernel calls with no generic code in the unit.
+    lists: HandleTable<Vec<Handle>>,
     /// The diagnostics a macro built, in creation order.
     ///
     /// They live here for the same reason streams and spans do: a diagnostic has
@@ -117,6 +126,7 @@ impl<'a> Kernel<'a> {
             tokens: HandleTable::new(HandleKind::Token),
             spans: HandleTable::new(HandleKind::Span),
             cursors: HandleTable::new(HandleKind::Cursor),
+            lists: HandleTable::new(HandleKind::StreamList),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -161,6 +171,7 @@ impl<'a> Kernel<'a> {
         self.tokens.clear();
         self.spans.clear();
         self.cursors.clear();
+        self.lists.clear();
         self.reported.clear();
         self.emitted.clear();
         self.origins.clear();
@@ -923,25 +934,43 @@ impl<'a> Kernel<'a> {
             }
             "token.empty" => Ok(self.push_stream(Vec::new())),
             "token.quote" => {
-                let Some(ctx) = self.quote_context else {
+                let text = args[0].as_text().unwrap_or_default().to_owned();
+                self.quoted(spec.name, &text, call_span)
+            }
+            "list.new" => {
+                self.stats.lists += 1;
+                let handle = self.lists.insert(Vec::new());
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "list.push" => {
+                let stream = self.stream_handle(spec.name, &args[1])?;
+                let list = self.handle_of(spec.name, &args[0], HandleKind::StreamList)?;
+                let entries = self.lists.get_mut(list).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                entries.push(stream);
+                Ok(HostValue::Usize(entries.len() as u64))
+            }
+            "list.len" => {
+                let list = self.handle_of(spec.name, &args[0], HandleKind::StreamList)?;
+                let entries = self.lists.get(list).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                Ok(HostValue::Usize(entries.len() as u64))
+            }
+            "list.at" => {
+                let index = self.integer(spec.name, &args[1])?;
+                let list = self.handle_of(spec.name, &args[0], HandleKind::StreamList)?;
+                let entries = self.lists.get(list).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                let Some(handle) = entries.get(index as usize).copied() else {
                     return Err(HostError::Invalid {
                         op: spec.name,
-                        detail: "an invocation without a definition site",
+                        detail: "an index past the end of the list",
                     });
                 };
-                let text = args[0].as_text().unwrap_or_default().to_owned();
-                let tokens = self
-                    .lex_text(&text, spec.name)?
-                    .into_iter()
-                    .map(|token| Token {
-                        kind: token.kind,
-                        span: call_span,
-                        preceded_by_newline: token.preceded_by_newline,
-                        ctx,
-                    })
-                    .map(HostToken::plain)
-                    .collect();
-                Ok(self.push_generated_stream(tokens, call_span))
+                Ok(HostValue::Usize(handle.to_word()))
             }
             "token.lex" => {
                 let text = args[0].as_text().unwrap_or_default().to_owned();
@@ -1107,6 +1136,33 @@ impl<'a> Kernel<'a> {
             .map(HostToken::plain)
             .collect();
         Ok(self.push_generated_stream(tokens, site))
+    }
+
+    /// Lexes `text` into a stream whose tokens carry the invocation's context.
+    ///
+    /// This is the one place a quoted token is built: `token.quote` reads the
+    /// template's text, and the scalar constructors read a canonical spelling of
+    /// a value. Without a context the operation is refused, because tokens that
+    /// resolved in the caller's scope would capture its names.
+    fn quoted(&mut self, op: &'static str, text: &str, span: Span) -> Result<HostValue, HostError> {
+        let Some(ctx) = self.quote_context else {
+            return Err(HostError::Invalid {
+                op,
+                detail: "an invocation without a definition site",
+            });
+        };
+        let tokens = self
+            .lex_text(text, op)?
+            .into_iter()
+            .map(|token| Token {
+                kind: token.kind,
+                span,
+                preceded_by_newline: token.preceded_by_newline,
+                ctx,
+            })
+            .map(HostToken::plain)
+            .collect();
+        Ok(self.push_generated_stream(tokens, span))
     }
 
     /// Lexes `text` into a synthetic file and returns its tokens.

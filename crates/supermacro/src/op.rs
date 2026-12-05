@@ -219,6 +219,30 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Diag,
     },
     OpSpec {
+        name: "list.at",
+        args: &[ArgKind::Usize, ArgKind::Usize],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "list.len",
+        args: &[ArgKind::Usize],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "list.new",
+        args: &[],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "list.push",
+        args: &[ArgKind::Usize, ArgKind::Stream],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
         name: "parse.cursor",
         args: &[ArgKind::Cursor, ArgKind::Usize],
         ret: ArgKind::Usize,

@@ -46,6 +46,7 @@ public use supermacro::outcome::Outcome;
 public use supermacro::outcome::fail;
 public use supermacro::outcome::failed;
 public use supermacro::outcome::ok;
+public use supermacro::streams::StreamList;
 public use supermacro::outcome::partial;
 public use supermacro::outcome::partial_with;
 public use supermacro::parse::Parse;

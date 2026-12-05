@@ -25,6 +25,7 @@ use supermacro::raw::token_concat;
 use supermacro::raw::token_empty;
 use supermacro::raw::token_quote;
 use supermacro::stream::TokenStream;
+use supermacro::streams::StreamList;
 use supermacro::token::Token;
 
 /// Returns a stream with no tokens.
@@ -89,4 +90,24 @@ impl Path {
   public func to_stream(self: *Path) -> TokenStream {
     (*self).tokens()
   }
+}
+
+/// Returns the list's streams, with `separator` between one and the next.
+///
+/// This is what `#( #values )<separator>*` lowers to. An empty list is the empty
+/// stream, so a repetition adds nothing; an empty separator joins the streams
+/// directly. The separator is lexed like a template run, so it carries the
+/// invocation's context like any other literal.
+@macro_helper
+public func quote_repeat(values: StreamList, separator: *str) -> TokenStream {
+  let mut stream = quote_empty();
+  let mut index: usize = 0;
+  while index < values.len() {
+    if index > 0 && !separator.is_empty() {
+      stream = quote_join(stream, quote_text(separator));
+    }
+    stream = quote_join(stream, values.at(index));
+    index += 1;
+  }
+  stream
 }

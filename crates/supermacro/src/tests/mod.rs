@@ -9,6 +9,7 @@ mod cursor;
 mod diagnostic;
 mod invoke;
 mod kernel;
+mod lists;
 mod parity;
 mod parse;
 mod quote;
