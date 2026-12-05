@@ -404,6 +404,18 @@ macro does not have (`E2120`). `public`, `internal`, `private`, `@cfg`,
 `@deprecated`, and documentation comments are allowed. A second `@supermacro`
 on the same declaration is `E2122`.
 
+An expansion reports what it found with structure, not with a formatted string.
+`Outcome` has three variants — `Ok(expansion)`, `Failed(diagnostic)`, and
+`Partial(expansion, diagnostic)` — and a `Diagnostic` carries a severity, a
+message, labels with their own spans, notes, helps, and one suggestion with
+replacement text and applicability. A macro diagnostic carries no compiler error
+code: a code names a failure the compiler detected, and this is the macro's own
+finding, printed with the spans the macro chose. A span of zero means the invocation, which is
+where a label the macro left unplaced points. A macro that wants to report
+something and still expand calls `emit` on the diagnostic and returns `Ok`, so a
+lint-shaped macro can report several findings in one call. A failed expansion
+produces nothing and does not stop a later one.
+
 Current stage: the grammar, the targets, the argument contract, the shape
 contract, namespace registration, and bang-form expansion in expression
 position are enforced. A definition is compiled when the package's declarations

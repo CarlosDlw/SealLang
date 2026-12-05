@@ -841,4 +841,257 @@ func main() -> i32 {
             "only callable from a macro body",
         );
     }
+
+    /// Compiles `source` and requires the program to be rejected, returning the
+    /// compiler's output.
+    ///
+    /// A macro's own diagnostic carries no `E` code, so `reject` does not fit:
+    /// what the test pins is the structure the macro wrote, which is the point of
+    /// the slice.
+    fn rejects(name: &str, source: &str, fragments: &[&str]) -> String {
+        let file = SourceFile::new(name, source);
+        let output = file.check();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{name}: expected the program to be rejected: {stderr}"
+        );
+        for fragment in fragments {
+            assert!(
+                stderr.contains(fragment),
+                "{name}: expected {fragment:?} in: {stderr}"
+            );
+        }
+        stderr
+    }
+
+    /// Compiles `source` and requires the program to be accepted, returning the
+    /// compiler's output.
+    fn accepts(name: &str, source: &str, fragments: &[&str]) -> String {
+        let file = SourceFile::new(name, source);
+        let output = file.check();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        assert!(
+            output.status.success(),
+            "{name}: the driver rejected a valid program: {stderr}"
+        );
+        for fragment in fragments {
+            assert!(
+                stderr.contains(fragment),
+                "{name}: expected {fragment:?} in: {stderr}"
+            );
+        }
+        stderr
+    }
+
+    #[test]
+    fn a_macro_reports_a_label_note_help_and_suggestion() {
+        let source = "\
+use core::result::Result;
+use std::supermacro::{fail, ok, Cursor, Diagnostic, Expansion, Expr, Outcome, Suggestion, Token, TokenStream, parse_as};
+
+@supermacro
+func checked(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  match parse_as::<Token>(cursor) {
+    Result::Ok(token) => {
+      if token.kind() != 3 {
+        fail(
+          Diagnostic::error(token.span(), \"`checked!` needs a number\")
+            .label(token.span(), \"this is not a number\")
+            .note(\"the macro reads one token\")
+            .help(\"write `checked!(1)`\")
+            .suggest(Suggestion::new(token.span(), \"1\")),
+        )
+      } else {
+        ok(Expansion::of(TokenStream::of(token)))
+      }
+    }
+    Result::Err(_) => fail(Diagnostic::error(0, \"the invocation is empty\")),
+  }
+}
+
+func main() -> i32 {
+  checked!(identifier) as i32
+}
+";
+        let stderr = rejects(
+            "supermacro-diagnostic-structure",
+            source,
+            &[
+                "error: `checked!` needs a number",
+                "this is not a number",
+                "note: the macro reads one token",
+                "help: write `checked!(1)`",
+                "help: try this",
+                "+ 1",
+            ],
+        );
+        assert!(
+            stderr.contains("^^^"),
+            "the label is drawn at the token the macro named: {stderr}"
+        );
+        assert!(
+            !stderr.contains("error[E"),
+            "a macro-authored diagnostic carries no compiler code: {stderr}"
+        );
+    }
+
+    #[test]
+    fn a_warning_on_a_successful_expansion_is_reported() {
+        let source = "\
+use std::supermacro::{ok, Diagnostic, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func pass(input: Invocation) -> Outcome<Expr> {
+  Diagnostic::warning(0, \"this call is redundant\").emit();
+  ok(Expansion::of(input.tokens()))
+}
+
+func main() -> i32 {
+  pass!(40 + 2) as i32
+}
+";
+        accepts(
+            "supermacro-diagnostic-warning",
+            source,
+            &["warning: this call is redundant"],
+        );
+        assert_eq!(runs("supermacro-diagnostic-warning-run", source), 42);
+    }
+
+    #[test]
+    fn the_call_span_is_used_when_the_macro_names_none() {
+        let source = "\
+use std::supermacro::{fail, Diagnostic, Expr, Invocation, Outcome};
+
+@supermacro
+func refuse(input: Invocation) -> Outcome<Expr> {
+  fail(Diagnostic::error(0, \"the macro refused this call\"))
+}
+
+func main() -> i32 {
+  refuse!(1) as i32
+}
+";
+        let stderr = rejects(
+            "supermacro-diagnostic-call-span",
+            source,
+            &["error: the macro refused this call"],
+        );
+        let location = stderr
+            .lines()
+            .find(|line| line.trim_start().starts_with("--> "))
+            .unwrap_or_default();
+        assert!(
+            location.contains("supermacro-diagnostic-call-span"),
+            "a diagnostic with no span points at the call: {stderr}"
+        );
+    }
+
+    #[test]
+    fn a_partial_outcome_keeps_the_expansion() {
+        let source = "\
+use std::supermacro::{partial_with, Diagnostic, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func old(input: Invocation) -> Outcome<Expr> {
+  partial_with(
+    Expansion::of(input.tokens()),
+    Diagnostic::warning(0, \"`old!` is deprecated\"),
+  )
+}
+
+func main() -> i32 {
+  old!(40 + 2) as i32
+}
+";
+        accepts(
+            "supermacro-diagnostic-partial",
+            source,
+            &["warning: `old!` is deprecated"],
+        );
+        assert_eq!(runs("supermacro-diagnostic-partial-run", source), 42);
+    }
+
+    #[test]
+    fn a_failure_expands_to_nothing_and_a_later_call_still_runs() {
+        let source = "\
+use std::supermacro::{fail, ok, Diagnostic, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func first(input: Invocation) -> Outcome<Expr> {
+  fail(Diagnostic::error(0, \"the first macro refused\"))
+}
+
+@supermacro
+func second(input: Invocation) -> Outcome<Expr> {
+  Diagnostic::warning(0, \"the second macro ran\").emit();
+  ok(Expansion::of(input.tokens()))
+}
+
+func main() -> i32 {
+  let rejected = first!(1);
+  let accepted = second!(40 + 2);
+  accepted as i32
+}
+";
+        let stderr = rejects(
+            "supermacro-diagnostic-later",
+            source,
+            &["the first macro refused", "the second macro ran"],
+        );
+        assert!(
+            !stderr.contains("the second macro did not run"),
+            "a refused expansion does not stop the next one"
+        );
+    }
+
+    #[test]
+    fn the_same_finding_twice_is_reported_once() {
+        let source = "\
+use std::supermacro::{partial_with, Diagnostic, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func twice(input: Invocation) -> Outcome<Expr> {
+  let finding = Diagnostic::warning(0, \"the value is unused\");
+  finding.emit();
+  partial_with(Expansion::of(input.tokens()), finding)
+}
+
+func main() -> i32 {
+  twice!(40 + 2) as i32
+}
+";
+        let stderr = accepts("supermacro-diagnostic-dedup", source, &[]);
+        assert_eq!(
+            stderr.matches("the value is unused").count(),
+            1,
+            "one finding is printed once: {stderr}"
+        );
+    }
+
+    #[test]
+    fn two_findings_at_one_span_both_report() {
+        let source = "\
+use std::supermacro::{ok, Diagnostic, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func twice(input: Invocation) -> Outcome<Expr> {
+  Diagnostic::warning(0, \"the first finding\").emit();
+  Diagnostic::warning(0, \"the second finding\").emit();
+  ok(Expansion::of(input.tokens()))
+}
+
+func main() -> i32 {
+  twice!(40 + 2) as i32
+}
+";
+        accepts(
+            "supermacro-diagnostic-two",
+            source,
+            &["the first finding", "the second finding"],
+        );
+    }
 }

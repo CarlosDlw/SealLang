@@ -11,10 +11,15 @@
 //!
 //! - `Ok(stream)` — the expansion; the front end parses it in the position the
 //!   call occupies.
-//! - `Failed(message)` — the macro refused the invocation; the message is
-//!   reported at the call and the expansion produces nothing.
-//! - `Partial(stream, message)` — the expansion, with a message reported as a
-//!   warning at the call.
+//! - `Failed(diagnostic)` — the macro refused the invocation; the diagnostic is
+//!   reported with its own labels and the expansion produces nothing.
+//! - `Partial(stream, diagnostic)` — the expansion, with the diagnostic reported
+//!   alongside it.
+//!
+//! A diagnostic is a kernel handle, because it carries a variable number of
+//! labels, notes, helps, and one suggestion, and a const value cannot carry a
+//! list. The macro may also emit diagnostics and then return `Ok`; those are
+//! reported before the outcome's own, in the order the macro emitted them.
 //!
 //! The driver recognizes the outcome by variant name, because the enum is
 //! declared in the standard library (`std::supermacro::Outcome`) and compiled by
@@ -24,7 +29,10 @@
 
 use std::sync::Arc;
 
-use seal_diagnostics::DiagCtxt;
+use seal_diagnostics::{
+    Applicability as RenderedApplicability, DiagCtxt, Diagnostic as RenderedDiagnostic, LabelStyle,
+    Level, Suggestion as RenderedSuggestion,
+};
 use seal_hir::{
     Expansion, ExpansionCost, ExpansionForm, ExpansionMode, ExpansionOrigin, ExpansionRequest, Hir,
     InvocationPosition, Provenance, SupermacroExpansion,
@@ -35,8 +43,8 @@ use seal_session::Session;
 use seal_span::Span;
 use seal_supermacro::Origin as HostOrigin;
 use seal_supermacro::{
-    BudgetExhausted, BudgetKind, Capability, ChainBudget, Form, Grants, HostValue, Kernel,
-    MacroDef, Position,
+    Applicability, BudgetExhausted, BudgetKind, Capability, ChainBudget, DiagnosticState, Form,
+    Grants, HostValue, Kernel, MacroDef, Position, Severity,
 };
 use seal_vm::{Limits, Vm};
 
@@ -270,6 +278,8 @@ fn execute(
         session.interner(),
         session.target().pointer_width(),
     );
+    let report = Report { session, dcx };
+    let mut seen = Vec::new();
     let value = match vm.run_with_host(
         request.owner,
         &[argument],
@@ -279,18 +289,26 @@ fn execute(
     ) {
         Ok(outcome) => outcome.value,
         Err(failure) => {
+            // A run that stopped still reported what it emitted before it
+            // stopped: dropping those would hide the macro's own explanation of
+            // why the invocation went wrong.
+            report_emitted(&mut seen, report, request.call_span, &kernel);
             report_runtime(dcx, request.call_span, definition, &failure);
             return None;
         }
     };
+    report_emitted(&mut seen, report, request.call_span, &kernel);
     let produced = read_outcome(
-        Report { session, dcx },
-        hir,
-        definition,
-        request,
+        report,
+        Call {
+            hir,
+            definition,
+            request,
+        },
         &kernel,
         &value,
         budget,
+        &mut seen,
     );
     kernel.finish();
     produced
@@ -597,16 +615,30 @@ struct Report<'a> {
     dcx: &'a DiagCtxt,
 }
 
+/// The definition, its front end, and the request one expansion answers.
+///
+/// The three travel together because reading an outcome needs all of them: the
+/// variant names come from the front end, the call's span from the request, and
+/// the macro's name from its definition.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    hir: &'a Hir,
+    definition: &'a MacroDef,
+    request: &'a ExpansionRequest<'a>,
+}
+
 /// Reads the outcome a macro returned.
 fn read_outcome(
     report: Report<'_>,
-    hir: &Hir,
-    definition: &MacroDef,
-    request: &ExpansionRequest<'_>,
+    call: Call<'_>,
     kernel: &Kernel<'_>,
     value: &ConstValue,
     budget: &mut ChainBudget,
+    seen: &mut Vec<SeenDiagnostic>,
 ) -> Option<Vec<(Token, HostOrigin)>> {
+    let definition = call.definition;
+    let request = call.request;
+    let hir = call.hir;
     let ConstValue::Variant {
         adt,
         variant,
@@ -637,15 +669,9 @@ fn read_outcome(
         return charge(report.dcx, request.call_span, definition, budget, tokens);
     }
     if Some(*variant) == failed && fields.len() == 1 {
-        let message = text_field(report.session, &fields[0].1).unwrap_or_default();
-        error(
-            report.dcx,
-            request.call_span,
-            seal_error_codes::E2301,
-            format!("`{}` refused the invocation: {message}", definition.name),
-        )
-        .help("fix the invocation the macro rejected, or report the gap to its author")
-        .emit();
+        let diagnostic =
+            diagnostic_field(report, definition, request.call_span, kernel, &fields[0].1)?;
+        report_diagnostic(seen, report, request.call_span, &diagnostic);
         return None;
     }
     if Some(*variant) == partial && fields.len() == 2 {
@@ -656,15 +682,9 @@ fn read_outcome(
             kernel,
             &fields[0].1,
         )?;
-        let message = text_field(report.session, &fields[1].1).unwrap_or_default();
-        // A message the macro chose is not a compiler code: the diagnostics the
-        // standard library's surface reports carry the macro's own code, which
-        // arrives with that surface.
-        report
-            .dcx
-            .warning(format!("`{}`: {message}", definition.name))
-            .primary(request.call_span, "reported by this expansion")
-            .emit();
+        let diagnostic =
+            diagnostic_field(report, definition, request.call_span, kernel, &fields[1].1)?;
+        report_diagnostic(seen, report, request.call_span, &diagnostic);
         return charge(report.dcx, request.call_span, definition, budget, tokens);
     }
     report_contract(
@@ -676,6 +696,126 @@ fn read_outcome(
     None
 }
 
+/// One reported diagnostic's identity, for deduplication.
+///
+/// A macro may emit a finding and also return it, and a wrapper may forward the
+/// same diagnostic twice; the author should read it once. Two findings differ
+/// when the severity, the message, or the primary span differs, so two macros
+/// blaming one token still both report.
+type SeenDiagnostic = (Severity, String, Span);
+
+/// Reads the diagnostic an outcome payload names, reporting a payload that is
+/// not one.
+fn diagnostic_field(
+    report: Report<'_>,
+    definition: &MacroDef,
+    call_span: Span,
+    kernel: &Kernel<'_>,
+    field: &ConstValue,
+) -> Option<DiagnosticState> {
+    let diagnostic = handle_word(field)
+        .map(HostValue::Usize)
+        .and_then(|value| kernel.diagnostic(&value));
+    if diagnostic.is_none() {
+        report_contract(
+            report.dcx,
+            call_span,
+            definition,
+            "its outcome does not carry a diagnostic",
+        );
+    }
+    diagnostic
+}
+
+/// Reports every diagnostic a macro emitted, in the order it emitted them.
+fn report_emitted(
+    seen: &mut Vec<SeenDiagnostic>,
+    report: Report<'_>,
+    call_span: Span,
+    kernel: &Kernel<'_>,
+) {
+    for diagnostic in kernel.emitted_diagnostics() {
+        report_diagnostic(seen, report, call_span, &diagnostic);
+    }
+}
+
+/// Reports one diagnostic a macro built, unless it was already reported.
+///
+/// The macro chose the structure, not the compiler's code: the level comes from
+/// its severity, and a macro diagnostic carries no `E` code, because the codes
+/// name failures the compiler detects. A label the macro left at zero points at
+/// the invocation, which is the only location it was given.
+fn report_diagnostic(
+    seen: &mut Vec<SeenDiagnostic>,
+    report: Report<'_>,
+    call_span: Span,
+    state: &DiagnosticState,
+) {
+    let primary = state
+        .labels
+        .iter()
+        .find(|label| label.primary)
+        .and_then(|label| label.span)
+        .unwrap_or(call_span);
+    let key = (state.severity, state.message.clone(), primary);
+    if seen.contains(&key) {
+        return;
+    }
+    seen.push(key);
+    let level = match state.severity {
+        Severity::Error => Level::Error,
+        Severity::Warning => Level::Warning,
+        Severity::Note => Level::Note,
+        Severity::Help => Level::Help,
+    };
+    let mut diagnostic = RenderedDiagnostic::new(level, state.message.clone());
+    for label in &state.labels {
+        // The constructor's label is the diagnostic's own location and carries
+        // no text: the `error:` line is the text. When the macro also names that
+        // span with words, the empty one would draw the same caret twice, so it
+        // is dropped and the words are kept.
+        if label.message.is_empty()
+            && state
+                .labels
+                .iter()
+                .any(|other| other.span == label.span && !other.message.is_empty())
+        {
+            continue;
+        }
+        let span = label.span.unwrap_or(call_span);
+        let style = if label.primary {
+            LabelStyle::Primary
+        } else {
+            LabelStyle::Secondary
+        };
+        diagnostic = diagnostic.with_label(span, label.message.clone(), style);
+    }
+    for note in &state.notes {
+        diagnostic = diagnostic.with_note(note.clone());
+    }
+    for help in &state.helps {
+        diagnostic = diagnostic.with_help(help.clone());
+    }
+    if let Some(suggestion) = &state.suggestion {
+        let span = suggestion.span.unwrap_or(call_span);
+        diagnostic = diagnostic.with_suggestion(RenderedSuggestion {
+            message: "try this".to_owned(),
+            applicability: applicability_of(suggestion.applicability),
+            replacements: vec![(span, suggestion.replacement.clone())],
+        });
+    }
+    report.dcx.emit(diagnostic);
+}
+
+/// Maps the boundary's applicability onto the renderer's.
+fn applicability_of(applicability: Applicability) -> RenderedApplicability {
+    match applicability {
+        Applicability::MachineApplicable => RenderedApplicability::MachineApplicable,
+        Applicability::MaybeIncorrect => RenderedApplicability::MaybeIncorrect,
+        Applicability::HasPlaceholders => RenderedApplicability::HasPlaceholders,
+    }
+}
+
 /// Reads a stream payload, reporting a payload that is not a live stream.
 fn stream_field(
     dcx: &DiagCtxt,
@@ -684,7 +824,7 @@ fn stream_field(
     kernel: &Kernel<'_>,
     field: &ConstValue,
 ) -> Option<Vec<(Token, HostOrigin)>> {
-    let tokens = stream_word(field).and_then(|word| kernel.stream_tokens(HostValue::Usize(word)));
+    let tokens = handle_word(field).and_then(|word| kernel.stream_tokens(HostValue::Usize(word)));
     if tokens.is_none() {
         report_contract(
             dcx,
@@ -696,23 +836,15 @@ fn stream_field(
     tokens
 }
 
-/// Returns the stream handle an expansion value carries.
+/// Returns the handle a value carries.
 ///
-/// The handle is an integer, and the expansion that carries it is a newtype over
-/// one: the standard library's `Expansion<M>` is such a struct, so a value of the
+/// The handle is an integer, and the value that carries it is a newtype over
+/// one: `Expansion<M>` and `Diagnostic` are such structs, so a value of the
 /// macro's own type is followed to the handle it holds.
-fn stream_word(value: &ConstValue) -> Option<u64> {
+fn handle_word(value: &ConstValue) -> Option<u64> {
     match value {
         ConstValue::Int { bits, .. } => u64::try_from(*bits).ok(),
-        ConstValue::Struct { fields, .. } if fields.len() == 1 => stream_word(&fields[0].1),
-        _ => None,
-    }
-}
-
-/// Reads a message payload, when it is one.
-fn text_field(session: &Session, field: &ConstValue) -> Option<String> {
-    match field {
-        ConstValue::Str { value, .. } => Some(session.interner().resolve(*value).to_owned()),
+        ConstValue::Struct { fields, .. } if fields.len() == 1 => handle_word(&fields[0].1),
         _ => None,
     }
 }
@@ -798,7 +930,7 @@ fn report_contract(dcx: &DiagCtxt, call_span: Span, definition: &MacroDef, detai
             definition.name
         ),
     )
-    .help("return `Ok(stream)`, `Failed(message)`, or `Partial(stream, message)`")
+    .help("return `Ok(stream)`, `fail(diagnostic)`, or `partial_with(stream, diagnostic)`")
     .emit();
 }
 

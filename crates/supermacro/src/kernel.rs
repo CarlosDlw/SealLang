@@ -21,6 +21,7 @@ use seal_symbol::Interner;
 
 use crate::capability::Grants;
 use crate::cursor::CursorState;
+use crate::diagnostic::{Applicability, DiagnosticState, Severity};
 use crate::error::HostError;
 use crate::handle::{Handle, HandleKind, HandleTable};
 use crate::op::{ArgKind, OpSpec, OpTable};
@@ -62,6 +63,8 @@ pub struct KernelStats {
     pub spans: u64,
     /// Operations refused because the invocation lacked their capability.
     pub denied: u64,
+    /// Diagnostics the invocation built.
+    pub diagnostics: u64,
 }
 
 /// The host side of one invocation.
@@ -70,6 +73,14 @@ pub struct Kernel<'a> {
     tokens: HandleTable<HostToken>,
     spans: HandleTable<Span>,
     cursors: HandleTable<CursorState>,
+    /// The diagnostics a macro built, in creation order.
+    ///
+    /// They live here for the same reason streams and spans do: a diagnostic has
+    /// a variable number of parts, and a const value cannot carry a list. The
+    /// driver reads one entry through the outcome or through the emitted list.
+    reported: HandleTable<DiagnosticState>,
+    /// The diagnostics the macro asked the compiler to report without failing.
+    emitted: Vec<Handle>,
     origins: HashMap<Handle, Origin>,
     /// The comments the lexer found in each file a macro asked about.
     ///
@@ -99,6 +110,8 @@ impl<'a> Kernel<'a> {
             tokens: HandleTable::new(HandleKind::Token),
             spans: HandleTable::new(HandleKind::Span),
             cursors: HandleTable::new(HandleKind::Cursor),
+            reported: HandleTable::new(HandleKind::Diagnostic),
+            emitted: Vec::new(),
             origins: HashMap::new(),
             comments: HashMap::new(),
             capabilities: grants,
@@ -129,6 +142,8 @@ impl<'a> Kernel<'a> {
         self.tokens.clear();
         self.spans.clear();
         self.cursors.clear();
+        self.reported.clear();
+        self.emitted.clear();
         self.origins.clear();
         self.comments.clear();
     }
@@ -309,6 +324,74 @@ impl<'a> Kernel<'a> {
         self.spans.get(handle).copied().ok()
     }
 
+    /// Returns the diagnostic a value names, when it is a live one.
+    ///
+    /// The driver reads the outcome's payload and the emitted list through this
+    /// accessor: the macro built the parts here, and the compiler is the one
+    /// that knows how to print them.
+    pub fn diagnostic(&self, value: &HostValue) -> Option<DiagnosticState> {
+        let handle = Handle::from_word(value.as_usize()?)?;
+        if handle.kind() != HandleKind::Diagnostic {
+            return None;
+        }
+        self.reported.get(handle).ok().cloned()
+    }
+
+    /// Returns the diagnostics the macro emitted, in the order it emitted them.
+    ///
+    /// Each handle is reported once even when the macro emits it twice; two
+    /// different handles at one span are two findings and both come back.
+    pub fn emitted_diagnostics(&self) -> Vec<DiagnosticState> {
+        self.emitted
+            .iter()
+            .filter_map(|handle| self.reported.get(*handle).ok().cloned())
+            .collect()
+    }
+
+    /// Inserts a diagnostic and returns the word that names it.
+    fn push_diagnostic(&mut self, diagnostic: DiagnosticState) -> HostValue {
+        self.stats.diagnostics += 1;
+        HostValue::Usize(self.reported.insert(diagnostic).to_word())
+    }
+
+    /// Resolves a span argument, where zero means "the invocation".
+    ///
+    /// A macro has no way to name the call it is expanding, so the boundary
+    /// accepts zero for "wherever the compiler put this expansion" and the
+    /// driver fills the call span. Any other word must be a live span of this
+    /// invocation.
+    fn optional_span(
+        &self,
+        op: &'static str,
+        value: &HostValue,
+    ) -> Result<Option<Span>, HostError> {
+        let Some(word) = value.as_usize() else {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a value that is not a handle",
+            });
+        };
+        if word == 0 {
+            return Ok(None);
+        }
+        let handle = self.handle_of(op, value, HandleKind::Span)?;
+        let span = self
+            .spans
+            .get(handle)
+            .copied()
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))?;
+        Ok(Some(span))
+    }
+
+    /// Resolves a diagnostic argument.
+    fn diagnostic_handle(&self, op: &'static str, value: &HostValue) -> Result<Handle, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Diagnostic)?;
+        self.reported
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))?;
+        Ok(handle)
+    }
+
     /// Returns the tokens a live stream value holds, by handle.
     ///
     /// `None` means the value is not a stream of this invocation; the caller
@@ -472,6 +555,73 @@ impl<'a> Kernel<'a> {
         call_span: Span,
     ) -> Result<HostValue, HostError> {
         match spec.name {
+            "diag.new" => {
+                let Some(severity) = Severity::from_tag(self.integer(spec.name, &args[0])?) else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a severity the boundary does not know",
+                    });
+                };
+                let span = self.optional_span(spec.name, &args[1])?;
+                let message = args[2].as_text().unwrap_or_default().to_owned();
+                Ok(self.push_diagnostic(DiagnosticState::new(severity, span, message)))
+            }
+            "diag.label" => {
+                let handle = self.diagnostic_handle(spec.name, &args[0])?;
+                let span = self.optional_span(spec.name, &args[1])?;
+                let message = args[2].as_text().unwrap_or_default().to_owned();
+                let primary = matches!(&args[3], HostValue::Bool(true));
+                let state = self.reported.get_mut(handle).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                state.label(span, message, primary);
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "diag.note" | "diag.help" => {
+                let handle = self.diagnostic_handle(spec.name, &args[0])?;
+                let message = args[1].as_text().unwrap_or_default().to_owned();
+                let state = self.reported.get_mut(handle).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                if spec.name == "diag.note" {
+                    state.notes.push(message);
+                } else {
+                    state.helps.push(message);
+                }
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "diag.suggest" => {
+                let handle = self.diagnostic_handle(spec.name, &args[0])?;
+                let span = self.optional_span(spec.name, &args[1])?;
+                let replacement = args[2].as_text().unwrap_or_default().to_owned();
+                let applicability = Applicability::from_tag(self.integer(spec.name, &args[3])?)
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an applicability the boundary does not know",
+                    })?;
+                let state = self.reported.get_mut(handle).map_err(|error| {
+                    HostError::from_handle(spec.name, error, "a handle it did not create")
+                })?;
+                if state.suggestion.is_some() {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a second suggestion on one diagnostic",
+                    });
+                }
+                state.suggestion = Some(crate::diagnostic::Suggestion {
+                    span,
+                    replacement,
+                    applicability,
+                });
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "diag.emit" => {
+                let handle = self.diagnostic_handle(spec.name, &args[0])?;
+                if !self.emitted.contains(&handle) {
+                    self.emitted.push(handle);
+                }
+                Ok(HostValue::Usize(self.emitted.len() as u64))
+            }
             "cursor.new" => {
                 let state = self.stream(spec.name, &args[0])?.clone();
                 Ok(self.push_cursor(CursorState::new(state.handles, state.boundary)))
@@ -1245,8 +1395,10 @@ fn matches_kind(value: &HostValue, kind: ArgKind) -> bool {
         ArgKind::Usize => matches!(value, HostValue::Usize(_)),
         ArgKind::Bool => matches!(value, HostValue::Bool(_)),
         ArgKind::Text => matches!(value, HostValue::Text(_)),
-        ArgKind::Stream | ArgKind::Token | ArgKind::Span | ArgKind::Cursor => {
-            matches!(value, HostValue::Usize(_))
-        }
+        ArgKind::Stream
+        | ArgKind::Token
+        | ArgKind::Span
+        | ArgKind::Cursor
+        | ArgKind::Diagnostic => matches!(value, HostValue::Usize(_)),
     }
 }

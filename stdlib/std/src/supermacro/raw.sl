@@ -222,3 +222,48 @@ public func span_join(left: usize, right: usize) -> usize;
 /// tokens it was given cannot read the rest of the file without declaring it.
 @host("span.text")
 public func span_text(span: usize) -> *str;
+
+/// Creates a diagnostic and returns its handle.
+///
+/// The severity is a stable tag: `0` error, `1` warning, `2` note, `3` help. The
+/// diagnostic starts with one primary label at `span`, and `0` means the
+/// invocation itself: the compiler fills the call's location in, because a macro
+/// cannot name the call it is expanding.
+@host("diag.new")
+public func diag_new(severity: usize, span: usize, message: *str) -> usize;
+
+/// Adds a label to a diagnostic.
+///
+/// `primary` marks the label as the location the finding is about; a secondary
+/// label supports it. The label keeps the order the macro added it in, and the
+/// first label the diagnostic was built with stays the primary one.
+@host("diag.label")
+public func diag_label(diagnostic: usize, span: usize, message: *str, primary: bool) -> usize;
+
+/// Adds context to a diagnostic, printed after its labels.
+@host("diag.note")
+public func diag_note(diagnostic: usize, message: *str) -> usize;
+
+/// Adds an action to a diagnostic, printed after its notes.
+@host("diag.help")
+public func diag_help(diagnostic: usize, message: *str) -> usize;
+
+/// Offers a replacement for a span.
+///
+/// The applicability is a stable tag: `0` machine-applicable, `1`
+/// maybe-incorrect, `2` has-placeholders. One diagnostic carries one suggestion;
+/// a second call is refused rather than overwriting the first.
+@host("diag.suggest")
+public func diag_suggest(
+  diagnostic: usize,
+  span: usize,
+  replacement: *str,
+  applicability: usize,
+) -> usize;
+
+/// Reports a diagnostic without failing the expansion.
+///
+/// The compiler prints it in the order the macro emitted it. An emitted error
+/// still fails the build: the severity decides that, not the outcome's variant.
+@host("diag.emit")
+public func diag_emit(diagnostic: usize) -> usize;

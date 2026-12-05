@@ -174,6 +174,7 @@ impl Declaration {
                     | crate::op::ArgKind::Token
                     | crate::op::ArgKind::Span
                     | crate::op::ArgKind::Cursor
+                    | crate::op::ArgKind::Diagnostic
             ),
             Declared::Bool => kind == crate::op::ArgKind::Bool,
             Declared::Text => kind == crate::op::ArgKind::Text,

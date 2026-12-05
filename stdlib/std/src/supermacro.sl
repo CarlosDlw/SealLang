@@ -27,6 +27,10 @@
 module supermacro;
 
 public use supermacro::cursor::Cursor;
+public use supermacro::diagnostic::Applicability;
+public use supermacro::diagnostic::Diagnostic;
+public use supermacro::diagnostic::Severity;
+public use supermacro::diagnostic::Suggestion;
 public use supermacro::expansion::Expansion;
 public use supermacro::ident::Ident;
 public use supermacro::input::MacroInput;
@@ -39,9 +43,11 @@ public use supermacro::mode::Stmt;
 public use supermacro::mode::Ty;
 public use supermacro::literal::Literal;
 public use supermacro::outcome::Outcome;
+public use supermacro::outcome::fail;
 public use supermacro::outcome::failed;
 public use supermacro::outcome::ok;
 public use supermacro::outcome::partial;
+public use supermacro::outcome::partial_with;
 public use supermacro::parse::Parse;
 public use supermacro::parse::ParseError;
 public use supermacro::parse::Parsed;

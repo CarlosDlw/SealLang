@@ -6,6 +6,7 @@
 
 mod budget;
 mod cursor;
+mod diagnostic;
 mod invoke;
 mod kernel;
 mod parity;

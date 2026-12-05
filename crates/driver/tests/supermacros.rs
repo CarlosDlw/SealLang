@@ -26,18 +26,37 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// its own would be a type the parser has to build.
 const BANG_TYPES: &str = "\
 use std::supermacro::Invocation;
+use std::supermacro::raw::diag_new;
 public struct Expansion<M> { stream: usize }
-public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }
+public struct Diagnostic { handle: usize }
+public enum Outcome<M> { Ok(Expansion<M>), Failed(Diagnostic), Partial(Expansion<M>, Diagnostic) }
 public struct Expr { a: u64 }
 public struct Item { a: u64 }
+
+@macro_helper
+public func refusal(message: *str) -> Diagnostic {
+    Diagnostic { handle: diag_new(0, 0, message) }
+}
+
+@macro_helper
+public func warning(message: *str) -> Diagnostic {
+    Diagnostic { handle: diag_new(1, 0, message) }
+}
 ";
 
 /// The contract types an attribute fixture declares.
 const ATTRIBUTE_TYPES: &str = "\
+use std::supermacro::raw::diag_new;
 public struct Expansion<M> { stream: usize }
-public enum Outcome<M> { Ok(Expansion<M>), Failed(*str), Partial(Expansion<M>, *str) }
+public struct Diagnostic { handle: usize }
+public enum Outcome<M> { Ok(Expansion<M>), Failed(Diagnostic), Partial(Expansion<M>, Diagnostic) }
 public struct Items { a: u64 }
 public struct AttributeInput { a: u64 }
+
+@macro_helper
+public func refusal(message: *str) -> Diagnostic {
+    Diagnostic { handle: diag_new(0, 0, message) }
+}
 ";
 
 /// Returns a bang fixture: the contract types, then `body`.
@@ -373,7 +392,7 @@ fn the_pair_maps_to_the_innermost_shape() {
 func recur(input: Invocation) -> Outcome<Expr> {
     let _ = input;
     let _ = recur!(1);
-    Outcome::Failed(\"unreachable\")
+    Outcome::Failed(refusal(\"unreachable\"))
 }
 
 func main() -> i32 { recur!(1) as i32 }
@@ -390,7 +409,7 @@ func main() -> i32 { recur!(1) as i32 }
         "\
 public func helper() -> Outcome<Expr> {
     let _ = recur!(1);
-    Outcome::Failed(\"unreachable\")
+    Outcome::Failed(refusal(\"unreachable\"))
 }
 
 @supermacro
@@ -500,7 +519,7 @@ fn a_failed_outcome_expands_to_unit() {
 @supermacro
 func refuses(input: Invocation) -> Outcome<Expr> {
     let _ = input;
-    Outcome::Failed(\"no\")
+    Outcome::Failed(refusal(\"no\"))
 }
 
 public func main() {
@@ -508,13 +527,18 @@ public func main() {
 }
 ",
     );
-    let output = reject(
-        "supermacro-failed-unit",
-        &source,
-        "E2301",
-        "`refuses` refused the invocation: no",
-    );
+    let file = SourceFile::new("supermacro-failed-unit", &source);
+    let output = file.check();
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a refused invocation fails the build: {stderr}"
+    );
+    assert!(
+        stderr.contains("error: no"),
+        "the macro's diagnostic is the report: {stderr}"
+    );
     assert!(
         !stderr.contains("E3001"),
         "the error expression stands for the failed expansion: {stderr}"
@@ -522,25 +546,30 @@ public func main() {
 }
 
 #[test]
-fn a_refused_invocation_is_e2301() {
+fn a_refused_invocation_reports_the_macro_diagnostic() {
     let source = bang(
         "\
 @supermacro
 func refuses(input: Invocation) -> Outcome<Expr> {
     let _ = input;
-    Outcome::Failed(\"expected a literal\")
+    Outcome::Failed(refusal(\"expected a literal\"))
 }
 
 public func main() -> i32 { refuses!(x) as i32 }
 ",
     );
-    let output = reject(
-        "supermacro-refused",
-        &source,
-        "E2301",
-        "`refuses` refused the invocation: expected a literal",
-    );
+    let file = SourceFile::new("supermacro-refused", &source);
+    let output = file.check();
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "the refusal fails the build");
+    assert!(
+        stderr.contains("error: expected a literal"),
+        "the refusal is reported with the macro's own message: {stderr}"
+    );
+    assert!(
+        !stderr.contains("error[E"),
+        "a macro-authored diagnostic carries no compiler code: {stderr}"
+    );
     assert!(
         !stderr.contains("E2330"),
         "the refusal is the report, not a parse error of the empty expansion: {stderr}"
@@ -609,7 +638,7 @@ func outer(input: Invocation) -> Outcome<Expr> {
     if marker == 1 {
         Outcome::Ok(Expansion { stream: token_lex(\"7 + 2\") })
     } else {
-        Outcome::Failed(\"unexpected marker\")
+        Outcome::Failed(refusal(\"unexpected marker\"))
     }
 }
 
@@ -670,7 +699,7 @@ func counted(input: Invocation) -> Outcome<Expr> {
     if total == 10 {
         Outcome::Ok(Expansion { stream: input.tokens().handle() })
     } else {
-        Outcome::Failed(\"the helpers did not run\")
+        Outcome::Failed(refusal(\"the helpers did not run\"))
     }
 }
 
@@ -709,7 +738,7 @@ func counted(input: Invocation) -> Outcome<Expr> {
     if total == 7 {
         Outcome::Ok(Expansion { stream: input.tokens().handle() })
     } else {
-        Outcome::Failed(\"the method did not run\")
+        Outcome::Failed(refusal(\"the method did not run\"))
     }
 }
 
@@ -727,7 +756,7 @@ fn a_partial_expansion_reports_a_warning() {
 @supermacro
 func partly(input: Invocation) -> Outcome<Expr> {
     let _ = input;
-    Outcome::Partial(Expansion { stream: token_lex(\"5\") }, \"a rough expansion\")
+    Outcome::Partial(Expansion { stream: token_lex(\"5\") }, warning(\"a rough expansion\"))
 }
 
 public func main() -> i32 { partly!() as i32 }
@@ -741,7 +770,7 @@ public func main() -> i32 { partly!() as i32 }
         "a partial expansion still expands: {stderr}"
     );
     assert!(
-        stderr.contains("warning: `partly`: a rough expansion"),
-        "the macro's message is reported: {stderr}"
+        stderr.contains("warning: a rough expansion"),
+        "the macro's diagnostic is reported: {stderr}"
     );
 }

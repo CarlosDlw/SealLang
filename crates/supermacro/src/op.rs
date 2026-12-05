@@ -29,6 +29,8 @@ pub enum ArgKind {
     Span,
     /// A handle to a cursor.
     Cursor,
+    /// A handle to a diagnostic.
+    Diagnostic,
 }
 
 impl ArgKind {
@@ -42,6 +44,7 @@ impl ArgKind {
             Self::Token => "Token",
             Self::Span => "Span",
             Self::Cursor => "Cursor",
+            Self::Diagnostic => "Diagnostic",
         }
     }
 }
@@ -168,6 +171,52 @@ pub const OPERATIONS: &[OpSpec] = &[
         args: &[ArgKind::Cursor],
         ret: ArgKind::Stream,
         capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "diag.emit",
+        args: &[ArgKind::Diagnostic],
+        ret: ArgKind::Usize,
+        capability: Capability::Diag,
+    },
+    OpSpec {
+        name: "diag.help",
+        args: &[ArgKind::Diagnostic, ArgKind::Text],
+        ret: ArgKind::Diagnostic,
+        capability: Capability::Diag,
+    },
+    OpSpec {
+        name: "diag.label",
+        args: &[
+            ArgKind::Diagnostic,
+            ArgKind::Usize,
+            ArgKind::Text,
+            ArgKind::Bool,
+        ],
+        ret: ArgKind::Diagnostic,
+        capability: Capability::Diag,
+    },
+    OpSpec {
+        name: "diag.new",
+        args: &[ArgKind::Usize, ArgKind::Usize, ArgKind::Text],
+        ret: ArgKind::Diagnostic,
+        capability: Capability::Diag,
+    },
+    OpSpec {
+        name: "diag.note",
+        args: &[ArgKind::Diagnostic, ArgKind::Text],
+        ret: ArgKind::Diagnostic,
+        capability: Capability::Diag,
+    },
+    OpSpec {
+        name: "diag.suggest",
+        args: &[
+            ArgKind::Diagnostic,
+            ArgKind::Usize,
+            ArgKind::Text,
+            ArgKind::Usize,
+        ],
+        ret: ArgKind::Diagnostic,
+        capability: Capability::Diag,
     },
     OpSpec {
         name: "parse.cursor",
