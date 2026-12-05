@@ -34,6 +34,14 @@ pub(crate) struct RawNode {
     pub(crate) detail: Option<Symbol>,
     /// The token range the node covers.
     pub(crate) range: seal_ast::TokenRange,
+    /// The token holding the declaration's or member's name.
+    pub(crate) name: Option<seal_ast::TokenRange>,
+    /// The written visibility, when the source wrote one.
+    pub(crate) visibility: Option<u8>,
+    /// The payload shape of a variant: `0` unit, `1` tuple, `2` named.
+    pub(crate) shape: Option<u8>,
+    /// The token range of an attribute's argument list.
+    pub(crate) arguments: Option<seal_ast::TokenRange>,
 }
 
 /// Walks a fragment and returns its nodes in discovery order.
@@ -84,6 +92,18 @@ impl Collector<'_> {
             FragmentRoot::Attr(attribute) => self.walk_attribute(attribute, 0),
             FragmentRoot::Path(path) => {
                 self.push(None, NodeKind::Path, None, path.span, false);
+                self.push(None, NodeKind::Path, None, path.root_span, false);
+                self.annotate(Some(path.root_span), None, None, None);
+                if let Some(args) = &path.args {
+                    self.walk_generic_args(args);
+                }
+                for segment in &path.segments {
+                    self.push(None, NodeKind::Path, None, segment.name_span, false);
+                    self.annotate(Some(segment.name_span), None, None, None);
+                    if let Some(args) = &segment.args {
+                        self.walk_generic_args(args);
+                    }
+                }
             }
             // A name, literal, visibility, or token tree has no arena node and
             // therefore no children.
@@ -118,7 +138,37 @@ impl Collector<'_> {
             kind,
             detail,
             range,
+            name: None,
+            visibility: None,
+            shape: None,
+            arguments: None,
         });
+    }
+
+    /// Returns the token range of an embedded span, when it covers tokens.
+    fn range_of(&self, span: seal_span::Span) -> Option<seal_ast::TokenRange> {
+        let lo = span.lo().to_u32();
+        let hi = span.hi().to_u32().min(self.tokens.len() as u32);
+        (hi > lo).then(|| seal_ast::TokenRange::new(lo, hi))
+    }
+
+    /// Records the name, visibility, shape, and arguments of the last node.
+    fn annotate(
+        &mut self,
+        name: Option<seal_span::Span>,
+        visibility: Option<u8>,
+        shape: Option<u8>,
+        arguments: Option<seal_span::Span>,
+    ) {
+        let name = name.and_then(|span| self.range_of(span));
+        let arguments = arguments.and_then(|span| self.range_of(span));
+        let Some(node) = self.nodes.last_mut() else {
+            return;
+        };
+        node.name = name;
+        node.visibility = visibility;
+        node.shape = shape;
+        node.arguments = arguments;
     }
 
     fn detail(&self, text: &'static str) -> Option<Symbol> {
@@ -127,6 +177,8 @@ impl Collector<'_> {
 
     fn walk_attribute(&mut self, attribute: &Attribute, _depth: u32) {
         self.push(None, NodeKind::Attribute, None, attribute.span, false);
+        let args = attribute.args.as_ref().map(|args| args.span);
+        self.annotate(Some(attribute.name_span), None, None, args);
     }
 
     fn walk_item(&mut self, id: ItemId) {
@@ -138,6 +190,12 @@ impl Collector<'_> {
             None,
             item.span,
             true,
+        );
+        self.annotate(
+            item_name(&item.kind),
+            visibility_code(item.modifiers),
+            None,
+            None,
         );
         for attribute in &item.attributes {
             self.walk_attribute(attribute, 0);
@@ -307,6 +365,7 @@ impl Collector<'_> {
             param.span,
             false,
         );
+        self.annotate(Some(param.name_span), None, None, None);
         for bound in &param.bounds {
             self.walk_bound(*bound);
         }
@@ -341,6 +400,7 @@ impl Collector<'_> {
     }
 
     fn walk_trait_path(&mut self, path: &TraitPath) {
+        self.push(None, NodeKind::TraitRef, None, path.span, false);
         if let Some(args) = &path.args {
             self.walk_generic_args(args);
         }
@@ -364,6 +424,7 @@ impl Collector<'_> {
             param.span,
             false,
         );
+        self.annotate(Some(param.name_span), None, None, None);
         self.walk_type(param.ty);
     }
 
@@ -375,6 +436,16 @@ impl Collector<'_> {
             None,
             field.span,
             true,
+        );
+        self.annotate(
+            Some(field.name_span),
+            Some(match field.visibility {
+                seal_ast::Visibility::Private => 0,
+                seal_ast::Visibility::Internal => 1,
+                seal_ast::Visibility::Public => 2,
+            }),
+            None,
+            None,
         );
         for attribute in &field.attributes {
             self.walk_attribute(attribute, 0);
@@ -403,6 +474,12 @@ impl Collector<'_> {
             variant.span,
             true,
         );
+        let shape = match &variant.fields {
+            VariantFieldList::Unit => 0,
+            VariantFieldList::Tuple(_) => 1,
+            VariantFieldList::Named(_) => 2,
+        };
+        self.annotate(Some(variant.name_span), None, Some(shape), None);
         for attribute in &variant.attributes {
             self.walk_attribute(attribute, 0);
         }
@@ -501,6 +578,43 @@ impl Collector<'_> {
             StmtKind::Break | StmtKind::Continue | StmtKind::Error => {}
         }
     }
+}
+
+fn item_name(kind: &ItemKind) -> Option<seal_span::Span> {
+    match kind {
+        ItemKind::Func(declaration) => Some(declaration.name_span),
+        ItemKind::Const(declaration) => Some(declaration.name_span),
+        ItemKind::Static(declaration) => Some(declaration.name_span),
+        ItemKind::Struct(declaration) => Some(declaration.name_span),
+        ItemKind::Union(declaration) => Some(declaration.name_span),
+        ItemKind::OpaqueType(declaration) => Some(declaration.name_span),
+        ItemKind::TypeAlias(declaration) => Some(declaration.name_span),
+        ItemKind::Enum(declaration) => Some(declaration.name_span),
+        ItemKind::Trait(declaration) => Some(declaration.name_span),
+        ItemKind::TraitMethod(declaration) => Some(declaration.name_span),
+        ItemKind::AssocTypeDecl(declaration) => Some(declaration.name_span),
+        ItemKind::AssocConst(declaration) => Some(declaration.name_span),
+        ItemKind::ExternFunc(declaration) => Some(declaration.name_span),
+        ItemKind::ExternStatic(declaration) => Some(declaration.name_span),
+        ItemKind::Macro(declaration) => Some(declaration.name_span),
+        ItemKind::Module(_)
+        | ItemKind::Use(_)
+        | ItemKind::Impl(_)
+        | ItemKind::ExternBlock(_)
+        | ItemKind::MacroCall(_)
+        | ItemKind::Error => None,
+    }
+}
+
+fn visibility_code(modifiers: seal_ast::Modifiers) -> Option<u8> {
+    if !modifiers.has_visibility {
+        return None;
+    }
+    Some(match modifiers.visibility {
+        seal_ast::Visibility::Private => 0,
+        seal_ast::Visibility::Internal => 1,
+        seal_ast::Visibility::Public => 2,
+    })
 }
 
 fn item_kind(kind: &ItemKind) -> NodeKind {

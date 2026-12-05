@@ -58,6 +58,14 @@ pub struct NodeData {
     pub parent: Option<NodeId>,
     /// The node's children, in source order.
     pub children: Vec<NodeId>,
+    /// The token holding the declaration's or member's name.
+    pub name: Option<TokenRange>,
+    /// The written visibility: `0` private, `1` internal, `2` public.
+    pub visibility: Option<u8>,
+    /// A variant's payload shape: `0` unit, `1` tuple, `2` named.
+    pub shape: Option<u8>,
+    /// An attribute's argument list.
+    pub arguments: Option<TokenRange>,
 }
 
 impl NodeData {
@@ -167,6 +175,11 @@ impl Tree {
         self.tokens.get(lo..hi)
     }
 
+    /// Returns the tokens inside `range`.
+    pub fn tokens_of_range(&self, range: TokenRange) -> Option<&[Token]> {
+        self.tokens.get(range.lo() as usize..range.hi() as usize)
+    }
+
     /// Returns the recorded extents, keyed by AST node.
     pub fn extents(&self) -> &Extents {
         &self.extents
@@ -213,6 +226,10 @@ impl Tree {
                 span: span_of(tokens, node.range),
                 parent: None,
                 children: Vec::new(),
+                name: node.name,
+                visibility: node.visibility,
+                shape: node.shape,
+                arguments: node.arguments,
             })
             .collect();
 
@@ -266,6 +283,10 @@ impl Tree {
                 span,
                 parent: None,
                 children: Vec::new(),
+                name: None,
+                visibility: None,
+                shape: None,
+                arguments: None,
             }],
             roots: vec![NodeId::from_u32(0)],
             tokens: tokens.to_vec(),

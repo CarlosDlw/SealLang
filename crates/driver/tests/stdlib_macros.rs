@@ -397,6 +397,79 @@ func main() -> i32 {
     }
 
     #[test]
+    fn a_decl_from_tokens_is_infallible() {
+        // An expression is not a declaration, so the lossy entry point yields
+        // an unknown declaration instead of failing the expansion.
+        let source = "\
+use std::supermacro::{Decl, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func classify(input: Invocation) -> Outcome<Expr> {
+  let decl = Decl::from_tokens(quote_text(\"1 + 2\"));
+  if decl.is_known() {
+    Outcome::Ok(Expansion::of(quote_text(\"0\")))
+  } else {
+    Outcome::Ok(Expansion::of(quote_text(\"42\")))
+  }
+}
+
+func main() -> i32 {
+  classify!(1) as i32
+}
+";
+        assert_eq!(runs("supermacro-decl-unknown", source), 42);
+    }
+
+    #[test]
+    fn a_decl_round_trips_through_tokens() {
+        // `struct S { x: i32 }` is seven tokens; the view's tokens carry the
+        // same stream the declaration was parsed from.
+        let source = "\
+use std::supermacro::{Decl, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func round_trip(input: Invocation) -> Outcome<Expr> {
+  let decl = Decl::from_tokens(quote_text(\"struct S { x: i32 }\"));
+  let tokens = decl.to_tokens();
+  if token_len(tokens.handle()) == 7 {
+    Outcome::Ok(Expansion::of(quote_text(\"42\")))
+  } else {
+    Outcome::Ok(Expansion::of(quote_text(\"0\")))
+  }
+}
+
+func main() -> i32 {
+  round_trip!(1) as i32
+}
+";
+        assert_eq!(runs("supermacro-decl-round-trip", source), 42);
+    }
+
+    #[test]
+    fn a_decl_parse_of_two_items_is_unknown() {
+        // The lossy entry point does not accept two declarations, so the
+        // result is an error node inside an unknown declaration.
+        let source = "\
+use std::supermacro::{Decl, Expansion, Expr, Invocation, Outcome};
+
+@supermacro
+func two_items(input: Invocation) -> Outcome<Expr> {
+  let decl = Decl::from_tokens(quote_text(\"struct A {} struct B {}\"));
+  if decl.is_known() {
+    Outcome::Ok(Expansion::of(quote_text(\"0\")))
+  } else {
+    Outcome::Ok(Expansion::of(quote_text(\"42\")))
+  }
+}
+
+func main() -> i32 {
+  two_items!(1) as i32
+}
+";
+        assert_eq!(runs("supermacro-decl-two-items", source), 42);
+    }
+
+    #[test]
     fn a_macro_body_parses_with_the_compiler_grammar() {
         // `parse_expr` reaches the kernel through `Cursor::parse`; the helper
         // markers are what make the host call legal outside the definition's

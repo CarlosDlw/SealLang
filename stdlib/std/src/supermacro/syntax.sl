@@ -32,7 +32,29 @@ use supermacro::raw::syntax_span;
 use supermacro::raw::syntax_text;
 use supermacro::raw::syntax_tokens;
 use supermacro::raw::syntax_valid;
+use supermacro::raw::view_attribute_arguments;
+use supermacro::raw::view_attribute_name;
+use supermacro::raw::view_attributes;
+use supermacro::raw::view_body;
+use supermacro::raw::view_cast;
+use supermacro::raw::view_detail;
+use supermacro::raw::view_field_shape;
+use supermacro::raw::view_fields;
+use supermacro::raw::view_generics;
+use supermacro::raw::view_items;
+use supermacro::raw::view_name;
+use supermacro::raw::view_params;
+use supermacro::raw::view_path_segments;
+use supermacro::raw::view_return_type;
+use supermacro::raw::view_self_type;
+use supermacro::raw::view_target_type;
+use supermacro::raw::view_trait_path;
+use supermacro::raw::view_type_syntax;
+use supermacro::raw::view_value;
+use supermacro::raw::view_variants;
+use supermacro::raw::view_visibility;
 use supermacro::stream::TokenStream;
+use supermacro::token::Token;
 
 /// The stable tag of a node kind.
 ///
@@ -199,6 +221,136 @@ impl Node {
   @macro_helper
   public func error_message(self: *Node) -> *str {
     syntax_error_message((*self).handle)
+  }
+
+  /// Casts the node to the view named by `tag`.
+  ///
+  /// A node of another kind yields an invalid handle; `valid` reports it.
+  @macro_helper
+  public func cast(self: *Node, tag: usize) -> Node {
+    Node::from_handle(view_cast((*self).handle, tag))
+  }
+
+  /// Returns the token holding the declaration's or member's name.
+  @macro_helper
+  public func name(self: *Node) -> Token {
+    Token::from_handle(view_name((*self).handle))
+  }
+
+  /// Returns the written visibility: `0` private, `1` internal, `2` public.
+  ///
+  /// A declaration that wrote none reports `3`.
+  @macro_helper
+  public func visibility(self: *Node) -> usize {
+    view_visibility((*self).handle)
+  }
+
+  /// Returns the node's attributes, in source order.
+  @macro_helper
+  public func attributes(self: *Node) -> NodeList {
+    NodeList::from_handle(view_attributes((*self).handle))
+  }
+
+  /// Returns the node's generic parameter list, or an empty list.
+  @macro_helper
+  public func generics(self: *Node) -> NodeList {
+    NodeList::from_handle(view_generics((*self).handle))
+  }
+
+  /// Returns a struct's or union's fields, in declaration order.
+  @macro_helper
+  public func fields(self: *Node) -> NodeList {
+    NodeList::from_handle(view_fields((*self).handle))
+  }
+
+  /// Returns a variant's payload shape: `0` unit, `1` tuple, `2` named.
+  @macro_helper
+  public func field_shape(self: *Node) -> usize {
+    view_field_shape((*self).handle)
+  }
+
+  /// Returns an enum's variants, in declaration order.
+  @macro_helper
+  public func variants(self: *Node) -> NodeList {
+    NodeList::from_handle(view_variants((*self).handle))
+  }
+
+  /// Returns a function's parameters, in declaration order.
+  @macro_helper
+  public func params(self: *Node) -> NodeList {
+    NodeList::from_handle(view_params((*self).handle))
+  }
+
+  /// Returns a function's declared return type, or an invalid handle.
+  @macro_helper
+  public func return_type(self: *Node) -> Node {
+    Node::from_handle(view_return_type((*self).handle))
+  }
+
+  /// Returns a function's body block, or an invalid handle.
+  @macro_helper
+  public func body(self: *Node) -> Node {
+    Node::from_handle(view_body((*self).handle))
+  }
+
+  /// Returns a trait's, impl's, or extern block's items, in source order.
+  @macro_helper
+  public func items(self: *Node) -> NodeList {
+    NodeList::from_handle(view_items((*self).handle))
+  }
+
+  /// Returns an impl's self type.
+  @macro_helper
+  public func self_type(self: *Node) -> Node {
+    Node::from_handle(view_self_type((*self).handle))
+  }
+
+  /// Returns an impl's trait path as a stream, or an empty stream.
+  @macro_helper
+  public func trait_path(self: *Node) -> TokenStream {
+    TokenStream::from_handle(view_trait_path((*self).handle))
+  }
+
+  /// Returns a type alias's target type.
+  @macro_helper
+  public func target_type(self: *Node) -> Node {
+    Node::from_handle(view_target_type((*self).handle))
+  }
+
+  /// Returns a const's or static's value expression.
+  @macro_helper
+  public func value(self: *Node) -> Node {
+    Node::from_handle(view_value((*self).handle))
+  }
+
+  /// Returns a field's, parameter's, or const's type.
+  @macro_helper
+  public func type_syntax(self: *Node) -> Node {
+    Node::from_handle(view_type_syntax((*self).handle))
+  }
+
+  /// Returns an attribute's name token.
+  @macro_helper
+  public func attribute_name(self: *Node) -> Token {
+    Token::from_handle(view_attribute_name((*self).handle))
+  }
+
+  /// Returns an attribute's argument list as a stream, or an empty stream.
+  @macro_helper
+  public func attribute_arguments(self: *Node) -> TokenStream {
+    TokenStream::from_handle(view_attribute_arguments((*self).handle))
+  }
+
+  /// Returns a path's segments, in source order.
+  @macro_helper
+  public func path_segments(self: *Node) -> NodeList {
+    NodeList::from_handle(view_path_segments((*self).handle))
+  }
+
+  /// Returns the finer kind of an expression, type, or pattern node.
+  @macro_helper
+  public func view_detail(self: *Node) -> *str {
+    view_detail((*self).handle)
   }
 }
 

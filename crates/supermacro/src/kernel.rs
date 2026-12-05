@@ -19,7 +19,7 @@ use seal_lexer::{NumericBase, NumericSuffix, Token, TokenKind, Trivia, TriviaKin
 use seal_parser::FragmentKind;
 use seal_span::{FileId, FileName, SourceMap, Span};
 use seal_symbol::{Interner, SyntaxContextId};
-use seal_syntax::{NodeId, Tree};
+use seal_syntax::{NodeId, NodeKind, Tree};
 
 use crate::capability::Grants;
 use crate::cursor::CursorState;
@@ -337,6 +337,62 @@ impl<'a> Kernel<'a> {
     /// Adds one syntax node handle over a shared tree.
     fn push_syntax(&mut self, state: SyntaxState) -> HostValue {
         HostValue::Usize(self.syntaxes.insert(state).to_word())
+    }
+
+    /// Adds a syntax list over a shared tree.
+    fn push_syntax_list(&mut self, tree: Arc<Tree>, nodes: Vec<NodeId>) -> HostValue {
+        let list: Vec<SyntaxState> = nodes
+            .into_iter()
+            .map(|node| SyntaxState {
+                tree: Arc::clone(&tree),
+                node,
+            })
+            .collect();
+        HostValue::Usize(self.syntax_lists.insert(list).to_word())
+    }
+
+    /// Resolves a syntax argument whose node is one of `allowed`.
+    fn view(
+        &self,
+        op: &'static str,
+        value: &HostValue,
+        allowed: &[NodeKind],
+    ) -> Result<SyntaxState, HostError> {
+        let state = self.syntax(op, value)?;
+        let kind = state.tree.kind(state.node).ok_or(HostError::Invalid {
+            op,
+            detail: "a syntax handle for a node that does not exist",
+        })?;
+        if allowed.contains(&kind) {
+            Ok(state)
+        } else {
+            Err(HostError::Invalid {
+                op,
+                detail: "a node of another kind",
+            })
+        }
+    }
+
+    /// Returns the direct children of `state` with `kind`.
+    fn view_children(&self, state: &SyntaxState, kind: NodeKind) -> Vec<NodeId> {
+        state
+            .tree
+            .children(state.node)
+            .iter()
+            .copied()
+            .filter(|id| state.tree.kind(*id) == Some(kind))
+            .collect()
+    }
+
+    /// Returns the first direct child of `state` with `kind`, or an invalid handle.
+    fn view_child(&mut self, state: &SyntaxState, kind: NodeKind) -> HostValue {
+        match self.view_children(state, kind).first() {
+            Some(node) => self.push_syntax(SyntaxState {
+                tree: Arc::clone(&state.tree),
+                node: *node,
+            }),
+            None => HostValue::Usize(0),
+        }
     }
 
     /// Resolves a syntax argument, checking the kind and the node.
@@ -1112,6 +1168,253 @@ impl<'a> Kernel<'a> {
                         .is_ok_and(|state| state.tree.node(state.node).is_some());
                 Ok(HostValue::Bool(valid))
             }
+            "view.cast" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let tag = self.integer(spec.name, &args[1])?;
+                let node = state.tree.node(state.node).ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a syntax handle for a node that does not exist",
+                })?;
+                if view_matches(tag, node.kind) {
+                    Ok(self.push_syntax(state))
+                } else {
+                    Ok(HostValue::Usize(0))
+                }
+            }
+            "view.name" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[
+                        NodeKind::Struct,
+                        NodeKind::Enum,
+                        NodeKind::Union,
+                        NodeKind::Func,
+                        NodeKind::Trait,
+                        NodeKind::TraitMethod,
+                        NodeKind::Const,
+                        NodeKind::Static,
+                        NodeKind::TypeAlias,
+                        NodeKind::OpaqueType,
+                        NodeKind::AssocType,
+                        NodeKind::AssocConst,
+                        NodeKind::ExternFunc,
+                        NodeKind::ExternStatic,
+                        NodeKind::MacroDef,
+                        NodeKind::Field,
+                        NodeKind::TupleField,
+                        NodeKind::Variant,
+                        NodeKind::Param,
+                        NodeKind::GenericParam,
+                        NodeKind::Attribute,
+                        NodeKind::Path,
+                    ],
+                )?;
+                let name = state
+                    .tree
+                    .node(state.node)
+                    .and_then(|node| node.name)
+                    .and_then(|range| state.tree.tokens_of_range(range));
+                let Some(token) = name.and_then(|tokens| tokens.first().copied()) else {
+                    return Ok(HostValue::Usize(0));
+                };
+                self.stats.tokens += 1;
+                let handle = self.tokens.insert(HostToken::plain(token));
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "view.visibility" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let visibility = state
+                    .tree
+                    .node(state.node)
+                    .and_then(|node| node.visibility)
+                    .unwrap_or(3);
+                Ok(HostValue::Usize(u64::from(visibility)))
+            }
+            "view.attributes" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let nodes = state
+                    .tree
+                    .children(state.node)
+                    .iter()
+                    .copied()
+                    .filter(|id| state.tree.kind(*id) == Some(NodeKind::Attribute))
+                    .collect();
+                Ok(self.push_syntax_list(state.tree.clone(), nodes))
+            }
+            "view.generics" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let nodes = state
+                    .tree
+                    .children(state.node)
+                    .iter()
+                    .copied()
+                    .filter(|id| state.tree.kind(*id) == Some(NodeKind::Generics))
+                    .collect();
+                Ok(self.push_syntax_list(state.tree.clone(), nodes))
+            }
+            "view.fields" => {
+                let state = self.view(spec.name, &args[0], &[NodeKind::Struct, NodeKind::Union])?;
+                let nodes = self.view_children(&state, NodeKind::Field);
+                Ok(self.push_syntax_list(state.tree.clone(), nodes))
+            }
+            "view.variants" => {
+                let state = self.view(spec.name, &args[0], &[NodeKind::Enum])?;
+                let nodes = self.view_children(&state, NodeKind::Variant);
+                Ok(self.push_syntax_list(state.tree.clone(), nodes))
+            }
+            "view.params" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[NodeKind::Func, NodeKind::TraitMethod, NodeKind::ExternFunc],
+                )?;
+                let nodes = self.view_children(&state, NodeKind::Param);
+                Ok(self.push_syntax_list(state.tree.clone(), nodes))
+            }
+            "view.field_shape" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[NodeKind::Struct, NodeKind::Union, NodeKind::Variant],
+                )?;
+                let shape = state
+                    .tree
+                    .node(state.node)
+                    .and_then(|node| node.shape)
+                    .unwrap_or(2);
+                Ok(HostValue::Usize(u64::from(shape)))
+            }
+            "view.return_type" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[NodeKind::Func, NodeKind::TraitMethod, NodeKind::ExternFunc],
+                )?;
+                Ok(self.view_child(&state, NodeKind::Type))
+            }
+            "view.type_syntax" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[
+                        NodeKind::Field,
+                        NodeKind::Param,
+                        NodeKind::Const,
+                        NodeKind::Static,
+                        NodeKind::AssocConst,
+                    ],
+                )?;
+                Ok(self.view_child(&state, NodeKind::Type))
+            }
+            "view.body" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[NodeKind::Func, NodeKind::TraitMethod, NodeKind::ExternFunc],
+                )?;
+                Ok(self.view_child(&state, NodeKind::Block))
+            }
+            "view.items" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[
+                        NodeKind::Trait,
+                        NodeKind::Impl,
+                        NodeKind::ExternBlock,
+                        NodeKind::Module,
+                    ],
+                )?;
+                let nodes = state
+                    .tree
+                    .children(state.node)
+                    .iter()
+                    .copied()
+                    .filter(|id| state.tree.kind(*id).is_some_and(NodeKind::is_declaration))
+                    .collect();
+                Ok(self.push_syntax_list(state.tree.clone(), nodes))
+            }
+            "view.self_type" => {
+                let state = self.view(spec.name, &args[0], &[NodeKind::Impl])?;
+                Ok(self.view_child(&state, NodeKind::Type))
+            }
+            "view.trait_path" => {
+                let state = self.view(spec.name, &args[0], &[NodeKind::Impl])?;
+                let path = state
+                    .tree
+                    .children(state.node)
+                    .iter()
+                    .copied()
+                    .find(|id| state.tree.kind(*id) == Some(NodeKind::TraitRef));
+                let tokens = path
+                    .and_then(|node| state.tree.tokens_of(node))
+                    .map(|tokens| {
+                        tokens
+                            .iter()
+                            .map(|token| HostToken::plain(*token))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(self.push_stream(tokens))
+            }
+            "view.target_type" => {
+                let state = self.view(spec.name, &args[0], &[NodeKind::TypeAlias])?;
+                Ok(self.view_child(&state, NodeKind::Type))
+            }
+            "view.value" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[NodeKind::Const, NodeKind::Static, NodeKind::AssocConst],
+                )?;
+                Ok(self.view_child(&state, NodeKind::Expr))
+            }
+            "view.attribute_name" => {
+                let state = self.view(spec.name, &args[0], &[NodeKind::Attribute])?;
+                let name = state
+                    .tree
+                    .node(state.node)
+                    .and_then(|node| node.name)
+                    .and_then(|range| state.tree.tokens_of_range(range));
+                let Some(token) = name.and_then(|tokens| tokens.first().copied()) else {
+                    return Ok(HostValue::Usize(0));
+                };
+                self.stats.tokens += 1;
+                let handle = self.tokens.insert(HostToken::plain(token));
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "view.attribute_arguments" => {
+                let state = self.view(spec.name, &args[0], &[NodeKind::Attribute])?;
+                let tokens = state
+                    .tree
+                    .node(state.node)
+                    .and_then(|node| node.arguments)
+                    .and_then(|range| state.tree.tokens_of_range(range))
+                    .map(|tokens| {
+                        tokens
+                            .iter()
+                            .map(|token| HostToken::plain(*token))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(self.push_stream(tokens))
+            }
+            "view.path_segments" => {
+                let state = self.view(spec.name, &args[0], &[NodeKind::Path])?;
+                let nodes = self.view_children(&state, NodeKind::Path);
+                Ok(self.push_syntax_list(state.tree.clone(), nodes))
+            }
+            "view.detail" => {
+                let state = self.syntax(spec.name, &args[0])?;
+                let detail = state
+                    .tree
+                    .detail(state.node)
+                    .map_or_else(String::new, |detail| {
+                        self.interner.resolve(detail).to_owned()
+                    });
+                Ok(HostValue::Text(detail))
+            }
             "parse.cursor" => {
                 let kind = parse_kind(self.integer(spec.name, &args[1])?)?;
                 let (remaining, start) = {
@@ -1826,6 +2129,40 @@ impl<'a> Kernel<'a> {
             op,
             detail: "a value that is not an integer",
         })
+    }
+}
+
+/// Returns whether a node kind matches a stable view tag.
+///
+/// The tags are part of the host contract: `1` struct through `23` declaration.
+/// An unknown tag matches nothing, so a cast with it yields an invalid handle
+/// instead of a panic or a node of an unrelated kind.
+fn view_matches(tag: u64, kind: NodeKind) -> bool {
+    match tag {
+        1 => kind == NodeKind::Struct,
+        2 => kind == NodeKind::Enum,
+        3 => kind == NodeKind::Union,
+        4 => kind == NodeKind::Func,
+        5 => kind == NodeKind::Trait,
+        6 => kind == NodeKind::Impl,
+        7 => kind == NodeKind::Const,
+        8 => kind == NodeKind::Static,
+        9 => kind == NodeKind::TypeAlias,
+        10 => kind == NodeKind::Use,
+        11 => kind == NodeKind::Field,
+        12 => kind == NodeKind::Variant,
+        13 => kind == NodeKind::Param,
+        14 => kind == NodeKind::GenericParam,
+        15 => kind == NodeKind::WhereClause,
+        16 => kind == NodeKind::Attribute,
+        17 => kind == NodeKind::Path,
+        18 => kind == NodeKind::Expr,
+        19 => kind == NodeKind::Type,
+        20 => kind == NodeKind::Pattern,
+        21 => kind == NodeKind::Block,
+        22 => kind == NodeKind::Stmt,
+        23 => kind.is_declaration(),
+        _ => false,
     }
 }
 

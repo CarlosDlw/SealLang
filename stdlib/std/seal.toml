@@ -37,4 +37,5 @@ expose = [
   "supermacro::path",
   "supermacro::input",
   "supermacro::syntax",
+  "supermacro::decl",
 ]

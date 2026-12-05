@@ -17,3 +17,4 @@ mod spans;
 mod support;
 mod syntax;
 mod tokens;
+mod views;

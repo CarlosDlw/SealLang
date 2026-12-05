@@ -420,3 +420,93 @@ public func syntax_error_span(node: usize) -> usize;
 /// Returns the parser's message from a lossy tree.
 @host("syntax.error_message")
 public func syntax_error_message(node: usize) -> *str;
+
+/// Casts a node to the view named by `tag`, or returns an invalid handle.
+///
+/// The tags are stable: `1` struct through `23` declaration. A node of another
+/// kind is not an error; the result is an invalid handle that `syntax_valid`
+/// reports as false.
+@host("view.cast")
+public func view_cast(node: usize, tag: usize) -> usize;
+
+/// Returns the token holding a declaration's or member's name.
+@host("view.name")
+public func view_name(node: usize) -> usize;
+
+/// Returns the written visibility: `0` private, `1` internal, `2` public.
+///
+/// A declaration that wrote no visibility reports `3`.
+@host("view.visibility")
+public func view_visibility(node: usize) -> usize;
+
+/// Returns the node's attributes, in source order.
+@host("view.attributes")
+public func view_attributes(node: usize) -> usize;
+
+/// Returns the node's generic parameter list, or an empty list.
+@host("view.generics")
+public func view_generics(node: usize) -> usize;
+
+/// Returns a struct's or union's fields, in declaration order.
+@host("view.fields")
+public func view_fields(node: usize) -> usize;
+
+/// Returns a variant's payload shape: `0` unit, `1` tuple, `2` named.
+@host("view.field_shape")
+public func view_field_shape(node: usize) -> usize;
+
+/// Returns an enum's variants, in declaration order.
+@host("view.variants")
+public func view_variants(node: usize) -> usize;
+
+/// Returns a function's parameters, in declaration order.
+@host("view.params")
+public func view_params(node: usize) -> usize;
+
+/// Returns a function's declared return type, or an invalid handle.
+@host("view.return_type")
+public func view_return_type(node: usize) -> usize;
+
+/// Returns a function's body block, or an invalid handle.
+@host("view.body")
+public func view_body(node: usize) -> usize;
+
+/// Returns a trait's, impl's, or extern block's items, in source order.
+@host("view.items")
+public func view_items(node: usize) -> usize;
+
+/// Returns an impl's self type.
+@host("view.self_type")
+public func view_self_type(node: usize) -> usize;
+
+/// Returns an impl's trait path as a stream, or an empty stream.
+@host("view.trait_path")
+public func view_trait_path(node: usize) -> usize;
+
+/// Returns a type alias's target type.
+@host("view.target_type")
+public func view_target_type(node: usize) -> usize;
+
+/// Returns a const's or static's value expression.
+@host("view.value")
+public func view_value(node: usize) -> usize;
+
+/// Returns a field's, parameter's, or const's type.
+@host("view.type_syntax")
+public func view_type_syntax(node: usize) -> usize;
+
+/// Returns an attribute's name token.
+@host("view.attribute_name")
+public func view_attribute_name(node: usize) -> usize;
+
+/// Returns an attribute's argument list as a stream, or an empty stream.
+@host("view.attribute_arguments")
+public func view_attribute_arguments(node: usize) -> usize;
+
+/// Returns a path's segments, in source order.
+@host("view.path_segments")
+public func view_path_segments(node: usize) -> usize;
+
+/// Returns the finer kind of an expression, type, or pattern node.
+@host("view.detail")
+public func view_detail(node: usize) -> *str;
