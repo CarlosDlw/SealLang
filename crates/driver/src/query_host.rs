@@ -13,7 +13,7 @@
 use std::rc::Rc;
 
 use seal_def::{DefId, DefKind, Visibility};
-use seal_hir::{Hir, TypeQueries, TypeQueryError, TypeQueryKind};
+use seal_hir::{ConstValue as HirConstValue, Hir, TypeQueries, TypeQueryError, TypeQueryKind};
 use seal_layout::{LayoutCtxt, LayoutError};
 use seal_lexer::Token;
 use seal_span::{SourceMap, Span};
@@ -616,6 +616,42 @@ impl Queries for TypeHost<'_> {
             Err(error) => return QueryOutcome::Error(error),
         };
         QueryOutcome::Bool(self.hir.ty_ctxt().is_sized(ty))
+    }
+
+    fn const_value(&mut self, def: u64) -> QueryOutcome {
+        let def = match self.def_of(def) {
+            Ok(def) => def,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        match self.queries.const_value(def) {
+            Ok(HirConstValue::Unit) => QueryOutcome::Const(seal_supermacro::ConstValue::Unit),
+            Ok(HirConstValue::Bool(value)) => {
+                QueryOutcome::Const(seal_supermacro::ConstValue::Bool(value))
+            }
+            Ok(HirConstValue::Char(value)) => {
+                QueryOutcome::Const(seal_supermacro::ConstValue::Char(value))
+            }
+            Ok(HirConstValue::Int(value)) => {
+                QueryOutcome::Const(seal_supermacro::ConstValue::Int(value))
+            }
+            Ok(HirConstValue::Uint(value)) => {
+                QueryOutcome::Const(seal_supermacro::ConstValue::Uint(value))
+            }
+            Ok(HirConstValue::Float(value)) => {
+                QueryOutcome::Const(seal_supermacro::ConstValue::Float(value))
+            }
+            Ok(HirConstValue::Str(value)) => {
+                QueryOutcome::Const(seal_supermacro::ConstValue::Str(value))
+            }
+            Err(error) => QueryOutcome::Error(Self::refusal(error)),
+        }
+    }
+
+    fn expression_type(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
+        match self.queries.expression_type(tokens, span) {
+            Ok(ty) => QueryOutcome::Type(u64::from(ty.index())),
+            Err(error) => QueryOutcome::Error(Self::refusal(error)),
+        }
     }
 
     fn module_items(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {

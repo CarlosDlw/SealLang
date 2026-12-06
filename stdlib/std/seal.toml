@@ -39,5 +39,6 @@ expose = [
   "supermacro::syntax",
   "supermacro::decl",
   "supermacro::def",
+  "supermacro::constant",
   "supermacro::ty",
 ]

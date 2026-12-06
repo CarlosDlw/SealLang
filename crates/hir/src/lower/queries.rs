@@ -16,8 +16,8 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use seal_ast::{Ast, CaptureKind, PathFragment, TraitPath};
-use seal_def::{DefId, ModuleId};
+use seal_ast::{Ast, CaptureKind, Literal, PathFragment, TraitPath};
+use seal_def::{DefId, DefKind, ModuleId};
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_error_codes as codes;
 use seal_lexer::Token;
@@ -28,8 +28,9 @@ use seal_ty::TraitRef;
 use super::Lowering;
 use super::ValueRes;
 use super::ast_ref::AstRef;
+use crate::expr::ExprKind;
 use crate::module::Namespace;
-use crate::{TypeQueries, TypeQueryError, TypeQueryKind};
+use crate::{ConstValue, TypeQueries, TypeQueryError, TypeQueryKind};
 
 /// Collects the diagnostics one query emits.
 ///
@@ -322,6 +323,95 @@ impl TypeQueries for Lowering<'_> {
         definitions.sort_by_key(|def| def.index());
         definitions.dedup();
         Ok(definitions)
+    }
+
+    fn const_value(&mut self, def: DefId) -> Result<ConstValue, TypeQueryError> {
+        let kind = self.hir.definitions().kind(def);
+        if !matches!(kind, DefKind::Const | DefKind::AssocConst) {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::InvalidTarget,
+                format!(
+                    "`{}` is not a constant",
+                    self.interner.resolve(self.hir.definitions().name(def))
+                ),
+                self.hir.definitions().get(def).span,
+            ));
+        }
+        let Some(body) = self.hir.body_of(def) else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::PhaseUnavailable,
+                "the constant's initializer has not been lowered yet",
+                self.hir.definitions().get(def).span,
+            ));
+        };
+        let Some(tail) = body.block(body.root).tail else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::PhaseUnavailable,
+                "the constant's initializer is not a literal value",
+                self.hir.definitions().get(def).span,
+            ));
+        };
+        let ExprKind::Lit(literal) = &body.expr(tail).kind else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::PhaseUnavailable,
+                "the constant's initializer needs constant evaluation, which runs after expansion",
+                body.expr(tail).span,
+            ));
+        };
+        let value = match literal {
+            Literal::Int { value, .. } => ConstValue::Uint(*value),
+            Literal::Float { value, .. } => ConstValue::Float(*value),
+            Literal::Str(text) => ConstValue::Str(self.interner.resolve(*text).to_owned()),
+            Literal::CStr(text) => {
+                let mut value = self.interner.resolve(*text).to_owned();
+                value.push('\0');
+                ConstValue::Str(value)
+            }
+            Literal::Char(value) => ConstValue::Char(*value),
+            Literal::Bool(value) => ConstValue::Bool(*value),
+        };
+        Ok(value)
+    }
+
+    fn expression_type(
+        &mut self,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<seal_ty::TyId, TypeQueryError> {
+        let fragment = match try_parse_fragment(
+            FragmentKind::Capture(CaptureKind::Expr),
+            tokens,
+            StopSet::new(),
+            self.interner,
+        ) {
+            Ok(fragment) => fragment,
+            Err(error) => {
+                return Err(TypeQueryError::new(
+                    TypeQueryKind::NotAType,
+                    error.message,
+                    error.span,
+                ));
+            }
+        };
+        let FragmentRoot::Expr(_) = fragment.root else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotAType,
+                "the tokens do not form one expression",
+                span,
+            ));
+        };
+        if let Some(extra) = tokens.get(fragment.consumed) {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotAType,
+                "unexpected token after the expression",
+                extra.span,
+            ));
+        }
+        Err(TypeQueryError::new(
+            TypeQueryKind::PhaseUnavailable,
+            "an expression's type is inferred by type checking, which runs after expansion",
+            span,
+        ))
     }
 }
 

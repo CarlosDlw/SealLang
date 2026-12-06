@@ -30,7 +30,7 @@ use crate::error::HostError;
 use crate::handle::{Handle, HandleKind, HandleTable};
 use crate::op::{ArgKind, OpSpec, OpTable};
 use crate::origin::Origin;
-use crate::queries::{Queries, QueryOutcome};
+use crate::queries::{ConstValue, Queries, QueryOutcome};
 use crate::token::{GROUP_TAG, Group, HostToken};
 use crate::value::HostValue;
 
@@ -108,6 +108,8 @@ const QUERY_DEF_LIST: u64 = 17;
 const QUERY_BOOL: u64 = 18;
 /// The kind of a query answer that carries one source span.
 const QUERY_SPAN: u64 = 19;
+/// The kind of a query answer that carries a constant value.
+const QUERY_CONST: u64 = 20;
 
 /// One type the front end resolved, with where it was written.
 ///
@@ -177,6 +179,11 @@ pub struct Kernel<'a> {
     /// Each element is a live `Def` handle from `defs`, so a list and its
     /// elements are released together.
     def_lists: HandleTable<Vec<Handle>>,
+    /// The constant values those answers carried.
+    ///
+    /// A value is its own table because it has no front-end identity: a macro
+    /// can read it, but it cannot use it where a type or a definition belongs.
+    consts: HandleTable<ConstValue>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -241,6 +248,7 @@ impl<'a> Kernel<'a> {
             queries: HandleTable::new(HandleKind::Query),
             defs: HandleTable::new(HandleKind::Def),
             def_lists: HandleTable::new(HandleKind::DefList),
+            consts: HandleTable::new(HandleKind::Const),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -303,6 +311,7 @@ impl<'a> Kernel<'a> {
         self.queries.clear();
         self.defs.clear();
         self.def_lists.clear();
+        self.consts.clear();
         self.reported.clear();
         self.emitted.clear();
         self.origins.clear();
@@ -1885,6 +1894,91 @@ impl<'a> Kernel<'a> {
                 let outcome = self.queries_mut(spec.name)?.impls_of(&tokens, call_span);
                 Ok(self.push_query(spec.name, outcome, ctx, call_span))
             }
+            "query.expression_type" => {
+                let tokens: Vec<Token> = self
+                    .stream_tokens(args[0].clone())
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    })?
+                    .into_iter()
+                    .map(|(token, _origin)| token)
+                    .collect();
+                let ctx = tokens
+                    .first()
+                    .map_or(SyntaxContextId::ROOT, |token| token.ctx);
+                let outcome = self
+                    .queries_mut(spec.name)?
+                    .expression_type(&tokens, call_span);
+                Ok(self.push_query(spec.name, outcome, ctx, call_span))
+            }
+            "query.const_of" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.const_value(state.def);
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
+            }
+            "query.const_kind" => {
+                let value = self.const_value(spec.name, &args[0])?;
+                Ok(HostValue::Usize(value.tag()))
+            }
+            "query.const_bool" => match self.const_value(spec.name, &args[0])? {
+                ConstValue::Bool(value) => Ok(HostValue::Bool(*value)),
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a constant that is not a boolean",
+                }),
+            },
+            "query.const_char" => match self.const_value(spec.name, &args[0])? {
+                ConstValue::Char(value) => Ok(HostValue::Char(*value)),
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a constant that is not a character",
+                }),
+            },
+            "query.const_int" => match self.const_value(spec.name, &args[0])? {
+                ConstValue::Int(value) => Ok(HostValue::Int(*value)),
+                ConstValue::Uint(value) => {
+                    i128::try_from(*value)
+                        .map(HostValue::Int)
+                        .map_err(|_| HostError::Invalid {
+                            op: spec.name,
+                            detail: "an unsigned constant too wide for i128",
+                        })
+                }
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a constant that is not an integer",
+                }),
+            },
+            "query.const_uint" => match self.const_value(spec.name, &args[0])? {
+                ConstValue::Uint(value) => Ok(HostValue::UInt(*value)),
+                ConstValue::Int(value) => {
+                    u128::try_from(*value)
+                        .map(HostValue::UInt)
+                        .map_err(|_| HostError::Invalid {
+                            op: spec.name,
+                            detail: "a negative constant has no unsigned value",
+                        })
+                }
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a constant that is not an integer",
+                }),
+            },
+            "query.const_float_bits" => match self.const_value(spec.name, &args[0])? {
+                ConstValue::Float(value) => Ok(HostValue::UInt(u128::from(value.to_bits()))),
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a constant that is not a float",
+                }),
+            },
+            "query.const_text" => match self.const_value(spec.name, &args[0])? {
+                ConstValue::Str(value) => Ok(HostValue::Text(value.clone())),
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a constant that is not a string",
+                }),
+            },
             "query.def_visibility" => {
                 let state = self.def_state(spec.name, &args[0])?;
                 let visibility = self.queries_mut(spec.name)?.def_visibility(state.def);
@@ -2399,6 +2493,19 @@ impl<'a> Kernel<'a> {
                 answer.write_u32(span.lo().to_u32());
                 answer.write_u32(span.hi().to_u32());
             }
+            QueryOutcome::Const(value) => {
+                answer.write_u8(7);
+                answer.write_u64(value.tag());
+                match value {
+                    ConstValue::Bool(value) => answer.write_u8(u8::from(*value)),
+                    ConstValue::Char(value) => answer.write_u32(*value as u32),
+                    ConstValue::Int(value) => answer.write_u128(*value as u128),
+                    ConstValue::Uint(value) => answer.write_u128(*value),
+                    ConstValue::Float(value) => answer.write_u64(value.to_bits()),
+                    ConstValue::Str(value) => answer.write_str(value),
+                    ConstValue::Unit => {}
+                }
+            }
             QueryOutcome::Error(error) => {
                 answer.write_u8(6);
                 answer.write_u64(error.kind);
@@ -2479,6 +2586,17 @@ impl<'a> Kernel<'a> {
                     kind: QUERY_SPAN,
                     value: handle.to_word(),
                     extra: 0,
+                    message: String::new(),
+                    span,
+                }
+            }
+            QueryOutcome::Const(value) => {
+                let tag = value.tag();
+                let handle = self.consts.insert(value);
+                QueryState {
+                    kind: QUERY_CONST,
+                    value: handle.to_word(),
+                    extra: tag,
                     message: String::new(),
                     span,
                 }
@@ -2806,6 +2924,26 @@ impl<'a> Kernel<'a> {
     fn query_state(&self, op: &'static str, value: &HostValue) -> Result<&QueryState, HostError> {
         let handle = self.handle_of(op, value, HandleKind::Query)?;
         self.queries
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a constant answer to the value it carries.
+    fn const_value(&self, op: &'static str, value: &HostValue) -> Result<&ConstValue, HostError> {
+        let state = self.query_state(op, value)?;
+        if state.kind != QUERY_CONST {
+            return Err(HostError::Invalid {
+                op,
+                detail: "an answer that carries no constant value",
+            });
+        }
+        let Some(handle) = Handle::from_word(state.value) else {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a forged handle",
+            });
+        };
+        self.consts
             .get(handle)
             .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
     }

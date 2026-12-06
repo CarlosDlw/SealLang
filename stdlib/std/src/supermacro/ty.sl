@@ -22,12 +22,14 @@ use core::result::Result;
 use supermacro::def::Def;
 use supermacro::raw::query_align;
 use supermacro::raw::query_bool;
+use supermacro::raw::query_expression_type;
 use supermacro::raw::query_def;
 use supermacro::raw::query_implements;
 use supermacro::raw::query_kind;
 use supermacro::raw::query_message;
 use supermacro::raw::query_size;
 use supermacro::raw::query_span;
+use supermacro::raw::query_ty;
 use supermacro::raw::query_ty_def;
 use supermacro::raw::query_ty_layout;
 use supermacro::raw::query_ty_name;
@@ -153,6 +155,28 @@ impl Ty {
   @macro_helper
   public func is_sized(self: *Ty) -> Result<bool, QueryError> {
     bool_answer(query_type_is_sized((*self).handle))
+  }
+}
+
+/// Returns the inferred type of an expression, or the reason it is not
+/// available at this phase.
+///
+/// Type checking runs after the body containing the call is expanded, so a
+/// well-formed expression is a phase error today and a malformed one is a
+/// syntax error. The answer is never an inference guess.
+@macro_helper
+public func type_of(expression: TokenStream) -> Result<Ty, QueryError> {
+  ty_answer(query_expression_type(expression.handle()))
+}
+
+/// Reads one type answer, or the reason there is none.
+@macro_helper
+func ty_answer(answer: usize) -> Result<Ty, QueryError> {
+  let kind = query_kind(answer);
+  if kind == 0 {
+    Result::Ok(Ty::from_handle(query_ty(answer)))
+  } else {
+    Result::Err(QueryError::of(kind, query_message(answer), query_span(answer)))
   }
 }
 

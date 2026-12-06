@@ -28,7 +28,7 @@ pub struct QueryError {
 }
 
 /// What one query answered.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum QueryOutcome {
     /// The tokens resolve to a type, identified by its front-end word.
     Type(u64),
@@ -47,8 +47,49 @@ pub enum QueryOutcome {
     Bool(bool),
     /// The answer is one source span.
     Span(Span),
+    /// The answer is the value of a constant whose initializer the queried
+    /// phase has already lowered.
+    Const(ConstValue),
     /// The question has no answer.
     Error(QueryError),
+}
+
+/// One constant value a query answered.
+///
+/// The variants are the literals the current phase can read without running
+/// constant evaluation. A value that needs evaluation is a phase error, not a
+/// guess: the macro decides whether to report it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConstValue {
+    /// The unit value.
+    Unit,
+    /// A boolean.
+    Bool(bool),
+    /// A Unicode scalar value.
+    Char(char),
+    /// A signed integer, sign and magnitude in one word.
+    Int(i128),
+    /// An unsigned integer.
+    Uint(u128),
+    /// A floating-point value with its raw IEEE bits.
+    Float(f64),
+    /// A string, without its terminator.
+    Str(String),
+}
+
+impl ConstValue {
+    /// Returns the stable kind tag the boundary exposes.
+    pub const fn tag(&self) -> u64 {
+        match self {
+            Self::Unit => 0,
+            Self::Bool(_) => 1,
+            Self::Char(_) => 2,
+            Self::Int(_) => 3,
+            Self::Uint(_) => 4,
+            Self::Float(_) => 5,
+            Self::Str(_) => 6,
+        }
+    }
 }
 
 /// The type questions the kernel can dispatch.
@@ -162,4 +203,12 @@ pub trait Queries {
     /// Returns the declarations of the module `tokens` name, in declaration
     /// order. An empty stream names the invocation's module.
     fn module_items(&mut self, tokens: &[Token], span: Span) -> QueryOutcome;
+
+    /// Returns the value of the constant `def` names, or the reason the phase
+    /// cannot answer.
+    fn const_value(&mut self, def: u64) -> QueryOutcome;
+
+    /// Returns the inferred type of `tokens` as one expression, or the reason
+    /// the phase cannot answer.
+    fn expression_type(&mut self, tokens: &[Token], span: Span) -> QueryOutcome;
 }

@@ -1199,3 +1199,98 @@ func main() -> i32 {
     );
     assert_eq!(runs("defs-module-items-phase", &source), 42);
 }
+
+#[test]
+fn a_literal_constant_value_is_readable() {
+    let source = program(
+        r#"
+const ANSWER: i32 = 42;
+
+@supermacro
+func constant_score(input: Invocation) -> Outcome<Expr> {
+  let def = match Def::resolve(input.tokens()) {
+    Result::Ok(def) => def,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let value = match def.const_value() {
+    Result::Ok(value) => value,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  match value.as_int() {
+    Option::Some(number) => if number == 42 {
+      ok(Expansion::of(quote!(42)))
+    } else {
+      failed("the constant value is wrong")
+    },
+    Option::None => failed("the constant is not an integer"),
+  }
+}
+
+func main() -> i32 {
+  constant_score!(ANSWER)
+}
+"#,
+    );
+    assert_eq!(runs("defs-const-literal", &source), 42);
+}
+
+#[test]
+fn a_computed_constant_is_a_phase_error() {
+    let source = program(
+        r#"
+const COMPUTED: i32 = 40 + 2;
+
+@supermacro
+func computed_kind(input: Invocation) -> Outcome<Expr> {
+  let def = match Def::resolve(input.tokens()) {
+    Result::Ok(def) => def,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  match def.const_value() {
+    Result::Ok(_) => failed("a computed constant was answered without evaluation"),
+    Result::Err(error) => if error.kind() == 5 {
+      ok(Expansion::of(quote!(5)))
+    } else {
+      failed("the constant query failed with the wrong kind")
+    },
+  }
+}
+
+func main() -> i32 {
+  computed_kind!(COMPUTED)
+}
+"#,
+    );
+    assert_eq!(runs("defs-const-phase", &source), 5);
+}
+
+#[test]
+fn an_expression_type_is_a_phase_error() {
+    let source = program_with(
+        r#"
+@supermacro
+func expression_kind(input: Invocation) -> Outcome<Expr> {
+  match type_of(input.tokens()) {
+    Result::Ok(_) => failed("an expression type was answered before type checking"),
+    Result::Err(error) => if error.kind() == 5 {
+      ok(Expansion::of(quote!(5)))
+    } else {
+      failed("the expression query failed with the wrong kind")
+    },
+  }
+}
+
+func main() -> i32 {
+  expression_kind!(1 + 2)
+}
+"#,
+        "use std::supermacro::type_of;",
+    );
+    assert_eq!(runs("defs-expression-type-phase", &source), 5);
+}

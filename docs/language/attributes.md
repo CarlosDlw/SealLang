@@ -528,6 +528,19 @@ expansion's context. The item list is final only after item expansion settles,
 so a question asked while the item fixed point is running is a phase error (`5`)
 rather than a prefix.
 
+`Def::const_value()` returns a `Const` when the initializer is a literal value,
+which the phase has already lowered for every constant before it lowers a
+function body. The accessors are `kind()`, `as_bool()`, `as_char()`, `as_int()`,
+`as_uint()`, `as_float_bits()`, and `as_str()`; `kind()` is `0` unit, `1`
+boolean, `2` character, `3` signed, `4` unsigned, `5` float, and `6` string. An
+initializer that needs constant evaluation is a phase error (`5`), never an
+unevaluated tree presented as a value.
+
+`type_of(expression)` parses the stream as one expression and returns its
+inferred type. Type checking runs after the body containing the call has been
+expanded, so a well-formed expression is a phase error (`5`) at this phase; a
+malformed one is a syntax refusal. The answer is never an inference guess.
+
 The member questions each return a `Result` whose error is a `QueryError`:
 
 | Question | Answer |

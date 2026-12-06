@@ -160,6 +160,46 @@ pub trait TypeQueries {
     /// imports, because an import is a name in another module rather than an
     /// item of this one.
     fn module_items(&mut self, tokens: &[Token], span: Span) -> Result<Vec<DefId>, TypeQueryError>;
+
+    /// Returns the value of the constant `def` names, when its initializer is a
+    /// value the current phase has lowered.
+    ///
+    /// A constant initializer is lowered before any function body, so a literal
+    /// is available to a body query. An initializer that needs constant
+    /// evaluation has no value yet, and the answer is
+    /// [`TypeQueryKind::PhaseUnavailable`] instead of an unevaluated tree.
+    fn const_value(&mut self, def: DefId) -> Result<ConstValue, TypeQueryError>;
+
+    /// Returns the inferred type of `tokens` as one expression.
+    ///
+    /// Type checking runs after the body containing the call is expanded, so a
+    /// well-formed expression is always [`TypeQueryKind::PhaseUnavailable`] at
+    /// this phase. The tokens are still parsed, because malformed input is a
+    /// syntax refusal rather than a phase one.
+    fn expression_type(&mut self, tokens: &[Token], span: Span) -> Result<TyId, TypeQueryError>;
+}
+
+/// One constant value the front end can hand to a macro.
+///
+/// The variants are the values a literal initializer produces without constant
+/// evaluation. A computed initializer is a phase error, so no variant here can
+/// carry an unevaluated expression.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConstValue {
+    /// The unit value.
+    Unit,
+    /// A boolean.
+    Bool(bool),
+    /// A Unicode scalar value.
+    Char(char),
+    /// A signed integer.
+    Int(i128),
+    /// An unsigned integer.
+    Uint(u128),
+    /// A floating-point value.
+    Float(f64),
+    /// A string, without a terminator.
+    Str(String),
 }
 
 /// The opaque identity of one macro definition inside its unit.

@@ -24,6 +24,7 @@ module supermacro::prelude;
 
 public use supermacro::comment as comment;
 public use supermacro::cursor::Cursor;
+public use supermacro::constant::Const;
 public use supermacro::def::Def;
 public use supermacro::def::DefKind;
 public use supermacro::def::DefList;
@@ -68,6 +69,7 @@ public use supermacro::path::Path;
 public use supermacro::stream::TokenStream;
 public use supermacro::token::Token;
 public use supermacro::ty::QueryError;
+public use supermacro::ty::type_of;
 public use supermacro::raw::cursor_new;
 public use supermacro::raw::cursor_is_eof;
 public use supermacro::raw::cursor_peek;

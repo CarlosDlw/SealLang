@@ -26,6 +26,7 @@
 
 module supermacro;
 
+public use supermacro::constant::Const;
 public use supermacro::cursor::Cursor;
 public use supermacro::decl::AttributeBuilder;
 public use supermacro::decl::AttributeView;
@@ -121,3 +122,4 @@ public use supermacro::syntax::NodeList;
 public use supermacro::syntax::NodeView;
 public use supermacro::token::Token;
 public use supermacro::ty::QueryError;
+public use supermacro::ty::type_of;

@@ -18,7 +18,9 @@ module supermacro::def;
 
 use core::option::Option;
 use core::result::Result;
+use supermacro::constant::Const;
 use supermacro::decl::Visibility;
+use supermacro::raw::query_const_of;
 use supermacro::raw::query_def;
 use supermacro::raw::query_def_attribute_count;
 use supermacro::raw::query_def_declared_type;
@@ -251,6 +253,24 @@ impl Def {
   @macro_helper
   public func declared_type(self: *Def) -> Result<Ty, QueryError> {
     type_answer(query_def_declared_type((*self).handle))
+  }
+
+  /// Returns the value of a constant, or the reason it is not available yet.
+  ///
+  /// A literal initializer is readable in a body query because value bodies are
+  /// lowered before function bodies. An initializer that needs constant
+  /// evaluation is a phase error, so the macro never receives an unevaluated
+  /// tree as if it were a value. A definition that is not a constant is an
+  /// invalid target.
+  @macro_helper
+  public func const_value(self: *Def) -> Result<Const, QueryError> {
+    let answer = query_const_of((*self).handle);
+    let kind = query_kind(answer);
+    if kind == 20 {
+      Result::Ok(Const::from_handle(answer))
+    } else {
+      Result::Err(QueryError::of(kind, query_message(answer), query_span(answer)))
+    }
   }
 
 

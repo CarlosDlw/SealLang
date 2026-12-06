@@ -307,6 +307,47 @@ public func query_align(query: usize) -> usize;
 @host("query.bool")
 public func query_bool(query: usize) -> bool;
 
+/// Returns the value of a constant, or the reason there is no value at this
+/// phase.
+///
+/// A literal initializer is available to a body query because value bodies are
+/// lowered before function bodies. An initializer that needs constant
+/// evaluation is a phase error rather than an unevaluated tree.
+@host("query.const_of")
+public func query_const_of(def: usize) -> usize;
+
+/// Returns the stable kind tag of a constant value.
+///
+/// `0` unit, `1` boolean, `2` character, `3` signed integer, `4` unsigned
+/// integer, `5` float, `6` string.
+@host("query.const_kind")
+public func query_const_kind(value: usize) -> usize;
+
+/// Returns a boolean constant. Asking another kind is a boundary error.
+@host("query.const_bool")
+public func query_const_bool(value: usize) -> bool;
+
+/// Returns a character constant. Asking another kind is a boundary error.
+@host("query.const_char")
+public func query_const_char(value: usize) -> char;
+
+/// Returns a signed integer constant. An unsigned value that does not fit in
+/// `i128` is a boundary error.
+@host("query.const_int")
+public func query_const_int(value: usize) -> i128;
+
+/// Returns an unsigned integer constant. A negative value is a boundary error.
+@host("query.const_uint")
+public func query_const_uint(value: usize) -> u128;
+
+/// Returns a float constant's IEEE bit pattern, widened to `u128`.
+@host("query.const_float_bits")
+public func query_const_float_bits(value: usize) -> u128;
+
+/// Returns a string constant's contents, without its terminator.
+@host("query.const_text")
+public func query_const_text(value: usize) -> *str;
+
 /// Returns the definition a definition answer carries.
 ///
 /// The answer must be a definition answer. Asking a refusal for its definition
@@ -363,6 +404,15 @@ public func query_def_type(def: usize) -> usize;
 /// Returns the variants of an enum, in declaration order.
 @host("query.def_variants")
 public func query_def_variants(def: usize) -> usize;
+
+/// Returns the inferred type of an expression, or the reason it is not
+/// available at this phase.
+///
+/// Type checking runs after the body containing the call is expanded, so a
+/// well-formed expression is a phase error today. The tokens are still parsed,
+/// so malformed input is a syntax refusal.
+@host("query.expression_type")
+public func query_expression_type(expression: usize) -> usize;
 
 /// Returns whether a type implements the trait the tokens name.
 ///

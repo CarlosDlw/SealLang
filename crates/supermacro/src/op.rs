@@ -357,6 +357,54 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Query,
     },
     OpSpec {
+        name: "query.const_bool",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Bool,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.const_char",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Char,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.const_float_bits",
+        args: &[ArgKind::Query],
+        ret: ArgKind::UInt,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.const_int",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Int,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.const_kind",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Usize,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.const_of",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.const_text",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Text,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.const_uint",
+        args: &[ArgKind::Query],
+        ret: ArgKind::UInt,
+        capability: Capability::Query,
+    },
+    OpSpec {
         name: "query.def",
         args: &[ArgKind::Query],
         ret: ArgKind::Def,
@@ -462,6 +510,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         name: "query.def_visibility",
         args: &[ArgKind::Def],
         ret: ArgKind::Usize,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.expression_type",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Query,
         capability: Capability::Query,
     },
     OpSpec {
