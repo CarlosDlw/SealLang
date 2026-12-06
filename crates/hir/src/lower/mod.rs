@@ -17,6 +17,7 @@
 //! to lower one body at a time.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use seal_ast::{
     Ast, BlockId as AstBlockId, ExprId as AstExprId, ExprKind as AstExprKind, FieldDeclId,
@@ -169,6 +170,7 @@ mod params;
 mod paths;
 mod patterns;
 mod prelude;
+mod queries;
 mod quote;
 mod reexports;
 mod scope;
@@ -407,7 +409,19 @@ pub(crate) struct Lowering<'a> {
     pub(super) current_instance: PackageInstanceId,
     pub(super) dcx: &'a DiagCtxt,
     pub(super) interner: &'a Interner,
-    pub(super) hir: Hir,
+    /// The tree the pass is building.
+    ///
+    /// It is shared, not owned outright: an invocation lends the same tree to
+    /// the host so a query can answer from the live tables while the pass is
+    /// suspended. Nothing mutates the tree while a query is running except the
+    /// caches that are interior-mutable, so the sharing is unobservable.
+    pub(super) hir: Rc<Hir>,
+    /// The diagnostics a query asked for while the pass was suspended.
+    ///
+    /// A query is a question, not a report: its lowering runs against this
+    /// captured sink, so a name that does not resolve becomes an error value and
+    /// never a diagnostic. It is installed only for the duration of one query.
+    query_dcx: Option<DiagCtxt>,
     pub(super) imports: Vec<ImportTable>,
     used_imports: RefCell<Vec<FxHashSet<Symbol>>>,
     /// Imports a generated unit declared, one table per expansion context.
@@ -739,7 +753,8 @@ impl<'a> Lowering<'a> {
             current_instance: instance,
             dcx,
             interner,
-            hir,
+            hir: Rc::new(hir),
+            query_dcx: None,
             imports,
             marked_imports: FxHashMap::default(),
             generated_reexports: Vec::new(),
@@ -819,6 +834,16 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Returns the tree for a mutation.
+    ///
+    /// An invocation shares the tree with the host, so a mutation is legal only
+    /// while nothing else holds a handle to it. A query never reaches this
+    /// method: the type caches it can fill are interior-mutable, and the records
+    /// it would add are skipped in query mode.
+    pub(super) fn hir_mut(&mut self) -> &mut Hir {
+        Rc::get_mut(&mut self.hir).expect("the pass owns its HIR outside an invocation's query")
+    }
+
     /// Runs every pass that does not need a body, then hands the pass over to
     /// the body phase.
     ///
@@ -879,7 +904,8 @@ impl<'a> Lowering<'a> {
         // is a collector that already ran, and a body can only declare
         // block-scoped names. The pass keeps its accumulator because
         // `finish_imports` still resolves module names for deprecation warnings.
-        self.hir.install_module_scopes(self.module_scopes.clone());
+        let module_scopes = self.module_scopes.clone();
+        self.hir_mut().install_module_scopes(module_scopes);
         headers::PackageHeaders::new(self, requests)
     }
 
@@ -895,7 +921,8 @@ impl<'a> Lowering<'a> {
     }
 
     fn into_hir(self) -> Hir {
-        self.hir
+        Rc::try_unwrap(self.hir)
+            .unwrap_or_else(|_| panic!("an expansion borrowed the HIR after the pass finished"))
     }
 
     /// Returns the macro call a statement is, when it is a statement-position
@@ -1258,7 +1285,9 @@ impl<'a> Lowering<'a> {
     /// definition span alone is not enough here because the stored span of a
     /// function covers its declaration, while the body is a separate arena entry.
     pub(super) fn warn_deprecated(&self, definition: DefId, use_span: Span) {
-        if self.current_owner_is_deprecated() {
+        // A query is a question: the macro decides whether a deprecation is
+        // interesting, and a warning here would make an ignored answer noisy.
+        if self.query_dcx.is_some() || self.current_owner_is_deprecated() {
             return;
         }
         crate::warn_deprecated(&self.hir, self.dcx, self.interner, definition, use_span);
@@ -2383,7 +2412,8 @@ impl<'a> Lowering<'a> {
     fn finish_generated_reexports(&mut self) {
         let pending = std::mem::take(&mut self.generated_reexports);
         reexports::resolve_pending(&mut self.graph, pending, self.dcx, self.interner, true);
-        self.hir.refresh_exports(self.graph.exports.clone());
+        let exports = self.graph.exports.clone();
+        self.hir_mut().refresh_exports(exports);
     }
 
     /// Emits `unused_import` for every binding the file never resolved.
@@ -2501,11 +2531,8 @@ impl<'a> Lowering<'a> {
         span: Span,
         message: impl Into<String>,
     ) -> ErrorBuilder<'_> {
-        let builder = self
-            .dcx
-            .error(message)
-            .code(code.diag_code())
-            .primary(span, "");
+        let dcx = self.query_dcx.as_ref().unwrap_or(self.dcx);
+        let builder = dcx.error(message).code(code.diag_code()).primary(span, "");
         // A body error is inside the expansion that is running; a generated
         // declaration is read later, so its expansion is the unit it came from.
         match self.current_expansion().or_else(|| self.unit_expansion()) {
@@ -2684,11 +2711,11 @@ impl<'a> Lowering<'a> {
             .copied()
             .or_else(|| self.item_call_trace(self.current_unit))
             .map(seal_expand::TraceId::as_u32);
-        let definition = self.hir.define(data);
+        let definition = self.hir_mut().define(data);
         // A declaration of a unit an item call produced is generated, and every
         // tool that lists user code needs to know it.
         if self.files[self.current_unit].origin.is_some() {
-            self.hir.mark_generated(definition);
+            self.hir_mut().mark_generated(definition);
         }
         definition
     }
@@ -2734,7 +2761,7 @@ impl<'a> Lowering<'a> {
                 AttributeKind::Cfg(condition) => Some(condition),
                 _ => None,
             });
-        self.hir.insert_attributes(definition, attributes);
+        self.hir_mut().insert_attributes(definition, attributes);
         // A rejected macro contract leaves an ordinary function behind. The
         // record is by definition so collection and definition compilation can
         // ask one question: is this declaration a macro?
@@ -2757,20 +2784,25 @@ impl<'a> Lowering<'a> {
         } else {
             modifiers.visibility
         };
-        self.hir
+        self.hir_mut()
             .definitions_mut()
             .set_visibility(definition, crate::module::visibility_from(visibility));
-        self.hir.definitions_mut().set_bench(definition, is_bench);
-        self.hir
+        self.hir_mut()
+            .definitions_mut()
+            .set_bench(definition, is_bench);
+        self.hir_mut()
             .definitions_mut()
             .set_deprecated(definition, modifiers.deprecated.or(typed_deprecation));
-        self.hir
+        let docs = self.ast.item(item_id).docs;
+        self.hir_mut()
             .definitions_mut()
-            .set_doc_span(definition, self.ast.item(item_id).docs);
+            .set_doc_span(definition, docs);
         if let Some(condition) = typed_cfg.or(modifiers.cfg) {
             let text = crate::cfg::format(&self.ast, condition, self.interner);
             let symbol = self.interner.intern(&text);
-            self.hir.definitions_mut().set_cfg(definition, Some(symbol));
+            self.hir_mut()
+                .definitions_mut()
+                .set_cfg(definition, Some(symbol));
         }
         definition
     }
@@ -2782,7 +2814,7 @@ impl<'a> Lowering<'a> {
         data: DefData,
     ) -> DefId {
         let definition = self.define(data);
-        self.hir
+        self.hir_mut()
             .definitions_mut()
             .set_visibility(definition, crate::module::visibility_from(visibility));
         definition

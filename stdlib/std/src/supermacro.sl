@@ -115,3 +115,4 @@ public use supermacro::syntax::NodeKind;
 public use supermacro::syntax::NodeList;
 public use supermacro::syntax::NodeView;
 public use supermacro::token::Token;
+public use supermacro::ty::QueryError;

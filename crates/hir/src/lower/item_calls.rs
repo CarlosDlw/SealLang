@@ -239,17 +239,18 @@ impl Lowering<'_> {
                 return Outcome::Done;
             }
         };
-        let record = self.expander.traces().get(expansion.trace);
-        self.hir.push_expansion(crate::ExpansionRecord {
+        let trace = self.expander.traces().get(expansion.trace);
+        let interner = self.interner;
+        let record = crate::ExpansionRecord {
             definition,
             call_span: call.span,
             call_path: call.path.span,
             ctx: expansion.ctx,
             mark: expansion.mark,
             trace: expansion.trace,
-            rule_index: record.map_or(0, |record| record.rule_index),
-            parent: record
-                .and_then(|record| record.parent)
+            rule_index: trace.map_or(0, |trace| trace.rule_index),
+            parent: trace
+                .and_then(|trace| trace.parent)
                 .map(seal_expand::TraceId::as_u32),
             kind: MacroKind::Item,
             arguments: fingerprint,
@@ -264,11 +265,12 @@ impl Lowering<'_> {
                         (Some(first), Some(last)) => first.span.cover(last.span),
                         _ => capture.span,
                     },
-                    tokens: seal_expand::print_tokens(&capture.tokens, self.interner),
+                    tokens: seal_expand::print_tokens(&capture.tokens, interner),
                 })
                 .collect(),
-            printed: seal_expand::print_tokens(&expansion.tokens, self.interner),
-        });
+            printed: seal_expand::print_tokens(&expansion.tokens, interner),
+        };
+        self.hir_mut().push_expansion(record);
         let fragment = seal_parser::parse_fragment(
             seal_parser::FragmentKind::Items,
             &expansion.tokens,

@@ -251,6 +251,55 @@ public func cursor_rest(cursor: usize) -> usize;
 @host("parse.cursor")
 public func parse_cursor(cursor: usize, kind: usize) -> usize;
 
+/// Resolves the tokens of `stream` as one type at the call site.
+///
+/// The answer names either a type or the reason there is none. The kind tags
+/// are stable: `0` type, `1` layout, `2` no such name, `3` ambiguous name,
+/// `4` not a type, `5` not available at this phase, `6` unsupported question,
+/// `7` the type has no layout. A refusal is a value, not a diagnostic, so a
+/// macro can inspect it and decide what to report.
+@host("query.resolve_type")
+public func query_resolve_type(stream: usize) -> usize;
+
+/// Returns the kind tag of a type answer.
+@host("query.kind")
+public func query_kind(query: usize) -> usize;
+
+/// Returns the message of a refused answer, or an empty string.
+@host("query.message")
+public func query_message(query: usize) -> *str;
+
+/// Returns the span the answer points at.
+@host("query.span")
+public func query_span(query: usize) -> usize;
+
+/// Returns the type a successful answer carries.
+///
+/// The answer must be a type answer. Asking a refusal for its type is a misuse
+/// of the boundary and is reported, not converted into a type.
+@host("query.ty")
+public func query_ty(query: usize) -> usize;
+
+/// Returns the declared name of a type, in source syntax.
+@host("query.ty_name")
+public func query_ty_name(ty: usize) -> *str;
+
+/// Returns the source tokens of a type, in the call's context.
+@host("query.ty_source")
+public func query_ty_source(ty: usize) -> usize;
+
+/// Returns the size and alignment of a type as a layout answer.
+@host("query.ty_layout")
+public func query_ty_layout(ty: usize) -> usize;
+
+/// Returns the size, in bytes, of a layout answer.
+@host("query.size")
+public func query_size(query: usize) -> usize;
+
+/// Returns the alignment, in bytes, of a layout answer.
+@host("query.align")
+public func query_align(query: usize) -> usize;
+
 /// Returns the byte offset where a span starts.
 @host("span.start")
 public func span_start(span: usize) -> usize;

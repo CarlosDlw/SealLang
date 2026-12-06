@@ -86,7 +86,7 @@ impl Lowering<'_> {
             && self.dcx.error_count() == errors_before;
         self.compiling_definitions.pop();
         if compiled {
-            self.hir.insert_supermacro_def(owner, id);
+            self.hir_mut().insert_supermacro_def(owner, id);
         }
         compiled
     }
@@ -115,7 +115,7 @@ impl Lowering<'_> {
             file: unit.file_index as u32,
         };
         let site = self.expander.intern_def_site(site);
-        self.hir.insert_supermacro_site(owner, site);
+        self.hir_mut().insert_supermacro_site(owner, site);
         let module = self.supermacro_prelude_module();
         let previous = std::mem::replace(&mut self.macro_prelude, module);
         // The definition joins the ancestor chain before its body is lowered:
@@ -145,7 +145,7 @@ impl Lowering<'_> {
                     id,
                     owner,
                     body,
-                    hir: &self.hir,
+                    hir: self.hir.as_ref(),
                     spec: &spec,
                 }),
                 // Without a runtime the body is still lowered, under the module

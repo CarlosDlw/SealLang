@@ -43,6 +43,10 @@ pub enum ArgKind {
     SyntaxList,
     /// A handle to a declaration builder.
     Builder,
+    /// A handle to a type the front end resolved.
+    Type,
+    /// A handle to the answer of one type question.
+    Query,
 }
 
 impl ArgKind {
@@ -63,6 +67,8 @@ impl ArgKind {
             Self::Syntax => "Syntax",
             Self::SyntaxList => "SyntaxList",
             Self::Builder => "Builder",
+            Self::Type => "Ty",
+            Self::Query => "Query",
         }
     }
 }
@@ -331,6 +337,66 @@ pub const OPERATIONS: &[OpSpec] = &[
         args: &[ArgKind::Usize, ArgKind::Stream],
         ret: ArgKind::Usize,
         capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "query.align",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Usize,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.kind",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Usize,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.message",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Text,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.resolve_type",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.size",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Usize,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.span",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Span,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.ty",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Type,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.ty_layout",
+        args: &[ArgKind::Type],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.ty_name",
+        args: &[ArgKind::Type],
+        ret: ArgKind::Text,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.ty_source",
+        args: &[ArgKind::Type],
+        ret: ArgKind::Stream,
+        capability: Capability::Query,
     },
     OpSpec {
         name: "span.column",

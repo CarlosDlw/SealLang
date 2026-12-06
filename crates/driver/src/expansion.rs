@@ -27,8 +27,10 @@
 //! is the same contract. The stream is the integer handle the kernel handed to
 //! the macro.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
+use seal_def::DefId;
 use seal_diagnostics::{
     Applicability as RenderedApplicability, DiagCtxt, Diagnostic as RenderedDiagnostic, LabelStyle,
     Level, Suggestion as RenderedSuggestion,
@@ -70,20 +72,20 @@ pub(crate) fn run(
     hir: &Hir,
     mir: &seal_mir::Mir,
     definition: &MacroDef,
-    request: &ExpansionRequest<'_>,
+    mut request: ExpansionRequest<'_>,
     budget: &mut ChainBudget,
 ) -> Expansion {
     let spent = cost(budget);
     let errors_before = dcx.error_count();
     let produced = if !check_form(dcx, definition, request.call_span)
-        || !check_position(dcx, definition, request)
+        || !check_position(dcx, definition, &request)
     {
         None
     } else if let Err(exhausted) = budget.enter() {
         report_budget(dcx, request.call_span, definition, &exhausted);
         None
     } else {
-        let produced = execute(session, dcx, hir, mir, definition, request, budget);
+        let produced = execute(session, dcx, hir, mir, definition, &mut request, budget);
         budget.leave();
         produced
     };
@@ -252,7 +254,7 @@ fn execute(
     hir: &Hir,
     mir: &seal_mir::Mir,
     definition: &MacroDef,
-    request: &ExpansionRequest<'_>,
+    request: &mut ExpansionRequest<'_>,
     budget: &mut ChainBudget,
 ) -> Option<Vec<(Token, HostOrigin)>> {
     // The front end allocated one context over the definition's site for this
@@ -264,13 +266,27 @@ fn execute(
         grants(definition),
     )
     .with_quote_context(request.ctx);
+    let call_span = request.call_span;
+    let owner = request.owner;
+    let tree = request.tree;
+    let arguments_span = request.arguments_span;
+    let type_host = crate::query_host::TypeHost::new(
+        &mut *request.queries,
+        Rc::clone(&request.hir),
+        session.interner(),
+        session.target().pointer_width(),
+    );
+    kernel = kernel.with_queries(Box::new(type_host));
     let argument = {
         let mut parameter = Parameter {
             report: Report { session, dcx },
             hir,
             mir,
             definition,
-            request,
+            owner,
+            call_span,
+            tree,
+            arguments_span,
             budget: &mut *budget,
             kernel: &mut kernel,
         };
@@ -284,30 +300,24 @@ fn execute(
     );
     let report = Report { session, dcx };
     let mut seen = Vec::new();
-    let value = match vm.run_with_host(
-        request.owner,
-        &[argument],
-        budget,
-        Limits::default(),
-        &mut kernel,
-    ) {
+    let value = match vm.run_with_host(owner, &[argument], budget, Limits::default(), &mut kernel) {
         Ok(outcome) => outcome.value,
         Err(failure) => {
             // A run that stopped still reported what it emitted before it
             // stopped: dropping those would hide the macro's own explanation of
             // why the invocation went wrong.
-            report_emitted(&mut seen, report, request.call_span, &kernel);
-            report_runtime(dcx, request.call_span, definition, &failure);
+            report_emitted(&mut seen, report, call_span, &kernel);
+            report_runtime(dcx, call_span, definition, &failure);
             return None;
         }
     };
-    report_emitted(&mut seen, report, request.call_span, &kernel);
+    report_emitted(&mut seen, report, call_span, &kernel);
     let produced = read_outcome(
         report,
         Call {
             hir,
             definition,
-            request,
+            call_span,
         },
         &kernel,
         &value,
@@ -329,7 +339,10 @@ struct Parameter<'a, 'b> {
     hir: &'a Hir,
     mir: &'a seal_mir::Mir,
     definition: &'a MacroDef,
-    request: &'a ExpansionRequest<'a>,
+    owner: DefId,
+    call_span: Span,
+    tree: &'a [seal_ast::TokenTree],
+    arguments_span: Span,
     budget: &'a mut ChainBudget,
     kernel: &'a mut Kernel<'b>,
 }
@@ -349,7 +362,7 @@ impl Parameter<'_, '_> {
         else {
             report_contract(
                 self.report.dcx,
-                self.request.call_span,
+                self.call_span,
                 self.definition,
                 "it declares no parameter for the invocation",
             );
@@ -358,7 +371,7 @@ impl Parameter<'_, '_> {
         let Some(surface) = macro_input::surface(self.hir, self.report.session.interner()) else {
             report_contract(
                 self.report.dcx,
-                self.request.call_span,
+                self.call_span,
                 self.definition,
                 "the standard library's macro surface is not part of this compilation",
             );
@@ -366,9 +379,7 @@ impl Parameter<'_, '_> {
         };
         match macro_input::binding(self.hir, &surface, parameter) {
             macro_input::Binding::Stream => {
-                let stream = self
-                    .kernel
-                    .push_tree_at(self.request.tree, self.request.arguments_span);
+                let stream = self.kernel.push_tree_at(self.tree, self.arguments_span);
                 let Some(word) = stream.as_usize() else {
                     self.report
                         .dcx
@@ -403,9 +414,7 @@ impl Parameter<'_, '_> {
         // The stream starts at the argument group's opening delimiter, which is
         // where the call's own leading comments are: the parser can read them
         // with `trivia` without reaching into the source before the call.
-        let stream = self
-            .kernel
-            .push_tree_at(self.request.tree, self.request.arguments_span);
+        let stream = self.kernel.push_tree_at(self.tree, self.arguments_span);
         let Some(cursor) = self.kernel.open_cursor(stream) else {
             self.report
                 .dcx
@@ -452,7 +461,7 @@ impl Parameter<'_, '_> {
                     // The entry's only dispatch is the input protocol, so a type
                     // that names no implementation is a contract the definition
                     // cannot keep, not a fault of the parser's code.
-                    let name_span = self.hir.definitions().get(self.request.owner).name_span;
+                    let name_span = self.hir.definitions().get(self.owner).name_span;
                     error(
                         self.report.dcx,
                         name_span,
@@ -473,12 +482,7 @@ impl Parameter<'_, '_> {
                     .emit();
                     return None;
                 }
-                report_runtime(
-                    self.report.dcx,
-                    self.request.call_span,
-                    self.definition,
-                    &failure,
-                );
+                report_runtime(self.report.dcx, self.call_span, self.definition, &failure);
                 return None;
             }
         };
@@ -486,7 +490,7 @@ impl Parameter<'_, '_> {
             self.report,
             self.hir,
             self.definition,
-            self.request,
+            self.call_span,
             self.kernel,
             cursor,
             &value,
@@ -503,7 +507,7 @@ fn read_parameter(
     report: Report<'_>,
     hir: &Hir,
     definition: &MacroDef,
-    request: &ExpansionRequest<'_>,
+    call_span: Span,
     kernel: &Kernel<'_>,
     cursor: HostValue,
     value: &ConstValue,
@@ -517,7 +521,7 @@ fn read_parameter(
     else {
         report_contract(
             report.dcx,
-            request.call_span,
+            call_span,
             definition,
             "its parser returned a value that is not a result",
         );
@@ -526,9 +530,7 @@ fn read_parameter(
     let interner = report.session.interner();
     if Some(*variant) == hir.variant(*adt, interner.intern("Ok")) && fields.len() == 1 {
         if kernel.cursor_at_end(cursor.clone()) != Some(true) {
-            let span = kernel
-                .cursor_token_span(cursor)
-                .unwrap_or(request.call_span);
+            let span = kernel.cursor_token_span(cursor).unwrap_or(call_span);
             error(
                 report.dcx,
                 span,
@@ -549,7 +551,7 @@ fn read_parameter(
         let Some((span, message)) = parse_failure(report.session, kernel, &fields[0].1) else {
             report_contract(
                 report.dcx,
-                request.call_span,
+                call_span,
                 definition,
                 "its parser failed with an error that carries no message and span",
             );
@@ -573,7 +575,7 @@ fn read_parameter(
     }
     report_contract(
         report.dcx,
-        request.call_span,
+        call_span,
         definition,
         "its parser returned a result without `Ok` or `Err`",
     );
@@ -619,16 +621,16 @@ struct Report<'a> {
     dcx: &'a DiagCtxt,
 }
 
-/// The definition, its front end, and the request one expansion answers.
+/// The definition, its front end, and the call one expansion answers.
 ///
 /// The three travel together because reading an outcome needs all of them: the
-/// variant names come from the front end, the call's span from the request, and
-/// the macro's name from its definition.
+/// variant names come from the front end, the call's span from the invocation,
+/// and the macro's name from its definition.
 #[derive(Clone, Copy)]
 struct Call<'a> {
     hir: &'a Hir,
     definition: &'a MacroDef,
-    request: &'a ExpansionRequest<'a>,
+    call_span: Span,
 }
 
 /// Reads the outcome a macro returned.
@@ -641,7 +643,7 @@ fn read_outcome(
     seen: &mut Vec<SeenDiagnostic>,
 ) -> Option<Vec<(Token, HostOrigin)>> {
     let definition = call.definition;
-    let request = call.request;
+    let call_span = call.call_span;
     let hir = call.hir;
     let ConstValue::Variant {
         adt,
@@ -652,7 +654,7 @@ fn read_outcome(
     else {
         report_contract(
             report.dcx,
-            request.call_span,
+            call_span,
             definition,
             "it returned a value that is not an outcome",
         );
@@ -663,37 +665,23 @@ fn read_outcome(
     let failed = variant_of("Failed");
     let partial = variant_of("Partial");
     if Some(*variant) == ok && fields.len() == 1 {
-        let tokens = stream_field(
-            report.dcx,
-            definition,
-            request.call_span,
-            kernel,
-            &fields[0].1,
-        )?;
-        return charge(report.dcx, request.call_span, definition, budget, tokens);
+        let tokens = stream_field(report.dcx, definition, call_span, kernel, &fields[0].1)?;
+        return charge(report.dcx, call_span, definition, budget, tokens);
     }
     if Some(*variant) == failed && fields.len() == 1 {
-        let diagnostic =
-            diagnostic_field(report, definition, request.call_span, kernel, &fields[0].1)?;
-        report_diagnostic(seen, report, request.call_span, &diagnostic);
+        let diagnostic = diagnostic_field(report, definition, call_span, kernel, &fields[0].1)?;
+        report_diagnostic(seen, report, call_span, &diagnostic);
         return None;
     }
     if Some(*variant) == partial && fields.len() == 2 {
-        let tokens = stream_field(
-            report.dcx,
-            definition,
-            request.call_span,
-            kernel,
-            &fields[0].1,
-        )?;
-        let diagnostic =
-            diagnostic_field(report, definition, request.call_span, kernel, &fields[1].1)?;
-        report_diagnostic(seen, report, request.call_span, &diagnostic);
-        return charge(report.dcx, request.call_span, definition, budget, tokens);
+        let tokens = stream_field(report.dcx, definition, call_span, kernel, &fields[0].1)?;
+        let diagnostic = diagnostic_field(report, definition, call_span, kernel, &fields[1].1)?;
+        report_diagnostic(seen, report, call_span, &diagnostic);
+        return charge(report.dcx, call_span, definition, budget, tokens);
     }
     report_contract(
         report.dcx,
-        request.call_span,
+        call_span,
         definition,
         "it returned an outcome without `Ok`, `Failed`, or `Partial`",
     );

@@ -29,6 +29,7 @@ use crate::error::HostError;
 use crate::handle::{Handle, HandleKind, HandleTable};
 use crate::op::{ArgKind, OpSpec, OpTable};
 use crate::origin::Origin;
+use crate::queries::{Queries, QueryOutcome};
 use crate::token::{GROUP_TAG, Group, HostToken};
 use crate::value::HostValue;
 
@@ -81,6 +82,40 @@ pub struct KernelStats {
     pub parses: u64,
     /// Syntax trees built.
     pub trees: u64,
+    /// Type questions answered.
+    pub queries: u64,
+}
+
+/// The kind of a query answer that carries a resolved type.
+const QUERY_TYPE: u64 = 0;
+/// The kind of a query answer that carries a layout.
+const QUERY_LAYOUT: u64 = 1;
+
+/// One type the front end resolved, with where it was written.
+///
+/// The context is the one the view's first token carries, so the tokens a
+/// spliced type produces resolve where the annotation would. The span is the
+/// view's, so a diagnostic about the type points at the call.
+#[derive(Clone, Copy, Debug)]
+struct TypeState {
+    ty: u64,
+    ctx: SyntaxContextId,
+    span: Span,
+}
+
+/// One answer to a type question.
+///
+/// `value` and `extra` mean what `kind` says: a type handle for [`QUERY_TYPE`],
+/// the size and alignment for [`QUERY_LAYOUT`]. A refusal keeps its stable kind
+/// and the front end's message; nothing is guessed when a question has no
+/// answer.
+#[derive(Clone, Debug)]
+struct QueryState {
+    kind: u64,
+    value: u64,
+    extra: u64,
+    message: String,
+    span: Span,
 }
 
 /// The host side of one invocation.
@@ -98,6 +133,10 @@ pub struct Kernel<'a> {
     syntax_lists: HandleTable<Vec<SyntaxState>>,
     /// The declaration builders a macro is filling in.
     builders: HandleTable<BuilderState>,
+    /// The types the front end resolved for this invocation.
+    types: HandleTable<TypeState>,
+    /// The answers to the type questions this invocation asked.
+    queries: HandleTable<QueryState>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -131,6 +170,11 @@ pub struct Kernel<'a> {
     quote_context: Option<SyntaxContextId>,
     source_map: Arc<SourceMap>,
     interner: &'a Interner,
+    /// The front end behind the type questions.
+    ///
+    /// It is absent in a kernel built without one, and every type operation
+    /// refuses instead of inventing an empty answer.
+    provider: Option<Box<dyn Queries + 'a>>,
     diagnostics: DiagCtxt,
     stats: KernelStats,
     synthetic: u32,
@@ -153,6 +197,8 @@ impl<'a> Kernel<'a> {
             syntaxes: HandleTable::new(HandleKind::Syntax),
             syntax_lists: HandleTable::new(HandleKind::SyntaxList),
             builders: HandleTable::new(HandleKind::Builder),
+            types: HandleTable::new(HandleKind::Type),
+            queries: HandleTable::new(HandleKind::Query),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -161,6 +207,7 @@ impl<'a> Kernel<'a> {
             quote_context: None,
             source_map,
             interner,
+            provider: None,
             diagnostics,
             stats: KernelStats::default(),
             synthetic: 0,
@@ -183,6 +230,16 @@ impl<'a> Kernel<'a> {
         self
     }
 
+    /// Sets the front end that answers type questions.
+    ///
+    /// The driver installs one per invocation, over the pass lowering the call,
+    /// so a query resolves at the call's own site. A kernel without a provider
+    /// still runs: only the type operations refuse.
+    pub fn with_queries(mut self, provider: Box<dyn Queries + 'a>) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
     /// Returns what this kernel did.
     pub fn stats(&self) -> KernelStats {
         self.stats
@@ -200,6 +257,8 @@ impl<'a> Kernel<'a> {
         self.lists.clear();
         self.syntaxes.clear();
         self.syntax_lists.clear();
+        self.types.clear();
+        self.queries.clear();
         self.reported.clear();
         self.emitted.clear();
         self.origins.clear();
@@ -1637,6 +1696,75 @@ impl<'a> Kernel<'a> {
                     }),
                 }
             }
+            "query.resolve_type" => {
+                let tokens: Vec<Token> = self
+                    .stream_tokens(args[0].clone())
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    })?
+                    .into_iter()
+                    .map(|(token, _origin)| token)
+                    .collect();
+                let ctx = tokens
+                    .first()
+                    .map_or(SyntaxContextId::ROOT, |token| token.ctx);
+                let outcome = self
+                    .queries_mut(spec.name)?
+                    .resolve_type(&tokens, call_span);
+                Ok(self.push_query(outcome, ctx, call_span))
+            }
+            "query.kind" => {
+                let kind = self.query_state(spec.name, &args[0])?.kind;
+                Ok(HostValue::Usize(kind))
+            }
+            "query.message" => {
+                let message = self.query_state(spec.name, &args[0])?.message.clone();
+                Ok(HostValue::Text(message))
+            }
+            "query.span" => {
+                let span = self.query_state(spec.name, &args[0])?.span;
+                Ok(self.push_span(span))
+            }
+            "query.ty" => {
+                let state = self.query_state(spec.name, &args[0])?;
+                if state.kind != QUERY_TYPE {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an answer that carries no type",
+                    });
+                }
+                Ok(HostValue::Usize(state.value))
+            }
+            "query.size" | "query.align" => {
+                let state = self.query_state(spec.name, &args[0])?;
+                if state.kind != QUERY_LAYOUT {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an answer that carries no layout",
+                    });
+                }
+                Ok(HostValue::Usize(if spec.name == "query.size" {
+                    state.value
+                } else {
+                    state.extra
+                }))
+            }
+            "query.ty_name" => {
+                let state = self.type_state(spec.name, &args[0])?;
+                let name = self.queries_mut(spec.name)?.type_name(state.ty);
+                Ok(HostValue::Text(name))
+            }
+            "query.ty_source" => {
+                let state = self.type_state(spec.name, &args[0])?;
+                let source = self.queries_mut(spec.name)?.type_source(state.ty);
+                self.source_stream(spec.name, &source, state.ctx, state.span)
+            }
+            "query.ty_layout" => {
+                let state = self.type_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.type_layout(state.ty);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
             "token.empty" => Ok(self.push_stream(Vec::new())),
             "token.quote" => {
                 let text = args[0].as_text().unwrap_or_default().to_owned();
@@ -1986,6 +2114,77 @@ impl<'a> Kernel<'a> {
         Ok(self.push_generated_stream(tokens, span))
     }
 
+    /// Returns the provider, or the refusal an unconfigured kernel raises.
+    fn queries_mut(&mut self, op: &'static str) -> Result<&mut (dyn Queries + 'a), HostError> {
+        match self.provider.as_mut() {
+            Some(provider) => Ok(provider.as_mut()),
+            None => Err(HostError::Invalid {
+                op,
+                detail: "a build without type queries",
+            }),
+        }
+    }
+
+    /// Records one query answer and returns its handle.
+    ///
+    /// A resolved type gets an entry of its own, so the answer can carry the
+    /// type's context and span; a layout travels in the answer itself.
+    fn push_query(&mut self, outcome: QueryOutcome, ctx: SyntaxContextId, span: Span) -> HostValue {
+        self.stats.queries += 1;
+        let state = match outcome {
+            QueryOutcome::Type(ty) => {
+                let handle = self.types.insert(TypeState { ty, ctx, span });
+                QueryState {
+                    kind: QUERY_TYPE,
+                    value: handle.to_word(),
+                    extra: 0,
+                    message: String::new(),
+                    span,
+                }
+            }
+            QueryOutcome::Layout { size, align } => QueryState {
+                kind: QUERY_LAYOUT,
+                value: size,
+                extra: align,
+                message: String::new(),
+                span,
+            },
+            QueryOutcome::Error(error) => QueryState {
+                kind: error.kind,
+                value: 0,
+                extra: 0,
+                message: error.message,
+                span: if error.span == Span::default() {
+                    span
+                } else {
+                    error.span
+                },
+            },
+        };
+        HostValue::Usize(self.queries.insert(state).to_word())
+    }
+
+    /// Lexes `text` into tokens with `ctx` and `span`.
+    ///
+    /// The source of a resolved type must resolve where the annotation would,
+    /// not at the macro's definition site, so the context is the view's rather
+    /// than the invocation's `quote!` context.
+    fn source_stream(
+        &mut self,
+        op: &'static str,
+        text: &str,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) -> Result<HostValue, HostError> {
+        let tokens = self.lex_text(text, op)?;
+        let tokens = tokens
+            .into_iter()
+            .map(|token| Token { ctx, span, ..token })
+            .map(HostToken::plain)
+            .collect();
+        Ok(self.push_generated_stream(tokens, span))
+    }
+
     /// Lexes `text` into a synthetic file and returns its tokens.
     ///
     /// The text is registered as its own file, so comments and token spellings
@@ -2242,6 +2441,23 @@ impl<'a> Kernel<'a> {
         self.tokens.get(handle).ok().map(|token| token.token.ctx)
     }
 
+    /// Resolves a type handle to the type it names.
+    fn type_state(&self, op: &'static str, value: &HostValue) -> Result<TypeState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Type)?;
+        self.types
+            .get(handle)
+            .copied()
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a query handle to the answer it carries.
+    fn query_state(&self, op: &'static str, value: &HostValue) -> Result<&QueryState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Query)?;
+        self.queries
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
     /// Resolves a span argument.
     fn span(&self, op: &'static str, value: &HostValue) -> Result<Span, HostError> {
         let handle = self.handle_of(op, value, HandleKind::Span)?;
@@ -2401,6 +2617,8 @@ fn matches_kind(value: &HostValue, kind: ArgKind) -> bool {
         | ArgKind::Diagnostic
         | ArgKind::Syntax
         | ArgKind::SyntaxList
-        | ArgKind::Builder => matches!(value, HostValue::Usize(_)),
+        | ArgKind::Builder
+        | ArgKind::Type
+        | ArgKind::Query => matches!(value, HostValue::Usize(_)),
     }
 }

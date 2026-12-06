@@ -10,6 +10,8 @@
 //! the template refers to what the definition could see, while a capture carries
 //! the caller's context and refers to what the call site could see.
 
+use std::rc::Rc;
+
 use seal_ast::{MacroCall, MacroKind, MacroPath, TokenTree};
 use seal_def::DefId;
 
@@ -320,17 +322,18 @@ impl<'a> Lowering<'a> {
                 return None;
             }
         };
-        let record = self.expander.traces().get(expansion.trace);
-        self.hir.push_expansion(crate::ExpansionRecord {
+        let trace = self.expander.traces().get(expansion.trace);
+        let interner = self.interner;
+        let record = crate::ExpansionRecord {
             definition,
             call_span: call.span,
             call_path: call.path.span,
             ctx: expansion.ctx,
             mark: expansion.mark,
             trace: expansion.trace,
-            rule_index: record.map_or(0, |record| record.rule_index),
-            parent: record
-                .and_then(|record| record.parent)
+            rule_index: trace.map_or(0, |trace| trace.rule_index),
+            parent: trace
+                .and_then(|trace| trace.parent)
                 .map(seal_expand::TraceId::as_u32),
             kind: expected,
             arguments: fingerprint,
@@ -345,11 +348,12 @@ impl<'a> Lowering<'a> {
                         (Some(first), Some(last)) => first.span.cover(last.span),
                         _ => capture.span,
                     },
-                    tokens: seal_expand::print_tokens(&capture.tokens, self.interner),
+                    tokens: seal_expand::print_tokens(&capture.tokens, interner),
                 })
                 .collect(),
-            printed: seal_expand::print_tokens(&expansion.tokens, self.interner),
-        });
+            printed: seal_expand::print_tokens(&expansion.tokens, interner),
+        };
+        self.hir_mut().push_expansion(record);
         let fragment = parse_fragment(
             FragmentKind::of_macro(expected),
             &expansion.tokens,
@@ -462,23 +466,30 @@ impl<'a> Lowering<'a> {
             .iter()
             .map(|(definition, _)| *definition)
             .collect();
+        // The host is moved out for the duration of the invocation: the request
+        // lends the pass itself so a query can answer from the live tables, and
+        // the host is a separate owner from the pass's own fields.
+        let module = self.current_module;
+        let host = self.host.take()?;
         let request = crate::ExpansionRequest {
             id,
             owner: definition,
-            hir: &self.hir,
+            hir: Rc::clone(&self.hir),
+            queries: self,
             position: invocation_position(expected),
             arguments: &flat,
             tree: arguments,
             arguments_span,
             call_span: call.span,
             call_path: call.path.span,
-            module: self.current_module,
+            module,
             caller_ctx,
             ctx,
             chain: &chain,
         };
-        let host = self.host.as_mut()?;
-        let crate::Expansion { mut tokens, record } = host.expand(request)?;
+        let expansion = host.expand(request);
+        self.host = Some(host);
+        let crate::Expansion { mut tokens, record } = expansion?;
         let failed = record.failed;
         // A token the macro generated carries the invocation's context, so a
         // name written in the body cannot be spelled by the caller. A token the
@@ -490,7 +501,7 @@ impl<'a> Lowering<'a> {
                 token.ctx = ctx;
             }
         }
-        self.hir.push_supermacro_expansion(record);
+        self.hir_mut().push_supermacro_expansion(record);
         // A refused invocation expands to nothing; its diagnostic was already
         // reported, and its record is kept for the tools. Parsing the empty
         // stream would replace that diagnostic with a parse error.

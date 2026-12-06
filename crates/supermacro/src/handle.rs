@@ -32,11 +32,16 @@ pub enum HandleKind {
     SyntaxList,
     /// A declaration builder a macro is filling in.
     Builder,
+    /// A type the front end resolved.
+    Type,
+    /// The answer to one type question, which carries either the type or the
+    /// reason there is none.
+    Query,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Stream,
         Self::Token,
         Self::Span,
@@ -46,6 +51,8 @@ impl HandleKind {
         Self::Syntax,
         Self::SyntaxList,
         Self::Builder,
+        Self::Type,
+        Self::Query,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -60,6 +67,8 @@ impl HandleKind {
             Self::Syntax => 7,
             Self::SyntaxList => 8,
             Self::Builder => 9,
+            Self::Type => 10,
+            Self::Query => 11,
         }
     }
 
@@ -75,6 +84,8 @@ impl HandleKind {
             7 => Self::Syntax,
             8 => Self::SyntaxList,
             9 => Self::Builder,
+            10 => Self::Type,
+            11 => Self::Query,
             _ => return None,
         })
     }

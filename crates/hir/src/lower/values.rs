@@ -178,8 +178,8 @@ impl Lowering<'_> {
             .expect("the value body frame is on top of the stack");
         finished.ret = Some(ret);
         finished.root = root;
-        let body = self.hir.push_body(finished);
-        self.hir.set_body_of(owner, body);
+        let body = self.hir_mut().push_body(finished);
+        self.hir_mut().set_body_of(owner, body);
         body
     }
 }

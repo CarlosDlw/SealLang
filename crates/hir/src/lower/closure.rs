@@ -66,8 +66,8 @@ impl Lowering<'_> {
         self.hir
             .ty_ctxt()
             .set_generic_count(adt, generic_count as u32);
-        self.hir.insert_adt(closure, adt);
-        self.hir.insert_closure(ClosureDef {
+        self.hir_mut().insert_adt(closure, adt);
+        self.hir_mut().insert_closure(ClosureDef {
             def: closure,
             adt,
             is_move,
@@ -122,8 +122,8 @@ impl Lowering<'_> {
         finished.ret = ret;
         finished.params = params;
         finished.root = root;
-        let body = self.hir.push_body(finished);
-        self.hir.set_body_of(closure, body);
+        let body = self.hir_mut().push_body(finished);
+        self.hir_mut().set_body_of(closure, body);
 
         self.loop_depth = saved_loop_depth;
         self.function = saved_function;
@@ -231,7 +231,7 @@ impl Lowering<'_> {
             origin,
             source,
         };
-        let index = self.hir.push_closure_capture(closure, capture);
+        let index = self.hir_mut().push_closure_capture(closure, capture);
         self.closure_env[frame].captures.push(capture);
         self.closure_env[frame].indices.insert(origin, index);
         index

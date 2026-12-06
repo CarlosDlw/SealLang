@@ -137,7 +137,7 @@ impl Lowering<'_> {
         let Some(attributes) = self.field_attributes.get(&(self.current_unit, id)).cloned() else {
             return;
         };
-        self.hir.insert_attributes(def, attributes);
+        self.hir_mut().insert_attributes(def, attributes);
     }
 
     /// Attaches validated variant attributes to `def`.
@@ -149,7 +149,7 @@ impl Lowering<'_> {
         else {
             return;
         };
-        self.hir.insert_attributes(def, attributes);
+        self.hir_mut().insert_attributes(def, attributes);
     }
 
     fn lower_item(&mut self, ast: &Ast, unit: usize, item_id: ItemId, target: AttributeTarget) {

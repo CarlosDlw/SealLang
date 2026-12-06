@@ -45,13 +45,13 @@ impl Lowering<'_> {
                 .emit();
                 continue;
             }
-            self.hir.api_mut().push_item(def);
+            self.hir_mut().api_mut().push_item(def);
             self.validate_item(def, data.kind, data.name_span, data.span);
             // A public alias whose target is not nameable outside the package is
             // diagnosed by `validate_type_alias`; it must not remain in the
             // public surface through its declaration or a re-export.
             if data.kind == DefKind::TypeAlias && !self.type_alias_is_public(def) {
-                self.hir.api_mut().remove_item(def);
+                self.hir_mut().api_mut().remove_item(def);
             }
         }
 
@@ -68,7 +68,7 @@ impl Lowering<'_> {
             let owner_package = self.hir.module(owner).package;
             match binding.target {
                 crate::module::ExportTarget::Module { module } => {
-                    self.hir
+                    self.hir_mut()
                         .api_mut()
                         .push_module_alias(crate::module::ApiModuleAlias {
                             package: owner_package,
@@ -86,12 +86,14 @@ impl Lowering<'_> {
                         && (self.hir.definitions().kind(def) != DefKind::TypeAlias
                             || self.type_alias_is_public(def))
                     {
-                        self.hir.api_mut().push_alias(crate::module::ApiAlias {
-                            package: owner_package,
-                            path: owner_path,
-                            name,
-                            def,
-                        });
+                        self.hir_mut()
+                            .api_mut()
+                            .push_alias(crate::module::ApiAlias {
+                                package: owner_package,
+                                path: owner_path,
+                                name,
+                                def,
+                            });
                     }
                 }
                 crate::module::ExportTarget::Variant {
@@ -114,12 +116,14 @@ impl Lowering<'_> {
                     else {
                         continue;
                     };
-                    self.hir.api_mut().push_alias(crate::module::ApiAlias {
-                        package: owner_package,
-                        path: owner_path,
-                        name,
-                        def,
-                    });
+                    self.hir_mut()
+                        .api_mut()
+                        .push_alias(crate::module::ApiAlias {
+                            package: owner_package,
+                            path: owner_path,
+                            name,
+                            def,
+                        });
                 }
             }
         }
@@ -225,7 +229,7 @@ impl Lowering<'_> {
             if field_def.visibility != Visibility::Public {
                 continue;
             }
-            self.hir.api_mut().push_item(field.def);
+            self.hir_mut().api_mut().push_item(field.def);
             self.require_api_type(
                 field.ty,
                 field_def.name_span,
@@ -242,9 +246,9 @@ impl Lowering<'_> {
         };
         let variants = self.hir.ty_ctxt().adt(adt).variants.clone();
         for variant in &variants {
-            self.hir.api_mut().push_item(variant.def);
+            self.hir_mut().api_mut().push_item(variant.def);
             for field in &variant.fields {
-                self.hir.api_mut().push_item(field.def);
+                self.hir_mut().api_mut().push_item(field.def);
                 self.require_api_type(
                     field.ty,
                     self.hir.definitions().get(field.def).name_span,
@@ -272,7 +276,7 @@ impl Lowering<'_> {
         // outside the package has to name it, so the declaration is published and
         // its bounds may not mention a type consumers cannot name.
         for assoc in &declaration.assoc_types {
-            self.hir.api_mut().push_item(assoc.def);
+            self.hir_mut().api_mut().push_item(assoc.def);
             for bound in &assoc.bounds {
                 let Bound::Trait(trait_ref) = bound else {
                     continue;

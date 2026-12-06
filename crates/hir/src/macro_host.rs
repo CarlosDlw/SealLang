@@ -16,14 +16,99 @@
 //! the call reports the definition's own diagnostic, so one mistake is one
 //! message.
 
+use std::rc::Rc;
+
 use seal_ast::TokenTree;
 use seal_attributes::SupermacroSpec;
 use seal_def::DefId;
 use seal_lexer::Token;
 use seal_span::Span;
 use seal_symbol::SyntaxContextId;
+use seal_ty::TyId;
 
 use crate::{BodyId, Hir};
+
+/// Why a type query could not answer.
+///
+/// The kinds are stable across the boundary: the standard library exposes the
+/// same numbers, so a macro can branch on the answer without reading the text
+/// of the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TypeQueryKind {
+    /// The name resolves to no declaration the query may see.
+    NotFound,
+    /// The name resolves to more than one declaration at the query site.
+    Ambiguous,
+    /// The syntax is not a type the language accepts.
+    NotAType,
+    /// The answer needs a phase that has not run, or a generic parameter with
+    /// no enclosing item.
+    PhaseUnavailable,
+    /// The type exists, but the question it was asked has no supported answer.
+    Unsupported,
+    /// The type's layout cannot exist: it is recursive by value, too large, or
+    /// otherwise outside the layout rules.
+    InvalidTarget,
+}
+
+impl TypeQueryKind {
+    /// Returns the stable tag the boundary carries.
+    pub const fn tag(self) -> u64 {
+        match self {
+            Self::NotFound => 2,
+            Self::Ambiguous => 3,
+            Self::NotAType => 4,
+            Self::PhaseUnavailable => 5,
+            Self::Unsupported => 6,
+            Self::InvalidTarget => 7,
+        }
+    }
+}
+
+/// One refused type query.
+///
+/// The error is a value, not a diagnostic: a macro may ask a question and handle
+/// the answer, so a query never emits a diagnostic of its own. The caller
+/// decides whether the refusal is reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeQueryError {
+    /// What kind of answer is missing.
+    pub kind: TypeQueryKind,
+    /// The compiler's own explanation, ready for the macro to show.
+    pub message: String,
+    /// Where the failure happened, in the view's tokens.
+    pub span: Span,
+}
+
+impl TypeQueryError {
+    /// Builds a refused query.
+    pub fn new(kind: TypeQueryKind, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            span,
+        }
+    }
+}
+
+/// The type questions a macro may ask the front end.
+///
+/// The answers come from the live lowering pass, so a name written at a call
+/// site resolves in the scope it was written in: the module, the imports, the
+/// enclosing item's generics, and the context-to-site table are the ones the
+/// pass would use for the same annotation in that position. There is one type
+/// resolver, the pass's own, which is what keeps the answer from drifting.
+///
+/// The trait is not re-entrant: a query runs while the pass is suspended inside
+/// an expansion, and the pass must not start a second expansion from it.
+pub trait TypeQueries {
+    /// Parses `tokens` as one type and lowers it at the current call site.
+    ///
+    /// `span` is the view's span, used when the lowering reports no location of
+    /// its own. A failed parse, an unresolved name, an ambiguous name, and a
+    /// phase that has not run all come back as a [`TypeQueryError`].
+    fn resolve_type(&mut self, tokens: &[Token], span: Span) -> Result<TyId, TypeQueryError>;
+}
 
 /// The opaque identity of one macro definition inside its unit.
 ///
@@ -109,7 +194,18 @@ pub struct ExpansionRequest<'a> {
     /// The declaration of the definition.
     pub owner: DefId,
     /// The tree the definition was compiled from.
-    pub hir: &'a Hir,
+    ///
+    /// The tree is shared with the pass instead of borrowed: the pass keeps
+    /// lowering after the invocation returns, and a query that runs inside the
+    /// invocation must be able to answer from the same tables. An [`Rc`] keeps
+    /// the tree alive without lending the whole pass immutably.
+    pub hir: Rc<Hir>,
+    /// The type questions the invocation may ask the live lowering pass.
+    ///
+    /// The pass lends itself only for the duration of the invocation. A query
+    /// runs while the pass is suspended, so it cannot start another expansion;
+    /// it answers from the declarations and fragments that already exist.
+    pub queries: &'a mut dyn TypeQueries,
     /// The position the call occupies.
     pub position: InvocationPosition,
     /// The argument tokens, flattened, with the contexts the caller wrote.

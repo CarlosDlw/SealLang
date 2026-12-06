@@ -1,0 +1,152 @@
+//! The types a macro asks the compiler about.
+//!
+//! A [`Ty`] is a type the front end resolved at the call site: the answer to
+//! asking what a written annotation means, after aliases, imports, and
+//! generics. It is not a syntax tree node. A [`TyView`](supermacro::decl::TyView)
+//! reads the tokens as written; `resolved` turns those tokens into the type the
+//! compiler will check.
+//!
+//! Every question here is answered by the pass that is lowering the call, so a
+//! name resolves exactly as the same annotation would at that position. A
+//! question that has no answer is a [`QueryError`] value: a macro decides
+//! whether to report it, and the compiler does not emit a diagnostic behind the
+//! macro's back.
+//!
+//! The accessors carry `@macro_helper`, because they dispatch into the kernel
+//! and need an invocation to dispatch into.
+
+module supermacro::ty;
+
+use core::option::Option;
+use supermacro::raw::query_align;
+use supermacro::raw::query_kind;
+use supermacro::raw::query_size;
+use supermacro::raw::query_ty_layout;
+use supermacro::raw::query_ty_name;
+use supermacro::raw::query_ty_source;
+use supermacro::stream::TokenStream;
+
+/// A type the front end resolved.
+///
+/// The value holds an opaque handle into the invocation's table. The handle is
+/// not part of the surface: a macro reaches the type only through the accessors
+/// here, which is what lets the representation change without touching a macro.
+public struct Ty {
+  handle: usize,
+}
+
+// A type is a handle, so copying one copies the number, not the type.
+impl Copy for Ty {}
+
+impl Ty {
+  /// Wraps the handle a kernel operation returned.
+  ///
+  /// The handle must come from this invocation. A handle from another expansion
+  /// is stale, a number a macro made up is invalid, and both are reported at the
+  /// boundary rather than read (`E2328`).
+  public func from_handle(handle: usize) -> Ty {
+    Ty { handle: handle }
+  }
+
+  /// Returns the handle the type is known by.
+  public func handle(self: *Ty) -> usize {
+    (*self).handle
+  }
+
+  /// Returns the type's name, in source syntax.
+  ///
+  /// The name is canonical: aliases are expanded and arguments are substituted,
+  /// so it names the type the compiler will check rather than the spelling the
+  /// caller happened to use.
+  @macro_helper
+  public func name(self: *Ty) -> *str {
+    query_ty_name((*self).handle)
+  }
+
+  /// Returns the tokens that write this type.
+  ///
+  /// The tokens carry the call's context, so a macro that splices them writes a
+  /// name that resolves where the annotation did. This is how a macro rewrites
+  /// an annotation without rebuilding it from string pieces.
+  @macro_helper
+  public func to_stream(self: *Ty) -> TokenStream {
+    TokenStream::from_handle(query_ty_source((*self).handle))
+  }
+
+  /// Returns the type's size and alignment, or nothing when it has no layout.
+  ///
+  /// A type whose layout depends on an unresolved parameter has no answer at
+  /// this phase, and neither does a recursive aggregate. Both are `None`: the
+  /// macro asked for a number that does not exist yet.
+  @macro_helper
+  public func layout(self: *Ty) -> Option<Layout> {
+    let answer = query_ty_layout((*self).handle);
+    if query_kind(answer) == 1 {
+      Option::Some(Layout::of(query_size(answer), query_align(answer)))
+    } else {
+      Option::None
+    }
+  }
+}
+
+/// The size and alignment of a type, in bytes.
+public struct Layout {
+  size: usize,
+  align: usize,
+}
+
+// A layout is two numbers, so it is copied rather than moved.
+impl Copy for Layout {}
+
+impl Layout {
+  /// Creates a layout from a size and an alignment.
+  public func of(size: usize, align: usize) -> Layout {
+    Layout { size: size, align: align }
+  }
+
+  /// Returns the size in bytes, padding included.
+  public func size(self: *Layout) -> usize {
+    (*self).size
+  }
+
+  /// Returns the alignment in bytes, always a power of two.
+  public func align(self: *Layout) -> usize {
+    (*self).align
+  }
+}
+
+/// Why a type question has no answer.
+///
+/// The kinds are stable numbers, so a macro branches on `kind` and never parses
+/// the message. The message is the compiler's own explanation, ready to be shown
+/// as written.
+public struct QueryError {
+  kind: usize,
+  message: *str,
+  span: usize,
+}
+
+// An error is a kind, a message, and a span, so it is copied rather than moved.
+impl Copy for QueryError {}
+
+impl QueryError {
+  /// Creates an error from the answer's parts.
+  public func of(kind: usize, message: *str, span: usize) -> QueryError {
+    QueryError { kind: kind, message: message, span: span }
+  }
+
+  /// Returns the stable refusal kind.
+  public func kind(self: *QueryError) -> usize {
+    (*self).kind
+  }
+
+  /// Returns the compiler's explanation.
+  public func message(self: *QueryError) -> *str {
+    (*self).message
+  }
+
+  /// Returns the span the refusal points at.
+  public func span(self: *QueryError) -> usize {
+    (*self).span
+  }
+}

@@ -68,8 +68,10 @@ impl Lowering<'_> {
                         false,
                     ),
                 );
-                self.hir.definitions_mut().set_doc_span(field_def, docs);
-                self.hir
+                self.hir_mut()
+                    .definitions_mut()
+                    .set_doc_span(field_def, docs);
+                self.hir_mut()
                     .definitions_mut()
                     .set_deprecated(field_def, deprecated);
                 self.attach_field_attributes(field_def, *field_id);

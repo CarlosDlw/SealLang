@@ -51,7 +51,7 @@ impl Lowering<'_> {
                 }
                 ItemKind::ExternBlock(block) => {
                     for link in &block.links {
-                        self.hir
+                        self.hir_mut()
                             .push_link_directive(crate::extern_decl::LinkDirective {
                                 name: link.name,
                                 span: link.span,
@@ -105,7 +105,7 @@ impl Lowering<'_> {
             let ret = declaration.ret.map(|ty| self.lower_type(ty));
             self.pop_generic_scope(levels);
 
-            self.hir.insert_extern_function(
+            self.hir_mut().insert_extern_function(
                 definition,
                 ExternFunction {
                     abi,
@@ -132,7 +132,7 @@ impl Lowering<'_> {
             let ty = self.lower_type(declaration.ty);
             let (symbol, symbol_span) =
                 self.extern_symbol(declaration.name, declaration.name_span, None);
-            self.hir.insert_extern_static(
+            self.hir_mut().insert_extern_static(
                 definition,
                 ExternStatic {
                     abi,

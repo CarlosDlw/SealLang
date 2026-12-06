@@ -23,7 +23,14 @@ use supermacro::raw::builder_visibility;
 use supermacro::raw::items_build;
 use supermacro::raw::items_new;
 use supermacro::raw::items_push;
+use supermacro::raw::query_kind;
+use supermacro::raw::query_message;
+use supermacro::raw::query_resolve_type;
+use supermacro::raw::query_span;
+use supermacro::raw::query_ty;
 use supermacro::raw::token_empty;
+use supermacro::ty::QueryError;
+use supermacro::ty::Ty;
 use supermacro::stream::TokenStream;
 use supermacro::token::Token;
 use supermacro::syntax::Node;
@@ -690,6 +697,24 @@ impl TyView {
   @macro_helper
   public func valid(self: *TyView) -> bool {
     (*self).node.valid()
+  }
+
+  /// Resolves the tokens this view covers as one type at the call site.
+  ///
+  /// The answer comes from the pass lowering the call, so aliases, imports, and
+  /// generics resolve exactly as the same annotation would at that position.
+  /// A name the compiler cannot resolve is an error value: the macro decides
+  /// whether to report it, and the compiler does not emit a diagnostic behind
+  /// its back.
+  @macro_helper
+  public func resolved(self: *TyView) -> Result<Ty, QueryError> {
+    let answer = query_resolve_type((*self).node.tokens().handle());
+    let kind = query_kind(answer);
+    if kind == 0 {
+      Result::Ok(Ty::from_handle(query_ty(answer)))
+    } else {
+      Result::Err(QueryError::of(kind, query_message(answer), query_span(answer)))
+    }
   }
 }
 

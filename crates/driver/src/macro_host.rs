@@ -19,6 +19,7 @@
 //! recompiles the definition and editing an unrelated function does not.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use seal_attributes::MacroForm;
@@ -455,13 +456,14 @@ impl MacroHost for DefinitionHost<'_> {
             .queries()
             .query(key, [dependency], || {
                 let (expansion, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+                    let hir = Rc::clone(&request.hir);
                     crate::expansion::run(
                         session,
                         dcx,
-                        request.hir,
+                        hir.as_ref(),
                         mir,
                         definition,
-                        &request,
+                        request,
                         budget,
                     )
                 });

@@ -156,7 +156,7 @@ impl Lowering<'_> {
         };
         let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
         let signature = self.lower_signature(owner, ret, &params, self_ty, is_unsafe, is_const);
-        self.hir.insert_declared_signature(owner, signature);
+        self.hir_mut().insert_declared_signature(owner, signature);
     }
 
     /// Returns the declaration a function or trait-method item writes.
@@ -281,8 +281,8 @@ impl Lowering<'_> {
         finished.is_unsafe = flags.is_unsafe;
         finished.params = params;
         finished.root = root;
-        let body = self.hir.push_body(finished);
-        self.hir.set_body_of(owner, body);
+        let body = self.hir_mut().push_body(finished);
+        self.hir_mut().set_body_of(owner, body);
     }
 
     /// Defines one parameter, reusing a declared type when the signature pass

@@ -76,7 +76,7 @@ pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::PackageHeaders;
 pub use macro_host::{
     DefinitionOutcome, EmptyHost, Expansion, ExpansionRequest, InvocationPosition, MacroDefId,
-    MacroDefinition, MacroHost,
+    MacroDefinition, MacroHost, TypeQueries, TypeQueryError, TypeQueryKind,
 };
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
 pub use module::{
@@ -103,6 +103,8 @@ pub enum MainDefinition {
     /// Exactly one free function is named `main`.
     Found(DefId),
 }
+
+use std::cell::RefCell;
 
 use seal_ast::Ast;
 use seal_attributes::{Attribute, AttributeKind, SupermacroSpec};
@@ -161,7 +163,12 @@ pub struct Hir {
     ty_ctxt: TyCtxt,
     body_of: FxHashMap<DefId, BodyId>,
     adts: FxHashMap<DefId, AdtId>,
-    type_aliases: FxHashMap<DefId, TyId>,
+    /// The lowered target of every type alias, filled lazily.
+    ///
+    /// The cell is what lets a query lower an alias while the pass shares the
+    /// tree with the host: the cache is additive, so a shared read and an
+    /// interning write do not conflict.
+    type_aliases: RefCell<FxHashMap<DefId, TyId>>,
     variants: FxHashMap<(DefId, Symbol), VariantIdx>,
     traits: FxHashMap<Symbol, DefId>,
     builtin: Option<builtin::BuiltinTraits>,
@@ -683,7 +690,7 @@ impl Hir {
     /// it. A missing entry means the alias never finished lowering; the
     /// alias use produced an error type and the caller keeps recovering.
     pub fn type_alias_target(&self, def: DefId) -> Option<TyId> {
-        self.type_aliases.get(&def).copied()
+        self.type_aliases.borrow().get(&def).copied()
     }
 
     /// Returns the variant of the enum `type_def` named `name`.
@@ -1309,8 +1316,8 @@ impl Hir {
         self.adts.insert(def, adt);
     }
 
-    pub(crate) fn insert_type_alias(&mut self, def: DefId, target: TyId) {
-        self.type_aliases.insert(def, target);
+    pub(crate) fn insert_type_alias(&self, def: DefId, target: TyId) {
+        self.type_aliases.borrow_mut().insert(def, target);
     }
 
     pub(crate) fn push_extern_struct(&mut self, adt: AdtId) {
@@ -1401,7 +1408,7 @@ impl Hir {
             ty_ctxt,
             body_of: FxHashMap::default(),
             adts: FxHashMap::default(),
-            type_aliases: FxHashMap::default(),
+            type_aliases: RefCell::new(FxHashMap::default()),
             variants: FxHashMap::default(),
             traits: FxHashMap::default(),
             builtin: None,
@@ -1716,8 +1723,14 @@ impl Hir {
         self.body_of.insert(owner, body);
     }
 
-    pub(crate) fn ty_ctxt_mut(&mut self) -> &mut TyCtxt {
-        &mut self.ty_ctxt
+    /// Returns the type context, which is mutable through its own cells.
+    ///
+    /// The name is historical: every constructor interns through `&self`, so a
+    /// caller never needs a mutable borrow of the tree. Keeping the shared
+    /// receiver is what lets an invocation answer a query while it holds the
+    /// same tree.
+    pub(crate) fn ty_ctxt_mut(&self) -> &TyCtxt {
+        &self.ty_ctxt
     }
 
     #[allow(dead_code)]

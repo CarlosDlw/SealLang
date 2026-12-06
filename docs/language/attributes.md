@@ -438,6 +438,40 @@ spelling. `Node::tokens` returns the same range as a stream, and `Decl` adds
 `to_tokens` for the common case. This is what lets a macro inspect one part of
 a declaration and re-emit the rest unchanged.
 
+### 8.1.1. Resolving a type
+
+A `TyView` reads the tokens of a type as written. `TyView::resolved()` asks the
+compiler what those tokens mean at the call site, after imports, aliases, and
+the enclosing item's generics have been applied:
+
+```seal
+let view = TyView::cast(Node::parse(3, input.tokens()));
+let ty = match view.resolved() {
+  Result::Ok(ty) => ty,
+  Result::Err(error) => return failed(error.message()),
+};
+```
+
+The answer comes from the pass that is lowering the call, so a name resolves
+exactly as the same annotation would at that position. A resolved
+`supermacro::ty::Ty` is a value of its own, not a node: `name()` returns the
+canonical spelling, `layout()` returns `Option<Layout>` with the size and
+alignment the backend would use, and `to_stream()` returns the tokens that write
+the type in the call's context, so a macro can splice it into `quote!` without
+rebuilding it from strings.
+
+The mode marker `Ty` (`Outcome<Ty>`) and the resolved type `supermacro::ty::Ty`
+are different names. The marker is not re-exported as a value; a macro that
+names a resolved type imports it from `supermacro::ty`.
+
+A question with no answer is a `QueryError` value, not a diagnostic: the macro
+decides whether to report it. `kind()` is a stable tag — `2` no such name, `3`
+ambiguous name, `4` not a type, `5` not available at this phase, `6` unsupported
+question, `7` the type has no layout — and `message()` is the compiler's own
+explanation. A query never emits a diagnostic and never starts another
+expansion: a type whose meaning needs a macro expansion, or a generic parameter
+with no enclosing item, is `5` instead of a guess.
+
 ### 8.2. Building a declaration
 
 A builder assembles a new declaration from a name and its pieces. Each builder

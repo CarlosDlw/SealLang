@@ -4,10 +4,180 @@ use crate::capability::{Capability, Grants};
 use crate::error::HostError;
 use crate::handle::Handle;
 use crate::origin::Origin;
+use crate::queries::{Queries, QueryError, QueryOutcome};
 use crate::tests::support::{Fixture, call, integer, lex, word};
 use crate::value::HostValue;
 use seal_lexer::{Token, TokenKind};
 use seal_span::Span;
+
+/// A provider with fixed answers, so the boundary is what the test checks.
+struct Fake {
+    answer: QueryOutcome,
+    layout: QueryOutcome,
+}
+
+impl Fake {
+    fn answering(answer: QueryOutcome) -> Self {
+        Self {
+            answer,
+            layout: QueryOutcome::Layout { size: 4, align: 4 },
+        }
+    }
+}
+
+impl Queries for Fake {
+    fn resolve_type(&mut self, _tokens: &[Token], _span: Span) -> QueryOutcome {
+        self.answer.clone()
+    }
+
+    fn type_name(&mut self, _ty: u64) -> String {
+        "i32".to_owned()
+    }
+
+    fn type_source(&mut self, _ty: u64) -> String {
+        "i32".to_owned()
+    }
+
+    fn type_layout(&mut self, _ty: u64) -> QueryOutcome {
+        self.layout.clone()
+    }
+}
+
+#[test]
+fn a_type_answer_carries_its_type_layout_and_source() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let span = Span::default();
+    let stream = word(&mut kernel, "token.empty", &[]);
+    let answer = word(
+        &mut kernel,
+        "query.resolve_type",
+        &[HostValue::Usize(stream)],
+    );
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(answer)]),
+        0,
+        "a resolved type is kind zero"
+    );
+    let ty = word(&mut kernel, "query.ty", &[HostValue::Usize(answer)]);
+    match call(&mut kernel, "query.ty_name", &[HostValue::Usize(ty)]) {
+        Ok(HostValue::Text(name)) => assert_eq!(name, "i32"),
+        other => panic!("`query.ty_name` did not return text: {other:?}"),
+    }
+    let layout = word(&mut kernel, "query.ty_layout", &[HostValue::Usize(ty)]);
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(layout)]),
+        1,
+        "a layout is kind one"
+    );
+    assert_eq!(
+        word(&mut kernel, "query.size", &[HostValue::Usize(layout)]),
+        4
+    );
+    assert_eq!(
+        word(&mut kernel, "query.align", &[HostValue::Usize(layout)]),
+        4
+    );
+    let source = word(&mut kernel, "query.ty_source", &[HostValue::Usize(ty)]);
+    let tokens = kernel
+        .stream_tokens(HostValue::Usize(source))
+        .expect("a live stream");
+    assert_eq!(tokens.len(), 1, "`i32` is one token");
+    assert_eq!(tokens[0].0.span, span);
+}
+
+#[test]
+fn a_refused_answer_carries_its_kind_message_and_span() {
+    let fixture = Fixture::new();
+    let span = Span::default();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Error(QueryError {
+            kind: 2,
+            message: "no such type".to_owned(),
+            span,
+        }))));
+    let stream = word(&mut kernel, "token.empty", &[]);
+    let answer = word(
+        &mut kernel,
+        "query.resolve_type",
+        &[HostValue::Usize(stream)],
+    );
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(answer)]),
+        2
+    );
+    match call(&mut kernel, "query.message", &[HostValue::Usize(answer)]) {
+        Ok(HostValue::Text(message)) => assert_eq!(message, "no such type"),
+        other => panic!("`query.message` did not return text: {other:?}"),
+    }
+    let reported = word(&mut kernel, "query.span", &[HostValue::Usize(answer)]);
+    assert!(
+        matches!(
+            call(&mut kernel, "span.start", &[HostValue::Usize(reported)]),
+            Ok(HostValue::Usize(_))
+        ),
+        "the refusal keeps the span the provider reported"
+    );
+}
+
+#[test]
+fn asking_a_refusal_for_its_type_is_refused() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Error(QueryError {
+            kind: 2,
+            message: "no such type".to_owned(),
+            span: Span::default(),
+        }))));
+    let stream = word(&mut kernel, "token.empty", &[]);
+    let answer = word(
+        &mut kernel,
+        "query.resolve_type",
+        &[HostValue::Usize(stream)],
+    );
+    assert!(matches!(
+        call(&mut kernel, "query.ty", &[HostValue::Usize(answer)]),
+        Err(HostError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn a_kernel_without_a_provider_refuses_type_questions() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let stream = word(&mut kernel, "token.empty", &[]);
+    assert!(matches!(
+        call(
+            &mut kernel,
+            "query.resolve_type",
+            &[HostValue::Usize(stream)]
+        ),
+        Err(HostError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn a_query_handle_does_not_survive_the_invocation() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let stream = word(&mut kernel, "token.empty", &[]);
+    let answer = word(
+        &mut kernel,
+        "query.resolve_type",
+        &[HostValue::Usize(stream)],
+    );
+    kernel.finish();
+    assert!(
+        call(&mut kernel, "query.kind", &[HostValue::Usize(answer)]).is_err(),
+        "a handle from a finished invocation is stale"
+    );
+}
 
 #[test]
 fn a_lexed_token_carries_the_macro_body_site() {

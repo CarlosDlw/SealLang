@@ -48,9 +48,9 @@ impl Lowering<'_> {
             TypeKind::Pointer { pointee, mutable } => {
                 let pointee = self.lower_type_inner(pointee, unknown_parameter, false);
                 if mutable {
-                    self.hir.ty_ctxt_mut().mut_ref_ty(pointee)
+                    self.hir.ty_ctxt().mut_ref_ty(pointee)
                 } else {
-                    self.hir.ty_ctxt_mut().ref_ty(pointee)
+                    self.hir.ty_ctxt().ref_ty(pointee)
                 }
             }
             TypeKind::RawPointer { pointee, mutable } => {
@@ -60,7 +60,7 @@ impl Lowering<'_> {
                 } else {
                     RawPtrKind::Const
                 };
-                self.hir.ty_ctxt_mut().raw_ptr_ty_with(kind, pointee)
+                self.hir.ty_ctxt().raw_ptr_ty_with(kind, pointee)
             }
             TypeKind::Array {
                 element, length, ..
@@ -68,7 +68,7 @@ impl Lowering<'_> {
                 let span = self.ast.ty(element).span;
                 let element = self.lower_type_inner(element, unknown_parameter, false);
                 self.require_sized(element, span, "an array element");
-                self.hir.ty_ctxt_mut().array_ty(element, length)
+                self.hir.ty_ctxt().array_ty(element, length)
             }
             TypeKind::QualifiedPath {
                 self_ty,
@@ -80,7 +80,7 @@ impl Lowering<'_> {
                 let span = self.ast.ty(ty).span;
                 let base = self.lower_type_inner(self_ty, unknown_parameter, false);
                 let Some(lowered) = self.lower_bound_trait_path(&trait_path, Some(base)) else {
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 };
                 let assoc_name = self.interner.resolve(assoc).to_owned();
                 let Some(assoc_def) = self.resolve_assoc_type_name(
@@ -89,7 +89,7 @@ impl Lowering<'_> {
                     assoc_span,
                     trait_path.name,
                 ) else {
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 };
                 if let Some(arguments) = &args {
                     if !arguments.args.is_empty() || !arguments.bindings.is_empty() {
@@ -134,7 +134,7 @@ impl Lowering<'_> {
                          type that does"
                     ))
                     .emit();
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 }
                 self.hir
                     .ty_ctxt()
@@ -234,7 +234,7 @@ impl Lowering<'_> {
                     Resolved::Missing
                 });
                 let Resolved::Type(definition, last_args, name_span) = resolved else {
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 };
                 let generic_args = last_args.as_ref().or(args.as_ref());
                 self.lower_type_definition(
@@ -253,13 +253,13 @@ impl Lowering<'_> {
                     self.require_sized(element, span, "a tuple element");
                     lowered.push(element);
                 }
-                self.hir.ty_ctxt_mut().tuple_ty(&lowered)
+                self.hir.ty_ctxt().tuple_ty(&lowered)
             }
             TypeKind::Slice { element } => {
                 let span = self.ast.ty(element).span;
                 let element = self.lower_type_inner(element, unknown_parameter, false);
                 self.require_sized(element, span, "a slice element");
-                self.hir.ty_ctxt_mut().slice_ty(element)
+                self.hir.ty_ctxt().slice_ty(element)
             }
             TypeKind::FnSig {
                 abi,
@@ -310,16 +310,20 @@ impl Lowering<'_> {
                     ret,
                     variadic,
                 });
-                self.hir.insert_fn_sig(crate::FnSigUse {
-                    ty: signature,
-                    span,
-                });
+                // A signature only a query lowered belongs to no source item,
+                // so there is nothing for a later phase to validate.
+                if self.query_dcx.is_none() {
+                    self.hir_mut().insert_fn_sig(crate::FnSigUse {
+                        ty: signature,
+                        span,
+                    });
+                }
                 signature
             }
             TypeKind::Dyn(path) => {
                 let span = self.ast.ty(ty).span;
                 let Some(lowered) = self.lower_bound_trait_path(&path, None) else {
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 };
                 let object = self.hir.ty_ctxt().dyn_ty_with(
                     lowered.trait_def,
@@ -327,8 +331,10 @@ impl Lowering<'_> {
                     lowered.bindings,
                 );
                 self.require_complete_object_bindings(object, span);
-                self.hir
-                    .insert_dyn_type(crate::DynTypeUse { ty: object, span });
+                if self.query_dcx.is_none() {
+                    self.hir_mut()
+                        .insert_dyn_type(crate::DynTypeUse { ty: object, span });
+                }
                 object
             }
             TypeKind::Path(path) if path.name == self.self_symbol => {
@@ -337,7 +343,7 @@ impl Lowering<'_> {
                     self.error(codes::E3060, span, "a local static cannot mention `Self`")
                         .help("write the concrete type, or move the declaration to file scope")
                         .emit();
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 }
                 if let Some(args) = &path.args {
                     self.error(
@@ -365,7 +371,7 @@ impl Lowering<'_> {
                         )
                         .help("write the concrete type instead")
                         .emit();
-                        self.hir.ty_ctxt_mut().error_ty()
+                        self.hir.ty_ctxt().error_ty()
                     }
                 }
             }
@@ -384,7 +390,7 @@ impl Lowering<'_> {
                         )
                         .help("write a concrete type, or move the declaration to file scope")
                         .emit();
-                        return self.hir.ty_ctxt_mut().error_ty();
+                        return self.hir.ty_ctxt().error_ty();
                     }
                     if let Some(args) = &path.args {
                         self.error(
@@ -433,11 +439,11 @@ impl Lowering<'_> {
                     )
                     .help("name the struct that implements it, or call a method on a value")
                     .emit();
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 }
 
                 if self.with_resolve_site(site, |this| this.import_failed(symbol, path.ctx)) {
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 }
                 let span = self.ast.ty(ty).span;
                 let name = self.interner.resolve(symbol);
@@ -485,7 +491,7 @@ impl Lowering<'_> {
                     .help("declare it with `struct`, or use a built-in type")
                     .emit();
                 }
-                self.hir.ty_ctxt_mut().error_ty()
+                self.hir.ty_ctxt().error_ty()
             }
             TypeKind::FnPtr {
                 params,
@@ -514,8 +520,24 @@ impl Lowering<'_> {
                     is_unsafe,
                 })
             }
-            TypeKind::MacroCall(call) => self.lower_macro_type(&call),
-            TypeKind::Error => self.hir.ty_ctxt_mut().error_ty(),
+            TypeKind::MacroCall(call) => {
+                // Expanding a type-position call would start a second expansion
+                // while the pass is suspended, so the answer belongs to a later
+                // phase instead of being guessed or half-applied.
+                if self.query_dcx.is_some() {
+                    let span = self.ast.ty(ty).span;
+                    self.error(
+                        codes::E2361,
+                        span,
+                        "a type produced by a macro has no answer at this phase",
+                    )
+                    .help("resolve the expansion result instead of the call's syntax")
+                    .emit();
+                    return self.hir.ty_ctxt().error_ty();
+                }
+                self.lower_macro_type(&call)
+            }
+            TypeKind::Error => self.hir.ty_ctxt().error_ty(),
         }
     }
 
@@ -626,7 +648,7 @@ impl Lowering<'_> {
             )
             .help("write the concrete type instead")
             .emit();
-            return self.hir.ty_ctxt_mut().error_ty();
+            return self.hir.ty_ctxt().error_ty();
         };
         let owner = self.hir.ty_ctxt().param_data(param).owner;
         let Some(trait_ref) = self.trait_ref_for_owner(owner, param) else {
@@ -638,7 +660,7 @@ impl Lowering<'_> {
             )
             .help("`Self` is not the `Self` of a trait here")
             .emit();
-            return self.hir.ty_ctxt_mut().error_ty();
+            return self.hir.ty_ctxt().error_ty();
         };
         let candidates = self.trait_refs_with_supertraits(trait_ref);
         self.lower_projection_from(candidates, segment, span)
@@ -841,7 +863,7 @@ impl Lowering<'_> {
             "write `<{base} as Trait>::{name}` to name the trait explicitly"
         ))
         .emit();
-        self.hir.ty_ctxt_mut().error_ty()
+        self.hir.ty_ctxt().error_ty()
     }
 
     /// Selects the unique trait reference that declares the segment's name.
@@ -886,7 +908,7 @@ impl Lowering<'_> {
                 // A placement error already named the projection; reporting that it
                 // does not resolve would be a second diagnostic for one mistake.
                 if self.suppress_projection_errors {
-                    return self.hir.ty_ctxt_mut().error_ty();
+                    return self.hir.ty_ctxt().error_ty();
                 }
                 let text = self.interner.resolve(name).to_owned();
                 let nearest = self.describe_traits_declaring(name);
@@ -904,7 +926,7 @@ impl Lowering<'_> {
                     ));
                 }
                 diagnostic.emit();
-                self.hir.ty_ctxt_mut().error_ty()
+                self.hir.ty_ctxt().error_ty()
             }
             found => {
                 let text = self.interner.resolve(name).to_owned();
@@ -927,7 +949,7 @@ impl Lowering<'_> {
                     names.join(", ")
                 ))
                 .emit();
-                self.hir.ty_ctxt_mut().error_ty()
+                self.hir.ty_ctxt().error_ty()
             }
         }
     }
@@ -1056,7 +1078,7 @@ impl Lowering<'_> {
                  the storage"
             ))
             .emit();
-            return self.hir.ty_ctxt_mut().error_ty();
+            return self.hir.ty_ctxt().error_ty();
         }
         let adt = self
             .hir
@@ -1064,7 +1086,7 @@ impl Lowering<'_> {
             .expect("every struct definition reserves an aggregate");
         let Some(args) = self.complete_type_arguments(definition, &[], args, false, name_span)
         else {
-            return self.hir.ty_ctxt_mut().error_ty();
+            return self.hir.ty_ctxt().error_ty();
         };
         self.hir.ty_ctxt().adt_ty_with(adt, args)
     }

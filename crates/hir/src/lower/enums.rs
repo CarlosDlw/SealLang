@@ -71,8 +71,10 @@ impl Lowering<'_> {
                     Some(definition),
                     false,
                 ));
-                self.hir.definitions_mut().set_doc_span(variant_def, docs);
-                self.hir
+                self.hir_mut()
+                    .definitions_mut()
+                    .set_doc_span(variant_def, docs);
+                self.hir_mut()
                     .definitions_mut()
                     .set_deprecated(variant_def, deprecated);
                 self.attach_variant_attributes(variant_def, *variant_id);
@@ -117,8 +119,10 @@ impl Lowering<'_> {
                                 Some(variant_def),
                                 false,
                             ));
-                            self.hir.definitions_mut().set_doc_span(field_def, docs);
-                            self.hir
+                            self.hir_mut()
+                                .definitions_mut()
+                                .set_doc_span(field_def, docs);
+                            self.hir_mut()
                                 .definitions_mut()
                                 .set_deprecated(field_def, deprecated);
                             self.attach_field_attributes(field_def, *field_id);
@@ -161,7 +165,7 @@ impl Lowering<'_> {
                     name,
                     fields,
                 });
-                self.hir.insert_variant(definition, name, index);
+                self.hir_mut().insert_variant(definition, name, index);
             }
 
             self.pop_generic_scope(levels);

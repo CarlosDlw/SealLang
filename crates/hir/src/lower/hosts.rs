@@ -119,7 +119,7 @@ impl Lowering<'_> {
             self.pop_generic_scope(levels);
 
             declared.push((op, op_span));
-            self.hir.insert_host_function(
+            self.hir_mut().insert_host_function(
                 definition,
                 crate::HostFunction {
                     op,

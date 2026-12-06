@@ -62,6 +62,7 @@ public use supermacro::parse::parse_ty;
 public use supermacro::path::Path;
 public use supermacro::stream::TokenStream;
 public use supermacro::token::Token;
+public use supermacro::ty::QueryError;
 public use supermacro::raw::cursor_new;
 public use supermacro::raw::cursor_is_eof;
 public use supermacro::raw::cursor_peek;

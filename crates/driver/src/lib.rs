@@ -21,6 +21,7 @@ mod options;
 mod output;
 mod pipeline;
 mod query_cache;
+mod query_host;
 mod report;
 mod session_cache;
 mod stdlib;

@@ -342,7 +342,7 @@ impl Lowering<'_> {
         // The mode is the one the return type names, recorded once here so a
         // compiled definition and a diagnostic read the same answer.
         if let Some(mode) = self.supermacro_mode_of(item_id) {
-            self.hir.insert_supermacro_mode(definition, mode);
+            self.hir_mut().insert_supermacro_mode(definition, mode);
         }
         if let Some(first) = self.module_name_conflict(Namespace::Macro, name, ctx) {
             self.duplicate(
@@ -465,13 +465,15 @@ impl Lowering<'_> {
                 None => builder.emit(),
             };
         }
-        self.hir.insert_macro_def(
+        let module = self.current_module;
+        let interner = self.interner;
+        self.hir_mut().insert_macro_def(
             definition,
             crate::MacroDef {
                 kind: declaration.kind,
                 definition: compilation.definition,
                 def_site,
-                module: self.current_module,
+                module,
                 file: Some(file),
                 group,
                 rules: declaration
@@ -480,9 +482,9 @@ impl Lowering<'_> {
                     .map(|rule| crate::MacroRuleText {
                         matcher: seal_expand::print_tree(
                             std::slice::from_ref(&rule.matcher),
-                            self.interner,
+                            interner,
                         ),
-                        template: seal_expand::print_tree(&rule.template, self.interner),
+                        template: seal_expand::print_tree(&rule.template, interner),
                     })
                     .collect(),
             },
@@ -644,7 +646,7 @@ impl Lowering<'_> {
         } else {
             self.insert_module_name(Namespace::Trait, name, ctx, definition);
             if ctx == SyntaxContextId::ROOT {
-                self.hir.insert_trait_name(name, definition);
+                self.hir_mut().insert_trait_name(name, definition);
             }
         }
 
@@ -737,7 +739,7 @@ impl Lowering<'_> {
             // trait therefore publishes its declarations, and an internal one
             // keeps them inside the package.
             let visibility = self.hir.definitions().visibility(trait_def);
-            self.hir
+            self.hir_mut()
                 .definitions_mut()
                 .set_visibility(definition, visibility);
             self.trait_assoc_defs.insert((trait_def, name), definition);
@@ -826,17 +828,17 @@ impl Lowering<'_> {
             // An associated constant has no visibility of its own: it is part of
             // the trait's surface, exactly like an associated type.
             let visibility = self.hir.definitions().visibility(trait_def);
-            self.hir
+            self.hir_mut()
                 .definitions_mut()
                 .set_visibility(definition, visibility);
             if declaration.value.is_some() {
-                self.hir.insert_trait_const_default(definition);
+                self.hir_mut().insert_trait_const_default(definition);
             }
             self.assoc_const_items
                 .push((self.item_ref(assoc_item), definition));
             order.push((name, definition));
         }
-        self.hir.insert_trait_consts(trait_def, order);
+        self.hir_mut().insert_trait_consts(trait_def, order);
     }
 
     /// Registers one trait method signature, rejecting duplicate names.
@@ -906,7 +908,7 @@ impl Lowering<'_> {
             ),
         );
         if let Some(deprecated) = deprecated {
-            self.hir
+            self.hir_mut()
                 .definitions_mut()
                 .set_deprecated(definition, Some(deprecated));
         }
@@ -1218,7 +1220,7 @@ impl Lowering<'_> {
         }
         self.collect_impl_assoc_consts(declaration, impl_def, nominal, self_ty, None, &methods);
         if let Some(generics) = self.hir.generics(impl_def) {
-            self.hir.insert_inherent_impl(InherentImpl {
+            self.hir_mut().insert_inherent_impl(InherentImpl {
                 def: impl_def,
                 self_ty,
                 generics,
@@ -1434,7 +1436,7 @@ impl Lowering<'_> {
         if let Some(owner) = owner {
             let map: FxHashMap<Symbol, DefId> = functions.iter().copied().collect();
             let constant_map: FxHashMap<Symbol, DefId> = constants.iter().copied().collect();
-            self.hir
+            self.hir_mut()
                 .insert_trait_impl(trait_ref, owner, map, constant_map);
         }
         if let Some(generics) = self.hir.generics(impl_def) {
@@ -1591,9 +1593,11 @@ impl Lowering<'_> {
                 // already rejected a name another block took.
                 None => {
                     if let Some(type_def) = nominal {
-                        self.hir.insert_inherent_const(type_def, name, definition);
+                        self.hir_mut()
+                            .insert_inherent_const(type_def, name, definition);
                     } else if self.is_primitive_ty(self_ty) && self.current_package_named("core") {
-                        self.hir.insert_primitive_member(self_ty, name, definition);
+                        self.hir_mut()
+                            .insert_primitive_member(self_ty, name, definition);
                     }
                 }
             }
@@ -2028,7 +2032,8 @@ impl Lowering<'_> {
             self.pop_generic_scope(levels);
             match receiver {
                 Some(ReceiverKind::Shared) => {
-                    self.hir.insert_receiver(definition, ReceiverKind::Shared);
+                    self.hir_mut()
+                        .insert_receiver(definition, ReceiverKind::Shared);
                 }
                 Some(_) | None => {
                     let span = self.ast.param(receiver_param).span;
@@ -2049,7 +2054,7 @@ impl Lowering<'_> {
             self.self_ty = saved;
             self.pop_generic_scope(levels);
             match receiver {
-                Some(kind) => self.hir.insert_receiver(definition, kind),
+                Some(kind) => self.hir_mut().insert_receiver(definition, kind),
                 None => self.receiver_error(receiver_param, self_ty),
             }
         } else {
@@ -2116,7 +2121,7 @@ impl Lowering<'_> {
                 .help("give each impl function a distinct name")
                 .emit();
             } else {
-                self.hir.insert_str_method(name, definition);
+                self.hir_mut().insert_str_method(name, definition);
             }
             return Some((name, definition));
         }
@@ -2142,7 +2147,8 @@ impl Lowering<'_> {
                 .help("give each impl function a distinct name")
                 .emit();
             } else {
-                self.hir.insert_primitive_member(self_ty, name, definition);
+                self.hir_mut()
+                    .insert_primitive_member(self_ty, name, definition);
             }
             return Some((name, definition));
         }
@@ -2164,7 +2170,7 @@ impl Lowering<'_> {
             .help("give each impl function a distinct name")
             .emit();
         } else {
-            self.hir.insert_method(type_def, name, definition);
+            self.hir_mut().insert_method(type_def, name, definition);
         }
         Some((name, definition))
     }
@@ -3128,7 +3134,7 @@ impl Lowering<'_> {
                 .help("export a concrete function and call the generic one from it")
                 .emit();
             } else {
-                self.hir.insert_export(definition, export);
+                self.hir_mut().insert_export(definition, export);
             }
         }
 
@@ -3177,9 +3183,9 @@ impl Lowering<'_> {
             .hir
             .ty_ctxt()
             .push_adt_with_repr(definition, name, AdtKind::Struct, repr);
-        self.hir.insert_adt(definition, adt);
+        self.hir_mut().insert_adt(definition, adt);
         if is_extern {
-            self.hir.push_extern_struct(adt);
+            self.hir_mut().push_extern_struct(adt);
         }
         self.struct_items.push((self.item_ref(item_id), definition));
         let item = self.ast.item(item_id).clone();
@@ -3335,7 +3341,7 @@ impl Lowering<'_> {
             .hir
             .ty_ctxt()
             .push_adt(definition, name, AdtKind::Union);
-        self.hir.insert_adt(definition, adt);
+        self.hir_mut().insert_adt(definition, adt);
         self.union_items.push((self.item_ref(item_id), definition));
         let item = self.ast.item(item_id).clone();
         if let ItemKind::Union(declaration) = &item.kind {
@@ -3383,7 +3389,7 @@ impl Lowering<'_> {
         );
         self.reject_unspellable_name(definition, item_id, name, name_span, ctx);
         let adt = self.hir.ty_ctxt().push_adt(definition, name, AdtKind::Enum);
-        self.hir.insert_adt(definition, adt);
+        self.hir_mut().insert_adt(definition, adt);
         self.enum_items.push((self.item_ref(item_id), definition));
         let item = self.ast.item(item_id).clone();
         if let ItemKind::Enum(declaration) = &item.kind {
