@@ -527,6 +527,13 @@ argument at the query's type: `struct Holder<T> { value: T }` answers `T` for
 `value`, not the `i32` of `Holder<i32>`. This is what makes the answer usable
 while building a declaration that must repeat the field's own type.
 
+`impls_of(tokens)` returns every implementation block of the trait the tokens
+name, in declaration order. The tokens are one trait name, without a qualifier
+and without arguments: the question is about the trait's identity, not one
+instantiation. A trait with no implementation is an empty list. A name that is
+not a trait answers `8`, an unknown name answers `2`, and a qualified path
+answers `6`. Each element is a `Def` whose `kind()` is `Impl` (tag `6`).
+
 `Ty::implements(tokens)` asks whether the type implements the trait the tokens
 name:
 

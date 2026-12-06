@@ -28,10 +28,12 @@ use supermacro::raw::query_def_name;
 use supermacro::raw::query_def_named;
 use supermacro::raw::query_def_type;
 use supermacro::raw::query_def_variants;
+use supermacro::raw::query_impls_of;
 use supermacro::raw::query_kind;
 use supermacro::raw::query_message;
 use supermacro::raw::query_span;
 use supermacro::raw::query_ty;
+use supermacro::stream::TokenStream;
 use supermacro::ty::QueryError;
 use supermacro::ty::Ty;
 
@@ -259,6 +261,17 @@ impl DefList {
       Option::None
     }
   }
+}
+
+/// Returns every implementation of the trait the tokens name.
+///
+/// The tokens are one trait name, without a qualifier and without arguments: the
+/// question is about the trait's identity, not about one instantiation. The list
+/// is in declaration order and is empty when no implementation exists. A name
+/// that is not a trait and an unknown name are error values.
+@macro_helper
+public func impls_of(trait_path: TokenStream) -> Result<DefList, QueryError> {
+  list_answer(query_impls_of(trait_path.handle()))
 }
 
 /// Reads a definition list answer, or the reason there is none.

@@ -372,6 +372,13 @@ public func query_def_variants(def: usize) -> usize;
 @host("query.implements")
 public func query_implements(ty: usize, trait_path: usize) -> usize;
 
+/// Returns every implementation of the trait the tokens name.
+///
+/// The tokens form one trait name, without arguments; the answer lists the impl
+/// blocks in declaration order. A trait with no implementation is an empty list.
+@host("query.impls_of")
+public func query_impls_of(trait_path: usize) -> usize;
+
 /// Returns the definition a type names, when it is nominal.
 @host("query.ty_def")
 public func query_ty_def(ty: usize) -> usize;

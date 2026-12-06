@@ -77,6 +77,10 @@ impl Queries for Fake {
     fn implements(&mut self, _ty: u64, _tokens: &[Token], _span: Span) -> QueryOutcome {
         QueryOutcome::Bool(true)
     }
+
+    fn impls_of(&mut self, _tokens: &[Token], _span: Span) -> QueryOutcome {
+        QueryOutcome::DefList(vec![8, 9])
+    }
 }
 
 #[test]
@@ -613,6 +617,18 @@ fn a_definition_answer_carries_items_and_a_boolean() {
         call(&mut kernel, "query.bool", &[HostValue::Usize(answer)]),
         Ok(HostValue::Bool(true))
     ));
+
+    let answer = word(&mut kernel, "query.impls_of", &[HostValue::Usize(stream)]);
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(answer)]),
+        17,
+        "an implementation set is a definition list"
+    );
+    let list = word(&mut kernel, "query.def_list", &[HostValue::Usize(answer)]);
+    assert_eq!(
+        word(&mut kernel, "query.def_list_len", &[HostValue::Usize(list)]),
+        2
+    );
 }
 
 #[test]

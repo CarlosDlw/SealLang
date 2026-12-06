@@ -1858,6 +1858,22 @@ impl<'a> Kernel<'a> {
                     .implements(state.ty, &tokens, call_span);
                 Ok(self.push_query(outcome, state.ctx, state.span))
             }
+            "query.impls_of" => {
+                let tokens: Vec<Token> = self
+                    .stream_tokens(args[0].clone())
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    })?
+                    .into_iter()
+                    .map(|(token, _origin)| token)
+                    .collect();
+                let ctx = tokens
+                    .first()
+                    .map_or(SyntaxContextId::ROOT, |token| token.ctx);
+                let outcome = self.queries_mut(spec.name)?.impls_of(&tokens, call_span);
+                Ok(self.push_query(outcome, ctx, call_span))
+            }
             "query.def_list_len" => {
                 let len = self.def_list(spec.name, &args[0])?.len();
                 Ok(HostValue::Usize(len as u64))

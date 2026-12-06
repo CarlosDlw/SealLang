@@ -16,8 +16,10 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use seal_ast::{CaptureKind, TraitPath};
+use seal_ast::{Ast, CaptureKind, TraitPath};
+use seal_def::DefId;
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
+use seal_error_codes as codes;
 use seal_lexer::Token;
 use seal_parser::{FragmentKind, FragmentRoot, StopSet, try_parse_fragment};
 use seal_span::{SourceMap, Span};
@@ -132,6 +134,108 @@ impl TypeQueries for Lowering<'_> {
         tokens: &[Token],
         span: Span,
     ) -> Result<TraitRef, TypeQueryError> {
+        let (trait_path, ast) = self.parse_trait_query(tokens, span)?;
+
+        let collector = Collector::default();
+        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let previous_ast = std::mem::replace(&mut self.ast, AstRef::owned(ast));
+        let previous_suppress = std::mem::replace(&mut self.suppress_projection_errors, false);
+        let previous_query = self.query_dcx.replace(captured);
+        debug_assert!(
+            previous_query.is_none(),
+            "a trait query cannot start while another one runs"
+        );
+        let lowered = self.lower_bound_trait_path(&trait_path, Some(self_ty));
+        self.query_dcx = previous_query;
+        self.suppress_projection_errors = previous_suppress;
+        self.ast = previous_ast;
+
+        let diagnostics = collector.diagnostics();
+        if let Some(diagnostic) = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.level().is_error())
+        {
+            return Err(refusal(diagnostic, span));
+        }
+        let lowered = lowered.ok_or_else(|| {
+            TypeQueryError::new(TypeQueryKind::NotFound, "the trait did not resolve", span)
+        })?;
+        Ok(TraitRef::new(lowered.trait_def, self_ty, lowered.args).with_bindings(lowered.bindings))
+    }
+
+    fn resolve_trait_definition(
+        &mut self,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<DefId, TypeQueryError> {
+        let (trait_path, _ast) = self.parse_trait_query(tokens, span)?;
+        if trait_path.args.is_some() {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::Unsupported,
+                "this question takes a trait name without arguments",
+                trait_path.span,
+            ));
+        }
+
+        let collector = Collector::default();
+        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let previous_query = self.query_dcx.replace(captured);
+        debug_assert!(
+            previous_query.is_none(),
+            "a trait query cannot start while another one runs"
+        );
+        let trait_def = match self.trait_def(trait_path.name, trait_path.name_span, trait_path.ctx)
+        {
+            Some(trait_def) => Some(trait_def),
+            None => {
+                let name = self.interner.resolve(trait_path.name);
+                if self.type_exists(trait_path.name) || self.value_exists(trait_path.name) {
+                    self.error(
+                        codes::E2060,
+                        trait_path.name_span,
+                        format!("`{name}` is not a trait"),
+                    )
+                    .help("declare the requirement as a trait, then implement it")
+                    .emit();
+                } else {
+                    self.error(
+                        codes::E2057,
+                        trait_path.name_span,
+                        format!("cannot find trait `{name}` in this scope"),
+                    )
+                    .help("declare the trait, or check its spelling")
+                    .emit();
+                }
+                None
+            }
+        };
+        self.query_dcx = previous_query;
+
+        let diagnostics = collector.diagnostics();
+        if let Some(diagnostic) = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.level().is_error())
+        {
+            return Err(refusal(diagnostic, span));
+        }
+        trait_def.ok_or_else(|| {
+            TypeQueryError::new(TypeQueryKind::NotFound, "the trait did not resolve", span)
+        })
+    }
+}
+
+impl Lowering<'_> {
+    /// Parses one trait path from a query's tokens.
+    ///
+    /// The path is one name resolved through imports, so a qualifier is refused
+    /// rather than silently trimmed to its last segment. The fragment's arena is
+    /// returned with the path because its arguments are AST nodes and a lowering
+    /// that reads them must run against that arena.
+    fn parse_trait_query(
+        &self,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<(TraitPath, Ast), TypeQueryError> {
         let fragment = match try_parse_fragment(
             FragmentKind::Capture(CaptureKind::Path),
             tokens,
@@ -161,9 +265,6 @@ impl TypeQueries for Lowering<'_> {
                 extra.span,
             ));
         }
-        // A trait bound is one name resolved through imports, so a path with a
-        // qualifier is not a trait the language can name in this position. The
-        // answer says so instead of silently picking the last segment.
         if path.absolute || !path.segments.is_empty() {
             return Err(TypeQueryError::new(
                 TypeQueryKind::Unsupported,
@@ -174,39 +275,16 @@ impl TypeQueries for Lowering<'_> {
         let ctx = tokens
             .first()
             .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
-        let trait_path = TraitPath {
-            name: path.root,
-            name_span: path.root_span,
-            ctx,
-            args: path.args,
-            span: path.span,
-        };
-
-        let collector = Collector::default();
-        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
-        let previous_ast = std::mem::replace(&mut self.ast, AstRef::owned(fragment.ast));
-        let previous_suppress = std::mem::replace(&mut self.suppress_projection_errors, false);
-        let previous_query = self.query_dcx.replace(captured);
-        debug_assert!(
-            previous_query.is_none(),
-            "a trait query cannot start while another one runs"
-        );
-        let lowered = self.lower_bound_trait_path(&trait_path, Some(self_ty));
-        self.query_dcx = previous_query;
-        self.suppress_projection_errors = previous_suppress;
-        self.ast = previous_ast;
-
-        let diagnostics = collector.diagnostics();
-        if let Some(diagnostic) = diagnostics
-            .iter()
-            .find(|diagnostic| diagnostic.level().is_error())
-        {
-            return Err(refusal(diagnostic, span));
-        }
-        let lowered = lowered.ok_or_else(|| {
-            TypeQueryError::new(TypeQueryKind::NotFound, "the trait did not resolve", span)
-        })?;
-        Ok(TraitRef::new(lowered.trait_def, self_ty, lowered.args).with_bindings(lowered.bindings))
+        Ok((
+            TraitPath {
+                name: path.root,
+                name_span: path.root_span,
+                ctx,
+                args: path.args,
+                span: path.span,
+            },
+            fragment.ast,
+        ))
     }
 }
 

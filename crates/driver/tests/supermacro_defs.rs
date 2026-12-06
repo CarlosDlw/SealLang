@@ -608,6 +608,123 @@ func main() -> i32 {
 }
 
 #[test]
+fn impls_are_listed_in_declaration_order() {
+    let source = program_with(
+        r#"
+@supermacro
+func impls_score(_input: Invocation) -> Outcome<Expr> {
+  let mark = match impls_of(quote!(Mark)) {
+    Result::Ok(list) => list,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  if mark.len() != 2 {
+    return failed("expected two implementations");
+  }
+  let mut index: usize = 0;
+  while index < mark.len() {
+    let implementation = match mark.at(index) {
+      Option::Some(def) => def,
+      Option::None => {
+        return failed("a listed implementation is missing");
+      }
+    };
+    if implementation.kind().tag() != 6 {
+      return failed("the list does not hold implementation blocks");
+    }
+    index += 1;
+  }
+  let absent = match impls_of(quote!(Absent)) {
+    Result::Ok(list) => list,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  if absent.len() != 0 {
+    return failed("an unimplemented trait listed an implementation");
+  }
+  ok(Expansion::of(TokenStream::from_handle(
+    token_quote_usize(mark.len() * 10),
+  )))
+}
+
+trait Mark {}
+trait Absent {}
+
+struct First {}
+struct Second {}
+
+impl Mark for First {}
+impl Mark for Second {}
+
+func main() -> i32 {
+  impls_score!() as i32
+}
+"#,
+        "use std::supermacro::impls_of;",
+    );
+    assert_eq!(runs("defs-impls-order", &source), 20);
+}
+
+#[test]
+fn impls_of_answers_the_refusal_kinds() {
+    let source = program_with(
+        r#"
+@supermacro
+func impls_refusals(_input: Invocation) -> Outcome<Expr> {
+  let concrete = match impls_of(quote!(Flag)) {
+    Result::Ok(_) => {
+      return failed("a struct was answered as a trait");
+    }
+    Result::Err(error) => error.kind(),
+  };
+  let absent = match impls_of(quote!(MissingTrait)) {
+    Result::Ok(_) => {
+      return failed("an absent trait was answered");
+    }
+    Result::Err(error) => error.kind(),
+  };
+  ok(Expansion::of(TokenStream::from_handle(
+    token_quote_usize(concrete * 10 + absent),
+  )))
+}
+
+struct Flag {}
+
+func main() -> i32 {
+  impls_refusals!() as i32
+}
+"#,
+        "use std::supermacro::impls_of;",
+    );
+    assert_eq!(runs("defs-impls-refusals", &source), 82);
+}
+
+#[test]
+fn impls_of_a_qualified_path_is_unsupported() {
+    let source = program_with(
+        r#"
+@supermacro
+func impls_qualified(_input: Invocation) -> Outcome<Expr> {
+  match impls_of(quote!(core::marker::Copy)) {
+    Result::Ok(_) => failed("a qualified trait path was answered"),
+    Result::Err(error) => ok(Expansion::of(TokenStream::from_handle(
+      token_quote_usize(error.kind()),
+    ))),
+  }
+}
+
+func main() -> i32 {
+  impls_qualified!() as i32
+}
+"#,
+        "use std::supermacro::impls_of;",
+    );
+    assert_eq!(runs("defs-impls-qualified", &source), 6);
+}
+
+#[test]
 fn kind_tags_round_trip() {
     let source = program_with(
         r#"

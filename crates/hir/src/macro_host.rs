@@ -128,6 +128,18 @@ pub trait TypeQueries {
         tokens: &[Token],
         span: Span,
     ) -> Result<seal_ty::TraitRef, TypeQueryError>;
+
+    /// Resolves `tokens` as one trait name and returns the trait's definition.
+    ///
+    /// This is the identity half of [`TypeQueries::resolve_trait`]: the name
+    /// resolves at the call site, but the question is about the trait itself, so
+    /// it takes no implementing type and no arguments. A qualifier, a name that
+    /// is not a trait, and an unknown name are refusals.
+    fn resolve_trait_definition(
+        &mut self,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<DefId, TypeQueryError>;
 }
 
 /// The opaque identity of one macro definition inside its unit.

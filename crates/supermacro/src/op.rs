@@ -429,6 +429,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Query,
     },
     OpSpec {
+        name: "query.impls_of",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
         name: "query.kind",
         args: &[ArgKind::Query],
         ret: ArgKind::Usize,

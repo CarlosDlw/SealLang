@@ -445,6 +445,21 @@ impl Queries for TypeHost<'_> {
             ),
         }
     }
+
+    fn impls_of(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
+        let trait_def = match self.queries.resolve_trait_definition(tokens, span) {
+            Ok(trait_def) => trait_def,
+            Err(error) => return QueryOutcome::Error(Self::refusal(error)),
+        };
+        let impls = self
+            .hir
+            .trait_impls()
+            .into_iter()
+            .filter(|implementation| implementation.trait_ref.trait_def == trait_def)
+            .map(|implementation| u64::from(implementation.def.index()))
+            .collect();
+        QueryOutcome::DefList(impls)
+    }
 }
 
 /// Maps a definition kind onto the stable tag the standard library exposes.

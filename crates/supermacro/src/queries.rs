@@ -111,4 +111,11 @@ pub trait Queries {
     /// The trait is a written path, so its explicit arguments and defaults are
     /// the ones a bound would use. The answer is the checker's own proof.
     fn implements(&mut self, ty: u64, tokens: &[Token], span: Span) -> QueryOutcome;
+
+    /// Returns every implementation of the trait the tokens name.
+    ///
+    /// The question is about the trait's identity, so the tokens are one name
+    /// without arguments; the answer lists the impl blocks in declaration order.
+    /// A trait with no implementation is an empty list, not a refusal.
+    fn impls_of(&mut self, tokens: &[Token], span: Span) -> QueryOutcome;
 }
