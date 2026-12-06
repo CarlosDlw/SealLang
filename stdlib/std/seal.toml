@@ -40,5 +40,11 @@ expose = [
   "supermacro::decl",
   "supermacro::def",
   "supermacro::constant",
+  "supermacro::config",
+  "supermacro::env",
+  "supermacro::source",
+  "supermacro::target",
+  "supermacro::budget",
+  "supermacro::trace",
   "supermacro::ty",
 ]

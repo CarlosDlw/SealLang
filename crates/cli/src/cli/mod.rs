@@ -23,6 +23,7 @@ mod init;
 mod lint;
 mod login;
 mod logout;
+mod macros;
 pub(crate) mod metadata;
 mod module;
 pub(crate) mod new;
@@ -208,6 +209,8 @@ pub(crate) enum Command {
     Check(CheckArgs),
     /// Print the expansion records of the selected targets.
     Expand(ExpandArgs),
+    /// List the supermacros a build invokes and audit their authority.
+    Macros(MacrosArgs),
     /// Build and run the test targets of the selected packages.
     Test(TestArgs),
     /// Build and run benchmark targets.
@@ -508,6 +511,30 @@ pub(crate) struct ExpandArgs {
     /// Print the expansion chain identifiers with the text records.
     #[arg(long)]
     pub(crate) trace: bool,
+}
+
+/// `seal macros`.
+#[derive(Debug, Args)]
+pub(crate) struct MacrosArgs {
+    #[command(flatten)]
+    pub(crate) selection: Selection,
+
+    /// The report to print.
+    #[command(subcommand)]
+    pub(crate) action: Option<MacrosAction>,
+
+    /// Print one JSON document instead of lines.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+/// The report `seal macros` prints.
+#[derive(Debug, Subcommand)]
+pub(crate) enum MacrosAction {
+    /// List each invoked macro once, with its authority.
+    List,
+    /// List each macro with its granted capabilities and observed cost.
+    Audit,
 }
 
 /// Report format for `seal test` and `seal bench`.
@@ -1594,6 +1621,7 @@ where
         Command::Run(args) => run::run(&cli, &project, args),
         Command::Check(args) => check::check(&cli, &project, args),
         Command::Expand(args) => expand::expand(&cli, &project, args),
+        Command::Macros(args) => macros::run(&cli, &project, args),
         Command::Test(args) => test::test(&cli, &project, args),
         Command::Bench(args) => bench::bench(&cli, &project, args),
         Command::Watch(args) => watch::watch(&cli, &project, args),

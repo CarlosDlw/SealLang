@@ -107,6 +107,24 @@ impl OpSpec {
 /// and each one adds entries here instead of adding a second dispatch path.
 pub const OPERATIONS: &[OpSpec] = &[
     OpSpec {
+        name: "budget.remaining_heap",
+        args: &[],
+        ret: ArgKind::UInt,
+        capability: Capability::Budget,
+    },
+    OpSpec {
+        name: "budget.remaining_host_calls",
+        args: &[],
+        ret: ArgKind::UInt,
+        capability: Capability::Budget,
+    },
+    OpSpec {
+        name: "budget.remaining_steps",
+        args: &[],
+        ret: ArgKind::UInt,
+        capability: Capability::Budget,
+    },
+    OpSpec {
         name: "builder.attribute",
         args: &[ArgKind::Builder, ArgKind::Stream],
         ret: ArgKind::Bool,
@@ -147,6 +165,18 @@ pub const OPERATIONS: &[OpSpec] = &[
         args: &[ArgKind::Builder, ArgKind::Usize],
         ret: ArgKind::Bool,
         capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "config.get",
+        args: &[ArgKind::Text],
+        ret: ArgKind::Query,
+        capability: Capability::Config,
+    },
+    OpSpec {
+        name: "config.keys",
+        args: &[],
+        ret: ArgKind::Query,
+        capability: Capability::Config,
     },
     OpSpec {
         name: "cursor.advance",
@@ -291,6 +321,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Diag,
     },
     OpSpec {
+        name: "env.get",
+        args: &[ArgKind::Text],
+        ret: ArgKind::Query,
+        capability: Capability::Env,
+    },
+    OpSpec {
         name: "items.build",
         args: &[ArgKind::SyntaxList],
         ret: ArgKind::Stream,
@@ -355,6 +391,42 @@ pub const OPERATIONS: &[OpSpec] = &[
         args: &[ArgKind::Query],
         ret: ArgKind::Bool,
         capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.config_at",
+        args: &[ArgKind::Query, ArgKind::Usize],
+        ret: ArgKind::Query,
+        capability: Capability::Config,
+    },
+    OpSpec {
+        name: "query.config_bool",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Bool,
+        capability: Capability::Config,
+    },
+    OpSpec {
+        name: "query.config_int",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Int,
+        capability: Capability::Config,
+    },
+    OpSpec {
+        name: "query.config_kind",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Usize,
+        capability: Capability::Config,
+    },
+    OpSpec {
+        name: "query.config_len",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Usize,
+        capability: Capability::Config,
+    },
+    OpSpec {
+        name: "query.config_text",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Text,
+        capability: Capability::Config,
     },
     OpSpec {
         name: "query.const_bool",
@@ -573,6 +645,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Query,
     },
     OpSpec {
+        name: "query.text",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Text,
+        capability: Capability::Query,
+    },
+    OpSpec {
         name: "query.ty",
         args: &[ArgKind::Query],
         ret: ArgKind::Type,
@@ -619,6 +697,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         args: &[ArgKind::Type],
         ret: ArgKind::Query,
         capability: Capability::Query,
+    },
+    OpSpec {
+        name: "source.read",
+        args: &[ArgKind::Text],
+        ret: ArgKind::Query,
+        capability: Capability::Source,
     },
     OpSpec {
         name: "span.column",
@@ -765,6 +849,36 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Emit,
     },
     OpSpec {
+        name: "target.arch",
+        args: &[],
+        ret: ArgKind::Text,
+        capability: Capability::Target,
+    },
+    OpSpec {
+        name: "target.endian",
+        args: &[],
+        ret: ArgKind::Usize,
+        capability: Capability::Target,
+    },
+    OpSpec {
+        name: "target.os",
+        args: &[],
+        ret: ArgKind::Text,
+        capability: Capability::Target,
+    },
+    OpSpec {
+        name: "target.pointer_width",
+        args: &[],
+        ret: ArgKind::Usize,
+        capability: Capability::Target,
+    },
+    OpSpec {
+        name: "target.triple",
+        args: &[],
+        ret: ArgKind::Text,
+        capability: Capability::Target,
+    },
+    OpSpec {
         name: "token.at",
         args: &[ArgKind::Stream, ArgKind::Usize],
         ret: ArgKind::Token,
@@ -883,6 +997,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         args: &[ArgKind::Stream],
         ret: ArgKind::Text,
         capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "trace.event",
+        args: &[ArgKind::Text, ArgKind::Text],
+        ret: ArgKind::Bool,
+        capability: Capability::Trace,
     },
     OpSpec {
         name: "view.attribute_arguments",
@@ -1011,6 +1131,27 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Emit,
     },
 ];
+
+/// Returns whether an operation reads a source the build cannot replay.
+///
+/// A macro body is part of a build's inputs: a clock, a thread, a terminal, a
+/// process, or an ambient environment read would make the same source produce
+/// different tokens on two machines. The names are a fixed table, so a new
+/// nondeterministic operation is a deliberate edit here, not a heuristic.
+pub fn is_nondeterministic(name: &str) -> bool {
+    matches!(
+        name,
+        "clock.now"
+            | "clock.monotonic"
+            | "process.args"
+            | "process.exit"
+            | "thread.current"
+            | "thread.spawn"
+            | "terminal.read"
+            | "terminal.size"
+            | "env.ambient"
+    )
+}
 
 /// The table, frozen and sorted.
 ///

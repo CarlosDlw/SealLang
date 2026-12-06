@@ -72,6 +72,19 @@ pub struct PackageManifest {
     /// Free-form tool metadata.
     #[serde(default)]
     pub metadata: Option<toml::Value>,
+    /// Whether the package exports supermacros.
+    ///
+    /// A package that exports a macro must declare it, so publishing and the
+    /// registry can review the trust surface without compiling the package.
+    #[serde(default)]
+    pub macros: bool,
+    /// Environment values a macro may read, with their defaults.
+    ///
+    /// A name that is not declared here is not visible to `env_get`, even when
+    /// the process has it set. The declaration is what makes the read part of
+    /// the package's reproducible input.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, MacroEnvValue>,
     /// The standard-library mode, or `None` to derive it from the target.
     #[serde(default)]
     pub stdlib: Option<StdlibMode>,
@@ -95,10 +108,51 @@ impl Default for PackageManifest {
             api: None,
             features: FeatureManifest::default(),
             metadata: None,
+            macros: false,
+            env: std::collections::BTreeMap::new(),
             stdlib: None,
             implicit_prelude: true,
         }
     }
+}
+
+/// One environment value a macro may read.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum MacroEnvValue {
+    /// A bare default value.
+    Default(String),
+    /// A default with its disclosure metadata.
+    Detailed(MacroEnvDetail),
+}
+
+impl MacroEnvValue {
+    /// Returns the default used when the process variable is unset.
+    pub fn default_value(&self) -> &str {
+        match self {
+            Self::Default(value) => value,
+            Self::Detailed(detail) => &detail.default,
+        }
+    }
+
+    /// Returns whether the value must never be logged.
+    pub fn secret(&self) -> bool {
+        match self {
+            Self::Default(_) => false,
+            Self::Detailed(detail) => detail.secret,
+        }
+    }
+}
+
+/// A declared environment default with disclosure metadata.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MacroEnvDetail {
+    /// The value used when the process variable is unset.
+    pub default: String,
+    /// Whether the value must never be logged.
+    #[serde(default)]
+    pub secret: bool,
 }
 
 fn implicit_prelude_default() -> bool {

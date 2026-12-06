@@ -88,13 +88,13 @@ fn capabilities_match() {
         }
     }
     // Reading source text is the authority the default grant withholds: the
-    // span accessor and the tree printer are the only operations that need it.
+    // declared file read, the span accessor, and the tree printer need it.
     let source: Vec<&str> = OpTable::operations()
         .iter()
         .filter(|operation| operation.capability == Capability::Source)
         .map(|operation| operation.name)
         .collect();
-    assert_eq!(source, ["span.text", "syntax.text"]);
+    assert_eq!(source, ["source.read", "span.text", "syntax.text"]);
 }
 
 #[test]

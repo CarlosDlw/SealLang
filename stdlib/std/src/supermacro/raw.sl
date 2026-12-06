@@ -793,3 +793,97 @@ public func items_push(list: usize, item: usize) -> bool;
 /// Concatenates the list's declarations into one stream.
 @host("items.build")
 public func items_build(list: usize) -> usize;
+
+/// Returns one configuration value declared by the invoking package.
+///
+/// The key is a dotted path into the macro's `[package.metadata.<name>]`
+/// table. A key the package does not declare is a query error, not a null
+/// value.
+@host("config.get")
+public func config_get(key: *str) -> usize;
+
+/// Returns the declared configuration keys as a list, in sorted order.
+@host("config.keys")
+public func config_keys() -> usize;
+
+/// Returns the kind tag of a configuration value.
+///
+/// `0` text, `1` integer, `2` boolean, `3` list.
+@host("query.config_kind")
+public func query_config_kind(value: usize) -> usize;
+
+/// Returns a configuration value as text.
+@host("query.config_text")
+public func query_config_text(value: usize) -> *str;
+
+/// Returns a configuration value as a signed integer.
+@host("query.config_int")
+public func query_config_int(value: usize) -> i128;
+
+/// Returns a configuration value as a boolean.
+@host("query.config_bool")
+public func query_config_bool(value: usize) -> bool;
+
+/// Returns the length of a configuration list.
+@host("query.config_len")
+public func query_config_len(value: usize) -> usize;
+
+/// Returns one element of a configuration list.
+@host("query.config_at")
+public func query_config_at(value: usize, index: usize) -> usize;
+
+/// Returns one declared environment value.
+///
+/// Only a name the invoking package declares is visible. An undeclared name is
+/// a query error, not the process value.
+@host("env.get")
+public func env_get(name: *str) -> usize;
+
+/// Reads one source file the invoking package declares.
+///
+/// The path is relative to the package root and must name a file in the build.
+@host("source.read")
+public func source_read(path: *str) -> usize;
+
+/// Returns the text one query answer carries.
+@host("query.text")
+public func query_text(value: usize) -> *str;
+
+/// Returns the target operating system.
+@host("target.os")
+public func target_os() -> *str;
+
+/// Returns the target architecture.
+@host("target.arch")
+public func target_arch() -> *str;
+
+/// Returns the target triple.
+@host("target.triple")
+public func target_triple() -> *str;
+
+/// Returns the target pointer width in bits.
+@host("target.pointer_width")
+public func target_pointer_width() -> usize;
+
+/// Returns the target endianness: `0` little, `1` big.
+@host("target.endian")
+public func target_endian() -> usize;
+
+/// Returns the steps the chain has left.
+@host("budget.remaining_steps")
+public func budget_remaining_steps() -> u128;
+
+/// Returns the heap bytes the chain has left.
+@host("budget.remaining_heap")
+public func budget_remaining_heap() -> u128;
+
+/// Returns the host calls the chain has left.
+@host("budget.remaining_host_calls")
+public func budget_remaining_host_calls() -> u128;
+
+/// Reports one trace event for the build.
+///
+/// The target names the step the macro is tracing; the message is free text.
+/// Events carry no authority and never change what the expansion produces.
+@host("trace.event")
+public func trace_event(target: *str, message: *str) -> bool;

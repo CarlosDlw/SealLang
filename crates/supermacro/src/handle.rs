@@ -43,11 +43,13 @@ pub enum HandleKind {
     DefList,
     /// A value a constant query answered.
     Const,
+    /// A value a configuration query answered.
+    Config,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Stream,
         Self::Token,
         Self::Span,
@@ -62,6 +64,7 @@ impl HandleKind {
         Self::Def,
         Self::DefList,
         Self::Const,
+        Self::Config,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -81,6 +84,7 @@ impl HandleKind {
             Self::Def => 12,
             Self::DefList => 13,
             Self::Const => 14,
+            Self::Config => 15,
         }
     }
 
@@ -101,6 +105,7 @@ impl HandleKind {
             12 => Self::Def,
             13 => Self::DefList,
             14 => Self::Const,
+            15 => Self::Config,
             _ => return None,
         })
     }

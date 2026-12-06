@@ -22,7 +22,13 @@
 
 module supermacro::prelude;
 
+public use supermacro::budget as budget;
 public use supermacro::comment as comment;
+public use supermacro::config as config;
+public use supermacro::env as env;
+public use supermacro::source as source;
+public use supermacro::target as target;
+public use supermacro::trace as trace;
 public use supermacro::cursor::Cursor;
 public use supermacro::constant::Const;
 public use supermacro::def::Def;

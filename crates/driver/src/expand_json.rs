@@ -106,6 +106,7 @@ fn supermacro_json(session: &Session, hir: &Hir, record: &SupermacroExpansion) -
         "definition": span_json(map, definition),
         "call": span_json(map, record.call_span),
         "form": record.form.name(),
+        "api": record.api,
         "mode": record.mode.name(),
         "position": record.position.name(),
         "module": module,

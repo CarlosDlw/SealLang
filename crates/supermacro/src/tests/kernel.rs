@@ -4,7 +4,7 @@ use crate::capability::{Capability, Grants};
 use crate::error::HostError;
 use crate::handle::Handle;
 use crate::origin::Origin;
-use crate::queries::{ConstValue, Queries, QueryError, QueryOutcome};
+use crate::queries::{ConfigValue, ConstValue, Queries, QueryError, QueryOutcome};
 use crate::tests::support::{Fixture, call, integer, lex, word};
 use crate::value::HostValue;
 use seal_lexer::{Token, TokenKind};
@@ -140,6 +140,22 @@ impl Queries for Fake {
             message: "type checking runs after expansion".to_owned(),
             span: Span::default(),
         })
+    }
+
+    fn config_get(&mut self, _key: &str) -> QueryOutcome {
+        QueryOutcome::Config(ConfigValue::Integer(7))
+    }
+
+    fn config_keys(&mut self) -> QueryOutcome {
+        QueryOutcome::Config(ConfigValue::List(vec![ConfigValue::Text("key".to_owned())]))
+    }
+
+    fn env_get(&mut self, _name: &str) -> QueryOutcome {
+        QueryOutcome::Text("value".to_owned())
+    }
+
+    fn source_read(&mut self, _path: &str) -> QueryOutcome {
+        QueryOutcome::Text("source".to_owned())
     }
 }
 

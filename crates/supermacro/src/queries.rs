@@ -50,6 +50,10 @@ pub enum QueryOutcome {
     /// The answer is the value of a constant whose initializer the queried
     /// phase has already lowered.
     Const(ConstValue),
+    /// The answer is one manifest configuration value.
+    Config(ConfigValue),
+    /// The answer is text the read produced.
+    Text(String),
     /// The question has no answer.
     Error(QueryError),
 }
@@ -75,6 +79,34 @@ pub enum ConstValue {
     Float(f64),
     /// A string, without its terminator.
     Str(String),
+}
+
+/// One value declared under `[package.metadata]`.
+///
+/// Tables have no macro-visible spelling and are not a value: a macro that asks
+/// for one is refused rather than shown a debug rendering.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfigValue {
+    /// A string.
+    Text(String),
+    /// A signed integer.
+    Integer(i128),
+    /// A boolean.
+    Boolean(bool),
+    /// A list, in declaration order.
+    List(Vec<ConfigValue>),
+}
+
+impl ConfigValue {
+    /// Returns the stable kind tag the boundary exposes.
+    pub const fn tag(&self) -> u64 {
+        match self {
+            Self::Text(_) => 0,
+            Self::Integer(_) => 1,
+            Self::Boolean(_) => 2,
+            Self::List(_) => 3,
+        }
+    }
 }
 
 impl ConstValue {
@@ -211,4 +243,16 @@ pub trait Queries {
     /// Returns the inferred type of `tokens` as one expression, or the reason
     /// the phase cannot answer.
     fn expression_type(&mut self, tokens: &[Token], span: Span) -> QueryOutcome;
+
+    /// Returns a declared configuration value.
+    fn config_get(&mut self, key: &str) -> QueryOutcome;
+
+    /// Returns the declared configuration keys, sorted.
+    fn config_keys(&mut self) -> QueryOutcome;
+
+    /// Returns a declared environment value, or the reason it is not visible.
+    fn env_get(&mut self, name: &str) -> QueryOutcome;
+
+    /// Reads one source file the package declares.
+    fn source_read(&mut self, path: &str) -> QueryOutcome;
 }

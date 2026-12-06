@@ -542,6 +542,56 @@ fn validate(manifest: &Manifest, index: &KeyIndex) -> ManifestResult<()> {
         }
     }
 
+    if let Some(package) = &manifest.package {
+        for (name, value) in &package.env {
+            validate_identifier(name, index, &format!("package.env.{name}"))?;
+            if value.default_value().contains('\0') {
+                return Err(index.fail(
+                    &format!("package.env.{name}"),
+                    format!("the environment default `{name}` contains a NUL byte"),
+                ));
+            }
+        }
+    }
+
+    for (package, policy) in &manifest.macro_policy {
+        validate_name(
+            "macro-policy",
+            package,
+            index,
+            &format!("macro-policy.{package}"),
+        )?;
+        for (field, names) in [("allow", &policy.allow), ("deny", &policy.deny)] {
+            let mut seen: Vec<&str> = Vec::new();
+            for name in names {
+                if !KNOWN_MACRO_CAPABILITIES.contains(&name.as_str()) {
+                    return Err(index.fail(
+                        &format!("macro-policy.{package}.{field}"),
+                        format!(
+                            "`{name}` is not a macro capability; use one of {}",
+                            KNOWN_MACRO_CAPABILITIES.join(", ")
+                        ),
+                    ));
+                }
+                if seen.contains(&name.as_str()) {
+                    return Err(index.fail(
+                        &format!("macro-policy.{package}.{field}"),
+                        format!("the capability `{name}` is listed twice"),
+                    ));
+                }
+                seen.push(name);
+            }
+        }
+        for name in &policy.allow {
+            if policy.deny.contains(name) {
+                return Err(index.fail(
+                    &format!("macro-policy.{package}"),
+                    format!("the capability `{name}` is both allowed and denied"),
+                ));
+            }
+        }
+    }
+
     fn profile_known(manifest: &Manifest, name: &str) -> bool {
         matches!(name, "dev" | "release" | "test" | "bench") || manifest.profiles.contains_key(name)
     }
@@ -644,6 +694,10 @@ fn validate_feature_request(value: &str, index: &KeyIndex, path: &str) -> Manife
     }
     validate_identifier(value, index, path)
 }
+
+const KNOWN_MACRO_CAPABILITIES: [&str; 10] = [
+    "emit", "query", "source", "config", "env", "expand", "diag", "trace", "target", "budget",
+];
 
 fn validate_identifier(name: &str, index: &KeyIndex, path: &str) -> ManifestResult<()> {
     let mut characters = name.chars();
@@ -758,6 +812,7 @@ fn unknown_keys(document: &Table) -> Vec<ManifestWarning> {
         "dev-dependencies",
         "build-dependencies",
         "env",
+        "macro-policy",
         "profiles",
         "toolchain",
         "registry",
@@ -823,6 +878,8 @@ fn unknown_keys(document: &Table) -> Vec<ManifestWarning> {
                 "api",
                 "features",
                 "metadata",
+                "macros",
+                "env",
                 "implicit-prelude",
                 "stdlib",
             ],
@@ -1291,6 +1348,42 @@ steps = [
         )
         .unwrap_err();
         assert!(error.message().contains("not a valid library name"));
+    }
+
+    #[test]
+    fn a_package_can_declare_macros_and_environment_defaults() {
+        let manifest = load(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nmacros = true\n\n[package.env]\nGREETING = \"hello\"\nSECRET = { default = \"hidden\", secret = true }\n",
+        );
+        let package = manifest.manifest.package.expect("package");
+        assert!(package.macros);
+        assert_eq!(package.env["GREETING"].default_value(), "hello");
+        assert!(!package.env["GREETING"].secret());
+        assert_eq!(package.env["SECRET"].default_value(), "hidden");
+        assert!(package.env["SECRET"].secret());
+    }
+
+    #[test]
+    fn a_macro_policy_takes_known_capabilities_only() {
+        let manifest = load(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[macro-policy.dep]\nallow = [\"source\", \"config\"]\ndeny = [\"env\"]\n",
+        );
+        let policy = &manifest.manifest.macro_policy["dep"];
+        assert_eq!(policy.allow, ["source", "config"]);
+        assert_eq!(policy.deny, ["env"]);
+
+        let unknown = load_str(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[macro-policy.dep]\nallow = [\"clock\"]\n",
+        )
+        .unwrap_err();
+        assert!(unknown.message().contains("not a macro capability"));
+        assert!(unknown.message().contains("clock"));
+
+        let conflict = load_str(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[macro-policy.dep]\nallow = [\"source\"]\ndeny = [\"source\"]\n",
+        )
+        .unwrap_err();
+        assert!(conflict.message().contains("both allowed and denied"));
     }
 
     #[test]

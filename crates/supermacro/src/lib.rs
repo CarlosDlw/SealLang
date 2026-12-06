@@ -63,9 +63,35 @@ pub use diagnostic::{Applicability, DiagnosticState, Severity};
 pub use error::HostError;
 pub use handle::{Handle, HandleError, HandleKind, HandleTable};
 pub use kernel::{Kernel, KernelStats, MAX_GROUP_DEPTH};
-pub use op::{ArgKind, OpSpec, OpTable};
+pub use op::{ArgKind, OpSpec, OpTable, is_nondeterministic};
 pub use origin::Origin;
-pub use queries::{ConstValue, Queries, QueryError, QueryOutcome};
+pub use queries::{ConfigValue, ConstValue, Queries, QueryError, QueryOutcome};
+
+/// The target facts a macro may read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetFacts {
+    /// The target operating system.
+    pub os: String,
+    /// The target architecture.
+    pub arch: String,
+    /// The pointer width in bits.
+    pub pointer_width: u16,
+    /// The endianness tag: `0` little, `1` big.
+    pub endian: u8,
+    /// The target triple.
+    pub triple: String,
+}
+
+/// How much of one chain's budget remains at a query.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BudgetRemaining {
+    /// Steps left in the chain.
+    pub steps: u64,
+    /// Heap bytes left in the chain.
+    pub heap_bytes: u64,
+    /// Host calls left in the chain.
+    pub host_calls: u64,
+}
 pub use token::{GROUP_TAG, Group, HostToken, kind_tag};
 pub use value::HostValue;
 

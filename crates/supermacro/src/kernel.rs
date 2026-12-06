@@ -30,9 +30,10 @@ use crate::error::HostError;
 use crate::handle::{Handle, HandleKind, HandleTable};
 use crate::op::{ArgKind, OpSpec, OpTable};
 use crate::origin::Origin;
-use crate::queries::{ConstValue, Queries, QueryOutcome};
+use crate::queries::{ConfigValue, ConstValue, Queries, QueryOutcome};
 use crate::token::{GROUP_TAG, Group, HostToken};
 use crate::value::HostValue;
+use crate::{BudgetRemaining, TargetFacts};
 
 /// One stream in the kernel: its tokens and where its source starts.
 ///
@@ -110,6 +111,10 @@ const QUERY_BOOL: u64 = 18;
 const QUERY_SPAN: u64 = 19;
 /// The kind of a query answer that carries a constant value.
 const QUERY_CONST: u64 = 20;
+/// The kind of a query answer that carries a configuration value.
+const QUERY_CONFIG: u64 = 21;
+/// The kind of a query answer that carries text.
+const QUERY_TEXT: u64 = 22;
 
 /// One type the front end resolved, with where it was written.
 ///
@@ -184,6 +189,8 @@ pub struct Kernel<'a> {
     /// A value is its own table because it has no front-end identity: a macro
     /// can read it, but it cannot use it where a type or a definition belongs.
     consts: HandleTable<ConstValue>,
+    /// The configuration values those answers carried.
+    configs: HandleTable<ConfigValue>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -208,6 +215,10 @@ pub struct Kernel<'a> {
     /// token linear instead of re-lexing the file each time.
     comments: HashMap<FileId, Arc<Vec<Trivia>>>,
     capabilities: Grants,
+    /// The target facts this invocation may read.
+    target: TargetFacts,
+    /// The chain budget left when the module was built.
+    remaining: BudgetRemaining,
     /// The context every token a `quote!` literal produces carries.
     ///
     /// The front end allocates one fresh context over the definition's site per
@@ -249,11 +260,14 @@ impl<'a> Kernel<'a> {
             defs: HandleTable::new(HandleKind::Def),
             def_lists: HandleTable::new(HandleKind::DefList),
             consts: HandleTable::new(HandleKind::Const),
+            configs: HandleTable::new(HandleKind::Config),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
             comments: HashMap::new(),
             capabilities: grants,
+            target: TargetFacts::default(),
+            remaining: BudgetRemaining::default(),
             quote_context: None,
             source_map,
             interner,
@@ -267,6 +281,18 @@ impl<'a> Kernel<'a> {
     /// Returns the capabilities this invocation holds.
     pub fn capabilities(&self) -> Grants {
         self.capabilities
+    }
+
+    /// Sets the target facts a macro may read.
+    pub fn with_target(mut self, target: TargetFacts) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets the remaining chain budget a macro may read.
+    pub fn with_budget(mut self, remaining: BudgetRemaining) -> Self {
+        self.remaining = remaining;
+        self
     }
 
     /// Sets the context a `quote!` literal's tokens carry.
@@ -312,6 +338,7 @@ impl<'a> Kernel<'a> {
         self.defs.clear();
         self.def_lists.clear();
         self.consts.clear();
+        self.configs.clear();
         self.reported.clear();
         self.emitted.clear();
         self.origins.clear();
@@ -1917,6 +1944,118 @@ impl<'a> Kernel<'a> {
                 let outcome = self.queries_mut(spec.name)?.const_value(state.def);
                 Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
+            "config.get" => {
+                let key = args[0].as_text().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a key that is not text",
+                })?;
+                let outcome = self.queries_mut(spec.name)?.config_get(key);
+                Ok(self.push_query(spec.name, outcome, SyntaxContextId::ROOT, call_span))
+            }
+            "config.keys" => {
+                let outcome = self.queries_mut(spec.name)?.config_keys();
+                Ok(self.push_query(spec.name, outcome, SyntaxContextId::ROOT, call_span))
+            }
+            "env.get" => {
+                let name = args[0].as_text().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a name that is not text",
+                })?;
+                let outcome = self.queries_mut(spec.name)?.env_get(name);
+                Ok(self.push_query(spec.name, outcome, SyntaxContextId::ROOT, call_span))
+            }
+            "source.read" => {
+                let path = args[0].as_text().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a path that is not text",
+                })?;
+                let outcome = self.queries_mut(spec.name)?.source_read(path);
+                Ok(self.push_query(spec.name, outcome, SyntaxContextId::ROOT, call_span))
+            }
+            "target.os" => Ok(HostValue::Text(self.target.os.clone())),
+            "target.arch" => Ok(HostValue::Text(self.target.arch.clone())),
+            "target.triple" => Ok(HostValue::Text(self.target.triple.clone())),
+            "target.pointer_width" => Ok(HostValue::Usize(u64::from(self.target.pointer_width))),
+            "target.endian" => Ok(HostValue::Usize(u64::from(self.target.endian))),
+            "budget.remaining_steps" => Ok(HostValue::UInt(u128::from(self.remaining.steps))),
+            "budget.remaining_heap" => Ok(HostValue::UInt(u128::from(self.remaining.heap_bytes))),
+            "budget.remaining_host_calls" => {
+                Ok(HostValue::UInt(u128::from(self.remaining.host_calls)))
+            }
+            "trace.event" => Ok(HostValue::Bool(true)),
+            "query.text" => {
+                let state = self.query_state(spec.name, &args[0])?;
+                if state.kind != QUERY_TEXT {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an answer that carries no text",
+                    });
+                }
+                Ok(HostValue::Text(state.message.clone()))
+            }
+            "query.config_kind" => {
+                let value = self.config_value(spec.name, &args[0])?;
+                Ok(HostValue::Usize(value.tag()))
+            }
+            "query.config_text" => match self.config_value(spec.name, &args[0])? {
+                ConfigValue::Text(value) => Ok(HostValue::Text(value.clone())),
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a configuration value that is not text",
+                }),
+            },
+            "query.config_int" => match self.config_value(spec.name, &args[0])? {
+                ConfigValue::Integer(value) => Ok(HostValue::Int(*value)),
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a configuration value that is not an integer",
+                }),
+            },
+            "query.config_bool" => match self.config_value(spec.name, &args[0])? {
+                ConfigValue::Boolean(value) => Ok(HostValue::Bool(*value)),
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a configuration value that is not a boolean",
+                }),
+            },
+            "query.config_len" => match self.config_value(spec.name, &args[0])? {
+                ConfigValue::List(values) => Ok(HostValue::Usize(values.len() as u64)),
+                _ => Err(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a configuration value that is not a list",
+                }),
+            },
+            "query.config_at" => {
+                let values = match self.config_value(spec.name, &args[0])? {
+                    ConfigValue::List(values) => values,
+                    _ => {
+                        return Err(HostError::Invalid {
+                            op: spec.name,
+                            detail: "a configuration value that is not a list",
+                        });
+                    }
+                };
+                let index = usize::try_from(self.integer(spec.name, &args[1])?).map_err(|_| {
+                    HostError::Invalid {
+                        op: spec.name,
+                        detail: "an index outside the platform's range",
+                    }
+                })?;
+                let value = values.get(index).cloned().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a configuration index past the end of the list",
+                })?;
+                let tag = value.tag();
+                let handle = self.configs.insert(value);
+                let state = QueryState {
+                    kind: QUERY_CONFIG,
+                    value: handle.to_word(),
+                    extra: tag,
+                    message: String::new(),
+                    span: call_span,
+                };
+                Ok(HostValue::Usize(self.queries.insert(state).to_word()))
+            }
             "query.const_kind" => {
                 let value = self.const_value(spec.name, &args[0])?;
                 Ok(HostValue::Usize(value.tag()))
@@ -2506,6 +2645,13 @@ impl<'a> Kernel<'a> {
                     ConstValue::Unit => {}
                 }
             }
+            QueryOutcome::Config(value) => {
+                write_config(&mut answer, value);
+            }
+            QueryOutcome::Text(value) => {
+                answer.write_u8(9);
+                answer.write_str(value);
+            }
             QueryOutcome::Error(error) => {
                 answer.write_u8(6);
                 answer.write_u64(error.kind);
@@ -2601,6 +2747,24 @@ impl<'a> Kernel<'a> {
                     span,
                 }
             }
+            QueryOutcome::Config(value) => {
+                let tag = value.tag();
+                let handle = self.configs.insert(value);
+                QueryState {
+                    kind: QUERY_CONFIG,
+                    value: handle.to_word(),
+                    extra: tag,
+                    message: String::new(),
+                    span,
+                }
+            }
+            QueryOutcome::Text(value) => QueryState {
+                kind: QUERY_TEXT,
+                value: 0,
+                extra: 0,
+                message: value,
+                span,
+            },
             QueryOutcome::Error(error) => QueryState {
                 kind: error.kind,
                 value: 0,
@@ -2948,6 +3112,26 @@ impl<'a> Kernel<'a> {
             .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
     }
 
+    /// Resolves a configuration answer to the value it carries.
+    fn config_value(&self, op: &'static str, value: &HostValue) -> Result<&ConfigValue, HostError> {
+        let state = self.query_state(op, value)?;
+        if state.kind != QUERY_CONFIG {
+            return Err(HostError::Invalid {
+                op,
+                detail: "an answer that carries no configuration value",
+            });
+        }
+        let Some(handle) = Handle::from_word(state.value) else {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a forged handle",
+            });
+        };
+        self.configs
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
     /// Resolves a span argument.
     fn span(&self, op: &'static str, value: &HostValue) -> Result<Span, HostError> {
         let handle = self.handle_of(op, value, HandleKind::Span)?;
@@ -2991,6 +3175,23 @@ impl<'a> Kernel<'a> {
             op,
             detail: "a value that is not an integer",
         })
+    }
+}
+
+/// Hashes one configuration value into a query fingerprint.
+fn write_config(answer: &mut seal_hash::StableHasher, value: &ConfigValue) {
+    answer.write_u8(8);
+    answer.write_u64(value.tag());
+    match value {
+        ConfigValue::Text(value) => answer.write_str(value),
+        ConfigValue::Integer(value) => answer.write_u128(*value as u128),
+        ConfigValue::Boolean(value) => answer.write_u8(u8::from(*value)),
+        ConfigValue::List(values) => {
+            answer.write_length(values.len());
+            for value in values {
+                write_config(answer, value);
+            }
+        }
     }
 }
 

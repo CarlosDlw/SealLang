@@ -45,8 +45,8 @@ use seal_session::Session;
 use seal_span::Span;
 use seal_supermacro::Origin as HostOrigin;
 use seal_supermacro::{
-    Applicability, BudgetExhausted, BudgetKind, Capability, ChainBudget, DiagnosticState, Form,
-    Grants, HostValue, Kernel, MacroDef, Position, Severity,
+    Applicability, BudgetExhausted, BudgetKind, ChainBudget, DiagnosticState, Form, HostValue,
+    Kernel, MacroDef, Position, Severity,
 };
 use seal_vm::{Limits, Vm};
 
@@ -77,15 +77,50 @@ pub(crate) fn run(
 ) -> Expansion {
     let spent = cost(budget);
     let errors_before = dcx.error_count();
+    let policy = crate::macro_policy::MacroPolicy::for_call(
+        session,
+        hir,
+        session.interner(),
+        request.call_span,
+        request.owner,
+    );
     let produced = if !check_form(dcx, definition, request.call_span)
         || !check_position(dcx, definition, &request)
     {
+        None
+    } else if let Some((capability, policy_line)) = policy.denial(&definition.capabilities) {
+        error(
+            dcx,
+            request.call_span,
+            seal_error_codes::E2350,
+            format!(
+                "the invoking package denies the `{capability}` capability that `{}` needs",
+                definition.name
+            ),
+        )
+        .note(policy_line)
+        .help(format!(
+            "add `{capability}` to `[macro-policy.{}] allow` in the invoking package's `seal.toml`",
+            policy.definition_package()
+        ))
+        .emit();
         None
     } else if let Err(exhausted) = budget.enter() {
         report_budget(dcx, request.call_span, definition, &exhausted);
         None
     } else {
-        let produced = execute(session, dcx, hir, mir, definition, &mut request, budget);
+        let produced = execute(
+            session,
+            dcx,
+            hir,
+            mir,
+            Authority {
+                definition,
+                policy: &policy,
+            },
+            &mut request,
+            budget,
+        );
         budget.leave();
         produced
     };
@@ -104,7 +139,8 @@ pub(crate) fn run(
         arguments: tokens_fingerprint(request.arguments),
         output: tokens_fingerprint(&tokens),
         query_fingerprint,
-        grants: grants_of(definition),
+        grants: policy.grants(&definition.capabilities).names(),
+        api: definition.api,
         cost: cost_since(spent, budget),
         diagnostics: dcx
             .error_count()
@@ -160,17 +196,6 @@ fn cost_since(spent: ExpansionCost, budget: &ChainBudget) -> ExpansionCost {
 /// were written does not change what the macro sees.
 pub(crate) fn tokens_fingerprint(tokens: &[Token]) -> seal_hash::Fingerprint {
     seal_expand::argument_fingerprint(&seal_expand::Input::new(tokens.to_vec()))
-}
-
-/// Returns the declared capabilities, in the order a tool prints them.
-fn grants_of(definition: &MacroDef) -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = definition
-        .capabilities
-        .iter()
-        .map(|capability| capability.name())
-        .collect();
-    names.sort_unstable();
-    names
 }
 
 /// Maps the engine's form onto the front end's vocabulary.
@@ -250,24 +275,34 @@ fn check_position(dcx: &DiagCtxt, definition: &MacroDef, request: &ExpansionRequ
 }
 
 /// Runs the macro body and reads its outcome.
+/// The macro one invocation runs and the authority its package grants it.
+struct Authority<'a> {
+    definition: &'a MacroDef,
+    policy: &'a crate::macro_policy::MacroPolicy,
+}
+
 fn execute(
     session: &Session,
     dcx: &DiagCtxt,
     hir: &Hir,
     mir: &seal_mir::Mir,
-    definition: &MacroDef,
+    authority: Authority<'_>,
     request: &mut ExpansionRequest<'_>,
     budget: &mut ChainBudget,
 ) -> Option<(Vec<(Token, HostOrigin)>, seal_hash::Fingerprint)> {
+    let definition = authority.definition;
+    let policy = authority.policy;
     // The front end allocated one context over the definition's site for this
     // invocation; a quoted literal takes it, so its names resolve at the macro
     // and never capture the caller's.
     let mut kernel = Kernel::new(
         Arc::clone(session.source_map()),
         session.interner(),
-        grants(definition),
+        policy.grants(&definition.capabilities),
     )
-    .with_quote_context(request.ctx);
+    .with_quote_context(request.ctx)
+    .with_target(target_facts(session))
+    .with_budget(remaining_budget(budget));
     let call_span = request.call_span;
     let owner = request.owner;
     let tree = request.tree;
@@ -279,6 +314,7 @@ fn execute(
         request.caller_owner,
         session.interner(),
         session.target().pointer_width(),
+        policy,
     );
     kernel = kernel.with_queries(Box::new(type_host));
     let argument = {
@@ -931,17 +967,29 @@ fn report_contract(dcx: &DiagCtxt, call_span: Span, definition: &MacroDef, detai
     .emit();
 }
 
-/// Returns the granted capabilities of one definition.
-///
-/// Always-on capabilities are granted without being declared, which is what
-/// [`MacroDef::grants`] encodes; the kernel is built from the same answer so the
-/// authority a macro declares is the authority its run has.
-fn grants(definition: &MacroDef) -> Grants {
-    let mut grants = Grants::from_capabilities(Capability::ALWAYS);
-    for capability in &definition.capabilities {
-        grants.insert(*capability);
+/// Returns the target facts a macro may read.
+fn target_facts(session: &Session) -> seal_supermacro::TargetFacts {
+    let target = session.target();
+    seal_supermacro::TargetFacts {
+        os: target.triple().os().as_str().to_owned(),
+        arch: target.triple().arch().as_str().to_owned(),
+        pointer_width: u16::from(target.pointer_width()),
+        endian: match target.endianness() {
+            seal_target::Endianness::Little => 0,
+            seal_target::Endianness::Big => 1,
+        },
+        triple: target.triple().as_str().to_owned(),
     }
-    grants
+}
+
+/// Returns how much of the chain's budget remains.
+fn remaining_budget(budget: &ChainBudget) -> seal_supermacro::BudgetRemaining {
+    let limits = budget.limits();
+    seal_supermacro::BudgetRemaining {
+        steps: limits.steps.saturating_sub(budget.steps_used()),
+        heap_bytes: limits.heap_bytes.saturating_sub(budget.heap_charged()),
+        host_calls: limits.host_calls.saturating_sub(budget.host_calls()),
+    }
 }
 
 /// Maps the front end's position onto the runtime's.
@@ -956,7 +1004,7 @@ fn position_of(position: InvocationPosition) -> Position {
 }
 
 /// Starts an error at `span` with the given code.
-fn error<'a>(
+pub(crate) fn error<'a>(
     dcx: &'a DiagCtxt,
     span: Span,
     code: seal_error_codes::ErrorCode,

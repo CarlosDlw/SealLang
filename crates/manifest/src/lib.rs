@@ -15,6 +15,7 @@ mod error;
 mod feature;
 mod native;
 mod package;
+mod policy;
 mod profile;
 mod project;
 mod registry;
@@ -28,7 +29,8 @@ pub use env::EnvValue;
 pub use error::{Location, ManifestError, ManifestResult, ManifestWarning};
 pub use feature::FeatureManifest;
 pub use native::NativeManifest;
-pub use package::{ApiManifest, PackageManifest, StdlibMode};
+pub use package::{ApiManifest, MacroEnvDetail, MacroEnvValue, PackageManifest, StdlibMode};
+pub use policy::MacroPolicyManifest;
 pub use profile::ProfileManifest;
 pub use project::ProjectManifest;
 pub use registry::{RegistryManifest, RegistryPolicyManifest};
@@ -60,6 +62,9 @@ pub struct Manifest {
     /// Declared environment values.
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, EnvValue>,
+    /// Capability policy for dependency macros, keyed by package name.
+    #[serde(default, rename = "macro-policy")]
+    pub macro_policy: std::collections::BTreeMap<String, MacroPolicyManifest>,
     /// Build profiles.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, ProfileManifest>,

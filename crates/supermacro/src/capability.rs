@@ -135,6 +135,20 @@ impl Grants {
         self.bits |= capability.bit();
     }
 
+    /// Returns the capabilities in the set, in declaration order.
+    pub fn names(self) -> Vec<&'static str> {
+        Capability::ALL
+            .into_iter()
+            .filter(|capability| self.contains(*capability))
+            .map(Capability::name)
+            .collect()
+    }
+
+    /// Removes one capability.
+    pub fn remove(&mut self, capability: Capability) {
+        self.bits &= !capability.bit();
+    }
+
     /// Returns whether the set contains `capability`.
     pub fn contains(self, capability: Capability) -> bool {
         self.bits & capability.bit() != 0

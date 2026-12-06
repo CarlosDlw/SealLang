@@ -1973,6 +1973,7 @@ dependencies = [
  "seal-interp",
  "seal-layout",
  "seal-lexer",
+ "seal-manifest",
  "seal-metadata",
  "seal-mir",
  "seal-mono",
@@ -1993,6 +1994,7 @@ dependencies = [
  "seal-vm",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

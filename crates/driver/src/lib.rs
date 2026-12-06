@@ -15,6 +15,7 @@ mod expansion;
 mod frontend;
 mod macro_host;
 mod macro_input;
+mod macro_policy;
 mod macro_unit;
 mod mono_cache;
 mod options;

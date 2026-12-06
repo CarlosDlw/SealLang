@@ -212,6 +212,7 @@ fn a_supermacro_invocation_is_recorded() {
         output: seal_hash::Fingerprint::default(),
         query_fingerprint: seal_hash::Fingerprint::default(),
         grants: vec!["lex"],
+        api: 1,
         cost: crate::ExpansionCost {
             steps: 3,
             tokens: 1,

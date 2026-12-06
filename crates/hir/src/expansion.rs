@@ -149,6 +149,8 @@ pub struct SupermacroExpansion {
     pub query_fingerprint: Fingerprint,
     /// The capabilities the declaration grants, sorted by name.
     pub grants: Vec<&'static str>,
+    /// The supermacro API version the definition was written against.
+    pub api: u32,
     /// What the run spent.
     pub cost: ExpansionCost,
     /// How many diagnostics the run reported.

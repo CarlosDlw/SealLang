@@ -37,6 +37,7 @@ use seal_supermacro::{
 use seal_typeck::TypeckResults;
 
 use crate::body_cache;
+use crate::expansion::error;
 use crate::macro_input::{self, Binding};
 use crate::macro_unit;
 use crate::query_cache::{self, Cached};
@@ -55,6 +56,96 @@ struct Unit {
     bodies: Vec<seal_mir::Body>,
     /// The HIR fingerprint of each body, aligned with `bodies`.
     structures: Vec<Fingerprint>,
+}
+
+/// Checks the definition against the authority it declares.
+///
+/// Every host operation in the unit's bodies must be covered by a capability the
+/// definition declares, and the API version must be one the compiler implements.
+/// The checks run once, when the definition compiles: a call to an operation the
+/// macro never asked for is a property of the macro, not of one invocation.
+fn check_definition(
+    session: &Session,
+    dcx: &DiagCtxt,
+    hir: &Hir,
+    request: &MacroDefinition<'_>,
+    bodies: &[seal_mir::Body],
+) -> bool {
+    let mut ok = true;
+    let api = request.spec.api.unwrap_or(1);
+    if api != 1 {
+        error(
+            dcx,
+            hir.definitions().get(request.owner).span,
+            seal_error_codes::E2307,
+            format!("the supermacro API version `{api}` is not supported"),
+        )
+        .note("this compiler implements API version 1")
+        .help("remove the `api` argument to use version 1")
+        .emit();
+        ok = false;
+    }
+    let declared: Vec<&str> = request
+        .spec
+        .capabilities
+        .iter()
+        .map(|capability| capability.name())
+        .collect();
+    let mut seen: Vec<String> = Vec::new();
+    for body in bodies {
+        for block in &body.blocks {
+            for statement in &block.statements {
+                let seal_mir::StatementKind::Assign { rvalue, .. } = &statement.kind else {
+                    continue;
+                };
+                let seal_mir::Rvalue::HostCall { def, span, .. } = rvalue else {
+                    continue;
+                };
+                let Some(function) = hir.host_function(*def) else {
+                    continue;
+                };
+                let op = session.interner().resolve(function.op);
+                if seal_supermacro::is_nondeterministic(op) {
+                    error(
+                        dcx,
+                        *span,
+                        seal_error_codes::E2309,
+                        format!("the macro calls `{op}`, which is not deterministic"),
+                    )
+                    .note("a macro body is a build input, so it cannot read a clock, a thread, a terminal, a process, or ambient state")
+                    .help("derive the value from an argument or a declared input instead")
+                    .emit();
+                    ok = false;
+                    continue;
+                }
+                let Some(spec) = seal_supermacro::OpTable::lookup(op) else {
+                    continue;
+                };
+                let name = spec.capability.name();
+                if !Capability::ALWAYS.contains(&spec.capability)
+                    && !declared.contains(&name)
+                    && seen.iter().all(|seen| seen != name)
+                {
+                    seen.push(name.to_owned());
+                    error(
+                        dcx,
+                        *span,
+                        seal_error_codes::E2303,
+                        format!(
+                            "the macro calls `{op}`, which needs the `{name}` capability it does not declare"
+                        ),
+                    )
+                    .note(format!("`{op}` is declared here"))
+                    .help(format!(
+                        "add `{name}` to the macro's `capabilities` argument"
+                    ))
+                    .emit();
+                    ok = false;
+                }
+            }
+        }
+    }
+    ok
 }
 
 #[cfg(test)]
@@ -258,6 +349,9 @@ impl<'a> DefinitionHost<'a> {
             missing.dedup();
             return Err(missing);
         }
+        if !check_definition(session, dcx, hir, request, &unit.bodies) {
+            return Ok(unit);
+        }
         unit.definition = self.describe(hir, request, &unit.bodies);
         Ok(unit)
     }
@@ -398,6 +492,32 @@ impl MacroHost for DefinitionHost<'_> {
             ..
         } = self;
         let definition = table.get(id)?;
+        let policy = crate::macro_policy::MacroPolicy::for_call(
+            session,
+            request.hir.as_ref(),
+            session.interner(),
+            request.call_span,
+            request.owner,
+        );
+        if let Some((capability, policy_line)) = policy.denial(&definition.capabilities) {
+            error(
+                session.diag(),
+                request.call_span,
+                seal_error_codes::E2350,
+                format!(
+                    "the invoking package denies the `{capability}` capability that `{}` needs",
+                    definition.name
+                ),
+            )
+            .note(policy_line)
+            .help(format!(
+                "add `{capability}` to `[macro-policy.{}] allow` in the invoking package's `seal.toml`",
+                policy.definition_package()
+            ))
+            .emit();
+            return None;
+        }
+        let policy_fingerprint = policy.fingerprint();
         let mir = bodies.get_or_insert_with(|| {
             let mut mir = seal_mir::Mir::new();
             let mut owners: FxHashSet<DefId> = FxHashSet::default();
@@ -427,7 +547,12 @@ impl MacroHost for DefinitionHost<'_> {
             seal_hir::InvocationPosition::Item => 4,
         };
         let identity = stable_hash_of(&(
-            stable_hash_of(&(definition.fingerprint, position, arguments)),
+            stable_hash_of(&(
+                definition.fingerprint,
+                policy_fingerprint,
+                position,
+                arguments,
+            )),
             stable_hash_of(&(
                 request.module.index(),
                 request.call_path.lo().to_u32(),

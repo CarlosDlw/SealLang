@@ -22,7 +22,7 @@ use seal_interp::ConstValue as InterpConstValue;
 use seal_layout::{LayoutCtxt, LayoutError};
 use seal_lexer::Token;
 use seal_span::{SourceMap, Span};
-use seal_supermacro::{Queries, QueryError, QueryOutcome};
+use seal_supermacro::{ConfigValue, Queries, QueryError, QueryOutcome};
 use seal_symbol::Interner;
 use seal_ty::{AdtKind, FloatTy, IntTy, ParamEnv, TyId, TyKind};
 use seal_typeck::TraitProof;
@@ -43,6 +43,8 @@ pub(crate) struct TypeHost<'a> {
     owner: Option<DefId>,
     interner: &'a Interner,
     pointer_width: u8,
+    /// The invoking package's authority and declared build-machine inputs.
+    policy: &'a crate::macro_policy::MacroPolicy,
 }
 
 impl<'a> TypeHost<'a> {
@@ -54,6 +56,7 @@ impl<'a> TypeHost<'a> {
         owner: Option<DefId>,
         interner: &'a Interner,
         pointer_width: u8,
+        policy: &'a crate::macro_policy::MacroPolicy,
     ) -> Self {
         Self {
             queries,
@@ -62,6 +65,7 @@ impl<'a> TypeHost<'a> {
             owner,
             interner,
             pointer_width,
+            policy,
         }
     }
 
@@ -663,6 +667,76 @@ impl Queries for TypeHost<'_> {
             Ok(ty) => QueryOutcome::Type(u64::from(ty.index())),
             Err(error) => QueryOutcome::Error(Self::refusal(error)),
         }
+    }
+
+    fn config_get(&mut self, key: &str) -> QueryOutcome {
+        match self.policy.config(key) {
+            Some(value) => QueryOutcome::Config(value),
+            None => QueryOutcome::Error(QueryError {
+                kind: TypeQueryKind::NotFound.tag(),
+                message: format!("the configuration key `{key}` is not declared"),
+                span: Span::default(),
+            }),
+        }
+    }
+
+    fn config_keys(&mut self) -> QueryOutcome {
+        QueryOutcome::Config(ConfigValue::List(
+            self.policy
+                .config_keys()
+                .into_iter()
+                .map(ConfigValue::Text)
+                .collect(),
+        ))
+    }
+
+    fn env_get(&mut self, name: &str) -> QueryOutcome {
+        match self.policy.env(name) {
+            Some(value) => QueryOutcome::Text(value),
+            None => QueryOutcome::Error(QueryError {
+                kind: TypeQueryKind::NotFound.tag(),
+                message: format!("the environment name `{name}` is not declared"),
+                span: Span::default(),
+            }),
+        }
+    }
+
+    fn source_read(&mut self, path: &str) -> QueryOutcome {
+        let requested = std::path::Path::new(path);
+        if requested.is_absolute() {
+            return QueryOutcome::Error(QueryError {
+                kind: TypeQueryKind::InvalidTarget.tag(),
+                message: "a source read names a path relative to the package".to_owned(),
+                span: Span::default(),
+            });
+        }
+        let Ok(canonical) = self.policy.root().join(requested).canonicalize() else {
+            return QueryOutcome::Error(QueryError {
+                kind: TypeQueryKind::NotFound.tag(),
+                message: format!("the source file `{path}` does not exist"),
+                span: Span::default(),
+            });
+        };
+        if !canonical.starts_with(self.policy.root()) {
+            return QueryOutcome::Error(QueryError {
+                kind: TypeQueryKind::InvalidTarget.tag(),
+                message: "the source path leaves the package".to_owned(),
+                span: Span::default(),
+            });
+        }
+        let Some(file) = self.source_map.files().into_iter().find(|(_, file)| {
+            file.name()
+                .as_real_path()
+                .and_then(|path| path.canonicalize().ok())
+                .is_some_and(|path| path == canonical)
+        }) else {
+            return QueryOutcome::Error(QueryError {
+                kind: TypeQueryKind::NotFound.tag(),
+                message: format!("the source file `{path}` is not in this build"),
+                span: Span::default(),
+            });
+        };
+        QueryOutcome::Text(file.1.text().to_owned())
     }
 
     fn module_items(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
