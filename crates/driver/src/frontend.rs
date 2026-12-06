@@ -219,6 +219,7 @@ where
         let fingerprint = stable_hash_of(&(
             declaration_source_fingerprint(session, &hir),
             macro_definition_fingerprints(&macro_defs),
+            expansion_query_fingerprints(&hir),
         ));
         Ok(QueryOutput::new(
             Cached::new(
@@ -263,6 +264,22 @@ fn macro_definition_fingerprints(definitions: &seal_supermacro::MacroTable) -> F
     for (id, definition) in definitions.iter() {
         hasher.write_u32(id.index());
         hasher.write_u128(definition.fingerprint.as_u128());
+    }
+    hasher.finish()
+}
+
+/// Returns a fingerprint of the semantic answers every expansion observed.
+///
+/// An expansion is a pure function of its input and of what the compiler told
+/// it. The output and arguments already enter the record; this value adds the
+/// questions, so an answer that changes without changing the emitted tokens — a
+/// layout, a trait proof, a field list — still invalidates the package's cached
+/// expansion.
+fn expansion_query_fingerprints(hir: &Hir) -> Fingerprint {
+    let mut hasher = StableHasher::new();
+    hasher.write_usize(hir.supermacro_expansions().len());
+    for expansion in hir.supermacro_expansions() {
+        hasher.write_u128(expansion.query_fingerprint.as_u128());
     }
     hasher.finish()
 }

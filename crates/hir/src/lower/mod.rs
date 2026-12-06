@@ -390,6 +390,12 @@ pub(crate) struct Lowering<'a> {
     pub(super) deferred_item_calls: bool,
     /// Whether the current fixed point leaves host calls for the deferred pass.
     pub(super) defer_host_item_calls: bool,
+    /// Whether the item fixed point is running.
+    ///
+    /// A module's item list is final only after the fixed point returns, so a
+    /// query for it while this is true would answer from a prefix. The query
+    /// refuses instead of returning an order-dependent list.
+    pub(super) expanding_item_calls: bool,
     /// Item calls the header phase left for the deferred pass.
     ///
     /// It includes every call after the first host call, not only host calls:
@@ -737,6 +743,7 @@ impl<'a> Lowering<'a> {
             collected_externs: FxHashSet::default(),
             deferred_item_calls: false,
             defer_host_item_calls: false,
+            expanding_item_calls: false,
             deferred_header_calls: FxHashSet::default(),
             supermacro_ctx: SyntaxContextId::ROOT,
             expanded_item_calls: FxHashSet::default(),

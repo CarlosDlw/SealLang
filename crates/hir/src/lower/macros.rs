@@ -130,6 +130,20 @@ impl<'a> Lowering<'a> {
                     .to_owned()
             })
             .unwrap_or_default();
+        // The path is every definition on the compile stack from the one that
+        // is being reached, so a three-definition chain is reported as one path
+        // instead of a pair that hides the middle.
+        let mut chain: Vec<String> = self
+            .compiling_definitions
+            .iter()
+            .skip_while(|owner| **owner != definition)
+            .map(|owner| {
+                self.interner
+                    .resolve(self.hir.definitions().name(*owner))
+                    .to_owned()
+            })
+            .collect();
+        chain.push(name.clone());
         self.error(
             seal_error_codes::E2360,
             call.path.span,
@@ -138,6 +152,7 @@ impl<'a> Lowering<'a> {
         .note(format!(
             "`{name}` is compiled together with the code it calls, and `{helper}` is one of those bodies"
         ))
+        .note(format!("the cycle: {}", chain.join(" -> ")))
         .help("move the helper out of the code the macro calls, or pass the value in instead of expanding")
         .emit();
     }

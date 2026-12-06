@@ -139,4 +139,27 @@ pub trait Queries {
 
     /// Returns how many attributes `def` carries.
     fn def_attribute_count(&mut self, def: u64) -> u64;
+
+    /// Resolves `tokens` as one path and returns the declaration it names.
+    fn resolve_definition(&mut self, tokens: &[Token], span: Span) -> QueryOutcome;
+
+    /// Returns the declared type of `def`.
+    ///
+    /// A function answers with its return type, a value item with the type its
+    /// initializer is checked against, and a field with its declared type. An
+    /// aggregate answers with the type naming it, with its parameters in place.
+    fn def_declared_type(&mut self, def: u64) -> QueryOutcome;
+
+    /// Returns whether `ty` satisfies `Copy`.
+    fn type_is_copy(&mut self, ty: u64) -> QueryOutcome;
+
+    /// Returns whether a value of `ty` needs drop glue.
+    fn type_needs_drop(&mut self, ty: u64) -> QueryOutcome;
+
+    /// Returns whether `ty` has a statically known size.
+    fn type_is_sized(&mut self, ty: u64) -> QueryOutcome;
+
+    /// Returns the declarations of the module `tokens` name, in declaration
+    /// order. An empty stream names the invocation's module.
+    fn module_items(&mut self, tokens: &[Token], span: Span) -> QueryOutcome;
 }

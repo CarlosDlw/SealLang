@@ -139,6 +139,14 @@ pub struct SupermacroExpansion {
     pub arguments: Fingerprint,
     /// The fingerprint of the tokens the invocation produced.
     pub output: Fingerprint,
+    /// The fingerprint of the semantic questions the invocation asked and the
+    /// answers it received, in call order.
+    ///
+    /// The answer values enter, not the handles, so two runs that learn the
+    /// same facts have the same fingerprint. A change that alters an answer
+    /// changes this value even when the emitted tokens do not, which is what
+    /// makes a cached expansion depend on what the macro observed.
+    pub query_fingerprint: Fingerprint,
     /// The capabilities the declaration grants, sorted by name.
     pub grants: Vec<&'static str>,
     /// What the run spent.

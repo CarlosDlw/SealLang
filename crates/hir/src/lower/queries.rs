@@ -16,8 +16,8 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use seal_ast::{Ast, CaptureKind, TraitPath};
-use seal_def::DefId;
+use seal_ast::{Ast, CaptureKind, PathFragment, TraitPath};
+use seal_def::{DefId, ModuleId};
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_error_codes as codes;
 use seal_lexer::Token;
@@ -26,7 +26,9 @@ use seal_span::{SourceMap, Span};
 use seal_ty::TraitRef;
 
 use super::Lowering;
+use super::ValueRes;
 use super::ast_ref::AstRef;
+use crate::module::Namespace;
 use crate::{TypeQueries, TypeQueryError, TypeQueryKind};
 
 /// Collects the diagnostics one query emits.
@@ -221,6 +223,327 @@ impl TypeQueries for Lowering<'_> {
         trait_def.ok_or_else(|| {
             TypeQueryError::new(TypeQueryKind::NotFound, "the trait did not resolve", span)
         })
+    }
+
+    fn resolve_definition(
+        &mut self,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<DefId, TypeQueryError> {
+        let path = self.parse_path_query(tokens, span)?;
+        let ctx = tokens
+            .first()
+            .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
+
+        let collector = Collector::default();
+        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let previous_query = self.query_dcx.replace(captured);
+        debug_assert!(
+            previous_query.is_none(),
+            "a path query cannot start while another one runs"
+        );
+        let resolved = self.resolve_definition_inner(&path, ctx);
+        self.query_dcx = previous_query;
+
+        let diagnostics = collector.diagnostics();
+        if let Some(diagnostic) = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.level().is_error())
+        {
+            return Err(refusal(diagnostic, span));
+        }
+        resolved
+    }
+
+    fn module_items(&mut self, tokens: &[Token], span: Span) -> Result<Vec<DefId>, TypeQueryError> {
+        // The item fixed point appends declarations to the module while it
+        // runs. A list read then would be a prefix whose contents depend on the
+        // round the query happened to run in, so the question waits for the
+        // body phase instead of returning an unstable answer.
+        if self.expanding_item_calls {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::PhaseUnavailable,
+                "a module's item list is final only after item expansion settles",
+                span,
+            ));
+        }
+        let module = if tokens.is_empty() {
+            self.current_module
+        } else {
+            let path = self.parse_path_query(tokens, span)?;
+            if path.args.is_some() {
+                return Err(TypeQueryError::new(
+                    TypeQueryKind::Unsupported,
+                    "a module path takes no generic arguments",
+                    path.span,
+                ));
+            }
+            let ctx = tokens
+                .first()
+                .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
+            let collector = Collector::default();
+            let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+            let previous_query = self.query_dcx.replace(captured);
+            let resolved = self.resolve_module_only(&path, ctx);
+            self.query_dcx = previous_query;
+            let diagnostics = collector.diagnostics();
+            if let Some(diagnostic) = diagnostics
+                .iter()
+                .find(|diagnostic| diagnostic.level().is_error())
+            {
+                return Err(refusal(diagnostic, span));
+            }
+            resolved?
+        };
+
+        let Some(scope) = self.hir.module_scope(module) else {
+            return Ok(Vec::new());
+        };
+        let mut definitions: Vec<DefId> = [
+            Namespace::Value,
+            Namespace::Type,
+            Namespace::Trait,
+            Namespace::Macro,
+        ]
+        .into_iter()
+        .flat_map(|namespace| scope.names(namespace).map(|(_, def)| def))
+        .collect();
+        // A generated declaration is not in the context-free scope: it is
+        // visible only to tokens carrying its expansion's context. The item
+        // list still contains it, because it is an item of this module.
+        definitions.extend(
+            self.marked_names
+                .iter()
+                .filter(|((owner, _, _), _)| *owner == module)
+                .flat_map(|(_, entries)| entries.iter().map(|(_, def)| *def)),
+        );
+        // A definition's index is its declaration order in the unit, which is
+        // the order the module's source wrote and the order a tool prints.
+        definitions.sort_by_key(|def| def.index());
+        definitions.dedup();
+        Ok(definitions)
+    }
+}
+
+impl Lowering<'_> {
+    /// Resolves one path that names a declaration.
+    ///
+    /// The question is about identity, so a path with generic arguments is
+    /// refused instead of discarding them: the caller wrote a particular
+    /// instantiation and the answer would name the declaration behind it.
+    fn resolve_definition_inner(
+        &mut self,
+        path: &PathFragment,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Result<DefId, TypeQueryError> {
+        if path.args.is_some() {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::Unsupported,
+                "a path to a declaration takes no generic arguments",
+                path.span,
+            ));
+        }
+        if path.segments.is_empty() && !path.absolute {
+            if let Some(def) = self.type_def_lookup(path.root, path.root_span, ctx, false) {
+                return Ok(def);
+            }
+            if let Some(def) = self.trait_def_lookup(path.root, path.root_span, ctx, false) {
+                return Ok(def);
+            }
+            if let Some(value) = self.value_res_lookup(path.root, path.root_span, ctx, false) {
+                return Ok(match value {
+                    ValueRes::Item(def) | ValueRes::Variant { def, .. } => def,
+                });
+            }
+            if self.query_glob_ambiguous(path.root, ctx) {
+                return Err(TypeQueryError::new(
+                    TypeQueryKind::Ambiguous,
+                    format!(
+                        "more than one glob import provides `{}`; qualify the path",
+                        self.interner.resolve(path.root)
+                    ),
+                    path.root_span,
+                ));
+            }
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                format!(
+                    "`{}` does not name a declaration visible here",
+                    self.interner.resolve(path.root)
+                ),
+                path.root_span,
+            ));
+        }
+
+        let Some((module, Some(last))) =
+            self.resolve_module_path(path.root, path.root_span, &path.segments, ctx)
+        else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                "the path does not name a module",
+                path.span,
+            ));
+        };
+        if last.args.is_some() {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::Unsupported,
+                "a path to a declaration takes no generic arguments",
+                last.name_span,
+            ));
+        }
+        let Some(def) = self.lookup_module_item(module, last.name) else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                format!(
+                    "the module does not declare `{}`",
+                    self.interner.resolve(last.name)
+                ),
+                last.name_span,
+            ));
+        };
+        if !self.require_visible(def, last.name_span) {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                format!(
+                    "`{}` is not visible from this module",
+                    self.interner.resolve(last.name)
+                ),
+                last.name_span,
+            ));
+        }
+        Ok(def)
+    }
+
+    /// Returns whether a glob import makes `name` ambiguous in any namespace.
+    ///
+    /// The lookup itself refuses an ambiguous glob by returning no single
+    /// target. The query distinguishes that from a name that does not exist, so
+    /// a macro can report the ambiguity the way `E2362` describes instead of
+    /// claiming the declaration is missing.
+    fn query_glob_ambiguous(
+        &self,
+        name: seal_symbol::Symbol,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> bool {
+        [
+            super::GlobNamespace::Value,
+            super::GlobNamespace::Type,
+            super::GlobNamespace::Trait,
+            super::GlobNamespace::Macro,
+        ]
+        .into_iter()
+        .any(|namespace| {
+            self.glob_selection(name, namespace, Span::default(), false, ctx)
+                .is_some_and(|selection| selection.targets.len() > 1)
+        })
+    }
+
+    /// Returns the declaration `name` names in `module`.
+    ///
+    /// A module's own scope is tried first, then its exports, so a re-exported
+    /// item resolves through the module a path writes. The namespace order is
+    /// the one a declaration lookup uses: a type wins over a trait, and a trait
+    /// over a value, because a type path is the common case.
+    fn lookup_module_item(&self, module: ModuleId, name: seal_symbol::Symbol) -> Option<DefId> {
+        if let Some(scope) = self.hir.module_scope(module) {
+            for namespace in [Namespace::Type, Namespace::Trait, Namespace::Value] {
+                if let Some(def) = scope.get(namespace, name) {
+                    return Some(def);
+                }
+            }
+        }
+        let export = self.hir.module_export(module, name)?;
+        match export.target {
+            crate::module::ExportTarget::Item {
+                module,
+                name,
+                namespace,
+            } => self.hir.module_scope(module)?.get(namespace, name),
+            _ => None,
+        }
+    }
+
+    /// Resolves a path that names a module rather than an item.
+    fn resolve_module_only(
+        &mut self,
+        path: &PathFragment,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Result<ModuleId, TypeQueryError> {
+        let Some(mut current) = self.resolve_root_module(path.root, path.root_span, ctx) else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                format!(
+                    "`{}` does not name a module",
+                    self.interner.resolve(path.root)
+                ),
+                path.root_span,
+            ));
+        };
+        for segment in &path.segments {
+            if segment.args.is_some() {
+                return Err(TypeQueryError::new(
+                    TypeQueryKind::Unsupported,
+                    "a module path takes no generic arguments",
+                    segment.name_span,
+                ));
+            }
+            let Some(child) = self.hir.child_module(current, segment.name) else {
+                return Err(TypeQueryError::new(
+                    TypeQueryKind::NotFound,
+                    format!(
+                        "`{}` does not declare the module `{}`",
+                        self.interner.resolve(path.root),
+                        self.interner.resolve(segment.name)
+                    ),
+                    segment.name_span,
+                ));
+            };
+            let export = self.hir.module_export(current, segment.name).copied();
+            if !self.export_reachable(export, segment.name_span)
+                || !self.module_reachable(child, segment.name_span)
+            {
+                return Err(TypeQueryError::new(
+                    TypeQueryKind::NotFound,
+                    format!(
+                        "the module `{}` is not reachable here",
+                        self.interner.resolve(segment.name)
+                    ),
+                    segment.name_span,
+                ));
+            }
+            current = child;
+        }
+        Ok(current)
+    }
+
+    /// Parses one path from a query's tokens.
+    fn parse_path_query(
+        &self,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<PathFragment, TypeQueryError> {
+        let fragment = try_parse_fragment(
+            FragmentKind::Capture(CaptureKind::Path),
+            tokens,
+            StopSet::new(),
+            self.interner,
+        )
+        .map_err(|error| TypeQueryError::new(TypeQueryKind::NotAType, error.message, error.span))?;
+        let FragmentRoot::Path(path) = fragment.root else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotAType,
+                "the tokens do not form one path",
+                span,
+            ));
+        };
+        if let Some(extra) = tokens.get(fragment.consumed) {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotAType,
+                "unexpected token after the path",
+                extra.span,
+            ));
+        }
+        Ok(path)
     }
 }
 

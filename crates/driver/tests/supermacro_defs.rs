@@ -912,3 +912,290 @@ func main() -> i32 {
     );
     assert_eq!(runs("defs-generic-bound", &source), 42);
 }
+
+#[test]
+fn a_path_resolves_to_a_type_and_a_function() {
+    let source = program(
+        r#"
+struct Pair { a: i32, b: i32 }
+func answer() -> i32 { 7 }
+
+@supermacro
+func kind_of(input: Invocation) -> Outcome<Expr> {
+  let def = match Def::resolve(input.tokens()) {
+    Result::Ok(def) => def,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  ok(Expansion::of(TokenStream::from_handle(
+    token_quote_usize(def.kind().tag()),
+  )))
+}
+
+func main() -> i32 {
+  kind_of!(Pair) as i32 + kind_of!(answer) as i32
+}
+"#,
+    );
+    assert_eq!(runs("defs-resolve-path", &source), 5);
+}
+
+#[test]
+fn a_missing_path_and_arguments_are_typed_refusals() {
+    let source = program(
+        r#"
+struct Pair<T> { value: T }
+
+@supermacro
+func failure_kind(input: Invocation) -> Outcome<Expr> {
+  match Def::resolve(input.tokens()) {
+    Result::Ok(_) => failed("the path resolved"),
+    Result::Err(error) => ok(Expansion::of(TokenStream::from_handle(
+      token_quote_usize(error.kind()),
+    ))),
+  }
+}
+
+func main() -> i32 {
+  failure_kind!(Missing) as i32 + failure_kind!(Pair<i32>) as i32
+}
+"#,
+    );
+    assert_eq!(runs("defs-resolve-refusals", &source), 8);
+}
+
+#[test]
+fn a_declared_type_reports_its_layout() {
+    let source = program(
+        r#"
+struct Pair { a: i32, b: i32 }
+func answer() -> i32 { 7 }
+
+@supermacro
+func layout_of(input: Invocation) -> Outcome<Expr> {
+  let def = match Def::resolve(input.tokens()) {
+    Result::Ok(def) => def,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let ty = match def.declared_type() {
+    Result::Ok(ty) => ty,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let layout = match ty.layout() {
+    Option::Some(layout) => layout,
+    Option::None => {
+      return failed("the declared type has no layout");
+    }
+  };
+  ok(Expansion::of(TokenStream::from_handle(
+    token_quote_usize(layout.size()),
+  )))
+}
+
+func main() -> i32 {
+  layout_of!(Pair) as i32 + layout_of!(answer) as i32
+}
+"#,
+    );
+    assert_eq!(runs("defs-declared-type", &source), 12);
+}
+
+#[test]
+fn type_predicates_answer_copy_drop_and_sized() {
+    let source = program(
+        r#"
+struct Tracked { value: i32 }
+
+impl Drop for Tracked {
+  func drop(self: *mut Tracked) {
+    let _ = self;
+  }
+}
+
+@supermacro
+func facts(input: Invocation) -> Outcome<Expr> {
+  let view = TyView::cast(Node::parse(3, input.tokens()));
+  let ty = match view.resolved() {
+    Result::Ok(ty) => ty,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let copy = match ty.is_copy() {
+    Result::Ok(answer) => answer,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let drop = match ty.needs_drop() {
+    Result::Ok(answer) => answer,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let sized = match ty.is_sized() {
+    Result::Ok(answer) => answer,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let mut score: usize = 0;
+  if copy {
+    score = score + 2;
+  }
+  if drop {
+    score = score + 2;
+  }
+  if sized {
+    score = score + 1;
+  }
+  ok(Expansion::of(TokenStream::from_handle(
+    token_quote_usize(score),
+  )))
+}
+
+func main() -> i32 {
+  facts!(i32) as i32 + facts!(Tracked) as i32 + facts!([i32]) as i32
+}
+"#,
+    );
+    assert_eq!(runs("defs-type-predicates", &source), 6);
+}
+
+#[test]
+fn module_items_lists_the_invocations_module() {
+    let source = program_with(
+        r#"
+struct Pair { a: i32, b: i32 }
+func answer() -> i32 { 7 }
+
+@supermacro
+func count_module(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  let items = match module_items(quote!()) {
+    Result::Ok(items) => items,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let mut structs: usize = 0;
+  let mut functions: usize = 0;
+  let mut index: usize = 0;
+  while index < items.len() {
+    let def = match items.at(index) {
+      Option::Some(def) => def,
+      Option::None => {
+        return failed("the item list changed while it was read");
+      }
+    };
+    let kind = def.kind().tag();
+    if kind == 1 {
+      structs = structs + 1;
+    } else if kind == 4 {
+      functions = functions + 1;
+    }
+    index = index + 1;
+  }
+  let mut checks: usize = 0;
+  if structs == 1 {
+    checks = checks + 1;
+  }
+  if functions >= 2 {
+    checks = checks + 1;
+  }
+  ok(Expansion::of(TokenStream::from_handle(
+    token_quote_usize(checks * 21),
+  )))
+}
+
+func main() -> i32 {
+  count_module!() as i32
+}
+"#,
+        "use std::supermacro::module_items;",
+    );
+    assert_eq!(runs("defs-module-items", &source), 42);
+}
+
+#[test]
+fn a_body_query_sees_items_generated_by_the_item_fixed_point() {
+    let source = program_with(
+        r#"
+@supermacro
+func make(_input: Invocation) -> Outcome<Items> {
+  ok(Expansion::of(quote! { struct Made { value: i32 } }))
+}
+
+make!();
+
+@supermacro
+func count(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  let items = match module_items(quote!()) {
+    Result::Ok(items) => items,
+    Result::Err(error) => {
+      return failed(error.message());
+    }
+  };
+  let mut structs: usize = 0;
+  let mut index: usize = 0;
+  while index < items.len() {
+    let def = match items.at(index) {
+      Option::Some(def) => def,
+      Option::None => {
+        return failed("the item list changed while it was read");
+      }
+    };
+    if def.kind().tag() == 1 {
+      structs = structs + 1;
+    }
+    index = index + 1;
+  }
+  if structs >= 1 {
+    ok(Expansion::of(TokenStream::from_handle(token_quote_usize(42))))
+  } else {
+    failed("the generated struct is not in the item list")
+  }
+}
+
+func main() -> i32 {
+  count!() as i32
+}
+"#,
+        "use std::supermacro::Items;\nuse std::supermacro::module_items;",
+    );
+    assert_eq!(runs("defs-module-items-generated", &source), 42);
+}
+
+#[test]
+fn an_item_query_during_the_fixed_point_is_a_phase_error() {
+    let source = program_with(
+        r#"
+@supermacro
+func probe(input: Invocation) -> Outcome<Items> {
+  let _ = input;
+  match module_items(quote!()) {
+    Result::Ok(_) => failed("the item list was answered while it was still expanding"),
+    Result::Err(error) => if error.kind() == 5 {
+      ok(Expansion::of(quote!()))
+    } else {
+      failed("the item query failed with the wrong kind")
+    },
+  }
+}
+
+probe!();
+
+func main() -> i32 {
+  42
+}
+"#,
+        "use std::supermacro::Items;\nuse std::supermacro::module_items;",
+    );
+    assert_eq!(runs("defs-module-items-phase", &source), 42);
+}

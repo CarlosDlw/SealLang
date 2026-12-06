@@ -19,7 +19,9 @@ module supermacro::def;
 use core::option::Option;
 use core::result::Result;
 use supermacro::decl::Visibility;
+use supermacro::raw::query_def;
 use supermacro::raw::query_def_attribute_count;
+use supermacro::raw::query_def_declared_type;
 use supermacro::raw::query_def_docs;
 use supermacro::raw::query_def_fields;
 use supermacro::raw::query_def_has_docs;
@@ -37,6 +39,8 @@ use supermacro::raw::query_def_type;
 use supermacro::raw::query_def_variants;
 use supermacro::raw::query_impls_of;
 use supermacro::raw::query_kind;
+use supermacro::raw::query_module_items;
+use supermacro::raw::query_resolve_definition;
 use supermacro::raw::query_message;
 use supermacro::raw::query_span;
 use supermacro::raw::query_ty;
@@ -227,6 +231,28 @@ impl Def {
     query_def_attribute_count((*self).handle)
   }
 
+  /// Resolves a written path to the declaration it names.
+  ///
+  /// The path is one declaration, without generic arguments: the question is
+  /// about identity, not about an instantiation. An unqualified name is looked
+  /// up where the call was written; a qualified path resolves its module first.
+  /// A name that a type and a value both use answers with the type.
+  @macro_helper
+  public func resolve(path: TokenStream) -> Result<Def, QueryError> {
+    def_answer(query_resolve_definition(path.handle()))
+  }
+
+  /// Returns the declaration's declared type.
+  ///
+  /// A function answers with its return type, a field with the type it was
+  /// declared with, and a struct, union, or enum with the type naming it. A
+  /// value item answers with the type its initializer is checked against, but
+  /// only after that initializer has been lowered.
+  @macro_helper
+  public func declared_type(self: *Def) -> Result<Ty, QueryError> {
+    type_answer(query_def_declared_type((*self).handle))
+  }
+
 
   /// Returns the fields of a struct, union, or variant, in declaration order.
   ///
@@ -311,6 +337,16 @@ impl DefList {
   }
 }
 
+/// Returns a module's declarations, in declaration order.
+///
+/// The stream is a module path; an empty stream names the module of the call.
+/// The list contains the module's own declarations: types, traits, values, and
+/// macros. Imports are names of another module and are not items of this one.
+@macro_helper
+public func module_items(module_path: TokenStream) -> Result<DefList, QueryError> {
+  list_answer(query_module_items(module_path.handle()))
+}
+
 /// Returns every implementation of the trait the tokens name.
 ///
 /// The tokens are one trait name, without a qualifier and without arguments: the
@@ -320,6 +356,28 @@ impl DefList {
 @macro_helper
 public func impls_of(trait_path: TokenStream) -> Result<DefList, QueryError> {
   list_answer(query_impls_of(trait_path.handle()))
+}
+
+/// Reads one definition answer, or the reason there is none.
+@macro_helper
+func def_answer(answer: usize) -> Result<Def, QueryError> {
+  let kind = query_kind(answer);
+  if kind == 16 {
+    Result::Ok(Def::from_handle(query_def(answer)))
+  } else {
+    Result::Err(QueryError::of(kind, query_message(answer), query_span(answer)))
+  }
+}
+
+/// Reads one type answer, or the reason there is none.
+@macro_helper
+func type_answer(answer: usize) -> Result<Ty, QueryError> {
+  let kind = query_kind(answer);
+  if kind == 0 {
+    Result::Ok(Ty::from_handle(query_ty(answer)))
+  } else {
+    Result::Err(QueryError::of(kind, query_message(answer), query_span(answer)))
+  }
 }
 
 /// Reads a definition list answer, or the reason there is none.

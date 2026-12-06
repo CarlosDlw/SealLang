@@ -519,6 +519,136 @@ impl Queries for TypeHost<'_> {
         };
         self.hir.attributes(def).len() as u64
     }
+
+    fn resolve_definition(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
+        match self.queries.resolve_definition(tokens, span) {
+            Ok(def) => QueryOutcome::Def(u64::from(def.index())),
+            Err(error) => QueryOutcome::Error(Self::refusal(error)),
+        }
+    }
+
+    fn def_declared_type(&mut self, def: u64) -> QueryOutcome {
+        let def = match self.def_of(def) {
+            Ok(def) => def,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        let ctxt = self.hir.ty_ctxt();
+        let ty = match self.hir.definitions().kind(def) {
+            DefKind::Field => match self.field_of(def) {
+                Some(field) => field.ty,
+                None => {
+                    return Self::failure(TypeQueryKind::NotFound, "the field is not lowered");
+                }
+            },
+            DefKind::Function
+            | DefKind::HostFunction
+            | DefKind::ExternFunction
+            | DefKind::TraitMethod => self
+                .hir
+                .declared_signature(def)
+                .and_then(|signature| signature.ret)
+                .unwrap_or_else(|| ctxt.unit_ty()),
+            DefKind::Const | DefKind::AssocConst | DefKind::Static | DefKind::ExternStatic => {
+                match self.hir.body_of(def).and_then(|body| body.ret) {
+                    Some(ty) => ty,
+                    None => {
+                        return Self::failure(
+                            TypeQueryKind::PhaseUnavailable,
+                            "the value's initializer is checked after its type is available",
+                        );
+                    }
+                }
+            }
+            DefKind::Struct | DefKind::Union | DefKind::Enum => {
+                let Some(adt) = self.hir.adt(def) else {
+                    return Self::failure(TypeQueryKind::NotFound, "the aggregate is not lowered");
+                };
+                let args: Vec<TyId> = self
+                    .hir
+                    .generics(def)
+                    .map(|generics| {
+                        generics
+                            .params
+                            .iter()
+                            .map(|param| ctxt.param_ty(param.param))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ctxt.adt_ty_with(adt, ctxt.substs(&args))
+            }
+            _ => {
+                return Self::failure(
+                    TypeQueryKind::Unsupported,
+                    "the definition has no single declared type",
+                );
+            }
+        };
+        QueryOutcome::Type(u64::from(ty.index()))
+    }
+
+    fn type_is_copy(&mut self, ty: u64) -> QueryOutcome {
+        let ty = match self.type_of(ty) {
+            Ok(ty) => ty,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        let env = match self.type_env(ty) {
+            Ok(env) => env,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        QueryOutcome::Bool(self.hir.ty_ctxt().is_copy_with(ty, &env))
+    }
+
+    fn type_needs_drop(&mut self, ty: u64) -> QueryOutcome {
+        let ty = match self.type_of(ty) {
+            Ok(ty) => ty,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        let env = match self.type_env(ty) {
+            Ok(env) => env,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        QueryOutcome::Bool(self.hir.ty_ctxt().needs_drop_with(ty, &env))
+    }
+
+    fn type_is_sized(&mut self, ty: u64) -> QueryOutcome {
+        let ty = match self.type_of(ty) {
+            Ok(ty) => ty,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        QueryOutcome::Bool(self.hir.ty_ctxt().is_sized(ty))
+    }
+
+    fn module_items(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
+        match self.queries.module_items(tokens, span) {
+            Ok(items) => QueryOutcome::DefList(
+                items
+                    .into_iter()
+                    .map(|def| u64::from(def.index()))
+                    .collect(),
+            ),
+            Err(error) => QueryOutcome::Error(Self::refusal(error)),
+        }
+    }
+}
+
+impl TypeHost<'_> {
+    /// Returns the environment a trait question about `ty` uses.
+    ///
+    /// A type that mentions a parameter needs the enclosing item's bounds. A
+    /// query with no enclosing item cannot supply them, and the answer is a
+    /// phase refusal instead of an environment that does not describe the type.
+    fn type_env(&self, ty: TyId) -> Result<ParamEnv, QueryError> {
+        match self.owner {
+            Some(owner) => Ok(self.hir.param_env(owner)),
+            None if self.hir.ty_ctxt().contains_param(ty) => Err(QueryError {
+                kind: TypeQueryKind::PhaseUnavailable.tag(),
+                message: "the type mentions a parameter whose bounds are not available here"
+                    .to_owned(),
+                span: Span::default(),
+            }),
+            None => Ok(ParamEnv::new()),
+        }
+    }
 }
 
 /// Maps a definition kind onto the stable tag the standard library exposes.

@@ -105,6 +105,56 @@ impl Queries for Fake {
     fn def_attribute_count(&mut self, _def: u64) -> u64 {
         1
     }
+
+    fn resolve_definition(&mut self, _tokens: &[Token], _span: Span) -> QueryOutcome {
+        QueryOutcome::Def(3)
+    }
+
+    fn def_declared_type(&mut self, _def: u64) -> QueryOutcome {
+        QueryOutcome::Type(7)
+    }
+
+    fn type_is_copy(&mut self, _ty: u64) -> QueryOutcome {
+        QueryOutcome::Bool(true)
+    }
+
+    fn type_needs_drop(&mut self, _ty: u64) -> QueryOutcome {
+        QueryOutcome::Bool(false)
+    }
+
+    fn type_is_sized(&mut self, _ty: u64) -> QueryOutcome {
+        QueryOutcome::Bool(true)
+    }
+
+    fn module_items(&mut self, _tokens: &[Token], _span: Span) -> QueryOutcome {
+        QueryOutcome::DefList(vec![10, 11])
+    }
+}
+
+#[test]
+fn a_query_answer_is_part_of_the_invocation_fingerprint() {
+    let ask = |answer: QueryOutcome| {
+        let fixture = Fixture::new();
+        let mut kernel = fixture
+            .kernel()
+            .with_queries(Box::new(Fake::answering(answer)));
+        let stream = word(&mut kernel, "token.empty", &[]);
+        let _ = word(
+            &mut kernel,
+            "query.resolve_type",
+            &[HostValue::Usize(stream)],
+        );
+        kernel.stats().query_fingerprint
+    };
+
+    let first = ask(QueryOutcome::Type(7));
+    let same = ask(QueryOutcome::Type(7));
+    let different = ask(QueryOutcome::Type(8));
+    assert_eq!(first, same, "the same answer is the same observation");
+    assert_ne!(
+        first, different,
+        "a different answer changes what the invocation observed"
+    );
 }
 
 #[test]

@@ -95,6 +95,7 @@ impl Lowering<'_> {
     /// guard against a chain that keeps generating new calls without repeating
     /// a step, which is `E2226`.
     pub(super) fn expand_item_calls(&mut self) {
+        self.expanding_item_calls = true;
         let limit = Limits::LANGUAGE.rounds;
         let mut round = 1;
         loop {
@@ -142,6 +143,7 @@ impl Lowering<'_> {
             }
             round += 1;
         }
+        self.expanding_item_calls = false;
     }
 
     /// Returns the calls that have no final outcome yet, in item order.

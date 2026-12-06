@@ -32,6 +32,9 @@ use supermacro::raw::query_ty_def;
 use supermacro::raw::query_ty_layout;
 use supermacro::raw::query_ty_name;
 use supermacro::raw::query_ty_source;
+use supermacro::raw::query_type_is_copy;
+use supermacro::raw::query_type_is_sized;
+use supermacro::raw::query_type_needs_drop;
 use supermacro::stream::TokenStream;
 
 /// A type the front end resolved.
@@ -122,13 +125,45 @@ impl Ty {
   /// `false`.
   @macro_helper
   public func implements(self: *Ty, trait_path: TokenStream) -> Result<bool, QueryError> {
-    let answer = query_implements((*self).handle, trait_path.handle());
-    let kind = query_kind(answer);
-    if kind == 18 {
-      Result::Ok(query_bool(answer))
-    } else {
-      Result::Err(QueryError::of(kind, query_message(answer), query_span(answer)))
-    }
+    bool_answer(query_implements((*self).handle, trait_path.handle()))
+  }
+
+  /// Returns whether the type satisfies `Copy`.
+  ///
+  /// The answer is the compiler's own rule: a primitive is `Copy`, an aggregate
+  /// is `Copy` when every field is, and a parameter is `Copy` only when its
+  /// bounds prove it. A proof that cannot be made here is an error value, not a
+  /// silent `false`.
+  @macro_helper
+  public func is_copy(self: *Ty) -> Result<bool, QueryError> {
+    bool_answer(query_type_is_copy((*self).handle))
+  }
+
+  /// Returns whether a value of the type needs drop glue.
+  @macro_helper
+  public func needs_drop(self: *Ty) -> Result<bool, QueryError> {
+    bool_answer(query_type_needs_drop((*self).handle))
+  }
+
+  /// Returns whether the type has a statically known size.
+  ///
+  /// A slice and a trait object are unsized; a parameter is sized only when its
+  /// declaration requires it. The answer is a property of the type, so it does
+  /// not wait for a later phase.
+  @macro_helper
+  public func is_sized(self: *Ty) -> Result<bool, QueryError> {
+    bool_answer(query_type_is_sized((*self).handle))
+  }
+}
+
+/// Reads a boolean answer, or the reason there is none.
+@macro_helper
+func bool_answer(answer: usize) -> Result<bool, QueryError> {
+  let kind = query_kind(answer);
+  if kind == 18 {
+    Result::Ok(query_bool(answer))
+  } else {
+    Result::Err(QueryError::of(kind, query_message(answer), query_span(answer)))
   }
 }
 

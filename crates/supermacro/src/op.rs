@@ -369,6 +369,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Query,
     },
     OpSpec {
+        name: "query.def_declared_type",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
         name: "query.def_docs",
         args: &[ArgKind::Def],
         ret: ArgKind::Text,
@@ -483,6 +489,18 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Query,
     },
     OpSpec {
+        name: "query.module_items",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.resolve_definition",
+        args: &[ArgKind::Stream],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
         name: "query.resolve_type",
         args: &[ArgKind::Stream],
         ret: ArgKind::Query,
@@ -528,6 +546,24 @@ pub const OPERATIONS: &[OpSpec] = &[
         name: "query.ty_source",
         args: &[ArgKind::Type],
         ret: ArgKind::Stream,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.type_is_copy",
+        args: &[ArgKind::Type],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.type_is_sized",
+        args: &[ArgKind::Type],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.type_needs_drop",
+        args: &[ArgKind::Type],
+        ret: ArgKind::Query,
         capability: Capability::Query,
     },
     OpSpec {

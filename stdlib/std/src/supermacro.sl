@@ -76,6 +76,7 @@ public use supermacro::def::Def;
 public use supermacro::def::DefKind;
 public use supermacro::def::DefList;
 public use supermacro::def::impls_of;
+public use supermacro::def::module_items;
 public use supermacro::diagnostic::Applicability;
 public use supermacro::diagnostic::Diagnostic;
 public use supermacro::diagnostic::Severity;

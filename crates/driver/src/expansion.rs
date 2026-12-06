@@ -90,7 +90,8 @@ pub(crate) fn run(
         produced
     };
     let failed = produced.is_none();
-    let produced = produced.unwrap_or_default();
+    let (produced, query_fingerprint) =
+        produced.unwrap_or_else(|| (Vec::new(), seal_hash::Fingerprint::ZERO));
     let tokens: Vec<Token> = produced.iter().map(|(token, _)| *token).collect();
     let record = SupermacroExpansion {
         definition: request.owner,
@@ -102,6 +103,7 @@ pub(crate) fn run(
         module: request.module,
         arguments: tokens_fingerprint(request.arguments),
         output: tokens_fingerprint(&tokens),
+        query_fingerprint,
         grants: grants_of(definition),
         cost: cost_since(spent, budget),
         diagnostics: dcx
@@ -256,7 +258,7 @@ fn execute(
     definition: &MacroDef,
     request: &mut ExpansionRequest<'_>,
     budget: &mut ChainBudget,
-) -> Option<Vec<(Token, HostOrigin)>> {
+) -> Option<(Vec<(Token, HostOrigin)>, seal_hash::Fingerprint)> {
     // The front end allocated one context over the definition's site for this
     // invocation; a quoted literal takes it, so its names resolve at the macro
     // and never capture the caller's.
@@ -326,8 +328,9 @@ fn execute(
         budget,
         &mut seen,
     );
+    let query_fingerprint = kernel.stats().query_fingerprint;
     kernel.finish();
-    produced
+    produced.map(|tokens| (tokens, query_fingerprint))
 }
 
 /// One expansion's parameter, which the compiler binds before the body runs.

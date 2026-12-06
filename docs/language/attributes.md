@@ -458,7 +458,10 @@ exactly as the same annotation would at that position. A resolved
 canonical spelling, `layout()` returns `Option<Layout>` with the size and
 alignment the backend would use, and `to_stream()` returns the tokens that write
 the type in the call's context, so a macro can splice it into `quote!` without
-rebuilding it from strings.
+rebuilding it from strings. `is_copy()`, `needs_drop()`, and `is_sized()` answer
+the properties the compiler computes for a value of the type; the first two are
+`Result<bool, QueryError>`, because a parameter whose bounds are not in scope
+has no answer at this phase.
 
 The mode marker `Ty` (`Outcome<Ty>`) and the resolved type `supermacro::ty::Ty`
 are different names. The marker is not re-exported as a value; a macro that
@@ -509,6 +512,21 @@ and its name span as a `Span`. A span from a definition and a span from a
 diagnostic are both read with the `span` helpers, such as `span.start` and
 `span.end`; a definition's span is not the span of the error that would report
 it.
+
+`Def::resolve(stream)` turns a written path into the declaration it names. The
+path takes no generic arguments, because the question is about identity; an
+unqualified name resolves in the call's scope, and a qualified path resolves its
+module first. A name that a type and a value both use answers with the type.
+`Def::declared_type()` returns the type a definition declares: a function's
+return type, a field's annotation, an aggregate named with its parameters in
+place, or a value's annotation once its initializer has been lowered.
+`module_items(stream)` returns a module's own declarations in declaration order;
+an empty stream names the module of the call. Imports are names of another
+module and are not items of this one. A declaration an expansion generated is
+included even though its name is visible only to tokens carrying that
+expansion's context. The item list is final only after item expansion settles,
+so a question asked while the item fixed point is running is a phase error (`5`)
+rather than a prefix.
 
 The member questions each return a `Result` whose error is a `QueryError`:
 

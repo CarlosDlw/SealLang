@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use seal_diagnostics::{DiagCtxt, SilentEmitter};
 use seal_expand::print_tokens;
+use seal_hash::{Fingerprint, StableHasher, stable_hash_of};
 use seal_lexer::{NumericBase, NumericSuffix, Token, TokenKind, Trivia, TriviaKind};
 use seal_parser::FragmentKind;
 use seal_span::{FileId, FileName, SourceMap, Span};
@@ -84,6 +85,11 @@ pub struct KernelStats {
     pub trees: u64,
     /// Type questions answered.
     pub queries: u64,
+    /// A fingerprint of the question names and answers, in call order.
+    ///
+    /// Two invocations that ask the same questions and receive the same
+    /// answers have the same value, whatever handles they happened to receive.
+    pub query_fingerprint: Fingerprint,
 }
 
 /// The kind of a query answer that carries a resolved type.
@@ -1750,7 +1756,7 @@ impl<'a> Kernel<'a> {
                 let outcome = self
                     .queries_mut(spec.name)?
                     .resolve_type(&tokens, call_span);
-                Ok(self.push_query(outcome, ctx, call_span))
+                Ok(self.push_query(spec.name, outcome, ctx, call_span))
             }
             "query.kind" => {
                 let kind = self.query_state(spec.name, &args[0])?.kind;
@@ -1810,7 +1816,7 @@ impl<'a> Kernel<'a> {
             "query.ty_def" => {
                 let state = self.type_state(spec.name, &args[0])?;
                 let outcome = self.queries_mut(spec.name)?.type_def(state.ty);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "query.def_kind" => {
                 let state = self.def_state(spec.name, &args[0])?;
@@ -1830,22 +1836,22 @@ impl<'a> Kernel<'a> {
             "query.def_fields" => {
                 let state = self.def_state(spec.name, &args[0])?;
                 let outcome = self.queries_mut(spec.name)?.def_fields(state.def);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "query.def_variants" => {
                 let state = self.def_state(spec.name, &args[0])?;
                 let outcome = self.queries_mut(spec.name)?.def_variants(state.def);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "query.def_methods" => {
                 let state = self.def_state(spec.name, &args[0])?;
                 let outcome = self.queries_mut(spec.name)?.def_methods(state.def);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "query.def_type" => {
                 let state = self.def_state(spec.name, &args[0])?;
                 let outcome = self.queries_mut(spec.name)?.def_type(state.def);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "query.implements" => {
                 let state = self.type_state(spec.name, &args[0])?;
@@ -1861,7 +1867,7 @@ impl<'a> Kernel<'a> {
                 let outcome = self
                     .queries_mut(spec.name)?
                     .implements(state.ty, &tokens, call_span);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "query.impls_of" => {
                 let tokens: Vec<Token> = self
@@ -1877,7 +1883,7 @@ impl<'a> Kernel<'a> {
                     .first()
                     .map_or(SyntaxContextId::ROOT, |token| token.ctx);
                 let outcome = self.queries_mut(spec.name)?.impls_of(&tokens, call_span);
-                Ok(self.push_query(outcome, ctx, call_span))
+                Ok(self.push_query(spec.name, outcome, ctx, call_span))
             }
             "query.def_visibility" => {
                 let state = self.def_state(spec.name, &args[0])?;
@@ -1887,12 +1893,12 @@ impl<'a> Kernel<'a> {
             "query.def_span" => {
                 let state = self.def_state(spec.name, &args[0])?;
                 let outcome = self.queries_mut(spec.name)?.def_span(state.def);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "query.def_name_span" => {
                 let state = self.def_state(spec.name, &args[0])?;
                 let outcome = self.queries_mut(spec.name)?.def_name_span(state.def);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "query.def_has_docs" => {
                 let state = self.def_state(spec.name, &args[0])?;
@@ -1908,6 +1914,44 @@ impl<'a> Kernel<'a> {
                 let state = self.def_state(spec.name, &args[0])?;
                 let count = self.queries_mut(spec.name)?.def_attribute_count(state.def);
                 Ok(HostValue::Usize(count))
+            }
+            "query.def_declared_type" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.def_declared_type(state.def);
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
+            }
+            "query.type_is_copy" | "query.type_needs_drop" | "query.type_is_sized" => {
+                let state = self.type_state(spec.name, &args[0])?;
+                let outcome = match spec.name {
+                    "query.type_is_copy" => self.queries_mut(spec.name)?.type_is_copy(state.ty),
+                    "query.type_needs_drop" => {
+                        self.queries_mut(spec.name)?.type_needs_drop(state.ty)
+                    }
+                    _ => self.queries_mut(spec.name)?.type_is_sized(state.ty),
+                };
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
+            }
+            "query.module_items" | "query.resolve_definition" => {
+                let tokens: Vec<Token> = self
+                    .stream_tokens(args[0].clone())
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    })?
+                    .into_iter()
+                    .map(|(token, _origin)| token)
+                    .collect();
+                let ctx = tokens
+                    .first()
+                    .map_or(SyntaxContextId::ROOT, |token| token.ctx);
+                let outcome = if spec.name == "query.module_items" {
+                    self.queries_mut(spec.name)?
+                        .module_items(&tokens, call_span)
+                } else {
+                    self.queries_mut(spec.name)?
+                        .resolve_definition(&tokens, call_span)
+                };
+                Ok(self.push_query(spec.name, outcome, ctx, call_span))
             }
             "query.def_list_len" => {
                 let len = self.def_list(spec.name, &args[0])?.len();
@@ -1954,7 +1998,7 @@ impl<'a> Kernel<'a> {
             "query.ty_layout" => {
                 let state = self.type_state(spec.name, &args[0])?;
                 let outcome = self.queries_mut(spec.name)?.type_layout(state.ty);
-                Ok(self.push_query(outcome, state.ctx, state.span))
+                Ok(self.push_query(spec.name, outcome, state.ctx, state.span))
             }
             "token.empty" => Ok(self.push_stream(Vec::new())),
             "token.quote" => {
@@ -2316,12 +2360,70 @@ impl<'a> Kernel<'a> {
         }
     }
 
+    /// Folds one query's answer into the invocation's query fingerprint.
+    ///
+    /// The answer's values are what enters, not the handle it received: two
+    /// runs that learn the same facts about different handle numbers must have
+    /// the same fingerprint, or a cache would miss for no semantic reason.
+    fn record_query(&mut self, op: &'static str, outcome: &QueryOutcome) {
+        let mut answer = StableHasher::new();
+        answer.write_str(op);
+        match outcome {
+            QueryOutcome::Type(ty) => {
+                answer.write_u8(0);
+                answer.write_u64(*ty);
+            }
+            QueryOutcome::Layout { size, align } => {
+                answer.write_u8(1);
+                answer.write_u64(*size);
+                answer.write_u64(*align);
+            }
+            QueryOutcome::Def(def) => {
+                answer.write_u8(2);
+                answer.write_u64(*def);
+            }
+            QueryOutcome::DefList(defs) => {
+                answer.write_u8(3);
+                answer.write_length(defs.len());
+                for def in defs {
+                    answer.write_u64(*def);
+                }
+            }
+            QueryOutcome::Bool(value) => {
+                answer.write_u8(4);
+                answer.write_u8(u8::from(*value));
+            }
+            QueryOutcome::Span(span) => {
+                answer.write_u8(5);
+                answer.write_u32(span.file().index());
+                answer.write_u32(span.lo().to_u32());
+                answer.write_u32(span.hi().to_u32());
+            }
+            QueryOutcome::Error(error) => {
+                answer.write_u8(6);
+                answer.write_u64(error.kind);
+                answer.write_str(&error.message);
+            }
+        }
+        self.stats.query_fingerprint = stable_hash_of(&(
+            self.stats.query_fingerprint.as_u128(),
+            answer.finish().as_u128(),
+        ));
+    }
+
     /// Records one query answer and returns its handle.
     ///
     /// A resolved type gets an entry of its own, so the answer can carry the
     /// type's context and span; a layout travels in the answer itself.
-    fn push_query(&mut self, outcome: QueryOutcome, ctx: SyntaxContextId, span: Span) -> HostValue {
+    fn push_query(
+        &mut self,
+        op: &'static str,
+        outcome: QueryOutcome,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) -> HostValue {
         self.stats.queries += 1;
+        self.record_query(op, &outcome);
         let state = match outcome {
             QueryOutcome::Type(ty) => {
                 let handle = self.types.insert(TypeState { ty, ctx, span });

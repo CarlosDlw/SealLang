@@ -372,7 +372,7 @@ impl Lowering<'_> {
         self.module_reachable(module, span).then_some(module)
     }
 
-    fn module_reachable(&mut self, module: ModuleId, span: Span) -> bool {
+    pub(super) fn module_reachable(&mut self, module: ModuleId, span: Span) -> bool {
         if self.hir.module(module).package == self.current_package
             || self.hir.module(module).exposed
         {

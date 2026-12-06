@@ -407,6 +407,30 @@ public func query_def_docs(def: usize) -> *str;
 @host("query.def_attribute_count")
 public func query_def_attribute_count(def: usize) -> usize;
 
+/// Resolves one path and returns the definition it names.
+@host("query.resolve_definition")
+public func query_resolve_definition(path: usize) -> usize;
+
+/// Returns the declared type of a definition.
+@host("query.def_declared_type")
+public func query_def_declared_type(def: usize) -> usize;
+
+/// Returns whether a type satisfies `Copy`.
+@host("query.type_is_copy")
+public func query_type_is_copy(ty: usize) -> usize;
+
+/// Returns whether a value of a type needs drop glue.
+@host("query.type_needs_drop")
+public func query_type_needs_drop(ty: usize) -> usize;
+
+/// Returns whether a type has a statically known size.
+@host("query.type_is_sized")
+public func query_type_is_sized(ty: usize) -> usize;
+
+/// Returns a module's declarations, in declaration order.
+@host("query.module_items")
+public func query_module_items(path: usize) -> usize;
+
 /// Returns the byte offset where a span starts.
 @host("span.start")
 public func span_start(span: usize) -> usize;

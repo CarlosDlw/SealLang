@@ -140,6 +140,26 @@ pub trait TypeQueries {
         tokens: &[Token],
         span: Span,
     ) -> Result<DefId, TypeQueryError>;
+
+    /// Resolves `tokens` as one path and returns the declaration it names.
+    ///
+    /// The path has no generic arguments: the question is about a declaration's
+    /// identity, and a declaration is the same whichever arguments are applied.
+    /// An unqualified name is looked up in the namespaces the call site can see;
+    /// a qualified path resolves the module first and then the declaration in
+    /// it. A name that several namespaces declare answers with the first one the
+    /// query can represent: the type, then the trait, then the value.
+    fn resolve_definition(&mut self, tokens: &[Token], span: Span)
+    -> Result<DefId, TypeQueryError>;
+
+    /// Returns every declaration of the module `tokens` name, in declaration
+    /// order.
+    ///
+    /// The tokens are a module path; an empty stream names the module the call
+    /// is written in. The list is the module's own declarations, not its
+    /// imports, because an import is a name in another module rather than an
+    /// item of this one.
+    fn module_items(&mut self, tokens: &[Token], span: Span) -> Result<Vec<DefId>, TypeQueryError>;
 }
 
 /// The opaque identity of one macro definition inside its unit.
