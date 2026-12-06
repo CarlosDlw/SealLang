@@ -300,6 +300,82 @@ public func query_size(query: usize) -> usize;
 @host("query.align")
 public func query_align(query: usize) -> usize;
 
+/// Returns the boolean a yes-or-no answer carries.
+///
+/// The answer must be a boolean answer. Asking another kind for its boolean is
+/// a misuse of the boundary and is reported, not converted into a value.
+@host("query.bool")
+public func query_bool(query: usize) -> bool;
+
+/// Returns the definition a definition answer carries.
+///
+/// The answer must be a definition answer. Asking a refusal for its definition
+/// is a misuse of the boundary and is reported.
+@host("query.def")
+public func query_def(query: usize) -> usize;
+
+/// Returns the fields of a struct, union, or variant, in declaration order.
+@host("query.def_fields")
+public func query_def_fields(def: usize) -> usize;
+
+/// Returns the stable kind tag of a definition.
+@host("query.def_kind")
+public func query_def_kind(def: usize) -> usize;
+
+/// Returns the definition list a list answer carries.
+///
+/// The answer must be a list answer. Asking another kind for its list is a
+/// misuse of the boundary and is reported.
+@host("query.def_list")
+public func query_def_list(query: usize) -> usize;
+
+/// Returns the definition at `index` in a definition list.
+///
+/// An index at or past the end is a misuse of the boundary. The standard-library
+/// surface checks the length first and returns `None`, so a macro never reaches
+/// this operation out of range.
+@host("query.def_list_at")
+public func query_def_list_at(list: usize, index: usize) -> usize;
+
+/// Returns how many definitions a definition list holds.
+@host("query.def_list_len")
+public func query_def_list_len(list: usize) -> usize;
+
+/// Returns the methods a type or trait exposes, in declaration order.
+@host("query.def_methods")
+public func query_def_methods(def: usize) -> usize;
+
+/// Returns the declared name of a definition, or an empty string.
+@host("query.def_name")
+public func query_def_name(def: usize) -> *str;
+
+/// Returns whether a definition has a declared name.
+///
+/// A positional field is a definition with no source name, so its name is empty
+/// and this answer is `false`.
+@host("query.def_named")
+public func query_def_named(def: usize) -> bool;
+
+/// Returns the declared type of a field, with its parameters in place.
+@host("query.def_type")
+public func query_def_type(def: usize) -> usize;
+
+/// Returns the variants of an enum, in declaration order.
+@host("query.def_variants")
+public func query_def_variants(def: usize) -> usize;
+
+/// Returns whether a type implements the trait the tokens name.
+///
+/// The tokens form one trait name, resolved at the call site with the type as
+/// `Self`; explicit arguments and defaults are the ones a bound would use. The
+/// answer is the type checker's own proof.
+@host("query.implements")
+public func query_implements(ty: usize, trait_path: usize) -> usize;
+
+/// Returns the definition a type names, when it is nominal.
+@host("query.ty_def")
+public func query_ty_def(ty: usize) -> usize;
+
 /// Returns the byte offset where a span starts.
 @host("span.start")
 public func span_start(span: usize) -> usize;

@@ -49,6 +49,9 @@ pub enum TypeQueryKind {
     /// The type's layout cannot exist: it is recursive by value, too large, or
     /// otherwise outside the layout rules.
     InvalidTarget,
+    /// The name resolves to something that is not a trait, where a trait was
+    /// required.
+    NotATrait,
 }
 
 impl TypeQueryKind {
@@ -61,6 +64,7 @@ impl TypeQueryKind {
             Self::PhaseUnavailable => 5,
             Self::Unsupported => 6,
             Self::InvalidTarget => 7,
+            Self::NotATrait => 8,
         }
     }
 }
@@ -108,6 +112,22 @@ pub trait TypeQueries {
     /// its own. A failed parse, an unresolved name, an ambiguous name, and a
     /// phase that has not run all come back as a [`TypeQueryError`].
     fn resolve_type(&mut self, tokens: &[Token], span: Span) -> Result<TyId, TypeQueryError>;
+
+    /// Parses `tokens` as one trait path and builds the reference it names with
+    /// `self_ty` as the implementing type.
+    ///
+    /// The pass lowers the path exactly as it lowers a bound: the trait name
+    /// resolves at the call site, explicit arguments are lowered, defaults are
+    /// filled with `self_ty`, and an associated-type binding is carried with the
+    /// reference. A name that is not a trait, an unknown trait, a wrong argument
+    /// count, and a projection that has no answer at this phase all come back as
+    /// a [`TypeQueryError`].
+    fn resolve_trait(
+        &mut self,
+        self_ty: TyId,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<seal_ty::TraitRef, TypeQueryError>;
 }
 
 /// The opaque identity of one macro definition inside its unit.
@@ -234,6 +254,13 @@ pub struct ExpansionRequest<'a> {
     pub call_path: Span,
     /// The module the call was written in.
     pub module: crate::ModuleId,
+    /// The body whose statements are being lowered, when the call is in one.
+    ///
+    /// A query about a type that mentions a parameter needs the enclosing item's
+    /// bounds, and this is the only side that knows which item that is. A call in
+    /// an item signature has no owner yet: its bounds are not installed, so a
+    /// question that needs them is a phase failure instead of a guess.
+    pub caller_owner: Option<DefId>,
     /// The context of the call's name token.
     pub caller_ctx: SyntaxContextId,
     /// The context the expansion's generated tokens carry.

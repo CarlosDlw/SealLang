@@ -41,6 +41,42 @@ impl Queries for Fake {
     fn type_layout(&mut self, _ty: u64) -> QueryOutcome {
         self.layout.clone()
     }
+
+    fn type_def(&mut self, _ty: u64) -> QueryOutcome {
+        QueryOutcome::Def(3)
+    }
+
+    fn def_kind(&mut self, _def: u64) -> u64 {
+        1
+    }
+
+    fn def_name(&mut self, _def: u64) -> String {
+        "Pair".to_owned()
+    }
+
+    fn def_named(&mut self, _def: u64) -> bool {
+        true
+    }
+
+    fn def_fields(&mut self, _def: u64) -> QueryOutcome {
+        QueryOutcome::DefList(vec![1, 2])
+    }
+
+    fn def_variants(&mut self, _def: u64) -> QueryOutcome {
+        QueryOutcome::DefList(vec![3, 4])
+    }
+
+    fn def_methods(&mut self, _def: u64) -> QueryOutcome {
+        QueryOutcome::DefList(vec![5])
+    }
+
+    fn def_type(&mut self, _def: u64) -> QueryOutcome {
+        QueryOutcome::Type(7)
+    }
+
+    fn implements(&mut self, _ty: u64, _tokens: &[Token], _span: Span) -> QueryOutcome {
+        QueryOutcome::Bool(true)
+    }
 }
 
 #[test]
@@ -497,4 +533,153 @@ fn a_freed_handle_is_not_reused_in_the_same_invocation() {
         call(&mut kernel, "token.len", &[HostValue::Usize(first)]).expect_err("stale"),
         HostError::Stale { op: "token.len" }
     );
+}
+
+/// Resolves one type through the fake provider and returns its handle.
+fn resolved_type(kernel: &mut crate::Kernel<'_>) -> u64 {
+    let stream = word(kernel, "token.empty", &[]);
+    let answer = word(kernel, "query.resolve_type", &[HostValue::Usize(stream)]);
+    word(kernel, "query.ty", &[HostValue::Usize(answer)])
+}
+
+#[test]
+fn a_definition_answer_carries_items_and_a_boolean() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let ty = resolved_type(&mut kernel);
+
+    let answer = word(&mut kernel, "query.ty_def", &[HostValue::Usize(ty)]);
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(answer)]),
+        16,
+        "a definition is kind sixteen"
+    );
+    let def = word(&mut kernel, "query.def", &[HostValue::Usize(answer)]);
+    assert_eq!(
+        word(&mut kernel, "query.def_kind", &[HostValue::Usize(def)]),
+        1
+    );
+    match call(&mut kernel, "query.def_name", &[HostValue::Usize(def)]) {
+        Ok(HostValue::Text(name)) => assert_eq!(name, "Pair"),
+        other => panic!("`query.def_name` did not return text: {other:?}"),
+    }
+    assert!(matches!(
+        call(&mut kernel, "query.def_named", &[HostValue::Usize(def)]),
+        Ok(HostValue::Bool(true))
+    ));
+
+    let fields = word(&mut kernel, "query.def_fields", &[HostValue::Usize(def)]);
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(fields)]),
+        17,
+        "a definition list is kind seventeen"
+    );
+    let list = word(&mut kernel, "query.def_list", &[HostValue::Usize(fields)]);
+    assert_eq!(
+        word(&mut kernel, "query.def_list_len", &[HostValue::Usize(list)]),
+        2
+    );
+    let first = word(
+        &mut kernel,
+        "query.def_list_at",
+        &[HostValue::Usize(list), HostValue::Usize(0)],
+    );
+    match call(&mut kernel, "query.def_name", &[HostValue::Usize(first)]) {
+        Ok(HostValue::Text(name)) => assert_eq!(name, "Pair"),
+        other => panic!("`query.def_name` did not return text: {other:?}"),
+    }
+
+    let answer = word(&mut kernel, "query.def_type", &[HostValue::Usize(def)]);
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(answer)]),
+        0,
+        "a field's type is a type answer"
+    );
+
+    let stream = word(&mut kernel, "token.empty", &[]);
+    let answer = word(
+        &mut kernel,
+        "query.implements",
+        &[HostValue::Usize(ty), HostValue::Usize(stream)],
+    );
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(answer)]),
+        18,
+        "a yes-or-no answer is kind eighteen"
+    );
+    assert!(matches!(
+        call(&mut kernel, "query.bool", &[HostValue::Usize(answer)]),
+        Ok(HostValue::Bool(true))
+    ));
+}
+
+#[test]
+fn a_definition_list_index_past_the_end_is_refused() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let ty = resolved_type(&mut kernel);
+    let answer = word(&mut kernel, "query.ty_def", &[HostValue::Usize(ty)]);
+    let def = word(&mut kernel, "query.def", &[HostValue::Usize(answer)]);
+    let fields = word(&mut kernel, "query.def_fields", &[HostValue::Usize(def)]);
+    let list = word(&mut kernel, "query.def_list", &[HostValue::Usize(fields)]);
+    assert!(matches!(
+        call(
+            &mut kernel,
+            "query.def_list_at",
+            &[HostValue::Usize(list), HostValue::Usize(2)],
+        ),
+        Err(HostError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn a_definition_or_list_handle_does_not_survive_the_invocation() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let ty = resolved_type(&mut kernel);
+    let answer = word(&mut kernel, "query.ty_def", &[HostValue::Usize(ty)]);
+    let def = word(&mut kernel, "query.def", &[HostValue::Usize(answer)]);
+    let fields = word(&mut kernel, "query.def_fields", &[HostValue::Usize(def)]);
+    let list = word(&mut kernel, "query.def_list", &[HostValue::Usize(fields)]);
+    kernel.finish();
+    assert!(call(&mut kernel, "query.def_kind", &[HostValue::Usize(def)]).is_err());
+    assert!(call(&mut kernel, "query.def_list_len", &[HostValue::Usize(list)]).is_err());
+}
+
+#[test]
+fn asking_a_type_answer_for_its_definition_is_refused() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let stream = word(&mut kernel, "token.empty", &[]);
+    let answer = word(
+        &mut kernel,
+        "query.resolve_type",
+        &[HostValue::Usize(stream)],
+    );
+    assert!(matches!(
+        call(&mut kernel, "query.def", &[HostValue::Usize(answer)]),
+        Err(HostError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn asking_a_definition_answer_for_its_type_is_refused() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture
+        .kernel()
+        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let ty = resolved_type(&mut kernel);
+    let answer = word(&mut kernel, "query.ty_def", &[HostValue::Usize(ty)]);
+    assert!(matches!(
+        call(&mut kernel, "query.ty", &[HostValue::Usize(answer)]),
+        Err(HostError::Invalid { .. })
+    ));
 }

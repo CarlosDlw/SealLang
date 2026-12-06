@@ -470,6 +470,7 @@ impl<'a> Lowering<'a> {
         // lends the pass itself so a query can answer from the live tables, and
         // the host is a separate owner from the pass's own fields.
         let module = self.current_module;
+        let caller_owner = self.function;
         let host = self.host.take()?;
         let request = crate::ExpansionRequest {
             id,
@@ -483,6 +484,7 @@ impl<'a> Lowering<'a> {
             call_span: call.span,
             call_path: call.path.span,
             module,
+            caller_owner,
             caller_ctx,
             ctx,
             chain: &chain,

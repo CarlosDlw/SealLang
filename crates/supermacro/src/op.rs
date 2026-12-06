@@ -47,6 +47,10 @@ pub enum ArgKind {
     Type,
     /// A handle to the answer of one type question.
     Query,
+    /// A handle to one definition a query answered.
+    Def,
+    /// A handle to a list of definitions a query answered.
+    DefList,
 }
 
 impl ArgKind {
@@ -69,6 +73,8 @@ impl ArgKind {
             Self::Builder => "Builder",
             Self::Type => "Ty",
             Self::Query => "Query",
+            Self::Def => "Def",
+            Self::DefList => "DefList",
         }
     }
 }
@@ -345,6 +351,84 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Query,
     },
     OpSpec {
+        name: "query.bool",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Bool,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def",
+        args: &[ArgKind::Query],
+        ret: ArgKind::Def,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_fields",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_kind",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Usize,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_list",
+        args: &[ArgKind::Query],
+        ret: ArgKind::DefList,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_list_at",
+        args: &[ArgKind::DefList, ArgKind::Usize],
+        ret: ArgKind::Def,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_list_len",
+        args: &[ArgKind::DefList],
+        ret: ArgKind::Usize,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_methods",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_name",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Text,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_named",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Bool,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_type",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_variants",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.implements",
+        args: &[ArgKind::Type, ArgKind::Stream],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
         name: "query.kind",
         args: &[ArgKind::Query],
         ret: ArgKind::Usize,
@@ -378,6 +462,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         name: "query.ty",
         args: &[ArgKind::Query],
         ret: ArgKind::Type,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.ty_def",
+        args: &[ArgKind::Type],
+        ret: ArgKind::Query,
         capability: Capability::Query,
     },
     OpSpec {

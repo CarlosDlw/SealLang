@@ -90,6 +90,16 @@ pub struct KernelStats {
 const QUERY_TYPE: u64 = 0;
 /// The kind of a query answer that carries a layout.
 const QUERY_LAYOUT: u64 = 1;
+/// The kind of a query answer that carries one definition.
+///
+/// Success kinds use the high range so the error kinds stay contiguous: `2`
+/// through `8` are refusals, and a macro that branches on `kind` can read the
+/// number without a shared table.
+const QUERY_DEF: u64 = 16;
+/// The kind of a query answer that carries a list of definitions.
+const QUERY_DEF_LIST: u64 = 17;
+/// The kind of a query answer that carries a yes or no.
+const QUERY_BOOL: u64 = 18;
 
 /// One type the front end resolved, with where it was written.
 ///
@@ -99,6 +109,18 @@ const QUERY_LAYOUT: u64 = 1;
 #[derive(Clone, Copy, Debug)]
 struct TypeState {
     ty: u64,
+    ctx: SyntaxContextId,
+    span: Span,
+}
+
+/// One definition a query answered.
+///
+/// The word is the front end's definition index; the kernel never inspects it.
+/// The context and span are the call's, so an answer that needs a location is
+/// reported at the invocation rather than at a missing one.
+#[derive(Clone, Copy, Debug)]
+struct DefState {
+    def: u64,
     ctx: SyntaxContextId,
     span: Span,
 }
@@ -137,6 +159,16 @@ pub struct Kernel<'a> {
     types: HandleTable<TypeState>,
     /// The answers to the type questions this invocation asked.
     queries: HandleTable<QueryState>,
+    /// The definitions those answers named.
+    ///
+    /// A definition travels as its own handle so a macro can hold it, pass it
+    /// back to a member query, and not confuse it with a type or a raw number.
+    defs: HandleTable<DefState>,
+    /// Definition lists those answers produced, in declaration order.
+    ///
+    /// Each element is a live `Def` handle from `defs`, so a list and its
+    /// elements are released together.
+    def_lists: HandleTable<Vec<Handle>>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -199,6 +231,8 @@ impl<'a> Kernel<'a> {
             builders: HandleTable::new(HandleKind::Builder),
             types: HandleTable::new(HandleKind::Type),
             queries: HandleTable::new(HandleKind::Query),
+            defs: HandleTable::new(HandleKind::Def),
+            def_lists: HandleTable::new(HandleKind::DefList),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -259,6 +293,8 @@ impl<'a> Kernel<'a> {
         self.syntax_lists.clear();
         self.types.clear();
         self.queries.clear();
+        self.defs.clear();
+        self.def_lists.clear();
         self.reported.clear();
         self.emitted.clear();
         self.origins.clear();
@@ -1736,6 +1772,110 @@ impl<'a> Kernel<'a> {
                 }
                 Ok(HostValue::Usize(state.value))
             }
+            "query.def" => {
+                let state = self.query_state(spec.name, &args[0])?;
+                if state.kind != QUERY_DEF {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an answer that carries no definition",
+                    });
+                }
+                Ok(HostValue::Usize(state.value))
+            }
+            "query.def_list" => {
+                let state = self.query_state(spec.name, &args[0])?;
+                if state.kind != QUERY_DEF_LIST {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an answer that carries no definition list",
+                    });
+                }
+                Ok(HostValue::Usize(state.value))
+            }
+            "query.bool" => {
+                let state = self.query_state(spec.name, &args[0])?;
+                if state.kind != QUERY_BOOL {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an answer that carries no boolean",
+                    });
+                }
+                Ok(HostValue::Bool(state.value != 0))
+            }
+            "query.ty_def" => {
+                let state = self.type_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.type_def(state.ty);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
+            "query.def_kind" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let kind = self.queries_mut(spec.name)?.def_kind(state.def);
+                Ok(HostValue::Usize(kind))
+            }
+            "query.def_name" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let name = self.queries_mut(spec.name)?.def_name(state.def);
+                Ok(HostValue::Text(name))
+            }
+            "query.def_named" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let named = self.queries_mut(spec.name)?.def_named(state.def);
+                Ok(HostValue::Bool(named))
+            }
+            "query.def_fields" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.def_fields(state.def);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
+            "query.def_variants" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.def_variants(state.def);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
+            "query.def_methods" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.def_methods(state.def);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
+            "query.def_type" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.def_type(state.def);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
+            "query.implements" => {
+                let state = self.type_state(spec.name, &args[0])?;
+                let tokens: Vec<Token> = self
+                    .stream_tokens(args[1].clone())
+                    .ok_or(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    })?
+                    .into_iter()
+                    .map(|(token, _origin)| token)
+                    .collect();
+                let outcome = self
+                    .queries_mut(spec.name)?
+                    .implements(state.ty, &tokens, call_span);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
+            "query.def_list_len" => {
+                let len = self.def_list(spec.name, &args[0])?.len();
+                Ok(HostValue::Usize(len as u64))
+            }
+            "query.def_list_at" => {
+                let list = self.def_list(spec.name, &args[0])?;
+                let index = usize::try_from(self.integer(spec.name, &args[1])?).map_err(|_| {
+                    HostError::Invalid {
+                        op: spec.name,
+                        detail: "an index outside the platform's range",
+                    }
+                })?;
+                let handle = list.get(index).ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a definition index past the end of the list",
+                })?;
+                Ok(HostValue::Usize(handle.to_word()))
+            }
             "query.size" | "query.align" => {
                 let state = self.query_state(spec.name, &args[0])?;
                 if state.kind != QUERY_LAYOUT {
@@ -2149,6 +2289,37 @@ impl<'a> Kernel<'a> {
                 message: String::new(),
                 span,
             },
+            QueryOutcome::Def(def) => {
+                let handle = self.defs.insert(DefState { def, ctx, span });
+                QueryState {
+                    kind: QUERY_DEF,
+                    value: handle.to_word(),
+                    extra: 0,
+                    message: String::new(),
+                    span,
+                }
+            }
+            QueryOutcome::DefList(defs) => {
+                let handles: Vec<Handle> = defs
+                    .into_iter()
+                    .map(|def| self.defs.insert(DefState { def, ctx, span }))
+                    .collect();
+                let handle = self.def_lists.insert(handles);
+                QueryState {
+                    kind: QUERY_DEF_LIST,
+                    value: handle.to_word(),
+                    extra: 0,
+                    message: String::new(),
+                    span,
+                }
+            }
+            QueryOutcome::Bool(value) => QueryState {
+                kind: QUERY_BOOL,
+                value: u64::from(value),
+                extra: 0,
+                message: String::new(),
+                span,
+            },
             QueryOutcome::Error(error) => QueryState {
                 kind: error.kind,
                 value: 0,
@@ -2450,6 +2621,24 @@ impl<'a> Kernel<'a> {
             .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
     }
 
+    /// Resolves a definition handle to the definition it names.
+    fn def_state(&self, op: &'static str, value: &HostValue) -> Result<DefState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Def)?;
+        self.defs
+            .get(handle)
+            .copied()
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Returns the live definition handles of a list.
+    fn def_list(&self, op: &'static str, value: &HostValue) -> Result<Vec<Handle>, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::DefList)?;
+        self.def_lists
+            .get(handle)
+            .cloned()
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
     /// Resolves a query handle to the answer it carries.
     fn query_state(&self, op: &'static str, value: &HostValue) -> Result<&QueryState, HostError> {
         let handle = self.handle_of(op, value, HandleKind::Query)?;
@@ -2619,6 +2808,8 @@ fn matches_kind(value: &HostValue, kind: ArgKind) -> bool {
         | ArgKind::SyntaxList
         | ArgKind::Builder
         | ArgKind::Type
-        | ArgKind::Query => matches!(value, HostValue::Usize(_)),
+        | ArgKind::Query
+        | ArgKind::Def
+        | ArgKind::DefList => matches!(value, HostValue::Usize(_)),
     }
 }

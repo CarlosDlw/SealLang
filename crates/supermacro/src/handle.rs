@@ -37,11 +37,15 @@ pub enum HandleKind {
     /// The answer to one type question, which carries either the type or the
     /// reason there is none.
     Query,
+    /// One definition a query answered.
+    Def,
+    /// A list of definitions a query answered, in declaration order.
+    DefList,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Stream,
         Self::Token,
         Self::Span,
@@ -53,6 +57,8 @@ impl HandleKind {
         Self::Builder,
         Self::Type,
         Self::Query,
+        Self::Def,
+        Self::DefList,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -69,6 +75,8 @@ impl HandleKind {
             Self::Builder => 9,
             Self::Type => 10,
             Self::Query => 11,
+            Self::Def => 12,
+            Self::DefList => 13,
         }
     }
 
@@ -86,6 +94,8 @@ impl HandleKind {
             9 => Self::Builder,
             10 => Self::Type,
             11 => Self::Query,
+            12 => Self::Def,
+            13 => Self::DefList,
             _ => return None,
         })
     }

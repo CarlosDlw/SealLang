@@ -16,11 +16,12 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use seal_ast::CaptureKind;
+use seal_ast::{CaptureKind, TraitPath};
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_lexer::Token;
 use seal_parser::{FragmentKind, FragmentRoot, StopSet, try_parse_fragment};
 use seal_span::{SourceMap, Span};
+use seal_ty::TraitRef;
 
 use super::Lowering;
 use super::ast_ref::AstRef;
@@ -124,6 +125,89 @@ impl TypeQueries for Lowering<'_> {
         }
         Ok(lowered)
     }
+
+    fn resolve_trait(
+        &mut self,
+        self_ty: seal_ty::TyId,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<TraitRef, TypeQueryError> {
+        let fragment = match try_parse_fragment(
+            FragmentKind::Capture(CaptureKind::Path),
+            tokens,
+            StopSet::new(),
+            self.interner,
+        ) {
+            Ok(fragment) => fragment,
+            Err(error) => {
+                return Err(TypeQueryError::new(
+                    TypeQueryKind::NotATrait,
+                    error.message,
+                    error.span,
+                ));
+            }
+        };
+        let FragmentRoot::Path(path) = fragment.root else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotATrait,
+                "the tokens do not form one trait path",
+                span,
+            ));
+        };
+        if let Some(extra) = tokens.get(fragment.consumed) {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotATrait,
+                "unexpected token after the trait name",
+                extra.span,
+            ));
+        }
+        // A trait bound is one name resolved through imports, so a path with a
+        // qualifier is not a trait the language can name in this position. The
+        // answer says so instead of silently picking the last segment.
+        if path.absolute || !path.segments.is_empty() {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::Unsupported,
+                "a trait here is one name; import the trait or write its name",
+                path.span,
+            ));
+        }
+        let ctx = tokens
+            .first()
+            .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
+        let trait_path = TraitPath {
+            name: path.root,
+            name_span: path.root_span,
+            ctx,
+            args: path.args,
+            span: path.span,
+        };
+
+        let collector = Collector::default();
+        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let previous_ast = std::mem::replace(&mut self.ast, AstRef::owned(fragment.ast));
+        let previous_suppress = std::mem::replace(&mut self.suppress_projection_errors, false);
+        let previous_query = self.query_dcx.replace(captured);
+        debug_assert!(
+            previous_query.is_none(),
+            "a trait query cannot start while another one runs"
+        );
+        let lowered = self.lower_bound_trait_path(&trait_path, Some(self_ty));
+        self.query_dcx = previous_query;
+        self.suppress_projection_errors = previous_suppress;
+        self.ast = previous_ast;
+
+        let diagnostics = collector.diagnostics();
+        if let Some(diagnostic) = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.level().is_error())
+        {
+            return Err(refusal(diagnostic, span));
+        }
+        let lowered = lowered.ok_or_else(|| {
+            TypeQueryError::new(TypeQueryKind::NotFound, "the trait did not resolve", span)
+        })?;
+        Ok(TraitRef::new(lowered.trait_def, self_ty, lowered.args).with_bindings(lowered.bindings))
+    }
 }
 
 /// Turns the first diagnostic of a query into a refusal value.
@@ -148,8 +232,9 @@ fn classify(code: &str) -> TypeQueryKind {
         "E2105" => TypeQueryKind::Ambiguous,
         "E2055" => TypeQueryKind::PhaseUnavailable,
         "E3123" | "E3129" => TypeQueryKind::PhaseUnavailable,
-        "E3087" | "E3089" => TypeQueryKind::Unsupported,
+        "E3087" | "E3089" | "E2052" => TypeQueryKind::Unsupported,
         "E2011" | "E2027" => TypeQueryKind::NotAType,
+        "E2060" => TypeQueryKind::NotATrait,
         _ => TypeQueryKind::NotFound,
     }
 }

@@ -18,9 +18,17 @@
 module supermacro::ty;
 
 use core::option::Option;
+use core::result::Result;
+use supermacro::def::Def;
 use supermacro::raw::query_align;
+use supermacro::raw::query_bool;
+use supermacro::raw::query_def;
+use supermacro::raw::query_implements;
 use supermacro::raw::query_kind;
+use supermacro::raw::query_message;
 use supermacro::raw::query_size;
+use supermacro::raw::query_span;
+use supermacro::raw::query_ty_def;
 use supermacro::raw::query_ty_layout;
 use supermacro::raw::query_ty_name;
 use supermacro::raw::query_ty_source;
@@ -85,6 +93,41 @@ impl Ty {
       Option::Some(Layout::of(query_size(answer), query_align(answer)))
     } else {
       Option::None
+    }
+  }
+
+  /// Returns the definition the type names, when it is nominal.
+  ///
+  /// A struct, enum, union, opaque type, trait object, and associated-type
+  /// projection each name a definition. A primitive, a reference, a tuple, an
+  /// array, and an inference variable do not, so the answer is `None` rather
+  /// than an invented definition.
+  @macro_helper
+  public func def(self: *Ty) -> Option<Def> {
+    let answer = query_ty_def((*self).handle);
+    if query_kind(answer) == 16 {
+      Option::Some(Def::from_handle(query_def(answer)))
+    } else {
+      Option::None
+    }
+  }
+
+  /// Returns whether the type implements the trait the tokens name.
+  ///
+  /// The tokens form one trait name, resolved at the call site with this type as
+  /// `Self`; explicit arguments and defaults are the ones a bound would use. The
+  /// answer is the compiler's own proof, so a conditional implementation, a
+  /// blanket implementation, and a supertrait are all considered. A proof that
+  /// is ambiguous or depends on itself is a [`QueryError`], never a silent
+  /// `false`.
+  @macro_helper
+  public func implements(self: *Ty, trait_path: TokenStream) -> Result<bool, QueryError> {
+    let answer = query_implements((*self).handle, trait_path.handle());
+    let kind = query_kind(answer);
+    if kind == 18 {
+      Result::Ok(query_bool(answer))
+    } else {
+      Result::Err(QueryError::of(kind, query_message(answer), query_span(answer)))
     }
   }
 }

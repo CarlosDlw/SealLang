@@ -39,6 +39,12 @@ pub enum QueryOutcome {
         /// The alignment. Always a power of two.
         align: u64,
     },
+    /// The answer is one definition, identified by its front-end word.
+    Def(u64),
+    /// The answer is a list of definitions, in declaration order.
+    DefList(Vec<u64>),
+    /// The answer is a yes or no.
+    Bool(bool),
     /// The question has no answer.
     Error(QueryError),
 }
@@ -66,4 +72,43 @@ pub trait Queries {
 
     /// Computes the size and alignment of `ty`.
     fn type_layout(&mut self, ty: u64) -> QueryOutcome;
+
+    /// Returns the definition `ty` names, when it is nominal.
+    ///
+    /// An aggregate, an opaque type, a trait object, and an associated-type
+    /// projection each have a definition. A primitive, a reference, a tuple, an
+    /// array, and an inference variable do not, and the answer is a refusal
+    /// rather than an invented one.
+    fn type_def(&mut self, ty: u64) -> QueryOutcome;
+
+    /// Returns the stable kind tag of `def`.
+    fn def_kind(&mut self, def: u64) -> u64;
+
+    /// Returns the declared name of `def`, or the empty string when it has none.
+    fn def_name(&mut self, def: u64) -> String;
+
+    /// Returns whether `def` has a declared name.
+    ///
+    /// A positional field is a definition with no source name; the boundary
+    /// distinguishes it from a field whose name happens to be empty, which the
+    /// language cannot declare.
+    fn def_named(&mut self, def: u64) -> bool;
+
+    /// Returns the fields of a struct, union, or variant, in declaration order.
+    fn def_fields(&mut self, def: u64) -> QueryOutcome;
+
+    /// Returns the variants of an enum, in declaration order.
+    fn def_variants(&mut self, def: u64) -> QueryOutcome;
+
+    /// Returns the methods a type or trait exposes, in declaration order.
+    fn def_methods(&mut self, def: u64) -> QueryOutcome;
+
+    /// Returns the declared type of a field, with its parameters in place.
+    fn def_type(&mut self, def: u64) -> QueryOutcome;
+
+    /// Returns whether `ty` implements the trait the tokens name.
+    ///
+    /// The trait is a written path, so its explicit arguments and defaults are
+    /// the ones a bound would use. The answer is the checker's own proof.
+    fn implements(&mut self, ty: u64, tokens: &[Token], span: Span) -> QueryOutcome;
 }

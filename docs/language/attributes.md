@@ -472,6 +472,85 @@ explanation. A query never emits a diagnostic and never starts another
 expansion: a type whose meaning needs a macro expansion, or a generic parameter
 with no enclosing item, is `5` instead of a guess.
 
+### 8.1.2. Reading a definition
+
+`Ty::def()` returns the nominal definition behind a resolved type as an
+`Option<Def>`. An alias has already been resolved to its target, so the answer
+is the target's definition; a tuple, a pointer, a reference, and an unbound
+generic parameter have no definition and answer `Option::None`.
+
+`Def::kind()` returns a `DefKind`, and `DefKind::tag()` is its stable number, so
+a macro branches on the tag and never parses a name:
+
+| Tag | Kind | Tag | Kind |
+|-----|------|-----|------|
+| `1` | struct | `8` | static |
+| `2` | enum | `9` | type alias |
+| `3` | union | `10` | field |
+| `4` | function, method, host function | `11` | variant |
+| `5` | trait | `12` | opaque type |
+| `6` | impl | `13` | closure |
+| `7` | constant | `14` | other |
+
+`Def::name()` returns the declared spelling, or an empty string when the
+definition has no source name; a positional field is the common case, and
+`Def::has_name()` tells the two apart without comparing strings. A name is for
+display and diagnostics: branch on `kind()`, not on the text.
+
+The member questions each return a `Result` whose error is a `QueryError`:
+
+| Question | Answer |
+|----------|--------|
+| `fields()` | the declared fields, in declaration order, for a struct, a union, or a variant |
+| `variants()` | the variants, in declaration order, for an enum |
+| `methods()` | the methods a type or trait exposes, in declaration order |
+| `type_of()` | a field's declared type, in template form |
+
+`fields()` on an enum answers `6` (unsupported): an enum has variants, not
+fields. `variants()` on anything but an enum answers `6`. `type_of()` on a
+definition other than a field answers `6`. `methods()` on a struct, union, or
+enum collects the inherent methods first, in declaration order, then the
+methods of its trait implementations, including the defaults it does not
+override, with each definition listed once; on a trait it returns the trait's
+own methods. A definition that has no member question — an impl, a constant, a
+closure — answers `6` rather than an empty list, so "no methods" and "not a
+question for this definition" stay distinct.
+
+A `DefList` is read by index: `len()` is the count and `at(index)` returns
+`Option<Def>`, with `None` past the end. Both a `Def` and a `DefList` are valid
+only for the invocation that produced them; carrying one into a later expansion
+is a stale handle (`E2328`).
+
+`type_of()` returns the field's type as it is written in the declaration. For a
+field of a generic aggregate, a parameter stays the parameter rather than the
+argument at the query's type: `struct Holder<T> { value: T }` answers `T` for
+`value`, not the `i32` of `Holder<i32>`. This is what makes the answer usable
+while building a declaration that must repeat the field's own type.
+
+`Ty::implements(tokens)` asks whether the type implements the trait the tokens
+name:
+
+```seal
+let marker = match ty.implements(quote!(Marker)) {
+  Result::Ok(answer) => answer,
+  Result::Err(error) => return failed(error.message()),
+};
+```
+
+The tokens must be one trait name, without a qualifying path. The name is
+resolved at the call site with the queried type as `Self`, so `Convert<i32>`
+uses the arguments as written and any defaulted argument is filled from the
+trait declaration. The answer comes from the same solver that checks a bound:
+`true` when one implementation applies, `false` when none does. A qualified path
+is an unsupported question (`6`), not a name lookup. The enclosing item's
+generics are in scope, so inside `func bounded<T: Marker>(value: T)`, `T`
+implements `Marker`. A type that mentions a parameter with no enclosing item to
+supply its bounds answers `5` (not available at this phase) instead of guessing.
+
+The possible errors are `2` no such name, `3` ambiguous name, `4` not a type,
+`5` not available at this phase, `6` unsupported question, `7` more than one
+implementation matches, and `8` the path does not name a trait.
+
 ### 8.2. Building a declaration
 
 A builder assembles a new declaration from a name and its pieces. Each builder

@@ -1,4 +1,4 @@
-//! Answering a macro's type questions from the driver.
+//! Answering a macro's semantic questions from the driver.
 //!
 //! The engine runs a macro body over handles, and a handle carries no scope, so
 //! the front end answers. This module is the adapter: it keeps the live lowering
@@ -6,26 +6,34 @@
 //! each kernel question into the one front-end call that already implements it.
 //!
 //! There is one implementation of every rule. Name resolution is the pass's,
-//! rendering is the type context's, and layout is the layout context's, so a
-//! macro's answer cannot disagree with what the compiler computes for the same
-//! type at the same place.
+//! rendering is the type context's, layout is the layout context's, and the
+//! trait relation is the type checker's proof engine, so a macro's answer cannot
+//! disagree with what the compiler computes for the same type at the same place.
 
 use std::rc::Rc;
 
+use seal_def::{DefId, DefKind};
 use seal_hir::{Hir, TypeQueries, TypeQueryError, TypeQueryKind};
 use seal_layout::{LayoutCtxt, LayoutError};
 use seal_lexer::Token;
 use seal_span::Span;
 use seal_supermacro::{Queries, QueryError, QueryOutcome};
 use seal_symbol::Interner;
-use seal_ty::TyId;
+use seal_ty::{AdtKind, ParamEnv, TyId, TyKind};
+use seal_typeck::TraitProof;
 
-/// The front end behind one invocation's type questions.
+/// The front end behind one invocation's semantic questions.
 pub(crate) struct TypeHost<'a> {
     /// The live pass, driving the invocation's expansion.
     queries: &'a mut dyn TypeQueries,
     /// The tree the pass is building, shared rather than borrowed.
     hir: Rc<Hir>,
+    /// The body whose statements are being lowered, when the call is in one.
+    ///
+    /// A proof about a type that mentions a parameter needs this owner's bounds.
+    /// A call in a signature has none, and the answer says so instead of proving
+    /// against an environment that does not describe the type.
+    owner: Option<DefId>,
     interner: &'a Interner,
     pointer_width: u8,
 }
@@ -35,12 +43,14 @@ impl<'a> TypeHost<'a> {
     pub(crate) fn new(
         queries: &'a mut dyn TypeQueries,
         hir: Rc<Hir>,
+        owner: Option<DefId>,
         interner: &'a Interner,
         pointer_width: u8,
     ) -> Self {
         Self {
             queries,
             hir,
+            owner,
             interner,
             pointer_width,
         }
@@ -53,17 +63,38 @@ impl<'a> TypeHost<'a> {
     /// name a type and is refused instead of truncated.
     fn type_of(&self, ty: u64) -> Result<TyId, QueryError> {
         let Ok(index) = u32::try_from(ty) else {
-            return Err(QueryError {
-                kind: TypeQueryKind::InvalidTarget.tag(),
-                message: "the type is outside the front end's range".to_owned(),
-                span: Span::default(),
-            });
+            return Err(self.invalid_type());
         };
-        TyId::from_u32(index).ok_or_else(|| QueryError {
+        TyId::from_u32(index).ok_or_else(|| self.invalid_type())
+    }
+
+    /// Refuses a type word the front end did not produce.
+    fn invalid_type(&self) -> QueryError {
+        QueryError {
             kind: TypeQueryKind::InvalidTarget.tag(),
             message: "the type is not one the front end produced".to_owned(),
             span: Span::default(),
-        })
+        }
+    }
+
+    /// Turns a boundary word back into a definition the front end can read.
+    fn def_of(&self, def: u64) -> Result<DefId, QueryError> {
+        let Ok(index) = u32::try_from(def) else {
+            return Err(self.invalid_def());
+        };
+        if index as usize >= self.hir.definitions().len() {
+            return Err(self.invalid_def());
+        }
+        DefId::from_u32(index).ok_or_else(|| self.invalid_def())
+    }
+
+    /// Refuses a definition word the front end did not produce.
+    fn invalid_def(&self) -> QueryError {
+        QueryError {
+            kind: TypeQueryKind::InvalidTarget.tag(),
+            message: "the definition is not one the front end produced".to_owned(),
+            span: Span::default(),
+        }
     }
 
     /// Maps a front-end refusal onto the boundary vocabulary.
@@ -73,6 +104,108 @@ impl<'a> TypeHost<'a> {
             message: error.message,
             span: error.span,
         }
+    }
+
+    /// Builds a typed refusal with no location of its own.
+    fn failure(kind: TypeQueryKind, message: impl Into<String>) -> QueryOutcome {
+        QueryOutcome::Error(QueryError {
+            kind: kind.tag(),
+            message: message.into(),
+            span: Span::default(),
+        })
+    }
+
+    /// Returns the nominal definition a type names, if any.
+    fn nominal_def(&self, ty: TyId) -> Option<DefId> {
+        match self.hir.ty_ctxt().kind(ty) {
+            TyKind::Adt { adt, .. } => Some(self.hir.ty_ctxt().adt(adt).def),
+            _ => None,
+        }
+    }
+
+    /// Returns the field definition a field word names, in either an aggregate
+    /// or an enum variant.
+    ///
+    /// A field's parent is its owner: the struct or union for a named field, the
+    /// variant for an enum field. The chain is exact, so the answer is a lookup
+    /// rather than a scan over every aggregate.
+    fn field_of(&self, def: DefId) -> Option<seal_ty::FieldDef> {
+        let definitions = self.hir.definitions();
+        if definitions.kind(def) != DefKind::Field {
+            return None;
+        }
+        let parent = definitions.get(def).parent?;
+        if definitions.kind(parent) == DefKind::Variant {
+            let enum_def = definitions.get(parent).parent?;
+            let adt = self.hir.adt(enum_def)?;
+            let variant = self.hir.variant(enum_def, definitions.name(parent))?;
+            self.hir
+                .ty_ctxt()
+                .variant(adt, variant)?
+                .field(def)
+                .copied()
+        } else {
+            let adt = self.hir.adt(parent)?;
+            self.hir.ty_ctxt().adt(adt).field(def).copied()
+        }
+    }
+
+    /// Returns the fields of a variant definition.
+    fn variant_fields(&self, def: DefId) -> Option<Vec<seal_ty::FieldDef>> {
+        let definitions = self.hir.definitions();
+        let enum_def = definitions.get(def).parent?;
+        let adt = self.hir.adt(enum_def)?;
+        let variant = self.hir.variant(enum_def, definitions.name(def))?;
+        self.hir
+            .ty_ctxt()
+            .variant(adt, variant)
+            .map(|variant| variant.fields)
+    }
+
+    /// Returns the methods a nominal type exposes, in declaration order.
+    ///
+    /// Inherent declarations come first, then the methods of every matching
+    /// trait implementation. A method the implementation omits but the trait
+    /// supplies as a default is the trait's function: it is what a call through
+    /// the type would reach.
+    fn type_methods(&self, def: DefId) -> Vec<u64> {
+        let mut methods: Vec<DefId> = Vec::new();
+        let mut push = |function: DefId| {
+            if !methods.contains(&function) {
+                methods.push(function);
+            }
+        };
+        for implementation in self.hir.inherent_impls() {
+            if self.nominal_def(implementation.self_ty) != Some(def) {
+                continue;
+            }
+            for (_, function) in &implementation.methods {
+                push(*function);
+            }
+        }
+        for implementation in self.hir.trait_impls() {
+            if self.nominal_def(implementation.trait_ref.self_ty) != Some(def) {
+                continue;
+            }
+            let Some(trait_def) = self
+                .hir
+                .trait_definition(implementation.trait_ref.trait_def)
+            else {
+                continue;
+            };
+            for method in &trait_def.methods {
+                if let Some((_, function)) = implementation
+                    .methods
+                    .iter()
+                    .find(|(name, _)| *name == method.name)
+                {
+                    push(*function);
+                } else if method.has_body {
+                    push(method.def);
+                }
+            }
+        }
+        methods.iter().map(|def| u64::from(def.index())).collect()
     }
 }
 
@@ -116,6 +249,234 @@ impl Queries for TypeHost<'_> {
                 span: Span::default(),
             }),
         }
+    }
+
+    fn type_def(&mut self, ty: u64) -> QueryOutcome {
+        let ty = match self.type_of(ty) {
+            Ok(ty) => ty,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        match self.hir.ty_ctxt().kind(ty) {
+            TyKind::Adt { adt, .. } => {
+                QueryOutcome::Def(u64::from(self.hir.ty_ctxt().adt(adt).def.index()))
+            }
+            TyKind::Opaque { def, .. } => QueryOutcome::Def(u64::from(def.index())),
+            TyKind::Dyn { trait_def, .. } => QueryOutcome::Def(u64::from(trait_def.index())),
+            TyKind::Projection { assoc, .. } => QueryOutcome::Def(u64::from(assoc.index())),
+            TyKind::Error => Self::failure(TypeQueryKind::NotFound, "the type produced an error"),
+            _ => Self::failure(
+                TypeQueryKind::NotFound,
+                "the type names no nominal definition",
+            ),
+        }
+    }
+
+    fn def_kind(&mut self, def: u64) -> u64 {
+        match self.def_of(def) {
+            Ok(def) => kind_tag(self.hir.definitions().kind(def)),
+            // The kernel only stores words the provider returned, so this arm is
+            // unreachable through the boundary; it is the defensive answer that
+            // keeps a corrupt word from indexing the definitions table.
+            Err(_) => 14,
+        }
+    }
+
+    fn def_name(&mut self, def: u64) -> String {
+        let Ok(def) = self.def_of(def) else {
+            return String::new();
+        };
+        if let Some(field) = self.field_of(def) {
+            return field
+                .name
+                .map_or_else(String::new, |name| self.interner.resolve(name).to_owned());
+        }
+        self.interner
+            .resolve(self.hir.definitions().name(def))
+            .to_owned()
+    }
+
+    fn def_named(&mut self, def: u64) -> bool {
+        match self.def_of(def) {
+            Ok(def) => self.field_of(def).is_none_or(|field| field.name.is_some()),
+            Err(_) => false,
+        }
+    }
+
+    fn def_fields(&mut self, def: u64) -> QueryOutcome {
+        let def = match self.def_of(def) {
+            Ok(def) => def,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        let kind = self.hir.definitions().kind(def);
+        let fields = match kind {
+            DefKind::Struct | DefKind::Union => {
+                let Some(adt) = self.hir.adt(def) else {
+                    return Self::failure(TypeQueryKind::NotFound, "the aggregate is not lowered");
+                };
+                let adt = self.hir.ty_ctxt().adt(adt);
+                if adt.kind == AdtKind::Closure {
+                    return Self::failure(
+                        TypeQueryKind::Unsupported,
+                        "a closure environment has captures, not declared fields",
+                    );
+                }
+                adt.fields
+            }
+            DefKind::Variant => {
+                let Some(fields) = self.variant_fields(def) else {
+                    return Self::failure(TypeQueryKind::NotFound, "the variant is not lowered");
+                };
+                fields
+            }
+            DefKind::Enum => {
+                return Self::failure(
+                    TypeQueryKind::Unsupported,
+                    "an enum has variants, not fields",
+                );
+            }
+            _ => {
+                return Self::failure(
+                    TypeQueryKind::Unsupported,
+                    "the definition declares no fields",
+                );
+            }
+        };
+        QueryOutcome::DefList(
+            fields
+                .iter()
+                .map(|field| u64::from(field.def.index()))
+                .collect(),
+        )
+    }
+
+    fn def_variants(&mut self, def: u64) -> QueryOutcome {
+        let def = match self.def_of(def) {
+            Ok(def) => def,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        if self.hir.definitions().kind(def) != DefKind::Enum {
+            return Self::failure(TypeQueryKind::Unsupported, "only an enum has variants");
+        }
+        let Some(adt) = self.hir.adt(def) else {
+            return Self::failure(TypeQueryKind::NotFound, "the enum is not lowered");
+        };
+        let variants = self.hir.ty_ctxt().adt(adt).variants;
+        QueryOutcome::DefList(
+            variants
+                .iter()
+                .map(|variant| u64::from(variant.def.index()))
+                .collect(),
+        )
+    }
+
+    fn def_methods(&mut self, def: u64) -> QueryOutcome {
+        let def = match self.def_of(def) {
+            Ok(def) => def,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        match self.hir.definitions().kind(def) {
+            DefKind::Trait => match self.hir.trait_definition(def) {
+                Some(trait_def) => QueryOutcome::DefList(
+                    trait_def
+                        .methods
+                        .iter()
+                        .map(|method| u64::from(method.def.index()))
+                        .collect(),
+                ),
+                None => Self::failure(TypeQueryKind::NotFound, "the trait is not lowered"),
+            },
+            DefKind::Struct | DefKind::Union | DefKind::Enum => {
+                QueryOutcome::DefList(self.type_methods(def))
+            }
+            DefKind::Closure => Self::failure(
+                TypeQueryKind::Unsupported,
+                "a closure has no declared methods",
+            ),
+            _ => Self::failure(TypeQueryKind::Unsupported, "the definition has no methods"),
+        }
+    }
+
+    fn def_type(&mut self, def: u64) -> QueryOutcome {
+        let def = match self.def_of(def) {
+            Ok(def) => def,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        let Some(field) = self.field_of(def) else {
+            return Self::failure(
+                TypeQueryKind::Unsupported,
+                "only a field has a declared type",
+            );
+        };
+        QueryOutcome::Type(u64::from(field.ty.index()))
+    }
+
+    fn implements(&mut self, ty: u64, tokens: &[Token], span: Span) -> QueryOutcome {
+        let ty = match self.type_of(ty) {
+            Ok(ty) => ty,
+            Err(error) => return QueryOutcome::Error(error),
+        };
+        if matches!(self.hir.ty_ctxt().kind(ty), TyKind::Error) {
+            return Self::failure(TypeQueryKind::NotFound, "the type produced an error");
+        }
+        let goal = match self.queries.resolve_trait(ty, tokens, span) {
+            Ok(goal) => goal,
+            Err(error) => return QueryOutcome::Error(Self::refusal(error)),
+        };
+        let env = match self.owner {
+            Some(owner) => self.hir.param_env(owner),
+            None if self.hir.ty_ctxt().contains_param(ty) => {
+                return Self::failure(
+                    TypeQueryKind::PhaseUnavailable,
+                    "the type mentions a parameter whose bounds are not available here",
+                );
+            }
+            None => ParamEnv::new(),
+        };
+        match seal_typeck::prove_trait(&self.hir, &env, goal) {
+            TraitProof::Proven => QueryOutcome::Bool(true),
+            TraitProof::Missing => QueryOutcome::Bool(false),
+            TraitProof::Ambiguous => Self::failure(
+                TypeQueryKind::Ambiguous,
+                "more than one implementation matches the trait",
+            ),
+            TraitProof::Recursive => Self::failure(
+                TypeQueryKind::Unsupported,
+                "the implementation proof depends on itself",
+            ),
+        }
+    }
+}
+
+/// Maps a definition kind onto the stable tag the standard library exposes.
+///
+/// Most kinds have a tag of their own; the ones that differ only in where they
+/// are declared share the tag of the declaration a macro would call them:
+/// an associated constant is a constant, and a trait or extern function is a
+/// function. A kind with no member question still has an identity, which is what
+/// `Other` is for.
+fn kind_tag(kind: DefKind) -> u64 {
+    match kind {
+        DefKind::Struct => 1,
+        DefKind::Enum => 2,
+        DefKind::Union => 3,
+        DefKind::Function
+        | DefKind::HostFunction
+        | DefKind::ExternFunction
+        | DefKind::TraitMethod => 4,
+        DefKind::Trait => 5,
+        DefKind::Impl => 6,
+        DefKind::Const | DefKind::AssocConst => 7,
+        DefKind::Static | DefKind::ExternStatic => 8,
+        DefKind::TypeAlias | DefKind::AssocType => 9,
+        DefKind::Field => 10,
+        DefKind::Variant => 11,
+        DefKind::OpaqueType => 12,
+        DefKind::Closure => 13,
+        DefKind::Macro
+        | DefKind::GenericParam
+        | DefKind::Param
+        | DefKind::Binding
+        | DefKind::Capture => 14,
     }
 }
 

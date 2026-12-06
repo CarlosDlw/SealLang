@@ -56,6 +56,40 @@ use seal_def::DefId;
 use seal_diagnostics::DiagCtxt;
 use seal_hir::{BodyId, Hir};
 use seal_symbol::Interner;
+use seal_ty::{ParamEnv, TraitRef};
+
+/// The result of proving one trait goal outside a body check.
+///
+/// The variants are the checker's own outcomes: a goal is proven by exactly one
+/// implementation, by none, by more than one (ambiguous), or the proof depends
+/// on itself. A macro query maps them to a value or a typed refusal; it never
+/// turns a recursive or ambiguous proof into a silent `false`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraitProof {
+    /// Exactly one implementation satisfies the goal.
+    Proven,
+    /// No implementation and no bound satisfies the goal.
+    Missing,
+    /// More than one implementation satisfies the goal.
+    Ambiguous,
+    /// The proof depends on itself or exceeded the depth limit.
+    Recursive,
+}
+
+/// Proves `goal` under `env` using the checker's trait solver.
+///
+/// This is the public entry the macro query surface calls. It reads only the
+/// HIR's declared implementations and the supplied parameter environment, so it
+/// answers before body checking has run; an inferred type is not a valid goal
+/// and belongs to a later phase.
+pub fn prove_trait(hir: &Hir, env: &ParamEnv, goal: TraitRef) -> TraitProof {
+    match checker::prove_goal(hir, env, goal) {
+        checker::Proof::Proven => TraitProof::Proven,
+        checker::Proof::Missing => TraitProof::Missing,
+        checker::Proof::Ambiguous => TraitProof::Ambiguous,
+        checker::Proof::Recursive => TraitProof::Recursive,
+    }
+}
 
 /// Type-checks `hir`, reporting errors through `dcx`.
 ///

@@ -44,6 +44,9 @@ mod slice;
 mod slice_patterns;
 mod stmt;
 mod trait_solver;
+
+pub(crate) use trait_solver::Proof;
+
 mod try_expr;
 mod types;
 mod union_state;
@@ -63,6 +66,17 @@ use seal_ty::{InferCtxt, ParamEnv, TraitRef, TyId, TyKind};
 
 use crate::results::{Signature, TypeckResults};
 use flow::Flow;
+
+/// Proves one trait goal from outside a body check.
+///
+/// The macro query surface asks the same question the checker asks for a
+/// bound, so it calls the same solver through this entry instead of keeping a
+/// second implementation of the rules. The caller supplies the environment the
+/// goal is proved under; an expansion supplies the enclosing item's.
+pub(crate) fn prove_goal(hir: &Hir, env: &ParamEnv, goal: TraitRef) -> Proof {
+    let mut cache = FxHashMap::default();
+    trait_solver::Solver::new(hir, env, &mut cache).prove(goal, 0)
+}
 
 /// How a place expression is being used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

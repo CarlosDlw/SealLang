@@ -24,6 +24,9 @@ module supermacro::prelude;
 
 public use supermacro::comment as comment;
 public use supermacro::cursor::Cursor;
+public use supermacro::def::Def;
+public use supermacro::def::DefKind;
+public use supermacro::def::DefList;
 public use supermacro::diagnostic::Applicability;
 public use supermacro::diagnostic::Diagnostic;
 public use supermacro::diagnostic::Severity;
