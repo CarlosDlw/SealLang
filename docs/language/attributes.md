@@ -528,13 +528,15 @@ expansion's context. The item list is final only after item expansion settles,
 so a question asked while the item fixed point is running is a phase error (`5`)
 rather than a prefix.
 
-`Def::const_value()` returns a `Const` when the initializer is a literal value,
-which the phase has already lowered for every constant before it lowers a
-function body. The accessors are `kind()`, `as_bool()`, `as_char()`, `as_int()`,
-`as_uint()`, `as_float_bits()`, and `as_str()`; `kind()` is `0` unit, `1`
-boolean, `2` character, `3` signed, `4` unsigned, `5` float, and `6` string. An
-initializer that needs constant evaluation is a phase error (`5`), never an
-unevaluated tree presented as a value.
+`Def::const_value()` returns a `Const` for a constant whose initializer can be
+read or evaluated at this phase. A literal is read directly; a computed
+initializer is evaluated with the ordinary constant evaluator over the value
+bodies, which are all lowered before a function body. The accessors are
+`kind()`, `as_bool()`, `as_char()`, `as_int()`, `as_uint()`, `as_float_bits()`,
+and `as_str()`; `kind()` is `0` unit, `1` boolean, `2` character, `3` signed,
+`4` unsigned, `5` float, and `6` string. A value that depends on a body the
+phase has not lowered is a phase error (`5`), never an unevaluated tree
+presented as a value.
 
 `type_of(expression)` parses the stream as one expression and returns its
 inferred type. Type checking runs after the body containing the call has been

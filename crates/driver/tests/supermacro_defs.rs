@@ -1239,7 +1239,7 @@ func main() -> i32 {
 }
 
 #[test]
-fn a_computed_constant_is_a_phase_error() {
+fn a_computed_constant_is_evaluated() {
     let source = program(
         r#"
 const COMPUTED: i32 = 40 + 2;
@@ -1253,12 +1253,15 @@ func computed_kind(input: Invocation) -> Outcome<Expr> {
     }
   };
   match def.const_value() {
-    Result::Ok(_) => failed("a computed constant was answered without evaluation"),
-    Result::Err(error) => if error.kind() == 5 {
-      ok(Expansion::of(quote!(5)))
-    } else {
-      failed("the constant query failed with the wrong kind")
+    Result::Ok(value) => match value.as_int() {
+      Option::Some(number) => if number == 42 {
+        ok(Expansion::of(quote!(42)))
+      } else {
+        failed("the computed constant value is wrong")
+      },
+      Option::None => failed("the computed constant is not an integer"),
     },
+    Result::Err(error) => failed(error.message()),
   }
 }
 
@@ -1267,7 +1270,7 @@ func main() -> i32 {
 }
 "#,
     );
-    assert_eq!(runs("defs-const-phase", &source), 5);
+    assert_eq!(runs("defs-const-computed", &source), 42);
 }
 
 #[test]

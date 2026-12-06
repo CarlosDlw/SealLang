@@ -11,15 +11,20 @@
 //! disagree with what the compiler computes for the same type at the same place.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use seal_def::{DefId, DefKind, Visibility};
-use seal_hir::{ConstValue as HirConstValue, Hir, TypeQueries, TypeQueryError, TypeQueryKind};
+use seal_diagnostics::{DiagCtxt, SilentEmitter};
+use seal_hir::{
+    BodyId, BodyKind, ConstValue as HirConstValue, Hir, TypeQueries, TypeQueryError, TypeQueryKind,
+};
+use seal_interp::ConstValue as InterpConstValue;
 use seal_layout::{LayoutCtxt, LayoutError};
 use seal_lexer::Token;
 use seal_span::{SourceMap, Span};
 use seal_supermacro::{Queries, QueryError, QueryOutcome};
 use seal_symbol::Interner;
-use seal_ty::{AdtKind, ParamEnv, TyId, TyKind};
+use seal_ty::{AdtKind, FloatTy, IntTy, ParamEnv, TyId, TyKind};
 use seal_typeck::TraitProof;
 
 /// The front end behind one invocation's semantic questions.
@@ -643,6 +648,12 @@ impl Queries for TypeHost<'_> {
             Ok(HirConstValue::Str(value)) => {
                 QueryOutcome::Const(seal_supermacro::ConstValue::Str(value))
             }
+            Err(error) if error.kind == TypeQueryKind::PhaseUnavailable => {
+                match self.evaluated_const(def) {
+                    Some(value) => QueryOutcome::Const(value),
+                    None => QueryOutcome::Error(Self::refusal(error)),
+                }
+            }
             Err(error) => QueryOutcome::Error(Self::refusal(error)),
         }
     }
@@ -668,6 +679,101 @@ impl Queries for TypeHost<'_> {
 }
 
 impl TypeHost<'_> {
+    /// Evaluates a constant whose initializer is not a literal.
+    ///
+    /// At a body query every value body has been lowered, so the declarations
+    /// and the value bodies are enough for the ordinary constant evaluator. A
+    /// constant that reads a function whose body has not been lowered yet has
+    /// no value here and falls back to the phase refusal.
+    fn evaluated_const(&self, def: DefId) -> Option<seal_supermacro::ConstValue> {
+        let dcx = DiagCtxt::new(Box::new(SilentEmitter::new()), Arc::new(SourceMap::new()));
+        let mut results =
+            seal_typeck::check_declarations(&self.hir, &dcx, self.interner, self.pointer_width);
+        if dcx.error_count() > 0 {
+            return None;
+        }
+        for (index, body) in self.hir.bodies().iter().enumerate() {
+            if body.kind == BodyKind::Closure {
+                continue;
+            }
+            let body_id = BodyId::from_usize_checked(index)?;
+            let checked = seal_typeck::check_body(
+                &self.hir,
+                &dcx,
+                self.interner,
+                self.pointer_width,
+                &results,
+                body_id,
+            );
+            results.merge(checked);
+        }
+        if dcx.error_count() > 0 {
+            return None;
+        }
+        let mut mir = seal_mir::Mir::new();
+        for body in self.hir.bodies() {
+            mir.push_body(seal_mir::lower_body(&self.hir, &results, body));
+        }
+        let program = seal_const_eval::evaluate_def(
+            &self.hir,
+            &mir,
+            &dcx,
+            self.interner,
+            self.pointer_width,
+            def,
+        );
+        let value = program.value(def)?;
+        self.constant_value(value)
+    }
+
+    /// Maps one evaluated interpreter value onto the boundary value.
+    ///
+    /// A value with an aggregate or a reference has no scalar spelling in the
+    /// macro surface, so it is not guessed into one.
+    fn constant_value(&self, value: &InterpConstValue) -> Option<seal_supermacro::ConstValue> {
+        match value {
+            InterpConstValue::Unit => Some(seal_supermacro::ConstValue::Unit),
+            InterpConstValue::Bool(value) => Some(seal_supermacro::ConstValue::Bool(*value)),
+            InterpConstValue::Char(value) => Some(seal_supermacro::ConstValue::Char(*value)),
+            InterpConstValue::Int { bits, ty } => match self.hir.ty_ctxt().kind(*ty) {
+                TyKind::Int(int) => Some(seal_supermacro::ConstValue::Int(Self::signed(
+                    *bits,
+                    int,
+                    self.pointer_width,
+                ))),
+                TyKind::Uint(_) => Some(seal_supermacro::ConstValue::Uint(*bits)),
+                _ => None,
+            },
+            InterpConstValue::Float { bits, ty } => match self.hir.ty_ctxt().kind(*ty) {
+                TyKind::Float(FloatTy::F32) => Some(seal_supermacro::ConstValue::Float(f64::from(
+                    f32::from_bits(*bits as u32),
+                ))),
+                TyKind::Float(FloatTy::F64) => {
+                    Some(seal_supermacro::ConstValue::Float(f64::from_bits(*bits)))
+                }
+                _ => None,
+            },
+            InterpConstValue::Str { value, .. } => Some(seal_supermacro::ConstValue::Str(
+                self.interner.resolve(*value).to_owned(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Sign-extends the low bits of a signed integer to `i128`.
+    fn signed(bits: u128, int: IntTy, pointer_width: u8) -> i128 {
+        let width = match int {
+            IntTy::I8 => 8,
+            IntTy::I16 => 16,
+            IntTy::I32 => 32,
+            IntTy::I64 => 64,
+            IntTy::I128 => 128,
+            IntTy::Isize => u16::from(pointer_width),
+        };
+        let shift = 128 - width;
+        ((bits << shift) as i128) >> shift
+    }
+
     /// Returns the environment a trait question about `ty` uses.
     ///
     /// A type that mentions a parameter needs the enclosing item's bounds. A
