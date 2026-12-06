@@ -155,6 +155,7 @@ mod coerce_unsized;
 mod coherence;
 mod copy;
 mod definitions;
+mod derive_pass;
 mod enums;
 mod expr;
 mod externs;
@@ -620,8 +621,18 @@ pub(crate) struct Lowering<'a> {
     /// The header pass skips attributed items, so a kept original is collected
     /// exactly once, after the pass decides the macro will not shape it.
     kept_items: FxHashSet<(usize, ItemId)>,
-    /// Whether any source item carries an unknown attribute that may be a macro.
+    /// Whether any source item carries an unknown attribute that may be a macro,
+    /// or a derive group the item pass has to run.
     has_attribute_candidates: bool,
+    /// Derive groups waiting for the item their attribute output produces.
+    ///
+    /// A group binds to the item's span, so an attribute that re-emits the item
+    /// unchanged keeps the derive and one that removes or rebuilds it does not.
+    derive_groups: Vec<DeriveGroup>,
+    /// Items whose typed attributes were already scanned for a derive group.
+    derive_registered: FxHashSet<(usize, ItemId)>,
+    /// Helpers a derive claimed in this package, for the unused warning.
+    used_helpers: FxHashSet<(DefId, Symbol)>,
     /// Functions declared with `@host`, awaiting their signature.
     ///
     /// Collection marks the definition, and the pass after generic registration
@@ -690,6 +701,20 @@ struct PendingAttribute {
     span: Span,
     /// The declaration kind the attribute was written on.
     target: seal_attributes::AttributeTarget,
+}
+
+/// One derive group awaiting the item it annotates.
+struct DeriveGroup {
+    /// The complete `@derive(...)` attribute, for diagnostics.
+    span: Span,
+    /// The span of the declaration the group binds to.
+    target: Span,
+    /// The paths the group wrote, in order.
+    paths: Vec<seal_ast::AttributePath>,
+    /// How many items the pass found with `target`.
+    matches: u32,
+    /// Whether the group ran or was reported.
+    done: bool,
 }
 
 /// The expansion one item call produced.
@@ -869,6 +894,9 @@ impl<'a> Lowering<'a> {
             replaced_items: FxHashSet::default(),
             kept_items: FxHashSet::default(),
             has_attribute_candidates: false,
+            derive_groups: Vec::new(),
+            derive_registered: FxHashSet::default(),
+            used_helpers: FxHashSet::default(),
             host_items: Vec::new(),
             invalid_supermacro_items: FxHashSet::default(),
             invalid_supermacros: FxHashSet::default(),

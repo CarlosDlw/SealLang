@@ -298,6 +298,12 @@ pub struct ExpansionRequest<'a> {
     pub attribute_arguments: Vec<TokenTree>,
     /// The flattened attribute arguments, for the record and cache identity.
     pub attribute_argument_tokens: Vec<Token>,
+    /// The derive invocation this request expands, when it is one.
+    ///
+    /// A derive has no argument group: the field is what tells the host to
+    /// build a `DeriveInput` from the target, the derive's name, and the
+    /// helpers the group claimed.
+    pub derive: Option<DeriveInvocation>,
     /// The handle of the definition being expanded.
     pub id: MacroDefId,
     /// The declaration of the definition.
@@ -431,6 +437,57 @@ pub struct AttributeInvocation {
     pub attribute: Span,
     /// The attribute name, without the `@`.
     pub name: Span,
+    /// The derive group written on the same item, when there is one.
+    ///
+    /// The group belongs to the item, not to the attribute's input: the derive
+    /// pass consumes it after the replacement, so the target the attribute reads
+    /// does not carry it and cannot re-emit it.
+    pub derive_group: Option<Span>,
+}
+
+/// The source ranges one derive invocation covers.
+#[derive(Clone, Debug)]
+pub struct DeriveInvocation {
+    /// The annotated type, including its documentation and attributes.
+    pub target: Span,
+    /// The declaration itself, starting at its first keyword.
+    ///
+    /// The driver scans back from here to the end of the previous declaration,
+    /// exactly as it does for an attribute.
+    pub item: Span,
+    /// The complete `@derive(...)` group.
+    pub group: Span,
+    /// The name this derive was written under, without its path segments.
+    pub name: Span,
+    /// The helper attributes the group claims on the target, in source order.
+    pub helpers: Vec<HelperMember>,
+}
+
+/// One helper attribute and the position it decorates.
+#[derive(Clone, Copy, Debug)]
+pub struct HelperMember {
+    /// The position the helper belongs to.
+    pub member: HelperMemberKind,
+    /// The complete attribute, from `@` through its closing parenthesis.
+    pub span: Span,
+    /// The attribute's path, without the `@`.
+    pub name: Span,
+    /// The attribute's name, for the unused-helper bookkeeping.
+    pub symbol: seal_symbol::Symbol,
+    /// The argument group, including its parentheses; `None` when none were
+    /// written.
+    pub arguments: Option<Span>,
+}
+
+/// The position a helper attribute belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelperMemberKind {
+    /// The annotated type itself.
+    Item,
+    /// The field at this index.
+    Field(u32),
+    /// The enum variant at this index.
+    Variant(u32),
 }
 
 /// What one invocation produced, once the host is done with it.

@@ -230,8 +230,11 @@ fn a_definition_on_a_struct_is_e2300() {
 
 #[test]
 fn deriving_on_a_field_is_e2317() {
+    // The field placement is the only error: `Clone` resolves, so no group
+    // reports a missing derive name on top of it.
     let fixture = Fixture::new(&source(
-        "@derive(Clone)\npublic struct Blanket {\n  @derive(Clone)\n  a: u64,\n}",
+        "@supermacro(form = derive)\nfunc Clone(input: DeriveInput) -> Outcome<Items> {}\n\
+         public struct Blanket {\n  @derive(Clone)\n  a: u64,\n}",
     ));
     let _ = fixture.lower();
     assert_only(&fixture, &["E2317"]);

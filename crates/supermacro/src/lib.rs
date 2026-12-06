@@ -62,7 +62,7 @@ pub use def::{Form, MacroDef, MacroDefId, MacroTable, Mode, Position};
 pub use diagnostic::{Applicability, DiagnosticState, Severity};
 pub use error::HostError;
 pub use handle::{Handle, HandleError, HandleKind, HandleTable};
-pub use kernel::{Kernel, KernelStats, MAX_GROUP_DEPTH};
+pub use kernel::{HelperAttribute, HelperGroup, Kernel, KernelStats, MAX_GROUP_DEPTH};
 pub use op::{ArgKind, OpSpec, OpTable, is_nondeterministic};
 pub use origin::Origin;
 pub use queries::{ConfigValue, ConstValue, Queries, QueryError, QueryOutcome};

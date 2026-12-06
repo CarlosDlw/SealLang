@@ -17,12 +17,16 @@ pub const UNUSED_MACRO_CAPTURE: &str = "unused_macro_capture";
 /// Lint that reports a rule a previous rule always wins.
 pub const UNREACHABLE_MACRO_RULE: &str = "unreachable_macro_rule";
 
+/// Lint that reports a helper attribute no derive group ever claimed.
+pub const UNUSED_HELPER: &str = "unused_helper";
+
 /// Every individual lint the compiler can emit.
-pub const KNOWN_LINTS: [&str; 4] = [
+pub const KNOWN_LINTS: [&str; 5] = [
     DEPRECATED,
     UNUSED_IMPORT,
     UNUSED_MACRO_CAPTURE,
     UNREACHABLE_MACRO_RULE,
+    UNUSED_HELPER,
 ];
 
 /// Long-form documentation for one lint.
@@ -91,6 +95,16 @@ previous rule always accepts can never run, because every call that reaches it
 was already accepted earlier: `($a:expr) => 1; ($b:expr) => 2;` makes the second
 rule dead.\n\nRemove the rule, or reorder it before the rule that wins, or narrow the earlier
 matcher so both rules accept different input.",
+    },
+    LintDocs {
+        name: UNUSED_HELPER,
+        title: "declared helper attribute is never claimed",
+        explanation: "\
+A derive declares the helper attributes it reads with `helper(...)`. When no
+target in the package writes one of them, the declaration promises metadata that
+nothing provides, and the derive silently takes its default path on every type.
+\n\nWrite the helper on a target of a derive group that declares it, or remove it
+from the declaration so the macro's surface matches what the package uses.",
     },
 ];
 

@@ -1141,10 +1141,10 @@ fn print_expansions(
         let location = map
             .span_to_string(record.call_span)
             .unwrap_or_else(|| "<unknown>".to_owned());
-        let invocation = if record.form == seal_hir::ExpansionForm::Attribute {
-            format!("@{name}")
-        } else {
-            format!("{name}!")
+        let invocation = match record.form {
+            seal_hir::ExpansionForm::Attribute => format!("@{name}"),
+            seal_hir::ExpansionForm::Derive => format!("@derive({name})"),
+            seal_hir::ExpansionForm::Bang => format!("{name}!"),
         };
         let _ = writeln!(
             output,

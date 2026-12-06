@@ -788,15 +788,42 @@ enum. Each argument is a path that resolves in the macro namespace, and at
 least one path is required (`E2302`).
 
 ```seal
-@derive(Clone, Debug)
+@derive(Json, Trace)
 public struct Point { x: i32, y: i32 }
 ```
 
-The attribute is combinable: `@derive(Clone)` followed by `@derive(Debug)` is
+The attribute is combinable: `@derive(Json)` followed by `@derive(Trace)` is
 the same request as one group, in source order. It cannot be written on a
-field, a variant, or a function (`E2317`), because the implementations belong
-to the declaration being derived. Current stage: the group is validated and
-stored; the derive pass that runs each macro is part of the macro pipeline.
+field, a variant, a function, an impl, or any other non-type declaration
+(`E2317`), because the implementations belong to the declaration being derived.
+
+A group runs after the item's custom attribute, on the declaration the attribute
+left behind, and every derive in the group reads that same declaration. Each
+derive's output is parsed as items and appended after the target in written
+order; the target itself stays in place. The group is bound to the declaration
+by span: if the attribute removed it, rebuilt it from parts into a new span, or
+emitted it more than once, no single item is the target and the group reports
+`E2334` instead of silently disappearing. The target the macro receives has the
+`@derive(...)` group itself removed, so re-emitting it does not duplicate the
+request.
+
+### 10.1 Helper attributes
+
+A derive declares the attributes it reads with `helper(name)` for a member and
+`helper(@name)` for the annotated type:
+
+```seal
+@supermacro(form = derive, helper(skip, @rename_all))
+func Json(input: DeriveInput) -> Outcome<Items> { ... }
+```
+
+A group owns the union of every derive's declarations. A written helper is
+claimed by the group, removed from the macro's view of the target, and exposed
+through `DeriveInput::helpers(MemberRef)` at the member it decorates. A helper
+written where its declaration does not cover it is `E2319`; a helper whose name
+is also a macro in scope is `E2302` at its declaration; a declared helper that
+nothing writes warns with `unused_helper`. A helper is visible only on targets
+of a group that declares it: anywhere else it is an unknown attribute (`E2119`).
 
 ## 11. Validation and conflicts
 
@@ -823,6 +850,8 @@ source order, and duplicate resolution never depends on hash iteration order.
 | A `@supermacro` parameter or return type does not fit its form | `E2301` | HIR |
 | A `@supermacro`, `@host`, or `@derive` argument is unknown, repeated, or out of range | `E2302` | HIR |
 | `@derive` is written on something other than a struct, union, or enum | `E2317` | HIR |
+| The group's target was removed, rebuilt into a new span, or emitted twice | `E2334` | HIR |
+| A helper is written where its declaration does not cover it | `E2319` | HIR |
 | `@test` or `@bench` entry point has parameters, generics, or a non-unit return | `E8107` | harness |
 | `@track_caller` function used as a function pointer | `E3099` | type checking |
 | `assert` outside a test or benchmark build | `E8105` | type checking |

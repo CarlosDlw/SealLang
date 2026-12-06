@@ -164,6 +164,22 @@ pub struct Helpers {
     pub item: Vec<Symbol>,
     /// Helpers written as a plain name, which decorate a member.
     pub member: Vec<Symbol>,
+    /// Every declaration, with the span it was written at.
+    ///
+    /// The name lists answer what the macro claims; this list answers where it
+    /// said so, which is what a collision or an unused-helper warning points at.
+    pub declarations: Vec<HelperDeclaration>,
+}
+
+/// One helper attribute a macro declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HelperDeclaration {
+    /// The helper's name.
+    pub name: Symbol,
+    /// Whether it decorates the annotated item (`@name`) instead of a member.
+    pub item_level: bool,
+    /// The span of the name in the declaration.
+    pub span: Span,
 }
 
 impl Helpers {
@@ -613,6 +629,11 @@ impl Args<'_, '_> {
                 );
                 continue;
             }
+            self.helpers.declarations.push(HelperDeclaration {
+                name: helper.name,
+                item_level: helper.item,
+                span: helper.span,
+            });
             if helper.item {
                 self.helpers.item.push(helper.name);
             } else {

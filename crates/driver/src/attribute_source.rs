@@ -1,65 +1,132 @@
-//! Rebuilding an attribute invocation's source tokens.
+//! Rebuilding an attribute or derive invocation's source tokens.
 //!
 //! The front end records spans because it owns the syntax tree, not the source
 //! text. The driver owns the source map, so this module turns those spans back
-//! into token trees: the annotated item without the invoking attribute, and the
-//! attribute's argument group. Comments are trivia and are not part of a token
-//! stream; a macro reads them through the syntax node when it needs them.
+//! into token trees: the annotated item without the consumed attributes, the
+//! argument group, the derive's name, and the helper attributes the group
+//! claimed. Comments are trivia and are not part of a token stream; a macro reads
+//! them through the syntax node when it needs them.
 //!
 //! The reconstruction is deliberately span-based. It never re-parses the item to
 //! decide what to hand the macro, so inert attributes, modifiers, and trivia keep
 //! the positions the caller wrote.
 
 use seal_ast::{Delimiter, TokenTree};
-use seal_hir::AttributeInvocation;
+use seal_hir::{AttributeInvocation, DeriveInvocation, HelperMember, HelperMemberKind};
 use seal_lexer::{Token, TokenKind};
 use seal_session::Session;
 use seal_span::Span;
 
-/// The tokens one attribute invocation passes to its macro.
-pub(crate) struct AttributeSource {
-    /// The item, with the invoking attribute removed.
+/// The tokens and spans one item invocation passes to its macro.
+pub(crate) struct InvocationSource {
+    /// The item, with the consumed attributes removed.
     pub(crate) target: Vec<TokenTree>,
+    /// The derive's name, or nothing for an attribute.
+    pub(crate) name: Vec<TokenTree>,
     /// The argument group's contents, without the parentheses.
     pub(crate) arguments: Vec<TokenTree>,
+    /// The helper attributes the derive group claimed, by position.
+    pub(crate) helpers: Vec<(HelperMemberKind, HelperSource)>,
+    /// The span the macro reads as the invocation's own.
+    pub(crate) span: Span,
 }
 
-/// Returns the source tokens of `invocation`, when the source is available.
+/// One helper attribute, as source tokens.
+pub(crate) struct HelperSource {
+    /// The attribute's path tokens.
+    pub(crate) path: Vec<TokenTree>,
+    /// The argument group's contents, without the parentheses.
+    pub(crate) arguments: Vec<TokenTree>,
+    /// The span from `@` through the end of the attribute.
+    pub(crate) span: Span,
+}
+
+/// Returns the source tokens of one attribute invocation.
 ///
 /// `None` means the source map no longer has the file, which is an internal
 /// invariant: the invocation came from a parsed file in this session.
-pub(crate) fn source(
+pub(crate) fn attribute(
     session: &Session,
     invocation: AttributeInvocation,
-) -> Option<AttributeSource> {
-    let file = session.source_map().file(invocation.target.file())?;
-    let lexed = seal_lexer::lex(&file, session.diag(), session.interner());
-    // The parser's item span starts at the declaration keyword; the visibility,
-    // modifiers, attributes, and docs before it are part of what the macro
-    // re-emits. Scanning back to the previous declaration recovers them, and the
-    // invoking attribute is removed separately by span.
+) -> Option<InvocationSource> {
+    let lexed = lex(session, invocation.target)?;
+    let mut removed = vec![invocation.attribute];
+    removed.extend(invocation.derive_group);
     let target = trees_in(
-        &lexed.tokens,
-        prefix_range(session, invocation, &lexed.tokens),
-        Some(invocation.attribute),
+        &lexed,
+        prefix_range(session, invocation.target, invocation.item, &lexed),
+        &removed,
     )?;
     let arguments = invocation
         .arguments
-        .and_then(|span| trees_in(&lexed.tokens, span, None))
+        .and_then(|span| trees_in(&lexed, span, &[]))
         .and_then(argument_contents)
         .unwrap_or_default();
-    Some(AttributeSource { target, arguments })
+    Some(InvocationSource {
+        target,
+        name: Vec::new(),
+        arguments,
+        helpers: Vec::new(),
+        span: invocation.attribute,
+    })
+}
+
+/// Returns the source tokens of one derive invocation.
+pub(crate) fn derive(session: &Session, invocation: DeriveInvocation) -> Option<InvocationSource> {
+    let lexed = lex(session, invocation.target)?;
+    let removed: Vec<Span> = std::iter::once(invocation.group)
+        .chain(invocation.helpers.iter().map(|helper| helper.span))
+        .collect();
+    let target = trees_in(
+        &lexed,
+        prefix_range(session, invocation.target, invocation.item, &lexed),
+        &removed,
+    )?;
+    let name = trees_in(&lexed, invocation.name, &[])?;
+    let helpers = invocation
+        .helpers
+        .iter()
+        .map(|helper| helper_source(&lexed, helper).map(|source| (helper.member, source)))
+        .collect::<Option<Vec<_>>>()?;
+    Some(InvocationSource {
+        target,
+        name,
+        arguments: Vec::new(),
+        helpers,
+        span: invocation.name,
+    })
+}
+
+/// Returns the source tokens of one helper attribute.
+fn helper_source(tokens: &[Token], helper: &HelperMember) -> Option<HelperSource> {
+    let path = trees_in(tokens, helper.name, &[])?;
+    let arguments = helper
+        .arguments
+        .and_then(|span| trees_in(tokens, span, &[]))
+        .and_then(argument_contents)
+        .unwrap_or_default();
+    Some(HelperSource {
+        path,
+        arguments,
+        span: helper.span,
+    })
+}
+
+/// Lexes the file the invocation belongs to.
+fn lex(session: &Session, target: Span) -> Option<Vec<Token>> {
+    let file = session.source_map().file(target.file())?;
+    let lexed = seal_lexer::lex(&file, session.diag(), session.interner());
+    Some(lexed.tokens)
 }
 
 /// Returns the annotated item's range, extended over its written prefix.
 ///
-/// `invocation.target` already covers the documentation, which is trivia and is
-/// therefore not part of the token stream. The prefix tokens are recovered by
-/// walking back from the declaration keyword until the previous declaration
-/// ends, which at file scope is its closing brace or semicolon.
-fn prefix_range(session: &Session, invocation: AttributeInvocation, tokens: &[Token]) -> Span {
-    let target = invocation.target;
-    let item_start = invocation.item.lo().to_u32();
+/// `target` already covers the documentation, which is trivia and is therefore
+/// not part of the token stream. The prefix tokens are recovered by walking back
+/// from the declaration keyword until the previous declaration ends, which at
+/// file scope is its closing brace or semicolon.
+fn prefix_range(session: &Session, target: Span, item: Span, tokens: &[Token]) -> Span {
+    let item_start = item.lo().to_u32();
     let at = tokens.partition_point(|token| token.span.lo().to_u32() < item_start);
     let prefix = prefix_start(tokens, at);
     let lo = tokens
@@ -102,13 +169,17 @@ fn prefix_start(tokens: &[Token], start: usize) -> usize {
 }
 
 /// Returns the token trees whose spans lie inside `range`, excluding `removed`.
-fn trees_in(tokens: &[Token], range: Span, removed: Option<Span>) -> Option<Vec<TokenTree>> {
+fn trees_in(tokens: &[Token], range: Span, removed: &[Span]) -> Option<Vec<TokenTree>> {
     let inside: Vec<Token> = tokens
         .iter()
         .copied()
         .filter(|token| token.kind != TokenKind::Eof)
         .filter(|token| range.contains_span(token.span))
-        .filter(|token| !removed.is_some_and(|removed| removed.contains_span(token.span)))
+        .filter(|token| {
+            !removed
+                .iter()
+                .any(|removed| removed.contains_span(token.span))
+        })
         .collect();
     let mut position = 0;
     let trees = parse_trees(&inside, &mut position, None)?;

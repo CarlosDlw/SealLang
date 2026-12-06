@@ -45,11 +45,17 @@ pub enum HandleKind {
     Const,
     /// A value a configuration query answered.
     Config,
+    /// The helper attributes one derive group claimed on a target.
+    HelperGroup,
+    /// One position's helper attributes.
+    HelperList,
+    /// One helper attribute.
+    HelperAttribute,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 18] = [
         Self::Stream,
         Self::Token,
         Self::Span,
@@ -65,6 +71,9 @@ impl HandleKind {
         Self::DefList,
         Self::Const,
         Self::Config,
+        Self::HelperGroup,
+        Self::HelperList,
+        Self::HelperAttribute,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -85,6 +94,9 @@ impl HandleKind {
             Self::DefList => 13,
             Self::Const => 14,
             Self::Config => 15,
+            Self::HelperGroup => 16,
+            Self::HelperList => 17,
+            Self::HelperAttribute => 18,
         }
     }
 
@@ -106,6 +118,9 @@ impl HandleKind {
             13 => Self::DefList,
             14 => Self::Const,
             15 => Self::Config,
+            16 => Self::HelperGroup,
+            17 => Self::HelperList,
+            18 => Self::HelperAttribute,
             _ => return None,
         })
     }

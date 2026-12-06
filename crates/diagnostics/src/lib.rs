@@ -36,5 +36,5 @@ pub use emitter::{
 pub use level::Level;
 pub use lint::{
     ALL_LINTS, ALL_WARNINGS, DEPRECATED, KNOWN_LINTS, LintDocs, LintLevel, UNREACHABLE_MACRO_RULE,
-    UNUSED_IMPORT, UNUSED_MACRO_CAPTURE, explain_lint, known_lint,
+    UNUSED_HELPER, UNUSED_IMPORT, UNUSED_MACRO_CAPTURE, explain_lint, known_lint,
 };

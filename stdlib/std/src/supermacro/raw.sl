@@ -887,3 +887,31 @@ public func budget_remaining_host_calls() -> u128;
 /// Events carry no authority and never change what the expansion produces.
 @host("trace.event")
 public func trace_event(target: *str, message: *str) -> bool;
+
+/// Returns the helpers one position of a derive target carries.
+///
+/// Kinds are stable: `0` the target itself, `1` a field, `2` an enum variant.
+/// An index outside the target's members yields an empty list, not an error: a
+/// derive may ask for every member it knows about without counting first.
+@host("attribute.helpers")
+public func derive_helpers(group: usize, kind: usize, index: usize) -> usize;
+
+/// Returns how many helper attributes one list holds.
+@host("attribute.len")
+public func helper_len(list: usize) -> usize;
+
+/// Returns one helper attribute of a list.
+@host("attribute.at")
+public func helper_at(list: usize, index: usize) -> usize;
+
+/// Returns the path tokens of one helper attribute.
+@host("attribute.path")
+public func helper_path(attribute: usize) -> usize;
+
+/// Returns the argument tokens of one helper attribute, without parentheses.
+@host("attribute.arguments")
+public func helper_arguments(attribute: usize) -> usize;
+
+/// Returns a span handle covering one helper attribute.
+@host("attribute.span")
+public func helper_span(attribute: usize) -> usize;

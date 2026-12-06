@@ -33,6 +33,7 @@ impl Lowering<'_> {
         let limit = Limits::LANGUAGE.rounds;
         let mut round = 1;
         loop {
+            self.register_derive_groups();
             let items = self.top_level_items();
             let mut progress = false;
             for item in items {
@@ -45,13 +46,20 @@ impl Lowering<'_> {
                     continue;
                 }
                 let ast = self.ast_of(item);
-                if !matches!(
+                let replaceable = !matches!(
                     ast.item(item.id).kind,
                     ItemKind::Macro(_) | ItemKind::Module(_) | ItemKind::Use(_) | ItemKind::Error
-                ) && self.expand_attribute_item(item, &ast)
-                {
+                );
+                let replaced = replaceable && self.expand_attribute_item(item, &ast);
+                // A group runs on the item the attribute pass left behind. When
+                // the attribute replaced the item, the output carries the same
+                // span in a generated unit, and the next round finds the group
+                // there.
+                if !replaced && let Some(group) = self.derive_group_for(ast.item(item.id).span) {
+                    self.expand_derive_group(item, &ast, group);
                     progress = true;
                 }
+                progress = progress || replaced;
                 self.attribute_passes.insert((item.unit, item.id));
             }
             if !progress {
@@ -76,7 +84,9 @@ impl Lowering<'_> {
             }
             round += 1;
         }
+        self.report_lost_derive_groups();
         self.report_unclaimed_attributes();
+        self.report_unused_helpers();
         let scopes = self.module_scopes.clone();
         self.hir_mut().install_module_scopes(scopes);
     }
@@ -180,9 +190,11 @@ impl Lowering<'_> {
             arguments: attribute.args.as_ref().map(|args| args.span),
             attribute: attribute.span,
             name: attribute.name_span,
+            derive_group: self.derive_group_span(item),
         };
         let caller_ctx = self.files[item.unit].ctx;
-        let Some(expansion) = self.expand_supermacro_attribute(*definition, invocation, caller_ctx)
+        let Some(expansion) =
+            self.expand_supermacro_item(*definition, Some(invocation), None, caller_ctx)
         else {
             // The macro refused the item, or its run failed. The build already
             // carries the diagnostic; keeping the declaration means the rest
@@ -231,6 +243,22 @@ impl Lowering<'_> {
         true
     }
 
+    /// Returns the `@derive(...)` span written on `item`, when there is one.
+    ///
+    /// The group is not part of an attribute's input: the derive pass consumes
+    /// it after the replacement, and an attribute that re-emitted it would run
+    /// the group twice.
+    pub(super) fn derive_group_span(&self, item: ItemRef) -> Option<seal_span::Span> {
+        self.item_attributes
+            .get(&(item.unit, item.id))
+            .and_then(|attributes| {
+                attributes.iter().find_map(|attribute| {
+                    matches!(attribute.kind, seal_attributes::AttributeKind::Derive(_))
+                        .then_some(attribute.span)
+                })
+            })
+    }
+
     /// Returns whether a declarative macro produced the unit.
     ///
     /// A supermacro's output is a token stream the kernel lexed into its own
@@ -242,7 +270,11 @@ impl Lowering<'_> {
     }
 
     /// Returns the target span, starting at the item's documentation.
-    fn attribute_target(&self, id: ItemId, ast: &super::ast_ref::AstRef<'_>) -> seal_span::Span {
+    pub(super) fn attribute_target(
+        &self,
+        id: ItemId,
+        ast: &super::ast_ref::AstRef<'_>,
+    ) -> seal_span::Span {
         let item = ast.item(id);
         item.docs.map_or(item.span, |docs| docs.cover(item.span))
     }
@@ -279,7 +311,7 @@ impl Lowering<'_> {
     }
 
     /// Resolves one attribute name to a macro in the unit's scope.
-    fn resolve_attribute_macro(
+    pub(super) fn resolve_attribute_macro(
         &mut self,
         unit: usize,
         name: seal_symbol::Symbol,

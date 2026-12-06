@@ -162,6 +162,15 @@ impl Lowering<'_> {
             self.record_attribute_error(error, target, Some(item_id));
         }
         let typed = validation.attributes;
+        // A derive group is work for the item pass even when no attribute is
+        // unknown: the group runs after the custom attribute, on the item it
+        // leaves behind.
+        if typed
+            .iter()
+            .any(|attribute| matches!(attribute.kind, AttributeKind::Derive(_)))
+        {
+            self.has_attribute_candidates = true;
+        }
         let legacy_deprecated = match &item.kind {
             ItemKind::TraitMethod(declaration) => declaration.deprecated,
             _ => modifiers.deprecated,

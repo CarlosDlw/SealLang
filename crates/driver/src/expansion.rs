@@ -36,8 +36,8 @@ use seal_diagnostics::{
     Level, Suggestion as RenderedSuggestion,
 };
 use seal_hir::{
-    Expansion, ExpansionCost, ExpansionForm, ExpansionMode, ExpansionOrigin, ExpansionRequest, Hir,
-    InvocationPosition, Provenance, SupermacroExpansion,
+    Expansion, ExpansionCost, ExpansionForm, ExpansionMode, ExpansionOrigin, ExpansionRequest,
+    HelperMemberKind, Hir, InvocationPosition, Provenance, SupermacroExpansion,
 };
 use seal_interp::ConstValue;
 use seal_lexer::Token;
@@ -51,6 +51,16 @@ use seal_supermacro::{
 use seal_vm::{Limits, Vm};
 
 use crate::macro_input;
+
+/// The macro one invocation runs, with the rebuilt source the driver produced
+/// for it.
+///
+/// The rebuilt tokens belong to the invocation, not to the request: the HIR
+/// describes the call, and the driver owns its source reconstruction.
+pub(crate) struct Invocation<'a> {
+    pub(crate) definition: &'a MacroDef,
+    pub(crate) rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
+}
 
 /// The local index the invocation's tokens are bound to.
 ///
@@ -71,10 +81,14 @@ pub(crate) fn run(
     dcx: &DiagCtxt,
     hir: &Hir,
     mir: &seal_mir::Mir,
-    definition: &MacroDef,
+    invocation: Invocation<'_>,
     mut request: ExpansionRequest<'_>,
     budget: &mut ChainBudget,
 ) -> Expansion {
+    let Invocation {
+        definition,
+        rebuilt,
+    } = invocation;
     let spent = cost(budget);
     let errors_before = dcx.error_count();
     let policy = crate::macro_policy::MacroPolicy::for_call(
@@ -91,12 +105,15 @@ pub(crate) fn run(
     {
         budget.retune(limits);
     }
-    let produced = if !check_form(
-        dcx,
-        definition,
-        request.call_span,
-        request.attribute.is_some(),
-    ) || !check_position(dcx, definition, &request)
+    let invoked = if request.derive.is_some() {
+        Form::Derive
+    } else if request.attribute.is_some() {
+        Form::Attribute
+    } else {
+        Form::Bang
+    };
+    let produced = if !check_form(dcx, definition, request.call_span, invoked)
+        || !check_position(dcx, definition, &request)
     {
         None
     } else if let Some((capability, policy_line)) = policy.denial(&definition.capabilities) {
@@ -128,6 +145,7 @@ pub(crate) fn run(
             Authority {
                 definition,
                 policy: &policy,
+                rebuilt,
             },
             &mut request,
             budget,
@@ -240,36 +258,42 @@ fn mode_of(mode: seal_supermacro::Mode) -> ExpansionMode {
 
 /// Checks that the definition is called with the syntax its form declares.
 ///
-/// A bang definition is the only form invoked with `!` in an expression; the
-/// other forms are invoked by an attribute, which the attribute slice owns. The
-/// check comes first because it needs nothing but the declaration, so a
-/// misplaced call costs no execution.
-fn check_form(dcx: &DiagCtxt, definition: &MacroDef, call_span: Span, attribute: bool) -> bool {
-    let invoked = if attribute {
-        Form::Attribute
-    } else {
-        Form::Bang
-    };
+/// Each form builds a different input, so calling a macro through another form
+/// would hand it data it never declared. The check comes first because it needs
+/// nothing but the declaration, so a misplaced call costs no execution.
+fn check_form(dcx: &DiagCtxt, definition: &MacroDef, call_span: Span, invoked: Form) -> bool {
     if definition.form == invoked {
         return true;
     }
-    let (written, help) = match (attribute, definition.form) {
+    let (written, help) = match (invoked, definition.form) {
         // A derive is listed in `@derive(...)`; writing it as a bare attribute
         // would mean a different invocation, so the help names the one that
         // matches the declaration.
-        (true, Form::Derive) => (
+        (Form::Attribute, Form::Derive) => (
             "an attribute",
             "list it in `@derive(Name)` on the type whose code it generates",
         ),
-        (true, _) => (
+        (Form::Attribute, Form::Bang) => (
             "an attribute",
             "invoke it with `name!(...)`, the form its declaration names",
         ),
-        (false, Form::Derive) => (
+        (Form::Derive, Form::Attribute) => (
+            "`@derive(...)`",
+            "declare it with `form = derive`, or invoke it with an attribute",
+        ),
+        (Form::Derive, Form::Bang) => (
+            "`@derive(...)`",
+            "declare it with `form = derive`, or invoke it with `name!(...)`",
+        ),
+        (Form::Bang, Form::Attribute) => {
+            ("`!`", "invoke it with an attribute, where its form applies")
+        }
+        (Form::Bang, Form::Derive) => (
             "`!`",
             "invoke it from `@derive(...)` on the type whose code it generates",
         ),
-        (false, _) => ("`!`", "invoke it with an attribute, where its form applies"),
+        (Form::Bang, Form::Bang) | (Form::Attribute, Form::Attribute) => ("", ""),
+        (Form::Derive, Form::Derive) => ("", ""),
     };
     error(
         dcx,
@@ -321,6 +345,7 @@ fn check_position(dcx: &DiagCtxt, definition: &MacroDef, request: &ExpansionRequ
 struct Authority<'a> {
     definition: &'a MacroDef,
     policy: &'a crate::macro_policy::MacroPolicy,
+    rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
 }
 
 fn execute(
@@ -334,6 +359,7 @@ fn execute(
 ) -> Option<(Vec<(Token, HostOrigin)>, seal_hash::Fingerprint)> {
     let definition = authority.definition;
     let policy = authority.policy;
+    let rebuilt = authority.rebuilt;
     // The front end allocated one context over the definition's site for this
     // invocation; a quoted literal takes it, so its names resolve at the macro
     // and never capture the caller's.
@@ -371,8 +397,8 @@ fn execute(
             tree,
             arguments_span,
             attribute: request.attribute,
-            target_tree: &request.target_tree,
-            attribute_arguments: &request.attribute_arguments,
+            derive: request.derive.clone(),
+            rebuilt,
             budget: &mut *budget,
             kernel: &mut kernel,
         };
@@ -432,10 +458,10 @@ struct Parameter<'a, 'b> {
     arguments_span: Span,
     /// The invocation's attribute spans, when the run is an attribute form.
     attribute: Option<seal_hir::AttributeInvocation>,
-    /// The reconstructed target tokens the driver lexed from the source.
-    target_tree: &'a [seal_ast::TokenTree],
-    /// The reconstructed argument trees, without the parentheses.
-    attribute_arguments: &'a [seal_ast::TokenTree],
+    /// The invocation's derive spans, when the run is a derive form.
+    derive: Option<seal_hir::DeriveInvocation>,
+    /// The tokens the driver rebuilt from the source for an item invocation.
+    rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
     budget: &'a mut ChainBudget,
     kernel: &'a mut Kernel<'b>,
 }
@@ -472,6 +498,7 @@ impl Parameter<'_, '_> {
         };
         match macro_input::binding(self.hir, &surface, parameter, self.definition.form) {
             macro_input::Binding::Attribute => self.attribute(parameter, &surface),
+            macro_input::Binding::Derive => self.derive(parameter, &surface),
             macro_input::Binding::Stream => {
                 let stream = self.kernel.push_tree_at(self.tree, self.arguments_span);
                 let Some(word) = stream.as_usize() else {
@@ -511,14 +538,23 @@ impl Parameter<'_, '_> {
             );
             return None;
         };
+        let Some(rebuilt) = self.rebuilt else {
+            report_contract(
+                self.report.dcx,
+                self.call_span,
+                self.definition,
+                "the compiler did not rebuild the annotated item",
+            );
+            return None;
+        };
         let arguments = self
             .kernel
             .push_tree_at(
-                self.attribute_arguments,
+                &rebuilt.arguments,
                 invocation.arguments.unwrap_or(invocation.attribute),
             )
             .as_usize()?;
-        let Some(target) = self.kernel.push_decl(self.target_tree, invocation.target) else {
+        let Some(target) = self.kernel.push_decl(&rebuilt.target, invocation.target) else {
             report_contract(
                 self.report.dcx,
                 self.call_span,
@@ -540,6 +576,70 @@ impl Parameter<'_, '_> {
         ) else {
             self.report.dcx.bug(format!(
                 "`{}` binds an attribute input the macro surface does not describe",
+                self.definition.name
+            ))
+        };
+        Some(value)
+    }
+
+    /// Builds the `DeriveInput` a derive macro's parameter receives.
+    ///
+    /// The target, the name, and the helpers are all compiler-built: the macro
+    /// never parses the type and never rescans its attributes to find out what
+    /// the group claimed.
+    fn derive(
+        &mut self,
+        parameter: seal_ty::TyId,
+        surface: &macro_input::Surface,
+    ) -> Option<ConstValue> {
+        let Some(invocation) = self.derive.clone() else {
+            report_contract(
+                self.report.dcx,
+                self.call_span,
+                self.definition,
+                "it is a derive form without a derive invocation",
+            );
+            return None;
+        };
+        let Some(rebuilt) = self.rebuilt else {
+            report_contract(
+                self.report.dcx,
+                self.call_span,
+                self.definition,
+                "the compiler did not rebuild the annotated type",
+            );
+            return None;
+        };
+        let Some(target) = self.kernel.push_decl(&rebuilt.target, invocation.target) else {
+            report_contract(
+                self.report.dcx,
+                self.call_span,
+                self.definition,
+                "the annotated type does not parse as one declaration",
+            );
+            return None;
+        };
+        let target = target.as_usize()?;
+        let name = self.kernel.push_tree(&rebuilt.name).as_usize()?;
+        let span = self.kernel.push_span(rebuilt.span).as_usize()?;
+        let helpers = self
+            .kernel
+            .push_helpers(&helper_group(&rebuilt.helpers))?
+            .as_usize()?;
+        let Some(value) = macro_input::derive_value(
+            self.hir,
+            self.report.session.interner(),
+            surface,
+            parameter,
+            macro_input::DeriveInputs {
+                target,
+                name,
+                span,
+                helpers,
+            },
+        ) else {
+            self.report.dcx.bug(format!(
+                "`{}` binds a derive input the macro surface does not describe",
                 self.definition.name
             ))
         };
@@ -974,6 +1074,46 @@ fn stream_field(
         );
     }
     tokens
+}
+
+/// Builds the kernel's helper group from the driver's source tokens.
+///
+/// The kernel shows the group as three positions; the driver reads them from
+/// spans. Every field and variant gets a list, empty when nothing was claimed,
+/// so the macro's lookup never depends on which member happened to be first.
+fn helper_group(
+    sources: &[(HelperMemberKind, crate::attribute_source::HelperSource)],
+) -> seal_supermacro::HelperGroup {
+    let mut group = seal_supermacro::HelperGroup {
+        item: Vec::new(),
+        fields: Vec::new(),
+        variants: Vec::new(),
+    };
+    for (member, source) in sources {
+        let attribute = seal_supermacro::HelperAttribute {
+            path: source.path.clone(),
+            arguments: source.arguments.clone(),
+            span: source.span,
+        };
+        match member {
+            HelperMemberKind::Item => group.item.push(attribute),
+            HelperMemberKind::Field(index) => {
+                let index = *index as usize;
+                if group.fields.len() <= index {
+                    group.fields.resize_with(index + 1, Vec::new);
+                }
+                group.fields[index].push(attribute);
+            }
+            HelperMemberKind::Variant(index) => {
+                let index = *index as usize;
+                if group.variants.len() <= index {
+                    group.variants.resize_with(index + 1, Vec::new);
+                }
+                group.variants[index].push(attribute);
+            }
+        }
+    }
+    group
 }
 
 /// Returns the handle a value carries.

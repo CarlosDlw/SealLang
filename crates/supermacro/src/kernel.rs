@@ -157,6 +157,49 @@ struct QueryState {
     span: Span,
 }
 
+/// The helper attributes one derive group claimed on a target.
+///
+/// A group is three positions: the target itself, one list per field, and one
+/// per variant. The lists are handles so a macro reads them through the same
+/// checked boundary as every other object.
+#[derive(Clone, Debug)]
+struct HelperGroupState {
+    item: Handle,
+    fields: Vec<Handle>,
+    variants: Vec<Handle>,
+}
+
+/// One helper attribute, as the compiler read it from the target.
+#[derive(Clone, Copy, Debug)]
+struct HelperAttributeState {
+    path: Handle,
+    arguments: Handle,
+    span: Handle,
+}
+
+/// One helper attribute the driver read from the target's source.
+///
+/// The tokens are the caller's: the path as written and the argument group's
+/// content. The compiler turns them into handles before the macro runs.
+pub struct HelperAttribute {
+    /// The attribute's path tokens.
+    pub path: Vec<seal_ast::TokenTree>,
+    /// The argument group's content, without the parentheses.
+    pub arguments: Vec<seal_ast::TokenTree>,
+    /// The span from `@` through the end of the attribute.
+    pub span: Span,
+}
+
+/// The helpers one derive group claimed, by position.
+pub struct HelperGroup {
+    /// Helpers written on the target itself.
+    pub item: Vec<HelperAttribute>,
+    /// Helpers written on each field, in declaration order.
+    pub fields: Vec<Vec<HelperAttribute>>,
+    /// Helpers written on each variant, in declaration order.
+    pub variants: Vec<Vec<HelperAttribute>>,
+}
+
 /// The host side of one invocation.
 pub struct Kernel<'a> {
     streams: HandleTable<StreamState>,
@@ -193,6 +236,12 @@ pub struct Kernel<'a> {
     consts: HandleTable<ConstValue>,
     /// The configuration values those answers carried.
     configs: HandleTable<ConfigValue>,
+    /// The helper groups a derive input carries.
+    helper_groups: HandleTable<HelperGroupState>,
+    /// One position's helper attributes.
+    helper_lists: HandleTable<Vec<Handle>>,
+    /// One helper attribute the group claimed.
+    helper_attributes: HandleTable<HelperAttributeState>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -265,6 +314,9 @@ impl<'a> Kernel<'a> {
             def_lists: HandleTable::new(HandleKind::DefList),
             consts: HandleTable::new(HandleKind::Const),
             configs: HandleTable::new(HandleKind::Config),
+            helper_groups: HandleTable::new(HandleKind::HelperGroup),
+            helper_lists: HandleTable::new(HandleKind::HelperList),
+            helper_attributes: HandleTable::new(HandleKind::HelperAttribute),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -443,6 +495,48 @@ impl<'a> Kernel<'a> {
         let stream = self.push_tree_at(tokens, span);
         self.parse_syntax("attribute.target", FragmentKind::Item, &stream, false)
             .ok()
+    }
+
+    /// Adds one derive group's helpers and returns the handle for the input.
+    ///
+    /// Every attribute becomes a path stream, an argument stream, and a span;
+    /// the group holds one list per position, so asking for a member is one
+    /// lookup instead of a scan of the target's attributes.
+    pub fn push_helpers(&mut self, group: &HelperGroup) -> Option<HostValue> {
+        let item = self.push_helper_list(&group.item)?;
+        let mut fields = Vec::with_capacity(group.fields.len());
+        for attributes in &group.fields {
+            fields.push(self.push_helper_list(attributes)?);
+        }
+        let mut variants = Vec::with_capacity(group.variants.len());
+        for attributes in &group.variants {
+            variants.push(self.push_helper_list(attributes)?);
+        }
+        Some(HostValue::Usize(
+            self.helper_groups
+                .insert(HelperGroupState {
+                    item,
+                    fields,
+                    variants,
+                })
+                .to_word(),
+        ))
+    }
+
+    /// Adds one position's helper attributes and returns the list handle.
+    fn push_helper_list(&mut self, attributes: &[HelperAttribute]) -> Option<Handle> {
+        let mut handles = Vec::with_capacity(attributes.len());
+        for attribute in attributes {
+            let path = Handle::from_word(self.push_tree(&attribute.path).as_usize()?)?;
+            let arguments = Handle::from_word(self.push_tree(&attribute.arguments).as_usize()?)?;
+            let span = Handle::from_word(self.push_span(attribute.span).as_usize()?)?;
+            handles.push(self.helper_attributes.insert(HelperAttributeState {
+                path,
+                arguments,
+                span,
+            }));
+        }
+        Some(self.helper_lists.insert(handles))
     }
 
     /// Adds one tree as a stream and returns the stream's handle.
@@ -631,6 +725,38 @@ impl<'a> Kernel<'a> {
         self.syntax_lists
             .get(handle)
             .cloned()
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a helper-group argument.
+    fn helper_group(
+        &self,
+        op: &'static str,
+        value: &HostValue,
+    ) -> Result<&HelperGroupState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::HelperGroup)?;
+        self.helper_groups
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a helper-list argument.
+    fn helper_list(&self, op: &'static str, value: &HostValue) -> Result<&Vec<Handle>, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::HelperList)?;
+        self.helper_lists
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a helper-attribute argument.
+    fn helper_attribute(
+        &self,
+        op: &'static str,
+        value: &HostValue,
+    ) -> Result<&HelperAttributeState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::HelperAttribute)?;
+        self.helper_attributes
+            .get(handle)
             .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
     }
 
@@ -1225,6 +1351,49 @@ impl<'a> Kernel<'a> {
                     (cursor.handles[cursor.position..].to_vec(), boundary)
                 };
                 Ok(self.push_stream_at(handles, boundary))
+            }
+            "attribute.helpers" => {
+                let list = {
+                    let group = self.helper_group(spec.name, &args[0])?;
+                    let kind = self.integer(spec.name, &args[1])? as usize;
+                    let index = self.integer(spec.name, &args[2])? as usize;
+                    match kind {
+                        0 => Some(group.item),
+                        1 => group.fields.get(index).copied(),
+                        2 => group.variants.get(index).copied(),
+                        _ => None,
+                    }
+                };
+                let handle = match list {
+                    Some(handle) => handle,
+                    None => self.helper_lists.insert(Vec::new()),
+                };
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "attribute.len" => {
+                let list = self.helper_list(spec.name, &args[0])?;
+                Ok(HostValue::Usize(list.len() as u64))
+            }
+            "attribute.at" => {
+                let list = self.helper_list(spec.name, &args[0])?;
+                let index = self.integer(spec.name, &args[1])? as usize;
+                let handle = *list.get(index).ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "an index past the end of the helper list",
+                })?;
+                Ok(HostValue::Usize(handle.to_word()))
+            }
+            "attribute.path" => {
+                let attribute = self.helper_attribute(spec.name, &args[0])?;
+                Ok(HostValue::Usize(attribute.path.to_word()))
+            }
+            "attribute.arguments" => {
+                let attribute = self.helper_attribute(spec.name, &args[0])?;
+                Ok(HostValue::Usize(attribute.arguments.to_word()))
+            }
+            "attribute.span" => {
+                let attribute = self.helper_attribute(spec.name, &args[0])?;
+                Ok(HostValue::Usize(attribute.span.to_word()))
             }
             "syntax.children" => {
                 let state = self.syntax(spec.name, &args[0])?;

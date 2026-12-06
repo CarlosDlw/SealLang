@@ -43,6 +43,8 @@ pub(crate) struct Surface {
     stream: DefId,
     /// `supermacro::attr::AttributeInput`.
     attribute_input: DefId,
+    /// `supermacro::attr::DeriveInput`.
+    derive_input: DefId,
     /// `supermacro::input::parse_input`.
     parser: DefId,
 }
@@ -53,6 +55,9 @@ pub(crate) enum Binding {
     Stream,
     /// The parameter receives the annotated target and the attribute arguments.
     Attribute,
+    /// The parameter receives the annotated type, the derive's name, and the
+    /// helper attributes the group claimed.
+    Derive,
     /// The parameter is built by the language's parser.
     Parsed(Instance),
 }
@@ -92,6 +97,14 @@ pub(crate) fn surface(hir: &Hir, interner: &Interner) -> Option<Surface> {
             "AttributeInput",
             interner,
         );
+        let derive_input = declared(
+            hir,
+            module,
+            Namespace::Type,
+            "attr",
+            "DeriveInput",
+            interner,
+        );
         let parser = declared(
             hir,
             module,
@@ -100,13 +113,19 @@ pub(crate) fn surface(hir: &Hir, interner: &Interner) -> Option<Surface> {
             "parse_input",
             interner,
         );
-        if let (Some(invocation), Some(stream), Some(attribute_input), Some(parser)) =
-            (invocation, stream, attribute_input, parser)
+        if let (
+            Some(invocation),
+            Some(stream),
+            Some(attribute_input),
+            Some(derive_input),
+            Some(parser),
+        ) = (invocation, stream, attribute_input, derive_input, parser)
         {
             return Some(Surface {
                 invocation,
                 stream,
                 attribute_input,
+                derive_input,
                 parser,
             });
         }
@@ -142,6 +161,9 @@ pub(crate) fn binding(hir: &Hir, surface: &Surface, parameter: TyId, form: Form)
     if form == Form::Attribute && is_attribute_input(hir, surface, parameter) {
         return Binding::Attribute;
     }
+    if form == Form::Derive && is_handle_of(hir, surface.derive_input, parameter) {
+        return Binding::Derive;
+    }
     if is_handle(hir, surface, parameter) {
         return Binding::Stream;
     }
@@ -153,10 +175,15 @@ pub(crate) fn binding(hir: &Hir, surface: &Surface, parameter: TyId, form: Form)
 
 /// Returns whether `ty` is the standard library's attribute input.
 fn is_attribute_input(hir: &Hir, surface: &Surface, ty: TyId) -> bool {
+    is_handle_of(hir, surface.attribute_input, ty)
+}
+
+/// Returns whether `ty` is the declaration `def` names.
+fn is_handle_of(hir: &Hir, def: DefId, ty: TyId) -> bool {
     let TyKind::Adt { adt, .. } = hir.ty_ctxt().kind(ty) else {
         return false;
     };
-    hir.ty_ctxt().adt(adt).def == surface.attribute_input
+    hir.ty_ctxt().adt(adt).def == def
 }
 
 /// Returns whether `ty` is one of the two token handles.
@@ -244,6 +271,63 @@ pub(crate) fn attribute_value(
         fields.push((field.def, value));
     }
     if fields.len() != 3 {
+        return None;
+    }
+    Some(ConstValue::Struct {
+        adt: declaration.def,
+        args,
+        fields,
+    })
+}
+
+/// The four handles a `DeriveInput` binds, in declaration order.
+pub(crate) struct DeriveInputs {
+    pub(crate) target: u64,
+    pub(crate) name: u64,
+    pub(crate) span: u64,
+    pub(crate) helpers: u64,
+}
+
+/// Builds the `DeriveInput` a derive macro's parameter receives.
+///
+/// The fields are the standard library's, read by name: the target node, the
+/// name stream, the name's span, and the handle of the helper group the compiler
+/// built from the target's source.
+pub(crate) fn derive_value(
+    hir: &Hir,
+    interner: &Interner,
+    surface: &Surface,
+    ty: TyId,
+    inputs: DeriveInputs,
+) -> Option<ConstValue> {
+    let tcx = hir.ty_ctxt();
+    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+        return None;
+    };
+    let declaration = tcx.adt(adt);
+    if declaration.def != surface.derive_input {
+        return None;
+    }
+    let mut fields = Vec::with_capacity(4);
+    for field in &declaration.fields {
+        let spelling = interner.resolve(field.name?);
+        let field_ty = tcx.substitute(field.ty, args);
+        let value = match spelling {
+            "target" => handle_value(hir, field_ty, inputs.target)?,
+            "name" => stream_value(hir, surface, field_ty, inputs.name)?,
+            "span" => ConstValue::Int {
+                bits: u128::from(inputs.span),
+                ty: field_ty,
+            },
+            "helpers" => ConstValue::Int {
+                bits: u128::from(inputs.helpers),
+                ty: field_ty,
+            },
+            _ => return None,
+        };
+        fields.push((field.def, value));
+    }
+    if fields.len() != 4 {
         return None;
     }
     Some(ConstValue::Struct {

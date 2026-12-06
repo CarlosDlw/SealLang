@@ -495,10 +495,16 @@ impl MacroHost for DefinitionHost<'_> {
     fn expand(&mut self, mut request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
         // The front end records spans; the driver owns the source map. Rebuild
         // the target and argument trees here, before the cache identity is
-        // computed, so two attributes on different items can never share a run.
+        // computed, so two invocations on different items can never share a run.
         let rebuilt = match request.attribute {
-            Some(invocation) => Some(crate::attribute_source::source(self.session, invocation)?),
-            None => None,
+            Some(invocation) => Some(crate::attribute_source::attribute(
+                self.session,
+                invocation,
+            )?),
+            None => request
+                .derive
+                .clone()
+                .and_then(|invocation| crate::attribute_source::derive(self.session, invocation)),
         };
         if let Some(rebuilt) = &rebuilt {
             request.target = seal_expand::flatten(&rebuilt.target);
@@ -626,7 +632,10 @@ impl MacroHost for DefinitionHost<'_> {
                         dcx,
                         hir.as_ref(),
                         mir,
-                        definition,
+                        crate::expansion::Invocation {
+                            definition,
+                            rebuilt: rebuilt.as_ref(),
+                        },
                         request,
                         budget,
                     )

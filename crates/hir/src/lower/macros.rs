@@ -461,6 +461,7 @@ impl<'a> Lowering<'a> {
             target_tree: Vec::new(),
             attribute_arguments: Vec::new(),
             attribute_argument_tokens: Vec::new(),
+            derive: None,
             id,
             owner: definition,
             hir: Rc::clone(&self.hir),
@@ -590,20 +591,30 @@ impl<'a> Lowering<'a> {
         self.hir.supermacro_def(definition)
     }
 
-    /// Expands one attribute macro invocation.
+    /// Expands one attribute or derive invocation.
     ///
-    /// An attribute has no bang call to carry its spans: the item pass supplies
-    /// the attribute and target ranges, and the driver rebuilds the tokens from
-    /// the source it owns. The definition is compiled on demand just like a bangi
-    /// call, so an attribute macro declared later in the package is usable.
-    pub(super) fn expand_supermacro_attribute(
+    /// An attribute or a derive has no bang call to carry its spans: the item
+    /// pass supplies the invocation and target ranges, and the driver rebuilds
+    /// the tokens from the source it owns. The definition is compiled on demand
+    /// just like a bang call, so a macro declared later in the package is
+    /// usable.
+    pub(super) fn expand_supermacro_item(
         &mut self,
         definition: DefId,
-        invocation: crate::AttributeInvocation,
+        attribute: Option<crate::AttributeInvocation>,
+        derive: Option<crate::DeriveInvocation>,
         caller_ctx: SyntaxContextId,
     ) -> Option<ExpandedFragment> {
+        let name = attribute
+            .as_ref()
+            .map(|invocation| invocation.name)
+            .or_else(|| derive.as_ref().map(|invocation| invocation.name))?;
+        let call = attribute
+            .as_ref()
+            .map(|invocation| invocation.attribute)
+            .or_else(|| derive.as_ref().map(|invocation| invocation.group))?;
         if self.compiling_definitions.contains(&definition) {
-            self.report_attribute_definition_cycle(definition, invocation.name);
+            self.report_item_definition_cycle(definition, name);
             return None;
         }
         let id = self.supermacro_id(definition)?;
@@ -612,7 +623,7 @@ impl<'a> Lowering<'a> {
         let limit = seal_expand::Limits::LANGUAGE.expansion_depth;
         if self.expansion_stack.len() >= limit {
             self.report_expand_error(&seal_expand::ExpandError::Budget {
-                span: invocation.name,
+                span: name,
                 kind: seal_expand::LimitKind::ExpansionDepth,
                 limit,
                 chain: Vec::new(),
@@ -628,11 +639,12 @@ impl<'a> Lowering<'a> {
         let caller_owner = self.function;
         let host = self.host.take()?;
         let request = crate::ExpansionRequest {
-            attribute: Some(invocation),
+            attribute,
             target: Vec::new(),
             target_tree: Vec::new(),
             attribute_arguments: Vec::new(),
             attribute_argument_tokens: Vec::new(),
+            derive,
             id,
             owner: definition,
             hir: Rc::clone(&self.hir),
@@ -640,9 +652,9 @@ impl<'a> Lowering<'a> {
             position: crate::InvocationPosition::Item,
             arguments: &[],
             tree: &[],
-            arguments_span: invocation.attribute,
-            call_span: invocation.attribute,
-            call_path: invocation.name,
+            arguments_span: call,
+            call_span: call,
+            call_path: name,
             module,
             caller_owner,
             caller_ctx,
@@ -697,8 +709,8 @@ impl<'a> Lowering<'a> {
         })
     }
 
-    /// Reports an attribute that reaches a definition being compiled.
-    fn report_attribute_definition_cycle(&mut self, definition: DefId, span: Span) {
+    /// Reports an attribute or derive that reaches a definition being compiled.
+    fn report_item_definition_cycle(&mut self, definition: DefId, span: Span) {
         let name = self
             .interner
             .resolve(self.hir.definitions().name(definition))

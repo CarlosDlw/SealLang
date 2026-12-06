@@ -1,0 +1,772 @@
+//! Derive-form supermacros: group binding, input handles, append order, and
+//! errors.
+//!
+//! Each case builds a real program with the shipped standard library and a
+//! derive written in Seal. A case that produces a value runs the program and
+//! pins its exit status; a refused case pins the diagnostic code and the words
+//! that make it recognizable.
+
+use std::process::{Command, Output};
+
+use super::support::SourceFile;
+
+/// The imports a derive case shares.
+pub(super) const PRELUDE: &str = "\
+use std::supermacro::DeriveInput;
+use std::supermacro::Expansion;
+use std::supermacro::ImplBuilder;
+use std::supermacro::Items;
+use std::supermacro::MemberRef;
+use std::supermacro::Outcome;
+use std::supermacro::StructBuilder;
+use std::supermacro::failed;
+use std::supermacro::items;
+use std::supermacro::ok;
+use std::supermacro::stream::TokenStream;
+";
+
+/// A derive named `mark_<name>` that adds `probe_<name>` to `ty`, returning
+/// `value`.
+fn probe(ty: &str, name: &str, value: i32) -> String {
+    format!(
+        r#"
+@supermacro(form = derive, capabilities(emit))
+func mark_{name}(input: DeriveInput) -> Outcome<Items> {{
+  let _ = input;
+  let builder = ImplBuilder::new(quote_text("{ty}"));
+  let _ = builder.self_type(quote_text("{ty}"));
+  let _ = builder.item(quote_text("func probe_{name}(self: *{ty}) -> i32 {{ {value} }}"));
+  let decl = match builder.build() {{
+    Result::Ok(decl) => decl,
+    Result::Err(_) => {{
+      return failed("the impl builder refused the output");
+    }}
+  }};
+  let list = items();
+  let _ = list.push(decl);
+  ok(Expansion::of(list.to_tokens()))
+}}
+"#
+    )
+}
+
+/// A derive that refuses unless `input.target()` has `fields` fields.
+fn field_counter(fields: usize) -> String {
+    format!(
+        r#"
+@supermacro(form = derive, capabilities(emit))
+func count(input: DeriveInput) -> Outcome<Items> {{
+  if input.target().fields().len() != {fields} {{
+    return failed("the derive did not see every field");
+  }}
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}}
+"#
+    )
+}
+
+/// A derive that refuses unless `input.target()` has `variants` variants.
+fn variant_counter(variants: usize) -> String {
+    format!(
+        r#"
+@supermacro(form = derive, capabilities(emit))
+func count(input: DeriveInput) -> Outcome<Items> {{
+  if input.target().variants().len() != {variants} {{
+    return failed("the derive did not see every variant");
+  }}
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}}
+"#
+    )
+}
+
+/// Composes a case from the shared imports, `definitions`, and `body`.
+fn case(definitions: &str, body: &str) -> String {
+    format!("{PRELUDE}{definitions}{body}")
+}
+
+/// Builds `source` and returns the exit status of the program it produces.
+pub(super) fn runs(name: &str, source: &str) -> i32 {
+    let file = SourceFile::new(name, source);
+    let binary = file.path().with_extension("bin");
+    let build = Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .arg("build")
+        .arg(file.path())
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        build.status.success(),
+        "{name}: the program did not build:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&binary).output().unwrap_or_else(|error| {
+        panic!(
+            "{name}: the built program does not run: {error}; build stderr:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        )
+    });
+    let _ = std::fs::remove_file(&binary);
+    run.status
+        .code()
+        .unwrap_or_else(|| panic!("{name}: the program exited by signal: {run:?}"))
+}
+
+/// Type-checks `source` and requires a failure carrying `code` and `fragment`.
+pub(super) fn rejects(name: &str, source: &str, code: &str, fragment: &str) -> Output {
+    let file = SourceFile::new(name, source);
+    let output = file.check();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{name}: expected a failed build, got {:?}: {stderr}",
+        output.status
+    );
+    assert!(
+        stderr.contains(&format!("error[{code}]")),
+        "{name}: expected {code}, got: {stderr}"
+    );
+    assert!(
+        stderr.contains(fragment),
+        "{name}: expected {fragment:?} in: {stderr}"
+    );
+    output
+}
+
+/// Returns the `expand.v1` document for `source`.
+pub(super) fn expand_json(name: &str, source: &str) -> serde_json::Value {
+    let file = SourceFile::new(name, source);
+    let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .args(["expand", "--json"])
+        .arg(file.path())
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        output.status.success(),
+        "{name}: expand failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("the output is one JSON document")
+}
+
+/// Returns the derive records in the document, in run order.
+fn derive_records(document: &serde_json::Value) -> Vec<&serde_json::Value> {
+    document["records"]
+        .as_array()
+        .expect("records is an array")
+        .iter()
+        .filter(|record| record["form"] == "derive")
+        .collect()
+}
+
+/// The error the compiler wrote to stderr, when `source` does not build.
+pub(super) fn refused(name: &str, source: &str) -> String {
+    let file = SourceFile::new(name, source);
+    let output = file.check();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{name}: expected a failed build, got {:?}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_derive_appends_after_the_target() {
+    let source = case(
+        &probe("User", "MARK", 7),
+        r#"
+@derive(mark_MARK)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 1 };
+  user.probe_MARK()
+}
+"#,
+    );
+    assert_eq!(runs("derive-appends", &source), 7);
+
+    let document = expand_json("derive-appends", &source);
+    let records = derive_records(&document);
+    assert_eq!(records.len(), 1, "one derive ran: {document}");
+    assert_eq!(records[0]["macro"], "mark_MARK", "{document}");
+    assert!(
+        records[0]["printed"]
+            .as_str()
+            .is_some_and(|printed| printed.contains("impl User")),
+        "the derive emitted the impl: {document}"
+    );
+}
+
+#[test]
+fn two_derives_keep_written_order() {
+    let definitions = format!(
+        "{}{}",
+        probe("User", "FIRST", 1),
+        probe("User", "SECOND", 2)
+    );
+    let body = r#"
+@derive(mark_FIRST, mark_SECOND)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 1 };
+  user.probe_SECOND() * 10 + user.probe_FIRST()
+}
+"#;
+    let source = case(&definitions, body);
+    assert_eq!(runs("derive-order", &source), 21);
+
+    let document = expand_json("derive-order", &source);
+    let records = derive_records(&document);
+    assert_eq!(records.len(), 2, "both derives ran: {document}");
+    assert_eq!(records[0]["macro"], "mark_FIRST", "{document}");
+    assert_eq!(records[1]["macro"], "mark_SECOND", "{document}");
+}
+
+#[test]
+fn a_derive_output_follows_the_previous_one() {
+    // Both derives in the group read the same declaration: chaining the target
+    // through the previous output would hand the second derive an impl.
+    let definitions = format!(
+        "{}{}",
+        probe("User", "FIRST", 1),
+        probe("User", "SECOND", 2)
+    );
+    let body = r#"
+@derive(mark_FIRST, mark_SECOND)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 1 };
+  user.probe_SECOND() - user.probe_FIRST()
+}
+"#;
+    let source = case(&definitions, body);
+    assert_eq!(runs("derive-target", &source), 1);
+
+    let document = expand_json("derive-target", &source);
+    let records = derive_records(&document);
+    assert_eq!(records.len(), 2, "{document}");
+    assert_eq!(
+        records[0]["target"], records[1]["target"],
+        "both derives bind to the same declaration: {document}"
+    );
+}
+
+#[test]
+fn a_derive_sees_the_attribute_output() {
+    // The attribute re-emits the declaration unchanged, so the group still has
+    // its target. The derive then reads the item the attribute left behind.
+    let definitions = format!(
+        r#"
+@supermacro(form = attribute, capabilities(emit))
+func identity(input: AttributeInput) -> Outcome<Items> {{
+  let list = items();
+  let _ = list.push(decl_of(input.target()));
+  ok(Expansion::of(list.to_tokens()))
+}}
+{}"#,
+        probe("User", "SEEN", 3)
+    );
+    let body = r#"
+@identity
+@derive(mark_SEEN)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 1 };
+  user.probe_SEEN()
+}
+"#;
+    let source = format!(
+        "use std::supermacro::AttributeInput;\nuse std::supermacro::decl_of;\n{}",
+        case(&definitions, body)
+    );
+    assert_eq!(runs("derive-attribute", &source), 3);
+
+    let document = expand_json("derive-attribute", &source);
+    let records = derive_records(&document);
+    assert_eq!(
+        records.len(),
+        1,
+        "the derive ran after the attribute: {document}"
+    );
+}
+
+#[test]
+fn the_derive_name_is_available() {
+    let definitions = r#"
+@supermacro(form = derive, capabilities(emit))
+func probe(input: DeriveInput) -> Outcome<Items> {
+  if input.name().name() != "probe" {
+    return failed("the derive name is not the name it was registered under");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}
+"#;
+    let source = case(
+        definitions,
+        r#"
+@derive(probe)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    assert_eq!(runs("derive-name", &source), 0);
+}
+
+#[test]
+fn the_group_is_removed_from_the_target_view() {
+    // The target still carries its inert attributes, but the group is gone.
+    let definitions = r#"
+@supermacro(form = derive, capabilities(emit))
+func bare(input: DeriveInput) -> Outcome<Items> {
+  if input.target().attributes().len() != 0 {
+    return failed("the target still carries the derive group");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}
+"#;
+    let source = case(
+        definitions,
+        r#"
+@derive(bare)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    assert_eq!(runs("derive-view", &source), 0);
+}
+
+#[test]
+fn a_removed_target_is_e2334() {
+    let definitions = format!(
+        r#"
+@supermacro(form = attribute, capabilities(emit))
+func erase(input: AttributeInput) -> Outcome<Items> {{
+  let _ = input;
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}}
+{}"#,
+        probe("User", "GONE", 1)
+    );
+    let source = format!(
+        "use std::supermacro::AttributeInput;\n{}",
+        case(
+            &definitions,
+            r#"
+@erase
+@derive(mark_GONE)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#
+        )
+    );
+    rejects(
+        "derive-removed",
+        &source,
+        "E2334",
+        "the derive group has no target",
+    );
+}
+
+#[test]
+fn a_rebuilt_target_is_e2334() {
+    let definitions = format!(
+        r#"
+@supermacro(form = attribute, capabilities(emit))
+func rebuild(input: AttributeInput) -> Outcome<Items> {{
+  let target = decl_of(input.target());
+  let builder = StructBuilder::new(target.node().name());
+  let _ = builder.field(quote_text("id: u64"));
+  let decl = match builder.build() {{
+    Result::Ok(decl) => decl,
+    Result::Err(_) => {{
+      return failed("the struct builder refused the output");
+    }}
+  }};
+  let list = items();
+  let _ = list.push(decl);
+  ok(Expansion::of(list.to_tokens()))
+}}
+{}"#,
+        probe("User", "REBUILT", 1)
+    );
+    let source = format!(
+        "use std::supermacro::AttributeInput;\nuse std::supermacro::decl_of;\n{}",
+        case(
+            &definitions,
+            r#"
+@rebuild
+@derive(mark_REBUILT)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#
+        )
+    );
+    rejects(
+        "derive-rebuilt",
+        &source,
+        "E2334",
+        "the derive group has no target",
+    );
+}
+
+#[test]
+fn a_target_emitted_twice_is_refused() {
+    // Emitting the same declaration twice is a duplicate name, and the name
+    // collision is reported before the derive group runs. The group's
+    // "no single target" check stays as a defensive path for a target that
+    // reaches the pass twice under different names.
+    let definitions = format!(
+        r#"
+@supermacro(form = attribute, capabilities(emit))
+func twice(input: AttributeInput) -> Outcome<Items> {{
+  let list = items();
+  let _ = list.push(decl_of(input.target()));
+  let _ = list.push(decl_of(input.target()));
+  ok(Expansion::of(list.to_tokens()))
+}}
+{}"#,
+        probe("User", "TWICE", 1)
+    );
+    let source = format!(
+        "use std::supermacro::AttributeInput;\nuse std::supermacro::decl_of;\n{}",
+        case(
+            &definitions,
+            r#"
+@twice
+@derive(mark_TWICE)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#
+        )
+    );
+    let stderr = refused("derive-twice", &source);
+    assert!(
+        stderr.contains("error[E2332]") && stderr.contains("defined twice"),
+        "the duplicate is refused: {stderr}"
+    );
+}
+
+#[test]
+fn a_duplicate_derive_name_is_refused() {
+    // A second definition with the same spelling is the duplicate-definition
+    // error, not a silent choice between the two.
+    let definitions = format!(
+        r#"
+macro mark_SHARED -> item {{
+  () => {{
+    const MARK: i32 = 1;
+  }}
+}}
+{}"#,
+        probe("User", "SHARED", 2)
+    );
+    let source = case(
+        &definitions,
+        r#"
+@derive(mark_SHARED)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    let stderr = refused("derive-duplicate", &source);
+    assert!(
+        stderr.contains("error[E2001]") && stderr.contains("defined twice"),
+        "the duplicate is refused: {stderr}"
+    );
+}
+
+#[test]
+fn a_derive_on_a_function_is_e2317() {
+    let source = case(
+        &probe("User", "FUNC", 1),
+        r#"
+@derive(mark_FUNC)
+func answer() -> i32 {
+  0
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    rejects(
+        "derive-on-function",
+        &source,
+        "E2317",
+        "not to a free function",
+    );
+}
+
+#[test]
+fn a_derive_on_an_impl_is_e2317() {
+    let source = case(
+        &probe("User", "IMPL", 1),
+        r#"
+struct User {
+  id: u64,
+}
+
+@derive(mark_IMPL)
+impl User {
+  func answer() -> i32 {
+    0
+  }
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    rejects("derive-on-impl", &source, "E2317", "not to an impl block");
+}
+
+#[test]
+fn a_derive_over_generics() {
+    let source = case(
+        &field_counter(2),
+        r#"
+@derive(count)
+struct Pair<T> {
+  left: T,
+  right: T,
+}
+
+func main() -> i32 {
+  let pair = Pair { left: 1, right: 2 };
+  pair.left + pair.right
+}
+"#,
+    );
+    assert_eq!(runs("derive-generic", &source), 3);
+}
+
+#[test]
+fn a_derive_over_an_enum_with_payloads() {
+    let source = case(
+        &probe("Shape", "ENUM", 4),
+        r#"
+@derive(mark_ENUM)
+enum Shape {
+  Dot,
+  Circle(u64),
+}
+
+func main() -> i32 {
+  let shape = Shape::Circle(3);
+  let probe = shape.probe_ENUM();
+  let value = match shape {
+    Shape::Dot => 0,
+    Shape::Circle(radius) => radius as i32,
+  };
+  value + probe
+}
+"#,
+    );
+    assert_eq!(runs("derive-enum", &source), 7);
+}
+
+#[test]
+fn a_derive_over_a_union() {
+    let source = case(
+        &probe("Bits", "UNION", 6),
+        r#"
+@derive(mark_UNION)
+union Bits {
+  integer: u64,
+  float: f64,
+}
+
+func main() -> i32 {
+  let bits = Bits { integer: 1 };
+  bits.probe_UNION()
+}
+"#,
+    );
+    assert_eq!(runs("derive-union", &source), 6);
+}
+
+#[test]
+fn a_derive_emits_an_impl_that_runs() {
+    let source = case(
+        &probe("User", "PROBE", 9),
+        r#"
+@derive(mark_PROBE)
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 1 };
+  user.probe_PROBE()
+}
+"#,
+    );
+    assert_eq!(runs("derive-impl", &source), 9);
+}
+
+#[test]
+fn two_derives_compose_on_a_generic_struct() {
+    let definitions = r#"
+@supermacro(form = derive, capabilities(emit))
+func left(input: DeriveInput) -> Outcome<Items> {
+  if input.name().name() != "left" {
+    return failed("the first derive did not run");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}
+
+@supermacro(form = derive, capabilities(emit))
+func right(input: DeriveInput) -> Outcome<Items> {
+  if input.name().name() != "right" {
+    return failed("the second derive did not run");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}
+"#;
+    let source = case(
+        definitions,
+        r#"
+@derive(left, right)
+struct Holder<T> {
+  value: T,
+}
+
+func main() -> i32 {
+  let holder = Holder { value: 1 };
+  holder.value
+}
+"#,
+    );
+    assert_eq!(runs("derive-generic-pair", &source), 1);
+}
+
+#[test]
+fn a_derive_over_an_enum_matches_every_variant() {
+    let source = case(
+        &variant_counter(3),
+        r#"
+@derive(count)
+enum Shape {
+  Dot,
+  Circle(u64),
+  Square { side: u64 },
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    assert_eq!(runs("derive-variants", &source), 0);
+}
+
+#[test]
+fn a_derive_over_a_union_names_every_field() {
+    let source = case(
+        &field_counter(2),
+        r#"
+@derive(count)
+union Bits {
+  integer: u64,
+  float: f64,
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    assert_eq!(runs("derive-union-fields", &source), 0);
+}
+
+#[test]
+fn an_impl_derive_skips_a_member_helper() {
+    // The helper is claimed before the impl builder runs, so the generated impl
+    // still compiles and the program reaches it.
+    let definitions = r#"
+@supermacro(form = derive, helper(skip), capabilities(emit))
+func probe(input: DeriveInput) -> Outcome<Items> {
+  let field = input.helpers(MemberRef::Field(0));
+  if field.len() != 1 || field.at(0).path().tokens().at(0).text() != "skip" {
+    return failed("the derive did not see the field helper");
+  }
+  let builder = ImplBuilder::new(quote_text("User"));
+  let _ = builder.self_type(quote_text("User"));
+  let _ = builder.item(quote_text("func probe(self: *User) -> i32 { 9 }"));
+  let decl = match builder.build() {
+    Result::Ok(decl) => decl,
+    Result::Err(_) => {
+      return failed("the impl builder refused the output");
+    }
+  };
+  let list = items();
+  let _ = list.push(decl);
+  ok(Expansion::of(list.to_tokens()))
+}
+"#;
+    let source = case(
+        definitions,
+        r#"
+@derive(probe)
+struct User {
+  @skip
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 1 };
+  user.probe()
+}
+"#,
+    );
+    assert_eq!(runs("derive-impl-helper", &source), 9);
+}

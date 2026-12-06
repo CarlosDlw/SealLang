@@ -107,6 +107,42 @@ impl OpSpec {
 /// and each one adds entries here instead of adding a second dispatch path.
 pub const OPERATIONS: &[OpSpec] = &[
     OpSpec {
+        name: "attribute.arguments",
+        args: &[ArgKind::Usize],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "attribute.at",
+        args: &[ArgKind::Usize, ArgKind::Usize],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "attribute.helpers",
+        args: &[ArgKind::Usize, ArgKind::Usize, ArgKind::Usize],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "attribute.len",
+        args: &[ArgKind::Usize],
+        ret: ArgKind::Usize,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "attribute.path",
+        args: &[ArgKind::Usize],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "attribute.span",
+        args: &[ArgKind::Usize],
+        ret: ArgKind::Span,
+        capability: Capability::Emit,
+    },
+    OpSpec {
         name: "budget.remaining_heap",
         args: &[],
         ret: ArgKind::UInt,

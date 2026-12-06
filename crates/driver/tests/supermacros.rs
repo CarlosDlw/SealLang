@@ -11,8 +11,14 @@
 
 #[path = "supermacros/attribute.rs"]
 mod attribute;
+#[path = "supermacros/derive.rs"]
+mod derive;
 #[path = "supermacros/fixed_point.rs"]
 mod fixed_point;
+#[path = "supermacros/helpers.rs"]
+mod helpers;
+#[path = "supermacros/roundtrip.rs"]
+mod roundtrip;
 mod support;
 
 use std::path::PathBuf;
