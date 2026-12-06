@@ -273,6 +273,7 @@ fn execute(
     let type_host = crate::query_host::TypeHost::new(
         &mut *request.queries,
         Rc::clone(&request.hir),
+        session.source_map(),
         request.caller_owner,
         session.interner(),
         session.target().pointer_width(),

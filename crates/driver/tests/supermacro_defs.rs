@@ -28,9 +28,12 @@ fn runs(name: &str, source: &str) -> i32 {
         "{name}: the program did not build:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let run = Command::new(&binary)
-        .output()
-        .expect("the built program runs");
+    let run = Command::new(&binary).output().unwrap_or_else(|error| {
+        panic!(
+            "{name}: the built program does not run: {error}; build stderr:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        )
+    });
     let _ = std::fs::remove_file(&binary);
     run.status
         .code()
@@ -541,6 +544,83 @@ func main() -> i32 {
 "#,
     );
     assert_eq!(runs("defs-field-type", &source), 32);
+}
+
+#[test]
+fn definition_metadata_reports_visibility_docs_attributes_and_span() {
+    let source = program_with(
+        r#"
+@supermacro
+func public_info(input: Invocation) -> Outcome<Expr> {
+  let def = match def_of_invocation(input) {
+    Result::Ok(def) => def,
+    Result::Err(_) => {
+      return failed("the definition did not resolve");
+    }
+  };
+  if def.visibility().tag() != 2 {
+    return failed("a public declaration did not report public");
+  }
+  if !def.has_docs() {
+    return failed("a documented declaration reported no docs");
+  }
+  if def.docs().as_bytes().len() == 0 {
+    return failed("a documented declaration reported empty docs");
+  }
+  if def.attribute_count() != 1 {
+    return failed("the deprecated declaration did not report one attribute");
+  }
+  let span = def.span();
+  if span_end(span) <= span_start(span) {
+    return failed("the declaration span is empty");
+  }
+  let name_span = def.name_span();
+  if span_start(name_span) < span_start(span) {
+    return failed("the name span starts before the declaration");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_quote_usize(1))))
+}
+
+@supermacro
+func private_info(input: Invocation) -> Outcome<Expr> {
+  let def = match def_of_invocation(input) {
+    Result::Ok(def) => def,
+    Result::Err(_) => {
+      return failed("the definition did not resolve");
+    }
+  };
+  if def.visibility().tag() != 0 {
+    return failed("a private declaration did not report private");
+  }
+  if def.has_docs() {
+    return failed("an undocumented declaration reported docs");
+  }
+  if def.docs().as_bytes().len() != 0 {
+    return failed("an undocumented declaration reported text");
+  }
+  if def.attribute_count() != 0 {
+    return failed("an attribute-free declaration reported an attribute");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_quote_usize(0))))
+}
+
+/// A documented public declaration.
+@deprecated(since: "0.1.0", note: "use Newer")
+public struct Documented {
+  value: i32,
+}
+
+struct Hidden {
+  value: i32,
+}
+
+func main() -> i32 {
+  public_info!(Documented) as i32 + private_info!(Hidden) as i32
+}
+"#,
+        "use std::supermacro::raw::span_end;\nuse std::supermacro::raw::span_start;",
+    );
+    assert_eq!(runs("defs-metadata", &source), 1);
 }
 
 #[test]

@@ -18,7 +18,14 @@ module supermacro::def;
 
 use core::option::Option;
 use core::result::Result;
+use supermacro::decl::Visibility;
+use supermacro::raw::query_def_attribute_count;
+use supermacro::raw::query_def_docs;
 use supermacro::raw::query_def_fields;
+use supermacro::raw::query_def_has_docs;
+use supermacro::raw::query_def_name_span;
+use supermacro::raw::query_def_span;
+use supermacro::raw::query_def_visibility;
 use supermacro::raw::query_def_kind;
 use supermacro::raw::query_def_list;
 use supermacro::raw::query_def_list_at;
@@ -179,6 +186,47 @@ impl Def {
   public func has_name(self: *Def) -> bool {
     query_def_named((*self).handle)
   }
+
+  /// Returns the declared visibility.
+  @macro_helper
+  public func visibility(self: *Def) -> Visibility {
+    Visibility::of(query_def_visibility((*self).handle))
+  }
+
+  /// Returns the span of the whole declaration.
+  ///
+  /// A generated definition carries the span of the tokens that produced it.
+  /// The handle is used with `span_start`, `span_end`, and `span_file`, and can
+  /// be attached to a diagnostic label or a suggestion.
+  @macro_helper
+  public func span(self: *Def) -> usize {
+    query_span(query_def_span((*self).handle))
+  }
+
+  /// Returns the span of the declared name.
+  @macro_helper
+  public func name_span(self: *Def) -> usize {
+    query_span(query_def_name_span((*self).handle))
+  }
+
+  /// Returns whether the declaration carries documentation.
+  @macro_helper
+  public func has_docs(self: *Def) -> bool {
+    query_def_has_docs((*self).handle)
+  }
+
+  /// Returns the documentation text, or the empty string when there is none.
+  @macro_helper
+  public func docs(self: *Def) -> *str {
+    query_def_docs((*self).handle)
+  }
+
+  /// Returns how many attributes the declaration carries.
+  @macro_helper
+  public func attribute_count(self: *Def) -> usize {
+    query_def_attribute_count((*self).handle)
+  }
+
 
   /// Returns the fields of a struct, union, or variant, in declaration order.
   ///

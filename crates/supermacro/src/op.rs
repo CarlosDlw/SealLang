@@ -363,9 +363,27 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Query,
     },
     OpSpec {
+        name: "query.def_attribute_count",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Usize,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_docs",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Text,
+        capability: Capability::Query,
+    },
+    OpSpec {
         name: "query.def_fields",
         args: &[ArgKind::Def],
         ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_has_docs",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Bool,
         capability: Capability::Query,
     },
     OpSpec {
@@ -405,9 +423,21 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Query,
     },
     OpSpec {
+        name: "query.def_name_span",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
         name: "query.def_named",
         args: &[ArgKind::Def],
         ret: ArgKind::Bool,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_span",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Query,
         capability: Capability::Query,
     },
     OpSpec {
@@ -420,6 +450,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         name: "query.def_variants",
         args: &[ArgKind::Def],
         ret: ArgKind::Query,
+        capability: Capability::Query,
+    },
+    OpSpec {
+        name: "query.def_visibility",
+        args: &[ArgKind::Def],
+        ret: ArgKind::Usize,
         capability: Capability::Query,
     },
     OpSpec {

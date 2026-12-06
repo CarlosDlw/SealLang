@@ -12,11 +12,11 @@
 
 use std::rc::Rc;
 
-use seal_def::{DefId, DefKind};
+use seal_def::{DefId, DefKind, Visibility};
 use seal_hir::{Hir, TypeQueries, TypeQueryError, TypeQueryKind};
 use seal_layout::{LayoutCtxt, LayoutError};
 use seal_lexer::Token;
-use seal_span::Span;
+use seal_span::{SourceMap, Span};
 use seal_supermacro::{Queries, QueryError, QueryOutcome};
 use seal_symbol::Interner;
 use seal_ty::{AdtKind, ParamEnv, TyId, TyKind};
@@ -28,6 +28,8 @@ pub(crate) struct TypeHost<'a> {
     queries: &'a mut dyn TypeQueries,
     /// The tree the pass is building, shared rather than borrowed.
     hir: Rc<Hir>,
+    /// The sources the definitions were written in, for documentation text.
+    source_map: &'a SourceMap,
     /// The body whose statements are being lowered, when the call is in one.
     ///
     /// A proof about a type that mentions a parameter needs this owner's bounds.
@@ -43,6 +45,7 @@ impl<'a> TypeHost<'a> {
     pub(crate) fn new(
         queries: &'a mut dyn TypeQueries,
         hir: Rc<Hir>,
+        source_map: &'a SourceMap,
         owner: Option<DefId>,
         interner: &'a Interner,
         pointer_width: u8,
@@ -50,6 +53,7 @@ impl<'a> TypeHost<'a> {
         Self {
             queries,
             hir,
+            source_map,
             owner,
             interner,
             pointer_width,
@@ -459,6 +463,61 @@ impl Queries for TypeHost<'_> {
             .map(|implementation| u64::from(implementation.def.index()))
             .collect();
         QueryOutcome::DefList(impls)
+    }
+
+    fn def_visibility(&mut self, def: u64) -> u64 {
+        let Ok(def) = self.def_of(def) else {
+            return 0;
+        };
+        match self.hir.definitions().visibility(def) {
+            Visibility::Private => 0,
+            Visibility::Internal => 1,
+            Visibility::Public => 2,
+        }
+    }
+
+    fn def_span(&mut self, def: u64) -> QueryOutcome {
+        match self.def_of(def) {
+            Ok(def) => QueryOutcome::Span(self.hir.definitions().get(def).span),
+            Err(error) => QueryOutcome::Error(error),
+        }
+    }
+
+    fn def_name_span(&mut self, def: u64) -> QueryOutcome {
+        match self.def_of(def) {
+            Ok(def) => QueryOutcome::Span(self.hir.definitions().get(def).name_span),
+            Err(error) => QueryOutcome::Error(error),
+        }
+    }
+
+    fn def_has_docs(&mut self, def: u64) -> bool {
+        self.def_of(def).is_ok_and(|def| {
+            crate::doc_text::render(
+                self.source_map,
+                self.hir.definitions().get(def).doc_span,
+                self.interner,
+            )
+            .is_some()
+        })
+    }
+
+    fn def_docs(&mut self, def: u64) -> String {
+        let Ok(def) = self.def_of(def) else {
+            return String::new();
+        };
+        crate::doc_text::render(
+            self.source_map,
+            self.hir.definitions().get(def).doc_span,
+            self.interner,
+        )
+        .unwrap_or_default()
+    }
+
+    fn def_attribute_count(&mut self, def: u64) -> u64 {
+        let Ok(def) = self.def_of(def) else {
+            return 0;
+        };
+        self.hir.attributes(def).len() as u64
     }
 }
 

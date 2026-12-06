@@ -45,6 +45,8 @@ pub enum QueryOutcome {
     DefList(Vec<u64>),
     /// The answer is a yes or no.
     Bool(bool),
+    /// The answer is one source span.
+    Span(Span),
     /// The question has no answer.
     Error(QueryError),
 }
@@ -118,4 +120,23 @@ pub trait Queries {
     /// without arguments; the answer lists the impl blocks in declaration order.
     /// A trait with no implementation is an empty list, not a refusal.
     fn impls_of(&mut self, tokens: &[Token], span: Span) -> QueryOutcome;
+
+    /// Returns the declared visibility of `def` as `0` private, `1` internal,
+    /// or `2` public.
+    fn def_visibility(&mut self, def: u64) -> u64;
+
+    /// Returns the source span of the whole declaration `def`.
+    fn def_span(&mut self, def: u64) -> QueryOutcome;
+
+    /// Returns the source span of `def`'s declared name.
+    fn def_name_span(&mut self, def: u64) -> QueryOutcome;
+
+    /// Returns whether `def` carries documentation.
+    fn def_has_docs(&mut self, def: u64) -> bool;
+
+    /// Returns `def`'s documentation text, or the empty string.
+    fn def_docs(&mut self, def: u64) -> String;
+
+    /// Returns how many attributes `def` carries.
+    fn def_attribute_count(&mut self, def: u64) -> u64;
 }

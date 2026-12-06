@@ -383,6 +383,30 @@ public func query_impls_of(trait_path: usize) -> usize;
 @host("query.ty_def")
 public func query_ty_def(ty: usize) -> usize;
 
+/// Returns the declared visibility tag of a definition.
+@host("query.def_visibility")
+public func query_def_visibility(def: usize) -> usize;
+
+/// Returns the span of a definition's whole declaration.
+@host("query.def_span")
+public func query_def_span(def: usize) -> usize;
+
+/// Returns the span of a definition's declared name.
+@host("query.def_name_span")
+public func query_def_name_span(def: usize) -> usize;
+
+/// Returns whether a definition carries documentation.
+@host("query.def_has_docs")
+public func query_def_has_docs(def: usize) -> bool;
+
+/// Returns a definition's documentation text, or the empty string.
+@host("query.def_docs")
+public func query_def_docs(def: usize) -> *str;
+
+/// Returns how many attributes a definition carries.
+@host("query.def_attribute_count")
+public func query_def_attribute_count(def: usize) -> usize;
+
 /// Returns the byte offset where a span starts.
 @host("span.start")
 public func span_start(span: usize) -> usize;

@@ -938,6 +938,17 @@ public enum Visibility {
 impl Copy for Visibility {}
 
 impl Visibility {
+  /// Reads the stable tag the compiler answered.
+  public func of(tag: usize) -> Visibility {
+    if tag == 2 {
+      Visibility::Public
+    } else if tag == 1 {
+      Visibility::Internal
+    } else {
+      Visibility::Private
+    }
+  }
+
   /// Returns the stable tag the builder operation takes.
   public func tag(self: *Visibility) -> usize {
     match (*self) {

@@ -81,6 +81,30 @@ impl Queries for Fake {
     fn impls_of(&mut self, _tokens: &[Token], _span: Span) -> QueryOutcome {
         QueryOutcome::DefList(vec![8, 9])
     }
+
+    fn def_visibility(&mut self, _def: u64) -> u64 {
+        2
+    }
+
+    fn def_span(&mut self, _def: u64) -> QueryOutcome {
+        QueryOutcome::Span(Span::default())
+    }
+
+    fn def_name_span(&mut self, _def: u64) -> QueryOutcome {
+        QueryOutcome::Span(Span::default())
+    }
+
+    fn def_has_docs(&mut self, _def: u64) -> bool {
+        true
+    }
+
+    fn def_docs(&mut self, _def: u64) -> String {
+        "documented".to_owned()
+    }
+
+    fn def_attribute_count(&mut self, _def: u64) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -573,6 +597,41 @@ fn a_definition_answer_carries_items_and_a_boolean() {
         call(&mut kernel, "query.def_named", &[HostValue::Usize(def)]),
         Ok(HostValue::Bool(true))
     ));
+    assert_eq!(
+        word(
+            &mut kernel,
+            "query.def_visibility",
+            &[HostValue::Usize(def)]
+        ),
+        2
+    );
+    assert_eq!(
+        word(
+            &mut kernel,
+            "query.def_attribute_count",
+            &[HostValue::Usize(def)]
+        ),
+        1
+    );
+    assert!(matches!(
+        call(&mut kernel, "query.def_has_docs", &[HostValue::Usize(def)]),
+        Ok(HostValue::Bool(true))
+    ));
+    match call(&mut kernel, "query.def_docs", &[HostValue::Usize(def)]) {
+        Ok(HostValue::Text(docs)) => assert_eq!(docs, "documented"),
+        other => panic!("`query.def_docs` did not return text: {other:?}"),
+    }
+    let span_answer = word(&mut kernel, "query.def_span", &[HostValue::Usize(def)]);
+    assert_eq!(
+        word(&mut kernel, "query.kind", &[HostValue::Usize(span_answer)]),
+        19,
+        "a span is kind nineteen"
+    );
+    let span = word(&mut kernel, "query.span", &[HostValue::Usize(span_answer)]);
+    assert_eq!(
+        word(&mut kernel, "span.start", &[HostValue::Usize(span)]),
+        0
+    );
 
     let fields = word(&mut kernel, "query.def_fields", &[HostValue::Usize(def)]);
     assert_eq!(

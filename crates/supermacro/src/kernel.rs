@@ -100,6 +100,8 @@ const QUERY_DEF: u64 = 16;
 const QUERY_DEF_LIST: u64 = 17;
 /// The kind of a query answer that carries a yes or no.
 const QUERY_BOOL: u64 = 18;
+/// The kind of a query answer that carries one source span.
+const QUERY_SPAN: u64 = 19;
 
 /// One type the front end resolved, with where it was written.
 ///
@@ -1759,8 +1761,11 @@ impl<'a> Kernel<'a> {
                 Ok(HostValue::Text(message))
             }
             "query.span" => {
-                let span = self.query_state(spec.name, &args[0])?.span;
-                Ok(self.push_span(span))
+                let state = self.query_state(spec.name, &args[0])?;
+                if state.kind == QUERY_SPAN {
+                    return Ok(HostValue::Usize(state.value));
+                }
+                Ok(self.push_span(state.span))
             }
             "query.ty" => {
                 let state = self.query_state(spec.name, &args[0])?;
@@ -1873,6 +1878,36 @@ impl<'a> Kernel<'a> {
                     .map_or(SyntaxContextId::ROOT, |token| token.ctx);
                 let outcome = self.queries_mut(spec.name)?.impls_of(&tokens, call_span);
                 Ok(self.push_query(outcome, ctx, call_span))
+            }
+            "query.def_visibility" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let visibility = self.queries_mut(spec.name)?.def_visibility(state.def);
+                Ok(HostValue::Usize(visibility))
+            }
+            "query.def_span" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.def_span(state.def);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
+            "query.def_name_span" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let outcome = self.queries_mut(spec.name)?.def_name_span(state.def);
+                Ok(self.push_query(outcome, state.ctx, state.span))
+            }
+            "query.def_has_docs" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let has_docs = self.queries_mut(spec.name)?.def_has_docs(state.def);
+                Ok(HostValue::Bool(has_docs))
+            }
+            "query.def_docs" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let docs = self.queries_mut(spec.name)?.def_docs(state.def);
+                Ok(HostValue::Text(docs))
+            }
+            "query.def_attribute_count" => {
+                let state = self.def_state(spec.name, &args[0])?;
+                let count = self.queries_mut(spec.name)?.def_attribute_count(state.def);
+                Ok(HostValue::Usize(count))
             }
             "query.def_list_len" => {
                 let len = self.def_list(spec.name, &args[0])?.len();
@@ -2336,6 +2371,16 @@ impl<'a> Kernel<'a> {
                 message: String::new(),
                 span,
             },
+            QueryOutcome::Span(value) => {
+                let handle = self.spans.insert(value);
+                QueryState {
+                    kind: QUERY_SPAN,
+                    value: handle.to_word(),
+                    extra: 0,
+                    message: String::new(),
+                    span,
+                }
+            }
             QueryOutcome::Error(error) => QueryState {
                 kind: error.kind,
                 value: 0,

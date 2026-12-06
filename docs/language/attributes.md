@@ -497,6 +497,19 @@ definition has no source name; a positional field is the common case, and
 `Def::has_name()` tells the two apart without comparing strings. A name is for
 display and diagnostics: branch on `kind()`, not on the text.
 
+`Def::visibility()` returns the declaration's visibility as a `Visibility`,
+whose `tag()` is `0` private, `1` internal, and `2` public.
+`Def::attribute_count()` is the number of typed attributes attached to the
+declaration; documentation comments are not attributes and are not counted.
+`Def::has_docs()` and `Def::docs()` expose the attached documentation text, and
+`has_docs()` tells an absent comment apart from an empty one.
+
+`Def::span()` and `Def::name_span()` return the declaration's full source span
+and its name span as a `Span`. A span from a definition and a span from a
+diagnostic are both read with the `span` helpers, such as `span.start` and
+`span.end`; a definition's span is not the span of the error that would report
+it.
+
 The member questions each return a `Result` whose error is a `QueryError`:
 
 | Question | Answer |
