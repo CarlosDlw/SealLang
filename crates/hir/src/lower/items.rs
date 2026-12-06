@@ -112,8 +112,24 @@ impl Lowering<'_> {
     /// `Point::new` needs the impl registry to be complete, so bodies are
     /// lowered only after every pass.
     pub(super) fn collect_items(&mut self) {
-        let items = self.top_level_items();
+        // An item whose prefix names an attribute macro has no final shape
+        // yet. Collecting it here would publish the original declaration and
+        // force the attribute pass to take it back out; leaving it for the
+        // generated unit means the replacement is the only declaration ever
+        // collected.
+        let items: Vec<ItemRef> = self
+            .top_level_items()
+            .into_iter()
+            .filter(|item| !self.item_awaits_attribute(*item))
+            .collect();
         self.collect_items_of(&items);
+    }
+
+    /// Returns whether the item is waiting for an attribute macro.
+    pub(super) fn item_awaits_attribute(&self, item: ItemRef) -> bool {
+        self.pending_attributes
+            .iter()
+            .any(|pending| pending.unit == item.unit && pending.item == Some(item.id))
     }
 
     /// Creates definitions for the given items.
@@ -502,6 +518,12 @@ impl Lowering<'_> {
     pub(super) fn collect_impls(&mut self) {
         let items = self.top_level_items();
         for item in items {
+            // A block waiting for an attribute macro has no final shape yet;
+            // collecting it here would publish the source declaration and then
+            // collect the macro's output as a second one.
+            if self.item_awaits_attribute(item) {
+                continue;
+            }
             if !self.collected_impls.insert((item.unit, item.id)) {
                 continue;
             }

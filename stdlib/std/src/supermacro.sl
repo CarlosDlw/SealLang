@@ -26,6 +26,7 @@
 
 module supermacro;
 
+public use supermacro::attr::AttributeInput;
 public use supermacro::constant::Const;
 public use supermacro::cursor::Cursor;
 public use supermacro::decl::AttributeBuilder;

@@ -9,6 +9,8 @@
 //! diagnostics, and an expansion that produces a value is observed by building
 //! and running the program.
 
+#[path = "supermacros/attribute.rs"]
+mod attribute;
 #[path = "supermacros/fixed_point.rs"]
 mod fixed_point;
 mod support;

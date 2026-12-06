@@ -412,39 +412,7 @@ impl<'a> Lowering<'a> {
         // A definition this pass has not compiled yet is compiled now, before the
         // body that invokes it: a macro body may use another macro declared
         // anywhere in the package (design D40).
-        if self.hir.supermacro_def(definition).is_none() {
-            let plan = self
-                .macro_definitions
-                .iter()
-                .find(|(_, _, owner)| *owner == definition)
-                .copied()
-                .or_else(|| {
-                    let owners: Vec<(crate::MacroDefId, super::ItemRef, DefId)> = self
-                        .function_items
-                        .iter()
-                        .copied()
-                        .filter(|(_, owner)| self.is_macro_definition(*owner))
-                        .enumerate()
-                        .map(|(index, (item, owner))| {
-                            (crate::MacroDefId::new(index as u32), item, owner)
-                        })
-                        .collect();
-                    owners
-                        .into_iter()
-                        .find(|(_, _, owner)| *owner == definition)
-                });
-            if let Some((id, item, owner)) = plan
-                && !self.compile_definition(id, item, owner)
-            {
-                return None;
-            }
-        }
-        let id = match self.hir.supermacro_def(definition) {
-            Some(id) => id,
-            None => {
-                return None;
-            }
-        };
+        let id = self.supermacro_id(definition)?;
         // Every invocation allocates one context over the definition's site: a
         // template literal carries it, so a generated name is invisible to the
         // caller and a generated reference resolves at the macro.
@@ -488,6 +456,11 @@ impl<'a> Lowering<'a> {
         let caller_owner = self.function;
         let host = self.host.take()?;
         let request = crate::ExpansionRequest {
+            attribute: None,
+            target: Vec::new(),
+            target_tree: Vec::new(),
+            attribute_arguments: Vec::new(),
+            attribute_argument_tokens: Vec::new(),
             id,
             owner: definition,
             hir: Rc::clone(&self.hir),
@@ -579,6 +552,165 @@ impl<'a> Lowering<'a> {
             definition,
             caller_module: self.current_module,
         })
+    }
+
+    /// Compiles a definition on demand and returns its handle.
+    ///
+    /// A macro body may use another macro declared anywhere in the package, so
+    /// the first invocation of a definition compiles it before the body that
+    /// calls it runs (design D40).
+    fn supermacro_id(&mut self, definition: DefId) -> Option<crate::MacroDefId> {
+        if self.hir.supermacro_def(definition).is_none() {
+            let plan = self
+                .macro_definitions
+                .iter()
+                .find(|(_, _, owner)| *owner == definition)
+                .copied()
+                .or_else(|| {
+                    let owners: Vec<(crate::MacroDefId, super::ItemRef, DefId)> = self
+                        .function_items
+                        .iter()
+                        .copied()
+                        .filter(|(_, owner)| self.is_macro_definition(*owner))
+                        .enumerate()
+                        .map(|(index, (item, owner))| {
+                            (crate::MacroDefId::new(index as u32), item, owner)
+                        })
+                        .collect();
+                    owners
+                        .into_iter()
+                        .find(|(_, _, owner)| *owner == definition)
+                });
+            if let Some((id, item, owner)) = plan
+                && !self.compile_definition(id, item, owner)
+            {
+                return None;
+            }
+        }
+        self.hir.supermacro_def(definition)
+    }
+
+    /// Expands one attribute macro invocation.
+    ///
+    /// An attribute has no bang call to carry its spans: the item pass supplies
+    /// the attribute and target ranges, and the driver rebuilds the tokens from
+    /// the source it owns. The definition is compiled on demand just like a bangi
+    /// call, so an attribute macro declared later in the package is usable.
+    pub(super) fn expand_supermacro_attribute(
+        &mut self,
+        definition: DefId,
+        invocation: crate::AttributeInvocation,
+        caller_ctx: SyntaxContextId,
+    ) -> Option<ExpandedFragment> {
+        if self.compiling_definitions.contains(&definition) {
+            self.report_attribute_definition_cycle(definition, invocation.name);
+            return None;
+        }
+        let id = self.supermacro_id(definition)?;
+        let site = self.hir.supermacro_site(definition)?;
+        let ctx = self.expander.hygiene_mut().fresh(site).0;
+        let limit = seal_expand::Limits::LANGUAGE.expansion_depth;
+        if self.expansion_stack.len() >= limit {
+            self.report_expand_error(&seal_expand::ExpandError::Budget {
+                span: invocation.name,
+                kind: seal_expand::LimitKind::ExpansionDepth,
+                limit,
+                chain: Vec::new(),
+            });
+            return None;
+        }
+        let chain: Vec<DefId> = self
+            .expansion_stack
+            .iter()
+            .map(|(definition, _)| *definition)
+            .collect();
+        let module = self.current_module;
+        let caller_owner = self.function;
+        let host = self.host.take()?;
+        let request = crate::ExpansionRequest {
+            attribute: Some(invocation),
+            target: Vec::new(),
+            target_tree: Vec::new(),
+            attribute_arguments: Vec::new(),
+            attribute_argument_tokens: Vec::new(),
+            id,
+            owner: definition,
+            hir: Rc::clone(&self.hir),
+            queries: self,
+            position: crate::InvocationPosition::Item,
+            arguments: &[],
+            tree: &[],
+            arguments_span: invocation.attribute,
+            call_span: invocation.attribute,
+            call_path: invocation.name,
+            module,
+            caller_owner,
+            caller_ctx,
+            ctx,
+            chain: &chain,
+        };
+        let expansion = host.expand(request);
+        self.host = Some(host);
+        let crate::Expansion { mut tokens, record } = expansion?;
+        let failed = record.failed;
+        for provenance in &record.provenance {
+            if matches!(provenance.origin, crate::ExpansionOrigin::Expanded { .. })
+                && let Some(token) = tokens.get_mut(provenance.token as usize)
+            {
+                token.ctx = ctx;
+            }
+        }
+        self.hir_mut().push_supermacro_expansion(record);
+        if failed {
+            return None;
+        }
+        let parsed =
+            try_parse_fragment(FragmentKind::Items, &tokens, StopSet::new(), self.interner);
+        let fragment = match parsed {
+            Ok(fragment) => fragment,
+            Err(error) => {
+                let name = self
+                    .interner
+                    .resolve(self.hir.definitions().name(definition))
+                    .to_owned();
+                self.error(
+                    seal_error_codes::E2330,
+                    error.span,
+                    format!(
+                        "the tokens `{name}` produced do not parse here: {}",
+                        error.message
+                    ),
+                )
+                .help("emit tokens that parse as one or more items")
+                .emit();
+                return None;
+            }
+        };
+        self.supermacro_ctx = ctx;
+        self.expansion_stack
+            .push((definition, seal_hash::Fingerprint::ZERO));
+        Some(ExpandedFragment {
+            fragment,
+            trace: None,
+            definition,
+            caller_module: self.current_module,
+        })
+    }
+
+    /// Reports an attribute that reaches a definition being compiled.
+    fn report_attribute_definition_cycle(&mut self, definition: DefId, span: Span) {
+        let name = self
+            .interner
+            .resolve(self.hir.definitions().name(definition))
+            .to_owned();
+        self.error(
+            seal_error_codes::E2360,
+            span,
+            format!("`{name}` is expanded while it is being compiled"),
+        )
+        .note("the attribute reaches a body that belongs to the definition's own unit")
+        .help("move the helper out of the code the macro calls")
+        .emit();
     }
 
     /// Returns the active expansions that repeat `definition` with the same

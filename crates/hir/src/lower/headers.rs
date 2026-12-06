@@ -181,6 +181,9 @@ impl Lowering<'_> {
                 + self.assoc_const_items.len(),
         );
         for (item, owner) in &self.value_items {
+            if !self.item_visible(item.unit, item.id) {
+                continue;
+            }
             requests.push(BodyRequest {
                 owner: *owner,
                 item: *item,
@@ -188,6 +191,9 @@ impl Lowering<'_> {
             });
         }
         for (item, owner) in &self.function_items {
+            if !self.item_visible(item.unit, item.id) {
+                continue;
+            }
             requests.push(BodyRequest {
                 owner: *owner,
                 item: *item,
@@ -195,6 +201,9 @@ impl Lowering<'_> {
             });
         }
         for (item, owner) in &self.trait_method_items {
+            if !self.item_visible(item.unit, item.id) {
+                continue;
+            }
             requests.push(BodyRequest {
                 owner: *owner,
                 item: *item,
@@ -202,6 +211,9 @@ impl Lowering<'_> {
             });
         }
         for (item, owner) in &self.assoc_const_items {
+            if !self.item_visible(item.unit, item.id) {
+                continue;
+            }
             requests.push(BodyRequest {
                 owner: *owner,
                 item: *item,

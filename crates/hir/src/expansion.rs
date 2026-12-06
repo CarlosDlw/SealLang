@@ -137,6 +137,11 @@ pub struct SupermacroExpansion {
     pub module: ModuleId,
     /// The fingerprint of the caller's argument tokens, ignoring spans.
     pub arguments: Fingerprint,
+    /// The fingerprint of an attribute's target, ignoring spans.
+    ///
+    /// A bang or derive record leaves this zero; an attribute uses it to tell
+    /// two invocations of one macro on different items apart.
+    pub target: Fingerprint,
     /// The fingerprint of the tokens the invocation produced.
     pub output: Fingerprint,
     /// The fingerprint of the semantic questions the invocation asked and the

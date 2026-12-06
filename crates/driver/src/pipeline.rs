@@ -1141,13 +1141,19 @@ fn print_expansions(
         let location = map
             .span_to_string(record.call_span)
             .unwrap_or_else(|| "<unknown>".to_owned());
+        let invocation = if record.form == seal_hir::ExpansionForm::Attribute {
+            format!("@{name}")
+        } else {
+            format!("{name}!")
+        };
         let _ = writeln!(
             output,
-            "{location}: {name}! (supermacro, form {}, mode {})",
+            "{location}: {invocation} (supermacro, form {}, mode {})",
             record.form.name(),
             record.mode.name()
         );
         let _ = writeln!(output, "  position: {}", record.position.name());
+        let _ = writeln!(output, "  target: {}", record.target);
         let grants = if record.grants.is_empty() {
             "none".to_owned()
         } else {

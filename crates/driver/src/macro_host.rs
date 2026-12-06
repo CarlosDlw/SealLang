@@ -297,9 +297,14 @@ impl<'a> DefinitionHost<'a> {
             .params
             .first()
             .map(|parameter| parameter.ty);
+        let form = match request.spec.form {
+            MacroForm::Bang => Form::Bang,
+            MacroForm::Attribute => Form::Attribute,
+            MacroForm::Derive => Form::Derive,
+        };
         if let Some(parameter) = parameter
             && let Some(surface) = macro_input::surface(hir, session.interner())
-            && let Binding::Parsed(instance) = macro_input::binding(hir, &surface, parameter)
+            && let Binding::Parsed(instance) = macro_input::binding(hir, &surface, parameter, form)
             && seen.insert(instance.def)
         {
             match hir.body_id_of(instance.def) {
@@ -487,7 +492,20 @@ impl MacroHost for DefinitionHost<'_> {
         DefinitionOutcome::Compiled
     }
 
-    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
+    fn expand(&mut self, mut request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
+        // The front end records spans; the driver owns the source map. Rebuild
+        // the target and argument trees here, before the cache identity is
+        // computed, so two attributes on different items can never share a run.
+        let rebuilt = match request.attribute {
+            Some(invocation) => Some(crate::attribute_source::source(self.session, invocation)?),
+            None => None,
+        };
+        if let Some(rebuilt) = &rebuilt {
+            request.target = seal_expand::flatten(&rebuilt.target);
+            request.target_tree = rebuilt.target.clone();
+            request.attribute_arguments = rebuilt.arguments.clone();
+            request.attribute_argument_tokens = seal_expand::flatten(&rebuilt.arguments);
+        }
         let id = MacroDefId::new(request.id.index());
         let session = self.session;
         let unit_key = self.unit_key;
@@ -551,7 +569,11 @@ impl MacroHost for DefinitionHost<'_> {
         // run, its diagnostics, and its record. The definition's fingerprint
         // already hashes the form, mode, capabilities, and API version, so a
         // declaration that changed cannot hit a value it did not produce.
-        let arguments = crate::expansion::tokens_fingerprint(request.arguments);
+        let arguments = if request.attribute.is_some() {
+            crate::expansion::tokens_fingerprint(&request.attribute_argument_tokens)
+        } else {
+            crate::expansion::tokens_fingerprint(request.arguments)
+        };
         let position = match request.position {
             seal_hir::InvocationPosition::Expr => 0u8,
             seal_hir::InvocationPosition::Ty => 1,
@@ -572,6 +594,10 @@ impl MacroHost for DefinitionHost<'_> {
                 request.call_path.hi().to_u32(),
                 request.call_span.lo().to_u32(),
                 request.call_span.hi().to_u32(),
+                // An attribute's input is the item it annotates, not the
+                // attribute itself: editing the item must invalidate the run
+                // even though the attribute's spans did not move.
+                crate::expansion::tokens_fingerprint(&request.target),
             )),
         ));
         let name = format!(

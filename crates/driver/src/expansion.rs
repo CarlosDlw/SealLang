@@ -91,8 +91,12 @@ pub(crate) fn run(
     {
         budget.retune(limits);
     }
-    let produced = if !check_form(dcx, definition, request.call_span)
-        || !check_position(dcx, definition, &request)
+    let produced = if !check_form(
+        dcx,
+        definition,
+        request.call_span,
+        request.attribute.is_some(),
+    ) || !check_position(dcx, definition, &request)
     {
         None
     } else if let Some((capability, policy_line)) = policy.denial(&definition.capabilities) {
@@ -143,7 +147,12 @@ pub(crate) fn run(
         call_span: request.call_span,
         call_path: request.call_path,
         module: request.module,
-        arguments: tokens_fingerprint(request.arguments),
+        arguments: tokens_fingerprint(if request.attribute.is_some() {
+            &request.attribute_argument_tokens
+        } else {
+            request.arguments
+        }),
+        target: tokens_fingerprint(&request.target),
         output: tokens_fingerprint(&tokens),
         query_fingerprint,
         grants: policy.grants(&definition.capabilities).names(),
@@ -235,21 +244,44 @@ fn mode_of(mode: seal_supermacro::Mode) -> ExpansionMode {
 /// other forms are invoked by an attribute, which the attribute slice owns. The
 /// check comes first because it needs nothing but the declaration, so a
 /// misplaced call costs no execution.
-fn check_form(dcx: &DiagCtxt, definition: &MacroDef, call_span: Span) -> bool {
-    if definition.form == Form::Bang {
+fn check_form(dcx: &DiagCtxt, definition: &MacroDef, call_span: Span, attribute: bool) -> bool {
+    let invoked = if attribute {
+        Form::Attribute
+    } else {
+        Form::Bang
+    };
+    if definition.form == invoked {
         return true;
     }
+    let (written, help) = match (attribute, definition.form) {
+        // A derive is listed in `@derive(...)`; writing it as a bare attribute
+        // would mean a different invocation, so the help names the one that
+        // matches the declaration.
+        (true, Form::Derive) => (
+            "an attribute",
+            "list it in `@derive(Name)` on the type whose code it generates",
+        ),
+        (true, _) => (
+            "an attribute",
+            "invoke it with `name!(...)`, the form its declaration names",
+        ),
+        (false, Form::Derive) => (
+            "`!`",
+            "invoke it from `@derive(...)` on the type whose code it generates",
+        ),
+        (false, _) => ("`!`", "invoke it with an attribute, where its form applies"),
+    };
     error(
         dcx,
         call_span,
         seal_error_codes::E2316,
         format!(
-            "`{}` is declared with the `{}` form, so it is not called with `!`",
+            "`{}` is declared with the `{}` form, so it is not called with {written}",
             definition.name,
             definition.form.name()
         ),
     )
-    .help("invoke it with an attribute, where its form applies")
+    .help(help)
     .emit();
     false
 }
@@ -338,6 +370,9 @@ fn execute(
             call_span,
             tree,
             arguments_span,
+            attribute: request.attribute,
+            target_tree: &request.target_tree,
+            attribute_arguments: &request.attribute_arguments,
             budget: &mut *budget,
             kernel: &mut kernel,
         };
@@ -395,6 +430,12 @@ struct Parameter<'a, 'b> {
     call_span: Span,
     tree: &'a [seal_ast::TokenTree],
     arguments_span: Span,
+    /// The invocation's attribute spans, when the run is an attribute form.
+    attribute: Option<seal_hir::AttributeInvocation>,
+    /// The reconstructed target tokens the driver lexed from the source.
+    target_tree: &'a [seal_ast::TokenTree],
+    /// The reconstructed argument trees, without the parentheses.
+    attribute_arguments: &'a [seal_ast::TokenTree],
     budget: &'a mut ChainBudget,
     kernel: &'a mut Kernel<'b>,
 }
@@ -429,7 +470,8 @@ impl Parameter<'_, '_> {
             );
             return None;
         };
-        match macro_input::binding(self.hir, &surface, parameter) {
+        match macro_input::binding(self.hir, &surface, parameter, self.definition.form) {
+            macro_input::Binding::Attribute => self.attribute(parameter, &surface),
             macro_input::Binding::Stream => {
                 let stream = self.kernel.push_tree_at(self.tree, self.arguments_span);
                 let Some(word) = stream.as_usize() else {
@@ -448,6 +490,60 @@ impl Parameter<'_, '_> {
             }
             macro_input::Binding::Parsed(instance) => self.parse(parameter, instance),
         }
+    }
+
+    /// Builds the `AttributeInput` an attribute macro's parameter receives.
+    ///
+    /// The target is parsed once by the compiler and the argument group is the
+    /// caller's stream, so the macro never has to parse either one to know what
+    /// it is annotating.
+    fn attribute(
+        &mut self,
+        parameter: seal_ty::TyId,
+        surface: &macro_input::Surface,
+    ) -> Option<ConstValue> {
+        let Some(invocation) = self.attribute else {
+            report_contract(
+                self.report.dcx,
+                self.call_span,
+                self.definition,
+                "it is an attribute form without an attribute invocation",
+            );
+            return None;
+        };
+        let arguments = self
+            .kernel
+            .push_tree_at(
+                self.attribute_arguments,
+                invocation.arguments.unwrap_or(invocation.attribute),
+            )
+            .as_usize()?;
+        let Some(target) = self.kernel.push_decl(self.target_tree, invocation.target) else {
+            report_contract(
+                self.report.dcx,
+                self.call_span,
+                self.definition,
+                "the annotated item does not parse as one declaration",
+            );
+            return None;
+        };
+        let target = target.as_usize()?;
+        let span = self.kernel.push_span(invocation.attribute).as_usize()?;
+        let Some(value) = macro_input::attribute_value(
+            self.hir,
+            self.report.session.interner(),
+            surface,
+            parameter,
+            arguments,
+            target,
+            span,
+        ) else {
+            self.report.dcx.bug(format!(
+                "`{}` binds an attribute input the macro surface does not describe",
+                self.definition.name
+            ))
+        };
+        Some(value)
     }
 
     /// Runs the language's parser over the invocation's tokens.

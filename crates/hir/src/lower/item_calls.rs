@@ -31,13 +31,13 @@ enum Outcome {
 }
 
 /// One generated unit, as the call that wrote it describes it.
-struct GeneratedUnit {
-    ast: Ast,
-    definition: DefId,
-    arguments: Fingerprint,
-    ctx: seal_symbol::SyntaxContextId,
-    trace: Option<TraceId>,
-    host: Option<super::HostUnit>,
+pub(super) struct GeneratedUnit {
+    pub(super) ast: Ast,
+    pub(super) definition: DefId,
+    pub(super) arguments: Fingerprint,
+    pub(super) ctx: seal_symbol::SyntaxContextId,
+    pub(super) trace: Option<TraceId>,
+    pub(super) host: Option<super::HostUnit>,
 }
 
 impl Lowering<'_> {
@@ -49,7 +49,7 @@ impl Lowering<'_> {
     /// passes that source units already ran, so the passes that can run twice
     /// skip the source declarations they filled before.
     pub(super) fn lower_deferred_item_calls(&mut self) {
-        if !self.has_item_calls {
+        if !self.has_item_calls && !self.has_attribute_candidates {
             return;
         }
         // A macro body compiled for the fixed point sees the signatures and
@@ -66,8 +66,22 @@ impl Lowering<'_> {
         self.lower_opaque_types();
         self.lower_enums();
         let units_before = self.files.len();
+        if self.has_attribute_candidates {
+            self.expand_attribute_macros();
+        }
         self.expand_item_calls();
-        if self.files.len() == units_before {
+        // An item call can emit an item whose prefix names an attribute macro.
+        // Run the attribute pass once more so that output reaches its final
+        // shape before the header collectors see it.
+        if self.has_attribute_candidates {
+            self.expand_attribute_macros();
+        }
+        // A kept original was collected after the body requests were built, so
+        // its body needs a request even when no unit was appended.
+        if self.files.len() == units_before
+            && self.replaced_items.is_empty()
+            && self.kept_items.is_empty()
+        {
             return;
         }
         self.deferred_item_calls = true;
@@ -372,7 +386,7 @@ impl Lowering<'_> {
     }
 
     /// Returns the span of a generated `@supermacro` declaration, if any.
-    fn generated_supermacro(&self, ast: &Ast) -> Option<seal_span::Span> {
+    pub(super) fn generated_supermacro(&self, ast: &Ast) -> Option<seal_span::Span> {
         ast.program()
             .items()
             .iter()
@@ -386,7 +400,7 @@ impl Lowering<'_> {
     /// The module tree is built once from source, so a generated `module` has
     /// no id to join and would silently change the meaning of every path that
     /// names it. It is rejected instead of half-supported.
-    fn generated_module(&self, ast: &Ast) -> Option<seal_span::Span> {
+    pub(super) fn generated_module(&self, ast: &Ast) -> Option<seal_span::Span> {
         ast.program()
             .items()
             .iter()
@@ -395,7 +409,7 @@ impl Lowering<'_> {
     }
 
     /// Appends the unit one call produced and collects its declarations.
-    fn append_generated_unit(&mut self, item: ItemRef, generated: GeneratedUnit) {
+    pub(super) fn append_generated_unit(&mut self, item: ItemRef, generated: GeneratedUnit) {
         let GeneratedUnit {
             ast,
             definition,
@@ -456,7 +470,14 @@ impl Lowering<'_> {
         // them like any other name at that context.
         self.bind_unit_imports(unit);
         self.bind_unit_reexports(unit);
-        let items = self.unit_items(unit);
+        // A generated item whose prefix names an attribute macro has no final
+        // shape yet, exactly like a source one: the attribute pass collects its
+        // replacement, or collects the original when the macro does not run.
+        let items: Vec<ItemRef> = self
+            .unit_items(unit)
+            .into_iter()
+            .filter(|item| !self.item_awaits_attribute(*item))
+            .collect();
         self.collect_items_of(&items);
     }
 

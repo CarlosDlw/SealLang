@@ -209,6 +209,7 @@ fn a_supermacro_invocation_is_recorded() {
         call_path: span,
         module,
         arguments: seal_hash::Fingerprint::default(),
+        target: seal_hash::Fingerprint::default(),
         output: seal_hash::Fingerprint::default(),
         query_fingerprint: seal_hash::Fingerprint::default(),
         grants: vec!["lex"],

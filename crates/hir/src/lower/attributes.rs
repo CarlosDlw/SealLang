@@ -159,7 +159,7 @@ impl Lowering<'_> {
         let validation =
             seal_attributes::validate(&attributes, target, &LowerContext::new(self.interner));
         for error in validation.errors {
-            self.report_attribute_error(&error);
+            self.record_attribute_error(error, target, Some(item_id));
         }
         let typed = validation.attributes;
         let legacy_deprecated = match &item.kind {
@@ -248,6 +248,32 @@ impl Lowering<'_> {
         }
     }
 
+    /// Defers an unknown attribute to the attribute pass and reports the rest.
+    ///
+    /// Only an unknown name can become a macro: a built-in with the wrong
+    /// target or arguments is already a final diagnostic. The pending record is
+    /// reported as `E2119` when no macro claims it.
+    fn record_attribute_error(
+        &mut self,
+        error: AttributeError,
+        target: AttributeTarget,
+        item: Option<ItemId>,
+    ) {
+        match error {
+            AttributeError::Unknown { name, span } => {
+                self.pending_attributes.push(super::PendingAttribute {
+                    unit: self.current_unit,
+                    item,
+                    name,
+                    span,
+                    target,
+                });
+                self.has_attribute_candidates = true;
+            }
+            error => self.report_attribute_error(&error),
+        }
+    }
+
     fn lower_field(&mut self, ast: &Ast, unit: usize, field_id: FieldDeclId) {
         let field = ast.field(field_id);
         let validation = seal_attributes::validate(
@@ -256,7 +282,7 @@ impl Lowering<'_> {
             &LowerContext::new(self.interner),
         );
         for error in validation.errors {
-            self.report_attribute_error(&error);
+            self.record_attribute_error(error, AttributeTarget::Field, None);
         }
         self.check_legacy_deprecation_conflict(field.deprecated, &validation.attributes);
         if !validation.attributes.is_empty() {
@@ -273,7 +299,7 @@ impl Lowering<'_> {
             &LowerContext::new(self.interner),
         );
         for error in validation.errors {
-            self.report_attribute_error(&error);
+            self.record_attribute_error(error, AttributeTarget::Variant, None);
         }
         self.check_legacy_deprecation_conflict(variant.deprecated, &validation.attributes);
         if !validation.attributes.is_empty() {
@@ -446,21 +472,30 @@ impl Lowering<'_> {
         }
     }
 
+    /// Reports an unknown attribute that no macro claimed.
+    pub(super) fn report_unknown_attribute(
+        &self,
+        name: seal_symbol::Symbol,
+        span: seal_span::Span,
+    ) {
+        let known = seal_attributes::BUILTIN_ATTRIBUTES
+            .iter()
+            .map(|attribute| format!("`@{}`", attribute.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.error(
+            codes::E2119,
+            span,
+            format!("unknown attribute `@{}`", self.interner.resolve(name)),
+        )
+        .help(format!("known attributes are {known}"))
+        .emit();
+    }
+
     fn report_attribute_error(&self, error: &AttributeError) {
         match error {
             AttributeError::Unknown { name, span } => {
-                let known = seal_attributes::BUILTIN_ATTRIBUTES
-                    .iter()
-                    .map(|attribute| format!("`@{}`", attribute.name))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                self.error(
-                    codes::E2119,
-                    *span,
-                    format!("unknown attribute `@{}`", self.interner.resolve(*name)),
-                )
-                .help(format!("known attributes are {known}"))
-                .emit();
+                self.report_unknown_attribute(*name, *span);
             }
             AttributeError::WrongTarget {
                 name,

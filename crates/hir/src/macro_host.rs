@@ -281,6 +281,23 @@ impl InvocationPosition {
 /// where the call stood. The request is a borrow because the tree is live while
 /// the macro runs.
 pub struct ExpansionRequest<'a> {
+    /// The attribute invocation this request expands, when it is one.
+    ///
+    /// A bang call has no attribute: the field is what tells the host to build
+    /// an `AttributeInput` instead of binding the caller's tokens to the usual
+    /// input type.
+    pub attribute: Option<AttributeInvocation>,
+    /// The target tokens the driver rebuilt for an attribute invocation.
+    ///
+    /// The front end records the spans; the driver lexes the source because it
+    /// owns the source map. A bang call leaves this empty.
+    pub target: Vec<Token>,
+    /// The target tokens as a tree, for parsing the input node.
+    pub target_tree: Vec<TokenTree>,
+    /// The attribute argument tokens as a tree, for the macro's stream.
+    pub attribute_arguments: Vec<TokenTree>,
+    /// The flattened attribute arguments, for the record and cache identity.
+    pub attribute_argument_tokens: Vec<Token>,
     /// The handle of the definition being expanded.
     pub id: MacroDefId,
     /// The declaration of the definition.
@@ -396,11 +413,31 @@ pub trait MacroHost {
     fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Expansion>;
 }
 
+/// The source ranges one attribute invocation covers.
+#[derive(Clone, Copy, Debug)]
+pub struct AttributeInvocation {
+    /// The annotated item, including its documentation and attributes.
+    pub target: Span,
+    /// The declaration itself, starting at its first keyword.
+    ///
+    /// The driver scans back from here to the end of the previous declaration,
+    /// which is where the visibility, modifiers, and attributes the item wrote
+    /// begin. Those tokens are part of the target the macro re-emits.
+    pub item: Span,
+    /// The argument group, including its parentheses; `None` when none were
+    /// written.
+    pub arguments: Option<Span>,
+    /// The complete attribute, from `@` through its closing parenthesis.
+    pub attribute: Span,
+    /// The attribute name, without the `@`.
+    pub name: Span,
+}
+
 /// What one invocation produced, once the host is done with it.
 ///
 /// The tokens are what the front end lowers; the record is what the tools read.
 /// Both come back together because the driver builds the record from the same
-/// run that produced the tokens, and splitting them would let a caller keep one
+/// run that produced the tokens, and splitting would let a caller keep one
 /// without the other.
 pub struct Expansion {
     /// The tokens the invocation emitted, in the order the macro produced them.

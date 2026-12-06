@@ -114,6 +114,7 @@ fn supermacro_json(session: &Session, hir: &Hir, record: &SupermacroExpansion) -
         "trace": null,
         "parent": null,
         "arguments": record.arguments.to_string(),
+        "target": record.target.to_string(),
         "output": record.output.to_string(),
         "grants": record.grants,
         "budget": {

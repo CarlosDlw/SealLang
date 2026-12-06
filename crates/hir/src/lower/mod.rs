@@ -147,6 +147,7 @@ mod aggregates;
 mod aliases;
 mod api;
 mod ast_ref;
+mod attribute_pass;
 mod attributes;
 mod bodies;
 mod closure;
@@ -603,6 +604,24 @@ pub(crate) struct Lowering<'a> {
     field_attributes: FxHashMap<(usize, FieldDeclId), Vec<Attribute>>,
     /// Validated attributes of enum variants.
     variant_attributes: FxHashMap<(usize, VariantDeclId), Vec<Attribute>>,
+    /// Unknown attributes waiting for attribute-macro resolution.
+    ///
+    /// An unknown name is only an error after every macro in scope has had a
+    /// chance to claim it. Keeping the candidates here lets the attribute pass
+    /// consume the ones that name an attribute macro and report the rest at the
+    /// point they were written.
+    pending_attributes: Vec<PendingAttribute>,
+    /// Items whose attribute pass has finished, including refusals.
+    attribute_passes: FxHashSet<(usize, ItemId)>,
+    /// Items whose custom attribute replaced them.
+    replaced_items: FxHashSet<(usize, ItemId)>,
+    /// Items an attribute did not replace, collected after the refusal.
+    ///
+    /// The header pass skips attributed items, so a kept original is collected
+    /// exactly once, after the pass decides the macro will not shape it.
+    kept_items: FxHashSet<(usize, ItemId)>,
+    /// Whether any source item carries an unknown attribute that may be a macro.
+    has_attribute_candidates: bool,
     /// Functions declared with `@host`, awaiting their signature.
     ///
     /// Collection marks the definition, and the pass after generic registration
@@ -657,6 +676,20 @@ struct PendingDefault {
     /// The unit that owns `params` and the default type IDs.
     unit: usize,
     params: GenericParams,
+}
+
+/// One unknown attribute awaiting attribute-macro resolution.
+struct PendingAttribute {
+    /// The unit whose file contains the attribute.
+    unit: usize,
+    /// The top-level item the attribute prefixes, when it is one.
+    item: Option<ItemId>,
+    /// The written name, without the `@`.
+    name: Symbol,
+    /// The complete attribute span.
+    span: Span,
+    /// The declaration kind the attribute was written on.
+    target: seal_attributes::AttributeTarget,
 }
 
 /// The expansion one item call produced.
@@ -831,6 +864,11 @@ impl<'a> Lowering<'a> {
             item_attributes: FxHashMap::default(),
             field_attributes: FxHashMap::default(),
             variant_attributes: FxHashMap::default(),
+            pending_attributes: Vec::new(),
+            attribute_passes: FxHashSet::default(),
+            replaced_items: FxHashSet::default(),
+            kept_items: FxHashSet::default(),
+            has_attribute_candidates: false,
             host_items: Vec::new(),
             invalid_supermacro_items: FxHashSet::default(),
             invalid_supermacros: FxHashSet::default(),
@@ -1111,10 +1149,11 @@ impl<'a> Lowering<'a> {
     ) {
         for id in self.files[unit].ast.program().items() {
             let id = *id;
-            if !self.item_visible(unit, id) {
-                continue;
+            if self.item_visible(unit, id) {
+                items.push(ItemRef { unit, id });
             }
-            items.push(ItemRef { unit, id });
+            // A replaced item is hidden, but the unit its macro produced takes
+            // its place: the output is lowered exactly where the item stood.
             for child in children.get(&(unit, id)).into_iter().flatten() {
                 self.push_unit_items(*child, children, items);
             }
@@ -1126,6 +1165,9 @@ impl<'a> Lowering<'a> {
     /// Only `@cfg`, `@test`, and `@bench` remove an item; every other attribute
     /// is validated later and cannot change its existence.
     pub(super) fn item_visible(&self, unit: usize, id: ItemId) -> bool {
+        if self.replaced_items.contains(&(unit, id)) {
+            return false;
+        }
         let source = &self.files[unit];
         let cfg = &self.hir.package(source.package).cfg;
         if !crate::cfg::module_enabled(&source.ast, cfg, self.interner) {

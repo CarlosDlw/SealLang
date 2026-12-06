@@ -92,6 +92,16 @@ impl Ast {
         &self.items[id]
     }
 
+    /// Returns an item for a pass that rewrites a generated declaration.
+    ///
+    /// Only the attribute pass changes a parsed tree: it carries the annotated
+    /// item's documentation to the declaration that replaces it, so the docs
+    /// the user wrote still describe the item they see.
+    #[inline]
+    pub fn item_mut(&mut self, id: ItemId) -> &mut Item {
+        &mut self.items[id]
+    }
+
     /// Returns a generic parameter declaration.
     #[inline]
     pub fn generic_param(&self, id: GenericParamId) -> &GenericParamDecl {

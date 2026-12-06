@@ -7,6 +7,7 @@
 
 mod actions;
 mod api;
+mod attribute_source;
 mod body_cache;
 mod cli;
 mod doc_text;

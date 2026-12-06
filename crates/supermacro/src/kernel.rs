@@ -434,6 +434,17 @@ impl<'a> Kernel<'a> {
         HostValue::Usize(handle.to_word())
     }
 
+    /// Adds one parsed item and returns its syntax handle.
+    ///
+    /// The attribute input's target arrives as source token trees, not as a
+    /// stream the macro opened: the compiler already knows the item's extent, so
+    /// it parses the tree once and hands the macro the same node a view reads.
+    pub fn push_decl(&mut self, tokens: &[seal_ast::TokenTree], span: Span) -> Option<HostValue> {
+        let stream = self.push_tree_at(tokens, span);
+        self.parse_syntax("attribute.target", FragmentKind::Item, &stream, false)
+            .ok()
+    }
+
     /// Adds one tree as a stream and returns the stream's handle.
     ///
     /// `boundary` is the stream's own beginning when the caller knows it: the

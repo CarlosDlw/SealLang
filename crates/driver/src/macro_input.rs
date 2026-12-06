@@ -26,6 +26,7 @@
 use seal_def::{DefId, ModuleId};
 use seal_hir::{Hir, Namespace};
 use seal_interp::ConstValue;
+use seal_supermacro::Form;
 use seal_symbol::{Interner, Symbol};
 use seal_ty::{Instance, TyId, TyKind};
 
@@ -40,6 +41,8 @@ pub(crate) struct Surface {
     invocation: DefId,
     /// `supermacro::stream::TokenStream`.
     stream: DefId,
+    /// `supermacro::attr::AttributeInput`.
+    attribute_input: DefId,
     /// `supermacro::input::parse_input`.
     parser: DefId,
 }
@@ -48,6 +51,8 @@ pub(crate) struct Surface {
 pub(crate) enum Binding {
     /// The parameter receives the invocation's tokens themselves.
     Stream,
+    /// The parameter receives the annotated target and the attribute arguments.
+    Attribute,
     /// The parameter is built by the language's parser.
     Parsed(Instance),
 }
@@ -79,6 +84,14 @@ pub(crate) fn surface(hir: &Hir, interner: &Interner) -> Option<Surface> {
             "TokenStream",
             interner,
         );
+        let attribute_input = declared(
+            hir,
+            module,
+            Namespace::Type,
+            "attr",
+            "AttributeInput",
+            interner,
+        );
         let parser = declared(
             hir,
             module,
@@ -87,10 +100,13 @@ pub(crate) fn surface(hir: &Hir, interner: &Interner) -> Option<Surface> {
             "parse_input",
             interner,
         );
-        if let (Some(invocation), Some(stream), Some(parser)) = (invocation, stream, parser) {
+        if let (Some(invocation), Some(stream), Some(attribute_input), Some(parser)) =
+            (invocation, stream, attribute_input, parser)
+        {
             return Some(Surface {
                 invocation,
                 stream,
+                attribute_input,
                 parser,
             });
         }
@@ -122,7 +138,10 @@ fn child_symbol(interner: &Interner, name: &str) -> Symbol {
 /// A handle type receives the invocation's tokens; every other type is parsed
 /// by the language, because that is the only way a value of it can be built
 /// from tokens.
-pub(crate) fn binding(hir: &Hir, surface: &Surface, parameter: TyId) -> Binding {
+pub(crate) fn binding(hir: &Hir, surface: &Surface, parameter: TyId, form: Form) -> Binding {
+    if form == Form::Attribute && is_attribute_input(hir, surface, parameter) {
+        return Binding::Attribute;
+    }
     if is_handle(hir, surface, parameter) {
         return Binding::Stream;
     }
@@ -130,6 +149,14 @@ pub(crate) fn binding(hir: &Hir, surface: &Surface, parameter: TyId) -> Binding 
         surface.parser,
         hir.ty_ctxt().substs(&[parameter]),
     ))
+}
+
+/// Returns whether `ty` is the standard library's attribute input.
+fn is_attribute_input(hir: &Hir, surface: &Surface, ty: TyId) -> bool {
+    let TyKind::Adt { adt, .. } = hir.ty_ctxt().kind(ty) else {
+        return false;
+    };
+    hir.ty_ctxt().adt(adt).def == surface.attribute_input
 }
 
 /// Returns whether `ty` is one of the two token handles.
@@ -174,5 +201,79 @@ pub(crate) fn stream_value(
         adt: declaration.def,
         args,
         fields: vec![(field.def, value)],
+    })
+}
+
+/// Builds the `AttributeInput` an attribute macro's parameter receives.
+///
+/// The fields are the standard library's: the argument stream, the parsed
+/// target node, and the attribute's span handle. The compiler reads the field
+/// declarations instead of assuming an order, so the type can grow without
+/// silently shifting a handle into the wrong field.
+pub(crate) fn attribute_value(
+    hir: &Hir,
+    interner: &Interner,
+    surface: &Surface,
+    ty: TyId,
+    arguments: u64,
+    target: u64,
+    span: u64,
+) -> Option<ConstValue> {
+    let tcx = hir.ty_ctxt();
+    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+        return None;
+    };
+    let declaration = tcx.adt(adt);
+    if declaration.def != surface.attribute_input {
+        return None;
+    }
+    let mut fields = Vec::with_capacity(3);
+    for field in &declaration.fields {
+        let name = field.name?;
+        let spelling = interner.resolve(name);
+        let field_ty = tcx.substitute(field.ty, args);
+        let value = match spelling {
+            "arguments" => stream_value(hir, surface, field_ty, arguments)?,
+            "target" => handle_value(hir, field_ty, target)?,
+            "span" => ConstValue::Int {
+                bits: u128::from(span),
+                ty: field_ty,
+            },
+            _ => return None,
+        };
+        fields.push((field.def, value));
+    }
+    if fields.len() != 3 {
+        return None;
+    }
+    Some(ConstValue::Struct {
+        adt: declaration.def,
+        args,
+        fields,
+    })
+}
+
+/// Builds a one-field handle struct, such as `Node`.
+///
+/// The standard library hides the word inside the struct; the compiler still
+/// has to build the value with the declaration's own field id and type.
+fn handle_value(hir: &Hir, ty: TyId, handle: u64) -> Option<ConstValue> {
+    let tcx = hir.ty_ctxt();
+    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+        return None;
+    };
+    let declaration = tcx.adt(adt);
+    let field = *declaration.fields.first()?;
+    let field_ty = tcx.substitute(field.ty, args);
+    Some(ConstValue::Struct {
+        adt: declaration.def,
+        args,
+        fields: vec![(
+            field.def,
+            ConstValue::Int {
+                bits: u128::from(handle),
+                ty: field_ty,
+            },
+        )],
     })
 }

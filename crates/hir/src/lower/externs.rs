@@ -37,6 +37,11 @@ impl Lowering<'_> {
     pub(super) fn collect_extern_items(&mut self) {
         let items = self.top_level_items();
         for item in items {
+            // An extern block under an attribute macro is replaced, so it is
+            // collected only after the pass decides its final shape.
+            if self.item_awaits_attribute(item) {
+                continue;
+            }
             if !self.collected_externs.insert((item.unit, item.id)) {
                 continue;
             }
