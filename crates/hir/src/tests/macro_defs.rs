@@ -213,6 +213,9 @@ fn a_supermacro_invocation_is_recorded() {
         query_fingerprint: seal_hash::Fingerprint::default(),
         grants: vec!["lex"],
         api: 1,
+        step_limit: 10_000_000,
+        heap_limit: 64 * 1024 * 1024,
+        reads: Vec::new(),
         cost: crate::ExpansionCost {
             steps: 3,
             tokens: 1,

@@ -7,15 +7,12 @@
 
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::cli::build::{Job, Mode, plan_options, select_jobs};
-use crate::cli::{ColorChoice, MacrosAction, MacrosArgs, MessageFormat, Selection};
+use crate::cli::build::{Job, Mode, select_jobs};
+use crate::cli::{ColorChoice, MacrosAction, MacrosArgs, MessageFormat};
 use crate::ui;
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// Prints the report for every selected target.
 pub(crate) fn run(cli: &crate::cli::Cli, root: &std::path::Path, args: &MacrosArgs) -> ExitCode {
@@ -30,7 +27,7 @@ pub(crate) fn run(cli: &crate::cli::Cli, root: &std::path::Path, args: &MacrosAr
     let audit = matches!(args.action, Some(MacrosAction::Audit));
     let mut macros: BTreeMap<(String, String), Value> = BTreeMap::new();
     for job in &jobs {
-        let records = match expand(cli, &project, job, &args.selection) {
+        let records = match expand(cli, &project, job) {
             Ok(records) => records,
             Err(code) => return code,
         };
@@ -56,6 +53,8 @@ pub(crate) fn run(cli: &crate::cli::Cli, root: &std::path::Path, args: &MacrosAr
                 "form": record.get("form").cloned().unwrap_or(Value::Null),
                 "api": record.get("api").cloned().unwrap_or(Value::Null),
                 "grants": record.get("grants").cloned().unwrap_or(Value::Null),
+                "budget": record.get("budget").cloned().unwrap_or(Value::Null),
+                "reads": record.get("reads").cloned().unwrap_or(Value::Null),
                 "definition": record.get("definition").cloned().unwrap_or(Value::Null),
                 "cost": record.get("cost").cloned().unwrap_or(Value::Null),
                 "failed": record.get("failed").cloned().unwrap_or(Value::Bool(false)),
@@ -79,68 +78,59 @@ pub(crate) fn run(cli: &crate::cli::Cli, root: &std::path::Path, args: &MacrosAr
         let name = entry["name"].as_str().unwrap_or_default();
         let form = entry["form"].as_str().unwrap_or_default();
         let api = entry["api"].as_u64().unwrap_or_default();
-        let grants = entry["grants"]
-            .as_array()
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
+        let grants = names(&entry["grants"]);
+        let reads = names(&entry["reads"]);
         if audit {
             let cost = &entry["cost"];
+            let budget = &entry["budget"];
             println!(
-                "{name}\t{form}\tapi={api}\tgrants=[{grants}]\tsteps={}\thost_calls={}\tfailed={}",
+                "{name}\t{form}\tapi={api}\tgrants=[{grants}]\tsteps={}\theap_bytes={}\tspent_steps={}\tspent_host_calls={}\treads=[{reads}]\tfailed={}",
+                budget["steps"].as_u64().unwrap_or_default(),
+                budget["heap_bytes"].as_u64().unwrap_or_default(),
                 cost["steps"].as_u64().unwrap_or_default(),
                 cost["host_calls"].as_u64().unwrap_or_default(),
                 entry["failed"].as_bool().unwrap_or(false),
             );
         } else {
-            println!("{name}\t{form}\tapi={api}\tgrants=[{grants}]");
+            println!("{name}\t{form}\tapi={api}\tgrants=[{grants}]\treads=[{reads}]");
         }
     }
     ExitCode::SUCCESS
 }
 
-/// Expands one target and returns the parsed `expand.v1` document.
+/// Joins a JSON array of names with commas.
+fn names(value: &Value) -> String {
+    value
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+/// Expands one target through the compiler and returns the parsed document.
 fn expand(
     cli: &crate::cli::Cli,
     project: &seal_project::Project,
     job: &Job,
-    selection: &Selection,
 ) -> Result<Value, ExitCode> {
-    let target = project
-        .package(job.package)
-        .target(&job.target)
-        .ok_or_else(|| {
-            ui::error(
-                "E8091",
-                &format!(
-                    "the package `{}` has no target named `{}`",
-                    project.package(job.package).name,
-                    job.target
-                ),
-            )
-        })?;
-    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-    let plan_path = std::env::temp_dir().join(format!(
-        "seal-macros-{}-{sequence}.plan.json",
-        std::process::id()
-    ));
-    let options = plan_options(selection, seal_plan::BuildMode::Check, target);
-    let plan = project
-        .compile_plan(job.package, &job.target, &options)
-        .map_err(|error| ui::error(error.code(), error.message()))?;
-    plan.write(&plan_path)
-        .map_err(|error| ui::error(error.code(), error.message()))?;
+    let executable = std::env::current_exe()
+        .map_err(|error| ui::error("E8091", &format!("cannot find the compiler: {error}")))?;
     let mut arguments = vec![
         "expand".to_owned(),
-        "--plan-file".to_owned(),
-        plan_path.display().to_string(),
         "--json".to_owned(),
+        "--project".to_owned(),
+        project.root.display().to_string(),
+        "--package".to_owned(),
+        project.package(job.package).name.clone(),
     ];
+    if !job.target.is_empty() {
+        arguments.push(job.target.clone());
+    }
     if cli.message_format == MessageFormat::Json {
         arguments.push("--error-format=json".to_owned());
     }
@@ -152,13 +142,10 @@ fn expand(
             ColorChoice::Never => "never",
         }
     ));
-    let executable = std::env::current_exe()
-        .map_err(|error| ui::error("E8091", &format!("cannot find the compiler: {error}")))?;
     let output = Command::new(executable)
         .args(&arguments)
         .output()
         .map_err(|error| ui::error("E8091", &format!("cannot run the compiler: {error}")))?;
-    let _ = std::fs::remove_file(&plan_path);
     if !output.status.success() {
         print!("{}", String::from_utf8_lossy(&output.stderr));
         return Err(ExitCode::from(1));

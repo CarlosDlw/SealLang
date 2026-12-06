@@ -173,6 +173,22 @@ fn the_defaults_are_the_language_constants() {
 }
 
 #[test]
+fn a_fresh_chain_accepts_the_declaration_budget() {
+    let mut budget = ChainBudget::new(BudgetLimits::default());
+    let declared = BudgetLimits {
+        steps: 20_000_000,
+        ..BudgetLimits::default()
+    };
+    assert!(budget.retune(declared));
+    assert_eq!(budget.limits().steps, 20_000_000);
+    budget.charge_step().expect("the first step fits");
+    assert!(
+        !budget.retune(BudgetLimits::default()),
+        "spent work pins the allowance"
+    );
+}
+
+#[test]
 fn every_kind_has_a_name() {
     let kinds = [
         BudgetKind::Steps,

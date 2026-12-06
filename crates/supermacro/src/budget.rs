@@ -72,6 +72,9 @@ impl BudgetLimits {
     /// The default number of steps one chain may execute.
     pub const DEFAULT_STEPS: u64 = 10_000_000;
 
+    /// The ceiling a chain's heap budget may be raised to.
+    pub const CEILING_HEAP_BYTES: u64 = 1024 * 1024 * 1024;
+
     /// The ceiling a chain's step budget may be raised to.
     ///
     /// A macro may lower its own budget; the invocation that builds the chain
@@ -162,6 +165,26 @@ impl ChainBudget {
             expansions: 0,
             refused: None,
         }
+    }
+
+    /// Replaces the bounds before the chain has charged any work.
+    ///
+    /// The declaration that opens a chain sets its allowance; once a step or an
+    /// expansion is charged, changing the limits would make the counters
+    /// ambiguous, so the call is refused.
+    pub fn retune(&mut self, limits: BudgetLimits) -> bool {
+        if self.steps_used() != 0
+            || self.tokens_emitted() != 0
+            || self.host_calls() != 0
+            || self.heap_charged() != 0
+            || self.expansions() != 0
+        {
+            return false;
+        }
+        self.limits = limits;
+        self.steps = StepCounter::new(limits.steps);
+        self.refused = None;
+        true
     }
 
     /// Returns the bounds this budget enforces.

@@ -19,6 +19,8 @@
 use seal_hash::Fingerprint;
 use seal_mir::Body;
 
+use crate::BudgetLimits;
+
 use crate::Capability;
 
 /// The opaque identity of one compiled definition inside its unit.
@@ -187,6 +189,11 @@ pub struct MacroDef {
     pub capabilities: Vec<Capability>,
     /// The API version the definition was written against.
     pub api: u32,
+    /// The limits the declaration asks for.
+    ///
+    /// They are already clamped to the language ceiling when the definition
+    /// compiles; the invoking package may still cap them lower.
+    pub limits: BudgetLimits,
     /// The definition's semantic identity: two compilations with equal
     /// fingerprints produced the same macro.
     pub fingerprint: Fingerprint,

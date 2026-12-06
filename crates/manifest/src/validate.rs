@@ -582,6 +582,22 @@ fn validate(manifest: &Manifest, index: &KeyIndex) -> ManifestResult<()> {
                 seen.push(name);
             }
         }
+        if let Some(max_steps) = policy.max_steps {
+            if max_steps == 0 {
+                return Err(index.fail(
+                    &format!("macro-policy.{package}.max-steps"),
+                    "a macro step cap must be at least one".to_owned(),
+                ));
+            }
+            if max_steps > MACRO_STEP_CEILING {
+                return Err(index.fail(
+                    &format!("macro-policy.{package}.max-steps"),
+                    format!(
+                        "the macro step cap {max_steps} is above the language ceiling {MACRO_STEP_CEILING}"
+                    ),
+                ));
+            }
+        }
         for name in &policy.allow {
             if policy.deny.contains(name) {
                 return Err(index.fail(
@@ -695,6 +711,7 @@ fn validate_feature_request(value: &str, index: &KeyIndex, path: &str) -> Manife
     validate_identifier(value, index, path)
 }
 
+const MACRO_STEP_CEILING: u64 = 100_000_000;
 const KNOWN_MACRO_CAPABILITIES: [&str; 10] = [
     "emit", "query", "source", "config", "env", "expand", "diag", "trace", "target", "budget",
 ];
@@ -1384,6 +1401,21 @@ steps = [
         )
         .unwrap_err();
         assert!(conflict.message().contains("both allowed and denied"));
+
+        let capped = load(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[macro-policy.dep]\nmax-steps = 5000\n",
+        );
+        assert_eq!(capped.manifest.macro_policy["dep"].max_steps, Some(5000));
+        let zero = load_str(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[macro-policy.dep]\nmax-steps = 0\n",
+        )
+        .unwrap_err();
+        assert!(zero.message().contains("at least one"));
+        let above = load_str(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[macro-policy.dep]\nmax-steps = 100000001\n",
+        )
+        .unwrap_err();
+        assert!(above.message().contains("language ceiling"));
     }
 
     #[test]

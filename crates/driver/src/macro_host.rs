@@ -396,13 +396,20 @@ impl<'a> DefinitionHost<'a> {
         }
         let api = request.spec.api.unwrap_or(1);
         let body = bodies.first().cloned()?;
-        let fingerprint = definition_fingerprint(&name, form, mode, &capabilities, api, bodies);
+        let limits = BudgetLimits {
+            steps: request.spec.budget.steps(),
+            heap_bytes: request.spec.budget.heap_bytes(),
+            ..BudgetLimits::default()
+        };
+        let fingerprint =
+            definition_fingerprint(&name, form, mode, &capabilities, api, limits, bodies);
         Some(MacroDef {
             name,
             form,
             mode,
             capabilities,
             api,
+            limits,
             fingerprint,
             body,
         })
@@ -518,6 +525,12 @@ impl MacroHost for DefinitionHost<'_> {
             return None;
         }
         let policy_fingerprint = policy.fingerprint();
+        if budget.limits() == BudgetLimits::default()
+            && budget.steps_used() == 0
+            && budget.expansions() == 0
+        {
+            budget.retune(policy.limits_for(&definition.limits));
+        }
         let mir = bodies.get_or_insert_with(|| {
             let mut mir = seal_mir::Mir::new();
             let mut owners: FxHashSet<DefId> = FxHashSet::default();
@@ -662,6 +675,7 @@ fn definition_fingerprint(
     mode: Mode,
     capabilities: &[Capability],
     api: u32,
+    limits: BudgetLimits,
     bodies: &[seal_mir::Body],
 ) -> Fingerprint {
     let mut hasher = StableHasher::new();
@@ -672,6 +686,8 @@ fn definition_fingerprint(
         hasher.write_str(capability.name());
     }
     hasher.write_u32(api);
+    hasher.write_u64(limits.steps);
+    hasher.write_u64(limits.heap_bytes);
     hasher.write_usize(bodies.len());
     for body in bodies {
         hasher.write_str(&without_spans(&format!("{body:?}")));

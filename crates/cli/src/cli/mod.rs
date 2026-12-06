@@ -524,7 +524,7 @@ pub(crate) struct MacrosArgs {
     pub(crate) action: Option<MacrosAction>,
 
     /// Print one JSON document instead of lines.
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub(crate) json: bool,
 }
 

@@ -6,15 +6,17 @@
 //! manifest declares. The values are read once per invocation and are part of
 //! the expansion's inputs.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use seal_def::DefId;
 use seal_hir::Hir;
 use seal_manifest::{Manifest, PackageManifest};
 use seal_session::Session;
 use seal_span::{FileName, Span};
-use seal_supermacro::{Capability, ConfigValue, Grants};
+use seal_supermacro::{BudgetLimits, Capability, ConfigValue, Grants};
 use seal_symbol::Interner;
 
 /// One invoking package's effective macro policy.
@@ -34,6 +36,10 @@ pub(crate) struct MacroPolicy {
     policy_lines: BTreeMap<Capability, String>,
     /// The macro whose configuration table this invocation reads.
     macro_name: String,
+    /// A lower step cap the invoking package applies to this dependency.
+    max_steps: Option<u64>,
+    /// The declared inputs the invocation has read, without their values.
+    reads: Rc<RefCell<BTreeSet<String>>>,
 }
 
 /// One declared environment name.
@@ -104,6 +110,8 @@ impl MacroPolicy {
             definition_package,
             policy_lines: BTreeMap::new(),
             macro_name: String::new(),
+            max_steps: None,
+            reads: Rc::new(RefCell::new(BTreeSet::new())),
         }
     }
 
@@ -121,6 +129,7 @@ impl MacroPolicy {
         };
         let mut denied = BTreeSet::new();
         let mut policy_lines = BTreeMap::new();
+        let mut max_steps = None;
         // A dependency's macros start from least authority: build-machine reads
         // are denied unless the workspace opts in for that package.
         if !same_package {
@@ -139,6 +148,7 @@ impl MacroPolicy {
                     policy_lines.remove(&capability);
                 }
             }
+            max_steps = policy.max_steps;
             for name in &policy.deny {
                 if let Some(capability) = Capability::from_name(name) {
                     denied.insert(capability);
@@ -157,6 +167,8 @@ impl MacroPolicy {
             definition_package,
             policy_lines,
             macro_name,
+            max_steps,
+            reads: Rc::new(RefCell::new(BTreeSet::new())),
         }
     }
 
@@ -229,6 +241,35 @@ impl MacroPolicy {
         )
     }
 
+    /// Returns the shared read set, so the kernel records into the same one.
+    pub(crate) fn reads_handle(&self) -> Rc<RefCell<BTreeSet<String>>> {
+        Rc::clone(&self.reads)
+    }
+
+    /// Records one declared input the invocation read.
+    pub(crate) fn record_read(&self, descriptor: String) {
+        self.reads.borrow_mut().insert(descriptor);
+    }
+
+    /// Returns the read descriptors, sorted, without values.
+    pub(crate) fn reads(&self) -> Vec<String> {
+        self.reads.borrow().iter().cloned().collect()
+    }
+
+    /// Returns the limits this invocation actually gets.
+    ///
+    /// The declaration is already clamped to the language ceiling. The invoking
+    /// package may lower the step allowance further, and nothing can raise it.
+    pub(crate) fn limits_for(&self, declaration: &BudgetLimits) -> BudgetLimits {
+        let mut limits = *declaration;
+        limits.steps = limits
+            .steps
+            .min(BudgetLimits::CEILING_STEPS)
+            .min(self.max_steps.unwrap_or(u64::MAX));
+        limits.heap_bytes = limits.heap_bytes.min(BudgetLimits::CEILING_HEAP_BYTES);
+        limits
+    }
+
     /// Returns a stable identity for the authority and declared inputs.
     ///
     /// The expansion cache is keyed by this value as well as the call, so a
@@ -238,6 +279,7 @@ impl MacroPolicy {
         let mut hasher = seal_hash::StableHasher::new();
         hasher.write_str(&self.definition_package);
         hasher.write_str(&self.macro_name);
+        hasher.write_u64(self.max_steps.unwrap_or(0));
         hasher.write_length(self.denied.len());
         for capability in &self.denied {
             hasher.write_str(capability.name());
@@ -412,6 +454,7 @@ mod tests {
             MacroPolicyManifest {
                 allow: vec!["source".to_owned()],
                 deny: vec!["config".to_owned()],
+                max_steps: None,
             },
         );
         let policy = MacroPolicy::from_manifest(
@@ -429,6 +472,34 @@ mod tests {
         let (denied, line) = policy.denial(&declared).expect("a denial remains");
         assert!(denied == Capability::Config || denied == Capability::Env);
         assert!(line.contains("macro-policy"));
+    }
+
+    #[test]
+    fn a_policy_step_cap_lowers_the_declared_budget() {
+        let (mut manifest, definition) = manifest("dep", "demo");
+        manifest.macro_policy.insert(
+            definition.clone(),
+            MacroPolicyManifest {
+                allow: Vec::new(),
+                deny: Vec::new(),
+                max_steps: Some(5_000),
+            },
+        );
+        let policy = MacroPolicy::from_manifest(
+            manifest,
+            PathBuf::from("/tmp/demo"),
+            definition,
+            false,
+            "demo".to_owned(),
+        );
+        let declared = BudgetLimits {
+            steps: 20_000_000,
+            heap_bytes: 2 * BudgetLimits::CEILING_HEAP_BYTES,
+            ..BudgetLimits::default()
+        };
+        let limits = policy.limits_for(&declared);
+        assert_eq!(limits.steps, 5_000);
+        assert_eq!(limits.heap_bytes, BudgetLimits::CEILING_HEAP_BYTES);
     }
 
     #[test]

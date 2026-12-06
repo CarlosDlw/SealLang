@@ -670,6 +670,7 @@ impl Queries for TypeHost<'_> {
     }
 
     fn config_get(&mut self, key: &str) -> QueryOutcome {
+        self.policy.record_read(format!("config:{key}"));
         match self.policy.config(key) {
             Some(value) => QueryOutcome::Config(value),
             None => QueryOutcome::Error(QueryError {
@@ -681,6 +682,7 @@ impl Queries for TypeHost<'_> {
     }
 
     fn config_keys(&mut self) -> QueryOutcome {
+        self.policy.record_read("config:*".to_owned());
         QueryOutcome::Config(ConfigValue::List(
             self.policy
                 .config_keys()
@@ -691,6 +693,7 @@ impl Queries for TypeHost<'_> {
     }
 
     fn env_get(&mut self, name: &str) -> QueryOutcome {
+        self.policy.record_read(format!("env:{name}"));
         match self.policy.env(name) {
             Some(value) => QueryOutcome::Text(value),
             None => QueryOutcome::Error(QueryError {
@@ -702,6 +705,7 @@ impl Queries for TypeHost<'_> {
     }
 
     fn source_read(&mut self, path: &str) -> QueryOutcome {
+        self.policy.record_read(format!("source:{path}"));
         let requested = std::path::Path::new(path);
         if requested.is_absolute() {
             return QueryOutcome::Error(QueryError {

@@ -10,7 +10,9 @@
 //! packs of `(kind, index, generation)`, and no operation reads a clock, an
 //! address, or a hash order.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use seal_diagnostics::{DiagCtxt, SilentEmitter};
@@ -219,6 +221,8 @@ pub struct Kernel<'a> {
     target: TargetFacts,
     /// The chain budget left when the module was built.
     remaining: BudgetRemaining,
+    /// The declared inputs this run read, shared with the invocation's policy.
+    reads: Option<Rc<RefCell<BTreeSet<String>>>>,
     /// The context every token a `quote!` literal produces carries.
     ///
     /// The front end allocates one fresh context over the definition's site per
@@ -268,6 +272,7 @@ impl<'a> Kernel<'a> {
             capabilities: grants,
             target: TargetFacts::default(),
             remaining: BudgetRemaining::default(),
+            reads: None,
             quote_context: None,
             source_map,
             interner,
@@ -293,6 +298,19 @@ impl<'a> Kernel<'a> {
     pub fn with_budget(mut self, remaining: BudgetRemaining) -> Self {
         self.remaining = remaining;
         self
+    }
+
+    /// Sets the shared read set the invocation records into.
+    pub fn with_reads(mut self, reads: Rc<RefCell<BTreeSet<String>>>) -> Self {
+        self.reads = Some(reads);
+        self
+    }
+
+    /// Records one declared input the macro read.
+    fn record_read(&self, descriptor: &str) {
+        if let Some(reads) = &self.reads {
+            reads.borrow_mut().insert(descriptor.to_owned());
+        }
     }
 
     /// Sets the context a `quote!` literal's tokens carry.
@@ -1972,17 +1990,42 @@ impl<'a> Kernel<'a> {
                 let outcome = self.queries_mut(spec.name)?.source_read(path);
                 Ok(self.push_query(spec.name, outcome, SyntaxContextId::ROOT, call_span))
             }
-            "target.os" => Ok(HostValue::Text(self.target.os.clone())),
-            "target.arch" => Ok(HostValue::Text(self.target.arch.clone())),
-            "target.triple" => Ok(HostValue::Text(self.target.triple.clone())),
-            "target.pointer_width" => Ok(HostValue::Usize(u64::from(self.target.pointer_width))),
-            "target.endian" => Ok(HostValue::Usize(u64::from(self.target.endian))),
-            "budget.remaining_steps" => Ok(HostValue::UInt(u128::from(self.remaining.steps))),
-            "budget.remaining_heap" => Ok(HostValue::UInt(u128::from(self.remaining.heap_bytes))),
+            "target.os" => {
+                self.record_read("target");
+                Ok(HostValue::Text(self.target.os.clone()))
+            }
+            "target.arch" => {
+                self.record_read("target");
+                Ok(HostValue::Text(self.target.arch.clone()))
+            }
+            "target.triple" => {
+                self.record_read("target");
+                Ok(HostValue::Text(self.target.triple.clone()))
+            }
+            "target.pointer_width" => {
+                self.record_read("target");
+                Ok(HostValue::Usize(u64::from(self.target.pointer_width)))
+            }
+            "target.endian" => {
+                self.record_read("target");
+                Ok(HostValue::Usize(u64::from(self.target.endian)))
+            }
+            "budget.remaining_steps" => {
+                self.record_read("budget");
+                Ok(HostValue::UInt(u128::from(self.remaining.steps)))
+            }
+            "budget.remaining_heap" => {
+                self.record_read("budget");
+                Ok(HostValue::UInt(u128::from(self.remaining.heap_bytes)))
+            }
             "budget.remaining_host_calls" => {
+                self.record_read("budget");
                 Ok(HostValue::UInt(u128::from(self.remaining.host_calls)))
             }
-            "trace.event" => Ok(HostValue::Bool(true)),
+            "trace.event" => {
+                self.record_read("trace");
+                Ok(HostValue::Bool(true))
+            }
             "query.text" => {
                 let state = self.query_state(spec.name, &args[0])?;
                 if state.kind != QUERY_TEXT {

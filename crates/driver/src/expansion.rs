@@ -84,6 +84,13 @@ pub(crate) fn run(
         request.call_span,
         request.owner,
     );
+    let limits = policy.limits_for(&definition.limits);
+    if budget.limits() == seal_supermacro::BudgetLimits::default()
+        && budget.steps_used() == 0
+        && budget.expansions() == 0
+    {
+        budget.retune(limits);
+    }
     let produced = if !check_form(dcx, definition, request.call_span)
         || !check_position(dcx, definition, &request)
     {
@@ -141,6 +148,9 @@ pub(crate) fn run(
         query_fingerprint,
         grants: policy.grants(&definition.capabilities).names(),
         api: definition.api,
+        step_limit: limits.steps,
+        heap_limit: limits.heap_bytes,
+        reads: policy.reads(),
         cost: cost_since(spent, budget),
         diagnostics: dcx
             .error_count()
@@ -302,7 +312,8 @@ fn execute(
     )
     .with_quote_context(request.ctx)
     .with_target(target_facts(session))
-    .with_budget(remaining_budget(budget));
+    .with_budget(remaining_budget(budget))
+    .with_reads(policy.reads_handle());
     let call_span = request.call_span;
     let owner = request.owner;
     let tree = request.tree;

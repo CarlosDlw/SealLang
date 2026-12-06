@@ -17,4 +17,10 @@ pub struct MacroPolicyManifest {
     /// Capabilities denied for this dependency.
     #[serde(default)]
     pub deny: Vec<String>,
+    /// A lower step cap for this dependency's macros.
+    ///
+    /// The cap can only lower the value a macro declares; the language ceiling
+    /// remains the upper bound, and no manifest can raise it.
+    #[serde(default, rename = "max-steps")]
+    pub max_steps: Option<u64>,
 }

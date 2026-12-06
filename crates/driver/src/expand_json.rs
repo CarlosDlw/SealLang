@@ -116,6 +116,11 @@ fn supermacro_json(session: &Session, hir: &Hir, record: &SupermacroExpansion) -
         "arguments": record.arguments.to_string(),
         "output": record.output.to_string(),
         "grants": record.grants,
+        "budget": {
+            "steps": record.step_limit,
+            "heap_bytes": record.heap_limit,
+        },
+        "reads": record.reads,
         "cost": {
             "steps": record.cost.steps,
             "tokens": record.cost.tokens,

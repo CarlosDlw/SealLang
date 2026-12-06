@@ -151,6 +151,12 @@ pub struct SupermacroExpansion {
     pub grants: Vec<&'static str>,
     /// The supermacro API version the definition was written against.
     pub api: u32,
+    /// The effective step limit of the invocation.
+    pub step_limit: u64,
+    /// The effective heap limit of the invocation, in bytes.
+    pub heap_limit: u64,
+    /// The declared inputs the invocation read, without their values.
+    pub reads: Vec<String>,
     /// What the run spent.
     pub cost: ExpansionCost,
     /// How many diagnostics the run reported.
