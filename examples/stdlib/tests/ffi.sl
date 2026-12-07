@@ -1,9 +1,71 @@
 // Coverage for `std::ffi`: CStr construction, scans, views, UTF-8, lossy
 // conversion, and the error vocabulary.
 
+use std::alloc::alloc;
+use std::alloc::dealloc;
+use std::alloc::AllocError;
+use std::alloc::Allocator;
+use std::alloc::Layout;
 use std::alloc::TestAllocator;
 use std::ffi::CStr;
+use std::ffi::CString;
+use std::ffi::CStringError;
 use std::ffi::FromBytesWithNulError;
+use std::ffi::FromVecWithNulError;
+use std::vec::Vec;
+
+extern "c" {
+  func strlen(text: *raw u8) -> usize;
+  func strcmp(left: *raw u8, right: *raw u8) -> c_int;
+  func malloc(size: usize) -> *raw mut u8;
+  func free(pointer: *raw mut u8);
+}
+
+static mut ALLOCATIONS: usize = 0;
+static mut DEALLOCATIONS: usize = 0;
+
+struct CountingAllocator {}
+
+impl Allocator for CountingAllocator {
+  unsafe func allocate(
+    self: *mut CountingAllocator,
+    layout: Layout,
+  ) -> Result<*raw mut u8, AllocError> {
+    let _ = self;
+    match unsafe { alloc(layout) } {
+      Result::Ok(pointer) => {
+        unsafe { ALLOCATIONS += 1; }
+        Result::Ok(pointer)
+      }
+      Result::Err(error) => Result::Err(error),
+    }
+  }
+
+  unsafe func deallocate(
+    self: *mut CountingAllocator,
+    pointer: *raw mut u8,
+    layout: Layout,
+  ) {
+    let _ = self;
+    unsafe { DEALLOCATIONS += 1; }
+    unsafe { dealloc(pointer, layout); }
+  }
+}
+
+func reset_counts() {
+  unsafe {
+    ALLOCATIONS = 0;
+    DEALLOCATIONS = 0;
+  }
+}
+
+func allocation_count() -> usize {
+  unsafe { ALLOCATIONS }
+}
+
+func deallocation_count() -> usize {
+  unsafe { DEALLOCATIONS }
+}
 
 @test func from_ptr_scans_the_terminated_buffer() {
   let mut buffer: [u8; 6] = [104u8, 101u8, 108u8, 108u8, 111u8, 0u8];
@@ -385,4 +447,400 @@ use std::ffi::FromBytesWithNulError;
   assert(second.len() == 2);
   assert(first[0] == 65);
   assert(second[1] == 66);
+}
+
+@test func new_copies_text_and_appends_the_terminator() {
+  let empty = match CString::new("") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the empty string has no interior zero"),
+  };
+  assert(empty.len() == 0);
+  assert(empty.as_bytes_with_nul().len() == 1);
+
+  let ascii = match CString::new("hello") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  assert(ascii.len() == 5);
+  let content = ascii.as_bytes();
+  assert(content[0] == 104);
+  assert(content[4] == 111);
+  let full = ascii.as_bytes_with_nul();
+  assert(full.len() == 6);
+  assert(full[5] == 0);
+
+  // "h" + U+00E9 (C3 A9) + NUL.
+  let multibyte = match CString::new("h\u{e9}") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  assert(multibyte.len() == 3);
+}
+
+@test func new_rejects_an_interior_zero() {
+  match CString::new("ab\u{0}cd") {
+    Result::Ok(_) => panic("an interior zero is not allowed"),
+    Result::Err(error) => {
+      assert(error.position() == 2);
+    }
+  }
+}
+
+@test func from_bytes_copies_arbitrary_bytes() {
+  let mut invalid: [u8; 2] = [255u8, 65u8];
+  let value = match CString::from_bytes(&invalid[..]) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("there is no interior zero"),
+  };
+
+  assert(value.len() == 2);
+  let content = value.as_bytes();
+  assert(content[0] == 255);
+  assert(content[1] == 65);
+  match value.to_str() {
+    Result::Ok(_) => panic("0xFF is not valid UTF-8"),
+    Result::Err(error) => {
+      assert(error.valid_up_to() == 0);
+    }
+  }
+}
+
+@test func try_new_and_try_from_bytes_report_nul_positions() {
+  match CString::try_new("ok") {
+    Result::Ok(value) => assert(value.len() == 2),
+    Result::Err(_) => panic("the text has no interior zero"),
+  }
+
+  match CString::try_new("a\u{0}b") {
+    Result::Ok(_) => panic("an interior zero is not allowed"),
+    Result::Err(error) => match error {
+      CStringError::InteriorNul(nul) => assert(nul.position() == 1),
+      CStringError::Allocation(_) => {
+        panic("the scan runs before the allocation");
+      }
+    },
+  }
+
+  let mut bytes: [u8; 3] = [65u8, 0u8, 66u8];
+  match CString::try_from_bytes(&bytes[..]) {
+    Result::Ok(_) => panic("an interior zero is not allowed"),
+    Result::Err(error) => match error {
+      CStringError::InteriorNul(nul) => assert(nul.position() == 1),
+      CStringError::Allocation(_) => {
+        panic("the scan runs before the allocation");
+      }
+    },
+  }
+}
+
+@test func try_new_in_reports_an_allocation_failure() {
+  match CString::<TestAllocator>::try_new_in(
+    "abc",
+    TestAllocator::failing_after(0),
+  ) {
+    Result::Ok(_) => panic("the allocator must reject the buffer"),
+    Result::Err(error) => match error {
+      CStringError::Allocation(_) => {}
+      CStringError::InteriorNul(_) => panic("the text has no interior zero"),
+    },
+  }
+}
+
+@test func new_in_scans_before_allocating() {
+  reset_counts();
+  match CString::<CountingAllocator>::new_in(
+    "a\u{0}b",
+    CountingAllocator {},
+  ) {
+    Result::Ok(_) => panic("an interior zero is not allowed"),
+    Result::Err(error) => {
+      assert(error.position() == 1);
+    }
+  }
+  assert(allocation_count() == 0);
+  assert(deallocation_count() == 0);
+}
+
+@test func custom_allocator_allocates_and_releases_once() {
+  reset_counts();
+  allocate_and_drop();
+  assert(allocation_count() == 1);
+  assert(deallocation_count() == 1);
+}
+
+func allocate_and_drop() {
+  let value = match CString::<CountingAllocator>::new_in(
+    "abc",
+    CountingAllocator {},
+  ) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the counting allocator succeeds"),
+  };
+  assert(value.len() == 3);
+  assert(allocation_count() == 1);
+}
+
+@test func from_c_str_copies_the_borrowed_content() {
+  let owner = match CString::new("copy") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  let view = owner.as_c_str();
+
+  let copied = match CString::from_c_str(&view) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation cannot fail here"),
+  };
+  assert(copied.len() == 4);
+  let content = copied.as_bytes();
+  assert(content[0] == 99);
+  assert(owner.len() == 4);
+}
+
+@test func from_c_str_in_reports_an_allocation_failure() {
+  let owner = match CString::new("copy") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  let view = owner.as_c_str();
+
+  match CString::<TestAllocator>::from_c_str_in(
+    &view,
+    TestAllocator::failing_after(0),
+  ) {
+    Result::Ok(_) => panic("the allocator must reject the buffer"),
+    Result::Err(_) => {}
+  }
+}
+
+@test func from_vec_with_nul_adopts_a_terminated_buffer() {
+  let mut values = Vec::<u8>::new();
+  values.push(65u8);
+  values.push(66u8);
+  values.push(0u8);
+
+  let value = match CString::from_vec_with_nul(values) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the buffer is terminated"),
+  };
+  assert(value.len() == 2);
+  let content = value.as_bytes();
+  assert(content[0] == 65);
+  assert(content[1] == 66);
+}
+
+@test func from_vec_with_nul_returns_the_buffer_on_errors() {
+  let empty = Vec::<u8>::new();
+  match CString::from_vec_with_nul(empty) {
+    Result::Ok(_) => panic("an empty buffer is not a C string"),
+    Result::Err(error) => match error {
+      FromVecWithNulError::NotNulTerminated(bytes) => {
+        assert(bytes.len() == 0);
+      }
+      FromVecWithNulError::InteriorNul { position, bytes } => {
+        let _ = position;
+        let _ = bytes;
+        panic("expected NotNulTerminated");
+      }
+    },
+  }
+
+  let mut missing = Vec::<u8>::new();
+  missing.push(65u8);
+  missing.push(66u8);
+  match CString::from_vec_with_nul(missing) {
+    Result::Ok(_) => panic("an unterminated buffer is not a C string"),
+    Result::Err(error) => match error {
+      FromVecWithNulError::NotNulTerminated(bytes) => {
+        assert(bytes.len() == 2);
+      }
+      FromVecWithNulError::InteriorNul { position, bytes } => {
+        let _ = position;
+        let _ = bytes;
+        panic("expected NotNulTerminated");
+      }
+    },
+  }
+
+  let mut inner = Vec::<u8>::new();
+  inner.push(65u8);
+  inner.push(0u8);
+  inner.push(0u8);
+  match CString::from_vec_with_nul(inner) {
+    Result::Ok(_) => panic("an interior zero is not allowed"),
+    Result::Err(error) => match error {
+      FromVecWithNulError::InteriorNul { position, bytes } => {
+        assert(position == 1);
+        assert(bytes.len() == 3);
+      }
+      FromVecWithNulError::NotNulTerminated(_) => {
+        panic("expected InteriorNul");
+      }
+    },
+  }
+}
+
+@test func from_vec_with_nul_preserves_capacity() {
+  let mut wide = Vec::<u8>::with_capacity(8usize);
+  wide.push(65u8);
+  wide.push(66u8);
+  wide.push(0u8);
+
+  let value = match CString::from_vec_with_nul(wide) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the buffer is terminated"),
+  };
+  assert(value.len() == 2);
+  let full = value.into_bytes_with_nul();
+  assert(full.len() == 3);
+  assert(full.capacity() == 8);
+}
+
+@test func from_vec_with_nul_unchecked_adopts() {
+  let mut values = Vec::<u8>::new();
+  values.push(65u8);
+  values.push(0u8);
+
+  let value = unsafe { CString::from_vec_with_nul_unchecked(values) };
+  assert(value.len() == 1);
+  let content = value.as_bytes();
+  assert(content[0] == 65);
+}
+
+@test func into_bytes_and_into_bytes_with_nul_split_the_terminator() {
+  let value = match CString::new("split") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  let content = value.into_bytes();
+  assert(content.len() == 5);
+  assert(content[4] == 116);
+
+  let value = match CString::new("split") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  let full = value.into_bytes_with_nul();
+  assert(full.len() == 6);
+  assert(full[5] == 0);
+}
+
+@test func into_string_succeeds_and_recovers_invalid_content() {
+  let valid = match CString::new("seal") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  let text = match valid.into_string() {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text is valid UTF-8"),
+  };
+  assert(text.len() == 4);
+
+  let mut invalid = Vec::<u8>::new();
+  invalid.push(255u8);
+  invalid.push(0u8);
+  let bad = match CString::from_vec_with_nul(invalid) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the buffer is terminated"),
+  };
+  match bad.into_string() {
+    Result::Ok(_) => panic("0xFF is not valid UTF-8"),
+    Result::Err(error) => {
+      assert(error.utf8_error().valid_up_to() == 0);
+      let recovered = error.into_cstring();
+      assert(recovered.len() == 1);
+      let bytes = recovered.as_bytes();
+      assert(bytes[0] == 255);
+      assert(recovered.as_bytes_with_nul().len() == 2);
+    }
+  }
+}
+
+@test func into_raw_round_trips_and_keeps_the_capacity_contract() {
+  let empty = match CString::new("") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the empty string has no interior zero"),
+  };
+  let pointer = empty.into_raw();
+  let rebuilt = unsafe { CString::from_raw(pointer) };
+  assert(rebuilt.len() == 0);
+  assert(rebuilt.as_bytes_with_nul().len() == 1);
+
+  let mut wide = Vec::<u8>::with_capacity(8usize);
+  wide.push(65u8);
+  wide.push(66u8);
+  wide.push(0u8);
+  let owned = match CString::from_vec_with_nul(wide) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the buffer is terminated"),
+  };
+  let raw = owned.into_raw();
+  let rebuilt = unsafe { CString::from_raw(raw) };
+  let mut content = rebuilt.into_bytes();
+  assert(content.len() == 2);
+  content.push(33u8);
+  assert(content.len() == 3);
+  assert(content[2] == 33);
+}
+
+@test func c_functions_read_the_owned_buffer() {
+  let left = match CString::new("hello") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  let right = match CString::new("hello") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+
+  assert(unsafe { strlen(left.as_ptr()) } == 5);
+  assert(unsafe { strlen(right.as_ptr()) } == 5);
+  assert(unsafe { strcmp(left.as_ptr(), right.as_ptr()) } == 0);
+}
+
+@test func c_owned_buffer_is_observed_and_freed_by_c() {
+  let pointer = unsafe { malloc(4usize) };
+  assert(!pointer.is_null());
+  unsafe {
+    pointer.add(0).write(65u8);
+    pointer.add(1).write(66u8);
+    pointer.add(2).write(67u8);
+    pointer.add(3).write(0u8);
+  }
+
+  let view = unsafe { CStr::from_ptr(pointer as *raw u8) };
+  assert(view.len() == 3);
+  let content = view.to_bytes();
+  assert(content[0] == 65);
+  assert(content[2] == 67);
+  assert(unsafe { strlen(pointer as *raw u8) } == 3);
+  unsafe { free(pointer); }
+}
+
+@test func views_keep_the_owner_borrowed() {
+  let owner = match CString::new("borrowed") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+  let view = owner.as_c_str();
+  assert(view.len() == 8);
+
+  let content = owner.as_bytes();
+  assert(content[0] == 98);
+  assert(owner.as_bytes_with_nul().len() == 9);
+}
+
+@test func to_str_rejects_invalid_content() {
+  let mut invalid: [u8; 1] = [255u8];
+  let value = match CString::from_bytes(&invalid[..]) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("there is no interior zero"),
+  };
+
+  match value.to_str() {
+    Result::Ok(_) => panic("0xFF is not valid UTF-8"),
+    Result::Err(error) => {
+      assert(error.valid_up_to() == 0);
+    }
+  }
 }
