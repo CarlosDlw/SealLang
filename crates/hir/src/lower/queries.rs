@@ -23,6 +23,7 @@ use seal_error_codes as codes;
 use seal_lexer::Token;
 use seal_parser::{FragmentKind, FragmentRoot, StopSet, try_parse_fragment};
 use seal_span::{SourceMap, Span};
+use seal_symbol::SyntaxContextId;
 use seal_ty::TraitRef;
 
 use super::Lowering;
@@ -256,6 +257,95 @@ impl TypeQueries for Lowering<'_> {
         resolved
     }
 
+    fn fresh_expansion_context(&mut self, definition: DefId) -> Option<SyntaxContextId> {
+        let site = self.hir.supermacro_site(definition)?;
+        Some(self.expander.hygiene_mut().fresh(site).0)
+    }
+
+    fn expand_declarative(
+        &mut self,
+        definition: DefId,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<Vec<Token>, TypeQueryError> {
+        let Some(macro_def) = self.hir.macro_def(definition).cloned() else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                "the definition is not a declarative macro",
+                span,
+            ));
+        };
+        let trees = seal_expand::build(tokens).map_err(|error| {
+            TypeQueryError::new(TypeQueryKind::Unsupported, error.message(), span)
+        })?;
+        let caller_ctx = tokens
+            .first()
+            .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
+        let parent = self
+            .expansion_traces
+            .last()
+            .copied()
+            .or_else(|| self.item_call_trace(self.current_unit));
+        let mut budget = seal_expand::Budget::new(seal_expand::Limits::LANGUAGE);
+        let expansion = self
+            .expander
+            .expand(
+                &macro_def.definition,
+                &trees,
+                caller_ctx,
+                span,
+                parent,
+                &mut budget,
+            )
+            .map_err(|error| {
+                TypeQueryError::new(TypeQueryKind::Unsupported, error.message(), span)
+            })?;
+        Ok(expansion.tokens)
+    }
+
+    fn resolve_macro(
+        &mut self,
+        module: ModuleId,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<DefId, TypeQueryError> {
+        let path = self.parse_path_query(tokens, span).map_err(|error| {
+            TypeQueryError::new(TypeQueryKind::NotFound, error.message, error.span)
+        })?;
+        let ctx = tokens
+            .first()
+            .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
+
+        let collector = Collector::default();
+        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let previous_query = self.query_dcx.replace(captured);
+        debug_assert!(
+            previous_query.is_none(),
+            "a macro query cannot start while another one runs"
+        );
+        // The lookup runs in the invocation's module, exactly as an attribute's
+        // own resolution does. The pass may be lowering the replacement unit of
+        // the very invocation that asks, so the module cannot be inferred from
+        // the current lowering position.
+        let site = super::ResolveSite {
+            file: self.current_file,
+            module,
+            package: self.current_package,
+            instance: self.current_instance,
+        };
+        let resolved = self.with_resolve_site(site, |this| this.resolve_macro_inner(&path, ctx));
+        self.query_dcx = previous_query;
+
+        let diagnostics = collector.diagnostics();
+        if let Some(diagnostic) = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.level().is_error())
+        {
+            return Err(refusal(diagnostic, span));
+        }
+        resolved
+    }
+
     fn module_items(&mut self, tokens: &[Token], span: Span) -> Result<Vec<DefId>, TypeQueryError> {
         // The item fixed point appends declarations to the module while it
         // runs. A list read then would be a prefix whose contents depend on the
@@ -421,6 +511,83 @@ impl Lowering<'_> {
     /// The question is about identity, so a path with generic arguments is
     /// refused instead of discarding them: the caller wrote a particular
     /// instantiation and the answer would name the declaration behind it.
+    fn resolve_macro_inner(
+        &mut self,
+        path: &PathFragment,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Result<DefId, TypeQueryError> {
+        if path.args.is_some() {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::Unsupported,
+                "a path to a macro takes no generic arguments",
+                path.span,
+            ));
+        }
+        if path.segments.is_empty() && !path.absolute {
+            if let Some(definition) = self.macro_def_lookup(path.root, path.root_span, false, ctx) {
+                return Ok(definition);
+            }
+            if self.query_glob_ambiguous(path.root, ctx) {
+                return Err(TypeQueryError::new(
+                    TypeQueryKind::Ambiguous,
+                    format!(
+                        "more than one glob import provides the macro `{}`; qualify the path",
+                        self.interner.resolve(path.root)
+                    ),
+                    path.root_span,
+                ));
+            }
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                format!(
+                    "`{}` does not name a macro visible here",
+                    self.interner.resolve(path.root)
+                ),
+                path.root_span,
+            ));
+        }
+
+        let Some((module, Some(last))) =
+            self.resolve_module_path(path.root, path.root_span, &path.segments, ctx)
+        else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                "the path does not name a module",
+                path.span,
+            ));
+        };
+        let Some(definition) = self.lookup_module_macro(module, last.name) else {
+            return Err(TypeQueryError::new(
+                TypeQueryKind::NotFound,
+                format!(
+                    "the module does not declare the macro `{}`",
+                    self.interner.resolve(last.name)
+                ),
+                last.name_span,
+            ));
+        };
+        Ok(definition)
+    }
+
+    /// Returns the macro `name` names in `module`, own scope first, then its
+    /// exports.
+    fn lookup_module_macro(&self, module: ModuleId, name: seal_symbol::Symbol) -> Option<DefId> {
+        if let Some(scope) = self.hir.module_scope(module)
+            && let Some(def) = scope.get(Namespace::Macro, name)
+        {
+            return Some(def);
+        }
+        let export = self.hir.module_export(module, name)?;
+        match export.target {
+            crate::module::ExportTarget::Item {
+                module,
+                name,
+                namespace,
+            } => self.hir.module_scope(module)?.get(namespace, name),
+            _ => None,
+        }
+    }
+
     fn resolve_definition_inner(
         &mut self,
         path: &PathFragment,

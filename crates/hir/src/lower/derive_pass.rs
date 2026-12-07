@@ -151,6 +151,7 @@ impl Lowering<'_> {
         };
         let target = self.attribute_target(item.id, ast);
         let caller_ctx = self.files[item.unit].ctx;
+        let module = self.files[item.unit].module;
         for (definition, path) in &derives {
             let Some(segment) = path.segments.last() else {
                 continue;
@@ -162,9 +163,13 @@ impl Lowering<'_> {
                 name: segment.name_span,
                 helpers: helpers.clone(),
             };
-            let Some(expansion) =
-                self.expand_supermacro_item(*definition, None, Some(invocation), caller_ctx)
-            else {
+            let Some(expansion) = self.expand_supermacro_item(
+                *definition,
+                None,
+                Some(invocation),
+                caller_ctx,
+                module,
+            ) else {
                 continue;
             };
             self.expansion_stack.pop();

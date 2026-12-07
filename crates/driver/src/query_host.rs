@@ -10,6 +10,7 @@
 //! trait relation is the type checker's proof engine, so a macro's answer cannot
 //! disagree with what the compiler computes for the same type at the same place.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -30,7 +31,12 @@ use seal_typeck::TraitProof;
 /// The front end behind one invocation's semantic questions.
 pub(crate) struct TypeHost<'a> {
     /// The live pass, driving the invocation's expansion.
-    queries: &'a mut dyn TypeQueries,
+    ///
+    /// The pass is shared rather than borrowed because a programmatic expansion
+    /// runs a second invocation inside the first, and the nested body asks the
+    /// same pass. Only one question at a time borrows it: a query cannot start
+    /// an expansion, so the cell is never held across a nested run.
+    pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
     /// The tree the pass is building, shared rather than borrowed.
     hir: Rc<Hir>,
     /// The sources the definitions were written in, for documentation text.
@@ -50,7 +56,7 @@ pub(crate) struct TypeHost<'a> {
 impl<'a> TypeHost<'a> {
     /// Builds the provider for one invocation.
     pub(crate) fn new(
-        queries: &'a mut dyn TypeQueries,
+        pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
         hir: Rc<Hir>,
         source_map: &'a SourceMap,
         owner: Option<DefId>,
@@ -59,7 +65,7 @@ impl<'a> TypeHost<'a> {
         policy: &'a crate::macro_policy::MacroPolicy,
     ) -> Self {
         Self {
-            queries,
+            pass,
             hir,
             source_map,
             owner,
@@ -224,7 +230,7 @@ impl<'a> TypeHost<'a> {
 
 impl Queries for TypeHost<'_> {
     fn resolve_type(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
-        match self.queries.resolve_type(tokens, span) {
+        match self.pass.borrow_mut().resolve_type(tokens, span) {
             Ok(ty) => QueryOutcome::Type(u64::from(ty.index())),
             Err(error) => QueryOutcome::Error(Self::refusal(error)),
         }
@@ -431,7 +437,7 @@ impl Queries for TypeHost<'_> {
         if matches!(self.hir.ty_ctxt().kind(ty), TyKind::Error) {
             return Self::failure(TypeQueryKind::NotFound, "the type produced an error");
         }
-        let goal = match self.queries.resolve_trait(ty, tokens, span) {
+        let goal = match self.pass.borrow_mut().resolve_trait(ty, tokens, span) {
             Ok(goal) => goal,
             Err(error) => return QueryOutcome::Error(Self::refusal(error)),
         };
@@ -460,7 +466,11 @@ impl Queries for TypeHost<'_> {
     }
 
     fn impls_of(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
-        let trait_def = match self.queries.resolve_trait_definition(tokens, span) {
+        let trait_def = match self
+            .pass
+            .borrow_mut()
+            .resolve_trait_definition(tokens, span)
+        {
             Ok(trait_def) => trait_def,
             Err(error) => return QueryOutcome::Error(Self::refusal(error)),
         };
@@ -530,7 +540,7 @@ impl Queries for TypeHost<'_> {
     }
 
     fn resolve_definition(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
-        match self.queries.resolve_definition(tokens, span) {
+        match self.pass.borrow_mut().resolve_definition(tokens, span) {
             Ok(def) => QueryOutcome::Def(u64::from(def.index())),
             Err(error) => QueryOutcome::Error(Self::refusal(error)),
         }
@@ -632,7 +642,7 @@ impl Queries for TypeHost<'_> {
             Ok(def) => def,
             Err(error) => return QueryOutcome::Error(error),
         };
-        match self.queries.const_value(def) {
+        match self.pass.borrow_mut().const_value(def) {
             Ok(HirConstValue::Unit) => QueryOutcome::Const(seal_supermacro::ConstValue::Unit),
             Ok(HirConstValue::Bool(value)) => {
                 QueryOutcome::Const(seal_supermacro::ConstValue::Bool(value))
@@ -663,7 +673,7 @@ impl Queries for TypeHost<'_> {
     }
 
     fn expression_type(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
-        match self.queries.expression_type(tokens, span) {
+        match self.pass.borrow_mut().expression_type(tokens, span) {
             Ok(ty) => QueryOutcome::Type(u64::from(ty.index())),
             Err(error) => QueryOutcome::Error(Self::refusal(error)),
         }
@@ -744,7 +754,7 @@ impl Queries for TypeHost<'_> {
     }
 
     fn module_items(&mut self, tokens: &[Token], span: Span) -> QueryOutcome {
-        match self.queries.module_items(tokens, span) {
+        match self.pass.borrow_mut().module_items(tokens, span) {
             Ok(items) => QueryOutcome::DefList(
                 items
                     .into_iter()

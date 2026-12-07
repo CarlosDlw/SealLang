@@ -915,3 +915,110 @@ public func helper_arguments(attribute: usize) -> usize;
 /// Returns a span handle covering one helper attribute.
 @host("attribute.span")
 public func helper_span(attribute: usize) -> usize;
+
+/// Resolves a macro path at the call site.
+///
+/// The result is an outcome handle: kind `0` resolved the name, `1` found
+/// nothing, and `2` found more than one macro.
+@host("expand.resolve")
+public func expand_resolve(tokens: usize, span: usize) -> usize;
+
+/// Returns the facts of one resolved macro.
+@host("expand.info")
+public func expand_info(reference: usize) -> usize;
+
+/// Returns which engine runs a resolved macro: `0` declarative, `1` body.
+@host("expand.info_engine")
+public func expand_info_engine(info: usize) -> usize;
+
+/// Returns a resolved macro's declared name.
+@host("expand.info_name")
+public func expand_info_name(info: usize) -> *str;
+
+/// Returns a resolved macro's form: `0` bang, `1` attribute, `2` derive.
+@host("expand.info_form")
+public func expand_info_form(info: usize) -> usize;
+
+/// Returns a resolved macro's mode: `0` `Expr`, `1` `Item`, `2` `Stmt`,
+/// `3` `Ty`, `4` `Pat`, `5` `Items`.
+@host("expand.info_mode")
+public func expand_info_mode(info: usize) -> usize;
+
+/// Returns a resolved macro's API version.
+@host("expand.info_api")
+public func expand_info_api(info: usize) -> usize;
+
+/// Returns a resolved macro's declared step allowance.
+@host("expand.info_steps")
+public func expand_info_steps(info: usize) -> u128;
+
+/// Returns a resolved macro's declared heap allowance.
+@host("expand.info_heap")
+public func expand_info_heap(info: usize) -> u128;
+
+/// Returns a span handle over a resolved macro's declared name.
+@host("expand.info_span")
+public func expand_info_span(info: usize) -> usize;
+
+/// Returns how many helper attributes a resolved macro claims.
+@host("expand.info_helper_len")
+public func expand_info_helper_len(info: usize) -> usize;
+
+/// Returns one helper attribute a resolved macro claims.
+@host("expand.info_helper_at")
+public func expand_info_helper_at(info: usize, index: usize) -> *str;
+
+/// Returns how many capabilities a resolved macro declares.
+@host("expand.info_capability_len")
+public func expand_info_capability_len(info: usize) -> usize;
+
+/// Returns one capability a resolved macro declares.
+@host("expand.info_capability_at")
+public func expand_info_capability_at(info: usize, index: usize) -> *str;
+
+/// Runs a resolved macro.
+///
+/// The attachment is the declaration an attribute or derive callee reads; it
+/// is empty for a bang callee. The result is an outcome handle.
+@host("expand.run")
+public func expand_run(
+  reference: usize,
+  arguments: usize,
+  attachment: usize,
+  has_attachment: bool,
+) -> usize;
+
+/// Returns one expansion outcome's variant.
+///
+/// `0` produced tokens, `1` found no macro, `2` found several, `3` got the
+/// wrong form, `4` was denied, `5` cycled, `6` failed, and `7` reached a limit.
+@host("expand.outcome_kind")
+public func expand_outcome_kind(outcome: usize) -> usize;
+
+/// Returns the callee a successful expansion ran.
+@host("expand.outcome_ref")
+public func expand_outcome_ref(outcome: usize) -> usize;
+
+/// Returns the tokens a successful expansion produced.
+@host("expand.outcome_tokens")
+public func expand_outcome_tokens(outcome: usize) -> usize;
+
+/// Returns the form a mismatched expansion expected.
+@host("expand.outcome_form")
+public func expand_outcome_form(outcome: usize) -> usize;
+
+/// Returns a refusal's message.
+@host("expand.outcome_message")
+public func expand_outcome_message(outcome: usize) -> *str;
+
+/// Returns the diagnostics a failed expansion reported.
+@host("expand.outcome_diagnostics")
+public func expand_outcome_diagnostics(outcome: usize) -> usize;
+
+/// Returns how many diagnostics one failure reported.
+@host("expand.diag_len")
+public func expand_diag_len(list: usize) -> usize;
+
+/// Returns one diagnostic of a failure.
+@host("expand.diag_at")
+public func expand_diag_at(list: usize, index: usize) -> usize;

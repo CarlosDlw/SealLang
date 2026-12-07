@@ -757,6 +757,80 @@ generated span even though the generated tokens live in a synthetic file, and
 This provenance is a property of the run that produced the unit, so it survives
 the fixed point and does not depend on the declaration being reparsed.
 
+### 8.4. Expanding another macro
+
+A body can run a macro the caller can see. This is how one form forwards to
+another: an attribute that selects a derive, a wrapper that delegates to
+whichever macro its argument names.
+
+```seal
+@supermacro
+func twice(input: Invocation) -> Outcome<Expr> {
+  let path = Path::of(input.tokens(), input.tokens().at(0).span());
+  let target = match resolve_macro(path) {
+    Result::Ok(target) => target,
+    Result::Err(error) => return failed(error.message()),
+  };
+  let attempt: Result<Expansion<Expr>, ExpandError> = expand(
+    target,
+    quote_text("21"),
+    Option::None,
+  );
+  match attempt {
+    Result::Ok(produced) => ok(produced),
+    Result::Err(error) => failed(error.message()),
+  }
+}
+```
+
+`resolve_macro(Path)` resolves the path's final segment in the **invoking
+module's** scope, the same scope a call written there would use, and returns a
+`MacroRef` or a `QueryError` (`kind` `3` is an ambiguous glob import, `2` is
+nothing found). A macro body's own private names are not visible to the caller,
+so they are not searched.
+
+`macro_info(MacroRef)` describes the declaration without running it: `engine`
+(`Declarative` or `Supermacro`), `name`, `form`, `mode`, `api`,
+`budget_steps`, `budget_heap`, `span`, and the declared `capability` and
+`helper` lists. A wrapper uses the facts to choose a strategy; reading them
+costs no execution.
+
+`expand<M>(MacroRef, TokenStream, Option<Decl>)` runs the macro and returns
+`Expansion<M>`. The tokens are parsed in `M` at the splice site, so a mode that
+does not fit is reported there by the caller's own contract. The attachment is
+the declaration an attribute or derive callee reads; a bang callee takes
+`Option::None`.
+
+The nested run is the same invocation chain: its steps count against the same
+budget, its depth adds to the same limit, and its frames join the same cycle
+stack. A cycle is a definition reached again with the same input (`E2315`); a
+chain that outgrows its depth or expansion count is `E2326`. Both are reported
+at the call, and both also come back as `ExpandError::Limit` or
+`ExpandError::Cycle`, because the chain cannot continue past them.
+
+`expand` needs the always-on `expand` capability. The callee runs with its own
+declared capabilities and the invoking package's policy; a capability the
+policy denies is `E2350`.
+
+Every other failure is a value the body decides what to do with:
+
+| Failure | Meaning |
+|---------|---------|
+| `NotFound` | The path names no macro in the invoking scope. |
+| `Ambiguous` | A glob import makes the name name more than one macro. |
+| `WrongForm(Form)` | An attachment was passed to a bang callee, or omitted for an item callee (`E2316`). |
+| `Denied(*str)` | The package policy denies a capability the callee needs (`E2350`). |
+| `Cycle(*str)` | The chain re-entered a definition with the same input (`E2315`). |
+| `Failed(DiagnosticList)` | The callee failed; `len` and `at` expose its diagnostics, ready to `emit`. |
+| `Limit(*str)` | The chain would exceed a limit (`E2326`). |
+
+Only a definition the compiler has already compiled can be run from a body. A
+group compiles a derive before it runs, and a call compiles a bang macro at its
+first invocation, so any macro the program already uses is reachable; a
+definition that nothing has compiled yet is `NotFound`. The front end cannot
+start a compilation while a body is running, so this is a property of the host
+protocol, not a cache detail.
+
 ## 9. `@host`
 
 `@host("namespace.op")` declares a host operation: a typed function whose

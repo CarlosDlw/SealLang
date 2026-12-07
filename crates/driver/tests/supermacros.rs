@@ -13,6 +13,8 @@
 mod attribute;
 #[path = "supermacros/derive.rs"]
 mod derive;
+#[path = "supermacros/expand.rs"]
+mod expand;
 #[path = "supermacros/fixed_point.rs"]
 mod fixed_point;
 #[path = "supermacros/helpers.rs"]

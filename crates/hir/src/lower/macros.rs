@@ -15,6 +15,7 @@ use std::rc::Rc;
 use seal_ast::{MacroCall, MacroKind, MacroPath, TokenTree};
 use seal_def::DefId;
 
+use crate::ModuleId;
 use crate::module::Namespace;
 use seal_error_codes::ErrorCode;
 use seal_parser::{
@@ -604,6 +605,7 @@ impl<'a> Lowering<'a> {
         attribute: Option<crate::AttributeInvocation>,
         derive: Option<crate::DeriveInvocation>,
         caller_ctx: SyntaxContextId,
+        module: ModuleId,
     ) -> Option<ExpandedFragment> {
         let name = attribute
             .as_ref()
@@ -635,7 +637,6 @@ impl<'a> Lowering<'a> {
             .iter()
             .map(|(definition, _)| *definition)
             .collect();
-        let module = self.current_module;
         let caller_owner = self.function;
         let host = self.host.take()?;
         let request = crate::ExpansionRequest {

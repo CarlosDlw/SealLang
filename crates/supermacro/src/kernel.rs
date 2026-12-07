@@ -27,8 +27,10 @@ use seal_syntax::{NodeId, NodeKind, Tree};
 use crate::builder::BuilderState;
 use crate::capability::Grants;
 use crate::cursor::CursorState;
+use crate::def::Form;
 use crate::diagnostic::{Applicability, DiagnosticState, Severity};
 use crate::error::HostError;
+use crate::expand::{ExpandFailure, Expansions, MacroFacts, ResolveOutcome};
 use crate::handle::{Handle, HandleKind, HandleTable};
 use crate::op::{ArgKind, OpSpec, OpTable};
 use crate::origin::Origin;
@@ -190,6 +192,26 @@ pub struct HelperAttribute {
     pub span: Span,
 }
 
+/// The answer to one programmatic expansion.
+///
+/// One state carries every outcome so the boundary has a single handle kind:
+/// the macro reads which variant it got, and only the fields of that variant
+/// are set.
+#[derive(Clone, Debug)]
+struct ExpandOutcomeState {
+    kind: u64,
+    /// The callee, for a successful run.
+    reference: Option<Handle>,
+    /// The tokens the callee produced, for a successful run.
+    tokens: Option<Handle>,
+    /// The callee's form, for a form mismatch.
+    form: Option<Form>,
+    /// The refusal or failure message.
+    message: String,
+    /// The diagnostics the callee reported, for a failed run.
+    diagnostics: Option<Handle>,
+}
+
 /// The helpers one derive group claimed, by position.
 pub struct HelperGroup {
     /// Helpers written on the target itself.
@@ -242,6 +264,14 @@ pub struct Kernel<'a> {
     helper_lists: HandleTable<Vec<Handle>>,
     /// One helper attribute the group claimed.
     helper_attributes: HandleTable<HelperAttributeState>,
+    /// The macros programmatic expansions resolved.
+    macro_refs: HandleTable<u64>,
+    /// The facts of those macros.
+    macro_infos: HandleTable<MacroFacts>,
+    /// The answers to programmatic expansions.
+    expand_outcomes: HandleTable<ExpandOutcomeState>,
+    /// The diagnostics one callee reported.
+    diagnostic_lists: HandleTable<Vec<Handle>>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -286,6 +316,11 @@ pub struct Kernel<'a> {
     /// It is absent in a kernel built without one, and every type operation
     /// refuses instead of inventing an empty answer.
     provider: Option<Box<dyn Queries + 'a>>,
+    /// The compiler behind programmatic expansion.
+    ///
+    /// It is absent in a kernel built outside an invocation, and every
+    /// expansion operation refuses instead of resolving nothing.
+    expansions: Option<Box<dyn Expansions + 'a>>,
     diagnostics: DiagCtxt,
     stats: KernelStats,
     synthetic: u32,
@@ -317,6 +352,10 @@ impl<'a> Kernel<'a> {
             helper_groups: HandleTable::new(HandleKind::HelperGroup),
             helper_lists: HandleTable::new(HandleKind::HelperList),
             helper_attributes: HandleTable::new(HandleKind::HelperAttribute),
+            macro_refs: HandleTable::new(HandleKind::MacroRef),
+            macro_infos: HandleTable::new(HandleKind::MacroInfo),
+            expand_outcomes: HandleTable::new(HandleKind::ExpandOutcome),
+            diagnostic_lists: HandleTable::new(HandleKind::DiagnosticList),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -329,6 +368,7 @@ impl<'a> Kernel<'a> {
             source_map,
             interner,
             provider: None,
+            expansions: None,
             diagnostics,
             stats: KernelStats::default(),
             synthetic: 0,
@@ -386,6 +426,16 @@ impl<'a> Kernel<'a> {
         self
     }
 
+    /// Sets the compiler that answers programmatic expansion.
+    ///
+    /// The driver installs one per invocation over the same runtime the
+    /// enclosing macro runs with, so a nested run shares the chain budget and
+    /// the cycle stack.
+    pub fn with_expansions(mut self, expansions: Box<dyn Expansions + 'a>) -> Self {
+        self.expansions = Some(expansions);
+        self
+    }
+
     /// Returns what this kernel did.
     pub fn stats(&self) -> KernelStats {
         self.stats
@@ -410,6 +460,10 @@ impl<'a> Kernel<'a> {
         self.consts.clear();
         self.configs.clear();
         self.reported.clear();
+        self.macro_refs.clear();
+        self.macro_infos.clear();
+        self.expand_outcomes.clear();
+        self.diagnostic_lists.clear();
         self.emitted.clear();
         self.origins.clear();
         self.comments.clear();
@@ -2154,6 +2208,204 @@ impl<'a> Kernel<'a> {
                 let outcome = self.queries_mut(spec.name)?.config_keys();
                 Ok(self.push_query(spec.name, outcome, SyntaxContextId::ROOT, call_span))
             }
+            "expand.resolve" => {
+                let Some(tokens) = self.stream_tokens(args[0].clone()) else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a value that is not a live stream",
+                    });
+                };
+                let span = self.required_span(spec.name, &args[1])?;
+                let tokens: Vec<seal_lexer::Token> =
+                    tokens.into_iter().map(|(token, _origin)| token).collect();
+                let outcome = self.expansions_mut(spec.name)?.resolve(&tokens, span);
+                let state = match outcome {
+                    ResolveOutcome::Resolved(reference) => ExpandOutcomeState {
+                        kind: 0,
+                        reference: Some(self.macro_refs.insert(reference)),
+                        tokens: None,
+                        form: None,
+                        message: String::new(),
+                        diagnostics: None,
+                    },
+                    ResolveOutcome::NotFound(message) => ExpandOutcomeState {
+                        kind: 1,
+                        reference: None,
+                        tokens: None,
+                        form: None,
+                        message,
+                        diagnostics: None,
+                    },
+                    ResolveOutcome::Ambiguous(message) => ExpandOutcomeState {
+                        kind: 2,
+                        reference: None,
+                        tokens: None,
+                        form: None,
+                        message,
+                        diagnostics: None,
+                    },
+                };
+                Ok(self.push_expand_outcome(state))
+            }
+            "expand.info" => {
+                let reference = self.macro_reference(spec.name, &args[0])?;
+                let facts =
+                    self.expansions_mut(spec.name)?
+                        .info(reference)
+                        .ok_or(HostError::Invalid {
+                            op: spec.name,
+                            detail: "a reference the compiler did not produce",
+                        })?;
+                Ok(HostValue::Usize(self.macro_infos.insert(facts).to_word()))
+            }
+            "expand.run" => {
+                let reference = self.macro_reference(spec.name, &args[0])?;
+                let arguments = self.tokens_of(spec.name, &args[1])?;
+                let attachment = self.tokens_of(spec.name, &args[2])?;
+                let has_attachment = matches!(&args[3], HostValue::Bool(true));
+                let attachment = has_attachment.then_some(attachment.as_slice());
+                let run = self
+                    .expansions_mut(spec.name)?
+                    .expand(reference, &arguments, attachment);
+                let outcome = match run {
+                    Ok(run) => {
+                        let handle = self
+                            .push_stream(run.tokens.into_iter().map(HostToken::plain).collect());
+                        let tokens = Handle::from_word(handle.as_usize().unwrap_or_default());
+                        let diagnostics = if run.diagnostics.is_empty() {
+                            None
+                        } else {
+                            let handles = run
+                                .diagnostics
+                                .into_iter()
+                                .map(|diagnostic| self.reported.insert(diagnostic))
+                                .collect();
+                            Some(self.diagnostic_lists.insert(handles))
+                        };
+                        let reference = self.macro_refs.insert(reference);
+                        self.push_expand_outcome(ExpandOutcomeState {
+                            kind: 0,
+                            reference: Some(reference),
+                            tokens,
+                            form: None,
+                            message: String::new(),
+                            diagnostics,
+                        })
+                    }
+                    Err(failure) => self.failed_outcome(failure),
+                };
+                Ok(outcome)
+            }
+            "expand.outcome_kind" => {
+                let state = self.expand_outcome(spec.name, &args[0])?;
+                Ok(HostValue::Usize(state.kind))
+            }
+            "expand.outcome_ref" => {
+                let state = self.expand_outcome(spec.name, &args[0])?;
+                Ok(HostValue::Usize(
+                    state.reference.map(|handle| handle.to_word()).unwrap_or(0),
+                ))
+            }
+            "expand.outcome_tokens" => {
+                let state = self.expand_outcome(spec.name, &args[0])?;
+                Ok(HostValue::Usize(
+                    state.tokens.map(|handle| handle.to_word()).unwrap_or(0),
+                ))
+            }
+            "expand.outcome_form" => {
+                let state = self.expand_outcome(spec.name, &args[0])?;
+                Ok(HostValue::Usize(
+                    state.form.map(|form| form.tag()).unwrap_or(0),
+                ))
+            }
+            "expand.outcome_message" => {
+                let state = self.expand_outcome(spec.name, &args[0])?;
+                Ok(HostValue::Text(state.message.clone()))
+            }
+            "expand.outcome_diagnostics" => {
+                let state = self.expand_outcome(spec.name, &args[0])?;
+                Ok(HostValue::Usize(
+                    state
+                        .diagnostics
+                        .map(|handle| handle.to_word())
+                        .unwrap_or(0),
+                ))
+            }
+            "expand.diag_len" => {
+                let list = self.diagnostic_list(spec.name, &args[0])?;
+                Ok(HostValue::Usize(list.len() as u64))
+            }
+            "expand.diag_at" => {
+                let list = self.diagnostic_list(spec.name, &args[0])?;
+                let index = self.integer(spec.name, &args[1])?;
+                Ok(HostValue::Usize(
+                    list.get(index as usize)
+                        .map(|handle| handle.to_word())
+                        .unwrap_or(0),
+                ))
+            }
+            "expand.info_engine" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::Usize(facts.engine.tag()))
+            }
+            "expand.info_name" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::Text(facts.name.clone()))
+            }
+            "expand.info_form" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::Usize(facts.form.tag()))
+            }
+            "expand.info_mode" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::Usize(facts.mode.tag()))
+            }
+            "expand.info_api" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::Usize(facts.api as u64))
+            }
+            "expand.info_steps" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::UInt(facts.budget_steps as u128))
+            }
+            "expand.info_heap" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::UInt(facts.budget_heap as u128))
+            }
+            "expand.info_span" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(self.push_span(facts.span))
+            }
+            "expand.info_helper_len" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::Usize(facts.helpers.len() as u64))
+            }
+            "expand.info_helper_at" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                let index = self.integer(spec.name, &args[1])?;
+                Ok(HostValue::Text(
+                    facts
+                        .helpers
+                        .get(index as usize)
+                        .cloned()
+                        .unwrap_or_default(),
+                ))
+            }
+            "expand.info_capability_len" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                Ok(HostValue::Usize(facts.capabilities.len() as u64))
+            }
+            "expand.info_capability_at" => {
+                let facts = self.macro_info(spec.name, &args[0])?;
+                let index = self.integer(spec.name, &args[1])?;
+                Ok(HostValue::Text(
+                    facts
+                        .capabilities
+                        .get(index as usize)
+                        .cloned()
+                        .unwrap_or_default(),
+                ))
+            }
             "env.get" => {
                 let name = args[0].as_text().ok_or(HostError::Invalid {
                     op: spec.name,
@@ -2814,6 +3066,128 @@ impl<'a> Kernel<'a> {
                 detail: "a build without type queries",
             }),
         }
+    }
+
+    /// Returns the compiler behind programmatic expansion.
+    fn expansions_mut(
+        &mut self,
+        op: &'static str,
+    ) -> Result<&mut (dyn Expansions + 'a), HostError> {
+        match self.expansions.as_mut() {
+            Some(expansions) => Ok(expansions.as_mut()),
+            None => Err(HostError::Invalid {
+                op,
+                detail: "a build without programmatic expansion",
+            }),
+        }
+    }
+
+    /// Stores one expansion outcome and returns its handle word.
+    fn push_expand_outcome(&mut self, state: ExpandOutcomeState) -> HostValue {
+        HostValue::Usize(self.expand_outcomes.insert(state).to_word())
+    }
+
+    /// Builds a failed expansion outcome from one failure.
+    fn failed_outcome(&mut self, failure: ExpandFailure) -> HostValue {
+        let mut state = ExpandOutcomeState {
+            kind: 0,
+            reference: None,
+            tokens: None,
+            form: None,
+            message: String::new(),
+            diagnostics: None,
+        };
+        match failure {
+            ExpandFailure::NotFound => state.kind = 1,
+            ExpandFailure::Ambiguous => state.kind = 2,
+            ExpandFailure::WrongForm(form) => {
+                state.kind = 3;
+                state.form = Some(form);
+            }
+            ExpandFailure::Denied(message) => {
+                state.kind = 4;
+                state.message = message;
+            }
+            ExpandFailure::Cycle(message) => {
+                state.kind = 5;
+                state.message = message;
+            }
+            ExpandFailure::Failed(diagnostics) => {
+                state.kind = 6;
+                let handles: Vec<Handle> = diagnostics
+                    .into_iter()
+                    .map(|diagnostic| self.reported.insert(diagnostic))
+                    .collect();
+                state.diagnostics = Some(self.diagnostic_lists.insert(handles));
+            }
+            ExpandFailure::Limit(message) => {
+                state.kind = 7;
+                state.message = message;
+            }
+        }
+        self.push_expand_outcome(state)
+    }
+
+    /// Resolves a required span argument.
+    fn required_span(&self, op: &'static str, value: &HostValue) -> Result<Span, HostError> {
+        self.span_of(value.clone()).ok_or(HostError::Invalid {
+            op,
+            detail: "a value that is not a live span",
+        })
+    }
+
+    /// Resolves a stream argument to the tokens it holds.
+    ///
+    /// A stream is flat at the boundary, so the sequence is exactly the tokens
+    /// the macro passed, with the contexts the callee will see.
+    fn tokens_of(&self, op: &'static str, value: &HostValue) -> Result<Vec<Token>, HostError> {
+        self.stream_tokens(value.clone())
+            .map(|tokens| tokens.into_iter().map(|(token, _origin)| token).collect())
+            .ok_or(HostError::Invalid {
+                op,
+                detail: "a value that is not a live stream",
+            })
+    }
+
+    /// Returns the reference a live `MacroRef` handle names.
+    fn macro_reference(&self, op: &'static str, value: &HostValue) -> Result<u64, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::MacroRef)?;
+        self.macro_refs
+            .get(handle)
+            .copied()
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a live `MacroInfo` argument.
+    fn macro_info(&self, op: &'static str, value: &HostValue) -> Result<&MacroFacts, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::MacroInfo)?;
+        self.macro_infos
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a live `ExpandOutcome` argument.
+    fn expand_outcome(
+        &self,
+        op: &'static str,
+        value: &HostValue,
+    ) -> Result<&ExpandOutcomeState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::ExpandOutcome)?;
+        self.expand_outcomes
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Resolves a live `DiagnosticList` argument.
+    fn diagnostic_list(
+        &self,
+        op: &'static str,
+        value: &HostValue,
+    ) -> Result<&Vec<Handle>, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::DiagnosticList)?;
+        self.diagnostic_lists
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
     }
 
     /// Folds one query's answer into the invocation's query fingerprint.

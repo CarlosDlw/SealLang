@@ -193,8 +193,9 @@ impl Lowering<'_> {
             derive_group: self.derive_group_span(item),
         };
         let caller_ctx = self.files[item.unit].ctx;
+        let module = self.files[item.unit].module;
         let Some(expansion) =
-            self.expand_supermacro_item(*definition, Some(invocation), None, caller_ctx)
+            self.expand_supermacro_item(*definition, Some(invocation), None, caller_ctx, module)
         else {
             // The macro refused the item, or its run failed. The build already
             // carries the diagnostic; keeping the declaration means the rest

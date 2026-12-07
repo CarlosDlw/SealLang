@@ -119,6 +119,16 @@ public struct Diagnostic {
 impl Copy for Diagnostic {}
 
 impl Diagnostic {
+  /// Wraps a diagnostic the compiler already holds.
+  ///
+  /// Only a value the compiler produced names `handle`: a diagnostic a callee
+  /// reported, read back through an expansion failure. The handle is checked by
+  /// the compiler when the diagnostic is forwarded or printed, so a number the
+  /// macro made up is a bound error, not a wrong diagnostic.
+  public func from_handle(handle: usize) -> Diagnostic {
+    Diagnostic { handle: handle }
+  }
+
   /// Creates an error at `span`.
   ///
   /// The message is the diagnostic's own text; the span is its primary label. A

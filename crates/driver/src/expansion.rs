@@ -60,6 +60,10 @@ use crate::macro_input;
 pub(crate) struct Invocation<'a> {
     pub(crate) definition: &'a MacroDef,
     pub(crate) rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
+    /// The chain the invocation belongs to, when a body may expand another
+    /// macro. `None` is a run without programmatic expansion: the kernel's
+    /// expansion operations refuse instead of resolving nothing.
+    pub(crate) runtime: Option<Rc<crate::expansion_runtime::Runtime>>,
 }
 
 /// The local index the invocation's tokens are bound to.
@@ -88,6 +92,7 @@ pub(crate) fn run(
     let Invocation {
         definition,
         rebuilt,
+        runtime,
     } = invocation;
     let spent = cost(budget);
     let errors_before = dcx.error_count();
@@ -146,6 +151,7 @@ pub(crate) fn run(
                 definition,
                 policy: &policy,
                 rebuilt,
+                runtime: runtime.as_ref(),
             },
             &mut request,
             budget,
@@ -346,6 +352,7 @@ struct Authority<'a> {
     definition: &'a MacroDef,
     policy: &'a crate::macro_policy::MacroPolicy,
     rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
+    runtime: Option<&'a Rc<crate::expansion_runtime::Runtime>>,
 }
 
 fn execute(
@@ -360,6 +367,7 @@ fn execute(
     let definition = authority.definition;
     let policy = authority.policy;
     let rebuilt = authority.rebuilt;
+    let runtime = authority.runtime;
     // The front end allocated one context over the definition's site for this
     // invocation; a quoted literal takes it, so its names resolve at the macro
     // and never capture the caller's.
@@ -376,8 +384,13 @@ fn execute(
     let owner = request.owner;
     let tree = request.tree;
     let arguments_span = request.arguments_span;
+    // The borrow is named so it can be the short lifetime of everything the
+    // invocation lends: the pass, the sources, and the policy all live for this
+    // run, and the kernel's providers do not outlive it.
+    let borrowed: &mut dyn seal_hir::TypeQueries = &mut *request.queries;
+    let pass = Rc::new(std::cell::RefCell::new(borrowed));
     let type_host = crate::query_host::TypeHost::new(
-        &mut *request.queries,
+        Rc::clone(&pass),
         Rc::clone(&request.hir),
         session.source_map(),
         request.caller_owner,
@@ -386,6 +399,22 @@ fn execute(
         policy,
     );
     kernel = kernel.with_queries(Box::new(type_host));
+    if let Some(runtime) = runtime {
+        let host = crate::expand_host::ExpansionHost::new(
+            pass,
+            Rc::clone(&request.hir),
+            session,
+            mir,
+            Rc::clone(runtime),
+            policy,
+            request.module,
+            request.owner,
+            request.ctx,
+            request.call_span,
+            request.chain.to_vec(),
+        );
+        kernel = kernel.with_expansions(Box::new(host));
+    }
     let argument = {
         let mut parameter = Parameter {
             report: Report { session, dcx },

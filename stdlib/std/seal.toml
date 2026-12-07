@@ -29,6 +29,7 @@ expose = [
   "supermacro::streams",
   "supermacro::invocation",
   "supermacro::expansion",
+  "supermacro::expander",
   "supermacro::outcome",
   "supermacro::token",
   "supermacro::cursor",

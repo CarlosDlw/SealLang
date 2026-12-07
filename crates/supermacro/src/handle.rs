@@ -51,11 +51,19 @@ pub enum HandleKind {
     HelperList,
     /// One helper attribute.
     HelperAttribute,
+    /// A macro a programmatic expansion resolved.
+    MacroRef,
+    /// The facts of one resolved macro.
+    MacroInfo,
+    /// The answer to one programmatic expansion.
+    ExpandOutcome,
+    /// The diagnostics one callee reported.
+    DiagnosticList,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::Stream,
         Self::Token,
         Self::Span,
@@ -74,6 +82,10 @@ impl HandleKind {
         Self::HelperGroup,
         Self::HelperList,
         Self::HelperAttribute,
+        Self::MacroRef,
+        Self::MacroInfo,
+        Self::ExpandOutcome,
+        Self::DiagnosticList,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -97,6 +109,10 @@ impl HandleKind {
             Self::HelperGroup => 16,
             Self::HelperList => 17,
             Self::HelperAttribute => 18,
+            Self::MacroRef => 19,
+            Self::MacroInfo => 20,
+            Self::ExpandOutcome => 21,
+            Self::DiagnosticList => 22,
         }
     }
 
@@ -121,6 +137,10 @@ impl HandleKind {
             16 => Self::HelperGroup,
             17 => Self::HelperList,
             18 => Self::HelperAttribute,
+            19 => Self::MacroRef,
+            20 => Self::MacroInfo,
+            21 => Self::ExpandOutcome,
+            22 => Self::DiagnosticList,
             _ => return None,
         })
     }

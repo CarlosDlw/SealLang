@@ -187,7 +187,12 @@ pub(crate) struct DefinitionHost<'a> {
     /// The declaration fingerprint, the identity of `declarations`.
     declarations_fingerprint: Fingerprint,
     /// Every definition that compiled.
-    table: MacroTable,
+    ///
+    /// The table is shared by pointer with a running chain, so a nested
+    /// expansion reads the definitions that existed when the chain started
+    /// without copying their bodies. A definition compiled while a run holds the
+    /// snapshot copies the table once, which is the only cost of the sharing.
+    table: Rc<MacroTable>,
     /// Every body a compiled unit reached, deduplicated by owner.
     ///
     /// The table is per package lowering, and it grows as definitions compile:
@@ -220,7 +225,7 @@ impl<'a> DefinitionHost<'a> {
             unit_key,
             declarations: None,
             declarations_fingerprint: Fingerprint::default(),
-            table: MacroTable::new(),
+            table: Rc::new(MacroTable::new()),
             unit_bodies: Vec::new(),
             unit_owners: FxHashSet::default(),
             bodies: None,
@@ -246,7 +251,7 @@ impl<'a> DefinitionHost<'a> {
 
     /// Returns the definitions that compiled.
     pub(crate) fn into_table(self) -> MacroTable {
-        self.table
+        Rc::try_unwrap(self.table).unwrap_or_else(|table| (*table).clone())
     }
 
     /// Type-checks the package's declarations once.
@@ -487,8 +492,7 @@ impl MacroHost for DefinitionHost<'_> {
         let Some(definition) = unit.definition else {
             return DefinitionOutcome::Failed;
         };
-        self.table
-            .insert(MacroDefId::new(request.id.index()), definition);
+        Rc::make_mut(&mut self.table).insert(MacroDefId::new(request.id.index()), definition);
         self.store(unit.bodies);
         DefinitionOutcome::Compiled
     }
@@ -607,6 +611,24 @@ impl MacroHost for DefinitionHost<'_> {
                 crate::expansion::tokens_fingerprint(&request.target),
             )),
         ));
+        let runtime = crate::expansion_runtime::Runtime::new(Rc::clone(table), budget.clone());
+        // The chain's own frame is entered before anything runs, so a body that
+        // expands this same definition with these same tokens is refused as a
+        // cycle instead of running until the depth limit stops it.
+        let _frame = match runtime.enter_frame(request.owner, arguments, &definition.name) {
+            Ok(frame) => frame,
+            Err(message) => {
+                error(
+                    session.diag(),
+                    request.call_span,
+                    seal_error_codes::E2315,
+                    message,
+                )
+                .help("make the recursive call consume part of its input, so each expansion is smaller")
+                .emit();
+                return None;
+            }
+        };
         let name = format!(
             "macro-expansion:{unit_key}:{}-{}",
             request.call_span.lo().to_u32(),
@@ -636,6 +658,7 @@ impl MacroHost for DefinitionHost<'_> {
                         crate::expansion::Invocation {
                             definition,
                             rebuilt: rebuilt.as_ref(),
+                            runtime: Some(Rc::clone(&runtime)),
                         },
                         request,
                         budget,

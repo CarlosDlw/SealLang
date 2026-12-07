@@ -72,6 +72,25 @@ impl Form {
     pub const fn is_item(self) -> bool {
         matches!(self, Self::Attribute | Self::Derive)
     }
+
+    /// Returns the stable tag the boundary carries.
+    pub const fn tag(self) -> u64 {
+        match self {
+            Self::Bang => 0,
+            Self::Attribute => 1,
+            Self::Derive => 2,
+        }
+    }
+
+    /// Returns the form with this tag, or `None` for a forged tag.
+    pub const fn from_tag(tag: u64) -> Option<Self> {
+        Some(match tag {
+            0 => Self::Bang,
+            1 => Self::Attribute,
+            2 => Self::Derive,
+            _ => return None,
+        })
+    }
 }
 
 /// The grammar a definition produces, read from its `Outcome<M>` return type.
@@ -154,6 +173,31 @@ impl Mode {
                 | (Self::Item, Position::Item)
                 | (Self::Items, Position::Item)
         )
+    }
+
+    /// Returns the stable tag the boundary carries.
+    pub const fn tag(self) -> u64 {
+        match self {
+            Self::Expr => 0,
+            Self::Item => 1,
+            Self::Stmt => 2,
+            Self::Ty => 3,
+            Self::Pat => 4,
+            Self::Items => 5,
+        }
+    }
+
+    /// Returns the mode with this tag, or `None` for a forged tag.
+    pub const fn from_tag(tag: u64) -> Option<Self> {
+        Some(match tag {
+            0 => Self::Expr,
+            1 => Self::Item,
+            2 => Self::Stmt,
+            3 => Self::Ty,
+            4 => Self::Pat,
+            5 => Self::Items,
+            _ => return None,
+        })
     }
 
     /// Returns the mode a spelled name names.

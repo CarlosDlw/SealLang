@@ -26,7 +26,7 @@ use seal_span::Span;
 use seal_symbol::SyntaxContextId;
 use seal_ty::TyId;
 
-use crate::{BodyId, Hir};
+use crate::{BodyId, Hir, ModuleId};
 
 /// Why a type query could not answer.
 ///
@@ -151,6 +151,46 @@ pub trait TypeQueries {
     /// query can represent: the type, then the trait, then the value.
     fn resolve_definition(&mut self, tokens: &[Token], span: Span)
     -> Result<DefId, TypeQueryError>;
+
+    /// Returns one fresh expansion context over `definition`'s site.
+    ///
+    /// A programmatic run needs what a written invocation gets: a context whose
+    /// names resolve at the callee and are invisible to the caller. The pass
+    /// allocates it, because it owns the hygiene table. A definition with no
+    /// recorded site has none, and the caller refuses the run.
+    fn fresh_expansion_context(&mut self, definition: DefId) -> Option<SyntaxContextId>;
+
+    /// Runs one declarative macro over `tokens` and returns its output.
+    ///
+    /// The call is matched against the definition's rules exactly as a written
+    /// call is: the same expander, the same budget, and the same output
+    /// contexts. The input is a token stream, not a parsed fragment, because a
+    /// body composes tokens; the caller decides how to read what comes back.
+    /// A definition that is not declarative, a stream that is not one token
+    /// tree list, and a call no rule matches are refusals.
+    fn expand_declarative(
+        &mut self,
+        definition: DefId,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<Vec<Token>, TypeQueryError>;
+
+    /// Resolves `tokens` as one path and returns the macro it names in `module`.
+    ///
+    /// The module is the one the invocation was written in, not the one the
+    /// pass happens to be lowering: an attribute body runs while the pass is
+    /// building the replacement unit, and a name must still resolve where the
+    /// caller wrote it. An unqualified name goes through the same lookup an
+    /// attribute uses, and a qualified path resolves the module first. A name
+    /// that no macro declares, a name a glob import makes ambiguous, and a path
+    /// with generic arguments are refusals. The answer is the definition, not a
+    /// compiled handle: the caller decides whether it is callable.
+    fn resolve_macro(
+        &mut self,
+        module: ModuleId,
+        tokens: &[Token],
+        span: Span,
+    ) -> Result<DefId, TypeQueryError>;
 
     /// Returns every declaration of the module `tokens` name, in declaration
     /// order.
