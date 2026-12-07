@@ -362,15 +362,7 @@ func deallocation_count() -> usize {
     Result::Ok(value) => value,
     Result::Err(_) => panic("the global allocation cannot fail here"),
   };
-  match overlong_view.to_string_lossy() {
-    Result::Ok(value) => {
-      assert(value.len() > 0);
-    }
-    Result::Err(_) => {
-      panic("the conversion is total for the global allocator");
-    }
-  }
-  assert(overlong_text.len() >= 3);
+  assert(overlong_text.len() == 6);
 
   // UTF-16 surrogate ED A0 80.
   let mut surrogate: [u8; 4] = [237u8, 160u8, 128u8, 0u8];
@@ -382,7 +374,7 @@ func deallocation_count() -> usize {
     Result::Ok(value) => value,
     Result::Err(_) => panic("the global allocation cannot fail here"),
   };
-  assert(surrogate_text.len() >= 3);
+  assert(surrogate_text.len() == 9);
 
   // A lone continuation byte.
   let mut continuation: [u8; 2] = [128u8, 0u8];
@@ -843,4 +835,117 @@ func allocate_and_drop() {
       assert(error.valid_up_to() == 0);
     }
   }
+}
+
+@test func from_ptr_scans_a_long_buffer() {
+  let mut long: [u8; 65] = [97u8; 65];
+  long[64] = 0u8;
+  let view = unsafe { CStr::from_ptr(&long[0] as *raw u8) };
+  assert(view.len() == 64);
+  let content = view.to_bytes();
+  assert(content[0] == 97);
+  assert(content[63] == 97);
+}
+
+@test func from_bytes_until_nul_finds_a_last_byte_terminator() {
+  let mut buffer: [u8; 3] = [65u8, 66u8, 0u8];
+  match CStr::from_bytes_until_nul(&buffer[..]) {
+    Option::Some(view) => {
+      assert(view.len() == 2);
+      assert(view.to_bytes_with_nul().len() == 3);
+    }
+    Option::None => panic("expected the last byte to terminate"),
+  }
+}
+
+@test func new_rejects_a_leading_zero() {
+  match CString::new("\u{0}ab") {
+    Result::Ok(_) => panic("an interior zero is not allowed"),
+    Result::Err(error) => {
+      assert(error.position() == 0);
+    }
+  }
+}
+
+@test func try_from_bytes_in_reports_an_allocation_failure() {
+  let mut bytes: [u8; 3] = [65u8, 66u8, 67u8];
+  match CString::<TestAllocator>::try_from_bytes_in(
+    &bytes[..],
+    TestAllocator::failing_after(0),
+  ) {
+    Result::Ok(_) => panic("the allocator must reject the buffer"),
+    Result::Err(error) => match error {
+      CStringError::Allocation(_) => {}
+      CStringError::InteriorNul(_) => panic("there is no interior zero"),
+    },
+  }
+}
+
+@test func from_c_str_copies_empty_content() {
+  let owner = match CString::new("") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the empty string has no interior zero"),
+  };
+  let view = owner.as_c_str();
+  let copied = match CString::from_c_str(&view) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation cannot fail here"),
+  };
+  assert(copied.len() == 0);
+  assert(copied.as_bytes_with_nul().len() == 1);
+}
+
+@test func from_vec_with_nul_accepts_capacity_equal_to_length() {
+  let mut exact = Vec::<u8>::with_capacity(3usize);
+  exact.push(65u8);
+  exact.push(66u8);
+  exact.push(0u8);
+  assert(exact.capacity() == 3);
+
+  let value = match CString::from_vec_with_nul(exact) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the buffer is terminated"),
+  };
+  let full = value.into_bytes_with_nul();
+  assert(full.len() == 3);
+  assert(full.capacity() == 3);
+}
+
+@test func to_string_lossy_in_builds_text_through_the_allocator() {
+  let mut buffer: [u8; 6] = [104u8, 101u8, 108u8, 108u8, 111u8, 0u8];
+  let view = match CStr::from_bytes_with_nul(&buffer[..]) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the buffer is terminated"),
+  };
+
+  let allocator = TestAllocator::new();
+  match view.to_string_lossy_in(allocator) {
+    Result::Ok(text) => {
+      assert(text.len() == 5);
+      let bytes = text.as_bytes();
+      assert(bytes[0] == 104);
+    }
+    Result::Err(_) => panic("the counting allocator succeeds"),
+  }
+}
+
+@test func to_string_lossy_keeps_a_valid_prefix_before_an_invalid_byte() {
+  // "A", 0xFF, "B", NUL.
+  let mut buffer: [u8; 4] = [65u8, 255u8, 66u8, 0u8];
+  let view = match CStr::from_bytes_with_nul(&buffer[..]) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the buffer is terminated"),
+  };
+
+  let text = match view.to_string_lossy() {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation cannot fail here"),
+  };
+  let bytes = text.as_bytes();
+  assert(bytes.len() == 5);
+  assert(bytes[0] == 65);
+  assert(bytes[1] == 239);
+  assert(bytes[2] == 191);
+  assert(bytes[3] == 189);
+  assert(bytes[4] == 66);
 }
