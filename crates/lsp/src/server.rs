@@ -35,9 +35,9 @@ use lsp_types::{
     UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
-    AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions, CompletionResult,
-    CompletionTarget, Diagnostic, DocumentSymbol, FoldingRange, Hover, InlayHints,
-    NavigationTarget, ProjectError, SignatureHelp,
+    Analysis, AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions,
+    CompletionResult, CompletionTarget, Diagnostic, DocumentSymbol, FoldingRange, Hover,
+    InlayHints, NavigationTarget, ProjectError, SignatureHelp,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -1162,7 +1162,7 @@ impl Server {
         attempts: u32,
         started: Instant,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
         let revision = snapshot.revision();
         let events = self.events.clone();
@@ -1240,7 +1240,7 @@ impl Server {
         attempts: u32,
         started: Instant,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
         let revision = snapshot.revision();
         let events = self.events.clone();
@@ -1320,7 +1320,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
         let revision = snapshot.revision();
         let events = self.events.clone();
@@ -2120,7 +2120,7 @@ impl Server {
         started: Instant,
         previous: Option<Vec<u32>>,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let revision = snapshot.revision();
         let encoding = self.encoding;
         let events = self.events.clone();
@@ -2322,7 +2322,7 @@ impl Server {
             attempts,
             started,
         } = attempt;
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let revision = snapshot.revision();
         let text_len = self
             .host
@@ -2396,7 +2396,11 @@ impl Server {
         target: CompletionTarget,
         token: CancellationToken,
     ) {
-        let snapshot = self.host.snapshot();
+        let file = VfsPath::parse(&target.path)
+            .ok()
+            .and_then(|path| self.host.vfs().file_id(&path));
+        let snapshot =
+            file.map_or_else(|| self.host.snapshot(), |file| self.host.snapshot_for(file));
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -2564,7 +2568,7 @@ impl Server {
         let Some(group) = self.inlay_groups.get(&file) else {
             return;
         };
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
         let revision = group.revision;
         let text_len = group.text_len;
@@ -2737,7 +2741,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let revision = snapshot.revision();
         let events = self.events.clone();
         let task_id = id.clone();
@@ -2779,7 +2783,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let revision = snapshot.revision();
         let events = self.events.clone();
         let task_id = id.clone();
@@ -2857,7 +2861,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let revision = snapshot.revision();
         let events = self.events.clone();
         let task_id = id.clone();
@@ -2899,7 +2903,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
         let revision = snapshot.revision();
         let encoding = self.encoding;
@@ -2951,7 +2955,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
         let revision = snapshot.revision();
         let encoding = self.encoding;
@@ -3335,6 +3339,19 @@ impl Server {
             self.open_files.insert(changed.id);
         }
         self.schedule_diagnostics(&change);
+        // An open document always needs its body analyzed, even when its text
+        // still matches the file on disk and the VFS reports no text change.
+        let due = Instant::now() + DIAGNOSTIC_DEBOUNCE;
+        let mut opened = false;
+        for changed in &change.changed {
+            if let Some(version) = self.host.vfs().overlay_version(changed.id) {
+                self.schedule_file(changed.id, Some(version), true, due);
+                opened = true;
+            }
+        }
+        if opened {
+            self.header_pass_due = Some(due);
+        }
         self.refresh_project(&path);
         self.logger.debug(format!(
             "opened {path} at version {}",
@@ -3990,16 +4007,9 @@ impl Server {
         result
     }
 
-    /// Returns every file the installed model names.
+    /// Returns every file the installed views name.
     fn model_files(&self) -> BTreeSet<FileId> {
-        let Some(project) = self.host.project() else {
-            return BTreeSet::new();
-        };
-        project
-            .packages
-            .iter()
-            .flat_map(|package| package.files.iter().map(|file| file.file))
-            .collect()
+        self.host.project_files()
     }
 
     /// Drops the state of files that left the model, keeping open buffers.
@@ -4038,11 +4048,7 @@ impl Server {
         let Some(file) = self.host.vfs().file_id(path) else {
             return;
         };
-        if self
-            .host
-            .project()
-            .is_some_and(|project| project.package_of_file(file).is_some())
-        {
+        if self.host.view_containing(file).is_some() {
             return;
         }
         let workspace = self.host.workspace().clone();
@@ -4153,7 +4159,7 @@ impl Server {
 
     /// Spawns a diagnostics task and reports whether the pool accepted it.
     fn spawn_diagnostics(&mut self, file: FileId, version: Option<i32>, full: bool) -> bool {
-        let snapshot = self.host.snapshot();
+        let snapshot = self.host.snapshot_for(file);
         let revision = snapshot.revision();
         let generation = self.generation;
         let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
@@ -4337,23 +4343,13 @@ impl Server {
 
     /// Every project file that belongs to the workspace, de-duplicated.
     fn project_files(&self) -> Vec<FileId> {
-        let Some(project) = self.host.project() else {
-            return Vec::new();
-        };
         let vfs = self.host.vfs();
         let workspace = self.host.workspace();
-        let mut files = BTreeSet::new();
-        for package in &project.packages {
-            for file in &package.files {
-                if vfs
-                    .path(file.file)
-                    .is_some_and(|path| workspace.contains(path))
-                {
-                    files.insert(file.file);
-                }
-            }
-        }
-        files.into_iter().collect()
+        self.host
+            .project_files()
+            .into_iter()
+            .filter(|file| vfs.path(*file).is_some_and(|path| workspace.contains(path)))
+            .collect()
     }
 
     /// Runs the header pass when its debounce elapsed.
@@ -4377,8 +4373,14 @@ impl Server {
         if files.is_empty() {
             return;
         }
-        let snapshot = self.host.snapshot();
-        let revision = snapshot.revision();
+        let snapshots: Vec<Analysis> = (0..self.host.view_count())
+            .map(|view| self.host.snapshot_view(view))
+            .collect();
+        let revision = self.host.revision();
+        let files: Vec<(FileId, usize)> = files
+            .into_iter()
+            .map(|file| (file, self.host.view_of(file)))
+            .collect();
         let generation = self.generation;
         let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
         let events = self.events.clone();
@@ -4386,7 +4388,8 @@ impl Server {
         let task = Task::new(move || {
             let result = match panic::catch_unwind(AssertUnwindSafe(|| {
                 let mut headers = Vec::with_capacity(files.len());
-                for file in files {
+                for (file, view) in files {
+                    let snapshot = &snapshots[view];
                     headers.push((file, snapshot.header_diagnostics(file, &token)?));
                 }
                 Ok::<_, Cancelled>(headers)

@@ -178,6 +178,22 @@ impl RootDatabase {
         self.files.contains_key(&file)
     }
 
+    /// Copies every file input from another database.
+    ///
+    /// A database created for a new analysis view starts with the same text
+    /// the other views already hold, so a request in the new view never parses
+    /// a file the workspace loaded before the view existed.
+    pub fn copy_file_inputs_from(&mut self, other: &RootDatabase) {
+        let files: Vec<(FileId, Arc<str>)> = other
+            .files
+            .iter()
+            .map(|(file, input)| (*file, Arc::clone(input.text(other))))
+            .collect();
+        for (file, text) in files {
+            self.set_file_text(file, text);
+        }
+    }
+
     /// Returns the text of a file.
     pub fn text(&self, file: FileId) -> Option<&Arc<str>> {
         self.files.get(&file).map(|input| input.text(self))

@@ -1,7 +1,8 @@
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use seal_ide_db::{Project, ProjectError, RootDatabase};
-use seal_vfs::{Vfs, VfsChange};
+use seal_vfs::{FileId, Vfs, VfsChange};
 use seal_workspace::Workspace;
 
 use crate::Analysis;
@@ -13,8 +14,15 @@ use crate::cache::AnalysisCache;
 /// database, replaces the workspace model, and hands out [`Analysis`] snapshots
 /// to workers. Applying a change is cheap: text is spliced by the VFS before it
 /// arrives here, and no query runs at apply time.
+///
+/// Each analysis view has its own database. The base view is the editor's view
+/// of the packages; every test or benchmark target that needs a different
+/// configuration has one more view. A request is answered by the database that
+/// contains its file, so two targets may compile the same helper file without
+/// sharing a package.
 pub struct AnalysisHost {
-    db: RootDatabase,
+    dbs: Vec<RootDatabase>,
+    file_views: HashMap<FileId, usize>,
     vfs: Arc<Vfs>,
     workspace: Arc<Workspace>,
     cache: Arc<AnalysisCache>,
@@ -25,7 +33,8 @@ impl AnalysisHost {
     /// Creates a host over an existing snapshot and workspace.
     pub fn new(vfs: Arc<Vfs>, workspace: Workspace) -> Self {
         Self {
-            db: RootDatabase::new(),
+            dbs: vec![RootDatabase::new()],
+            file_views: HashMap::new(),
             vfs,
             workspace: Arc::new(workspace),
             cache: Arc::new(AnalysisCache::default()),
@@ -49,7 +58,59 @@ impl AnalysisHost {
     /// analysis; a file outside the model is still analyzable on its own, but
     /// package-wide features answer nothing for it.
     pub fn project(&self) -> Option<&Project> {
-        self.db.project()
+        self.dbs.first()?.project()
+    }
+
+    /// Returns every installed analysis view, base first.
+    pub fn projects(&self) -> impl Iterator<Item = &Project> {
+        self.dbs.iter().filter_map(RootDatabase::project)
+    }
+
+    /// Returns the view that answers requests for `file`.
+    ///
+    /// The base view wins for a file it contains; otherwise the first view
+    /// that names the file answers. A file outside every view still parses
+    /// through the base database, but package-wide features answer nothing.
+    pub fn snapshot_for(&self, file: FileId) -> Analysis {
+        self.snapshot_view(self.view_of(file))
+    }
+
+    /// Returns the index of the view that answers requests for `file`.
+    pub fn view_of(&self, file: FileId) -> usize {
+        self.view_containing(file).unwrap_or(0)
+    }
+
+    /// Returns the view that defines `file`, or `None` for a file no view owns.
+    pub fn view_containing(&self, file: FileId) -> Option<usize> {
+        self.file_views.get(&file).copied()
+    }
+
+    /// Returns the number of installed views.
+    pub fn view_count(&self) -> usize {
+        self.dbs.len()
+    }
+
+    /// Captures a snapshot of one view.
+    pub fn snapshot_view(&self, view: usize) -> Analysis {
+        let db = self.dbs.get(view).unwrap_or(&self.dbs[0]).clone();
+        Analysis::new(
+            db,
+            Arc::clone(&self.vfs),
+            Arc::clone(&self.workspace),
+            Arc::clone(&self.cache),
+            self.revision,
+        )
+    }
+
+    /// Returns every file the installed views name.
+    pub fn project_files(&self) -> BTreeSet<FileId> {
+        let mut files = BTreeSet::new();
+        for project in self.projects() {
+            for package in &project.packages {
+                files.extend(package.files.iter().map(|file| file.file));
+            }
+        }
+        files
     }
 
     /// Returns the current analysis revision.
@@ -73,12 +134,16 @@ impl AnalysisHost {
             }
             match &file.text {
                 Some(text) => {
-                    self.db.set_file_text(file.id, Arc::clone(text));
+                    for db in &mut self.dbs {
+                        db.set_file_text(file.id, Arc::clone(text));
+                    }
                     wrote = true;
                 }
                 None => {
-                    if self.db.remove_file(file.id) {
-                        wrote = true;
+                    for db in &mut self.dbs {
+                        if db.remove_file(file.id) {
+                            wrote = true;
+                        }
                     }
                 }
             }
@@ -98,11 +163,56 @@ impl AnalysisHost {
     /// equal model is a no-op and does not create a revision; installing a
     /// different one does, because it can change every package fact.
     pub fn set_project(&mut self, project: Project) -> Result<bool, ProjectError> {
-        let changed = self.db.set_project(project)?;
-        if changed {
-            self.revision += 1;
+        self.set_projects(vec![project])
+    }
+
+    /// Replaces every analysis view.
+    ///
+    /// Every view is validated before any is installed, so a broken workspace
+    /// cannot leave the host with a partial set. Installing an equal set is a
+    /// no-op and does not create a revision.
+    pub fn set_projects(&mut self, projects: Vec<Project>) -> Result<bool, ProjectError> {
+        if projects.is_empty() {
+            return Err(ProjectError::Empty);
         }
-        Ok(changed)
+        for project in &projects {
+            project.validate()?;
+        }
+        let unchanged = self.dbs.len() == projects.len()
+            && self
+                .dbs
+                .iter()
+                .zip(&projects)
+                .all(|(db, project)| db.project() == Some(project));
+        if unchanged {
+            return Ok(false);
+        }
+        let count = projects.len();
+        while self.dbs.len() < count {
+            let mut db = RootDatabase::new();
+            if let Some(base) = self.dbs.first() {
+                db.copy_file_inputs_from(base);
+            }
+            self.dbs.push(db);
+        }
+        for (db, project) in self.dbs.iter_mut().zip(projects) {
+            db.set_project(project)?;
+        }
+        self.dbs.truncate(count);
+        self.file_views.clear();
+        for (view, db) in self.dbs.iter().enumerate() {
+            let Some(project) = db.project() else {
+                continue;
+            };
+            for package in &project.packages {
+                for file in &package.files {
+                    self.file_views.entry(file.file).or_insert(view);
+                }
+            }
+        }
+        self.cache.clear();
+        self.revision += 1;
+        Ok(true)
     }
 
     /// Replaces the workspace model.
@@ -111,15 +221,9 @@ impl AnalysisHost {
         self.revision += 1;
     }
 
-    /// Captures an immutable snapshot for a worker.
+    /// Captures an immutable snapshot of the base view for a worker.
     pub fn snapshot(&self) -> Analysis {
-        Analysis::new(
-            self.db.clone(),
-            Arc::clone(&self.vfs),
-            Arc::clone(&self.workspace),
-            Arc::clone(&self.cache),
-            self.revision,
-        )
+        self.snapshot_view(0)
     }
 }
 
@@ -218,6 +322,84 @@ mod tests {
         let path = path("/ws/main.sl");
         let id = open(&mut host, &path, text, 1);
         (host, id, path)
+    }
+
+    #[test]
+    fn the_host_routes_each_file_to_the_view_that_defines_it() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let lib = open(
+            &mut host,
+            &path("/ws/src/lib.sl"),
+            "public func answer() -> i32 { 42 }\n",
+            1,
+        );
+        let check = open(
+            &mut host,
+            &path("/ws/tests/check.sl"),
+            "@test\nfunc check() {\n  let value: i32 = \"text\";\n}\n",
+            1,
+        );
+
+        let mut base = project(&[lib]);
+        base.packages[0].cfg.test = true;
+        let mut test_view = Project {
+            packages: vec![
+                Package {
+                    name: "demo".to_owned(),
+                    edition: Edition::CURRENT,
+                    files: vec![PackageFile {
+                        file: lib,
+                        primary: true,
+                    }],
+                    exposed: vec![Vec::new()],
+                    dependencies: Vec::new(),
+                    cfg: Default::default(),
+                    prelude: None,
+                    stdlib: false,
+                },
+                Package {
+                    name: "demo-tests".to_owned(),
+                    edition: Edition::CURRENT,
+                    files: vec![PackageFile {
+                        file: check,
+                        primary: true,
+                    }],
+                    exposed: vec![Vec::new()],
+                    dependencies: vec![Dependency {
+                        alias: "demo".to_owned(),
+                        package: 0,
+                    }],
+                    cfg: Default::default(),
+                    prelude: None,
+                    stdlib: false,
+                },
+            ],
+            primary: 1,
+        };
+        test_view.packages[1].cfg.test = true;
+
+        host.set_projects(vec![base, test_view])
+            .expect("both views are valid");
+        assert_eq!(host.view_count(), 2);
+        assert_eq!(host.view_of(lib), 0);
+        assert_eq!(host.view_of(check), 1);
+        assert_eq!(host.view_containing(check), Some(1));
+        assert_eq!(host.project_files().len(), 2);
+        assert!(
+            host.set_projects(Vec::new()).is_err(),
+            "a host always has a base view"
+        );
+
+        let diagnostics = host
+            .snapshot_for(check)
+            .file_diagnostics(check, &CancellationToken::new())
+            .expect("the test view analyzes its file");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+            "the test body is type-checked: {diagnostics:?}"
+        );
     }
 
     #[test]

@@ -999,6 +999,71 @@ fn opening_a_file_publishes_its_body_error() {
 }
 
 #[test]
+fn an_integration_test_file_is_analyzed_in_its_target_view() {
+    let scratch = Scratch::new("integration-view");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\n\
+         version = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/lib.sl", "public func answer() -> i32 { 42 }\n");
+    let text =
+        "use demo::answer;\n\n@test\nfunc check() {\n  let value: i32 = \"text\";\n  answer()\n}\n";
+    scratch.file("tests/check.sl", text);
+    let test_uri = format!("file://{}", scratch.path("tests/check.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": test_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": text,
+            }
+        }),
+    );
+
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == test_uri
+            && message["params"]["version"] == 1
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| !diagnostics.is_empty())
+    });
+    assert!(
+        published["params"]["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "E3001")
+    );
+
+    let hover = client.request(
+        2,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": test_uri},
+            "position": {"line": 4, "character": 6},
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("the local is described");
+    assert!(value.contains("Type:"), "{value}");
+    assert!(value.contains("i32"), "{value}");
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
 fn a_signature_change_refreshes_an_open_document() {
     let scratch = Scratch::new("signature");
     scratch.file("app.sl", "module app;\npublic func value() -> i32 { 0 }\n");

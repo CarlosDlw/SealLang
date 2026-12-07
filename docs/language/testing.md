@@ -447,7 +447,27 @@ when the fastest measurement is slower than the baseline by more than
 `--threshold` percent. Benchmark failures (including a failed `assert`) are
 reported as command failures, not as measurements.
 
-## 9. Errors and diagnostics
+## 9. Editor analysis
+
+The language server analyzes the code the user edits in the test configuration:
+a local package gets `cfg(test)`, so `@test` functions, `cfg(test)` helpers,
+`assert` bodies, inferred local types, and diagnostics inside a test are
+available in hover, completion, inlay hints, and the diagnostic list. The
+standard library and registry dependencies stay in their production
+configuration.
+
+Every test or benchmark target whose files are not already part of a package's
+base target adds its own analysis view. An integration test therefore sees only
+the public API of the library, and a helper shared through `include` by two
+targets is compiled once per view, exactly as `seal test` compiles each target.
+The view that owns a file decides which configuration answers a request for it.
+
+The base view is a test view, not a dual-configuration editor: code under
+`cfg(not(test))` is not analyzed, and `assert` is accepted everywhere in a
+local package. A `@bench` function in a file owned by the base view is not
+analyzed either; benchmark target files have their own benchmark view.
+
+## 10. Errors and diagnostics
 
 | Situation | Code |
 |-----------|------|

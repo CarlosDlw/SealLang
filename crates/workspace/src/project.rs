@@ -20,8 +20,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use seal_fs::{EntryKind, ProjectFs};
-use seal_manifest::StdlibMode;
-use seal_project::ProjectOptions;
+use seal_manifest::{StdlibMode, TargetKind};
+use seal_project::{PackageSource, ProjectOptions, package_alias};
 use seal_stdlib::Stdlib;
 use seal_version::Edition;
 use seal_vfs::VfsPath;
@@ -61,6 +61,28 @@ pub struct PackageSources {
     /// Discovery is the only place that knows a package's origin, so the model
     /// records it instead of making a consumer infer it from an index.
     pub stdlib: bool,
+    /// Whether this view builds the package with `cfg(test)` active.
+    pub test: bool,
+    /// Whether this view builds the package with `cfg(bench)` active.
+    pub bench: bool,
+}
+
+/// One test or benchmark target that needs its own analysis view.
+///
+/// A target that reuses a library is covered by the base view, and a target
+/// whose files the base package already owns needs no extra view. Every other
+/// target becomes one view: the base packages in their production
+/// configuration plus the target's own package.
+#[derive(Clone, Debug)]
+struct ViewRecipe {
+    /// The index of the package that owns the target, in the root's list.
+    package: usize,
+    /// Whether the target runs tests or benchmarks.
+    kind: TargetKind,
+    /// The files the target compiles, with the primary file marked.
+    files: Vec<SourceFile>,
+    /// Whether the owning package declares a library target.
+    has_library: bool,
 }
 
 /// One source file and whether it is the package entry point.
@@ -99,13 +121,46 @@ pub struct PreludeSources {
 /// the deepest root that contains it, so nested roots never assign one file to
 /// two packages.
 pub fn load(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> ProjectSources {
+    let mut views = load_views(filesystem, roots);
+    views.remove(0)
+}
+
+/// Discovers every analysis view of a workspace.
+///
+/// The first view is the editor's base view: local packages are analyzed with
+/// `cfg(test)` active, so test functions and `cfg(test)` helpers are visible
+/// everywhere in the code the user edits. Each test or benchmark target that
+/// is not already covered by that view adds one more view: the base packages
+/// in their production configuration, plus the target's own package in the
+/// matching harness configuration.
+///
+/// Views are independent project models. A file that belongs to several test
+/// targets (a shared `include` helper, for example) is compiled separately in
+/// each view, exactly as the compiler compiles each target separately.
+pub fn load_views(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> Vec<ProjectSources> {
+    let (base, recipes) = assemble(filesystem, roots);
+    let mut views = Vec::with_capacity(recipes.len() + 1);
+    views.push(base.clone());
+    for recipe in &recipes {
+        if let Some(view) = build_view(&base, recipe) {
+            views.push(view);
+        }
+    }
+    views
+}
+
+/// Builds the base view and the recipes for every extra target view.
+fn assemble(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> (ProjectSources, Vec<ViewRecipe>) {
     let mut warnings = Vec::new();
     if roots.is_empty() {
-        return ProjectSources {
-            packages: vec![loose_package("root", Vec::new())],
-            primary: 0,
-            warnings,
-        };
+        return (
+            ProjectSources {
+                packages: vec![loose_package("root", Vec::new())],
+                primary: 0,
+                warnings,
+            },
+            Vec::new(),
+        );
     }
     let stdlib = load_stdlib(&mut warnings);
     let mut packages = match &stdlib {
@@ -114,10 +169,11 @@ pub fn load(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> ProjectSources {
     };
     let stdlib_count = packages.len();
     let mut primary = None;
+    let mut recipes = Vec::new();
 
     for root in roots {
         let offset = packages.len();
-        let (mut root_packages, root_primary) =
+        let (mut root_packages, root_primary, mut root_recipes) =
             match load_root(filesystem, roots, root, &stdlib, offset, &mut warnings) {
                 Some(loaded) => loaded,
                 None => continue,
@@ -126,6 +182,16 @@ pub fn load(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> ProjectSources {
             package
                 .files
                 .retain(|file| deepest_root(roots, &file.path) == Some(root));
+        }
+        for recipe in &mut root_recipes {
+            recipe
+                .files
+                .retain(|file| deepest_root(roots, &file.path) == Some(root));
+            if recipe.files.is_empty() {
+                continue;
+            }
+            recipe.package += offset;
+            recipes.push(recipe.clone());
         }
         if primary.is_none() {
             primary = Some(offset + root_primary);
@@ -137,11 +203,61 @@ pub fn load(filesystem: &dyn ProjectFs, roots: &[VfsPath]) -> ProjectSources {
         packages.push(loose_package("root", Vec::new()));
     }
     let primary = primary.unwrap_or(stdlib_count).min(packages.len() - 1);
-    ProjectSources {
-        primary,
-        packages,
-        warnings,
+    (
+        ProjectSources {
+            primary,
+            packages,
+            warnings,
+        },
+        recipes,
+    )
+}
+
+/// Builds one target view from the base packages and its target recipe.
+fn build_view(base: &ProjectSources, recipe: &ViewRecipe) -> Option<ProjectSources> {
+    let owning = base.packages.get(recipe.package)?;
+    let owned: std::collections::BTreeSet<&VfsPath> =
+        owning.files.iter().map(|file| &file.path).collect();
+    if recipe.files.iter().all(|file| owned.contains(&file.path)) {
+        return None;
     }
+    let overlaps = recipe.files.iter().any(|file| owned.contains(&file.path));
+    let mut packages = base.packages.clone();
+    for package in &mut packages {
+        package.test = false;
+        package.bench = false;
+    }
+    let test = recipe.kind == TargetKind::Test;
+    let bench = recipe.kind == TargetKind::Bench;
+    let primary = if !recipe.has_library || overlaps {
+        let package = &mut packages[recipe.package];
+        package.files = recipe.files.clone();
+        package.test = test;
+        package.bench = bench;
+        recipe.package
+    } else {
+        let alias = package_alias(&owning.name);
+        packages.push(PackageSources {
+            name: owning.name.clone(),
+            edition: owning.edition,
+            files: recipe.files.clone(),
+            exposed: vec![Vec::new()],
+            dependencies: vec![DependencySources {
+                alias,
+                package: recipe.package,
+            }],
+            prelude: owning.prelude.clone(),
+            stdlib: false,
+            test,
+            bench,
+        });
+        packages.len() - 1
+    };
+    Some(ProjectSources {
+        packages,
+        primary,
+        warnings: base.warnings.clone(),
+    })
 }
 
 /// The standard library, translated once for every root.
@@ -210,6 +326,8 @@ fn load_stdlib(warnings: &mut Vec<String>) -> Option<StdlibSources> {
             dependencies,
             prelude: None,
             stdlib: true,
+            test: false,
+            bench: false,
         });
     }
 
@@ -259,7 +377,7 @@ fn load_root(
     stdlib: &Option<StdlibSources>,
     offset: usize,
     warnings: &mut Vec<String>,
-) -> Option<(Vec<PackageSources>, usize)> {
+) -> Option<(Vec<PackageSources>, usize, Vec<ViewRecipe>)> {
     let directory = Path::new(root.as_str());
     let manifest = directory.join("seal.toml");
     if filesystem
@@ -285,8 +403,9 @@ fn manifest_root(
     stdlib: &Option<StdlibSources>,
     offset: usize,
     warnings: &mut Vec<String>,
-) -> (Vec<PackageSources>, usize) {
+) -> (Vec<PackageSources>, usize, Vec<ViewRecipe>) {
     let mut packages = Vec::with_capacity(project.packages.len());
+    let mut recipes = Vec::new();
     for package in &project.packages {
         let target = package.library().or_else(|| package.targets.first());
         let mut files = Vec::new();
@@ -370,6 +489,8 @@ fn manifest_root(
                     module: module.clone(),
                 })
         });
+        let local = matches!(package.source, PackageSource::Path);
+        let package_index = packages.len();
         packages.push(PackageSources {
             name: package.name.clone(),
             edition: package.edition,
@@ -378,10 +499,40 @@ fn manifest_root(
             dependencies,
             prelude,
             stdlib: false,
+            test: local,
+            bench: false,
         });
+        if local {
+            for target in &package.targets {
+                if !matches!(target.kind, TargetKind::Test | TargetKind::Bench) {
+                    continue;
+                }
+                let mut files = Vec::with_capacity(target.files.len());
+                for path in &target.files {
+                    let primary = path == &target.primary;
+                    match vfs_path(path) {
+                        Some(path) => files.push(SourceFile { path, primary }),
+                        None => warnings.push(format!(
+                            "the target `{}` has an invalid source path `{}`",
+                            target.name,
+                            path.display()
+                        )),
+                    }
+                }
+                if files.is_empty() {
+                    continue;
+                }
+                recipes.push(ViewRecipe {
+                    package: package_index,
+                    kind: target.kind,
+                    files,
+                    has_library: package.library().is_some(),
+                });
+            }
+        }
     }
     let primary = project.default_package().unwrap_or(0);
-    (packages, primary)
+    (packages, primary, recipes)
 }
 
 /// Builds the packages of a loose root.
@@ -398,7 +549,7 @@ fn load_loose_root(
     stdlib: &Option<StdlibSources>,
     offset: usize,
     warnings: &mut Vec<String>,
-) -> (Vec<PackageSources>, usize) {
+) -> (Vec<PackageSources>, usize, Vec<ViewRecipe>) {
     let directory = Path::new(root.as_str());
     let mut scan = LooseScan {
         roots,
@@ -406,6 +557,7 @@ fn load_loose_root(
         stdlib,
         offset,
         packages: Vec::new(),
+        recipes: Vec::new(),
         primary: None,
         warnings,
     };
@@ -414,9 +566,10 @@ fn load_loose_root(
         return (
             vec![loose_package(&directory_name(directory), Vec::new())],
             0,
+            Vec::new(),
         );
     }
-    (scan.packages, scan.primary.unwrap_or(0))
+    (scan.packages, scan.primary.unwrap_or(0), scan.recipes)
 }
 
 /// The recursive walk of a loose root.
@@ -426,6 +579,7 @@ struct LooseScan<'a> {
     stdlib: &'a Option<StdlibSources>,
     offset: usize,
     packages: Vec<PackageSources>,
+    recipes: Vec<ViewRecipe>,
     primary: Option<usize>,
     warnings: &'a mut Vec<String>,
 }
@@ -442,7 +596,7 @@ impl LooseScan<'_> {
             {
                 match load_manifest(directory) {
                     Ok(project) => {
-                        let (packages, _) = manifest_root(
+                        let (packages, _, mut recipes) = manifest_root(
                             &project,
                             self.stdlib,
                             self.offset + self.packages.len(),
@@ -451,6 +605,11 @@ impl LooseScan<'_> {
                         if self.primary.is_none() {
                             self.primary = Some(self.packages.len());
                         }
+                        let base = self.packages.len();
+                        for recipe in &mut recipes {
+                            recipe.package += base;
+                        }
+                        self.recipes.extend(recipes);
                         self.packages.extend(packages);
                         return;
                     }
@@ -572,6 +731,8 @@ fn loose_package(name: &str, files: Vec<SourceFile>) -> PackageSources {
         dependencies: Vec::new(),
         prelude: None,
         stdlib: false,
+        test: true,
+        bench: false,
     }
 }
 
@@ -639,7 +800,7 @@ mod tests {
     use seal_fs::{MemoryFs, RealFs};
     use seal_vfs::VfsPath;
 
-    use super::load;
+    use super::{load, load_views};
 
     static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
 
@@ -836,6 +997,171 @@ mod tests {
         assert_eq!(
             nested.files[0].path,
             path(&format!("{}/sub/src/lib.sl", root.as_str()))
+        );
+    }
+
+    fn demo_manifest(extra: &str) -> String {
+        format!(
+            "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\n\
+             version = \"0.1.0\"\nedition = \"2026\"\n{extra}"
+        )
+    }
+
+    #[test]
+    fn a_library_and_an_integration_test_become_two_views() {
+        let scratch = Scratch::new("views-integration");
+        scratch.file("seal.toml", &demo_manifest(""));
+        scratch.file("src/lib.sl", "public func answer() -> i32 { 42 }\n");
+        scratch.file(
+            "tests/check.sl",
+            "@test\nfunc check() { assert(1 == 1); }\n",
+        );
+        let root = path(scratch.root.to_str().expect("UTF-8 path"));
+
+        let views = load_views(&RealFs, std::slice::from_ref(&root));
+        assert_eq!(views.len(), 2, "one base view and one integration view");
+
+        let base = &views[0];
+        let demo = base
+            .packages
+            .iter()
+            .position(|package| !package.stdlib && package.name == "demo")
+            .expect("the package is loaded");
+        assert!(base.packages[demo].test, "the base view enables cfg(test)");
+        assert!(!base.packages[demo].bench);
+
+        let view = &views[1];
+        let test = &view.packages[view.primary];
+        assert_eq!(test.name, "demo");
+        assert!(test.test, "the test package enables cfg(test)");
+        assert!(!test.bench);
+        assert_eq!(test.files.len(), 1, "{:?}", test.files);
+        assert!(test.files[0].path.as_str().ends_with("/tests/check.sl"));
+        assert!(test.files[0].primary);
+        assert_eq!(test.dependencies.len(), 1);
+        assert_eq!(test.dependencies[0].alias, "demo");
+        assert_eq!(test.dependencies[0].package, demo);
+        assert!(
+            !view.packages[demo].test,
+            "the library stays in its production configuration in the test view"
+        );
+    }
+
+    #[test]
+    fn shared_includes_compile_in_separate_views() {
+        let scratch = Scratch::new("views-shared");
+        scratch.file(
+            "seal.toml",
+            &demo_manifest(
+                "\n[targets.lib]\nkind = \"lib\"\n\n\
+                 [targets.a]\nkind = \"test\"\nsources = [\"tests/a.sl\"]\n\
+                 include = [\"tests/support.sl\"]\n\n\
+                 [targets.b]\nkind = \"test\"\nsources = [\"tests/b.sl\"]\n\
+                 include = [\"tests/support.sl\"]\n",
+            ),
+        );
+        scratch.file("src/lib.sl", "public func answer() -> i32 { 42 }\n");
+        scratch.file("tests/support.sl", "internal func helper() -> i32 { 7 }\n");
+        scratch.file("tests/a.sl", "@test\nfunc a() { assert(1 == 1); }\n");
+        scratch.file("tests/b.sl", "@test\nfunc b() { assert(1 == 1); }\n");
+        let root = path(scratch.root.to_str().expect("UTF-8 path"));
+
+        let views = load_views(&RealFs, std::slice::from_ref(&root));
+        assert_eq!(views.len(), 3, "one view per test target plus the base");
+        for view in &views[1..] {
+            let mut files = std::collections::BTreeSet::new();
+            for package in &view.packages {
+                for file in &package.files {
+                    assert!(
+                        files.insert(file.path.clone()),
+                        "a file belongs to one package in one view"
+                    );
+                }
+            }
+            let test = &view.packages[view.primary];
+            assert!(
+                test.files
+                    .iter()
+                    .any(|file| file.path.as_str().ends_with("/tests/support.sl")),
+                "the shared helper is part of each target package"
+            );
+        }
+        let a = views
+            .iter()
+            .skip(1)
+            .find(|view| {
+                view.packages[view.primary]
+                    .files
+                    .iter()
+                    .any(|file| file.path.as_str().ends_with("/tests/a.sl"))
+            })
+            .expect("the target `a` has a view");
+        assert!(
+            !a.packages[a.primary]
+                .files
+                .iter()
+                .any(|file| file.path.as_str().ends_with("/tests/b.sl"))
+        );
+    }
+
+    #[test]
+    fn a_binary_test_target_replaces_the_package_files() {
+        let scratch = Scratch::new("views-binary");
+        scratch.file("seal.toml", &demo_manifest(""));
+        scratch.file("src/main.sl", "func main() -> i32 { 0 }\n");
+        scratch.file(
+            "tests/check.sl",
+            "@test\nfunc check() { assert(1 == 1); }\n",
+        );
+        let root = path(scratch.root.to_str().expect("UTF-8 path"));
+
+        let views = load_views(&RealFs, std::slice::from_ref(&root));
+        assert_eq!(views.len(), 2);
+        let view = &views[1];
+        let test = &view.packages[view.primary];
+        assert!(test.test);
+        assert_eq!(test.files.len(), 1, "{:?}", test.files);
+        assert!(test.files[0].path.as_str().ends_with("/tests/check.sl"));
+        assert!(
+            !test
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.alias == "demo")
+        );
+    }
+
+    #[test]
+    fn a_unit_test_include_extends_the_library_package() {
+        let scratch = Scratch::new("views-unit-include");
+        scratch.file(
+            "seal.toml",
+            &demo_manifest(
+                "\n[targets.demo]\nkind = \"lib\"\n\n\
+                 [targets.demo_tests]\nkind = \"test\"\nreuse = \"demo\"\n\
+                 include = [\"tests/helper.sl\"]\n",
+            ),
+        );
+        scratch.file("src/lib.sl", "public func answer() -> i32 { 42 }\n");
+        scratch.file("tests/helper.sl", "internal func helper() -> i32 { 7 }\n");
+        let root = path(scratch.root.to_str().expect("UTF-8 path"));
+
+        let views = load_views(&RealFs, std::slice::from_ref(&root));
+        assert_eq!(views.len(), 2);
+        let view = &views[1];
+        let demo = view
+            .packages
+            .iter()
+            .position(|package| !package.stdlib && package.name == "demo")
+            .expect("the package is loaded");
+        assert_eq!(view.primary, demo);
+        let package = &view.packages[demo];
+        assert!(package.test);
+        assert_eq!(package.files.len(), 2, "{:?}", package.files);
+        assert!(
+            package
+                .files
+                .iter()
+                .any(|file| file.path.as_str().ends_with("/tests/helper.sl"))
         );
     }
 }

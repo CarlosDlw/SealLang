@@ -447,7 +447,7 @@ fn default_output(project: &Project, target: &Target, profile: &str) -> PathBuf 
 }
 
 /// Returns the dependency alias a test package uses for its own library.
-fn package_alias(name: &str) -> String {
+pub fn package_alias(name: &str) -> String {
     name.chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || character == '_' {

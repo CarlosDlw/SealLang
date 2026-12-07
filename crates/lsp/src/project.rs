@@ -43,35 +43,45 @@ pub(crate) fn install(
         .iter()
         .map(|root| root.path.clone())
         .collect();
-    let mut sources = project::load(&RealFs, &roots);
-    let warnings = std::mem::take(&mut sources.warnings);
+    let views = project::load_views(&RealFs, &roots);
+    let warnings = views
+        .first()
+        .map(|view| view.warnings.clone())
+        .unwrap_or_default();
     let mut batch = ChangeBatch::new();
     let mut loaded = BTreeSet::new();
-    for package in &sources.packages {
-        for file in &package.files {
-            if !loaded.insert(file.path.clone()) {
-                continue;
+    for view in &views {
+        for package in &view.packages {
+            for file in &package.files {
+                if !loaded.insert(file.path.clone()) {
+                    continue;
+                }
+                let Some(state) = read_state(&file.path) else {
+                    continue;
+                };
+                batch.push(Change::SetFile {
+                    path: file.path.clone(),
+                    state,
+                });
             }
-            let Some(state) = read_state(&file.path) else {
-                continue;
-            };
-            batch.push(Change::SetFile {
-                path: file.path.clone(),
-                state,
-            });
         }
     }
     let change = host.vfs().apply(&batch);
     host.apply_vfs_change(&change);
 
-    let project = convert(host, sources);
-    let packages = project.packages.len();
-    let files = project
-        .packages
+    let projects: Vec<Project> = views.into_iter().map(|view| convert(host, view)).collect();
+    let packages = projects
+        .first()
+        .map(|project| project.packages.len())
+        .unwrap_or(0);
+    let files = projects
         .iter()
-        .map(|package| package.files.len())
-        .sum();
-    host.set_project(project)?;
+        .flat_map(|project| project.packages.iter())
+        .flat_map(|package| package.files.iter())
+        .map(|file| file.file)
+        .collect::<BTreeSet<_>>()
+        .len();
+    host.set_projects(projects)?;
     Ok(Installed {
         packages,
         files,
@@ -93,7 +103,9 @@ fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
                 })
             })
             .collect();
-        packages.push(Package {
+        let test = package.test;
+        let bench = package.bench;
+        let mut converted = Package {
             name: package.name,
             edition: package.edition,
             files,
@@ -112,7 +124,10 @@ fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
                 module: prelude.module,
             }),
             stdlib: package.stdlib,
-        });
+        };
+        converted.cfg.test = test;
+        converted.cfg.bench = bench;
+        packages.push(converted);
     }
     if packages.is_empty() {
         packages.push(Package {
@@ -226,6 +241,51 @@ mod tests {
                 .expect("analysis succeeds")
                 .is_empty(),
             "the import resolves against the installed package"
+        );
+    }
+
+    #[test]
+    fn a_test_target_gets_its_own_analysis_view() {
+        let scratch = Scratch::new("test-view");
+        scratch.file(
+            "seal.toml",
+            "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\n\
+             version = \"0.1.0\"\nedition = \"2026\"\n",
+        );
+        scratch.file("src/lib.sl", "public func answer() -> i32 { 42 }\n");
+        scratch.file(
+            "tests/check.sl",
+            "@test\nfunc check() {\n  let value: i32 = \"text\";\n}\n",
+        );
+        let mut workspace = Workspace::new();
+        workspace.add_root(scratch.path(""));
+
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        install(&mut host, &workspace).expect("the project is valid");
+        assert_eq!(host.view_count(), 2, "one base view and one test view");
+
+        let base = host.project().expect("the base view is installed");
+        let demo = base
+            .packages
+            .iter()
+            .find(|package| !package.stdlib && package.name == "demo")
+            .expect("the package is installed");
+        assert!(demo.cfg.test, "the base view analyzes test code");
+
+        let check = host
+            .vfs()
+            .file_id(&scratch.path("tests/check.sl"))
+            .expect("the test file is loaded");
+        assert_eq!(host.view_of(check), 1);
+        let diagnostics = host
+            .snapshot_for(check)
+            .file_diagnostics(check, &CancellationToken::new())
+            .expect("the test view analyzes its file");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+            "the test body is type-checked: {diagnostics:?}"
         );
     }
 

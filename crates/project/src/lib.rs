@@ -29,7 +29,7 @@ pub use discovery::{
 };
 pub use error::{ProjectError, ProjectResult};
 pub use lockfile::{LockCfg, LockDependency, LockInstance, LockNative, LockPackage, Lockfile};
-pub use plan::PlanOptions;
+pub use plan::{PlanOptions, package_alias};
 pub use query::{GraphEdge, GraphKind, GraphNode, ProjectGraph};
 
 use seal_manifest::{
