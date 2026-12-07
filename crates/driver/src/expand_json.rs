@@ -22,9 +22,25 @@
 //! exactly one and `null` otherwise, and `marks` always lists every mark so a
 //! joined context loses nothing. `id` is the dense handle the report's
 //! `context` field refers to.
+//!
+//! # Addendum: statistics
+//!
+//! The document carries a `stats` object describing what the program's lowering
+//! cost: `executed` expansions, `hits` served from the memo table, `backdated`
+//! recomputations, `evicted` retained records, `resident_bytes` at document
+//! time, `chains` (distinct chains that left a record), `max_depth` (the deepest
+//! syntactic nesting), and `max_expansions` (the widest record). The query
+//! counters are a delta over this program, not the session total: a session that
+//! compiled another input first must not make this one look busier. `depth` is a
+//! property of the program, so a reused record reports the same number, and the
+//! chain count is likewise stable: the records carry a build-local chain id that
+//! is counted here and never printed.
+
+use std::collections::BTreeSet;
 
 use seal_expand::ContextSnapshot;
 use seal_hir::{ExpansionOrigin, Hir, SupermacroExpansion};
+use seal_query::{QueryKind, QueryStats};
 use seal_session::Session;
 use seal_span::{SourceMap, Span};
 use serde_json::{Value, json};
@@ -32,11 +48,105 @@ use serde_json::{Value, json};
 /// The schema version this writer produces.
 const VERSION: u32 = 1;
 
+/// The query counters captured before one program's lowering.
+///
+/// The document reports a delta, so the reader sees this program's work and not
+/// the work of every input the session compiled before it.
+#[derive(Clone, Debug)]
+pub(crate) struct Baseline {
+    stats: QueryStats,
+}
+
+impl Baseline {
+    /// Captures the counters a program's statistics are measured from.
+    pub(crate) fn capture(session: &Session) -> Self {
+        Self {
+            stats: session.queries().stats(),
+        }
+    }
+}
+
+/// What one program's lowering added to the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProgramStats {
+    /// Expansions computed during this program's lowering.
+    pub(crate) executed: u64,
+    /// Expansions served from the memo table.
+    pub(crate) hits: u64,
+    /// Recomputed expansions whose fingerprint did not change.
+    pub(crate) backdated: u64,
+    /// Weighted records evicted during this program's lowering.
+    pub(crate) evicted: u64,
+    /// Bytes the memo table retains at document time.
+    pub(crate) resident_bytes: u64,
+    /// Distinct chains that left at least one record.
+    pub(crate) chains: u64,
+    /// The deepest syntactic nesting of any record.
+    pub(crate) max_depth: u32,
+    /// The widest record: the most invocations one chain entry accounts for.
+    pub(crate) max_expansions: u64,
+}
+
+impl ProgramStats {
+    /// Measures one program from its counter baseline and its records.
+    ///
+    /// The chain counters are derived from the records, so they survive a warm
+    /// session unchanged: a reused expansion keeps its syntactic depth and its
+    /// cost, and the difference appears only in the query counters.
+    pub(crate) fn measure<'a>(
+        session: &Session,
+        baseline: &Baseline,
+        records: impl Iterator<Item = &'a SupermacroExpansion>,
+    ) -> Self {
+        let delta = session.queries().stats().since(&baseline.stats);
+        let expansions = delta
+            .by_kind
+            .get(&QueryKind::MacroExpansion)
+            .cloned()
+            .unwrap_or_default();
+        let mut stats = Self {
+            executed: expansions.misses,
+            hits: expansions.hits,
+            backdated: expansions.backdated,
+            evicted: delta.evicted,
+            resident_bytes: session.queries().resident_bytes(),
+            chains: 0,
+            max_depth: 0,
+            max_expansions: 0,
+        };
+        // A chain is counted once, however many records it left. The depth of a
+        // record cannot answer this: a call written inside a declarative
+        // expansion is a chain of its own and still one level deep.
+        let mut chains: BTreeSet<u64> = BTreeSet::new();
+        for record in records {
+            chains.insert(record.chain);
+            stats.max_depth = stats.max_depth.max(record.depth);
+            stats.max_expansions = stats.max_expansions.max(record.cost.expansions);
+        }
+        stats.chains = u64::try_from(chains.len()).unwrap_or(u64::MAX);
+        stats
+    }
+
+    /// Renders the document's `stats` object.
+    fn json(&self) -> Value {
+        json!({
+            "executed": self.executed,
+            "hits": self.hits,
+            "backdated": self.backdated,
+            "evicted": self.evicted,
+            "resident_bytes": self.resident_bytes,
+            "chains": self.chains,
+            "max_depth": self.max_depth,
+            "max_expansions": self.max_expansions,
+        })
+    }
+}
+
 /// Renders the expansion records as an `expand.v1` document.
 ///
 /// The returned text ends in a newline, like the text printer's output, so a
 /// shell prompt does not end up on the closing brace.
-pub(crate) fn expand_json(session: &Session, hir: &Hir) -> String {
+pub(crate) fn expand_json(session: &Session, hir: &Hir, baseline: &Baseline) -> String {
     let map = session.source_map();
     let interner = session.interner();
     let mut records: Vec<(SortKey, Value)> = Vec::new();
@@ -81,6 +191,7 @@ pub(crate) fn expand_json(session: &Session, hir: &Hir) -> String {
     records.sort_by_key(|(key, _)| *key);
     let mut contexts: Vec<&ContextSnapshot> = hir.contexts().iter().collect();
     contexts.sort_by_key(|entry| entry.context);
+    let stats = ProgramStats::measure(session, baseline, hir.supermacro_expansions().iter());
     let document = json!({
         "version": VERSION,
         "contexts": contexts
@@ -88,6 +199,7 @@ pub(crate) fn expand_json(session: &Session, hir: &Hir) -> String {
             .map(context_json)
             .collect::<Vec<_>>(),
         "records": records.into_iter().map(|(_, value)| value).collect::<Vec<_>>(),
+        "stats": stats.json(),
     });
     // A document built from owned strings and integers cannot fail to serialize;
     // an empty document here would be a bug in this writer, not in the input.

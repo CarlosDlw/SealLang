@@ -32,7 +32,9 @@ use seal_target::{TargetError, TargetSpec, TargetTriple};
 use seal_ty::TyCtxt;
 use seal_version::{Edition, FeatureGates, LanguageVersion};
 
-pub use options::{DEFAULT_MACRO_MEMORY_BYTES, ErrorFormat, OptLevel, Options};
+pub use options::{
+    DEFAULT_MACRO_MEMORY_BYTES, DEFAULT_MACRO_RETAINED_BYTES, ErrorFormat, OptLevel, Options,
+};
 
 /// Failure to create a session.
 #[derive(Debug)]
@@ -140,6 +142,11 @@ impl Session {
 
         let gates = FeatureGates::new(options.allow_unstable);
         let profiler = Profiler::new(options.time_passes);
+        // The retained table is bounded once, when the session exists: every
+        // request of this session shares one memo, so the policy belongs to the
+        // session and not to a compilation.
+        let queries = QueryDb::new();
+        queries.set_retained_budget(options.macro_retained_bytes());
 
         Ok(Self {
             options,
@@ -149,7 +156,7 @@ impl Session {
             diag,
             gates,
             profiler,
-            queries: QueryDb::new(),
+            queries,
             persistent_files: Mutex::new(HashMap::new()),
             persistent_versions: AtomicUsize::new(0),
             type_arenas: Mutex::new(HashMap::new()),

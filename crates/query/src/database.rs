@@ -1,4 +1,14 @@
 //! The memoizing, revisioned query database.
+//!
+//! # Retained memory
+//!
+//! Memoized values can hold large arenas, so the table also carries a policy:
+//! [`QueryDb::query_with_retained`] declares the bytes a value keeps alive, and
+//! [`QueryDb::set_retained_budget`] bounds the total. Pressure removes the
+//! least-recently-used weighted record, never the key being inserted, and never a
+//! record whose caller declared no weight. Eviction is invisible in the result:
+//! the computation is pure, so a later request recomputes the same value and the
+//! same fingerprint.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -27,6 +37,17 @@ struct QueryRecord {
     fingerprint: Fingerprint,
     dependencies: Vec<Dependency>,
     changed_at: Revision,
+    /// Bytes the caller declared this value keeps alive while resident.
+    ///
+    /// Zero means the caller declared no weight: such a record is never
+    /// evicted, because reserving memory for a size nobody measured would make
+    /// the policy guess.
+    retained: u64,
+    /// Monotonic recency stamp, larger for a more recent use.
+    ///
+    /// The stamp is a counter, never a clock: eviction order has to be a
+    /// property of the request sequence, not of the machine's speed.
+    last_used: u64,
 }
 
 #[derive(Default)]
@@ -36,6 +57,58 @@ struct Inner {
     queries: HashMap<QueryKey, QueryRecord>,
     revision: Revision,
     stats: QueryStats,
+    /// Bytes retained by the resident weighted records.
+    resident: u64,
+    /// Recency stamps handed out so far; every stamp is unique.
+    clock: u64,
+    /// Bytes of weighted records the table may retain.
+    ///
+    /// The default places no bound: a database without a configured policy
+    /// keeps everything it is given. A compiler sets its own policy with
+    /// [`QueryDb::set_retained_budget`].
+    retained_budget: u64,
+}
+
+impl Inner {
+    /// Removes the least-recently-used weighted record, skipping `keep`.
+    ///
+    /// The inserted key is never its own victim: evicting it would throw away
+    /// the value the caller just asked for and immediately recompute it. A
+    /// record with weight zero is never a victim, because the caller declared
+    /// no size for it.
+    fn evict_lru(&mut self, keep: Option<&QueryKey>) -> Option<QueryKey> {
+        let mut victim: Option<(u64, QueryKey)> = None;
+        for (key, record) in &self.queries {
+            if record.retained == 0 || keep == Some(key) {
+                continue;
+            }
+            if victim
+                .as_ref()
+                .is_none_or(|(last_used, _)| record.last_used < *last_used)
+            {
+                victim = Some((record.last_used, key.clone()));
+            }
+        }
+        let (_, key) = victim?;
+        let record = self.queries.remove(&key)?;
+        self.resident = self.resident.saturating_sub(record.retained);
+        self.stats.evicted = self.stats.evicted.saturating_add(1);
+        Some(key)
+    }
+
+    /// Evicts until the resident weighted bytes fit the budget.
+    ///
+    /// An empty victim set stops the loop: the only record left can be the key
+    /// being inserted or a record larger than the whole budget, and evicting it
+    /// would either discard the current request or leave nothing to evict next
+    /// time.
+    fn fit_retained(&mut self, keep: Option<&QueryKey>) {
+        while self.resident > self.retained_budget {
+            if self.evict_lru(keep).is_none() {
+                return;
+            }
+        }
+    }
 }
 
 /// Counters for one query kind.
@@ -60,6 +133,8 @@ pub struct QueryStats {
     pub backdated: u64,
     /// Inputs whose bytes changed.
     pub input_changes: u64,
+    /// Weighted records removed to keep the retained table within its budget.
+    pub evicted: u64,
     /// Per-kind counters.
     pub by_kind: BTreeMap<QueryKind, KindStats>,
 }
@@ -68,6 +143,36 @@ impl QueryStats {
     /// Returns the total number of query requests.
     pub fn total(&self) -> u64 {
         self.hits.saturating_add(self.misses)
+    }
+
+    /// Returns the counters that changed since `baseline`.
+    ///
+    /// A consumer that reports the activity of one program in a session that
+    /// compiled others takes a snapshot before the program starts and reports
+    /// the difference. Every counter only grows, so the subtraction saturates
+    /// instead of wrapping; a kind that did not move is left out, which keeps
+    /// the delta empty when nothing happened.
+    pub fn since(&self, baseline: &Self) -> Self {
+        let mut delta = Self {
+            hits: self.hits.saturating_sub(baseline.hits),
+            misses: self.misses.saturating_sub(baseline.misses),
+            backdated: self.backdated.saturating_sub(baseline.backdated),
+            input_changes: self.input_changes.saturating_sub(baseline.input_changes),
+            evicted: self.evicted.saturating_sub(baseline.evicted),
+            by_kind: BTreeMap::new(),
+        };
+        for (kind, after) in &self.by_kind {
+            let before = baseline.by_kind.get(kind).cloned().unwrap_or_default();
+            let kind_delta = KindStats {
+                hits: after.hits.saturating_sub(before.hits),
+                misses: after.misses.saturating_sub(before.misses),
+                backdated: after.backdated.saturating_sub(before.backdated),
+            };
+            if kind_delta != KindStats::default() {
+                delta.by_kind.insert(*kind, kind_delta);
+            }
+        }
+        delta
     }
 }
 
@@ -178,13 +283,45 @@ impl QueryDb {
         self.lock().queries.is_empty()
     }
 
+    /// Returns the bytes the resident weighted records retain.
+    ///
+    /// Only records inserted through [`QueryDb::query_with_retained`] with a
+    /// non-zero weight contribute: an unweighted record is not part of the
+    /// retained-memory policy.
+    pub fn resident_bytes(&self) -> u64 {
+        self.lock().resident
+    }
+
+    /// Sets the bytes of weighted records the table may retain.
+    ///
+    /// Lowering the budget evicts the least-recently-used weighted records until
+    /// the resident bytes fit, so the reported size never depends on when the
+    /// policy was configured. Every removal counts as an eviction.
+    pub fn set_retained_budget(&self, bytes: u64) {
+        let mut inner = self.lock();
+        inner.retained_budget = bytes;
+        inner.fit_retained(None);
+    }
+
+    /// Evicts the least-recently-used weighted record and returns its key.
+    ///
+    /// Returns `None` when no weighted record is resident. This is the same
+    /// choice pressure makes, exposed so a test can prove that eviction leaves
+    /// nothing observable behind.
+    pub fn evict_one(&self) -> Option<QueryKey> {
+        self.lock().evict_lru(None)
+    }
+
     /// Removes every memoized query.
     ///
     /// Inputs and their revisions are retained. Removing a query invalidates
     /// dependents that recorded it, because a missing dependency cannot be
-    /// validated.
+    /// validated. The retained bytes start from zero, since no weighted record
+    /// is resident afterwards.
     pub fn clear(&self) {
-        self.lock().queries.clear();
+        let mut inner = self.lock();
+        inner.queries.clear();
+        inner.resident = 0;
     }
 
     /// Returns a snapshot of the query counters.
@@ -204,6 +341,9 @@ impl QueryDb {
     /// with the same fingerprint as the previous one is backdated: dependents
     /// remain valid. The closure may call [`QueryDb::query`] for other keys;
     /// a recursive path returns [`QueryError::Cycle`].
+    ///
+    /// The value is unweighted: it never counts against the retained budget and
+    /// is therefore never evicted by memory pressure.
     pub fn query<V, F>(
         &self,
         key: QueryKey,
@@ -214,33 +354,65 @@ impl QueryDb {
         V: Any + Send + Sync,
         F: FnOnce() -> Result<QueryOutput<V>, QueryError>,
     {
+        self.query_with_retained(key, dependencies, |_| 0, compute)
+    }
+
+    /// Returns a memoized value, computes it, or evicts to make it fit.
+    ///
+    /// `retained` declares the bytes the computed value keeps alive while it is
+    /// resident. The closure runs only when the value is computed: a hit keeps
+    /// the weight recorded by the run that inserted it, and refreshes its
+    /// recency.
+    ///
+    /// When the resident weighted bytes exceed the budget set by
+    /// [`QueryDb::set_retained_budget`], the least-recently-used weighted record
+    /// is removed, never the key being inserted. Eviction is unobservable
+    /// through the value: the computation is pure, so a later request recomputes
+    /// the same result, and its fingerprint backdates the dependents exactly as
+    /// a revalidation would.
+    pub fn query_with_retained<V, W, F>(
+        &self,
+        key: QueryKey,
+        dependencies: impl IntoIterator<Item = Dependency>,
+        retained: W,
+        compute: F,
+    ) -> Result<QueryOutcome<V>, QueryError>
+    where
+        V: Any + Send + Sync,
+        W: FnOnce(&V) -> u64,
+        F: FnOnce() -> Result<QueryOutput<V>, QueryError>,
+    {
         let _active = ActiveGuard::enter(&key)?;
         let dependencies: Vec<Dependency> = dependencies.into_iter().collect();
 
-        let cached = {
+        {
             let mut inner = self.lock();
-            match inner.queries.get(&key) {
+            let hit = match inner.queries.get(&key) {
                 Some(record) if !record.value.is::<V>() => {
                     return Err(QueryError::TypeMismatch { key });
                 }
-                Some(record)
-                    if record.dependencies == dependencies
-                        && valid(&inner, &record.dependencies) =>
-                {
-                    let value = Arc::clone(&record.value);
-                    let fingerprint = record.fingerprint;
-                    record_stats(&mut inner.stats, key.kind(), true, false);
-                    Some((value, fingerprint))
+                Some(record) => {
+                    record.dependencies == dependencies && valid(&inner, &record.dependencies)
                 }
-                _ => None,
+                None => false,
+            };
+            if hit {
+                inner.clock = inner.clock.saturating_add(1);
+                let clock = inner.clock;
+                let record = inner
+                    .queries
+                    .get_mut(&key)
+                    .expect("the hit record is resident under this lock");
+                record.last_used = clock;
+                let value = Arc::clone(&record.value);
+                let fingerprint = record.fingerprint;
+                record_stats(&mut inner.stats, key.kind(), true, false);
+                drop(inner);
+                let value = value
+                    .downcast::<V>()
+                    .map_err(|_| QueryError::TypeMismatch { key })?;
+                return Ok(QueryOutcome::new(value, fingerprint, false, false));
             }
-        };
-
-        if let Some((value, fingerprint)) = cached {
-            let value = value
-                .downcast::<V>()
-                .map_err(|_| QueryError::TypeMismatch { key })?;
-            return Ok(QueryOutcome::new(value, fingerprint, false, false));
         }
 
         let output = compute()?;
@@ -248,25 +420,34 @@ impl QueryDb {
         if fingerprint == Fingerprint::ZERO {
             return Err(QueryError::InvalidFingerprint { key });
         }
+        let weight = retained(&value);
         let value: Arc<dyn Any + Send + Sync> = Arc::new(value);
 
         let mut inner = self.lock();
-        let (backdated, changed_at) = match inner.queries.get(&key) {
-            Some(previous) => {
-                if !previous.value.is::<V>() {
-                    return Err(QueryError::TypeMismatch { key });
-                }
-                (
-                    previous.fingerprint == fingerprint,
-                    if previous.fingerprint == fingerprint {
-                        previous.changed_at
-                    } else {
-                        inner.revision
-                    },
-                )
+        let previous = match inner.queries.get(&key) {
+            Some(previous) if !previous.value.is::<V>() => {
+                return Err(QueryError::TypeMismatch { key });
             }
+            Some(previous) => Some((previous.fingerprint, previous.changed_at, previous.retained)),
+            None => None,
+        };
+        let (backdated, changed_at) = match previous {
+            Some((before, changed_at, _)) => (
+                before == fingerprint,
+                if before == fingerprint {
+                    changed_at
+                } else {
+                    inner.revision
+                },
+            ),
             None => (false, inner.revision),
         };
+        if let Some((_, _, replaced)) = previous {
+            inner.resident = inner.resident.saturating_sub(replaced);
+        }
+        inner.resident = inner.resident.saturating_add(weight);
+        inner.clock = inner.clock.saturating_add(1);
+        let last_used = inner.clock;
         inner.queries.insert(
             key.clone(),
             QueryRecord {
@@ -274,9 +455,13 @@ impl QueryDb {
                 fingerprint,
                 dependencies,
                 changed_at,
+                retained: weight,
+                last_used,
             },
         );
         record_stats(&mut inner.stats, key.kind(), false, backdated);
+        inner.fit_retained(Some(&key));
+        drop(inner);
         let value = value
             .downcast::<V>()
             .map_err(|_| QueryError::TypeMismatch { key })?;

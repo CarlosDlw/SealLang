@@ -152,6 +152,16 @@ pub struct SupermacroExpansion {
     /// front end carries while lowering, so it is a property of the program and
     /// does not change when a memoized expansion is reused.
     pub depth: u32,
+    /// The chain the invocation belonged to.
+    ///
+    /// A chain starts at a top-level invocation, and every expansion that
+    /// invocation asks for belongs to it, so two records share this number
+    /// exactly when they ran on one chain. The value is build-local: it comes
+    /// from a process counter and is never printed, because a report must not
+    /// depend on which chains other sessions happened to open. A consumer counts
+    /// the distinct values, which is deterministic even when the records were
+    /// reused from the memo table.
+    pub chain: u64,
     /// The context the invocation's own tokens carry.
     ///
     /// The report names it by handle so a tool can find the scope set in the

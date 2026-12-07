@@ -209,6 +209,8 @@ fn a_supermacro_invocation_is_recorded() {
         call_path: span,
         module,
         depth: 0,
+        // The fixture is not part of a chain, so it names the empty identity.
+        chain: 0,
         context: seal_symbol::SyntaxContextId::ROOT,
         arguments: seal_hash::Fingerprint::default(),
         target: seal_hash::Fingerprint::default(),

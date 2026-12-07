@@ -455,6 +455,10 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
         stdlib_mode(arguments),
         arguments.no_prelude
     );
+    // The document reports what this input added, so the counters are captured
+    // before its lowering and not after the previous input's.
+    let expansion = matches!(&request, Request::Expand { .. })
+        .then(|| crate::expand_json::Baseline::capture(session));
     let Some(lowered) = session.profiler().time("hir", || {
         crate::frontend::lower_package(session, &unit_key, &plan, &loaded, dependencies)
     }) else {
@@ -486,6 +490,7 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
             profile: None,
             plan: None,
         },
+        expansion,
     );
 }
 
@@ -583,6 +588,8 @@ fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileA
         stdlib_mode(arguments),
         arguments.no_prelude
     );
+    let expansion = matches!(&request, Request::Expand { .. })
+        .then(|| crate::expand_json::Baseline::capture(session));
     let Some(lowered) = session.profiler().time("hir", || {
         crate::frontend::lower_package(session, &unit_key, &plan, &all_loaded, all_dependencies)
     }) else {
@@ -613,6 +620,7 @@ fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileA
             profile: None,
             plan: None,
         },
+        expansion,
     );
 }
 
@@ -967,6 +975,8 @@ fn compile_plan_file(
             .collect::<Vec<_>>()
             .join(",")
     );
+    let expansion = matches!(&request, Request::Expand { .. })
+        .then(|| crate::expand_json::Baseline::capture(session));
     let Some(lowered) = session.profiler().time("hir", || {
         crate::frontend::lower_package(session, &unit_key, &package_plan, &loaded, dependencies)
     }) else {
@@ -1005,6 +1015,7 @@ fn compile_plan_file(
             profile: Some(&plan.profile),
             plan: Some(&plan),
         },
+        expansion,
     );
     true
 }
@@ -1245,6 +1256,7 @@ fn compile_hir(
     unit_key: &str,
     file_id: seal_span::FileId,
     planned: HirRequest<'_>,
+    expansion: Option<crate::expand_json::Baseline>,
 ) {
     let HirRequest {
         input,
@@ -1256,7 +1268,17 @@ fn compile_hir(
     // type checking would only add diagnostics the command does not report.
     if let Request::Expand { json, trace } = &request {
         if *json {
-            print!("{}", crate::expand_json::expand_json(session, hir));
+            // The baseline is captured before this program lowers, so the
+            // absence of one here is a pipeline bug, not a missing report.
+            let Some(baseline) = expansion.as_ref() else {
+                session
+                    .diag()
+                    .bug("the expansion report has no counter baseline");
+            };
+            print!(
+                "{}",
+                crate::expand_json::expand_json(session, hir, baseline)
+            );
         } else {
             print_expansions(session, hir, macro_defs, *trace);
         }

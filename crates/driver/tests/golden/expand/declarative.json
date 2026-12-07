@@ -62,5 +62,15 @@
       "trace": 0
     }
   ],
+  "stats": {
+    "backdated": 0,
+    "chains": 0,
+    "evicted": 0,
+    "executed": 0,
+    "hits": 0,
+    "max_depth": 0,
+    "max_expansions": 0,
+    "resident_bytes": 0
+  },
   "version": 1
 }

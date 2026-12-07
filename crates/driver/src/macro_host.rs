@@ -661,37 +661,47 @@ impl MacroHost for DefinitionHost<'_> {
         let dependency = session.queries().input_dependency(input).ok()?;
         let key = QueryKey::new(QueryKind::MacroExpansion, name);
         let call_span = request.call_span;
+        // The memo entry is the expansion itself: its tokens and provenance are
+        // what survives the run, so they are the bytes the table bounds. A hit
+        // keeps the weight its own run declared.
         let output = session
             .queries()
-            .query(key, [dependency], || {
-                let (expansion, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
-                    let hir = Rc::clone(&request.hir);
-                    crate::expansion::run(
-                        session,
-                        dcx,
-                        hir.as_ref(),
-                        mir,
-                        crate::expansion::Invocation {
-                            definition,
-                            rebuilt: rebuilt.as_ref(),
-                            runtime: Some(Rc::clone(&runtime)),
-                            spent,
-                        },
-                        request,
-                        &budget,
-                    )
-                });
-                Ok(QueryOutput::new(
-                    Cached::new(
-                        ReplayableExpansion {
-                            tokens: expansion.tokens,
-                            record: expansion.record,
-                        },
-                        diagnostics,
-                    ),
-                    identity,
-                ))
-            })
+            .query_with_retained(
+                key,
+                [dependency],
+                |cached: &Cached<ReplayableExpansion>| {
+                    crate::expansion::retained_bytes(cached.value.tokens.len())
+                },
+                || {
+                    let (expansion, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+                        let hir = Rc::clone(&request.hir);
+                        crate::expansion::run(
+                            session,
+                            dcx,
+                            hir.as_ref(),
+                            mir,
+                            crate::expansion::Invocation {
+                                definition,
+                                rebuilt: rebuilt.as_ref(),
+                                runtime: Some(Rc::clone(&runtime)),
+                                spent,
+                            },
+                            request,
+                            &budget,
+                        )
+                    });
+                    Ok(QueryOutput::new(
+                        Cached::new(
+                            ReplayableExpansion {
+                                tokens: expansion.tokens,
+                                record: expansion.record,
+                            },
+                            diagnostics,
+                        ),
+                        identity,
+                    ))
+                },
+            )
             .ok()?;
         query_cache::replay(session, output.value());
         let executed = output.executed();

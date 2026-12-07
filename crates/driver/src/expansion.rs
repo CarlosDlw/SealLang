@@ -218,6 +218,11 @@ pub(crate) fn run(
         heap_limit: limits.heap_bytes,
         reads: policy.reads(),
         depth: u32::try_from(request.chain.len()).unwrap_or(u32::MAX),
+        // The record names the chain that produced it, which is the only way a
+        // report can tell two top-level calls apart from one another. A run
+        // without a chain (a driver that expands no macros programmatically)
+        // records zero, which groups it with the first chain and never prints.
+        chain: chain.map_or(0, |chain| chain.id().get()),
         cost: cost_since(spent, budget, chain),
         diagnostics: dcx
             .error_count()

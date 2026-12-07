@@ -33,6 +33,9 @@ mod session_cache;
 mod stdlib;
 mod temp;
 
+#[cfg(test)]
+mod tests;
+
 use std::ffi::OsString;
 use std::panic::AssertUnwindSafe;
 use std::process::ExitCode;

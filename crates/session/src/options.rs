@@ -55,6 +55,21 @@ fn hash_lint_names(names: &[String], hasher: &mut StableHasher) {
 /// a build lowers it deliberately.
 pub const DEFAULT_MACRO_MEMORY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
+/// The share of the physical macro memory the retained table may use.
+///
+/// Retained records hold an expansion's tokens and provenance, which are a
+/// fraction of the memory a run can allocate. Losing one costs a recomputation,
+/// never a result, so the table takes an eighth and leaves the rest to the
+/// chain that is running.
+const RETAINED_HEAP_FRACTION: u64 = 8;
+
+/// The retained-table bound a compiler starts with.
+///
+/// This is an eighth of [`DEFAULT_MACRO_MEMORY_BYTES`]: 512 MiB. It is a
+/// compiler policy, not a language rule, which is why it is not part of a
+/// cache key.
+pub const DEFAULT_MACRO_RETAINED_BYTES: u64 = DEFAULT_MACRO_MEMORY_BYTES / RETAINED_HEAP_FRACTION;
+
 /// How diagnostics are written.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum ErrorFormat {
@@ -137,6 +152,16 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Returns the bytes of expansion results the memo table may retain.
+    ///
+    /// The bound follows the physical macro memory so a build that lowers
+    /// `--macro-memory` also lowers what the table keeps. It is a policy, not a
+    /// language budget: an evicted expansion is recomputed to the same value,
+    /// so the number can never change a program's meaning.
+    pub const fn macro_retained_bytes(&self) -> u64 {
+        self.macro_memory_bytes / RETAINED_HEAP_FRACTION
+    }
+
     /// Returns a fingerprint of every tracked option.
     ///
     /// Untracked options (format, color, timing) are deliberately excluded: two
@@ -197,7 +222,7 @@ mod tests {
     use seal_target::TargetTriple;
     use seal_version::{Edition, LanguageVersion};
 
-    use super::{ErrorFormat, OptLevel, Options};
+    use super::{DEFAULT_MACRO_RETAINED_BYTES, ErrorFormat, OptLevel, Options};
 
     #[test]
     fn defaults_are_sane() {
@@ -222,6 +247,20 @@ mod tests {
             base.tracked_fingerprint(),
             presentation.tracked_fingerprint()
         );
+    }
+
+    #[test]
+    fn the_retained_budget_follows_the_physical_cap() {
+        assert_eq!(
+            DEFAULT_MACRO_RETAINED_BYTES,
+            512 * 1024 * 1024,
+            "the default retained table holds an eighth of four GiB"
+        );
+        let options = Options {
+            macro_memory_bytes: 2 * 1024 * 1024 * 1024,
+            ..Options::default()
+        };
+        assert_eq!(options.macro_retained_bytes(), 256 * 1024 * 1024);
     }
 
     #[test]

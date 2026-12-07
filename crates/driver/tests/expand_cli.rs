@@ -358,6 +358,13 @@ fn prints_the_expand_v1_document() {
             .is_some_and(|file| file.ends_with("declarative-json.sl")),
         "the span names the source file: {record}"
     );
+    let stats = &document["stats"];
+    assert_eq!(
+        stats["executed"], 0,
+        "a declarative expansion is not a supermacro run: {stats}"
+    );
+    assert_eq!(stats["chains"], 0);
+    assert_eq!(stats["resident_bytes"], 0);
 }
 
 #[test]
@@ -383,6 +390,18 @@ fn the_json_document_records_supermacro_provenance() {
     assert_eq!(record["position"], "expr");
     assert_eq!(record["failed"], false);
     assert_eq!(record["cost"]["tokens"], 1);
+    let stats = &document["stats"];
+    assert_eq!(stats["executed"], 1, "the invocation ran once: {stats}");
+    assert_eq!(stats["hits"], 0);
+    assert_eq!(stats["chains"], 1);
+    assert_eq!(stats["max_depth"], 0);
+    assert_eq!(stats["max_expansions"], 1);
+    assert!(
+        stats["resident_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0),
+        "the invocation is retained: {stats}"
+    );
     let origin = &record["provenance"][0]["origin"];
     assert!(
         origin["source"]["file"]
