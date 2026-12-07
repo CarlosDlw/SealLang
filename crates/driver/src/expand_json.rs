@@ -9,7 +9,21 @@
 //! resolved to a display name and a line/column, records are sorted by file,
 //! offset, and sequence, and nothing here reads a clock, an address, or a hash
 //! order.
+//!
+//! # Addendum: scope sets
+//!
+//! The document carries the hygiene table the resolver used in a top-level
+//! `contexts` array, and every record names its context. The fields are
+//! additive: `version` stays `1`, no existing field was removed or renamed, and
+//! a consumer that reads only the fields it knows is unaffected.
+//!
+//! A context is one interned set of scopes. `scopes` and `def_sites` are handles
+//! sorted ascending; `mark` is the expansion mark when the context carries
+//! exactly one and `null` otherwise, and `marks` always lists every mark so a
+//! joined context loses nothing. `id` is the dense handle the report's
+//! `context` field refers to.
 
+use seal_expand::ContextSnapshot;
 use seal_hir::{ExpansionOrigin, Hir, SupermacroExpansion};
 use seal_session::Session;
 use seal_span::{SourceMap, Span};
@@ -53,6 +67,7 @@ pub(crate) fn expand_json(session: &Session, hir: &Hir) -> String {
             "mark": record.mark.as_u32(),
             "trace": record.trace.as_u32(),
             "parent": record.parent,
+            "context": record.ctx.index(),
             "arguments": record.arguments.to_string(),
             "captures": captures,
             "printed": record.printed,
@@ -64,8 +79,14 @@ pub(crate) fn expand_json(session: &Session, hir: &Hir) -> String {
         records.push((sort_key(record.call_span, sequence), document));
     }
     records.sort_by_key(|(key, _)| *key);
+    let mut contexts: Vec<&ContextSnapshot> = hir.contexts().iter().collect();
+    contexts.sort_by_key(|entry| entry.context);
     let document = json!({
         "version": VERSION,
+        "contexts": contexts
+            .into_iter()
+            .map(context_json)
+            .collect::<Vec<_>>(),
         "records": records.into_iter().map(|(_, value)| value).collect::<Vec<_>>(),
     });
     // A document built from owned strings and integers cannot fail to serialize;
@@ -73,6 +94,20 @@ pub(crate) fn expand_json(session: &Session, hir: &Hir) -> String {
     let mut text = serde_json::to_string_pretty(&document).unwrap_or_default();
     text.push('\n');
     text
+}
+
+/// Renders one interned context.
+fn context_json(context: &ContextSnapshot) -> Value {
+    json!({
+        "id": context.context,
+        "scopes": context.scopes,
+        "def_sites": context.def_sites,
+        "mark": match context.marks.as_slice() {
+            [mark] => Value::from(*mark),
+            _ => Value::Null,
+        },
+        "marks": context.marks,
+    })
 }
 
 /// Renders one supermacro record.
@@ -114,6 +149,7 @@ fn supermacro_json(session: &Session, hir: &Hir, record: &SupermacroExpansion) -
         "mark": null,
         "trace": null,
         "parent": null,
+        "context": record.context.index(),
         "arguments": record.arguments.to_string(),
         "target": record.target.to_string(),
         "output": record.output.to_string(),

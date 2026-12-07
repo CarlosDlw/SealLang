@@ -14,6 +14,7 @@
 use seal_def::DefId;
 use seal_hash::Fingerprint;
 use seal_span::Span;
+use seal_symbol::SyntaxContextId;
 
 use crate::{InvocationPosition, ModuleId};
 
@@ -145,6 +146,12 @@ pub struct SupermacroExpansion {
     pub call_path: Span,
     /// The module the call was written in.
     pub module: ModuleId,
+    /// The context the invocation's own tokens carry.
+    ///
+    /// The report names it by handle so a tool can find the scope set in the
+    /// document's `contexts` list. The handle is an index into the session's
+    /// table, which is what the snapshot of that table uses as its id.
+    pub context: SyntaxContextId,
     /// The fingerprint of the caller's argument tokens, ignoring spans.
     pub arguments: Fingerprint,
     /// The fingerprint of an attribute's target, ignoring spans.

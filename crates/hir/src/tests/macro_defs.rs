@@ -208,6 +208,7 @@ fn a_supermacro_invocation_is_recorded() {
         call_span: span,
         call_path: span,
         module,
+        context: seal_symbol::SyntaxContextId::ROOT,
         arguments: seal_hash::Fingerprint::default(),
         target: seal_hash::Fingerprint::default(),
         output: seal_hash::Fingerprint::default(),

@@ -1,4 +1,27 @@
 {
+  "contexts": [
+    {
+      "def_sites": [],
+      "id": 0,
+      "mark": null,
+      "marks": [],
+      "scopes": []
+    },
+    {
+      "def_sites": [
+        3
+      ],
+      "id": 1,
+      "mark": 1,
+      "marks": [
+        1
+      ],
+      "scopes": [
+        1,
+        2
+      ]
+    }
+  ],
   "records": [
     {
       "arguments": "2b91df2c408666a27605d9585b0195b6",
@@ -16,6 +39,7 @@
         }
       },
       "captures": [],
+      "context": 1,
       "definition": {
         "end": {
           "column": 11,

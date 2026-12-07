@@ -697,7 +697,10 @@ context**: a name the template writes resolves at the macro's definition site,
 so it binds the generated code and never the caller's binding. A spliced token
 keeps the context it was written with, so a name the caller passed still means
 what it meant at the call site. The two rules together are what makes a
-template hygienic: the generated `x` and the caller's `x` are different names.
+template hygienic: the generated `x` and the caller's `x` are different names. A
+body that needs any other arrangement builds the context explicitly with the
+`context.*` operations; the scope-set rule and the operations are in
+[`macros.md`](macros.md#57-choosing-where-a-generated-name-resolves).
 
 A hole is a name: a parameter, a local, a constant, or a function item visible
 where the template stands. Its value must be a `TokenStream`, `Token`, `Ident`,

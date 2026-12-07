@@ -171,6 +171,7 @@ pub(crate) fn run(
         call_span: request.call_span,
         call_path: request.call_path,
         module: request.module,
+        context: request.ctx,
         arguments: tokens_fingerprint(if request.attribute.is_some() {
             &request.attribute_argument_tokens
         } else {

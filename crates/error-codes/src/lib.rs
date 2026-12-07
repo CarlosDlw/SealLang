@@ -6519,9 +6519,10 @@ Hygiene needs a table: a context is an interned set of scopes, and the scopes
 refer to definition sites, marks, and source files of one compilation. A context
 that outlives the session that created it names entries that no longer exist, so
 the resolver checks the session and refuses it instead of resolving to whatever
-reused the index.\n\nCreate contexts with the current session's `Hygiene` table, and rebuild anything
-cached across sessions. Expansion records, virtual documents, and IDE data keep
-the textual meaning, not a live context handle.",
+reused the index.\n\nBuild contexts from the running invocation (`context_call_site`,
+`context_fresh`, `token_context`, and the other `context.*` operations), and
+rebuild anything cached across sessions. Expansion reports, virtual documents,
+and IDE data keep the reported id and the token text, not a live context handle.",
 };
 
 /// Two bindings are equally good candidates for one reference.

@@ -252,6 +252,11 @@ pub struct Hir {
     /// Completed expansions, in call order.
     expansions: Vec<macros::ExpansionRecord>,
     supermacro_expansions: Vec<expansion::SupermacroExpansion>,
+    /// The hygiene table when lowering finished, as an owned snapshot.
+    ///
+    /// The table itself belongs to the pass and is dropped with it; a report
+    /// needs the scopes the resolver used, so the pass copies them once here.
+    contexts: Vec<seal_expand::ContextSnapshot>,
     closures: FxHashMap<DefId, ClosureDef>,
     closure_adt: FxHashMap<AdtId, DefId>,
     packages: IndexVec<PackageId, module::PackageData>,
@@ -1166,6 +1171,19 @@ impl Hir {
         &self.supermacro_expansions
     }
 
+    /// Returns every syntax context the pass interned, sorted by handle.
+    ///
+    /// The snapshot is taken once, when lowering finishes, so a report sees the
+    /// table the resolver actually used and never reads a live handle.
+    pub fn contexts(&self) -> &[seal_expand::ContextSnapshot] {
+        &self.contexts
+    }
+
+    /// Replaces the context snapshot with the finished table's.
+    pub(crate) fn set_contexts(&mut self, contexts: Vec<seal_expand::ContextSnapshot>) {
+        self.contexts = contexts;
+    }
+
     /// Returns every expansion that ran, in call order.
     pub fn expansions(&self) -> &[macros::ExpansionRecord] {
         &self.expansions
@@ -1441,6 +1459,7 @@ impl Hir {
             declared_signatures: FxHashMap::default(),
             expansions: Vec::new(),
             supermacro_expansions: Vec::new(),
+            contexts: Vec::new(),
             closures: FxHashMap::default(),
             closure_adt: FxHashMap::default(),
             packages: IndexVec::new(),

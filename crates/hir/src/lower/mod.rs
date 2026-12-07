@@ -973,8 +973,11 @@ impl<'a> Lowering<'a> {
     }
 
     fn into_hir(self) -> Hir {
-        Rc::try_unwrap(self.hir)
-            .unwrap_or_else(|_| panic!("an expansion borrowed the HIR after the pass finished"))
+        let contexts = self.expander.hygiene().snapshot();
+        let mut hir = Rc::try_unwrap(self.hir)
+            .unwrap_or_else(|_| panic!("an expansion borrowed the HIR after the pass finished"));
+        hir.set_contexts(contexts);
+        hir
     }
 
     /// Returns the macro call a statement is, when it is a statement-position

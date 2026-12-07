@@ -487,7 +487,19 @@ parameters follow the same rule: a captured `T` names the caller's `T`, while a
 Hygiene is what keeps one macro's names out of another's way. Each expansion
 allocates a fresh mark, and a token's context is the pair (definition site,
 mark); a token a template supplies carries its expansion's context, while a token
-a capture supplies keeps the caller's. Three consequences matter in practice:
+a capture supplies keeps the caller's.
+
+A context is really a set of scopes, and resolution compares sets: a reference
+sees a binding when every scope of the binding's set is also in the reference's
+set. Source code has the empty set, so it sees only bindings that carry no
+scopes. Template contexts contain their definition site and mark, so they see
+the macro's own bindings and never the caller's; a captured token keeps the
+caller's set. When two visible bindings have incomparable sets, neither is a
+subset of the other and the name is ambiguous (`E2341`) rather than silently
+picking one. A macro that needs a name to read both places joins the sets; §5.7
+covers that operation.
+
+Three consequences matter in practice:
 
 - **A template binding is invisible to the caller.** A `let` or pattern the
   template writes is spliced into the caller's block, but the caller's code
@@ -609,6 +621,105 @@ import is a re-export like any other — it joins the module's API and must name
 something the caller can reach (`E2242` when it does not). A generated glob
 re-export is `E2107`, and the usual import diagnostics (`E2078`, `E2090`,
 `E2094`) apply unchanged.
+
+### 5.7 Choosing where a generated name resolves
+
+A supermacro builds names token by token, so it chooses a context explicitly. The
+context operations are the general form of the rules above: the declarative
+engine uses a definition site and one fresh mark, while a macro body may keep the
+caller's context, take its own, add a fresh introduction scope, join two sets, or
+strip its own scopes from a captured one.
+
+Every operation is ordinary library code from `std::supermacro`; the kernel
+bounds-checks it and reports at the call, so a macro body does not handle a
+`Result` for a forged, stale, or foreign handle. A handle from a finished
+invocation is `E2340`, joining two definition-site families is `E2342`, and a
+handle the invocation did not create — including an out-of-range scope index —
+is `E2328`.
+
+| Operation | Result |
+| --- | --- |
+| `context_call_site()` | The context of the call's name token: names resolve where the caller wrote. |
+| `context_def_site()` | The enclosing definition's context: names resolve beside the macro. |
+| `context_fresh()` | The definition site plus one new scope: private to this invocation, even when calls nest. |
+| `context_join(left, right)` | The union of two sets from one definition-site family. |
+| `context_strip(context)` | The context without the running invocation's own scopes. |
+| `token_context(token)` | The context a token carries. |
+| `token_with_context(token, context)` | The same text and span under a different context. |
+| `context_scope_len` / `context_scope_at` | The scope set, one handle at a time, ascending. |
+| `context_site_len` / `context_site_at` | The definition sites the scopes belong to, in scope order. |
+
+The `Ident` helpers package the common cases: `Ident::context` reads a captured
+name's context, `ident_with(name, context, span)` builds a name in any context,
+and `call_ident`, `def_ident`, and `fresh_ident` are the three shorthands.
+`Ident::new` is `call_ident` with the span at the call.
+
+A name in the caller's context sees the caller's binding, which is what a macro
+that rewrites a caller-visible name wants:
+
+```seal
+@supermacro
+func named(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  let name = call_ident("value", 0);
+  let expansion: Expansion<Expr> = Expansion::of(TokenStream::of(name.to_token()));
+  ok(expansion)
+}
+
+public func main() -> i32 {
+  let value = 7;
+  named!() as i32   // 7
+}
+```
+
+A name beside the definition, or one from `context_fresh`, resolves in the
+macro's own scopes; the caller's `value` is a different set and the name is
+undefined there (`E2002`). The same program with `def_ident` or `fresh_ident` in
+place of `call_ident` is rejected, and the two generated names never collide
+even when the macro runs twice.
+
+`context_join` makes one name readable by both sides. The invocation's own
+context can name what it emitted, and adding a fresh scope does not make it the
+caller's:
+
+```seal
+@supermacro
+func mark(input: Invocation) -> Outcome<Items> {
+  let _ = input;
+  let quote = quote_text("seed");
+  let invocation = token_context(quote.at(0));
+  let wider = context_join(invocation, context_fresh());
+  let reference = ident_with("generated", wider, 0).to_stream();
+  let declaration = quote_text("func generated() -> i32 { 7 } func ");
+  let caller = quote_join(
+    quote_join(quote_join(declaration, call_ident("run", 0).to_stream()), quote_text("() -> i32 { ")),
+    quote_join(reference, quote_text("() }")),
+  );
+  let expansion: Expansion<Items> = Expansion::of(caller);
+  ok(expansion)
+}
+mark!();
+```
+
+The generated `run` is caller-visible because it was built with `call_ident`; the
+reference to `generated` uses the wider set, so it sees the private declaration
+the invocation emitted. A wider set is not a stronger one by accident: if two
+bindings named `x` are each in a joined set but neither set contains the other,
+a reference to `x` is `E2341` because it could name either binding, while `x` in
+`context_fresh()` names the invocation's own `x` alone. Joining a call-site
+context with a definition-site context is `E2342`: one unqualified name would
+otherwise reach two modules.
+
+`context_strip` is the reverse operation. Removing the running invocation's
+scopes leaves a context that a caller's token resolves in, so a macro can embed
+a captured expression without its own temporaries leaking into the lookup. Every
+foreign scope survives the strip; only the scopes this invocation introduced go.
+
+The report names the result. `seal expand --json` lists every interned context
+in `contexts` (`id`, `scopes`, `def_sites`, `mark`, and all `marks`) and every
+record names its own context by `id`, sorted by that id, so two runs over one
+source produce the same scope sets in the same order. A `null` `mark` means the
+context carries zero or several marks; `marks` always has the full list.
 
 ## 6. Limits
 

@@ -471,6 +471,123 @@ fn exits_nonzero_on_a_macro_error() {
 }
 
 #[test]
+fn the_document_reports_scope_sets() {
+    let source = Source::new(
+        "scope-sets",
+        "macro make -> expr { () => 1 }\nfunc main() -> i32 { make!() + make!() }\n",
+    );
+    let document = source.json();
+    let contexts = document["contexts"]
+        .as_array()
+        .expect("the document lists the contexts");
+
+    let root = contexts
+        .iter()
+        .find(|entry| entry["id"] == 0)
+        .expect("the root context is always present");
+    assert_eq!(
+        root["scopes"],
+        serde_json::json!([]),
+        "source has no scopes"
+    );
+    assert_eq!(root["mark"], serde_json::Value::Null);
+    assert_eq!(root["marks"], serde_json::json!([]));
+
+    let record = document["records"]
+        .as_array()
+        .and_then(|records| records.first())
+        .expect("the call was recorded");
+    let id = record["context"]
+        .as_u64()
+        .expect("a record names its context");
+    let entry = contexts
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .expect("the record's context is in the document");
+    assert_eq!(
+        entry["mark"].as_u64(),
+        Some(record["mark"].as_u64().expect("the record has a mark")),
+        "a declarative expansion has one mark"
+    );
+    assert!(
+        !entry["scopes"]
+            .as_array()
+            .expect("scopes is a list")
+            .is_empty(),
+        "the expansion's context carries scopes"
+    );
+    assert!(
+        entry["scopes"]
+            .as_array()
+            .expect("scopes is a list")
+            .windows(2)
+            .all(|pair| pair[0].as_u64() <= pair[1].as_u64()),
+        "scope handles are sorted"
+    );
+}
+
+#[test]
+fn the_context_list_is_sorted_and_deterministic() {
+    let source = Source::new(
+        "context-order",
+        "macro make -> expr { () => 1 }\nfunc main() -> i32 { make!() + make!() }\n",
+    );
+    let first = source.json();
+    let second = source.json();
+    let contexts = first["contexts"]
+        .as_array()
+        .expect("the document lists the contexts");
+
+    assert!(
+        contexts
+            .windows(2)
+            .all(|pair| pair[0]["id"].as_u64() <= pair[1]["id"].as_u64()),
+        "the contexts are sorted by id: {contexts:?}"
+    );
+    assert_eq!(
+        first["contexts"], second["contexts"],
+        "two runs report the same contexts"
+    );
+}
+
+#[test]
+fn every_record_names_its_context() {
+    let source = Source::new(
+        "record-context",
+        concat!(
+            "use std::supermacro::{Expansion, Expr, Invocation, Outcome};\n\n",
+            "@supermacro\n",
+            "func pass(input: Invocation) -> Outcome<Expr> {\n",
+            "    Outcome::Ok(Expansion::of(input.tokens()))\n",
+            "}\n\n",
+            "macro two -> expr { () => 2 }\n\n",
+            "func main() -> i32 { pass!(7) as i32 + two!() }\n",
+        ),
+    );
+    let document = source.json();
+    let contexts = document["contexts"]
+        .as_array()
+        .expect("the document lists the contexts");
+    let records = document["records"]
+        .as_array()
+        .expect("the document lists the records");
+
+    assert!(
+        records.iter().any(|record| record["kind"] == "supermacro"),
+        "the supermacro invocation was recorded: {records:?}"
+    );
+    for record in records {
+        let id = record["context"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("every record names its context: {record}"));
+        assert!(
+            contexts.iter().any(|entry| entry["id"] == id),
+            "record context {id} is in the document's list"
+        );
+    }
+}
+
+#[test]
 fn a_generated_item_call_appears_under_its_parent() {
     let source = Source::new(
         "generated",
