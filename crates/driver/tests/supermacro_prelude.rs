@@ -76,6 +76,80 @@ func main() -> i32 {
 }
 
 #[test]
+fn a_bang_macro_uses_the_declaration_surface_without_imports() {
+    let source = r#"
+@supermacro
+func declaration_surface(input: Invocation) -> Outcome<Items> {
+  let node = Node::decl(input.tokens());
+  let target = decl_of(node);
+  let list = items();
+  let _ = list.push(target);
+  let _view: Option<StructView> = Option::None;
+  let _builder: Option<StructBuilder> = Option::None;
+  let _visibility = Visibility::Private;
+  let _layout: Option<Layout> = Option::None;
+  let _config: Option<Config> = Option::None;
+  Outcome::Ok(Expansion::of(list.to_tokens()))
+}
+
+declaration_surface!(func generated() -> i32 { 7 })
+
+func main() -> i32 {
+  generated()
+}
+"#;
+    assert_eq!(runs("prelude-declaration-surface", source), 7);
+}
+
+#[test]
+fn a_qualified_declaration_surface_resolves() {
+    let source = r#"
+@supermacro
+func declaration_surface(
+  input: std::supermacro::Invocation,
+) -> std::supermacro::Outcome<std::supermacro::Items> {
+  let node = std::supermacro::Node::decl(input.tokens());
+  let target = std::supermacro::decl_of(node);
+  let list = std::supermacro::items();
+  let _ = list.push(target);
+  let _layout: Option<std::supermacro::Layout> = Option::None;
+  let _config: Option<std::supermacro::Config> = Option::None;
+  let _resolved: Option<std::supermacro::ty::Ty> = Option::None;
+  std::supermacro::Outcome::Ok(std::supermacro::Expansion::of(
+    list.to_tokens(),
+  ))
+}
+
+declaration_surface!(func generated() -> i32 { 7 })
+
+func main() -> i32 {
+  generated()
+}
+"#;
+    assert_eq!(runs("prelude-qualified-declaration-surface", source), 7);
+}
+
+#[test]
+fn the_reset_reproduction_builds_and_runs() {
+    let source = r#"
+@supermacro
+func reset(input: Invocation) -> Outcome<Items> {
+  let target = decl_of(Node::decl(input.tokens()));
+  let list = items();
+  let _ = list.push(target);
+  Outcome::Ok(Expansion::of(list.to_tokens()))
+}
+
+reset!(func generated() -> i32 { 42 })
+
+func main() -> i32 {
+  generated()
+}
+"#;
+    assert_eq!(runs("prelude-reset-reproduction", source), 42);
+}
+
+#[test]
 fn an_ordinary_body_does_not_see_the_macro_prelude() {
     let source = r#"
 func main() -> i32 {
@@ -94,4 +168,52 @@ func main() -> i32 {
         !stderr.contains("prelude-zero-imports"),
         "the negative case borrowed the acceptance source"
     );
+}
+
+#[test]
+fn an_ordinary_body_does_not_see_the_declaration_surface() {
+    let source = r#"
+func main() -> i32 {
+  let _: Option<Decl> = Option::None;
+  0
+}
+"#;
+    reject(
+        "prelude-ordinary-declaration-leak",
+        source,
+        "E2002",
+        "cannot find type `Decl` in this scope",
+    );
+}
+
+mod stdlib {
+    use std::collections::BTreeSet;
+
+    const SURFACE: &str = include_str!("../../../stdlib/std/src/supermacro.sl");
+    const PRELUDE: &str = include_str!("../../../stdlib/std/src/supermacro/prelude.sl");
+
+    /// Returns the public names a module re-exports from `supermacro`.
+    fn reexported(source: &str) -> BTreeSet<&str> {
+        source
+            .lines()
+            .filter_map(|line| {
+                let path = line.trim().strip_prefix("public use ")?;
+                let path = path.strip_suffix(';')?;
+                let path = path.strip_prefix("supermacro::")?;
+                let path = path.split(" as ").next()?;
+                path.rsplit("::").next()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_macro_prelude_covers_every_public_surface_name() {
+        let surface = reexported(SURFACE);
+        let prelude = reexported(PRELUDE);
+        let missing: Vec<_> = surface.difference(&prelude).copied().collect();
+        assert!(
+            missing.is_empty(),
+            "the macro prelude is missing public surface names: {missing:?}"
+        );
+    }
 }
