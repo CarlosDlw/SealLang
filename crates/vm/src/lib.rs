@@ -70,7 +70,7 @@ pub use trace::{Trace, TraceEvent};
 use seal_def::DefId;
 use seal_hir::Hir;
 use seal_interp::ConstValue;
-use seal_supermacro::{BudgetLimits, ChainBudget};
+use seal_supermacro::{BudgetHandle, BudgetLimits, ChainBudget};
 use seal_symbol::Interner;
 use seal_ty::Instance;
 
@@ -133,8 +133,8 @@ impl<'a> Vm<'a> {
     /// passes it to [`Vm::run_with`] instead, so a nested call spends from the
     /// same allowance as the invocation that made it.
     pub fn run(&self, def: DefId, args: &[ConstValue]) -> Result<ConstValue, VmError> {
-        let mut budget = ChainBudget::new(BudgetLimits::default());
-        self.run_with(def, args, &mut budget, Limits::default())
+        let budget = ChainBudget::new(BudgetLimits::default()).shared();
+        self.run_with(def, args, &budget, Limits::default())
             .map(|outcome| outcome.value)
     }
 
@@ -143,7 +143,7 @@ impl<'a> Vm<'a> {
         &self,
         def: DefId,
         args: &[ConstValue],
-        budget: &mut ChainBudget,
+        budget: &BudgetHandle,
         limits: Limits,
     ) -> Result<Outcome, VmError> {
         let span = self.entry_span(def);
@@ -161,7 +161,7 @@ impl<'a> Vm<'a> {
         &self,
         def: DefId,
         args: &[ConstValue],
-        budget: &mut ChainBudget,
+        budget: &BudgetHandle,
         limits: Limits,
     ) -> Result<TracedOutcome, VmError> {
         let span = self.entry_span(def);
@@ -180,7 +180,7 @@ impl<'a> Vm<'a> {
         &self,
         instance: Instance,
         args: &[ConstValue],
-        budget: &mut ChainBudget,
+        budget: &BudgetHandle,
         limits: Limits,
     ) -> Result<Outcome, VmError> {
         let span = self.hir.definitions().get(instance.def).span;
@@ -202,7 +202,7 @@ impl<'a> Vm<'a> {
         &self,
         def: DefId,
         args: &[ConstValue],
-        budget: &mut ChainBudget,
+        budget: &BudgetHandle,
         limits: Limits,
         host: &mut dyn seal_supermacro::Host,
     ) -> Result<Outcome, VmError> {
@@ -227,7 +227,7 @@ impl<'a> Vm<'a> {
         &self,
         instance: Instance,
         args: &[ConstValue],
-        budget: &mut ChainBudget,
+        budget: &BudgetHandle,
         limits: Limits,
         host: &mut dyn seal_supermacro::Host,
     ) -> Result<Outcome, VmError> {
@@ -244,7 +244,7 @@ impl<'a> Vm<'a> {
     fn machine<'h>(
         &'h self,
         limits: Limits,
-        budget: &'h mut ChainBudget,
+        budget: &'h BudgetHandle,
         entry_span: seal_span::Span,
         trace: bool,
     ) -> Machine<'h> {
@@ -254,7 +254,7 @@ impl<'a> Vm<'a> {
     fn machine_with_host<'h>(
         &'h self,
         limits: Limits,
-        budget: &'h mut ChainBudget,
+        budget: &'h BudgetHandle,
         entry_span: seal_span::Span,
         trace: bool,
         host: Option<&'h mut dyn seal_supermacro::Host>,

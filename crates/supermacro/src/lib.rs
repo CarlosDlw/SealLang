@@ -56,7 +56,7 @@ mod tests;
 
 use seal_span::Span;
 
-pub use budget::{BudgetExhausted, BudgetKind, BudgetLimits, ChainBudget, Charge};
+pub use budget::{BudgetExhausted, BudgetHandle, BudgetKind, BudgetLimits, ChainBudget, Charge};
 pub use capability::{Capability, Grants};
 pub use def::{Form, MacroDef, MacroDefId, MacroTable, Mode, Position};
 pub use diagnostic::{Applicability, DiagnosticState, Severity};

@@ -45,7 +45,7 @@ use seal_session::Session;
 use seal_span::Span;
 use seal_supermacro::Origin as HostOrigin;
 use seal_supermacro::{
-    Applicability, BudgetExhausted, BudgetKind, ChainBudget, DiagnosticState, Form, HostValue,
+    Applicability, BudgetExhausted, BudgetHandle, BudgetKind, DiagnosticState, Form, HostValue,
     Kernel, MacroDef, Position, Severity,
 };
 use seal_vm::{Limits, Vm};
@@ -83,7 +83,7 @@ pub(crate) fn run(
     mir: &seal_mir::Mir,
     invocation: Invocation<'_>,
     mut request: ExpansionRequest<'_>,
-    budget: &mut ChainBudget,
+    budget: &BudgetHandle,
 ) -> Expansion {
     let Invocation {
         definition,
@@ -207,7 +207,7 @@ fn provenance_of(produced: &[(Token, HostOrigin)]) -> Vec<Provenance> {
 }
 
 /// Returns what the chain has spent so far.
-fn cost(budget: &ChainBudget) -> ExpansionCost {
+fn cost(budget: &BudgetHandle) -> ExpansionCost {
     ExpansionCost {
         steps: budget.steps_used(),
         tokens: budget.tokens_emitted(),
@@ -217,7 +217,7 @@ fn cost(budget: &ChainBudget) -> ExpansionCost {
 }
 
 /// Returns what the invocation spent, as the difference from `spent`.
-fn cost_since(spent: ExpansionCost, budget: &ChainBudget) -> ExpansionCost {
+fn cost_since(spent: ExpansionCost, budget: &BudgetHandle) -> ExpansionCost {
     let now = cost(budget);
     ExpansionCost {
         steps: now.steps.saturating_sub(spent.steps),
@@ -355,7 +355,7 @@ fn execute(
     mir: &seal_mir::Mir,
     authority: Authority<'_>,
     request: &mut ExpansionRequest<'_>,
-    budget: &mut ChainBudget,
+    budget: &BudgetHandle,
 ) -> Option<(Vec<(Token, HostOrigin)>, seal_hash::Fingerprint)> {
     let definition = authority.definition;
     let policy = authority.policy;
@@ -399,7 +399,7 @@ fn execute(
             attribute: request.attribute,
             derive: request.derive.clone(),
             rebuilt,
-            budget: &mut *budget,
+            budget,
             kernel: &mut kernel,
         };
         parameter.bind()?
@@ -462,7 +462,7 @@ struct Parameter<'a, 'b> {
     derive: Option<seal_hir::DeriveInvocation>,
     /// The tokens the driver rebuilt from the source for an item invocation.
     rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
-    budget: &'a mut ChainBudget,
+    budget: &'a BudgetHandle,
     kernel: &'a mut Kernel<'b>,
 }
 
@@ -887,7 +887,7 @@ fn read_outcome(
     call: Call<'_>,
     kernel: &Kernel<'_>,
     value: &ConstValue,
-    budget: &mut ChainBudget,
+    budget: &BudgetHandle,
     seen: &mut Vec<SeenDiagnostic>,
 ) -> Option<Vec<(Token, HostOrigin)>> {
     let definition = call.definition;
@@ -1138,7 +1138,7 @@ fn charge(
     dcx: &DiagCtxt,
     call_span: Span,
     definition: &MacroDef,
-    budget: &mut ChainBudget,
+    budget: &BudgetHandle,
     tokens: Vec<(Token, HostOrigin)>,
 ) -> Option<Vec<(Token, HostOrigin)>> {
     if let Err(exhausted) = budget.charge_tokens(tokens.len() as u64) {
@@ -1230,7 +1230,7 @@ fn target_facts(session: &Session) -> seal_supermacro::TargetFacts {
 }
 
 /// Returns how much of the chain's budget remains.
-fn remaining_budget(budget: &ChainBudget) -> seal_supermacro::BudgetRemaining {
+fn remaining_budget(budget: &BudgetHandle) -> seal_supermacro::BudgetRemaining {
     let limits = budget.limits();
     seal_supermacro::BudgetRemaining {
         steps: limits.steps.saturating_sub(budget.steps_used()),

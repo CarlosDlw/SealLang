@@ -8,7 +8,7 @@ use seal_mir::{
     TerminatorKind,
 };
 use seal_span::Span;
-use seal_supermacro::ChainBudget;
+use seal_supermacro::BudgetHandle;
 use seal_symbol::Interner;
 use seal_ty::{Instance, IntTy, TraitRef, TyCtxt, TyId, TyKind, UintTy};
 
@@ -42,8 +42,10 @@ pub(crate) struct Machine<'a> {
     pub(crate) pointer_width: u8,
     pub(crate) limits: Limits,
     /// The chain's allowance. Steps and host calls are charged here and nowhere
-    /// else, so a nested run spends from the same counter its caller did.
-    pub(crate) budget: &'a mut ChainBudget,
+    /// else, so a nested run spends from the same counter its caller did. The
+    /// handle is shared because a nested expansion runs while this machine is
+    /// suspended inside a host call.
+    pub(crate) budget: BudgetHandle,
     pub(crate) store: Store,
     pub(crate) frames: Vec<Frame>,
     /// The host the run dispatches into, when one was installed.
@@ -63,7 +65,7 @@ pub(crate) struct Machine<'a> {
 /// records a trace, and which host it dispatches into.
 pub(crate) struct Setup<'h> {
     pub(crate) limits: Limits,
-    pub(crate) budget: &'h mut ChainBudget,
+    pub(crate) budget: &'h BudgetHandle,
     pub(crate) entry_span: Span,
     pub(crate) trace: bool,
     pub(crate) host: Option<&'h mut dyn seal_supermacro::Host>,
@@ -73,7 +75,7 @@ impl<'h> Setup<'h> {
     /// Creates a run configuration with no host installed.
     pub(crate) fn new(
         limits: Limits,
-        budget: &'h mut ChainBudget,
+        budget: &'h BudgetHandle,
         entry_span: Span,
         trace: bool,
     ) -> Self {
@@ -103,6 +105,7 @@ impl<'a> Machine<'a> {
             trace,
             host,
         } = setup;
+        let budget = budget.clone();
         Self {
             hir,
             mir,

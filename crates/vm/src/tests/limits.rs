@@ -30,7 +30,7 @@ fn ten_million_steps_is_e2321() {
         .call_with_budget(
             "count",
             &[Arg::Int(1_000)],
-            &mut budget_with_steps(1_000),
+            &budget_with_steps(1_000),
             Limits::default(),
         )
         .expect_err("the budget runs out");
@@ -45,7 +45,7 @@ fn ten_million_steps_is_e2321() {
 fn the_limit_is_checked_before_the_step() {
     let fixture = Fixture::clean("func boom() -> i32 { panic(\"never reached\") }");
     let error = fixture
-        .call_with_budget("boom", &[], &mut budget_with_steps(0), Limits::default())
+        .call_with_budget("boom", &[], &budget_with_steps(0), Limits::default())
         .expect_err("no step is allowed");
     assert_eq!(
         error.code().code(),
@@ -88,14 +88,14 @@ fn the_counter_is_per_chain_not_per_frame() {
     );
     // One budget, two runs: the second run spends what the first did not use,
     // which is what "per chain" means when a chain runs more than one body.
-    let mut budget = budget();
+    let budget = budget();
     let shallow = fixture
-        .call_with_budget("descend", &[Arg::Int(1)], &mut budget, Limits::default())
+        .call_with_budget("descend", &[Arg::Int(1)], &budget, Limits::default())
         .expect("one call");
     let after_shallow = budget.steps_used();
     assert!(after_shallow > 0);
     let deep = fixture
-        .call_with_budget("descend", &[Arg::Int(20)], &mut budget, Limits::default())
+        .call_with_budget("descend", &[Arg::Int(20)], &budget, Limits::default())
         .expect("many calls");
     assert!(
         budget.steps_used() > after_shallow * 5,
@@ -118,7 +118,7 @@ fn the_step_limit_is_reported_with_its_count() {
         .call_with_budget(
             "count",
             &[Arg::Int(100)],
-            &mut budget_with_steps(10),
+            &budget_with_steps(10),
             Limits::default(),
         )
         .expect_err("ten steps is not enough");
@@ -135,12 +135,12 @@ fn the_step_limit_is_reported_with_its_count() {
 #[test]
 fn a_refused_budget_refuses_the_next_run() {
     let fixture = Fixture::clean("func one() -> i32 { 1 }");
-    let mut budget = budget_with_steps(0);
+    let budget = budget_with_steps(0);
     fixture
-        .call_with_budget("one", &[], &mut budget, Limits::default())
+        .call_with_budget("one", &[], &budget, Limits::default())
         .expect_err("no step is allowed");
     let error = fixture
-        .call_with_budget("one", &[], &mut budget, Limits::default())
+        .call_with_budget("one", &[], &budget, Limits::default())
         .expect_err("the chain stays refused");
     assert_eq!(error.code().code(), "E2321");
     assert_eq!(

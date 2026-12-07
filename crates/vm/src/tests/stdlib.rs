@@ -237,7 +237,7 @@ impl StdFixture {
     ) -> Result<Outcome, VmError> {
         let def = self.definition(name);
         let values = self.values(name, args);
-        self.vm().run_with(def, &values, &mut budget(), limits)
+        self.vm().run_with(def, &values, &budget(), limits)
     }
 
     /// Builds the argument values for `name` from `args`.

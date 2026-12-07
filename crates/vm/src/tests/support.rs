@@ -11,7 +11,7 @@ use seal_hir::Hir;
 use seal_interp::ConstValue;
 use seal_mir::Mir;
 use seal_span::{FileName, SourceFile, SourceMap};
-use seal_supermacro::{BudgetLimits, ChainBudget};
+use seal_supermacro::{BudgetHandle, BudgetLimits, ChainBudget};
 use seal_symbol::{Interner, Symbol};
 use seal_ty::{TyId, TyKind};
 
@@ -220,7 +220,7 @@ impl Fixture {
         args: &[Arg],
         limits: Limits,
     ) -> Result<Outcome, VmError> {
-        self.call_with_budget(name, args, &mut budget(), limits)
+        self.call_with_budget(name, args, &budget(), limits)
     }
 
     /// Calls `name` with `args` under explicit limits, charging `budget`.
@@ -228,7 +228,7 @@ impl Fixture {
         &self,
         name: &str,
         args: &[Arg],
-        budget: &mut ChainBudget,
+        budget: &BudgetHandle,
         limits: Limits,
     ) -> Result<Outcome, VmError> {
         let def = self.definition(name);
@@ -294,24 +294,26 @@ impl Fixture {
 }
 
 /// Returns a fresh budget with the language's default bounds.
-pub(crate) fn budget() -> ChainBudget {
-    ChainBudget::new(BudgetLimits::default())
+pub(crate) fn budget() -> BudgetHandle {
+    ChainBudget::new(BudgetLimits::default()).shared()
 }
 
 /// Returns a fresh budget that allows only `steps` steps.
-pub(crate) fn budget_with_steps(steps: u64) -> ChainBudget {
+pub(crate) fn budget_with_steps(steps: u64) -> BudgetHandle {
     ChainBudget::new(BudgetLimits {
         steps,
         ..BudgetLimits::default()
     })
+    .shared()
 }
 
 /// Returns a fresh budget that allows only `host_calls` host operations.
-pub(crate) fn budget_with_host_calls(host_calls: u64) -> ChainBudget {
+pub(crate) fn budget_with_host_calls(host_calls: u64) -> BudgetHandle {
     ChainBudget::new(BudgetLimits {
         host_calls,
         ..BudgetLimits::default()
     })
+    .shared()
 }
 
 /// Converts one test argument to a value of `ty`.

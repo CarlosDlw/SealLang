@@ -26,15 +26,10 @@ fn a_simple_loop_reports_its_step_rate() {
              total \
          }",
     );
-    let mut budget = budget_with_steps(BudgetLimits::CEILING_STEPS);
+    let budget = budget_with_steps(BudgetLimits::CEILING_STEPS);
     let start = Instant::now();
     let outcome = fixture
-        .call_with_budget(
-            "count",
-            &[Arg::Int(1_000_000)],
-            &mut budget,
-            Limits::default(),
-        )
+        .call_with_budget("count", &[Arg::Int(1_000_000)], &budget, Limits::default())
         .expect("within the ceiling");
     let elapsed = start.elapsed();
     let steps = outcome.budget.used_steps();

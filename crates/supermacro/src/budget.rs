@@ -13,6 +13,9 @@
 //! here, and each one saturates: a budget that has reached its limit keeps
 //! refusing instead of wrapping back to zero.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use seal_interp::StepCounter;
 
 /// The resource a charge was refused for.
@@ -355,6 +358,11 @@ impl ChainBudget {
         self.exhausted_error(kind)
     }
 
+    /// Returns the shared handle that owns this budget.
+    pub fn shared(self) -> BudgetHandle {
+        BudgetHandle::new(self)
+    }
+
     fn exhausted_error(&self, kind: BudgetKind) -> BudgetExhausted {
         let limit = match kind {
             BudgetKind::Steps => self.limits.steps,
@@ -365,5 +373,115 @@ impl ChainBudget {
             BudgetKind::Expansions => u64::from(self.limits.expansions),
         };
         BudgetExhausted { kind, limit }
+    }
+}
+
+/// A shared handle to one chain's budget.
+///
+/// The chain outlives the machine that is currently spending it: a macro body
+/// can expand another macro, and the nested run charges the same allowance. A
+/// handle lets the interpreter, the kernel, and a nested expansion hold the
+/// budget without each of them owning it. Every charge borrows the budget for
+/// the duration of the call and releases it, so a nested run and the run that
+/// started it never hold it at the same time.
+///
+/// Cloning the handle is cheap and every clone observes the same counters.
+#[derive(Clone)]
+pub struct BudgetHandle(Rc<RefCell<ChainBudget>>);
+
+impl BudgetHandle {
+    /// Wraps an owned budget.
+    pub fn new(budget: ChainBudget) -> Self {
+        Self(Rc::new(RefCell::new(budget)))
+    }
+
+    /// Runs `read` with a shared view of the budget.
+    pub fn with<T>(&self, read: impl FnOnce(&ChainBudget) -> T) -> T {
+        read(&self.0.borrow())
+    }
+
+    /// Runs `spend` with exclusive access to the budget.
+    pub fn with_mut<T>(&self, spend: impl FnOnce(&mut ChainBudget) -> T) -> T {
+        spend(&mut self.0.borrow_mut())
+    }
+
+    /// See [`ChainBudget::retune`].
+    pub fn retune(&self, limits: BudgetLimits) -> bool {
+        self.with_mut(|budget| budget.retune(limits))
+    }
+
+    /// See [`ChainBudget::limits`].
+    pub fn limits(&self) -> BudgetLimits {
+        self.with(ChainBudget::limits)
+    }
+
+    /// See [`ChainBudget::refused`].
+    pub fn refused(&self) -> Option<BudgetKind> {
+        self.with(ChainBudget::refused)
+    }
+
+    /// See [`ChainBudget::charge_step`].
+    pub fn charge_step(&self) -> Result<(), BudgetExhausted> {
+        self.with_mut(ChainBudget::charge_step)
+    }
+
+    /// See [`ChainBudget::charge_tokens`].
+    pub fn charge_tokens(&self, count: u64) -> Result<(), BudgetExhausted> {
+        self.with_mut(|budget| budget.charge_tokens(count))
+    }
+
+    /// See [`ChainBudget::charge_host_call`].
+    pub fn charge_host_call(&self) -> Result<(), BudgetExhausted> {
+        self.with_mut(ChainBudget::charge_host_call)
+    }
+
+    /// See [`ChainBudget::charge_record`].
+    pub fn charge_record(&self, charge: Charge) -> Result<(), BudgetExhausted> {
+        self.with_mut(|budget| budget.charge_record(charge))
+    }
+
+    /// See [`ChainBudget::charge_heap`].
+    pub fn charge_heap(&self, bytes: u64) -> Result<(), BudgetExhausted> {
+        self.with_mut(|budget| budget.charge_heap(bytes))
+    }
+
+    /// See [`ChainBudget::enter`].
+    pub fn enter(&self) -> Result<(), BudgetExhausted> {
+        self.with_mut(ChainBudget::enter)
+    }
+
+    /// See [`ChainBudget::leave`].
+    pub fn leave(&self) {
+        self.with_mut(ChainBudget::leave)
+    }
+
+    /// See [`ChainBudget::steps_used`].
+    pub fn steps_used(&self) -> u64 {
+        self.with(ChainBudget::steps_used)
+    }
+
+    /// See [`ChainBudget::tokens_emitted`].
+    pub fn tokens_emitted(&self) -> u64 {
+        self.with(ChainBudget::tokens_emitted)
+    }
+
+    /// See [`ChainBudget::host_calls`].
+    pub fn host_calls(&self) -> u64 {
+        self.with(ChainBudget::host_calls)
+    }
+
+    /// See [`ChainBudget::heap_charged`].
+    pub fn heap_charged(&self) -> u64 {
+        self.with(ChainBudget::heap_charged)
+    }
+
+    /// See [`ChainBudget::depth`].
+    pub fn depth(&self) -> u32 {
+        self.with(ChainBudget::depth)
+    }
+
+    /// See [`ChainBudget::expansions`].
+    pub fn expansions(&self) -> u32 {
+        self.with(ChainBudget::expansions)
     }
 }

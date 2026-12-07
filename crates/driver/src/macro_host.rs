@@ -32,7 +32,8 @@ use seal_hir::{
 use seal_query::{InputKind, QueryKey, QueryKind, QueryOutput};
 use seal_session::Session;
 use seal_supermacro::{
-    BudgetLimits, Capability, ChainBudget, Form, MacroDef, MacroDefId, MacroTable, Mode,
+    BudgetHandle, BudgetLimits, Capability, ChainBudget, Form, MacroDef, MacroDefId, MacroTable,
+    Mode,
 };
 use seal_typeck::TypeckResults;
 
@@ -207,7 +208,7 @@ pub(crate) struct DefinitionHost<'a> {
     /// One budget per chain is what makes nesting cost what it should: a macro
     /// that calls another spends from the same allowance, and the depth the chain
     /// reaches is the depth of the whole expansion.
-    budget: ChainBudget,
+    budget: BudgetHandle,
 }
 
 impl<'a> DefinitionHost<'a> {
@@ -223,7 +224,7 @@ impl<'a> DefinitionHost<'a> {
             unit_bodies: Vec::new(),
             unit_owners: FxHashSet::default(),
             bodies: None,
-            budget: ChainBudget::new(limits),
+            budget: ChainBudget::new(limits).shared(),
         }
     }
 

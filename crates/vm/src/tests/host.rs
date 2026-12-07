@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use seal_interp::ConstValue;
 use seal_span::Span;
-use seal_supermacro::{BudgetLimits, ChainBudget, Grants, Host, HostError, HostValue, Kernel};
+use seal_supermacro::{BudgetHandle, BudgetLimits, Grants, Host, HostError, HostValue, Kernel};
 
 use crate::tests::stdlib::StdFixture;
 use crate::tests::support::{Arg, budget, budget_with_host_calls};
@@ -54,7 +54,7 @@ func main() {}
 /// Runs `count` with `host`, charging `budget` under the given limits.
 fn run(
     fixture: &StdFixture,
-    budget: &mut ChainBudget,
+    budget: &BudgetHandle,
     limits: Limits,
     host: Option<&mut dyn Host>,
 ) -> Result<Outcome, VmError> {
@@ -98,8 +98,8 @@ fn length_of(outcome: &Outcome) -> u64 {
 fn a_macro_body_reads_the_length_the_kernel_answered_with() {
     let fixture = StdFixture::clean(COUNT);
     let mut kernel = kernel(&fixture);
-    let mut budget = budget();
-    let outcome = run(&fixture, &mut budget, Limits::default(), Some(&mut kernel))
+    let budget = budget();
+    let outcome = run(&fixture, &budget, Limits::default(), Some(&mut kernel))
         .expect("a macro body may call a host operation");
     assert_eq!(
         budget.host_calls(),
@@ -116,7 +116,7 @@ fn a_macro_body_reads_the_length_the_kernel_answered_with() {
 #[test]
 fn a_host_call_without_a_host_is_e2328() {
     let fixture = StdFixture::clean(COUNT);
-    let error = run(&fixture, &mut budget(), Limits::default(), None)
+    let error = run(&fixture, &budget(), Limits::default(), None)
         .expect_err("a run with no host cannot dispatch an operation");
     assert_eq!(error.code().code(), "E2328", "{error}");
     assert!(
@@ -134,7 +134,7 @@ fn one_million_host_calls_is_e2325() {
     let mut kernel = kernel(&fixture);
     let error = run(
         &fixture,
-        &mut budget_with_host_calls(1),
+        &budget_with_host_calls(1),
         Limits::default(),
         Some(&mut kernel),
     )
@@ -173,7 +173,7 @@ fn the_budget_is_charged_before_the_handler() {
     };
     let error = run(
         &fixture,
-        &mut budget_with_host_calls(1),
+        &budget_with_host_calls(1),
         Limits::default(),
         Some(&mut host),
     )
@@ -198,13 +198,8 @@ fn a_host_failure_is_reported_at_the_call() {
     // A kernel with no `source` grant refuses `span.text` with `E2351`; a run
     // that needed it would stop there rather than continue with a wrong answer.
     let mut kernel = Kernel::new(Arc::clone(&fixture.map), &fixture.interner, Grants::none());
-    let error = run(
-        &fixture,
-        &mut budget(),
-        Limits::default(),
-        Some(&mut kernel),
-    )
-    .expect_err("no capability at all, so no operation");
+    let error = run(&fixture, &budget(), Limits::default(), Some(&mut kernel))
+        .expect_err("no capability at all, so no operation");
     assert_eq!(error.code().code(), "E2351", "{error}");
     assert_eq!(kernel.stats().denied, 1);
     assert_eq!(kernel.stats().calls, 0);
@@ -216,10 +211,10 @@ fn the_host_call_allowance_belongs_to_the_chain() {
     let mut kernel = kernel(&fixture);
     // The macro makes two calls per run. Three calls is a chain-wide allowance:
     // the first run fits, and the second run's second call is the fourth.
-    let mut budget = budget_with_host_calls(3);
-    run(&fixture, &mut budget, Limits::default(), Some(&mut kernel)).expect("two of the three");
+    let budget = budget_with_host_calls(3);
+    run(&fixture, &budget, Limits::default(), Some(&mut kernel)).expect("two of the three");
     assert_eq!(budget.host_calls(), 2);
-    let error = run(&fixture, &mut budget, Limits::default(), Some(&mut kernel))
+    let error = run(&fixture, &budget, Limits::default(), Some(&mut kernel))
         .expect_err("the fourth call crosses the chain's allowance");
     assert_eq!(error.code().code(), "E2325", "{error}");
     match error {
