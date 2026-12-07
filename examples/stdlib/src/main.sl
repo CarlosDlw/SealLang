@@ -3,7 +3,14 @@
 use std::alloc::Layout;
 use std::alloc::RawBuffer;
 use std::boxed::Box;
+use std::ffi::CStr;
+use std::ffi::CString;
 use std::ptr::NonNull;
+
+extern "c" {
+  func puts(text: *raw u8) -> c_int;
+  func getenv(name: *raw u8) -> *raw u8;
+}
 
 func option_or(value: Option<i32>, fallback: i32) -> i32 {
   match value {
@@ -163,6 +170,47 @@ func main() -> i32 {
   unsafe { *pointer.as_mut() = 42; }
   if target != 42 || unsafe { *pointer.as_ref() } != 42 {
     return 17;
+  }
+
+  // `std::ffi` bridges the two string conventions. `CString` owns a Seal
+  // block that `puts` only reads; the block is released by `Drop`, never by C
+  // `free`. `getenv` returns a C pointer, so the observation is unsafe and the
+  // view is validated before it is used as text.
+  let greeting = match CString::new("hello from ffi") {
+    Result::Ok(value) => value,
+    Result::Err(_) => {
+      return 21;
+    }
+  };
+  let _ = unsafe { puts(greeting.as_ptr()) };
+  let borrowed = greeting.as_c_str();
+  if borrowed.len() != 14 {
+    return 22;
+  }
+  match borrowed.to_str() {
+    Result::Ok(text) => {
+      if text.len() != 14 {
+        return 23;
+      }
+    }
+    Result::Err(_) => {
+      return 24;
+    }
+  }
+
+  let raw = unsafe { getenv(c"HOME") };
+  if !raw.is_null() {
+    let home = unsafe { CStr::from_ptr(raw) };
+    match home.to_str() {
+      Result::Ok(text) => {
+        if text.len() == 0 {
+          return 25;
+        }
+      }
+      Result::Err(_) => {
+        return 26;
+      }
+    }
   }
 
   0

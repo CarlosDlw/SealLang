@@ -118,6 +118,22 @@ failure, zero-sized payloads, raw ownership, leak, raw addresses, nesting, the
 default type argument, slice and string constructors, element drop order, and
 unsized raw metadata.
 
+## C strings
+
+`std::ffi` bridges the two string conventions. `CStr` is a borrowed view of a
+byte sequence that ends in exactly one zero byte; `CString<A = Global>` owns a
+Seal allocation with the same representation. `CString::as_ptr` can be passed
+to a `const char *` parameter, while the block must never be passed to C
+`free`: `Drop` releases it, and `into_raw`/`from_raw` transfer the Seal block
+explicitly. The module declares no libc symbols, so a program declares only
+the functions it calls.
+
+The main program builds a `CString`, prints it through `puts`, reads it back
+through `as_c_str`, and observes `getenv` through `CStr`. The tests cover both
+constructors, the bounded scan, every error variant, UTF-8 and lossy
+conversion, allocator failure and accounting, raw ownership, and C interop
+with `strlen`, `strcmp`, `malloc`, and `free`.
+
 ```console
 $ seal run --bin stdlib --project .
 $ echo $?
@@ -132,7 +148,8 @@ splitting, Unicode whitespace trimming, ASCII case comparison, `mem` utilities,
 `NonNull` construction and views, allocation layout validation, raw allocation
 and reallocation, the `Allocator` contract, the `Global` backend, the
 `TestAllocator` backend, `RawBuffer` ownership, `Box` views and ownership paths,
-and drop behavior. `tests/string.sl` covers the owned `String` surface,
+`CStr`/`CString` construction, views, errors, lossy conversion, raw ownership,
+C interop, and drop behavior. `tests/string.sl` covers the owned `String` surface,
 including UTF-8 error positions, scalar encoding and decoding, `Deref`, custom
 allocator accounting, and deterministic allocation failure. The CLI integration
 tests also assert that each extractor panics with its documented message and

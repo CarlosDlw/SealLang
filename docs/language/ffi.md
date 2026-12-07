@@ -541,6 +541,14 @@ block and must be released through the same module, never by C `free`.
 `RawBuffer` owns one Seal block and releases it on `drop`; it does not own C
 memory and cannot be used to adopt a `malloc` pointer.
 
+`std::ffi::CString` owns a Seal block through a `Vec<u8, A>` and always ends in
+exactly one zero byte with no interior zero. `as_ptr` may be passed to a
+`const char *` parameter, and `Drop` releases the block; C must never call
+`free` on that pointer. `CString::into_raw` transfers the block to the caller
+and `from_raw` is the only reclaim path, so a pointer from `into_raw` must not
+be passed to `free` either. `CStr` is a borrowed view over a terminated byte
+sequence and owns nothing.
+
 A destructor runs only for a Seal value that Seal owns. When a value crosses
 into C, no `Drop` implementation runs on the C side, and C storage that Seal
 observes through `*raw` has no drop glue. An `extern struct` may implement
@@ -723,6 +731,8 @@ The following are deliberately rejected, never silently miscompiled:
   storage it occupies.
 - `c"..."` cannot contain an interior NUL, because C would stop at the first
   one (`E3090`).
+- `std::ffi::CString` does not adopt `malloc` memory. A C block is released by
+  the C function that owns it, and a Seal block by Seal.
 
 These limits are visible in the type system or in a diagnostic; none of them
 silently changes a layout or a call.
@@ -770,6 +780,31 @@ Check a C return code, a null handle, and a reported length before turning them
 into a Seal value. A failed C call usually returns a sentinel, not a Seal
 `Result`; the wrapper is the right place to translate it.
 
+### Use `CString` and `CStr` for the string boundary
+
+Build a `CString` once, pass `as_ptr()`, and keep the value alive for the call.
+Observe a C string with `CStr::from_ptr` and validate it with `to_str` before
+using the bytes as text. The module owns the null check, the scan, and the
+terminator rule, so the call site has one documented obligation instead of
+three.
+
+```seal
+use std::ffi::CString;
+
+extern "c" {
+  func puts(text: *raw u8) -> c_int;
+}
+
+func print_greeting() -> i32 {
+  let text = match CString::new("hello") {
+    Result::Ok(value) => value,
+    Result::Err(_) => { return 1; }
+  };
+  let _ = unsafe { puts(text.as_ptr()) };
+  0
+}
+```
+
 ### Never outlive the borrow
 
 A pointer derived from a Seal place must not be stored in C beyond the place's
@@ -789,20 +824,22 @@ system and explicit unsafe gate:
 | C scalar names | `std::ffi::c_int` and friends | built-in `c_int` and friends |
 | C-layout struct | `#[repr(C)] struct S { ... }` | `extern struct S { ... }` |
 | Opaque type | `enum Opaque {}` behind a pointer | `extern type Opaque;` behind `*raw` |
-| C string | `CStr`/`CString`, `c"..."` | `c"..."` with type `*raw u8`; no owning string type |
+| C string | `CStr`/`CString`, `c"..."` | `std::ffi::CStr`/`CString`; `c"..."` is `*raw u8`, viewed with `unsafe CStr::from_ptr` |
 | Function pointer | `extern "C" fn(i32) -> i32` | `*raw extern "c" func(i32) -> i32` |
 | Link request | `#[link(name = "m")]`, build script | `link "m";` in the block, or `-l m` |
 | Variadic declaration | `fn printf(fmt: *const c_char, ...)` | `func printf(format: *raw u8, ...)` |
 | Variadic definition | unstable | not part of the surface |
-| Owning C memory | `Box::from_raw`, `CString` | explicit C free function; `Box` owns Seal `Global` blocks only |
+| Owning C memory | `Box::from_raw`, `CString` | `CString` owns a Seal block; C `malloc` memory stays with C; `Box` owns Seal `Global` blocks only |
 | Unwinding | `"C-unwind"`, `catch_unwind` | never across the boundary; panics abort |
 
-The main differences are consequences of scope: Seal has no owning C heap
-types, so `CString`, `CStr`, and `Vec` wrappers do not exist; `c"..."` plus
-`with_len`/`as_str` covers the same ground. `std::boxed::Box` owns one Seal
-`Global` allocation, sized or unsized, not a C allocation, and must not be
-passed to a C free function. `std::alloc::RawBuffer` owns untyped Seal allocations, not C
-memory, and it does not add a typed container.
+The main differences are consequences of scope: Seal has no owning **C heap**
+type. `std::ffi::CString` owns a Seal allocation, not a `malloc` block, so it
+cannot adopt C memory; `CStr` is the borrowed view. `c"..."` remains a
+`*raw u8` literal, and `unsafe { CStr::from_ptr(c"...") }` is the view form.
+`std::boxed::Box` owns one Seal `Global` allocation, sized or unsized, not a C
+allocation, and must not be passed to a C free function.
+`std::alloc::RawBuffer` owns untyped Seal allocations, not C memory, and it does
+not add a typed container.
 Seal also has no `#[repr(C)]` attribute because C layout is a distinct
 declaration form, `extern struct`, which cannot be confused with the default
 layout.

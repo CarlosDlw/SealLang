@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::vec`, and `std::string` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::ffi`, `std::vec`, and `std::string` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -36,6 +36,7 @@ the compiler.
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
+| [`ffi.md`](ffi.md) | `std::ffi`: the borrowed `CStr`, the owning `CString<A = Global>`, the construction and conversion errors, UTF-8 and lossy views, raw ownership, and C interop |
 | [`vec.md`](vec.md) | The growable `Vec<T, A = Global>`: construction (including `vec!`), capacity, mutation, views, iteration, drops, zero-sized elements, allocators, raw parts, and failure behavior |
 | [`string.md`](string.md) | The owned `String<A = Global>`: construction, UTF-8 validation and recovery, views, capacity, mutation, splitting, `Deref<Target = str>`, allocators, and failure behavior |
 
@@ -105,6 +106,13 @@ std::alloc::Global
 std::alloc::TestAllocator
 std::alloc::RawBuffer
 std::boxed::Box
+std::ffi::CStr
+std::ffi::CString
+std::ffi::NulError
+std::ffi::FromBytesWithNulError
+std::ffi::FromVecWithNulError
+std::ffi::IntoStringError
+std::ffi::CStringError
 std::vec::Vec
 std::vec::TryReserveError
 std::vec::Iter
@@ -204,8 +212,8 @@ public use vec::Vec;
 public use string::String;
 ```
 
-The root does not re-export `alloc`, `boxed`, `vec`, or `string`; those are
-hosted modules provided by their own source files. This keeps one definition of `Default`,
+The root does not re-export `alloc`, `boxed`, `ffi`, `vec`, or `string`; those
+are hosted modules provided by their own source files. This keeps one definition of `Default`,
 `Option`, and `Result` in the program, whether a file reaches them through
 `core`, `std`, or the prelude. It also keeps
 the bootstrap honest: `core` and `std` select `stdlib = "none"` and
@@ -236,6 +244,9 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
 - [`examples/stdlib/tests/string.sl`](../../../examples/stdlib/tests/string.sl)
   covers the owned `String` surface, UTF-8 errors, allocator accounting, and
   allocation failure.
+- [`examples/stdlib/tests/ffi.sl`](../../../examples/stdlib/tests/ffi.sl)
+  covers `CStr` and `CString`: both scans, every error variant, UTF-8 and lossy
+  conversion, allocator failure and accounting, raw ownership, and C interop.
 - [`examples/068_box.sl`](../../../examples/068_box.sl) exercises the owned
   sized `Box` surface, default and custom allocators, safe views, extraction,
   drop order, allocation failure, raw ownership, leak, zero-sized payloads, and
@@ -249,8 +260,8 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
   module glob, an enum glob, a local enum, and explicit shadowing.
 - [`examples/stdlib`](../../../examples/stdlib/) selects `std`, uses the hosted
   prelude, and exercises the `core::default`, `core::str`, `core::ptr`,
-  `core::mem`, `Default`, `Option`, `Result`, `Vec`, and `String` surfaces from
-  its main program and tests.
+  `core::mem`, `std::ffi`, `Default`, `Option`, `Result`, `Vec`, and `String`
+  surfaces from its main program and tests.
 - [`examples/core-only`](../../../examples/core-only/) selects `core` and uses
   the same names without the hosted package.
 
