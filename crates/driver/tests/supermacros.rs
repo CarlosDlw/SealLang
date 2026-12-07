@@ -19,6 +19,8 @@ mod expand;
 mod fixed_point;
 #[path = "supermacros/helpers.rs"]
 mod helpers;
+#[path = "supermacros/hygiene.rs"]
+mod hygiene;
 #[path = "supermacros/roundtrip.rs"]
 mod roundtrip;
 mod support;

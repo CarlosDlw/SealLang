@@ -14,6 +14,7 @@ mod lists;
 mod parity;
 mod parse;
 mod quote;
+mod scope;
 mod spans;
 mod support;
 mod syntax;

@@ -30,6 +30,7 @@ use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
 use seal_error_codes::ErrorCode;
 use seal_hash::{FxHashMap, FxHashSet};
+use seal_hygiene::ScopeSet;
 use seal_span::{FileId, Span};
 use seal_symbol::{Interner, Symbol, SyntaxContextId};
 use seal_ty::{CAbiProperties, TraitRef, TyCtxt, TyId};
@@ -66,6 +67,14 @@ pub(super) enum ValueRes {
     },
 }
 
+/// Returns the definition a value resolution names.
+fn value_res_definition(value: &ValueRes) -> DefId {
+    match value {
+        ValueRes::Item(definition) => *definition,
+        ValueRes::Variant { def, .. } => *def,
+    }
+}
+
 /// The lookup namespace a glob candidate must occupy.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GlobNamespace {
@@ -95,51 +104,21 @@ impl GlobSelection {
 ///
 /// The expansion's own table comes first; the file's source table follows. A
 /// `ROOT` lookup consults only the source table, so source code never sees a
-/// name an expansion imported.
+/// name an expansion imported. A marked table is visible to a reference whose
+/// set contains the table's set; only the maximal ones are walked, so a name
+/// imported in a wider set shadows one imported in a narrower set.
 pub(super) struct ImportTables<'a> {
-    /// The imports of the generated unit the enclosing macro was declared in.
-    scope: Option<(SyntaxContextId, &'a ImportTable)>,
-    /// The source imports of the file that unit belongs to.
-    scope_root: Option<&'a ImportTable>,
-    marked: Option<&'a ImportTable>,
-    root: Option<&'a ImportTable>,
-    ctx: SyntaxContextId,
+    tables: Vec<(SyntaxContextId, &'a ImportTable, bool)>,
     index: usize,
 }
 
 impl<'a> Iterator for ImportTables<'a> {
-    type Item = (SyntaxContextId, &'a ImportTable);
+    type Item = (SyntaxContextId, &'a ImportTable, bool);
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let step = self.index;
-            self.index += 1;
-            match step {
-                0 => {
-                    if let Some(scope) = self.scope {
-                        return Some(scope);
-                    }
-                }
-                1 => {
-                    if let Some(table) = self.scope_root {
-                        return Some((SyntaxContextId::ROOT, table));
-                    }
-                }
-                2 => {
-                    if self.ctx != SyntaxContextId::ROOT
-                        && let Some(table) = self.marked
-                    {
-                        return Some((self.ctx, table));
-                    }
-                }
-                3 => {
-                    if let Some(table) = self.root {
-                        return Some((SyntaxContextId::ROOT, table));
-                    }
-                }
-                _ => return None,
-            }
-        }
+        let table = self.tables.get(self.index).copied();
+        self.index += 1;
+        table
     }
 }
 
@@ -1231,7 +1210,16 @@ impl<'a> Lowering<'a> {
         ctx: seal_symbol::SyntaxContextId,
         span: Span,
     ) -> Option<Res> {
-        if let Some(definition) = self.scopes.lookup_in(name, ctx) {
+        let lookup = self.scopes.lookup_in(name, ctx, self.expander.hygiene());
+        let definition = match lookup {
+            scope::Lookup::Found(definition) => Some(definition),
+            scope::Lookup::Ambiguous { first, second } => {
+                self.report_ambiguous(name, span, first, second);
+                return None;
+            }
+            scope::Lookup::Missing => None,
+        };
+        if let Some(definition) = definition {
             if let Some(barrier) = &self.capture {
                 let parent = self.hir.definitions().get(definition).parent;
                 if parent.is_some_and(|parent| barrier.forbids(parent)) {
@@ -1261,6 +1249,66 @@ impl<'a> Lowering<'a> {
         }
         let site = self.resolve_site(ctx);
         self.with_resolve_site(site, |this| this.resolve_module_name(name, ctx, span))
+    }
+
+    /// Reports two local bindings that are equally specific for one reference.
+    fn report_ambiguous(&self, name: Symbol, span: Span, first: DefId, second: DefId) {
+        let first_span = self.hir.definitions().get(first).name_span;
+        let second_span = self.hir.definitions().get(second).name_span;
+        let first_name = self.interner.resolve(name).to_owned();
+        self.error(
+            codes::E2341,
+            span,
+            format!("`{first_name}` could name either binding"),
+        )
+        .secondary(first_span, "one candidate")
+        .secondary(second_span, "the other candidate")
+        .help("import one of them with `as`, or rename one binding")
+        .emit();
+    }
+
+    /// Reports two marked imports whose modules both match one reference.
+    fn report_module_ambiguous(&self, name: Symbol, span: Span, first: ModuleId, second: ModuleId) {
+        let first_data = self.hir.module(first);
+        let second_data = self.hir.module(second);
+        let first_path = self.module_label(first);
+        let second_path = self.module_label(second);
+        self.error(
+            codes::E2341,
+            span,
+            format!(
+                "`{}` could name a module from either expansion",
+                self.interner.resolve(name)
+            ),
+        )
+        .secondary(first_data.declaration_span, format!("`{first_path}` here"))
+        .secondary(
+            second_data.declaration_span,
+            format!("`{second_path}` here"),
+        )
+        .help("qualify the module, or import it in one expansion")
+        .emit();
+    }
+
+    /// Returns a short, human-readable name for one module.
+    fn module_label(&self, module: ModuleId) -> String {
+        match self.hir.module(module).name {
+            Some(name) => self.interner.resolve(name).to_owned(),
+            None => "the package root".to_owned(),
+        }
+    }
+
+    /// Returns whether a local binding for `name` is visible to a token in
+    /// `ctx`.
+    ///
+    /// This is the same selection `resolve_in` uses, without reporting: callers
+    /// ask whether a name is taken, and an ambiguity between two bindings is
+    /// still a binding for that question.
+    pub(super) fn local_defined(&self, name: Symbol, ctx: SyntaxContextId) -> bool {
+        !matches!(
+            self.scopes.lookup_in(name, ctx, self.expander.hygiene()),
+            scope::Lookup::Missing
+        )
     }
 
     /// Resolves a name that is not a local binding in the module namespaces.
@@ -1399,10 +1447,10 @@ impl<'a> Lowering<'a> {
         ctx: SyntaxContextId,
         mark_used: bool,
     ) -> Option<ValueRes> {
-        if let Some(definition) = self.module_def(Namespace::Value, name, ctx) {
+        if let Some(definition) = self.module_def(Namespace::Value, name, ctx, span, mark_used) {
             return Some(self.value_res_for(definition));
         }
-        if let Some(value) = self.imported_value(name, ctx, mark_used) {
+        if let Some(value) = self.imported_value(name, ctx, mark_used, span) {
             return Some(value);
         }
         if let Some(selection) =
@@ -1430,11 +1478,11 @@ impl<'a> Lowering<'a> {
         span: Span,
         ctx: SyntaxContextId,
     ) -> Option<ValueRes> {
-        if let Some(definition) = self.module_def(Namespace::Value, name, ctx) {
+        if let Some(definition) = self.module_def(Namespace::Value, name, ctx, span, true) {
             let value = self.value_res_for(definition);
             return matches!(value, ValueRes::Variant { .. }).then_some(value);
         }
-        if let Some((value, table_ctx)) = self.imported_value_with_context(name, ctx) {
+        if let Some((value, table_ctx)) = self.imported_value_with_context(name, ctx, span) {
             if matches!(value, ValueRes::Variant { .. }) {
                 self.mark_import_used(name, table_ctx);
                 return Some(value);
@@ -1508,10 +1556,10 @@ impl<'a> Lowering<'a> {
         ctx: SyntaxContextId,
         report: bool,
     ) -> Option<DefId> {
-        if let Some(definition) = self.module_def(Namespace::Type, name, ctx) {
+        if let Some(definition) = self.module_def(Namespace::Type, name, ctx, span, report) {
             return Some(definition);
         }
-        if let Some(definition) = self.imported(name, Namespace::Type, ctx) {
+        if let Some(definition) = self.imported(name, Namespace::Type, ctx, span) {
             return Some(definition);
         }
         if let Some(selection) = self.glob_selection(name, GlobNamespace::Type, span, report, ctx) {
@@ -1543,10 +1591,10 @@ impl<'a> Lowering<'a> {
         ctx: SyntaxContextId,
         report: bool,
     ) -> Option<DefId> {
-        if let Some(definition) = self.module_def(Namespace::Trait, name, ctx) {
+        if let Some(definition) = self.module_def(Namespace::Trait, name, ctx, span, report) {
             return Some(definition);
         }
-        if let Some(definition) = self.imported(name, Namespace::Trait, ctx) {
+        if let Some(definition) = self.imported(name, Namespace::Trait, ctx, span) {
             return Some(definition);
         }
         if let Some(selection) = self.glob_selection(name, GlobNamespace::Trait, span, report, ctx)
@@ -1569,29 +1617,68 @@ impl<'a> Lowering<'a> {
     /// definition-site import stays reachable; a name the expansion imported
     /// itself still wins over it.
     pub(super) fn import_tables(&self, ctx: SyntaxContextId) -> ImportTables<'_> {
+        let mut tables = Vec::new();
         // The unit a generated macro was declared in brings its own imports to
         // the macro's body, before the origin file the token resolves at.
         let body = self.body_scope(ctx);
-        let scope = body.and_then(|scope| {
-            self.marked_imports
-                .get(&scope.ctx)
-                .map(|table| (scope.ctx, table))
-        });
+        if let Some(scope) = body
+            && let Some(table) = self.marked_imports.get(&scope.ctx)
+        {
+            tables.push((scope.ctx, table, false));
+        }
         // A body also reads the source imports of the file its unit lives in,
         // unless that is the file it already consults at the origin.
-        let scope_root = body
-            .filter(|scope| scope.file != self.current_file)
-            .and_then(|scope| self.imports.get(scope.file));
-        ImportTables {
-            scope,
-            scope_root,
-            marked: (ctx != SyntaxContextId::ROOT)
-                .then(|| self.marked_imports.get(&ctx))
-                .flatten(),
-            root: self.imports.get(self.current_file),
-            ctx,
-            index: 0,
+        if let Some(scope) = body.filter(|scope| scope.file != self.current_file)
+            && let Some(table) = self.imports.get(scope.file)
+        {
+            tables.push((SyntaxContextId::ROOT, table, false));
         }
+        for (table_ctx, table) in self.marked_import_tables(ctx) {
+            tables.push((table_ctx, table, true));
+        }
+        if let Some(table) = self.imports.get(self.current_file) {
+            tables.push((SyntaxContextId::ROOT, table, false));
+        }
+        ImportTables { tables, index: 0 }
+    }
+
+    /// Returns the marked import tables a reference in `ctx` may read.
+    ///
+    /// A table is visible when its set is a subset of the reference's set. The
+    /// result keeps only maximal sets and orders them deterministically: the
+    /// wider set first, then the table that was interned first. Two visible
+    /// tables that both bind one name are incomparable — each is maximal — so
+    /// the lookup reports `E2341` rather than choosing between them.
+    fn marked_import_tables(&self, ctx: SyntaxContextId) -> Vec<(SyntaxContextId, &ImportTable)> {
+        if ctx == SyntaxContextId::ROOT {
+            return Vec::new();
+        }
+        let hygiene = self.expander.hygiene();
+        let Some(reference_id) = hygiene.set_context(ctx) else {
+            return Vec::new();
+        };
+        let sets = hygiene.sets();
+        let Ok(reference) = sets.scopes_of(reference_id) else {
+            return Vec::new();
+        };
+        let visible: Vec<(SyntaxContextId, &ScopeSet, &ImportTable)> = self
+            .marked_imports
+            .iter()
+            .filter_map(|(table_ctx, table)| {
+                let set_id = hygiene.set_context(*table_ctx)?;
+                let set = sets.scopes_of(set_id).ok()?;
+                set.is_subset(reference).then_some((*table_ctx, set, table))
+            })
+            .collect();
+        let sets_of: Vec<&ScopeSet> = visible.iter().map(|(_, set, _)| *set).collect();
+        let kept = scope::maximal_indices(&sets_of);
+        let mut tables: Vec<(SyntaxContextId, &ScopeSet, &ImportTable)> =
+            kept.into_iter().map(|index| visible[index]).collect();
+        tables.sort_by_key(|(table_ctx, set, _)| (std::cmp::Reverse(set.len()), table_ctx.index()));
+        tables
+            .into_iter()
+            .map(|(table_ctx, _, table)| (table_ctx, table))
+            .collect()
     }
 
     fn glob_selection(
@@ -1602,7 +1689,7 @@ impl<'a> Lowering<'a> {
         report: bool,
         ctx: SyntaxContextId,
     ) -> Option<GlobSelection> {
-        for (table_ctx, table) in self.import_tables(ctx) {
+        for (table_ctx, table, _) in self.import_tables(ctx) {
             let candidates: Vec<GlobCandidate> = table
                 .glob_candidates(name)
                 .iter()
@@ -2043,25 +2130,68 @@ impl<'a> Lowering<'a> {
         name: Symbol,
         ctx: SyntaxContextId,
     ) -> Option<DefId> {
-        self.marked_name_in(self.current_module, namespace, name, ctx)
+        let entries = self
+            .marked_names
+            .get(&(self.current_module, name, namespace))?;
+        entries
+            .iter()
+            .find(|(entry, _)| *entry == ctx)
+            .map(|(_, definition)| *definition)
     }
 
     /// Returns the definition a marked name refers to in one module.
+    ///
+    /// The name is visible when the declaration's set is a subset of the
+    /// reference's set. Inside one namespace the most specific set wins, the
+    /// same rule locals use; two maximal but incomparable sets are `E2341`.
     pub(super) fn marked_name_in(
         &self,
         module: ModuleId,
         namespace: Namespace,
         name: Symbol,
         ctx: SyntaxContextId,
+        span: Span,
+        report: bool,
     ) -> Option<DefId> {
         if ctx == SyntaxContextId::ROOT {
             return None;
         }
-        self.marked_names
-            .get(&(module, name, namespace))?
+        let hygiene = self.expander.hygiene();
+        let reference_id = hygiene.set_context(ctx)?;
+        let sets = hygiene.sets();
+        let reference = sets.scopes_of(reference_id).ok()?;
+        let entries = self.marked_names.get(&(module, name, namespace))?;
+        let candidates: Vec<(&ScopeSet, DefId)> = entries
             .iter()
-            .find(|(entry, _)| *entry == ctx)
-            .map(|(_, definition)| *definition)
+            .filter_map(|(entry_ctx, definition)| {
+                if *entry_ctx == SyntaxContextId::ROOT {
+                    return None;
+                }
+                let set_id = hygiene.set_context(*entry_ctx)?;
+                let set = sets.scopes_of(set_id).ok()?;
+                set.is_subset(reference).then_some((set, *definition))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let sets_of: Vec<&ScopeSet> = candidates.iter().map(|(set, _)| *set).collect();
+        let kept = scope::maximal_indices(&sets_of);
+        match kept.len() {
+            0 => None,
+            1 => Some(candidates[kept[0]].1),
+            _ => {
+                let first = candidates[kept[0]].1;
+                let second = candidates[kept[1]].1;
+                if first == second {
+                    return Some(first);
+                }
+                if report {
+                    self.report_ambiguous(name, span, first, second);
+                }
+                None
+            }
+        }
     }
 
     /// Returns the sibling scope a token in `ctx` may enter.
@@ -2244,13 +2374,13 @@ impl<'a> Lowering<'a> {
         report: bool,
         ctx: SyntaxContextId,
     ) -> Option<DefId> {
-        if let Some(definition) = self.enclosing_macro(name, ctx) {
+        if let Some(definition) = self.enclosing_macro(name, ctx, span, report) {
             return Some(definition);
         }
-        if let Some(definition) = self.module_def(Namespace::Macro, name, ctx) {
+        if let Some(definition) = self.module_def(Namespace::Macro, name, ctx, span, report) {
             return Some(definition);
         }
-        if let Some(definition) = self.imported(name, Namespace::Macro, ctx) {
+        if let Some(definition) = self.imported(name, Namespace::Macro, ctx, span) {
             return Some(definition);
         }
         if let Some(selection) = self.glob_selection(name, GlobNamespace::Macro, span, report, ctx)
@@ -2273,7 +2403,13 @@ impl<'a> Lowering<'a> {
     /// so a caller's macro with the same spelling cannot capture them. The
     /// rules only apply to tokens carrying the enclosing macro's definition
     /// site, because a captured caller token is written outside the template.
-    pub(super) fn enclosing_macro(&self, name: Symbol, ctx: SyntaxContextId) -> Option<DefId> {
+    pub(super) fn enclosing_macro(
+        &self,
+        name: Symbol,
+        ctx: SyntaxContextId,
+        span: Span,
+        report: bool,
+    ) -> Option<DefId> {
         if self.template_origin(ctx) {
             let definition = self.enclosing_definition()?;
             if name == self.hir.definitions().name(definition) {
@@ -2282,10 +2418,16 @@ impl<'a> Lowering<'a> {
         }
         let group = self.fragment_group(ctx)?;
         let scope = self.body_scope(ctx)?;
-        self.macro_group
-            .get(&(group, name))
-            .copied()
-            .or_else(|| self.marked_name_in(scope.module, Namespace::Macro, name, scope.ctx))
+        self.macro_group.get(&(group, name)).copied().or_else(|| {
+            self.marked_name_in(
+                scope.module,
+                Namespace::Macro,
+                name,
+                scope.ctx,
+                span,
+                report,
+            )
+        })
     }
 
     /// Returns the generated unit whose scope a token in `ctx` may use.
@@ -2302,8 +2444,12 @@ impl<'a> Lowering<'a> {
         namespace: Namespace,
         name: Symbol,
         ctx: SyntaxContextId,
+        span: Span,
+        report: bool,
     ) -> Option<DefId> {
-        if let Some(definition) = self.marked_name(namespace, name, ctx) {
+        if let Some(definition) =
+            self.marked_name_in(self.current_module, namespace, name, ctx, span, report)
+        {
             return Some(definition);
         }
         // A body token of a generated macro shares the scope of the unit that
@@ -2311,7 +2457,7 @@ impl<'a> Lowering<'a> {
         // origin the token would otherwise resolve at.
         if let Some(scope) = self.body_scope(ctx)
             && let Some(definition) = self
-                .marked_name_in(scope.module, namespace, name, scope.ctx)
+                .marked_name_in(scope.module, namespace, name, scope.ctx, span, report)
                 .or_else(|| self.module_name(scope.module, namespace, name))
         {
             return Some(definition);
@@ -2325,8 +2471,9 @@ impl<'a> Lowering<'a> {
         name: Symbol,
         ctx: SyntaxContextId,
         mark_used: bool,
+        span: Span,
     ) -> Option<ValueRes> {
-        let (value, table_ctx) = self.imported_value_with_context(name, ctx)?;
+        let (value, table_ctx) = self.imported_value_with_context(name, ctx, span)?;
         if mark_used {
             self.mark_import_used(name, table_ctx);
         }
@@ -2334,15 +2481,39 @@ impl<'a> Lowering<'a> {
     }
 
     /// Resolves an unqualified value, reporting which table matched.
+    ///
+    /// Two maximal marked tables that both bind the name are incomparable, so
+    /// the lookup reports `E2341` instead of preferring whichever table was
+    /// walked first. A source table has lower priority than a marked one and
+    /// never overrides it.
     fn imported_value_with_context(
         &self,
         name: Symbol,
         ctx: SyntaxContextId,
+        span: Span,
     ) -> Option<(ValueRes, SyntaxContextId)> {
-        self.import_tables(ctx).find_map(|(table_ctx, table)| {
-            self.value_from_import(table, name)
-                .map(|value| (value, table_ctx))
-        })
+        let mut marked: Option<(ValueRes, SyntaxContextId, DefId)> = None;
+        for (table_ctx, table, is_marked) in self.import_tables(ctx) {
+            let Some(value) = self.value_from_import(table, name) else {
+                continue;
+            };
+            if is_marked {
+                let definition = value_res_definition(&value);
+                if let Some((_, _, first)) = &marked
+                    && *first != definition
+                {
+                    self.report_ambiguous(name, span, *first, definition);
+                    return None;
+                }
+                marked = Some((value, table_ctx, definition));
+                continue;
+            }
+            if marked.is_some() {
+                continue;
+            }
+            return Some((value, table_ctx));
+        }
+        marked.map(|(value, table_ctx, _)| (value, table_ctx))
     }
 
     /// Resolves `name` as a value through one import table.
@@ -2399,11 +2570,35 @@ impl<'a> Lowering<'a> {
     }
 
     /// Resolves an unqualified name through the imports visible to `ctx`.
-    fn imported(&self, name: Symbol, namespace: Namespace, ctx: SyntaxContextId) -> Option<DefId> {
-        for (table_ctx, table) in self.import_tables(ctx) {
+    fn imported(
+        &self,
+        name: Symbol,
+        namespace: Namespace,
+        ctx: SyntaxContextId,
+        span: Span,
+    ) -> Option<DefId> {
+        let mut marked: Option<(DefId, SyntaxContextId)> = None;
+        for (table_ctx, table, is_marked) in self.import_tables(ctx) {
             let Some(definition) = self.definition_from_import(table, name, namespace) else {
                 continue;
             };
+            if is_marked {
+                if let Some((first, _)) = marked
+                    && first != definition
+                {
+                    self.report_ambiguous(name, span, first, definition);
+                    return None;
+                }
+                marked = Some((definition, table_ctx));
+                continue;
+            }
+            if marked.is_some() {
+                continue;
+            }
+            self.mark_import_used(name, table_ctx);
+            return Some(definition);
+        }
+        if let Some((definition, table_ctx)) = marked {
             self.mark_import_used(name, table_ctx);
             return Some(definition);
         }
@@ -2435,7 +2630,7 @@ impl<'a> Lowering<'a> {
     /// Returns `true` when an import or glob of `name` failed to resolve.
     pub(super) fn import_failed(&self, name: Symbol, ctx: SyntaxContextId) -> bool {
         self.import_tables(ctx)
-            .any(|(_, table)| table.is_poisoned(name))
+            .any(|(_, table, _)| table.is_poisoned(name))
             || self.glob_ambiguous(name, ctx)
     }
 
@@ -2446,14 +2641,33 @@ impl<'a> Lowering<'a> {
         span: Span,
         ctx: SyntaxContextId,
     ) -> Option<ModuleId> {
-        for (table_ctx, table) in self.import_tables(ctx) {
+        let mut marked: Option<(ModuleId, SyntaxContextId)> = None;
+        for (table_ctx, table, is_marked) in self.import_tables(ctx) {
             let Some(binding) = table.get(name) else {
                 continue;
             };
-            if let crate::module::ImportTarget::Module { module } = binding.target {
-                self.mark_import_used(name, table_ctx);
-                return Some(module);
+            let crate::module::ImportTarget::Module { module } = binding.target else {
+                continue;
+            };
+            if is_marked {
+                if let Some((first, _)) = marked
+                    && first != module
+                {
+                    self.report_module_ambiguous(name, span, first, module);
+                    return None;
+                }
+                marked = Some((module, table_ctx));
+                continue;
             }
+            if marked.is_some() {
+                continue;
+            }
+            self.mark_import_used(name, table_ctx);
+            return Some(module);
+        }
+        if let Some((module, table_ctx)) = marked {
+            self.mark_import_used(name, table_ctx);
+            return Some(module);
         }
         self.glob_module(name, span, true, ctx)
     }

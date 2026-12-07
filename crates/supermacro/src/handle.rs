@@ -59,11 +59,13 @@ pub enum HandleKind {
     ExpandOutcome,
     /// The diagnostics one callee reported.
     DiagnosticList,
+    /// A syntax context a macro built or received.
+    Context,
 }
 
 impl HandleKind {
     /// Returns every handle kind, in table order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Stream,
         Self::Token,
         Self::Span,
@@ -86,6 +88,7 @@ impl HandleKind {
         Self::MacroInfo,
         Self::ExpandOutcome,
         Self::DiagnosticList,
+        Self::Context,
     ];
 
     /// Returns the tag this kind occupies in a packed handle.
@@ -113,6 +116,7 @@ impl HandleKind {
             Self::MacroInfo => 20,
             Self::ExpandOutcome => 21,
             Self::DiagnosticList => 22,
+            Self::Context => 23,
         }
     }
 
@@ -141,6 +145,7 @@ impl HandleKind {
             20 => Self::MacroInfo,
             21 => Self::ExpandOutcome,
             22 => Self::DiagnosticList,
+            23 => Self::Context,
             _ => return None,
         })
     }

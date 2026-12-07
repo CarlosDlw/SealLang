@@ -35,6 +35,7 @@ use crate::handle::{Handle, HandleKind, HandleTable};
 use crate::op::{ArgKind, OpSpec, OpTable};
 use crate::origin::Origin;
 use crate::queries::{ConfigValue, ConstValue, Queries, QueryOutcome};
+use crate::scope::ScopeOps;
 use crate::token::{GROUP_TAG, Group, HostToken};
 use crate::value::HostValue;
 use crate::{BudgetRemaining, TargetFacts};
@@ -58,6 +59,13 @@ struct StreamState {
 struct SyntaxState {
     tree: Arc<Tree>,
     node: NodeId,
+}
+
+/// One syntax context handle: the context and the session that interned it.
+#[derive(Clone, Copy, Debug)]
+struct ContextState {
+    session: u32,
+    context: SyntaxContextId,
 }
 
 /// The deepest group nesting the printer follows.
@@ -272,6 +280,8 @@ pub struct Kernel<'a> {
     expand_outcomes: HandleTable<ExpandOutcomeState>,
     /// The diagnostics one callee reported.
     diagnostic_lists: HandleTable<Vec<Handle>>,
+    /// The syntax contexts a macro built or received.
+    contexts: HandleTable<ContextState>,
     /// The stream lists a macro built, in creation order.
     ///
     /// `quote!` repetition needs a growable collection of streams, and a macro
@@ -321,6 +331,11 @@ pub struct Kernel<'a> {
     /// It is absent in a kernel built outside an invocation, and every
     /// expansion operation refuses instead of resolving nothing.
     expansions: Option<Box<dyn Expansions + 'a>>,
+    /// The compiler behind context operations.
+    ///
+    /// It is absent in a kernel built outside an invocation, and every context
+    /// operation refuses instead of inventing a context.
+    scopes: Option<Box<dyn ScopeOps + 'a>>,
     diagnostics: DiagCtxt,
     stats: KernelStats,
     synthetic: u32,
@@ -356,6 +371,7 @@ impl<'a> Kernel<'a> {
             macro_infos: HandleTable::new(HandleKind::MacroInfo),
             expand_outcomes: HandleTable::new(HandleKind::ExpandOutcome),
             diagnostic_lists: HandleTable::new(HandleKind::DiagnosticList),
+            contexts: HandleTable::new(HandleKind::Context),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
             origins: HashMap::new(),
@@ -369,6 +385,7 @@ impl<'a> Kernel<'a> {
             interner,
             provider: None,
             expansions: None,
+            scopes: None,
             diagnostics,
             stats: KernelStats::default(),
             synthetic: 0,
@@ -436,6 +453,16 @@ impl<'a> Kernel<'a> {
         self
     }
 
+    /// Sets the compiler that answers context operations.
+    ///
+    /// The driver installs one per invocation over the live hygiene table, so a
+    /// fresh context, a join, and a strip all use the table the resolver reads.
+    /// A kernel without one refuses every context operation.
+    pub fn with_scopes(mut self, scopes: Box<dyn ScopeOps + 'a>) -> Self {
+        self.scopes = Some(scopes);
+        self
+    }
+
     /// Returns what this kernel did.
     pub fn stats(&self) -> KernelStats {
         self.stats
@@ -464,6 +491,7 @@ impl<'a> Kernel<'a> {
         self.macro_infos.clear();
         self.expand_outcomes.clear();
         self.diagnostic_lists.clear();
+        self.contexts.clear();
         self.emitted.clear();
         self.origins.clear();
         self.comments.clear();
@@ -2208,6 +2236,138 @@ impl<'a> Kernel<'a> {
                 let outcome = self.queries_mut(spec.name)?.config_keys();
                 Ok(self.push_query(spec.name, outcome, SyntaxContextId::ROOT, call_span))
             }
+            "context.call_site" => {
+                let context = self.scopes_mut(spec.name)?.call_site();
+                self.push_context(context)
+            }
+            "context.def_site" => {
+                let context = self
+                    .scopes_mut(spec.name)?
+                    .definition()
+                    .map_err(|_| HostError::StaleContext { op: spec.name })?;
+                self.push_context(context)
+            }
+            "context.fresh" => {
+                let context = self
+                    .scopes_mut(spec.name)?
+                    .fresh()
+                    .map_err(|_| HostError::StaleContext { op: spec.name })?;
+                self.push_context(context)
+            }
+            "context.join" => {
+                let left = self.context(spec.name, &args[0])?.context;
+                let right = self.context(spec.name, &args[1])?.context;
+                let context = self
+                    .scopes_mut(spec.name)?
+                    .join(left, right)
+                    .map_err(|error| match error {
+                        seal_expand::HygieneError::Stale => {
+                            HostError::StaleContext { op: spec.name }
+                        }
+                        seal_expand::HygieneError::Foreign => {
+                            HostError::ForeignJoin { op: spec.name }
+                        }
+                    })?;
+                self.push_context(context)
+            }
+            "context.scope_len" => {
+                let context = self.context(spec.name, &args[0])?.context;
+                let scopes = self
+                    .scopes_ref(spec.name)?
+                    .scopes(context)
+                    .map_err(|_| HostError::StaleContext { op: spec.name })?;
+                Ok(HostValue::Usize(scopes.len() as u64))
+            }
+            "context.scope_at" => {
+                let context = self.context(spec.name, &args[0])?.context;
+                let index = self.integer(spec.name, &args[1])?;
+                let scopes = self
+                    .scopes_ref(spec.name)?
+                    .scopes(context)
+                    .map_err(|_| HostError::StaleContext { op: spec.name })?;
+                let Some(scope) = scopes.get(index as usize) else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an index past the end of the scope list",
+                    });
+                };
+                Ok(HostValue::Usize(u64::from(*scope)))
+            }
+            "context.site_len" => {
+                let context = self.context(spec.name, &args[0])?.context;
+                let sites = self
+                    .scopes_ref(spec.name)?
+                    .def_sites(context)
+                    .map_err(|_| HostError::StaleContext { op: spec.name })?;
+                Ok(HostValue::Usize(sites.len() as u64))
+            }
+            "context.site_at" => {
+                let context = self.context(spec.name, &args[0])?.context;
+                let index = self.integer(spec.name, &args[1])?;
+                let sites = self
+                    .scopes_ref(spec.name)?
+                    .def_sites(context)
+                    .map_err(|_| HostError::StaleContext { op: spec.name })?;
+                let Some(site) = sites.get(index as usize) else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an index past the end of the definition-site list",
+                    });
+                };
+                Ok(HostValue::Usize(u64::from(*site)))
+            }
+            "context.strip" => {
+                let context = self.context(spec.name, &args[0])?.context;
+                let stripped = self
+                    .scopes_mut(spec.name)?
+                    .strip(context)
+                    .map_err(|_| HostError::StaleContext { op: spec.name })?;
+                self.push_context(stripped)
+            }
+            "context.token" => {
+                let handle = self.token(spec.name, &args[0])?;
+                let token = self.token_at(spec.name, handle)?;
+                self.push_context(token.token.ctx)
+            }
+            "context.with_token" => {
+                let handle = self.token(spec.name, &args[0])?;
+                let context = self.context(spec.name, &args[1])?.context;
+                let mut token = self.token_at(spec.name, handle)?.clone();
+                token.token.ctx = context;
+                let span = token.token.span;
+                self.stats.tokens += 1;
+                let new = self.tokens.insert(token);
+                self.origins
+                    .insert(new, Origin::Contextual { site: span, span });
+                Ok(HostValue::Usize(new.to_word()))
+            }
+            "context.ident" => {
+                let name = args[0].as_text().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a name that is not text",
+                })?;
+                let context = self.context(spec.name, &args[1])?.context;
+                let span = if args[2].as_usize() == Some(0) {
+                    call_span
+                } else {
+                    self.required_span(spec.name, &args[2])?
+                };
+                let mut tokens = self.lex_text(name, spec.name)?;
+                if tokens.len() != 1 || !matches!(tokens[0].kind, TokenKind::Ident(_)) {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "a name that is not one identifier",
+                    });
+                }
+                let mut token = tokens.remove(0);
+                token.ctx = context;
+                token.span = span;
+                self.stats.tokens += 1;
+                let handle = self.tokens.insert(HostToken::plain(token));
+                self.origins
+                    .insert(handle, Origin::Contextual { site: span, span });
+                Ok(HostValue::Usize(handle.to_word()))
+            }
             "expand.resolve" => {
                 let Some(tokens) = self.stream_tokens(args[0].clone()) else {
                     return Err(HostError::Invalid {
@@ -3085,6 +3245,55 @@ impl<'a> Kernel<'a> {
     /// Stores one expansion outcome and returns its handle word.
     fn push_expand_outcome(&mut self, state: ExpandOutcomeState) -> HostValue {
         HostValue::Usize(self.expand_outcomes.insert(state).to_word())
+    }
+
+    /// Returns the compiler behind context operations.
+    fn scopes_mut(&mut self, op: &'static str) -> Result<&mut (dyn ScopeOps + 'a), HostError> {
+        match self.scopes.as_mut() {
+            Some(scopes) => Ok(scopes.as_mut()),
+            None => Err(HostError::Invalid {
+                op,
+                detail: "a build without a hygiene table",
+            }),
+        }
+    }
+
+    /// Returns the compiler behind context operations, for a read.
+    fn scopes_ref(&self, op: &'static str) -> Result<&(dyn ScopeOps + 'a), HostError> {
+        match self.scopes.as_ref() {
+            Some(scopes) => Ok(scopes.as_ref()),
+            None => Err(HostError::Invalid {
+                op,
+                detail: "a build without a hygiene table",
+            }),
+        }
+    }
+
+    /// Validates a `Context` argument and returns its state.
+    ///
+    /// The session check is what makes a context from a finished table `E2340`
+    /// instead of a silent resolution against whatever reused the index.
+    fn context(&self, op: &'static str, value: &HostValue) -> Result<ContextState, HostError> {
+        let handle = self.handle_of(op, value, HandleKind::Context)?;
+        let state = *self
+            .contexts
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a context it did not create"))?;
+        let session = self.scopes_ref(op)?.session();
+        if state.session != session {
+            return Err(HostError::StaleContext { op });
+        }
+        Ok(state)
+    }
+
+    /// Stores one context and returns its handle word.
+    fn push_context(&mut self, context: SyntaxContextId) -> Result<HostValue, HostError> {
+        let session = self.scopes.as_ref().map_or(0, |scopes| scopes.session());
+        Ok(HostValue::Usize(
+            self.contexts
+                .insert(ContextState { session, context })
+                .to_word(),
+        ))
     }
 
     /// Builds a failed expansion outcome from one failure.

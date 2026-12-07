@@ -2042,6 +2042,7 @@ dependencies = [
  "seal-error-codes",
  "seal-expand",
  "seal-hash",
+ "seal-hygiene",
  "seal-index",
  "seal-lexer",
  "seal-parser",

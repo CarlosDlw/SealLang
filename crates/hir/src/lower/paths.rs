@@ -353,7 +353,7 @@ impl Lowering<'_> {
         if let Some(module) = self.hir.child_module(root_module, root) {
             return Some(module);
         }
-        for (_, table) in self.import_tables(ctx) {
+        for (_, table, _) in self.import_tables(ctx) {
             if let Some(crate::module::ImportTarget::Module { module }) =
                 table.get(root).map(|binding| binding.target)
             {

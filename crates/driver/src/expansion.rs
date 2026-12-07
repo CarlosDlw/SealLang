@@ -207,6 +207,7 @@ fn provenance_of(produced: &[(Token, HostOrigin)]) -> Vec<Provenance> {
             origin: match *origin {
                 HostOrigin::Source(span) => ExpansionOrigin::Source(span),
                 HostOrigin::Expanded { site, span } => ExpansionOrigin::Expanded { site, span },
+                HostOrigin::Contextual { site, span } => ExpansionOrigin::Contextual { site, span },
             },
         })
         .collect()
@@ -399,6 +400,9 @@ fn execute(
         policy,
     );
     kernel = kernel.with_queries(Box::new(type_host));
+    let scope_host =
+        crate::scope_host::ScopeHost::new(Rc::clone(&pass), request.caller_ctx, request.ctx);
+    kernel = kernel.with_scopes(Box::new(scope_host));
     if let Some(runtime) = runtime {
         let host = crate::expand_host::ExpansionHost::new(
             pass,

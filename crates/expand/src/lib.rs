@@ -64,7 +64,9 @@ pub use definition::{
     MatcherNode, NodeList, RepeatOp, Rule, RuleSource, compile, fingerprint_matcher,
 };
 pub use error::{ExpandError, RuleAttempt};
-pub use hygiene::{ContextInfo, DefSite, DefSiteId, Hygiene, MarkId};
+pub use hygiene::{
+    ContextInfo, ContextSnapshot, DefSite, DefSiteId, Hygiene, HygieneError, MarkId,
+};
 pub use ident::{IdentPart, IdentTemplate};
 pub use limits::{Budget, LimitKind, Limits};
 pub use matcher::{Captures, Input, MatchOutcome, Value, try_match};

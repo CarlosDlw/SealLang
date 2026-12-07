@@ -35,6 +35,7 @@ expose = [
   "supermacro::cursor",
   "supermacro::parse",
   "supermacro::ident",
+  "supermacro::context",
   "supermacro::literal",
   "supermacro::path",
   "supermacro::input",

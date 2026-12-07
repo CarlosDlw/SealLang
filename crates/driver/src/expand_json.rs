@@ -90,7 +90,8 @@ fn supermacro_json(session: &Session, hir: &Hir, record: &SupermacroExpansion) -
         .map(|entry| {
             let origin = match entry.origin {
                 ExpansionOrigin::Source(span) => json!({ "source": span_json(map, span) }),
-                ExpansionOrigin::Expanded { site, span } => json!({
+                ExpansionOrigin::Expanded { site, span }
+                | ExpansionOrigin::Contextual { site, span } => json!({
                     "expanded": {
                         "site": span_json(map, site),
                         "span": span_json(map, span),

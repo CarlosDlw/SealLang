@@ -1471,7 +1471,7 @@ impl Lowering<'_> {
                 ctx,
                 args: type_args,
             } => {
-                if self.scopes.lookup_in(name, ctx).is_some() {
+                if self.local_defined(name, ctx) {
                     return None;
                 }
                 let Some(ValueRes::Variant { adt, variant, def }) =

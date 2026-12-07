@@ -107,6 +107,16 @@ pub enum ExpansionOrigin {
         /// The range the generated token covers.
         span: Span,
     },
+    /// A token the invocation generated with a context it chose.
+    ///
+    /// The name resolves against the scopes the macro selected, so the front
+    /// end must not replace the context with the invocation's own.
+    Contextual {
+        /// The macro-body call that generated the token.
+        site: Span,
+        /// The range the generated token covers.
+        span: Span,
+    },
 }
 
 /// The origin of one token the invocation emitted.

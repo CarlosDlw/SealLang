@@ -54,6 +54,15 @@ pub enum TypeQueryKind {
     NotATrait,
 }
 
+/// Why a context operation could not answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextError {
+    /// The context belongs to a table that has been reset, or to no table.
+    Stale,
+    /// The operation would merge scopes from different definition sites.
+    Foreign,
+}
+
 impl TypeQueryKind {
     /// Returns the stable tag the boundary carries.
     pub const fn tag(self) -> u64 {
@@ -217,6 +226,36 @@ pub trait TypeQueries {
     /// this phase. The tokens are still parsed, because malformed input is a
     /// syntax refusal rather than a phase one.
     fn expression_type(&mut self, tokens: &[Token], span: Span) -> Result<TyId, TypeQueryError>;
+
+    /// Returns the session the hygiene table belongs to.
+    fn context_session(&self) -> u32;
+
+    /// Returns the context of the definition site `ctx` resolves beside.
+    fn context_definition(&mut self, ctx: SyntaxContextId)
+    -> Result<SyntaxContextId, ContextError>;
+
+    /// Returns a fresh context over `ctx`'s definition site.
+    fn context_fresh(&mut self, ctx: SyntaxContextId) -> Result<SyntaxContextId, ContextError>;
+
+    /// Joins two contexts of one definition-site family.
+    fn context_join(
+        &mut self,
+        left: SyntaxContextId,
+        right: SyntaxContextId,
+    ) -> Result<SyntaxContextId, ContextError>;
+
+    /// Removes the scopes of `owned` from `ctx`.
+    fn context_strip(
+        &mut self,
+        owned: SyntaxContextId,
+        ctx: SyntaxContextId,
+    ) -> Result<SyntaxContextId, ContextError>;
+
+    /// Returns the scope handles of a context, ascending.
+    fn context_scopes(&self, ctx: SyntaxContextId) -> Result<Vec<u32>, ContextError>;
+
+    /// Returns the definition-site handles of a context, in scope order.
+    fn context_def_sites(&self, ctx: SyntaxContextId) -> Result<Vec<u32>, ContextError>;
 }
 
 /// One constant value the front end can hand to a macro.

@@ -196,7 +196,7 @@ impl Lowering<'_> {
         fields: VariantPatternFields,
     ) -> RawPatternKind {
         let unit = matches!(&fields, VariantPatternFields::Unit);
-        if unit && self.scopes.lookup_in(name, ctx).is_some() {
+        if unit && self.local_defined(name, ctx) {
             return RawPatternKind::Binding {
                 name,
                 ctx,

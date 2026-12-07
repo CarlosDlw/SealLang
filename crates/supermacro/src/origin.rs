@@ -25,4 +25,16 @@ pub enum Origin {
         /// The range the generated token covers.
         span: Span,
     },
+    /// A token the invocation generated with a context it chose.
+    ///
+    /// The compiler keeps the context the macro put on the token instead of
+    /// replacing it with the invocation's own: `context.ident` and
+    /// `context.with_token` exist to choose it. A diagnostic about the token
+    /// still points at the macro body, like [`Origin::Expanded`].
+    Contextual {
+        /// The macro-body call that generated the token.
+        site: Span,
+        /// The range the generated token covers.
+        span: Span,
+    },
 }

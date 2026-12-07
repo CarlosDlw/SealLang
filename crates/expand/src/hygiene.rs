@@ -14,12 +14,46 @@
 //! [`DefSite`] identifies the module and file a macro's body belongs to. The
 //! engine stores opaque numeric handles so it never depends on the HIR's ID
 //! types; the caller maps them.
+//!
+//! A context is interned by its **set of scopes**. Most contexts are built from
+//! one definition site and one mark, but `join` and `strip` produce sets no such
+//! pair can name; interning by set gives every set one handle, which is what lets
+//! the resolver compare two contexts by integer identity first and by subset
+//! second.
 
 use seal_hash::FxHashMap;
 use seal_hygiene::{
-    ContextId as SetContextId, Contexts, DefSiteId as SetDefSiteId, MarkId as SetMarkId, ScopeSet,
+    ContextId as SetContextId, Contexts, DefSiteId as SetDefSiteId, MarkId as SetMarkId, ScopeKind,
+    ScopeSet,
 };
 use seal_symbol::SyntaxContextId;
+
+/// Why a hygiene operation was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HygieneError {
+    /// The context belongs to a table that has been reset, or to no table.
+    Stale,
+    /// The operation would merge scopes from different definition sites.
+    ///
+    /// Two contexts that resolve beside different macros name different worlds;
+    /// joining them would make an unqualified name impossible to resolve, so the
+    /// operation is refused instead of picking one site.
+    Foreign,
+}
+
+/// One context as a tool sees it: its handle, its scopes, and the definitions
+/// and expansions those scopes name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextSnapshot {
+    /// The dense context index.
+    pub context: u32,
+    /// The scope indices, ascending.
+    pub scopes: Vec<u32>,
+    /// The definition-site handles, in scope order.
+    pub def_sites: Vec<u32>,
+    /// The expansion marks, in scope order.
+    pub marks: Vec<u32>,
+}
 
 /// A fresh mark allocated for one expansion.
 ///
@@ -121,6 +155,8 @@ pub struct Hygiene {
     site_contexts: FxHashMap<DefSiteId, SetContextId>,
     /// The set context of each declarative context, indexed by its handle.
     context_sets: Vec<SetContextId>,
+    /// The handle of each set, so a set that was built twice is one context.
+    by_set: FxHashMap<SetContextId, SyntaxContextId>,
 }
 
 impl Default for Hygiene {
@@ -147,7 +183,21 @@ impl Hygiene {
             sets,
             site_contexts: FxHashMap::default(),
             context_sets: vec![root],
+            by_set: FxHashMap::default(),
         }
+    }
+
+    /// Returns the session this table belongs to.
+    ///
+    /// A context handle carries no session of its own, so a caller that keeps
+    /// handles must compare this value before using them.
+    pub fn session(&self) -> u32 {
+        self.sets.session().as_u32()
+    }
+
+    /// Returns whether this table interned `ctx`.
+    pub fn known(&self, ctx: SyntaxContextId) -> bool {
+        self.set_context(ctx).is_some()
     }
 
     /// Discards every allocated context and mark.
@@ -155,7 +205,23 @@ impl Hygiene {
     /// Called between compilations so a reused engine cannot make the same source
     /// produce different contexts.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        // The table starts a new session instead of a new table: the session in
+        // every context id is what makes a handle from before the reset stale
+        // rather than silently reused, and a fresh table would restart at zero.
+        self.sets.reset();
+        let root = self.sets.root();
+        self.info = vec![ContextInfo {
+            def_site: DefSiteId::ROOT,
+            mark: MarkId::ROOT,
+        }];
+        self.sites = vec![DefSite::default()];
+        self.interned.clear();
+        self.interned
+            .insert((DefSiteId::ROOT, MarkId::ROOT), SyntaxContextId::ROOT);
+        self.next_mark = 0;
+        self.site_contexts.clear();
+        self.context_sets = vec![root];
+        self.by_set.clear();
     }
 
     /// Returns the scope-set table behind the declarative contexts.
@@ -249,12 +315,175 @@ impl Hygiene {
         if let Some(ctx) = self.interned.get(&(def_site, mark)) {
             return *ctx;
         }
+        let set = self.set_context_of(def_site, mark);
+        let ctx = self.intern_set(set);
+        self.interned.insert((def_site, mark), ctx);
+        ctx
+    }
+
+    /// Interns one set of scopes and returns the canonical handle.
+    ///
+    /// The empty set is the root context. Every other set has exactly one
+    /// handle, whatever operations built it, so two contexts are equal exactly
+    /// when their sets are.
+    pub fn intern_set(&mut self, context: SetContextId) -> SyntaxContextId {
+        if context == self.sets.root() {
+            return SyntaxContextId::ROOT;
+        }
+        if let Some(ctx) = self.by_set.get(&context) {
+            return *ctx;
+        }
+        let set = match self.sets.scopes_of(context) {
+            Ok(set) => set.clone(),
+            Err(_) => return SyntaxContextId::ROOT,
+        };
+        let mut sites = Vec::new();
+        let mut marks = Vec::new();
+        for scope in set.iter() {
+            match self.sets.scope_kind(scope) {
+                Ok(ScopeKind::Definition(site)) => sites.push(*site),
+                Ok(ScopeKind::Expansion(mark)) => marks.push(*mark),
+                _ => {}
+            }
+        }
+        // The legacy views stay total: the first definition site and the only
+        // mark, or the root mark when the set carries several.
+        let def_site = sites
+            .first()
+            .map_or(DefSiteId::ROOT, |site| DefSiteId::from_u32(site.as_u32()));
+        let mark = if marks.len() == 1 {
+            MarkId::from_u32(marks[0].as_u32())
+        } else {
+            MarkId::ROOT
+        };
         let ctx = SyntaxContextId::from_index(self.info.len());
         self.info.push(ContextInfo { def_site, mark });
-        self.interned.insert((def_site, mark), ctx);
-        let set = self.set_context_of(def_site, mark);
-        self.context_sets.push(set);
+        self.context_sets.push(context);
+        self.by_set.insert(context, ctx);
         ctx
+    }
+
+    /// Returns the context of one definition site.
+    pub fn definition_context(&mut self, def_site: DefSiteId) -> SyntaxContextId {
+        self.intern(def_site, MarkId::ROOT)
+    }
+
+    /// Returns a fresh context over the definition site of `ctx`.
+    ///
+    /// A fresh context adds one new introduction scope and keeps the definition
+    /// site, so its names resolve beside the macro and stay private.
+    pub fn fresh_over(&mut self, ctx: SyntaxContextId) -> Option<SyntaxContextId> {
+        let def_site = self.def_site_of(ctx);
+        Some(self.fresh(def_site).0)
+    }
+
+    /// Joins two contexts that share one definition-site family.
+    ///
+    /// The sets must name exactly the same definition sites. A join across
+    /// different sites would make an unqualified name reach two modules, which
+    /// the resolver has no way to disambiguate, so it is refused as
+    /// [`HygieneError::Foreign`].
+    pub fn join_contexts(
+        &mut self,
+        left: SyntaxContextId,
+        right: SyntaxContextId,
+    ) -> Result<SyntaxContextId, HygieneError> {
+        let left_set = self.set_context(left).ok_or(HygieneError::Stale)?;
+        let right_set = self.set_context(right).ok_or(HygieneError::Stale)?;
+        let left_sites = self.def_sites_of(left).ok_or(HygieneError::Stale)?;
+        let right_sites = self.def_sites_of(right).ok_or(HygieneError::Stale)?;
+        if left_sites != right_sites {
+            return Err(HygieneError::Foreign);
+        }
+        let joined = self
+            .sets
+            .join(left_set, right_set)
+            .map_err(|_| HygieneError::Stale)?;
+        Ok(self.intern_set(joined))
+    }
+
+    /// Removes the scopes `owned` carries from `ctx`.
+    ///
+    /// `owned` is the current invocation's context, so the operation removes
+    /// that invocation's definition scope and marks and nothing else. A foreign
+    /// definition or mark survives, which is what keeps the operation from being
+    /// a way to strip another macro's private name.
+    pub fn strip_context(
+        &mut self,
+        owned: SyntaxContextId,
+        ctx: SyntaxContextId,
+    ) -> Result<SyntaxContextId, HygieneError> {
+        let owned_set = self.scope_set(owned).ok_or(HygieneError::Stale)?.clone();
+        let target = self.set_context(ctx).ok_or(HygieneError::Stale)?;
+        let stripped = self
+            .sets
+            .strip(target, &owned_set)
+            .map_err(|_| HygieneError::Stale)?;
+        Ok(self.intern_set(stripped))
+    }
+
+    /// Returns the definition sites of `ctx`, in scope order.
+    pub fn def_sites_of(&self, ctx: SyntaxContextId) -> Option<Vec<DefSiteId>> {
+        let context = self.set_context(ctx)?;
+        let sites = self.sets.def_sites_of(context).ok()?;
+        Some(
+            sites
+                .map(|site| DefSiteId::from_u32(site.as_u32()))
+                .collect(),
+        )
+    }
+
+    /// Returns the expansion marks of `ctx`, in scope order.
+    pub fn marks_of(&self, ctx: SyntaxContextId) -> Option<Vec<MarkId>> {
+        let context = self.set_context(ctx)?;
+        let set = self.sets.scopes_of(context).ok()?;
+        let mut marks = Vec::new();
+        for scope in set.iter() {
+            if let Ok(ScopeKind::Expansion(mark)) = self.sets.scope_kind(scope) {
+                marks.push(MarkId::from_u32(mark.as_u32()));
+            }
+        }
+        Some(marks)
+    }
+
+    /// Returns the scope handles of `ctx`, in ascending order.
+    pub fn scopes_of(&self, ctx: SyntaxContextId) -> Option<Vec<u32>> {
+        let context = self.set_context(ctx)?;
+        let set = self.sets.scopes_of(context).ok()?;
+        Some(set.iter().map(|scope| scope.as_u32()).collect())
+    }
+
+    /// Returns every context as a sorted snapshot.
+    ///
+    /// The order is the dense handle order, so a report is byte-identical
+    /// across two clean runs that did the same work.
+    pub fn snapshot(&self) -> Vec<ContextSnapshot> {
+        self.info
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                let ctx = SyntaxContextId::from_index(index);
+                let scopes = self.scopes_of(ctx).unwrap_or_default();
+                let def_sites = self
+                    .def_sites_of(ctx)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|site| site.as_u32())
+                    .collect();
+                let marks = self
+                    .marks_of(ctx)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|mark| mark.as_u32())
+                    .collect();
+                ContextSnapshot {
+                    context: index as u32,
+                    scopes,
+                    def_sites,
+                    marks,
+                }
+            })
+            .collect()
     }
 
     /// Builds the set context of one `(def_site, mark)` pair.

@@ -31,7 +31,7 @@ use super::ValueRes;
 use super::ast_ref::AstRef;
 use crate::expr::ExprKind;
 use crate::module::Namespace;
-use crate::{ConstValue, TypeQueries, TypeQueryError, TypeQueryKind};
+use crate::{ConstValue, ContextError, TypeQueries, TypeQueryError, TypeQueryKind};
 
 /// Collects the diagnostics one query emits.
 ///
@@ -260,6 +260,73 @@ impl TypeQueries for Lowering<'_> {
     fn fresh_expansion_context(&mut self, definition: DefId) -> Option<SyntaxContextId> {
         let site = self.hir.supermacro_site(definition)?;
         Some(self.expander.hygiene_mut().fresh(site).0)
+    }
+
+    fn context_session(&self) -> u32 {
+        self.expander.hygiene().session()
+    }
+
+    fn context_definition(
+        &mut self,
+        ctx: SyntaxContextId,
+    ) -> Result<SyntaxContextId, ContextError> {
+        let hygiene = self.expander.hygiene_mut();
+        if !hygiene.known(ctx) {
+            return Err(ContextError::Stale);
+        }
+        let site = hygiene.def_site_of(ctx);
+        Ok(hygiene.definition_context(site))
+    }
+
+    fn context_fresh(&mut self, ctx: SyntaxContextId) -> Result<SyntaxContextId, ContextError> {
+        let hygiene = self.expander.hygiene_mut();
+        hygiene.fresh_over(ctx).ok_or(ContextError::Stale)
+    }
+
+    fn context_join(
+        &mut self,
+        left: SyntaxContextId,
+        right: SyntaxContextId,
+    ) -> Result<SyntaxContextId, ContextError> {
+        self.expander
+            .hygiene_mut()
+            .join_contexts(left, right)
+            .map_err(|error| match error {
+                seal_expand::HygieneError::Stale => ContextError::Stale,
+                seal_expand::HygieneError::Foreign => ContextError::Foreign,
+            })
+    }
+
+    fn context_strip(
+        &mut self,
+        owned: SyntaxContextId,
+        ctx: SyntaxContextId,
+    ) -> Result<SyntaxContextId, ContextError> {
+        self.expander
+            .hygiene_mut()
+            .strip_context(owned, ctx)
+            .map_err(|error| match error {
+                seal_expand::HygieneError::Stale => ContextError::Stale,
+                seal_expand::HygieneError::Foreign => ContextError::Foreign,
+            })
+    }
+
+    fn context_scopes(&self, ctx: SyntaxContextId) -> Result<Vec<u32>, ContextError> {
+        self.expander
+            .hygiene()
+            .scopes_of(ctx)
+            .ok_or(ContextError::Stale)
+    }
+
+    fn context_def_sites(&self, ctx: SyntaxContextId) -> Result<Vec<u32>, ContextError> {
+        Ok(self
+            .expander
+            .hygiene()
+            .def_sites_of(ctx)
+            .ok_or(ContextError::Stale)?
+            .into_iter()
+            .map(|site| site.as_u32())
+            .collect())
     }
 
     fn expand_declarative(

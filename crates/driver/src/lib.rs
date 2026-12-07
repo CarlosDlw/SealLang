@@ -27,6 +27,7 @@ mod pipeline;
 mod query_cache;
 mod query_host;
 mod report;
+mod scope_host;
 mod session_cache;
 mod stdlib;
 mod temp;

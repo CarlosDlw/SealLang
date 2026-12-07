@@ -493,6 +493,12 @@ impl<'a> Machine<'a> {
             seal_supermacro::HostError::Stale { op } => FaultKind::StaleHandle {
                 operation: op.to_owned(),
             },
+            seal_supermacro::HostError::StaleContext { op } => FaultKind::StaleContext {
+                operation: op.to_owned(),
+            },
+            seal_supermacro::HostError::ForeignJoin { op } => FaultKind::ForeignJoin {
+                operation: op.to_owned(),
+            },
             seal_supermacro::HostError::Denied { op, capability } => FaultKind::CapabilityDenied {
                 operation: op.to_owned(),
                 capability: capability.name().to_owned(),

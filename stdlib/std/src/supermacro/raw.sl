@@ -1022,3 +1022,51 @@ public func expand_diag_len(list: usize) -> usize;
 /// Returns one diagnostic of a failure.
 @host("expand.diag_at")
 public func expand_diag_at(list: usize, index: usize) -> usize;
+
+/// Returns the context of the call's name token.
+@host("context.call_site")
+public func context_call_site_raw() -> usize;
+
+/// Returns the context of the enclosing definition.
+@host("context.def_site")
+public func context_def_site_raw() -> usize;
+
+/// Returns a fresh context over the enclosing definition site.
+@host("context.fresh")
+public func context_fresh_raw() -> usize;
+
+/// Joins two contexts of one definition-site family.
+@host("context.join")
+public func context_join_raw(left: usize, right: usize) -> usize;
+
+/// Removes the current invocation's scopes from a context.
+@host("context.strip")
+public func context_strip_raw(context: usize) -> usize;
+
+/// Returns how many scopes a context carries.
+@host("context.scope_len")
+public func context_scope_len_raw(context: usize) -> usize;
+
+/// Returns one scope handle of a context.
+@host("context.scope_at")
+public func context_scope_at_raw(context: usize, index: usize) -> usize;
+
+/// Returns how many definition sites a context carries.
+@host("context.site_len")
+public func context_site_len_raw(context: usize) -> usize;
+
+/// Returns one definition-site handle of a context.
+@host("context.site_at")
+public func context_site_at_raw(context: usize, index: usize) -> usize;
+
+/// Returns a token built from `name` in `context`.
+@host("context.ident")
+public func context_ident_raw(name: *str, context: usize, span: usize) -> usize;
+
+/// Returns the context a token carries.
+@host("context.token")
+public func context_token_raw(token: usize) -> usize;
+
+/// Returns `token` with `context` in place of its own.
+@host("context.with_token")
+public func context_with_token_raw(token: usize, context: usize) -> usize;

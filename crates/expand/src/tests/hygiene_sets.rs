@@ -209,6 +209,119 @@ fn interning_a_context_is_not_observable_in_tokens() {
     );
 }
 
+/// Returns a table with one definition site and two fresh contexts over it.
+fn two_fresh() -> (Hygiene, SyntaxContextId, SyntaxContextId) {
+    let mut hygiene = Hygiene::new();
+    let site = hygiene.intern_site(DefSite::new(1, 2, 3, 4));
+    let definition = hygiene.definition_context(site);
+    let left = hygiene.fresh_over(definition).expect("a live context");
+    let right = hygiene.fresh_over(definition).expect("a live context");
+    (hygiene, left, right)
+}
+
+#[test]
+fn a_joined_context_interns_once() {
+    let (mut hygiene, left, right) = two_fresh();
+    let first = hygiene.join_contexts(left, right).expect("one family");
+    let second = hygiene.join_contexts(left, right).expect("one family");
+    assert_eq!(first, second, "the same set is one context");
+    assert_eq!(
+        hygiene.join_contexts(right, left).expect("one family"),
+        first,
+        "the join is commutative"
+    );
+    let set = hygiene.scope_set(first).expect("a set");
+    assert_eq!(set.len(), 3, "one definition scope and two marks");
+    assert!(set.contains(hygiene.set_def_site_scope(left).expect("site")));
+    assert!(set.contains(hygiene.set_expansion_scope(left).expect("mark")));
+    assert!(set.contains(hygiene.set_expansion_scope(right).expect("mark")));
+}
+
+#[test]
+fn joining_contexts_of_different_definitions_is_foreign() {
+    let mut hygiene = Hygiene::new();
+    let first = hygiene.intern_site(DefSite::new(1, 2, 3, 4));
+    let second = hygiene.intern_site(DefSite::new(5, 6, 7, 8));
+    let left = hygiene.definition_context(first);
+    let right = hygiene.definition_context(second);
+    assert_eq!(
+        hygiene.join_contexts(left, right),
+        Err(crate::HygieneError::Foreign)
+    );
+}
+
+#[test]
+fn strip_removes_only_the_owned_scopes() {
+    let (mut hygiene, owned, other) = two_fresh();
+    let joined = hygiene.join_contexts(owned, other).expect("one family");
+    let stripped = hygiene.strip_context(owned, joined).expect("live");
+    let set = hygiene.scope_set(stripped).expect("a set");
+    assert_eq!(set.len(), 1, "only the other expansion's mark remains");
+    assert_eq!(
+        set.iter().next(),
+        hygiene.set_expansion_scope(other),
+        "the surviving scope is the other context's"
+    );
+    assert!(!set.contains(hygiene.set_def_site_scope(owned).expect("site")));
+    assert!(
+        hygiene.set_context(stripped).is_some(),
+        "a stripped context is interned like any other"
+    );
+}
+
+#[test]
+fn strip_of_an_unknown_context_is_stale() {
+    let (mut hygiene, owned, _) = two_fresh();
+    let foreign = SyntaxContextId::from_index(9_000);
+    assert_eq!(
+        hygiene.strip_context(owned, foreign),
+        Err(crate::HygieneError::Stale)
+    );
+}
+
+#[test]
+fn a_fresh_context_keeps_the_definition_site() {
+    let (hygiene, left, right) = two_fresh();
+    assert_eq!(hygiene.def_site_of(left), hygiene.def_site_of(right));
+    assert_ne!(left, right);
+    assert_eq!(
+        hygiene.set_def_site_scope(left),
+        hygiene.set_def_site_scope(right)
+    );
+    assert_ne!(
+        hygiene.set_expansion_scope(left),
+        hygiene.set_expansion_scope(right)
+    );
+}
+
+#[test]
+fn a_snapshot_is_sorted_and_has_one_entry_per_handle() {
+    let (mut hygiene, left, right) = two_fresh();
+    hygiene.join_contexts(left, right).expect("one family");
+    let snapshot = hygiene.snapshot();
+    assert_eq!(snapshot.len(), hygiene.len());
+    for (index, entry) in snapshot.iter().enumerate() {
+        assert_eq!(entry.context, index as u32);
+        let mut scopes = entry.scopes.clone();
+        scopes.sort_unstable();
+        assert_eq!(entry.scopes, scopes, "scopes are ascending");
+        assert!(
+            hygiene
+                .context(SyntaxContextId::from_index(index))
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn a_reset_starts_a_new_session() {
+    let mut hygiene = Hygiene::new();
+    let before = hygiene.session();
+    hygiene.reset();
+    assert_ne!(hygiene.session(), before);
+    assert_eq!(hygiene.len(), 1, "only the root context remains");
+}
+
 #[test]
 fn a_join_of_two_calls_is_stable() {
     let run = || {

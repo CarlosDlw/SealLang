@@ -37,6 +37,7 @@ mod if_let;
 mod imports;
 mod item_macros;
 mod lints;
+mod lowering_bench;
 mod macro_calls;
 mod macro_defs;
 mod macros;

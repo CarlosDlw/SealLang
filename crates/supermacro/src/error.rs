@@ -55,6 +55,24 @@ pub enum HostError {
         /// What was wrong, for the diagnostic.
         detail: &'static str,
     },
+    /// A syntax context belongs to a table that has been reset.
+    ///
+    /// Contexts are interned in one session; reusing a handle after the table
+    /// moved on would resolve to whatever reused the index, so the operation is
+    /// refused instead.
+    StaleContext {
+        /// The operation.
+        op: &'static str,
+    },
+    /// A join named two contexts from different definition sites.
+    ///
+    /// A joined token has no way to say which module an unqualified name comes
+    /// from, so the operation is refused instead of producing a context whose
+    /// resolution would depend on scope-set size.
+    ForeignJoin {
+        /// The operation.
+        op: &'static str,
+    },
     /// The invocation was not granted the capability the operation needs.
     Denied {
         /// The operation.
@@ -89,6 +107,8 @@ impl HostError {
     pub fn code(&self) -> codes::ErrorCode {
         match self {
             Self::Stale { .. } => codes::E2327,
+            Self::StaleContext { .. } => codes::E2340,
+            Self::ForeignJoin { .. } => codes::E2342,
             Self::Parse { .. } => codes::E2312,
             Self::Denied { .. } => codes::E2351,
             Self::UnknownOperation { .. }
@@ -106,6 +126,8 @@ impl HostError {
             Self::WrongArity { op, .. }
             | Self::WrongArgument { op, .. }
             | Self::Stale { op }
+            | Self::StaleContext { op }
+            | Self::ForeignJoin { op }
             | Self::Invalid { op, .. }
             | Self::Denied { op, .. }
             | Self::Unsupported { op } => op,
@@ -143,6 +165,14 @@ impl fmt::Display for HostError {
                     "`{op}` was called with a handle that is no longer live"
                 )
             }
+            Self::StaleContext { op } => write!(
+                formatter,
+                "`{op}` was called with a syntax context from a finished session"
+            ),
+            Self::ForeignJoin { op } => write!(
+                formatter,
+                "`{op}` cannot join contexts from different definition sites"
+            ),
             Self::Invalid { op, detail } => write!(formatter, "`{op}` received {detail}"),
             Self::Denied { op, capability } => write!(
                 formatter,

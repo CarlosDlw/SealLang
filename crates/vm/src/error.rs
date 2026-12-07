@@ -195,6 +195,16 @@ pub enum FaultKind {
         /// The operation that refused the handle.
         operation: String,
     },
+    /// A context operation used a context from a finished session.
+    StaleContext {
+        /// The operation that refused the context.
+        operation: String,
+    },
+    /// A join named contexts from different definition sites.
+    ForeignJoin {
+        /// The operation that refused the join.
+        operation: String,
+    },
     /// A host operation refused its arguments.
     ///
     /// An unknown operation, a wrong arity, a wrong argument kind, or a forged
@@ -250,6 +260,8 @@ impl FaultKind {
             ) => codes::E2322,
             Self::ForeignSymbol { .. } => codes::E2308,
             Self::StaleHandle { .. } => codes::E2327,
+            Self::StaleContext { .. } => codes::E2340,
+            Self::ForeignJoin { .. } => codes::E2342,
             Self::HostBoundary { .. } => codes::E2328,
             Self::CapabilityDenied { .. } => codes::E2351,
             Self::ParseFailure { .. } => codes::E2312,
@@ -315,6 +327,14 @@ impl fmt::Display for FaultKind {
             Self::ForeignSymbol { symbol } => {
                 write!(formatter, "`{symbol}` is not a symbol the runtime provides")
             }
+            Self::StaleContext { operation } => write!(
+                formatter,
+                "`{operation}` received a syntax context from a finished session"
+            ),
+            Self::ForeignJoin { operation } => write!(
+                formatter,
+                "`{operation}` cannot join contexts from different definition sites"
+            ),
             Self::StaleHandle { operation } => write!(
                 formatter,
                 "`{operation}` used a handle that is no longer live"

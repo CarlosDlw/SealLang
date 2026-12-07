@@ -95,7 +95,7 @@ impl<'a> Lowering<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        for (_, table) in self.import_tables(ctx) {
+        for (_, table, _) in self.import_tables(ctx) {
             for (name, binding) in table.iter() {
                 if matches!(
                     binding.target,

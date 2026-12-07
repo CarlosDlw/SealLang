@@ -49,6 +49,7 @@ pub mod kernel;
 pub mod op;
 pub mod origin;
 pub mod queries;
+pub mod scope;
 pub mod token;
 pub mod value;
 
@@ -68,6 +69,7 @@ pub use kernel::{HelperAttribute, HelperGroup, Kernel, KernelStats, MAX_GROUP_DE
 pub use op::{ArgKind, OpSpec, OpTable, is_nondeterministic};
 pub use origin::Origin;
 pub use queries::{ConfigValue, ConstValue, Queries, QueryError, QueryOutcome};
+pub use scope::ScopeOps;
 
 /// The target facts a macro may read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -75,8 +75,8 @@ pub use host::HostFunction;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::PackageHeaders;
 pub use macro_host::{
-    AttributeInvocation, ConstValue, DefinitionOutcome, DeriveInvocation, EmptyHost, Expansion,
-    ExpansionRequest, HelperMember, HelperMemberKind, InvocationPosition, MacroDefId,
+    AttributeInvocation, ConstValue, ContextError, DefinitionOutcome, DeriveInvocation, EmptyHost,
+    Expansion, ExpansionRequest, HelperMember, HelperMemberKind, InvocationPosition, MacroDefId,
     MacroDefinition, MacroHost, TypeQueries, TypeQueryError, TypeQueryKind,
 };
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
