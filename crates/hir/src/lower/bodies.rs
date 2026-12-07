@@ -43,17 +43,22 @@ impl Lowering<'_> {
         };
 
         let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
-        self.lower_body(
-            owner,
-            ret,
-            &params,
-            body,
-            self_ty,
-            BodyFlags {
-                is_const,
-                is_unsafe,
-            },
-        );
+        let flags = BodyFlags {
+            is_const,
+            is_unsafe,
+        };
+        // A valid macro body is already lowered by the definition pass. A
+        // declaration whose contract was rejected falls through to the regular
+        // body pass, and it still keeps the authoring scope: the author is
+        // writing a macro and the remaining mistakes must be the only ones the
+        // editor reports.
+        if self.is_supermacro_declaration(owner) {
+            self.with_macro_prelude(owner, |this| {
+                this.lower_body(owner, ret, &params, body, self_ty, flags)
+            });
+        } else {
+            self.lower_body(owner, ret, &params, body, self_ty, flags);
+        }
     }
 
     /// Lowers one trait method's default body into the tree.
@@ -155,7 +160,16 @@ impl Lowering<'_> {
             return;
         };
         let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
-        let signature = self.lower_signature(owner, ret, &params, self_ty, is_unsafe, is_const);
+        // A macro declaration is one scope: the signature sees the same
+        // supermacro prelude as the body, even though every signature is lowered
+        // before the definition unit runs. An ordinary function is unchanged.
+        let signature = if self.is_supermacro_declaration(owner) {
+            self.with_macro_prelude(owner, |this| {
+                this.lower_signature(owner, ret, &params, self_ty, is_unsafe, is_const)
+            })
+        } else {
+            self.lower_signature(owner, ret, &params, self_ty, is_unsafe, is_const)
+        };
         self.hir_mut().insert_declared_signature(owner, signature);
     }
 

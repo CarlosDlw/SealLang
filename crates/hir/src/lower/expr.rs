@@ -567,59 +567,106 @@ impl Lowering<'_> {
         name_span: Span,
         ctx: seal_symbol::SyntaxContextId,
     ) -> ExprKind {
-        if type_name == self.self_symbol {
-            if let Some(resolved) = self.lower_trait_self_member(function_args, name, name_span) {
-                return resolved;
+        self.lower_qualified_path_at(
+            type_name,
+            type_span,
+            type_args,
+            function_args,
+            name,
+            name_span,
+            ctx,
+            None,
+        )
+    }
+
+    /// Lowers an associated member of an already resolved nominal type.
+    ///
+    /// A multi-segment path such as `std::supermacro::Expansion::of` resolves
+    /// the module and the type before it reaches the member, so the type is
+    /// passed in instead of being looked up again in the caller's scope.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_qualified_path_at(
+        &mut self,
+        type_name: Symbol,
+        type_span: Span,
+        type_args: Option<&seal_ast::GenericArgs>,
+        function_args: Option<&seal_ast::GenericArgs>,
+        name: Symbol,
+        name_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
+        resolved_type: Option<(DefId, Option<seal_ty::SubstsId>)>,
+    ) -> ExprKind {
+        if resolved_type.is_none() {
+            if type_name == self.self_symbol {
+                if let Some(resolved) = self.lower_trait_self_member(function_args, name, name_span)
+                {
+                    return resolved;
+                }
+                self.error(
+                    codes::E2018,
+                    type_span,
+                    "`Self` names an associated value only inside a trait body",
+                )
+                .help("name the value through a concrete type instead")
+                .emit();
+                return ExprKind::Error;
             }
-            self.error(
-                codes::E2018,
-                type_span,
-                "`Self` names an associated value only inside a trait body",
-            )
-            .help("name the value through a concrete type instead")
-            .emit();
-            return ExprKind::Error;
-        }
-        // A type parameter is not a type definition, but it can still name an
-        // associated function through its bounds.
-        if let Some(param) = self.generic_scope_param(type_name, ctx) {
-            return self.lower_bound_associated(
-                param,
-                type_name,
-                type_span,
-                function_args,
-                name,
-                name_span,
-            );
-        }
-        // Primitive types have no `DefId`; their trait implementations live in
-        // the type context and are selected by their canonical `TyId`.
-        if let Some(primitive) = PrimitiveType::from_name(self.interner.resolve(type_name)) {
-            return self.lower_primitive_associated(
-                primitive,
-                type_span,
-                type_args,
-                function_args,
-                name,
-                name_span,
-            );
-        }
-        let site = self.resolve_site(ctx);
-        let resolved = self.with_resolve_site(site, |this| {
-            this.resolve_qualified_root(type_name, type_span, ctx)
-        });
-        let type_def = match resolved {
-            QualifiedRoot::Module(module) => {
-                return self.lower_module_item_value(module, name, name_span, function_args, None);
+            // A type parameter is not a type definition, but it can still name an
+            // associated function through its bounds.
+            if let Some(param) = self.generic_scope_param(type_name, ctx) {
+                return self.lower_bound_associated(
+                    param,
+                    type_name,
+                    type_span,
+                    function_args,
+                    name,
+                    name_span,
+                );
             }
-            QualifiedRoot::Type(definition) => definition,
-            QualifiedRoot::Missing => return ExprKind::Error,
-        };
-        self.warn_deprecated(type_def, type_span);
-        let Some((type_def, type_args)) =
-            self.nominal_type_for_path(type_def, type_args, type_span, type_span)
-        else {
-            return ExprKind::Error;
+            // Primitive types have no `DefId`; their trait implementations live in
+            // the type context and are selected by their canonical `TyId`.
+            if let Some(primitive) = PrimitiveType::from_name(self.interner.resolve(type_name)) {
+                return self.lower_primitive_associated(
+                    primitive,
+                    type_span,
+                    type_args,
+                    function_args,
+                    name,
+                    name_span,
+                );
+            }
+        }
+        let (type_def, type_args) = match resolved_type {
+            Some((type_def, type_args)) => {
+                self.warn_deprecated(type_def, type_span);
+                (type_def, type_args)
+            }
+            None => {
+                let site = self.resolve_site(ctx);
+                let resolved = self.with_resolve_site(site, |this| {
+                    this.resolve_qualified_root(type_name, type_span, ctx)
+                });
+                let type_def = match resolved {
+                    QualifiedRoot::Module(module) => {
+                        return self.lower_module_item_value(
+                            module,
+                            name,
+                            name_span,
+                            function_args,
+                            None,
+                        );
+                    }
+                    QualifiedRoot::Type(definition) => definition,
+                    QualifiedRoot::Missing => return ExprKind::Error,
+                };
+                self.warn_deprecated(type_def, type_span);
+                let Some((type_def, type_args)) =
+                    self.nominal_type_for_path(type_def, type_args, type_span, type_span)
+                else {
+                    return ExprKind::Error;
+                };
+                (type_def, type_args)
+            }
         };
 
         if let Some(variant) = self.hir.variant(type_def, name) {
@@ -1567,6 +1614,35 @@ impl Lowering<'_> {
                     && self.module_named(root, root_span, ctx).is_none()
                 {
                     return None;
+                }
+                if let Some((definition, type_name, _, type_args, name, name_span, _)) =
+                    self.resolve_multi_type_member(root, root_span, &segments, ctx)
+                {
+                    let variant = self.hir.variant(definition, name)?;
+                    let adt = self
+                        .hir
+                        .adt(definition)
+                        .expect("every enum definition reserves an aggregate");
+                    let variant_def = self
+                        .hir
+                        .ty_ctxt()
+                        .variant(adt, variant)
+                        .expect("a registered variant belongs to its enum")
+                        .clone();
+                    let path = format!(
+                        "{}::{}",
+                        self.interner.resolve(type_name),
+                        self.interner.resolve(name)
+                    );
+                    return Some(self.lower_variant_arguments(
+                        definition,
+                        variant,
+                        &variant_def,
+                        &path,
+                        args,
+                        name_span,
+                        type_args,
+                    ));
                 }
                 let Some((module, Some(last))) =
                     self.resolve_module_path(root, root_span, &segments, ctx)
@@ -2572,6 +2648,72 @@ impl Lowering<'_> {
         }
     }
 
+    /// Resolves `a::b::Type::member` to the nominal type and the member.
+    ///
+    /// The module prefix is resolved from the root, then the segment before the
+    /// member names a type in that module. Only a direct module root can start
+    /// this form: a bare `Type::member` path is handled by the single-segment
+    /// branch, and a missing module is reported by the ordinary path lowering.
+    #[allow(clippy::type_complexity)]
+    fn resolve_multi_type_member(
+        &mut self,
+        root: Symbol,
+        root_span: Span,
+        segments: &[seal_ast::PathSegment],
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Option<(
+        DefId,
+        Symbol,
+        Span,
+        Option<seal_ty::SubstsId>,
+        Symbol,
+        Span,
+        Option<seal_ast::GenericArgs>,
+    )> {
+        let (member, rest) = segments.split_last()?;
+        let (type_segment, module_segments) = rest.split_last()?;
+        if self.interner.resolve(root) != "root"
+            && self.module_named(root, root_span, ctx).is_none()
+        {
+            return None;
+        }
+        let mut current = self.resolve_root_module(root, root_span, ctx)?;
+        for segment in module_segments {
+            let child = self.hir.child_module(current, segment.name)?;
+            let export = self.hir.module_export(current, segment.name).copied();
+            if !self.export_reachable(export, segment.name_span) {
+                return None;
+            }
+            if !self.module_reachable(child, segment.name_span) {
+                return None;
+            }
+            current = child;
+        }
+        let (definition, export) =
+            self.module_item(current, type_segment.name, crate::module::Namespace::Type)?;
+        if !self.export_reachable(export, type_segment.name_span) {
+            return None;
+        }
+        if !self.require_visible(definition, type_segment.name_span) {
+            return None;
+        }
+        let (definition, type_args) = self.nominal_type_for_path(
+            definition,
+            type_segment.args.as_ref(),
+            type_segment.name_span,
+            type_segment.name_span,
+        )?;
+        Some((
+            definition,
+            type_segment.name,
+            type_segment.name_span,
+            type_args,
+            member.name,
+            member.name_span,
+            member.args.clone(),
+        ))
+    }
+
     /// Lowers a module-qualified value path such as `a::b::run`.
     fn lower_path_multi(
         &mut self,
@@ -2583,6 +2725,20 @@ impl Lowering<'_> {
         let ctx = segments
             .last()
             .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
+        if let Some((type_def, type_name, type_span, type_args, name, name_span, function_args)) =
+            self.resolve_multi_type_member(root, root_span, segments, ctx)
+        {
+            return self.lower_qualified_path_at(
+                type_name,
+                type_span,
+                None,
+                function_args.as_ref(),
+                name,
+                name_span,
+                ctx,
+                Some((type_def, type_args)),
+            );
+        }
         let site = self.resolve_site(ctx);
         if let [last] = segments {
             let (module, is_type, is_parameter) = self.with_resolve_site(site, |this| {

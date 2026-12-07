@@ -16,7 +16,7 @@ use super::details::{
     intrinsic_return, method_owner, substitute_text, substitution_map, tuple_elements,
 };
 use super::resolve::{
-    TypeInfo, item_facts, resolve_named_item, resolve_type_key, resolved_item_facts,
+    TypeInfo, item_facts, resolve_named_item_at, resolve_type_key_at, resolved_item_facts,
     visible_bindings,
 };
 use super::types::simple_type_name;
@@ -52,20 +52,20 @@ fn resolve_text(
         for element in elements {
             displays.push(element?);
         }
-        return TypeInfo::new(db, file, &render_tuple(&displays));
+        return TypeInfo::new_at(db, file, &render_tuple(&displays), Some(anchor));
     }
     let raw = strip_parens(raw);
     if raw.is_empty() {
         return None;
     }
     if let Some(ty) = literal_type(raw) {
-        return TypeInfo::new(db, file, &ty);
+        return TypeInfo::new_at(db, file, &ty, Some(anchor));
     }
     if let Some(inner) = raw.strip_prefix('*') {
         let info = resolve_text(db, file, text, anchor, inner, depth + 1)?;
         let display = strip_one_reference(&info.display)?;
         return Some(TypeInfo {
-            key: resolve_type_key(db, file, display),
+            key: resolve_type_key_at(db, file, display, Some(anchor)),
             display: display.to_owned(),
         });
     }
@@ -76,7 +76,7 @@ fn resolve_text(
         let field = field.trim();
         if !owner.trim().is_empty() && !field.is_empty() {
             let info = resolve_text(db, file, text, anchor, owner, depth + 1)?;
-            return field_type(db, file, &info, field);
+            return field_type(db, file, &info, field, anchor);
         }
     }
     if raw.chars().all(seal_unicode::is_ident_continue) {
@@ -84,7 +84,7 @@ fn resolve_text(
             return Some(info);
         }
     }
-    TypeInfo::new(db, file, raw)
+    TypeInfo::new_at(db, file, raw, Some(anchor))
 }
 
 /// Resolves a call expression's result type.
@@ -108,21 +108,21 @@ fn call_type(
             {
                 return Some(info);
             }
-            if let Some(info) = associated_return(db, file, owner, name) {
+            if let Some(info) = associated_return(db, file, owner, name, anchor) {
                 return Some(info);
             }
         }
     }
     if let Some((owner, name)) = callee.rsplit_once('.') {
         let info = resolve_text(db, file, text, anchor, owner, depth + 1)?;
-        return member_return(db, file, &info, name.trim());
+        return member_return(db, file, &info, name.trim(), anchor);
     }
-    let key = resolve_named_item(db, file, callee, Namespace::Value)?;
+    let key = resolve_named_item_at(db, file, callee, Namespace::Value, anchor)?;
     let item = item_facts(db, key)?;
     if item.kind == DefKind::Variant {
         return variant_call(db, file, None, callee, arguments, text, anchor, depth);
     }
-    TypeInfo::new(db, file, item.return_ty.as_deref()?)
+    TypeInfo::new_at(db, file, item.return_ty.as_deref()?, Some(anchor))
 }
 
 /// Resolves a tuple-variant constructor call to its enum type.
@@ -147,8 +147,8 @@ fn variant_call(
         Some(owner) => {
             let base = simple_type_name(owner);
             let base = base.as_str();
-            let key = resolve_named_item(db, file, base, Namespace::Type)
-                .or_else(|| resolve_named_item(db, file, base, Namespace::Trait))?;
+            let key = resolve_named_item_at(db, file, base, Namespace::Type, anchor)
+                .or_else(|| resolve_named_item_at(db, file, base, Namespace::Trait, anchor))?;
             let item = resolved_item_facts(db, key)?;
             let variant = item
                 .members
@@ -158,7 +158,7 @@ fn variant_call(
             (item, variant)
         }
         None => {
-            let key = resolve_named_item(db, file, name, Namespace::Value)?;
+            let key = resolve_named_item_at(db, file, name, Namespace::Value, anchor)?;
             let item = variant_owner(db, key)?;
             let variant = item
                 .members
@@ -194,7 +194,7 @@ fn variant_call(
             .collect::<Vec<_>>();
         format!("{}<{}>", item.name, arguments.join(", "))
     };
-    TypeInfo::new(db, file, &display)
+    TypeInfo::new_at(db, file, &display, Some(anchor))
 }
 
 /// Returns the enum that declares `key` as one of its variants.
@@ -322,10 +322,16 @@ fn strip_pointer(ty: &str) -> Option<&str> {
 }
 
 /// Resolves the return type of an associated function call.
-fn associated_return(db: &RootDatabase, file: FileId, owner: &str, name: &str) -> Option<TypeInfo> {
+fn associated_return(
+    db: &RootDatabase,
+    file: FileId,
+    owner: &str,
+    name: &str,
+    anchor: u32,
+) -> Option<TypeInfo> {
     let base = simple_type_name(owner);
-    let key = resolve_named_item(db, file, &base, Namespace::Type)
-        .or_else(|| resolve_named_item(db, file, &base, Namespace::Trait))?;
+    let key = resolve_named_item_at(db, file, &base, Namespace::Type, anchor)
+        .or_else(|| resolve_named_item_at(db, file, &base, Namespace::Trait, anchor))?;
     let item = resolved_item_facts(db, key)?;
     let member = item.members.iter().find(|member| {
         member.name == name
@@ -337,11 +343,17 @@ fn associated_return(db: &RootDatabase, file: FileId, owner: &str, name: &str) -
     })?;
     let map = substitution_map(&item, owner);
     let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
-    TypeInfo::new(db, file, &ret)
+    TypeInfo::new_at(db, file, &ret, Some(anchor))
 }
 
 /// Resolves a method call's return type on a resolved receiver.
-fn member_return(db: &RootDatabase, file: FileId, info: &TypeInfo, name: &str) -> Option<TypeInfo> {
+fn member_return(
+    db: &RootDatabase,
+    file: FileId,
+    info: &TypeInfo,
+    name: &str,
+    anchor: u32,
+) -> Option<TypeInfo> {
     if let Some(key) = info.key {
         if let Some(item) = resolved_item_facts(db, key) {
             let map = substitution_map(&item, &info.display);
@@ -354,18 +366,29 @@ fn member_return(db: &RootDatabase, file: FileId, info: &TypeInfo, name: &str) -
                     )
             }) {
                 let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
-                return TypeInfo::new(db, file, &ret);
+                return TypeInfo::new_at(db, file, &ret, Some(anchor));
             }
         }
     }
     let display = info.display.trim();
     let owner = method_owner(display)?;
     let (_, method) = seal_methods::methods_of(owner).find(|(_, method)| method.name == name)?;
-    TypeInfo::new(db, file, &intrinsic_return(method.ret, display))
+    TypeInfo::new_at(
+        db,
+        file,
+        &intrinsic_return(method.ret, display),
+        Some(anchor),
+    )
 }
 
 /// Resolves a field read's type on a resolved receiver.
-fn field_type(db: &RootDatabase, file: FileId, info: &TypeInfo, name: &str) -> Option<TypeInfo> {
+fn field_type(
+    db: &RootDatabase,
+    file: FileId,
+    info: &TypeInfo,
+    name: &str,
+    anchor: u32,
+) -> Option<TypeInfo> {
     if let Some(key) = info.key {
         if let Some(item) = resolved_item_facts(db, key) {
             let map = substitution_map(&item, &info.display);
@@ -375,13 +398,13 @@ fn field_type(db: &RootDatabase, file: FileId, info: &TypeInfo, name: &str) -> O
                 .find(|member| member.kind == MemberKind::Field && member.name == name)
             {
                 let ty = substitute_text(member.ty.as_deref()?, &map, &member.generics);
-                return TypeInfo::new(db, file, &ty);
+                return TypeInfo::new_at(db, file, &ty, Some(anchor));
             }
         }
     }
     let index = name.parse::<usize>().ok()?;
     let elements = tuple_elements(&info.display)?;
-    TypeInfo::new(db, file, elements.get(index)?)
+    TypeInfo::new_at(db, file, elements.get(index)?, Some(anchor))
 }
 
 /// Resolves a local binding's type, including an unannotated initializer.
@@ -396,7 +419,7 @@ fn local_type(
     let bindings = visible_bindings(db, file, text, anchor)?;
     let binding = bindings.iter().find(|binding| binding.name == name)?;
     if let Some(ty) = binding.declared_type.as_deref() {
-        if let Some(info) = TypeInfo::new(db, file, ty) {
+        if let Some(info) = TypeInfo::new_at(db, file, ty, Some(anchor)) {
             return Some(info);
         }
     }
@@ -407,7 +430,7 @@ fn local_type(
         .iter()
         .find(|local| local.range.start == binding.declaration_start)?;
     if let Some(ty) = local.ty.as_deref() {
-        let mut info = TypeInfo::new(db, file, ty)?;
+        let mut info = TypeInfo::new_at(db, file, ty, Some(anchor))?;
         if info.key.is_none() {
             info.key = local.ty_key;
         }

@@ -597,6 +597,16 @@ fn plain_fact(fact: &HoverFact) -> Option<(String, String)> {
         HoverFact::Rules(value) => ("Rule count", value.to_string()),
         HoverFact::Matchers(values) => ("Matchers", values.join(", ")),
         HoverFact::MatchedRule(value) => ("Matched rule", value.clone()),
+        HoverFact::MacroForm(value) => ("Form", value.clone()),
+        HoverFact::MacroMode(value) => ("Mode", value.clone()),
+        HoverFact::MacroGrants(values) => ("Grants", values.join(", ")),
+        HoverFact::MacroBudget { steps, heap } => {
+            ("Budget", format!("{steps} steps, {heap} bytes"))
+        }
+        HoverFact::MacroHelpers(values) => ("Helpers", values.join(", ")),
+        HoverFact::MacroFailure(value) => ("Failure", value.clone()),
+        HoverFact::MacroApi(value) => ("API", value.to_string()),
+        HoverFact::MacroInvocation(value) => ("Invocation", value.clone()),
     };
     (!value.is_empty()).then(|| (label.to_owned(), value))
 }

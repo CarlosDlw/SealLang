@@ -270,7 +270,7 @@ fn path_candidates(
         }
     }
     let callee = slice(text, site.callee);
-    if let Some(key) = resolve_written_callee(db, file, callee) {
+    if let Some(key) = resolve_written_callee(db, file, offset, callee) {
         let origin = origin_of(db, key);
         return candidate_of(db, key, origin, false).into_iter().collect();
     }
@@ -419,14 +419,19 @@ fn covers(fact: TextRange, site: &CallSite) -> bool {
 }
 
 /// Resolves a written callee path to a value declaration.
-fn resolve_written_callee(db: &RootDatabase, file: FileId, callee: &str) -> Option<DeclKey> {
+fn resolve_written_callee(
+    db: &RootDatabase,
+    file: FileId,
+    offset: u32,
+    callee: &str,
+) -> Option<DeclKey> {
     let trimmed = callee.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Some((module, last)) = trimmed.rsplit_once("::") {
         let segments: Vec<&str> = module.split("::").chain(std::iter::once(last)).collect();
-        return completion::resolve_value_path(db, file, &segments);
+        return completion::resolve_value_path(db, file, Some(offset), &segments);
     }
     completion::resolve_named_item(db, file, trimmed, Namespace::Value)
 }

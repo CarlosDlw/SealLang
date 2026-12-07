@@ -16,7 +16,7 @@
 //! - [`TokenStream`] is the token sequence a macro reads and builds.
 //!
 //! The compiler's operations on tokens and spans are declared in
-//! `supermacro::raw`, which a macro body sees without an import through
+//! `supermacro::raw`, which a macro declaration sees without an import through
 //! `supermacro::prelude`; the types here are the values those operations act on.
 //!
 //! A macro body is compiled together with the code it calls, so these constructors

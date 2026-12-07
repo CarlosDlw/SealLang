@@ -1,4 +1,6 @@
-use seal_ide_db::{Db, DeclKey, DefKind, Imported, ItemFacts, ModulePath, Namespace, RootDatabase};
+use seal_ide_db::{
+    Db, DeclKey, DefKind, Imported, ItemFacts, ModulePath, ModuleRef, Namespace, RootDatabase,
+};
 use seal_vfs::{FileId, TextRange};
 
 use crate::local_scopes::LocalScopes;
@@ -14,13 +16,24 @@ pub(crate) struct TypeInfo {
 }
 
 impl TypeInfo {
-    pub(crate) fn new(db: &RootDatabase, file: FileId, ty: &str) -> Option<Self> {
+    /// Resolves a receiver type as written at `offset`.
+    ///
+    /// The offset lets a source fallback see the macro prelude when the
+    /// receiver is inside a `@supermacro` declaration. Completion runs on an
+    /// invalid buffer, so a chain such as `input.tokens().` has no checked type
+    /// and has to be resolved from the written text.
+    pub(crate) fn new_at(
+        db: &RootDatabase,
+        file: FileId,
+        ty: &str,
+        offset: Option<u32>,
+    ) -> Option<Self> {
         let ty = ty.trim();
         if ty.is_empty() {
             return None;
         }
         Some(Self {
-            key: resolve_type_key(db, file, ty),
+            key: resolve_type_key_at(db, file, ty, offset),
             display: ty.to_owned(),
         })
     }
@@ -60,9 +73,24 @@ pub(crate) fn receiver_info(
 
 /// Resolves a type name written in source to a declaration.
 pub(super) fn resolve_type_key(db: &RootDatabase, file: FileId, ty: &str) -> Option<DeclKey> {
+    resolve_type_key_at(db, file, ty, None)
+}
+
+pub(super) fn resolve_type_key_at(
+    db: &RootDatabase,
+    file: FileId,
+    ty: &str,
+    offset: Option<u32>,
+) -> Option<DeclKey> {
     let ty = ty.trim();
     if let Some(name) = ty.strip_prefix("dyn ") {
-        return resolve_named_item(db, file, simple_type_name(name).as_str(), Namespace::Trait);
+        return resolve_named_at(
+            db,
+            file,
+            simple_type_name(name).as_str(),
+            Namespace::Trait,
+            offset,
+        );
     }
     if ty.starts_with('[') || ty.starts_with('(') {
         return None;
@@ -72,8 +100,8 @@ pub(super) fn resolve_type_key(db: &RootDatabase, file: FileId, ty: &str) -> Opt
     if name.is_empty() || primitive_or_intrinsic(&name) {
         return None;
     }
-    let key = resolve_named_item(db, file, &name, Namespace::Type)
-        .or_else(|| resolve_named_item(db, file, &name, Namespace::Trait))?;
+    let key = resolve_named_at(db, file, &name, Namespace::Type, offset)
+        .or_else(|| resolve_named_at(db, file, &name, Namespace::Trait, offset))?;
     let mut current = key;
     for _ in 0..8 {
         let Some(item) = item_facts(db, current) else {
@@ -93,6 +121,46 @@ pub(crate) fn resolve_named_item(
     file: FileId,
     name: &str,
     namespace: Namespace,
+) -> Option<DeclKey> {
+    resolve_named_item_with(db, file, name, namespace, false)
+}
+
+fn resolve_named_at(
+    db: &RootDatabase,
+    file: FileId,
+    name: &str,
+    namespace: Namespace,
+    offset: Option<u32>,
+) -> Option<DeclKey> {
+    match offset {
+        Some(offset) => resolve_named_item_at(db, file, name, namespace, offset),
+        None => resolve_named_item(db, file, name, namespace),
+    }
+}
+
+/// Resolves an item as written at `offset`, including the macro prelude when the
+/// offset belongs to a `@supermacro` declaration.
+///
+/// The macro prelude belongs to one declaration, so resolution needs the
+/// position. It sits after the module scope and imports and before the package
+/// prelude, which is the same precedence the compiler uses for the declaration.
+pub(crate) fn resolve_named_item_at(
+    db: &RootDatabase,
+    file: FileId,
+    name: &str,
+    namespace: Namespace,
+    offset: u32,
+) -> Option<DeclKey> {
+    let in_macro = crate::macros::context(db, file, offset).is_some();
+    resolve_named_item_with(db, file, name, namespace, in_macro)
+}
+
+fn resolve_named_item_with(
+    db: &RootDatabase,
+    file: FileId,
+    name: &str,
+    namespace: Namespace,
+    macro_visible: bool,
 ) -> Option<DeclKey> {
     if name.is_empty() {
         return None;
@@ -126,18 +194,39 @@ pub(crate) fn resolve_named_item(
             }
         }
     }
+    if macro_visible
+        && let Some(prelude) = facts.macro_prelude()
+        && let Some(key) = exported_name(db, prelude, symbol, name, namespace)
+    {
+        return Some(key);
+    }
     let prelude = project.packages.get(package)?.prelude.as_ref()?;
-    let prelude_facts = db.package_facts(prelude.package)?;
-    let prelude_module = ModulePath::new(
-        prelude
-            .module
-            .iter()
-            .map(|segment| db.symbols().intern(segment))
-            .collect(),
-    );
-    // The prelude usually re-exports its names instead of declaring them, so
-    // the export table is the only place a prelude alias exists.
-    for export in prelude_facts.exports(&prelude_module) {
+    let prelude = ModuleRef {
+        package: prelude.package,
+        path: ModulePath::new(
+            prelude
+                .module
+                .iter()
+                .map(|segment| db.symbols().intern(segment))
+                .collect(),
+        ),
+    };
+    exported_name(db, &prelude, symbol, name, namespace)
+}
+
+/// Looks one public alias up in a prelude's export table.
+///
+/// A prelude usually re-exports its names instead of declaring them, so the
+/// export table is the only place a prelude alias exists.
+fn exported_name(
+    db: &RootDatabase,
+    prelude: &ModuleRef,
+    symbol: seal_symbol::Symbol,
+    name: &str,
+    namespace: Namespace,
+) -> Option<DeclKey> {
+    let facts = db.package_facts(prelude.package)?;
+    for export in facts.exports(&prelude.path) {
         if export.name != symbol || !export.visibility.is_public() {
             continue;
         }

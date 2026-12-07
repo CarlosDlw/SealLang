@@ -40,20 +40,58 @@ pub(crate) fn document_symbols(parse: &Parse, text: &str) -> Vec<DocumentSymbol>
 
 fn document_symbol(parse: &Parse, text: &str, id: ItemId) -> Option<DocumentSymbol> {
     let item = parse.ast.item(id);
-    let (name, selection_range, kind) = match &item.kind {
+    let (name, selection_range, mut kind) = match &item.kind {
         ItemKind::Impl(_) => implementation_identity(parse, text, item),
         kind => describe(parse, kind)?,
     };
+    let macro_detail = supermacro_detail(parse, text, item);
+    if macro_detail.is_some() {
+        kind = SymbolKind::Macro;
+    }
     let range =
         TextRange::new(item.span.lo().to_u32(), item.span.hi().to_u32()).clamp(parse.text_len);
     debug_assert!(range.start <= selection_range.start);
     Some(DocumentSymbol {
         name,
-        detail: None,
+        detail: macro_detail,
         kind,
         range,
         selection_range,
         children: members(parse, text, &item.kind),
+    })
+}
+
+/// Returns the outline detail of a `@supermacro` declaration.
+///
+/// The detail is read from the written attribute and return type, because the
+/// outline is built from the parse alone. It names the invocation form and the
+/// grammar the body promises, which is what distinguishes a macro from the
+/// function that implements it.
+fn supermacro_detail(parse: &Parse, text: &str, item: &Item) -> Option<String> {
+    let attribute = item
+        .attributes
+        .iter()
+        .find(|attribute| parse.symbol_name(attribute.name) == "supermacro")?;
+    let written = span_text(text, attribute.span).unwrap_or_default();
+    let form = if written.contains("form = \"attribute\"") {
+        "attribute"
+    } else if written.contains("form = \"derive\"") {
+        "derive"
+    } else {
+        "bang"
+    };
+    let mode = match &item.kind {
+        ItemKind::Func(function) => function.ret.and_then(|ret| {
+            let ty = span_text(text, parse.ast.ty(ret).span)?;
+            let open = ty.find('<')?;
+            let close = ty.rfind('>')?;
+            (open < close).then(|| ty[open + 1..close].trim().to_owned())
+        }),
+        _ => None,
+    };
+    Some(match mode {
+        Some(mode) => format!("supermacro · {form} · {mode}"),
+        None => format!("supermacro · {form}"),
     })
 }
 

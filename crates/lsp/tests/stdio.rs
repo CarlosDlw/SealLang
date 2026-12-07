@@ -3922,6 +3922,393 @@ fn completion_offers_stdlib_associated_functions_and_macros() {
 }
 
 #[test]
+fn a_supermacro_declaration_answers_every_editor_feature() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  let expansion = Expansion::of(quote_text(\"42\"));\n  let _ = expansion.tokens();\n  Outcome::Ok(expansion)\n}\nfunc main() -> i32 {\n  answer!() as i32\n}\n";
+    let scratch = Scratch::new("supermacro-editor");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"signatureHelp": {"contextSupport": true}},
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let symbols = client.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let answer = symbols["result"]
+        .as_array()
+        .expect("an array of symbols")
+        .iter()
+        .find(|symbol| symbol["name"] == "answer")
+        .unwrap_or_else(|| panic!("the macro is outlined: {symbols}"));
+    assert_eq!(answer["kind"], 19, "a macro symbol: {answer}");
+
+    let hover = client.request(
+        3,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "answer", 0)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("**Kind:** macro"), "{value}");
+    assert!(value.contains("**Form:** bang"), "{value}");
+    assert!(value.contains("**Mode:** Expr"), "{value}");
+
+    let (line, character) = position_of(SOURCE, "input: ", 0);
+    let _ = request_completion(&mut client, 4, &main_uri, line, character + 7);
+    let signature = request_completion(&mut client, 5, &main_uri, line, character + 7);
+    let labels = completion_labels(&signature);
+    for name in ["Invocation", "TokenStream", "MacroInput", "Path"] {
+        assert!(
+            labels.contains(&name),
+            "the macro prelude type {name} is offered in the signature: {signature}"
+        );
+    }
+
+    let (line, character) = position_of(SOURCE, "let _ = ", 0);
+    let _ = request_completion(&mut client, 6, &main_uri, line, character + 8);
+    let body = request_completion(&mut client, 7, &main_uri, line, character + 8);
+    let labels = completion_labels(&body);
+    for name in [
+        "Expansion",
+        "Outcome",
+        "quote_text",
+        "parse_expr",
+        "token_len",
+        "ok",
+        "failed",
+        "budget",
+    ] {
+        assert!(
+            labels.contains(&name),
+            "the macro prelude offers {name}: {body}"
+        );
+    }
+
+    let definition = client.request(
+        8,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "quote_text", 0)),
+        }),
+    );
+    assert!(
+        !definition["result"].is_null(),
+        "the prelude name reaches its declaration: {definition}"
+    );
+
+    let (line, character) = position_of(SOURCE, "input.tokens", 0);
+    let instance = request_completion(&mut client, 9, &main_uri, line, character + 6);
+    let labels = completion_labels(&instance);
+    assert!(
+        labels.contains(&"tokens"),
+        "an Invocation method is offered after a dot: {instance}"
+    );
+
+    let (line, character) = position_of(SOURCE, "input.tokens().len", 0);
+    let chained = request_completion(&mut client, 10, &main_uri, line, character + 15);
+    let labels = completion_labels(&chained);
+    for name in ["len", "is_empty", "to_text"] {
+        assert!(
+            labels.contains(&name),
+            "a TokenStream method {name} is offered after a chain: {chained}"
+        );
+    }
+
+    let (line, character) = position_of(SOURCE, "expansion.tokens", 0);
+    let expansion_instance = request_completion(&mut client, 11, &main_uri, line, character + 10);
+    let labels = completion_labels(&expansion_instance);
+    assert!(
+        labels.contains(&"tokens"),
+        "an Expansion method is offered after a dot: {expansion_instance}"
+    );
+
+    let (line, character) = position_of(SOURCE, "Outcome::", 0);
+    let outcome = request_completion(&mut client, 12, &main_uri, line, character + 9);
+    let labels = completion_labels(&outcome);
+    assert!(
+        labels.contains(&"Ok"),
+        "the Outcome variants are offered after `::`: {outcome}"
+    );
+
+    let (line, character) = position_of(SOURCE, "Expansion::", 0);
+    let expansion = request_completion(&mut client, 13, &main_uri, line, character + 11);
+    let labels = completion_labels(&expansion);
+    assert!(
+        labels.contains(&"of"),
+        "Expansion::of is offered after `::`: {expansion}"
+    );
+
+    let names = request_completion(&mut client, 14, &main_uri, 8, 8);
+    names["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the macro name request answers a list: {names}"))
+        .iter()
+        .find(|item| {
+            item["label"] == "answer"
+                && item["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("supermacro"))
+        })
+        .unwrap_or_else(|| panic!("the supermacro name is offered: {names}"));
+
+    let type_definition = client.request(
+        15,
+        "textDocument/typeDefinition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "input.tokens", 0)),
+        }),
+    );
+    assert!(
+        !type_definition["result"].is_null(),
+        "the macro parameter type reaches its declaration: {type_definition}"
+    );
+
+    let hover = client.request(
+        16,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "answer!()", 0)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("**Kind:** macro"), "{value}");
+    assert!(value.contains("**Invocation:**"), "{value}");
+
+    let definition = client.request(
+        17,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "answer!()", 0)),
+        }),
+    );
+    assert_eq!(definition["result"]["uri"], json!(main_uri), "{definition}");
+    assert_eq!(
+        definition["result"]["range"]["start"]["line"],
+        json!(1),
+        "{definition}"
+    );
+
+    let (line, character) = position_of(SOURCE, "answer!(", 0);
+    let help = request_signature_help(&mut client, 18, &main_uri, (line, character + 8));
+    let signature = &help["result"]["signatures"][0];
+    assert!(
+        signature["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("input: Invocation")),
+        "{help}"
+    );
+    assert_eq!(help["result"]["activeParameter"], json!(0), "{help}");
+
+    let (tokens, next) = request_tokens(&mut client, &main_uri, 19);
+    let decoded = decode_tokens(
+        tokens["result"]["data"]
+            .as_array()
+            .expect("semantic token data"),
+    );
+    for (line, start, length) in [(1, 5, 6), (8, 2, 6)] {
+        assert!(
+            decoded.iter().any(|token| token.0 == line
+                && token.1 == start
+                && token.2 == length
+                && token.3 == 9),
+            "the macro name is a macro token at {line}:{start}: {decoded:?}"
+        );
+    }
+
+    let hints = client.request(
+        next,
+        "textDocument/inlayHint",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "range": {
+                "start": {"line": 0, "character": 0},
+                "end": {"line": 8, "character": 20},
+            },
+        }),
+    );
+    assert!(hints["result"].is_array(), "{hints}");
+
+    let actions = client.request(
+        next + 1,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "range": {
+                "start": {"line": 2, "character": 2},
+                "end": {"line": 2, "character": 14},
+            },
+            "context": {"diagnostics": []},
+        }),
+    );
+    assert!(actions["result"].is_array(), "{actions}");
+
+    finish(&mut client, next + 2);
+}
+
+#[test]
+fn a_macro_body_member_chain_answers_before_the_next_token() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().;\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
+    let scratch = Scratch::new("supermacro-chain");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let (line, character) = position_of(SOURCE, "input.tokens().", 0);
+    let body = request_completion(&mut client, 2, &main_uri, line, character + 15);
+    let labels = completion_labels(&body);
+    for name in ["len", "is_empty", "to_text"] {
+        assert!(
+            labels.contains(&name),
+            "the TokenStream method {name} is offered on an incomplete chain: {body}"
+        );
+    }
+    finish(&mut client, 3);
+}
+
+#[test]
+fn a_macro_body_offers_the_static_methods_of_prelude_types() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = Attribute::from_handle(0);\n  let _ = Const::from_handle(0);\n  let _ = Context::from_handle(0);\n  let _ = Cursor::from_handle(0);\n  let _ = Def::from_handle(0);\n  let _ = Diagnostic::from_handle(0);\n  let _ = Token::from_handle(0);\n  let _ = TokenStream::from_handle(0);\n  let _ = std::supermacro::Node::from_handle(0);\n  let _ = std::supermacro::ty::Ty::from_handle(0);\n  let node = std::supermacro::Node::from_handle(0);\n  let _ = node.handle();\n  let ty = std::supermacro::ty::Ty::from_handle(0);\n  let _ = ty.name();\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
+    let scratch = Scratch::new("supermacro-statics");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let mut id = 2;
+    for ty in [
+        "Attribute",
+        "Const",
+        "Context",
+        "Cursor",
+        "Def",
+        "Diagnostic",
+        "Token",
+        "TokenStream",
+    ] {
+        let marker = format!("{ty}::");
+        let (line, character) = position_of(SOURCE, &marker, 0);
+        let body = request_completion(
+            &mut client,
+            id,
+            &main_uri,
+            line,
+            character + marker.len() as u32,
+        );
+        id += 1;
+        let labels = completion_labels(&body);
+        assert!(
+            labels.contains(&"from_handle"),
+            "{ty}::from_handle is offered: {body}"
+        );
+    }
+    let (line, character) = position_of(SOURCE, "node.handle", 0);
+    let node_methods = request_completion(&mut client, id, &main_uri, line, character + 5);
+    id += 1;
+    let labels = completion_labels(&node_methods);
+    for name in ["handle", "kind", "text", "children"] {
+        assert!(
+            labels.contains(&name),
+            "a Node method {name} is offered after a dot: {node_methods}"
+        );
+    }
+
+    let (line, character) = position_of(SOURCE, "ty.name", 0);
+    let ty_methods = request_completion(&mut client, id, &main_uri, line, character + 3);
+    id += 1;
+    let labels = completion_labels(&ty_methods);
+    for name in ["name", "layout", "is_copy", "to_stream"] {
+        assert!(
+            labels.contains(&name),
+            "a resolved Ty method {name} is offered after a dot: {ty_methods}"
+        );
+    }
+
+    for marker in ["std::supermacro::Node::", "std::supermacro::ty::Ty::"] {
+        let (line, character) = position_of(SOURCE, marker, 0);
+        let body = request_completion(
+            &mut client,
+            id,
+            &main_uri,
+            line,
+            character + marker.len() as u32,
+        );
+        id += 1;
+        let labels = completion_labels(&body);
+        assert!(
+            labels.contains(&"from_handle"),
+            "{marker}from_handle is offered: {body}"
+        );
+    }
+    finish(&mut client, id);
+}
+
+#[test]
+fn a_macro_body_completes_modules_from_the_macro_prelude() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = budget::remaining_steps();\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
+    let scratch = Scratch::new("supermacro-module");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let (line, character) = position_of(SOURCE, "budget::", 0);
+    let body = request_completion(&mut client, 2, &main_uri, line, character + 8);
+    let labels = completion_labels(&body);
+    for name in ["remaining_steps", "remaining_heap", "remaining_host_calls"] {
+        assert!(
+            labels.contains(&name),
+            "the macro-prelude module offers {name}: {body}"
+        );
+    }
+    finish(&mut client, 3);
+}
+
+#[test]
 fn completion_after_a_tuple_variant_constructor_uses_the_enum() {
     let scratch = Scratch::new("completion-variant-receiver");
     scratch.file(

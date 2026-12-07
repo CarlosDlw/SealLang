@@ -432,6 +432,82 @@ fn a_macro_body_sees_std_supermacro_prelude() {
 }
 
 #[test]
+fn a_macro_signature_sees_the_same_prelude_as_its_body() {
+    use crate::tests::support::PackageSpec;
+    let std_prelude = "module supermacro::prelude;\n\
+        public struct Invocation { a: u64 }\n\
+        public struct Outcome<T> { value: T }\n\
+        public struct Expr { a: u64 }\n\
+        public func reveal() -> u64 { 7 }";
+    let specs = [
+        PackageSpec {
+            name: "std",
+            files: &[
+                ("supermacro.sl", "module supermacro;"),
+                ("prelude.sl", std_prelude),
+            ],
+            exposed: &["supermacro::prelude"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "main",
+            files: &[(
+                "main.sl",
+                "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {\n  let _ = input;\n  let _ = reveal();\n}\n",
+            )],
+            exposed: &[],
+            dependencies: &[("std", 0)],
+        },
+    ];
+    let fixture = Fixture::from_packages(&specs).stdlib(0);
+    let _ = fixture.lower_packages();
+    assert_eq!(fixture.codes(), Vec::<String>::new());
+}
+
+#[test]
+fn a_macro_helper_does_not_see_the_macro_prelude() {
+    let source = "@macro_helper\nfunc helper() -> u64 { reveal() }\n";
+    let fixture = prelude_fixture(source);
+    let _ = fixture.lower_packages();
+    assert!(
+        fixture.codes().iter().any(|code| code == "E2002"),
+        "a helper is ordinary code: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
+fn a_rejected_contract_still_gets_the_prelude() {
+    // The mode is wrong, so the declaration is not a macro, but the author is
+    // still writing one: the prelude must resolve instead of cascading into
+    // unknown-name errors.
+    let source = format!(
+        "{TYPES}@supermacro\nfunc count(input: Invocation) -> Expr {{\n\
+           let _ = input;\n  let _ = reveal();\n}}\n"
+    );
+    let fixture = prelude_fixture(&source);
+    let _ = fixture.lower_packages();
+    assert!(
+        !fixture.codes().iter().any(|code| code == "E2002"),
+        "the prelude stays installed for a rejected contract: {:?}",
+        fixture.diagnostics()
+    );
+}
+
+#[test]
+fn a_missing_standard_library_has_no_macro_prelude() {
+    let fixture = Fixture::new(
+        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = reveal(); }\n",
+    );
+    let _ = fixture.lower();
+    assert!(
+        fixture.codes().iter().any(|code| code == "E2002"),
+        "without the standard library there is no prelude: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
 fn an_ordinary_body_does_not() {
     let source = format!("{TYPES}func main() {{ let value = reveal(); let _ = value; }}\n");
     let fixture = prelude_fixture(&source);
@@ -453,6 +529,48 @@ fn an_explicit_import_shadows_the_prelude() {
     );
     let fixture = prelude_fixture(&source);
     let _ = fixture.lower_packages();
+    assert_eq!(fixture.codes(), Vec::<String>::new());
+}
+
+#[test]
+fn the_macro_prelude_shadows_the_package_prelude() {
+    // Both preludes declare `reveal`, with different return types. The macro
+    // prelude wins, so the annotation stays `u64`.
+    let source = format!(
+        "{TYPES}@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{\n\
+           let _ = input;\n  let value: u64 = reveal();\n  let _ = value;\n}}\n"
+    );
+    let fixture = {
+        use crate::tests::support::PackageSpec;
+        let specs = [
+            PackageSpec {
+                name: "std",
+                files: &[
+                    ("supermacro.sl", "module supermacro;"),
+                    (
+                        "prelude.sl",
+                        "module supermacro::prelude;\n\npublic func reveal() -> u64 { 7 }",
+                    ),
+                ],
+                exposed: &["supermacro::prelude"],
+                dependencies: &[],
+            },
+            PackageSpec {
+                name: "main",
+                files: &[
+                    ("main.sl", source.as_str()),
+                    (
+                        "app_prelude.sl",
+                        "module app_prelude;\n\ninternal func reveal() -> bool { true }",
+                    ),
+                ],
+                exposed: &[],
+                dependencies: &[("std", 0)],
+            },
+        ];
+        Fixture::from_packages(&specs).stdlib(0)
+    };
+    let _ = fixture.lower_packages_with_prelude(1, 1, "app_prelude");
     assert_eq!(fixture.codes(), Vec::<String>::new());
 }
 

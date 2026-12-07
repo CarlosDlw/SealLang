@@ -70,6 +70,8 @@ pub(crate) enum ResolvedDetail {
     Module,
     /// A variant of an enum.
     Variant,
+    /// A local binding or parameter.
+    Local,
 }
 
 /// One resolved name, with the metadata a hover shows.
@@ -100,7 +102,66 @@ pub(crate) fn resolve(db: &RootDatabase, file: FileId, offset: u32) -> Option<Re
     if let Some(resolved) = reference_at(db, package, file, &parse.ast, offset) {
         return Some(resolved);
     }
+    if let Some(resolved) = semantic_definition(db, file, offset) {
+        return Some(resolved);
+    }
     module_at(db, package, file, &parse.ast, offset)
+}
+
+/// Resolves a name in a body through the semantic snapshot.
+///
+/// The header phase stops at declarations and modules. A local binding, a call
+/// inside a macro body, and a supermacro invocation are checked by inference,
+/// so their stable facts are the only correct source. The lookup runs only
+/// after every header answer, which keeps ordinary declarations authoritative.
+fn semantic_definition(db: &RootDatabase, file: FileId, offset: u32) -> Option<Resolved> {
+    let snapshot = db.semantic_snapshot(file)?;
+    if let Some((local, selection)) = snapshot.file.local_at(offset) {
+        return Some(Resolved {
+            target: NavigationTarget {
+                file,
+                name: local.name.clone(),
+                range: local.range,
+                selection_range: local.range,
+                kind: symbol_kind(local.kind),
+            },
+            detail: ResolvedDetail::Local,
+            selection,
+        });
+    }
+    let (key, selection) = if let Some(call) = snapshot.file.call_at(offset) {
+        (call.target, call.range)
+    } else if let Some(call) = snapshot.file.supermacro_call_at(offset) {
+        (call.target, call.range)
+    } else if let Some(field) = snapshot.file.field_at(offset) {
+        (field.target, field.range)
+    } else {
+        let variant = snapshot.file.variant_at(offset)?;
+        (variant.target, variant.range)
+    };
+    let item = match key.kind {
+        seal_ide_db::DeclKind::Item(_) => ItemKey {
+            file: key.file,
+            kind: match key.kind {
+                seal_ide_db::DeclKind::Item(kind) => kind,
+                seal_ide_db::DeclKind::Member(_) => return None,
+            },
+            name: key.name,
+            ordinal: key.ordinal,
+        },
+        seal_ide_db::DeclKind::Member(_) => return None,
+    };
+    item_key_resolved(db, item, selection)
+}
+
+/// Returns the editor kind of a local binding.
+fn symbol_kind(kind: seal_ide_db::LocalKind) -> SymbolKind {
+    match kind {
+        seal_ide_db::LocalKind::Const | seal_ide_db::LocalKind::Static => SymbolKind::Constant,
+        seal_ide_db::LocalKind::Parameter
+        | seal_ide_db::LocalKind::Binding
+        | seal_ide_db::LocalKind::Capture => SymbolKind::Other,
+    }
 }
 
 /// Looks up `name` in `namespaces` as the header phase binds it.
@@ -243,7 +304,11 @@ fn scope_reference(
 }
 
 /// Resolves the item a stable key names.
-fn item_key_resolved(db: &RootDatabase, key: ItemKey, selection: TextRange) -> Option<Resolved> {
+pub(crate) fn item_key_resolved(
+    db: &RootDatabase,
+    key: ItemKey,
+    selection: TextRange,
+) -> Option<Resolved> {
     let parse = db.parse(key.file)?;
     let item = item_at_key(&parse.ast, &key)?;
     Some(item_resolved(db, key.file, item, selection, parse.text_len))

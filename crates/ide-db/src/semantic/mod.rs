@@ -50,10 +50,10 @@ pub use facts::{Export, FileImports, HeaderFacts, Import, Imported, ModuleFacts,
 pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind};
 pub use snapshot::{
     CallExpansionFacts, CallFacts, ConstUseFacts, DeprecationFacts, Dispatch, ExpansionFacts,
-    FieldFacts, FileSemantics, GenericArgumentFacts, ItemFacts, LayoutFacts, MemberFacts,
-    MemberParamFacts, MethodFacts, Origin, PackageSemantics, ParameterBrackets, RenderedSignature,
-    ReturnFacts, ReturnKind, SemanticSnapshot, SignatureFacts, SignatureParameterFacts,
-    VariantFacts,
+    FieldFacts, FileSemantics, GenericArgumentFacts, ItemFacts, LayoutFacts, MacroFacts,
+    MemberFacts, MemberParamFacts, MethodFacts, Origin, PackageSemantics, ParameterBrackets,
+    RenderedSignature, ReturnFacts, ReturnKind, SemanticSnapshot, SignatureFacts,
+    SignatureParameterFacts, SupermacroCallFacts, VariantFacts,
 };
 pub(crate) use snapshot::{file_semantics_query, package_semantics_query};
 

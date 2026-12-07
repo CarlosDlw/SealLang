@@ -8,9 +8,10 @@
 
 use seal_ast::MacroKind;
 use seal_ide_db::{
-    Db, DeclKey, DeclKind, Imported, ItemKey, ModulePath, Namespace, RootDatabase, Visibility,
+    Db, DeclKey, DeclKind, Imported, ItemKey, ModulePath, ModuleRef, Namespace, RootDatabase,
+    Visibility,
 };
-use seal_vfs::FileId;
+use seal_vfs::{FileId, TextRange};
 
 use crate::scopes::{self, FileImportTarget};
 use crate::{
@@ -27,6 +28,7 @@ pub(crate) fn collect(
     db: &RootDatabase,
     file: FileId,
     cursor: &Cursor<'_>,
+    offset: u32,
     options: super::CompletionOptions,
     cancel: &CancellationToken,
     push: &mut impl FnMut(Candidate),
@@ -34,7 +36,7 @@ pub(crate) fn collect(
     cancel.check()?;
     match &cursor.context {
         CursorContext::Path(PathContext::Module { segments, wanted }) => {
-            module_path_names(db, file, segments, *wanted, push);
+            module_path_names(db, file, offset, segments, *wanted, push);
         }
         CursorContext::UsePath(context) => {
             use_path_names(db, file, context, push);
@@ -67,7 +69,12 @@ struct Resolved {
 }
 
 /// Resolves the written segments to a module, when every segment names one.
-fn resolve(db: &RootDatabase, file: FileId, segments: &[String]) -> Option<Resolved> {
+fn resolve(
+    db: &RootDatabase,
+    file: FileId,
+    offset: Option<u32>,
+    segments: &[String],
+) -> Option<Resolved> {
     let project = db.project()?;
     let current = project.package_of_file(file)?;
     let mut index = 0;
@@ -93,6 +100,12 @@ fn resolve(db: &RootDatabase, file: FileId, segments: &[String]) -> Option<Resol
                     index = 1;
                     resolved = Some((package, module_path(db, &path)));
                 }
+            } else if offset
+                .is_some_and(|offset| crate::macros::context(db, file, offset).is_some())
+                && let Some(module) = macro_prelude_module(db, file, first)
+            {
+                index = 1;
+                resolved = Some((module.package, module.path));
             }
         }
     }
@@ -112,6 +125,25 @@ fn resolve(db: &RootDatabase, file: FileId, segments: &[String]) -> Option<Resol
     Some(Resolved { package, path })
 }
 
+/// Returns the macro-prelude module named `name`, when the owner is a macro.
+fn macro_prelude_module(db: &RootDatabase, file: FileId, name: &str) -> Option<ModuleRef> {
+    let project = db.project()?;
+    let package = project.package_of_file(file)?;
+    let facts = db.package_facts(package)?;
+    let prelude = facts.macro_prelude()?;
+    let symbol = db.symbols().intern(name);
+    let prelude_facts = db.package_facts(prelude.package)?;
+    for export in prelude_facts.exports(&prelude.path) {
+        if export.name != symbol || !export.visibility.is_public() {
+            continue;
+        }
+        if let Imported::Module(module) = export.target {
+            return Some(module);
+        }
+    }
+    None
+}
+
 /// Resolves a written value path to the declaration it names.
 ///
 /// The last segment is the name and every earlier segment must name a module.
@@ -120,6 +152,7 @@ fn resolve(db: &RootDatabase, file: FileId, segments: &[String]) -> Option<Resol
 pub(crate) fn resolve_value_path(
     db: &RootDatabase,
     file: FileId,
+    offset: Option<u32>,
     segments: &[&str],
 ) -> Option<DeclKey> {
     let (last, module_segments) = segments.split_last()?;
@@ -130,7 +163,7 @@ pub(crate) fn resolve_value_path(
         .iter()
         .map(|segment| (*segment).to_owned())
         .collect();
-    let resolved = resolve(db, file, &module_segments)?;
+    let resolved = resolve(db, file, offset, &module_segments)?;
     let facts = db.package_facts(resolved.package)?;
     let project = db.project()?;
     let current = project.package_of_file(file)?;
@@ -158,15 +191,96 @@ pub(crate) fn resolve_value_path(
     None
 }
 
+/// Returns the identifiers of a qualified base ending at `base`.
+///
+/// The cursor context records only the last word of a `::` base. The source
+/// still has the full path (`std::supermacro::Node::`), so the path is rebuilt
+/// before resolving it through the module tree.
+pub(crate) fn qualified_path(text: &str, base: TextRange) -> Option<Vec<String>> {
+    let mut start = base.start as usize;
+    let mut found = false;
+    loop {
+        let before = text.get(..start)?.trim_end();
+        let Some(head) = before.strip_suffix("::") else {
+            break;
+        };
+        let head = head.trim_end();
+        let name_start = head
+            .char_indices()
+            .rev()
+            .take_while(|(_, character)| seal_unicode::is_ident_continue(*character))
+            .last()
+            .map(|(index, _)| index)?;
+        start = name_start;
+        found = true;
+    }
+    if !found {
+        return None;
+    }
+    let path = text.get(start..base.end as usize)?;
+    Some(
+        path.split("::")
+            .map(|segment| segment.trim().to_owned())
+            .collect(),
+    )
+}
+
+/// Resolves a written type path to the type or trait declaration it names.
+///
+/// A single-segment path is handled by the caller's scope/prelude lookup. A
+/// qualified base needs the module walk because the last word alone loses the
+/// package and module it came from.
+pub(crate) fn resolve_type_path(
+    db: &RootDatabase,
+    file: FileId,
+    offset: Option<u32>,
+    segments: &[&str],
+) -> Option<DeclKey> {
+    let (last, module_segments) = segments.split_last()?;
+    if module_segments.is_empty() {
+        return None;
+    }
+    let module_segments: Vec<String> = module_segments
+        .iter()
+        .map(|segment| (*segment).to_owned())
+        .collect();
+    let resolved = resolve(db, file, offset, &module_segments)?;
+    let facts = db.package_facts(resolved.package)?;
+    let project = db.project()?;
+    let current = project.package_of_file(file)?;
+    let current_facts = db.package_facts(current)?;
+    let current_module = current_facts.file_module(file);
+    let symbol = db.symbols().intern(last);
+    for export in facts.exports(&resolved.path) {
+        if export.name != symbol {
+            continue;
+        }
+        let Imported::Item { namespace, key } = export.target else {
+            continue;
+        };
+        if !matches!(namespace, Namespace::Type | Namespace::Trait) {
+            continue;
+        }
+        let same_package = resolved.package == current;
+        let same_module = same_package && current_module == Some(&resolved.path);
+        if !visible(export.visibility, same_package, same_module) {
+            continue;
+        }
+        return Some(DeclKey::from_item(key));
+    }
+    None
+}
+
 /// Adds the children and exported names of the path's module.
 fn module_path_names(
     db: &RootDatabase,
     file: FileId,
+    offset: u32,
     segments: &[String],
     wanted: PathWanted,
     push: &mut impl FnMut(Candidate),
 ) {
-    let Some(resolved) = resolve(db, file, segments) else {
+    let Some(resolved) = resolve(db, file, Some(offset), segments) else {
         return;
     };
     let Some(project) = db.project() else {
@@ -218,7 +332,7 @@ fn use_path_names(
             add_children(db, current, &resolved, push);
         }
         UseContext::Segments { prefix } | UseContext::Group { prefix } => {
-            let Some(resolved) = resolve(db, file, prefix) else {
+            let Some(resolved) = resolve(db, file, None, prefix) else {
                 return;
             };
             add_children(db, current, &resolved, push);
@@ -424,12 +538,39 @@ fn macro_names(
     };
     let description = module_display(db, module);
     if let Some(scope) = facts.scope(module) {
+        let semantics = db.package_semantics(current);
         for (namespace, name, declaration) in scope.declarations() {
-            if namespace != Namespace::Macro || !macro_matches(declaration.macro_kind, position) {
+            if namespace == Namespace::Macro {
+                if !macro_matches(declaration.macro_kind, position) {
+                    continue;
+                }
+                push(macro_candidate(
+                    db.symbol_name(name).to_owned(),
+                    position,
+                    options,
+                    Bucket::Module,
+                    crate::completion::scope::origin_of_file(db, file, declaration.key.file),
+                    Some(description.clone()),
+                    Some(DeclKey::from_item(declaration.key)),
+                ));
                 continue;
             }
-            push(macro_candidate(
+            if namespace != Namespace::Value {
+                continue;
+            }
+            let Some(macro_facts) = semantics.as_ref().and_then(|semantics| {
+                semantics
+                    .item(&DeclKey::from_item(declaration.key))
+                    .and_then(|facts| facts.macro_facts.as_ref())
+            }) else {
+                continue;
+            };
+            if macro_facts.form != "bang" || !supermacro_matches(macro_facts, position) {
+                continue;
+            }
+            push(supermacro_candidate(
                 db.symbol_name(name).to_owned(),
+                macro_facts,
                 position,
                 options,
                 Bucket::Module,
@@ -487,6 +628,46 @@ fn macro_names(
             ));
         }
     }
+}
+
+/// Returns whether a supermacro's declared mode is legal at `position`.
+fn supermacro_matches(facts: &seal_ide_db::MacroFacts, position: MacroPosition) -> bool {
+    match position {
+        MacroPosition::Invocation => true,
+        MacroPosition::Expression { statement_start } => {
+            facts.mode.as_deref() == Some("Expr")
+                || (statement_start && facts.mode.as_deref() == Some("Stmt"))
+        }
+        MacroPosition::Type => facts.mode.as_deref() == Some("Ty"),
+        MacroPosition::Pattern => facts.mode.as_deref() == Some("Pat"),
+        MacroPosition::Item => matches!(facts.mode.as_deref(), Some("Item" | "Items")),
+    }
+}
+
+/// Builds the candidate for a supermacro at a bang position.
+#[allow(clippy::too_many_arguments)]
+fn supermacro_candidate(
+    label: String,
+    facts: &seal_ide_db::MacroFacts,
+    position: MacroPosition,
+    options: super::CompletionOptions,
+    bucket: Bucket,
+    origin: CompletionOrigin,
+    description: Option<String>,
+    key: Option<DeclKey>,
+) -> Candidate {
+    let mut candidate = macro_candidate(label, position, options, bucket, origin, description, key);
+    let detail = match facts.mode.as_deref() {
+        Some(mode) => format!("supermacro · {} · {mode}", facts.form),
+        None => format!("supermacro · {}", facts.form),
+    };
+    candidate = candidate
+        .with_detail(detail.clone())
+        .with_label_detail(CompletionLabelDetail {
+            detail: None,
+            description: Some(detail),
+        });
+    candidate
 }
 
 /// Returns whether a declaration is a macro that produces `position`.

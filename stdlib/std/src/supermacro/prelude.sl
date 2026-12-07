@@ -1,11 +1,12 @@
-//! The names a macro body sees without an import.
+//! The names a macro declaration sees without an import.
 //!
-//! A macro body is ordinary Seal code, and the operations it may call come from
-//! the compiler. This module is where they are declared as the names an author
-//! writes: a macro body resolves a name here before the package prelude, while an
-//! ordinary body never sees these names at all. That is what keeps a macro's
-//! authority visible—the operations are the ones the declaration grants—without
-//! putting the boundary into every module of a package.
+//! A macro declaration is ordinary Seal code, and the operations it may call
+//! come from the compiler. This module is where they are declared as the names
+//! an author writes: the signature and the body of a `@supermacro` declaration
+//! resolve a name here before the package prelude, while an ordinary function
+//! never sees these names at all. That is what keeps a macro's authority
+//! visible—the operations are the ones the declaration grants—without putting
+//! the boundary into every module of a package.
 //!
 //! The re-exports carry the canonical identities of `supermacro::raw`, so a body
 //! and the raw module name the same definition. The authoring types are re-exported
@@ -15,10 +16,11 @@
 //! macro body calls them: they compile into the definition's unit like any other
 //! helper the body reaches.
 //!
-//! A declaration's signature is outside this module's reach, because the
-//! prelude is installed around the body. A macro that names `Invocation` or
-//! `Outcome<Expr>` in its signature imports those names from
-//! `std::supermacro`, which is the surface a reader of the program sees.
+//! The whole declaration shares this module, so a signature writes `Invocation`
+//! and `Outcome<Expr>` without an import exactly as its body writes `Expansion`
+//! and `quote_text`. A qualified spelling such as
+//! `std::supermacro::Invocation` reaches the same declaration, which is what a
+//! reader who prefers explicit paths can write.
 
 module supermacro::prelude;
 

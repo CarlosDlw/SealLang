@@ -330,7 +330,7 @@ pub(crate) fn completion(
     }
     if !deadline {
         deadline = stopped(
-            paths::collect(db, file, &cursor, options, cancel, &mut push),
+            paths::collect(db, file, &cursor, offset, options, cancel, &mut push),
             cancel,
         )?;
     }

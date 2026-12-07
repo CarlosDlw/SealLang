@@ -5,7 +5,10 @@ use seal_symbol::Symbol;
 
 use crate::{ExprKind, ReceiverKind, Res};
 
-use super::support::{Fixture, function, lower_clean, path_res, tail};
+use super::support::{
+    Fixture, child_module, function, item_in_module, lower_clean, lower_package_clean, path_res,
+    root_module, tail,
+};
 
 #[test]
 fn inherent_const_methods_record_the_body_flag() {
@@ -97,6 +100,33 @@ fn qualified_paths_resolve_to_associated_functions() {
          func main() -> Point { Point::origin() }",
     );
     let point = type_named(&fixture, &hir, "Point");
+    let origin = method_named(&fixture, &hir, point, "origin");
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
+        panic!("expected a call");
+    };
+    assert_eq!(path_res(body, callee), Res::Function(origin));
+}
+
+#[test]
+fn a_module_qualified_associated_function_reaches_the_same_declaration() {
+    let (fixture, hir) = lower_package_clean(&[
+        (
+            "main.sl",
+            "func main() -> app::util::Point { app::util::Point::origin() }",
+        ),
+        (
+            "util.sl",
+            "module app::util;\n\
+             internal struct Point { internal x: i32 }\n\
+             impl Point { internal func origin() -> Point { Point { x: 0 } } }",
+        ),
+    ]);
+
+    let root = root_module(&hir);
+    let app = child_module(&hir, &fixture, root, "app");
+    let util = child_module(&hir, &fixture, app, "util");
+    let point = item_in_module(&hir, &fixture, util, DefKind::Struct, "Point");
     let origin = method_named(&fixture, &hir, point, "origin");
     let (_, body) = function(&fixture, &hir, "main");
     let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {

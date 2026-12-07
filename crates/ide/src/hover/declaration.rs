@@ -63,6 +63,7 @@ pub(crate) fn target_hover(
             let module = seal_ide_db::ModuleRef { package, path };
             super::module_ref_hover(db, workspace, vfs, &module, resolved.selection)
         }
+        ResolvedDetail::Local => None,
         ResolvedDetail::Item { .. } | ResolvedDetail::Variant => {
             let found = find_decl_at(
                 db,
@@ -1015,6 +1016,29 @@ fn apply_semantics(db: &RootDatabase, hover: &mut Hover, facts: &ItemFacts) {
             }),
         );
     }
+    if let Some(macro_facts) = &facts.macro_facts {
+        hover.kind = HoverKind::Macro;
+        set_fact(hover, HoverFact::Kind(HoverKind::Macro));
+        set_fact(hover, HoverFact::Category("supermacro".to_owned()));
+        set_fact(hover, HoverFact::MacroForm(macro_facts.form.clone()));
+        if let Some(mode) = &macro_facts.mode {
+            set_fact(hover, HoverFact::MacroMode(mode.clone()));
+        }
+        set_fact(hover, HoverFact::MacroGrants(macro_facts.grants.clone()));
+        set_fact(
+            hover,
+            HoverFact::MacroBudget {
+                steps: macro_facts.step_limit,
+                heap: macro_facts.heap_bytes,
+            },
+        );
+        if !macro_facts.helpers.is_empty() {
+            set_fact(hover, HoverFact::MacroHelpers(macro_facts.helpers.clone()));
+        }
+        if let Some(api) = macro_facts.api {
+            set_fact(hover, HoverFact::MacroApi(api));
+        }
+    }
     if !matches!(
         hover.kind,
         HoverKind::Struct | HoverKind::Union | HoverKind::Enum | HoverKind::Trait | HoverKind::Impl
@@ -1336,6 +1360,14 @@ fn fact_rank(fact: &HoverFact) -> usize {
         HoverFact::Rules(_) => 25,
         HoverFact::Matchers(_) => 26,
         HoverFact::MatchedRule(_) => 27,
+        HoverFact::MacroForm(_) => 28,
+        HoverFact::MacroMode(_) => 29,
+        HoverFact::MacroGrants(_) => 30,
+        HoverFact::MacroBudget { .. } => 31,
+        HoverFact::MacroHelpers(_) => 32,
+        HoverFact::MacroFailure(_) => 33,
+        HoverFact::MacroApi(_) => 34,
+        HoverFact::MacroInvocation(_) => 35,
     }
 }
 
@@ -1396,6 +1428,44 @@ pub(crate) fn semantic_member_hover(
     }
     if let Some(constant) = snapshot.file.const_at(offset) {
         return constant_use_hover(db, workspace, vfs, constant);
+    }
+    if let Some(call) = snapshot.file.supermacro_call_at(offset) {
+        let mut hover = hover_at_key(db, workspace, vfs, call.target, call.range)?;
+        hover.subject = HoverSubject::MacroCall;
+        hover.kind = HoverKind::Macro;
+        set_fact(&mut hover, HoverFact::Kind(HoverKind::Macro));
+        set_fact(&mut hover, HoverFact::Category("supermacro".to_owned()));
+        set_fact(&mut hover, HoverFact::MacroForm(call.form.clone()));
+        set_fact(&mut hover, HoverFact::MacroMode(call.mode.clone()));
+        set_fact(&mut hover, HoverFact::MacroGrants(call.grants.clone()));
+        set_fact(
+            &mut hover,
+            HoverFact::MacroBudget {
+                steps: call.step_limit,
+                heap: call.heap_limit,
+            },
+        );
+        set_fact(
+            &mut hover,
+            HoverFact::MacroInvocation(format!(
+                "{} · spent {} steps, {} tokens, {} host calls, {} expansions",
+                call.position, call.steps, call.tokens, call.host_calls, call.expansions
+            )),
+        );
+        if call.failed {
+            set_fact(
+                &mut hover,
+                HoverFact::MacroFailure("the invocation refused the call".to_owned()),
+            );
+        }
+        if call.diagnostics > 0 {
+            hover.facts.push(HoverFact::MacroFailure(format!(
+                "{} diagnostics",
+                call.diagnostics
+            )));
+        }
+        hover.facts.sort_by_key(fact_rank);
+        return Some(hover);
     }
     if let Some(call) = snapshot.file.call_at(offset) {
         let mut hover = hover_at_key(db, workspace, vfs, call.target, call.range)?;

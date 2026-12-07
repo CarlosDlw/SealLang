@@ -59,6 +59,7 @@ mod inlay_hints;
 mod language;
 mod lex;
 mod local_scopes;
+mod macros;
 mod navigation;
 mod resolve;
 mod scopes;

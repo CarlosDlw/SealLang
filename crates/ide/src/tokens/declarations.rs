@@ -222,7 +222,16 @@ impl Collector<'_> {
                 if function.is_unsafe {
                     modifiers |= TokenModifiers::UNSAFE;
                 }
-                self.insert(function.name_span, SemanticTokenKind::Function, modifiers);
+                let kind = if item
+                    .attributes
+                    .iter()
+                    .any(|attribute| self.db.symbol_name(attribute.name) == "supermacro")
+                {
+                    SemanticTokenKind::Macro
+                } else {
+                    SemanticTokenKind::Function
+                };
+                self.insert(function.name_span, kind, modifiers);
                 let scope = self.generics(ast, &function.generics, inherited);
                 self.params(ast, &function.params, &scope);
                 if let Some(ret) = function.ret {

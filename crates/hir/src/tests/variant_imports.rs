@@ -463,6 +463,34 @@ fn a_qualified_variant_path_still_resolves() {
 }
 
 #[test]
+fn a_module_qualified_type_variant_reaches_the_same_variant() {
+    let (fixture, hir) = lower_package_clean(&[
+        (
+            "main.sl",
+            "func main() -> app::util::Flag { app::util::Flag::On }",
+        ),
+        (
+            "util.sl",
+            "module app::util;\ninternal enum Flag { On, Off }",
+        ),
+    ]);
+
+    let root = root_module(&hir);
+    let app = child_module(&hir, &fixture, root, "app");
+    let util = child_module(&hir, &fixture, app, "util");
+    let flag = item_in_module(&hir, &fixture, util, DefKind::Enum, "Flag");
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Variant { adt, variant, .. } = body.expr(tail(body)).kind.clone() else {
+        panic!("the qualified variant did not lower to a variant");
+    };
+    assert_eq!(adt, flag);
+    assert_eq!(
+        variant,
+        seal_ty::VariantIdx::from_u32(0).expect("small index")
+    );
+}
+
+#[test]
 fn an_imported_positional_variant_resolves_in_a_pattern() {
     let (fixture, hir) = lower_clean(
         "use root::Option::Some; \

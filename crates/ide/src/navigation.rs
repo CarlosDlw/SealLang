@@ -59,6 +59,23 @@ pub(crate) fn type_definition(
     file: FileId,
     offset: u32,
 ) -> Option<NavigationTarget> {
+    if let Some(snapshot) = db.semantic_snapshot(file)
+        && let Some((local, _)) = snapshot.file.local_at(offset)
+        && let Some(key) = local.ty_key
+    {
+        let (target_file, range) = crate::hover::declaration::declaration_location(db, key)?;
+        let kind = match key.kind {
+            seal_ide_db::DeclKind::Item(kind) => SymbolKind::from(kind),
+            seal_ide_db::DeclKind::Member(_) => SymbolKind::Other,
+        };
+        return Some(NavigationTarget {
+            file: target_file,
+            name: db.symbol_name(key.name).to_owned(),
+            range,
+            selection_range: range,
+            kind,
+        });
+    }
     let resolved = resolve::resolve(db, file, offset)?;
     let ResolvedDetail::Item { def, .. } = resolved.detail else {
         return None;

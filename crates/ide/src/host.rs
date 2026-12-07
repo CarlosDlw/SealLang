@@ -948,13 +948,11 @@ mod tests {
         let (host, _, _, main) = navigation_host();
         let snapshot = host.snapshot();
         let body = offset(MAIN, "point.x");
-        assert!(
-            snapshot
-                .definition(main, body, &CancellationToken::new())
-                .expect("analysis succeeds")
-                .is_none(),
-            "a body name is not resolved by the header phase"
-        );
+        let target = snapshot
+            .definition(main, body, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the semantic fallback resolves a body local");
+        assert_eq!(target.selection_range.start, offset(MAIN, "point"));
         let whitespace = u32::try_from(MAIN.find(' ').expect("a space")).expect("small");
         assert!(
             snapshot
@@ -1317,6 +1315,14 @@ mod tests {
                     crate::HoverFact::Rules(_) => "rules",
                     crate::HoverFact::Matchers(_) => "matchers",
                     crate::HoverFact::MatchedRule(_) => "matched-rule",
+                    crate::HoverFact::MacroForm(_) => "macro-form",
+                    crate::HoverFact::MacroMode(_) => "macro-mode",
+                    crate::HoverFact::MacroGrants(_) => "macro-grants",
+                    crate::HoverFact::MacroBudget { .. } => "macro-budget",
+                    crate::HoverFact::MacroHelpers(_) => "macro-helpers",
+                    crate::HoverFact::MacroFailure(_) => "macro-failure",
+                    crate::HoverFact::MacroApi(_) => "macro-api",
+                    crate::HoverFact::MacroInvocation(_) => "macro-invocation",
                 };
                 assert!(
                     !labels.contains(&label),

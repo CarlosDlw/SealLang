@@ -22,6 +22,41 @@ const BANG_MODES: &[&str] = &["Expr", "Item", "Items", "Stmt", "Ty", "Pat"];
 /// The modes an attribute or derive macro may return.
 const ITEM_MODES: &[&str] = &["Items"];
 
+/// The last segment of a written type path, independent of qualification.
+struct WrittenPath<'a> {
+    /// The segment's declared name.
+    name: Symbol,
+    /// The segment's name span.
+    name_span: Span,
+    /// The segment's explicit type arguments, if any.
+    args: Option<&'a seal_ast::GenericArgs>,
+}
+
+/// Returns the final segment of a path type, for both spellings.
+///
+/// `Outcome<Expr>` is one `TypeKind::Path`; `std::supermacro::Outcome<Expr>` is
+/// a `TypeKind::PathMulti` whose final segment carries the arguments. The
+/// contract is about the written shape, so it must not reject the qualified
+/// spelling before the normal resolver sees it.
+fn written_path<'a>(ast: &'a Ast, ty: TypeId) -> Option<WrittenPath<'a>> {
+    match &ast.ty(ty).kind {
+        TypeKind::Path(path) => Some(WrittenPath {
+            name: path.name,
+            name_span: path.name_span,
+            args: path.args.as_ref(),
+        }),
+        TypeKind::PathMulti { args, segments, .. } => {
+            let last = segments.last()?;
+            Some(WrittenPath {
+                name: last.name,
+                name_span: last.name_span,
+                args: last.args.as_ref().or(args.as_ref()),
+            })
+        }
+        _ => None,
+    }
+}
+
 impl Lowering<'_> {
     /// Checks the contract of a declaration that carries `@supermacro`.
     ///
@@ -99,10 +134,7 @@ impl Lowering<'_> {
     fn check_parameter(&mut self, ast: &Ast, declaration: &FnDecl, form: MacroForm) -> bool {
         let parameter = ast.param(declaration.params[0]);
         let ty = ast.ty(parameter.ty);
-        let path = match &ty.kind {
-            TypeKind::Path(path) => Some(path),
-            _ => None,
-        };
+        let path = written_path(ast, parameter.ty);
         match form {
             MacroForm::Bang => {
                 if path.is_none() {
@@ -209,22 +241,18 @@ impl Lowering<'_> {
     /// question, so it stays in the type checker and this pass only rejects a
     /// declaration that cannot even name an `Outcome`.
     pub(super) fn outcome_mode(&self, ast: &Ast, ty: TypeId) -> Option<(Symbol, Span)> {
-        let TypeKind::Path(path) = &ast.ty(ty).kind else {
-            return None;
-        };
-        if self.interner.resolve(path.name) != "Outcome" {
+        let outcome = written_path(ast, ty)?;
+        if self.interner.resolve(outcome.name) != "Outcome" {
             return None;
         }
-        let args = path.args.as_ref()?;
+        let args = outcome.args?;
         if !args.bindings.is_empty() {
             return None;
         }
         let [mode] = args.args.as_slice() else {
             return None;
         };
-        let TypeKind::Path(mode) = &ast.ty(*mode).kind else {
-            return None;
-        };
+        let mode = written_path(ast, *mode)?;
         if mode.args.is_some() {
             return None;
         }

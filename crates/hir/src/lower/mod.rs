@@ -974,9 +974,11 @@ impl<'a> Lowering<'a> {
 
     fn into_hir(self) -> Hir {
         let contexts = self.expander.hygiene().snapshot();
+        let macro_prelude = self.supermacro_prelude_module();
         let mut hir = Rc::try_unwrap(self.hir)
             .unwrap_or_else(|_| panic!("an expansion borrowed the HIR after the pass finished"));
         hir.set_contexts(contexts);
+        hir.set_macro_prelude(macro_prelude);
         hir
     }
 

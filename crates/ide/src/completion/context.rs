@@ -318,8 +318,26 @@ pub(crate) fn classify<'a>(
                 // A primitive has no declaration, so `i32::default()` is an
                 // associated path even though the name resolves to nothing.
                 || super::members::primitive_or_intrinsic(name)
-                || super::members::resolve_named_item(db, file, name, Namespace::Type).is_some()
-                || super::members::resolve_named_item(db, file, name, Namespace::Trait).is_some()
+                || super::members::resolve_named_item_at(
+                    db,
+                    file,
+                    name,
+                    Namespace::Type,
+                    offset,
+                )
+                .is_some()
+                || super::members::resolve_named_item_at(
+                    db,
+                    file,
+                    name,
+                    Namespace::Trait,
+                    offset,
+                )
+                .is_some()
+                || super::paths::qualified_path(text, base).is_some_and(|segments| {
+                    let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+                    super::paths::resolve_type_path(db, file, Some(offset), &segments).is_some()
+                })
             {
                 return true;
             }
@@ -425,6 +443,16 @@ pub(crate) fn classify<'a>(
             replace,
         };
     }
+    if previous.is_some_and(|token| token.kind == TokenKind::Colon)
+        && crate::macros::context(db, file, offset)
+            .is_some_and(|context| context.region == crate::macros::MacroRegion::Signature)
+    {
+        return Cursor {
+            context: CursorContext::Type(TypePosition::default()),
+            prefix,
+            replace,
+        };
+    }
     if let Some(parameter) = parameter_at(ast, lexed, offset) {
         return Cursor {
             context: CursorContext::Parameter(parameter),
@@ -447,6 +475,15 @@ pub(crate) fn classify<'a>(
         };
     }
     if in_signature(ast, offset) {
+        if crate::macros::context(db, file, offset)
+            .is_some_and(|context| context.region == crate::macros::MacroRegion::Signature)
+        {
+            return Cursor {
+                context: CursorContext::Type(TypePosition::default()),
+                prefix,
+                replace,
+            };
+        }
         return Cursor {
             context: CursorContext::Suppressed,
             prefix,
@@ -1387,6 +1424,35 @@ fn enclosing_attribute(lexed: &Lexed, text: &str, offset: u32) -> Option<(String
     let name = lexed.tokens.get(at + 1)?;
     if !matches!(name.kind, TokenKind::Ident(_)) {
         return None;
+    }
+    // Without an argument list, the attribute is only `@name`; the following
+    // declaration is not inside it. A closing parenthesis ends it too, so a
+    // caret after `@cfg(flag)` completes the declaration, not the attribute.
+    let Some(open) = lexed
+        .tokens
+        .get(at + 2)
+        .filter(|token| token.kind == TokenKind::LParen)
+    else {
+        return (offset <= name.span.hi().to_u32()).then(|| (slice(text, name.span), at));
+    };
+    if offset <= open.span.lo().to_u32() {
+        return (offset <= name.span.hi().to_u32()).then(|| (slice(text, name.span), at));
+    }
+    let mut depth = 0usize;
+    for token in &lexed.tokens[at + 2..] {
+        match token.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if offset > token.span.hi().to_u32() {
+                        return None;
+                    }
+                    break;
+                }
+            }
+            _ => {}
+        }
     }
     Some((slice(text, name.span), at))
 }

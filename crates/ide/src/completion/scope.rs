@@ -43,7 +43,7 @@ pub(crate) fn collect(
         CursorContext::Expression(_) => {
             collect_locals(db, cache, file, parse, text, offset, push);
             cancel.check()?;
-            if let Some(sources) = Sources::new(db, file) {
+            if let Some(sources) = Sources::new(db, file, offset) {
                 sources.collect(db, &cursor.context, push);
                 collect_generics(db, &parse.ast, offset, push);
             }
@@ -52,7 +52,7 @@ pub(crate) fn collect(
             collect_primitives(push);
             collect_generics(db, &parse.ast, offset, push);
             cancel.check()?;
-            if let Some(sources) = Sources::new(db, file) {
+            if let Some(sources) = Sources::new(db, file, offset) {
                 sources.collect(db, &cursor.context, push);
             }
         }
@@ -68,15 +68,21 @@ struct Sources {
     current: usize,
     facts: Arc<HeaderFacts>,
     module: ModulePath,
+    macro_prelude: Option<(usize, Arc<HeaderFacts>, ModulePath)>,
     prelude: Option<(usize, Arc<HeaderFacts>, ModulePath)>,
 }
 
 impl Sources {
-    fn new(db: &RootDatabase, file: FileId) -> Option<Self> {
+    fn new(db: &RootDatabase, file: FileId, offset: u32) -> Option<Self> {
         let project = db.project()?;
         let current = project.package_of_file(file)?;
         let facts = db.package_facts(current)?;
         let module = facts.file_module(file)?.clone();
+        let macro_prelude = crate::macros::context(db, file, offset).and_then(|_| {
+            let prelude = facts.macro_prelude()?;
+            let package_facts = db.package_facts(prelude.package)?;
+            Some((prelude.package, package_facts, prelude.path.clone()))
+        });
         let prelude = project.packages[current]
             .prelude
             .as_ref()
@@ -90,6 +96,7 @@ impl Sources {
             current,
             facts,
             module,
+            macro_prelude,
             prelude,
         })
     }
@@ -103,6 +110,9 @@ impl Sources {
         let wanted = Wanted::for_context(context);
         self.current_scope(db, wanted, push);
         self.imports(db, wanted, push);
+        if let Some((package, facts, module)) = &self.macro_prelude {
+            prelude_scope(db, self.current, *package, facts, module, wanted, push);
+        }
         if let Some((package, facts, module)) = &self.prelude {
             prelude_scope(db, self.current, *package, facts, module, wanted, push);
         }

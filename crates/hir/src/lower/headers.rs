@@ -59,7 +59,12 @@ pub struct PackageHeaders<'a> {
 }
 
 impl<'a> PackageHeaders<'a> {
-    pub(super) fn new(lowering: Lowering<'a>, requests: Vec<BodyRequest>) -> Self {
+    pub(super) fn new(mut lowering: Lowering<'a>, requests: Vec<BodyRequest>) -> Self {
+        // Header facts are built before any body is lowered, so the macro
+        // prelude path has to be part of the header result. The final tree sets
+        // it again after the body phase, which keeps both views identical.
+        let macro_prelude = lowering.supermacro_prelude_module();
+        lowering.hir_mut().set_macro_prelude(macro_prelude);
         let request_index = requests
             .iter()
             .enumerate()

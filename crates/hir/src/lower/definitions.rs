@@ -116,21 +116,20 @@ impl Lowering<'_> {
         };
         let site = self.expander.intern_def_site(site);
         self.hir_mut().insert_supermacro_site(owner, site);
-        let module = self.supermacro_prelude_module();
-        let previous = std::mem::replace(&mut self.macro_prelude, module);
         // The definition joins the ancestor chain before its body is lowered:
         // a call to itself inside that body is a repetition the chain can
         // name, and `E2315` is reported without running anything.
-        self.macro_chain.push(owner);
-        self.lower_declared_signature_of(item, owner);
-        self.lower_owner(BodyRequest {
-            owner,
-            item,
-            kind: BodyRequestKind::Function,
+        self.with_macro_prelude(owner, |this| {
+            this.macro_chain.push(owner);
+            this.lower_declared_signature_of(item, owner);
+            this.lower_owner(BodyRequest {
+                owner,
+                item,
+                kind: BodyRequestKind::Function,
+            });
+            this.macro_chain.pop();
         });
         let body = self.hir.body_id_of(owner);
-        self.macro_chain.pop();
-        self.macro_prelude = previous;
         // A declaration without a body is not a macro: the contract pass
         // reported it, and there is nothing to compile.
         let Some(spec) = self.hir.supermacro_spec(owner).cloned() else {
@@ -244,5 +243,41 @@ impl Lowering<'_> {
     /// half-registered macro.
     pub(super) fn is_macro_definition(&self, owner: seal_def::DefId) -> bool {
         self.hir.supermacro_spec(owner).is_some() && !self.invalid_supermacros.contains(&owner)
+    }
+
+    /// Returns whether `owner` was written as a `@supermacro` declaration.
+    ///
+    /// A rejected contract is still a macro declaration for name resolution:
+    /// the editor and the diagnostic pass should see the authoring scope in the
+    /// header and body even though the declaration is not callable. This is the
+    /// question the prelude guard asks; callability asks
+    /// [`Self::is_macro_definition`] instead.
+    pub(super) fn is_supermacro_declaration(&self, owner: seal_def::DefId) -> bool {
+        self.hir.supermacro_spec(owner).is_some() || self.invalid_supermacros.contains(&owner)
+    }
+
+    /// Runs `body` with the macro prelude installed for a macro declaration.
+    ///
+    /// The previous value is restored on every return path, including a panic,
+    /// so a panic cannot leak the authoring surface into an ordinary body. The
+    /// guard is deliberately a closure rather than a borrow-holding guard: the
+    /// closure needs the whole lowering pass, and a guard borrowing only
+    /// `macro_prelude` would make that borrow conflict.
+    pub(super) fn with_macro_prelude<R>(
+        &mut self,
+        owner: seal_def::DefId,
+        body: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !self.is_supermacro_declaration(owner) {
+            return body(self);
+        }
+        let module = self.supermacro_prelude_module();
+        let previous = std::mem::replace(&mut self.macro_prelude, module);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self)));
+        self.macro_prelude = previous;
+        match result {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 }

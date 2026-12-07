@@ -20,7 +20,10 @@ use crate::{Cancellable, CancellationToken};
 
 use super::super::context::{PathWanted, StructFieldContext};
 use super::details::{method_owner, substitute_text, substitution_map, tuple_elements};
-use super::resolve::{TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_type_key};
+use super::resolve::{
+    TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_named_item_at,
+    resolve_type_key,
+};
 use super::types::{item_generics, primitive_or_intrinsic, simple_type_name, strip_references};
 
 /// The substitutions of one receiver type's generic parameters.
@@ -361,7 +364,8 @@ impl<S: MemberSink> Collector<'_, S> {
             return Ok(());
         };
         let name = name.trim();
-        let Some(mut item) = self.associated_item(name) else {
+        let qualified = crate::completion::paths::qualified_path(self.text, base);
+        let Some(mut item) = self.associated_item(name, qualified.as_deref()) else {
             // A primitive has no declaration to hold its impl blocks, so the
             // associated functions come from the package's primitive table.
             self.primitive_associated_members(name, missing_separator, wanted);
@@ -401,10 +405,31 @@ impl<S: MemberSink> Collector<'_, S> {
     }
 
     /// Returns the declaration a `::` base names, including `Self`.
-    fn associated_item(&self, name: &str) -> Option<ItemFacts> {
+    fn associated_item(&self, name: &str, qualified: Option<&[String]>) -> Option<ItemFacts> {
         if name != "Self" {
-            let key = resolve_named_item(self.db, self.file, name, Namespace::Type)
-                .or_else(|| resolve_named_item(self.db, self.file, name, Namespace::Trait))?;
+            let key = match qualified {
+                Some(segments) => {
+                    let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+                    crate::completion::paths::resolve_type_path(
+                        self.db,
+                        self.file,
+                        Some(self.offset),
+                        &segments,
+                    )?
+                }
+                None => {
+                    resolve_named_item_at(self.db, self.file, name, Namespace::Type, self.offset)
+                        .or_else(|| {
+                            resolve_named_item_at(
+                                self.db,
+                                self.file,
+                                name,
+                                Namespace::Trait,
+                                self.offset,
+                            )
+                        })?
+                }
+            };
             let mut item = item_facts(self.db, key)?;
             if item.kind == DefKind::TypeAlias {
                 item = item.type_target.and_then(|key| item_facts(self.db, key))?;

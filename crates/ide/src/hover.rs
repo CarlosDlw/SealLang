@@ -241,6 +241,27 @@ pub enum HoverFact {
     Matchers(Vec<String>),
     /// The rule a selected macro call matched.
     MatchedRule(String),
+    /// The invocation form a supermacro declares.
+    MacroForm(String),
+    /// The grammar a supermacro produces.
+    MacroMode(String),
+    /// The capabilities a supermacro is granted.
+    MacroGrants(Vec<String>),
+    /// The effective supermacro budget.
+    MacroBudget {
+        /// The step limit.
+        steps: u64,
+        /// The heap limit, in bytes.
+        heap: u64,
+    },
+    /// The helper attributes a supermacro owns.
+    MacroHelpers(Vec<String>),
+    /// The API version written on a supermacro declaration.
+    MacroApi(u32),
+    /// What one supermacro invocation spent and where it stood.
+    MacroInvocation(String),
+    /// Why a supermacro invocation failed.
+    MacroFailure(String),
 }
 
 /// Whether a value can be assigned.

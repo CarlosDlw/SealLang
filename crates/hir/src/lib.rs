@@ -266,6 +266,13 @@ pub struct Hir {
     /// A module with no declarations has no entry, so a consumer can tell "no
     /// scope" from "empty scope".
     module_scopes: FxHashMap<ModuleId, module_scope::ModuleScope>,
+    /// The standard library module a macro declaration sees unqualified.
+    ///
+    /// The module is part of the compilation, not an installation path: a
+    /// compilation without it simply has no macro prelude. Consumers that need
+    /// a stable name translate it to its module path before crossing a revision
+    /// boundary.
+    macro_prelude: Option<ModuleId>,
     file_modules: FxHashMap<FileId, ModuleId>,
     module_children: FxHashMap<(ModuleId, seal_symbol::Symbol), ModuleId>,
     module_exports: FxHashMap<(ModuleId, seal_symbol::Symbol), module::ExportBinding>,
@@ -394,6 +401,20 @@ impl Hir {
     /// Returns the resolved prelude of `package`, if it has one.
     pub fn prelude(&self, package: PackageId) -> Option<&module::PreludeTable> {
         self.preludes.get(&package)
+    }
+
+    /// Returns the standard library module a macro declaration sees unqualified.
+    ///
+    /// The module is found by package fact and by the `supermacro::prelude`
+    /// path, never by a name a package can shadow. `None` means this compilation
+    /// has no such module.
+    pub fn macro_prelude(&self) -> Option<ModuleId> {
+        self.macro_prelude
+    }
+
+    /// Records the macro-prelude module once the package is lowered.
+    pub(crate) fn set_macro_prelude(&mut self, module: Option<ModuleId>) {
+        self.macro_prelude = module;
     }
 
     /// Returns every module in the compilation.
@@ -1465,6 +1486,7 @@ impl Hir {
             packages: IndexVec::new(),
             modules: IndexVec::new(),
             module_scopes: FxHashMap::default(),
+            macro_prelude: None,
             file_modules: FxHashMap::default(),
             module_children: FxHashMap::default(),
             module_exports: FxHashMap::default(),

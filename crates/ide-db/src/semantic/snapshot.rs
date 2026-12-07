@@ -117,6 +117,27 @@ pub struct ItemFacts {
     pub deref_target_key: Option<DeclKey>,
     /// The expansion that generated this declaration, when it is generated.
     pub expanded_from: Option<ExpansionFacts>,
+    /// The authoring contract of a `@supermacro` declaration.
+    pub macro_facts: Option<MacroFacts>,
+}
+
+/// The stable authoring contract of one `@supermacro` declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacroFacts {
+    /// The invocation form, as written in `form = ...`.
+    pub form: String,
+    /// The grammar the body produces, from `Outcome<M>`.
+    pub mode: Option<String>,
+    /// Every capability effective for the definition, sorted by name.
+    pub grants: Vec<String>,
+    /// The API version written on the attribute, or `None` for the default.
+    pub api: Option<u32>,
+    /// The effective step limit.
+    pub step_limit: u64,
+    /// The effective heap limit, in bytes.
+    pub heap_bytes: u64,
+    /// The helper attributes the declaration owns, sorted by name.
+    pub helpers: Vec<String>,
 }
 
 /// Where a generated declaration came from.
@@ -346,6 +367,7 @@ pub struct FileSemantics {
     expressions: Vec<ExpressionFacts>,
     returns: Vec<ReturnFacts>,
     expansions: Vec<CallExpansionFacts>,
+    supermacro_calls: Vec<SupermacroCallFacts>,
 }
 
 impl FileSemantics {
@@ -447,6 +469,62 @@ impl FileSemantics {
     pub fn expansions(&self) -> &[CallExpansionFacts] {
         &self.expansions
     }
+
+    /// Returns the supermacro invocation whose path covers `offset`.
+    pub fn supermacro_call_at(&self, offset: u32) -> Option<&SupermacroCallFacts> {
+        self.supermacro_calls
+            .iter()
+            .find(|call| call.range.contains(offset))
+    }
+
+    /// Returns every recorded supermacro invocation in source order.
+    pub fn supermacro_calls(&self) -> &[SupermacroCallFacts] {
+        &self.supermacro_calls
+    }
+}
+
+/// One supermacro invocation that ran for the requested file.
+///
+/// The record is the compiler's expansion record translated to stable values:
+/// no `DefId`, `ModuleId`, context handle, or fingerprint crosses the boundary.
+/// A failed invocation is recorded as well, so the editor can explain a
+/// refusal at the call site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupermacroCallFacts {
+    /// The range of the macro path, which is the hover subject.
+    pub range: TextRange,
+    /// The range of the whole call, arguments included.
+    pub call_range: TextRange,
+    /// The macro declaration the call resolved to.
+    pub target: DeclKey,
+    /// The macro name.
+    pub macro_name: String,
+    /// The invocation form.
+    pub form: String,
+    /// The grammar the definition promised.
+    pub mode: String,
+    /// The position the call occupied.
+    pub position: String,
+    /// The capabilities the declaration grants, sorted by name.
+    pub grants: Vec<String>,
+    /// The supermacro API version the definition was written against.
+    pub api: u32,
+    /// The effective step limit of the invocation.
+    pub step_limit: u64,
+    /// The effective heap limit of the invocation, in bytes.
+    pub heap_limit: u64,
+    /// Interpreter steps executed.
+    pub steps: u64,
+    /// Tokens the invocation emitted.
+    pub tokens: u64,
+    /// Host operations dispatched.
+    pub host_calls: u64,
+    /// Invocations entered, including this one and its callees.
+    pub expansions: u64,
+    /// How many diagnostics the run reported.
+    pub diagnostics: u32,
+    /// Whether the invocation refused the call.
+    pub failed: bool,
 }
 
 /// One macro call that expanded in the requested file.
@@ -842,8 +920,21 @@ pub(crate) fn build(
     }
 
     let keys = declarations_keys(&hir, &files);
+    let ast = asts
+        .iter()
+        .find(|(span, _)| files.get(*span) == file)
+        .map(|(_, ast)| ast);
     let package = build_package(&hir, &results, package_index, &keys, &files, db.symbols());
-    let file_facts = build_file(&hir, &files, &results, file, &keys, model, db.symbols());
+    let file_facts = build_file(
+        &hir,
+        ast,
+        &files,
+        &results,
+        file,
+        &keys,
+        model,
+        db.symbols(),
+    );
     SemanticSnapshot {
         package: Arc::new(package),
         file: Arc::new(file_facts),
@@ -1050,7 +1141,25 @@ fn build_item(
         .and_then(|signature| display_ty(interner, ctxt, signature.ret));
     let ty = item_type(hir, def, interner, ctxt);
     let layout = item_layout(hir, def, ctxt);
-    let (members, traits, supertraits) = item_members(hir, results, def, keys, interner);
+    let (mut members, traits, supertraits) = item_members(hir, results, def, keys, interner);
+    // A variant is reachable exactly where its enum is. A field is reachable
+    // only where both its owner and its own visibility allow, so the smaller
+    // of the two is the effective one. The definition table records the
+    // default `private` for a variant, which is why the owner replaces it.
+    for member in &mut members {
+        match member.kind {
+            MemberKind::Variant => member.effective_visibility = data.visibility,
+            MemberKind::Field => {
+                member.effective_visibility =
+                    weaker_visibility(member.effective_visibility, data.visibility);
+            }
+            _ => {}
+        }
+        for field in &mut member.fields {
+            field.effective_visibility =
+                weaker_visibility(field.effective_visibility, data.visibility);
+        }
+    }
     let type_target = if data.kind == DefKind::TypeAlias {
         hir.type_alias_target(def)
             .and_then(|target| nominal_ty_key(hir, keys, target))
@@ -1080,7 +1189,43 @@ fn build_item(
         expanded_from: data
             .expansion
             .and_then(|trace| expansion_facts(hir, files, trace, interner)),
+        macro_facts: macro_facts(hir, def, interner),
     }
+}
+
+/// Returns the authoring contract of a `@supermacro` declaration.
+///
+/// The values come from the attribute the compiler validated, so the editor
+/// reports the same form, mode, grants, and budget a call runs with. A
+/// declaration whose contract was rejected still has a form and optional API,
+/// which is what lets the editor explain the rejection at the name.
+fn macro_facts(hir: &Hir, def: DefId, interner: &Interner) -> Option<MacroFacts> {
+    let spec = hir.supermacro_spec(def)?;
+    let mut grants: Vec<String> = seal_attributes::Capability::ALL
+        .iter()
+        .filter(|capability| spec.grants(**capability))
+        .map(|capability| capability.name().to_owned())
+        .collect();
+    grants.sort();
+    let mut helpers: Vec<String> = spec
+        .helpers
+        .declarations
+        .iter()
+        .map(|declaration| hir_display_name(interner, declaration.name))
+        .collect();
+    helpers.sort();
+    helpers.dedup();
+    Some(MacroFacts {
+        form: spec.form.name().to_owned(),
+        mode: hir
+            .supermacro_mode(def)
+            .map(|mode| hir_display_name(interner, mode)),
+        grants,
+        api: spec.api,
+        step_limit: spec.budget.steps(),
+        heap_bytes: spec.budget.heap_bytes(),
+        helpers,
+    })
 }
 
 /// Returns the nominal declaration a type names after references and raw
@@ -1446,6 +1591,15 @@ fn member_generics(
             (!name.is_empty() && name != "Self").then(|| name.to_owned())
         })
         .collect()
+}
+
+/// Returns the weaker of two visibility levels.
+fn weaker_visibility(left: Visibility, right: Visibility) -> Visibility {
+    match (left, right) {
+        (Visibility::Private, _) | (_, Visibility::Private) => Visibility::Private,
+        (Visibility::Internal, _) | (_, Visibility::Internal) => Visibility::Internal,
+        _ => Visibility::Public,
+    }
 }
 
 /// Returns the stronger of two visibility levels.
@@ -1853,8 +2007,10 @@ pub(super) fn hir_display_name(interner: &Interner, symbol: Symbol) -> String {
     interner.resolve(symbol).to_owned()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_file(
     hir: &Hir,
+    ast: Option<&seal_ast::Ast>,
     files: &SpanFiles,
     results: &TypeckResults,
     file: FileId,
@@ -1867,6 +2023,7 @@ fn build_file(
     let mut variants = Vec::new();
     let mut calls = Vec::new();
     let mut constants = Vec::new();
+    let mut supermacro_calls = Vec::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
         if files.get(data.span.file()) != file {
             continue;
@@ -2150,10 +2307,48 @@ fn build_file(
             chain: expansion_chain(hir, record.trace.as_u32(), interner),
         });
     }
+    for record in hir.supermacro_expansions() {
+        if files.get(record.call_path.file()) != file {
+            continue;
+        }
+        let Some(&target) = keys.get(&record.definition) else {
+            continue;
+        };
+        let data = hir.definitions().get(record.definition);
+        supermacro_calls.push(SupermacroCallFacts {
+            range: span_range(record.call_path),
+            call_range: span_range(record.call_span),
+            target,
+            macro_name: hir_display_name(interner, data.name),
+            form: record.form.name().to_owned(),
+            mode: record.mode.name().to_owned(),
+            position: record.position.name().to_owned(),
+            grants: record
+                .grants
+                .iter()
+                .map(|grant| (*grant).to_owned())
+                .collect(),
+            api: record.api,
+            step_limit: record.step_limit,
+            heap_limit: record.heap_limit,
+            steps: record.cost.steps,
+            tokens: record.cost.tokens,
+            host_calls: record.cost.host_calls,
+            expansions: record.cost.expansions,
+            diagnostics: record.diagnostics,
+            failed: record.failed,
+        });
+    }
+    if supermacro_calls.is_empty()
+        && let Some(ast) = ast
+    {
+        supermacro_calls = collect_supermacro_calls(hir, ast, file, files, keys, interner);
+    }
     methods.sort_by_key(|fact| (fact.range.start, fact.range.end));
     fields.sort_by_key(|fact| (fact.range.start, fact.range.end));
     calls.sort_by_key(|fact| (fact.range.start, fact.range.end));
     expansions.sort_by_key(|fact| (fact.range.start, fact.range.end));
+    supermacro_calls.sort_by_key(|fact| (fact.range.start, fact.range.end));
     let locals = locals::collect(hir, files, results, file, keys, interner);
     let expressions = expressions::collect(hir, files, results, file, keys, interner);
     let returns = collect_returns(hir, files, results, file, keys, interner);
@@ -2167,7 +2362,132 @@ fn build_file(
         expressions,
         returns,
         expansions,
+        supermacro_calls,
     }
+}
+
+/// Collects the supermacro invocations written in one file.
+///
+/// The header phase does not run a macro program, so the compiler's expansion
+/// records do not exist for an editor snapshot. The call sites still do: the
+/// parsed tree names the path and the argument group, and the module scope
+/// resolves the name to a `@supermacro` declaration. The facts carry no run
+/// cost because nothing ran; they do carry the declared form, mode, grants, and
+/// budget, which is what the editor describes.
+fn collect_supermacro_calls(
+    hir: &Hir,
+    ast: &seal_ast::Ast,
+    file: FileId,
+    files: &SpanFiles,
+    keys: &DeclarationKeys,
+    interner: &Interner,
+) -> Vec<SupermacroCallFacts> {
+    let mut calls = Vec::new();
+    let mut record = |call: &seal_ast::MacroCall| {
+        if files.get(call.span.file()) != file {
+            return;
+        }
+        let Some(def) = resolve_macro_path(hir, call, call.path.span.file()) else {
+            return;
+        };
+        let Some(spec) = hir.supermacro_spec(def) else {
+            return;
+        };
+        if !hir.is_supermacro(def) {
+            return;
+        }
+        let Some(&target) = keys.get(&def) else {
+            return;
+        };
+        let data = hir.definitions().get(def);
+        let mut grants: Vec<String> = seal_attributes::Capability::ALL
+            .iter()
+            .filter(|capability| spec.grants(**capability))
+            .map(|capability| capability.name().to_owned())
+            .collect();
+        grants.sort();
+        calls.push(SupermacroCallFacts {
+            range: span_range(call.path.span),
+            call_range: span_range(call.span),
+            target,
+            macro_name: hir_display_name(interner, data.name),
+            form: spec.form.name().to_owned(),
+            mode: hir
+                .supermacro_mode(def)
+                .map(|mode| hir_display_name(interner, mode))
+                .unwrap_or_else(|| "Expr".to_owned()),
+            position: "expr".to_owned(),
+            grants,
+            api: spec.api.unwrap_or_default(),
+            step_limit: spec.budget.steps(),
+            heap_limit: spec.budget.heap_bytes(),
+            steps: 0,
+            tokens: 0,
+            host_calls: 0,
+            expansions: 0,
+            diagnostics: 0,
+            failed: false,
+        });
+    };
+    for expression in ast.expr_arena().iter() {
+        if let seal_ast::ExprKind::MacroCall(call) = &expression.kind {
+            record(call);
+        }
+    }
+    for item in ast.item_arena().iter() {
+        if let seal_ast::ItemKind::MacroCall(call) = &item.kind {
+            record(call);
+        }
+    }
+    for ty in ast.type_arena().iter() {
+        if let seal_ast::TypeKind::MacroCall(call) = &ty.kind {
+            record(call);
+        }
+    }
+    for pattern in ast.pattern_arena().iter() {
+        if let seal_ast::PatternKind::MacroCall(call) = &pattern.kind {
+            record(call);
+        }
+    }
+    calls
+}
+
+/// Resolves the path of one macro call to the definition it names.
+///
+/// The path is absolute from a top-level module or a dependency alias, exactly
+/// as the compiler reads it. A bare name starts in the module that contains the
+/// call.
+fn resolve_macro_path(
+    hir: &Hir,
+    call: &seal_ast::MacroCall,
+    file: seal_span::FileId,
+) -> Option<DefId> {
+    let module = hir.module_of_file(file)?;
+    if call.path.is_single() {
+        return hir
+            .module_scope(module)
+            .and_then(|scope| scope.get(seal_hir::Namespace::Macro, call.path.root.name));
+    }
+    let package = hir
+        .packages()
+        .iter()
+        .find(|package| package.modules.contains(&module))?;
+    let first = call.path.root.name;
+    let mut current = if let Some(dependency) = package
+        .dependencies
+        .iter()
+        .find(|dependency| dependency.alias == first)
+    {
+        hir.package(dependency.package).root
+    } else {
+        hir.child_module(package.root, first)?
+    };
+    for segment in &call.path.segments[..call.path.segments.len().saturating_sub(1)] {
+        current = hir.child_module(current, segment.name)?;
+    }
+    let name = call.path.segments.last().unwrap_or(&call.path.root).name;
+    hir.module_scope(current)
+        .and_then(|scope| scope.get(seal_hir::Namespace::Macro, name))
 }
 
 /// Returns whether a macro definition contains `span`, which means the tokens

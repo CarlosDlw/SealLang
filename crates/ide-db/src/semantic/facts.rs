@@ -32,6 +32,7 @@ pub struct HeaderFacts {
     items: BTreeMap<ItemKey, Declaration>,
     imports: BTreeMap<FileId, FileImports>,
     reexports: BTreeMap<ModulePath, Vec<Export>>,
+    macro_prelude: Option<ModuleRef>,
     complete: bool,
 }
 
@@ -146,6 +147,7 @@ impl HeaderFacts {
             items: BTreeMap::new(),
             imports: BTreeMap::new(),
             reexports: BTreeMap::new(),
+            macro_prelude: None,
             complete,
         }
     }
@@ -236,6 +238,16 @@ impl HeaderFacts {
             }
         }
         exports
+    }
+
+    /// Returns the module a `@supermacro` declaration sees unqualified.
+    ///
+    /// The module lives in the standard library and is found by the lowering,
+    /// so its package and path are stable facts. An ordinary body never reads
+    /// this fact: the macro-declaration context decides where the names are
+    /// offered.
+    pub fn macro_prelude(&self) -> Option<&ModuleRef> {
+        self.macro_prelude.as_ref()
     }
 
     /// Returns the modules declared directly below `module`, in path order.
@@ -334,6 +346,13 @@ pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool
     let (scopes, items) = translate_scopes(hir, owner, &keys);
     let imports = collect_imports(hir, owner, files, &keys);
     let reexports = collect_reexports(hir, owner, &keys);
+    let macro_prelude = hir.macro_prelude().map(|module| {
+        let data = hir.module(module);
+        ModuleRef {
+            package: data.package.as_usize(),
+            path: data.path.clone(),
+        }
+    });
     HeaderFacts {
         modules,
         file_modules,
@@ -341,6 +360,7 @@ pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool
         items,
         imports,
         reexports,
+        macro_prelude,
         complete,
     }
 }

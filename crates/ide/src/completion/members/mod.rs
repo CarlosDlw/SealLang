@@ -28,7 +28,8 @@ pub(crate) use details::{
     intrinsic_parameter, intrinsic_return, method_owner, substitute_text, substitution_map,
 };
 pub(crate) use resolve::{
-    TypeInfo, item_facts, receiver_info, resolve_named_item, visible_bindings,
+    TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_named_item_at,
+    visible_bindings,
 };
 pub(crate) use types::{member_visible, primitive_or_intrinsic};
 

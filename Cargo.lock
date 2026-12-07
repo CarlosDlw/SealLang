@@ -2084,6 +2084,7 @@ version = "0.1.0"
 dependencies = [
  "salsa",
  "seal-ast",
+ "seal-attributes",
  "seal-const-eval",
  "seal-def",
  "seal-diagnostics",
