@@ -447,6 +447,7 @@ func deallocation_count() -> usize {
     Result::Err(_) => panic("the empty string has no interior zero"),
   };
   assert(empty.len() == 0);
+  assert(empty.is_empty());
   assert(empty.as_bytes_with_nul().len() == 1);
 
   let ascii = match CString::new("hello") {
@@ -454,6 +455,7 @@ func deallocation_count() -> usize {
     Result::Err(_) => panic("the text has no interior zero"),
   };
   assert(ascii.len() == 5);
+  assert(!ascii.is_empty());
   let content = ascii.as_bytes();
   assert(content[0] == 104);
   assert(content[4] == 111);
@@ -948,4 +950,15 @@ func allocate_and_drop() {
   assert(bytes[2] == 191);
   assert(bytes[3] == 189);
   assert(bytes[4] == 66);
+}
+
+@test func c_string_exposes_the_typed_pointer() {
+  let value = match CString::new("seal") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the text has no interior zero"),
+  };
+
+  assert(!value.as_ptr().is_null());
+  assert(!value.as_c_char_ptr().is_null());
+  assert(unsafe { strlen(value.as_ptr()) } == 4);
 }
