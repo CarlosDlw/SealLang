@@ -32,7 +32,7 @@ use seal_target::{TargetError, TargetSpec, TargetTriple};
 use seal_ty::TyCtxt;
 use seal_version::{Edition, FeatureGates, LanguageVersion};
 
-pub use options::{ErrorFormat, OptLevel, Options};
+pub use options::{DEFAULT_MACRO_MEMORY_BYTES, ErrorFormat, OptLevel, Options};
 
 /// Failure to create a session.
 #[derive(Debug)]

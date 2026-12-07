@@ -34,11 +34,14 @@ fn cache() -> &'static Mutex<HashMap<String, CachedSession>> {
 /// necessary.
 pub(crate) fn acquire(options: &Options) -> Result<Arc<Mutex<Session>>, String> {
     let key = format!(
-        "{}:{:?}:{:?}:{}",
+        "{}:{:?}:{:?}:{}:{}",
         options.tracked_fingerprint(),
         options.error_format,
         options.color,
-        options.time_passes
+        options.time_passes,
+        // Untracked for artifacts, but a cached session still carries the cap it
+        // was created with, so a request with a different one needs its own.
+        options.macro_memory_bytes
     );
     let mut sessions = cache()
         .lock()

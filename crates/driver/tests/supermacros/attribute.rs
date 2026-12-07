@@ -1026,6 +1026,10 @@ func main() -> i32 {
             record["cost"]["steps"].as_u64().unwrap_or(0) > 0,
             "the run cost is charged: {record}"
         );
+        assert_eq!(
+            record["depth"], 0,
+            "a top-level call has no enclosing expansion: {record}"
+        );
     }
     assert_ne!(
         records[0]["target"], records[1]["target"],

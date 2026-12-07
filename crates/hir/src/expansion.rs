@@ -146,6 +146,12 @@ pub struct SupermacroExpansion {
     pub call_path: Span,
     /// The module the call was written in.
     pub module: ModuleId,
+    /// How many expansions enclose the call, zero for a top-level one.
+    ///
+    /// The number is syntactic: it is the length of the ancestor chain the
+    /// front end carries while lowering, so it is a property of the program and
+    /// does not change when a memoized expansion is reused.
+    pub depth: u32,
     /// The context the invocation's own tokens carry.
     ///
     /// The report names it by handle so a tool can find the scope set in the

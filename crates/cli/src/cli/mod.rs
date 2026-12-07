@@ -141,6 +141,19 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_enum, default_value = "auto")]
     pub(crate) color: ColorChoice,
 
+    /// Memory the compiler may use for macro expansion, in MiB.
+    ///
+    /// This is the physical cap (`M_phys`), not a language budget. A chain that
+    /// cannot fit alone is `E2335`, and the same program compiles with a higher
+    /// value. Zero is rejected.
+    #[arg(
+        long = "macro-memory",
+        global = true,
+        value_name = "MIB",
+        value_parser = parse_macro_memory
+    )]
+    pub(crate) macro_memory: Option<u64>,
+
     /// Forbid network access while loading registry dependencies.
     #[arg(long, global = true)]
     pub(crate) offline: bool,
@@ -1588,6 +1601,16 @@ pub(crate) struct DoctorArgs {
 }
 
 /// The clap command tree used by the parser and the completion engine.
+/// Parses a positive MiB count for `--macro-memory`.
+fn parse_macro_memory(value: &str) -> Result<u64, String> {
+    match value.parse::<u64>() {
+        Ok(mib) if mib > 0 => Ok(mib),
+        _ => Err(format!(
+            "expected a positive number of MiB, but found `{value}`"
+        )),
+    }
+}
+
 pub(crate) fn command() -> clap::Command {
     <Cli as clap::CommandFactory>::command()
 }

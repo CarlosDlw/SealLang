@@ -18,6 +18,8 @@
 //!   declaration produces.
 //! - [`budget`] is what one invocation chain may spend, shared by nested calls
 //!   instead of granted per level.
+//! - [`chain`] is the chain's identity, its open frames, and the two limits a
+//!   stack owns: depth and the number of invocations.
 //!
 //! Values that cross are integers, booleans, text, and handles. No Rust type, no
 //! address, and no borrow reaches a macro, which is what makes the boundary
@@ -39,6 +41,7 @@
 pub mod budget;
 mod builder;
 pub mod capability;
+pub mod chain;
 mod cursor;
 pub mod def;
 pub mod diagnostic;
@@ -60,6 +63,7 @@ use seal_span::Span;
 
 pub use budget::{BudgetExhausted, BudgetHandle, BudgetKind, BudgetLimits, ChainBudget, Charge};
 pub use capability::{Capability, Grants};
+pub use chain::{ChainEnter, ChainEnterError, ChainFrame, ChainHandle, ChainId, ChainPath};
 pub use def::{Form, MacroDef, MacroDefId, MacroTable, Mode, Position};
 pub use diagnostic::{Applicability, DiagnosticState, Severity};
 pub use error::HostError;

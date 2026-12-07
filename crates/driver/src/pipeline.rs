@@ -163,6 +163,7 @@ pub(crate) fn run(args: &RunArgs) -> Result<ExitCode, String> {
         inputs: vec![args.input.clone()],
         target: args.target.clone(),
         diagnostics: args.diagnostics.clone(),
+        resources: args.resources.clone(),
         plan: false,
         plan_file: None,
         expose: Vec::new(),

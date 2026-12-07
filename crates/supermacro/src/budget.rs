@@ -7,6 +7,12 @@
 //! machine. One [`ChainBudget`] is therefore created where a chain starts and
 //! passed down by reference.
 //!
+//! The counters here are the ones a run spends: steps, emitted tokens, dispatched
+//! host calls, and the logical heap the chain holds. Depth and the number of
+//! invocations belong to [`crate::chain`], because the frame stack is what answers
+//! them. Both halves receive the same [`BudgetLimits`] value when the chain is
+//! created, and neither half can be retuned afterwards.
+//!
 //! Steps come from the shared core's [`StepCounter`] — the same counter
 //! constant evaluation uses — so both engines charge by the same rule even
 //! though they loop over different units. The remaining counters are written
@@ -51,10 +57,10 @@ impl BudgetKind {
 
 /// The bounds of one chain.
 ///
-/// The values are the design's: a million emitted tokens, a chain of 128
-/// invocations, and ten million steps, which is the same step limit constant
-/// evaluation uses. A caller that needs different bounds builds them, because a
-/// budget is a value and never a global.
+/// The values are the design's: a million emitted tokens, 4 096 invocations, a
+/// chain of 128 open invocations, a 256 MiB heap, and ten million steps, which
+/// is the same step limit constant evaluation uses. A caller that needs
+/// different bounds builds them, because a budget is a value and never a global.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BudgetLimits {
     /// Maximum number of executed steps.
@@ -63,7 +69,7 @@ pub struct BudgetLimits {
     pub emitted_tokens: u64,
     /// Maximum number of host operations dispatched.
     pub host_calls: u64,
-    /// Maximum number of bytes the chain makes the compiler hold.
+    /// Maximum number of live heap bytes the chain may hold at its peak.
     pub heap_bytes: u64,
     /// Maximum number of open invocations.
     pub depth: u32,
@@ -76,6 +82,10 @@ impl BudgetLimits {
     pub const DEFAULT_STEPS: u64 = 10_000_000;
 
     /// The ceiling a chain's heap budget may be raised to.
+    ///
+    /// The invoking package may lower a declaration's heap; nothing can raise it
+    /// above this value. The VM's arena takes the chain's value directly, so this
+    /// constant is the one owner of the ceiling (`D5`).
     pub const CEILING_HEAP_BYTES: u64 = 1024 * 1024 * 1024;
 
     /// The ceiling a chain's step budget may be raised to.
@@ -94,11 +104,15 @@ impl BudgetLimits {
     /// The expansion depth of one chain.
     pub const DEFAULT_DEPTH: u32 = 128;
 
-    /// The default number of bytes one chain may make the compiler hold.
-    pub const DEFAULT_HEAP: u64 = 64 * 1024 * 1024;
+    /// The default number of live heap bytes one chain may hold at its peak.
+    ///
+    /// This is the declaration's default too: a macro that does not write a
+    /// budget receives exactly this much, so the builder default and the language
+    /// default cannot drift apart.
+    pub const DEFAULT_HEAP: u64 = 256 * 1024 * 1024;
 
     /// The number of invocations one chain may run.
-    pub const DEFAULT_EXPANSIONS: u32 = 10_000;
+    pub const DEFAULT_EXPANSIONS: u32 = 4_096;
 }
 
 impl Default for BudgetLimits {
@@ -121,6 +135,12 @@ pub struct BudgetExhausted {
     pub kind: BudgetKind,
     /// The bound it ran out of.
     pub limit: u64,
+    /// What the chain had reached when the charge was refused.
+    ///
+    /// A diagnostic names both numbers: the limit tells the author which knob
+    /// binds, and the observed value tells them how far the run went. For a
+    /// heap refusal this is the peak, which is the number the budget tracks.
+    pub observed: u64,
 }
 
 /// A cost another invocation already paid, replayed on a cache hit.
@@ -129,7 +149,8 @@ pub struct BudgetExhausted {
 /// had: the counters a caller observes must not depend on whether the query
 /// database had the value. The invocation that observes the hit is entered once
 /// by the caller, so `expansions` is the number of *nested* invocations the
-/// recorded run entered.
+/// recorded run entered; the caller charges it to the chain separately from the
+/// step, token, and host-call counters here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Charge {
     /// Steps the recorded run executed.
@@ -149,45 +170,26 @@ pub struct ChainBudget {
     steps: StepCounter,
     emitted_tokens: u64,
     host_calls: u64,
-    heap_bytes: u64,
-    depth: u32,
-    expansions: u32,
+    /// The high-water mark of live heap bytes, never a sum of allocations.
+    heap_peak: u64,
     refused: Option<BudgetKind>,
 }
 
 impl ChainBudget {
     /// Creates a budget with `limits` and nothing spent.
+    ///
+    /// This is the only way to set the limits. A chain's allowance is decided by
+    /// the declaration that opens it, and a nested invocation cannot raise or
+    /// lower it.
     pub fn new(limits: BudgetLimits) -> Self {
         Self {
             limits,
             steps: StepCounter::new(limits.steps),
             emitted_tokens: 0,
             host_calls: 0,
-            heap_bytes: 0,
-            depth: 0,
-            expansions: 0,
+            heap_peak: 0,
             refused: None,
         }
-    }
-
-    /// Replaces the bounds before the chain has charged any work.
-    ///
-    /// The declaration that opens a chain sets its allowance; once a step or an
-    /// expansion is charged, changing the limits would make the counters
-    /// ambiguous, so the call is refused.
-    pub fn retune(&mut self, limits: BudgetLimits) -> bool {
-        if self.steps_used() != 0
-            || self.tokens_emitted() != 0
-            || self.host_calls() != 0
-            || self.heap_charged() != 0
-            || self.expansions() != 0
-        {
-            return false;
-        }
-        self.limits = limits;
-        self.steps = StepCounter::new(limits.steps);
-        self.refused = None;
-        true
     }
 
     /// Returns the bounds this budget enforces.
@@ -243,7 +245,9 @@ impl ChainBudget {
     ///
     /// The charges land in the same order a run produces them, and a refusal
     /// names the resource that ran out first. The step count is charged in bulk
-    /// because replaying a million steps must not cost a million calls.
+    /// because replaying a million steps must not cost a million calls. Nested
+    /// invocations are charged to [`crate::ChainHandle::charge_expansions`],
+    /// which is the stack that owns the count.
     pub fn charge_record(&mut self, charge: Charge) -> Result<(), BudgetExhausted> {
         if let Some(refused) = self.already_refused(BudgetKind::Steps) {
             return Err(refused);
@@ -256,52 +260,25 @@ impl ChainBudget {
         if self.host_calls > self.limits.host_calls {
             return Err(self.refuse(BudgetKind::HostCalls));
         }
-        self.expansions = self.expansions.saturating_add(charge.expansions);
-        if self.expansions > self.limits.expansions {
-            return Err(self.refuse(BudgetKind::Expansions));
-        }
         Ok(())
     }
 
-    /// Charges `bytes` of heap the chain keeps alive.
+    /// Observes `live` bytes of heap the chain currently holds.
     ///
-    /// The charge is cumulative rather than peak: a macro that allocates a
-    /// hundred streams of a megabyte each has spent a hundred megabytes of the
-    /// compiler's memory even if it dropped every one of them.
-    pub fn charge_heap(&mut self, bytes: u64) -> Result<(), BudgetExhausted> {
+    /// The charge is a peak, not a sum: a macro that allocates a hundred
+    /// megabytes, releases them, and allocates ten more holds ten, not a hundred
+    /// and ten. The caller reports the live set after each run (the arena's peak
+    /// plus the tokens the chain retains), and this method keeps the high-water
+    /// mark and checks it against the chain's allowance.
+    pub fn observe_heap(&mut self, live: u64) -> Result<(), BudgetExhausted> {
         if let Some(refused) = self.already_refused(BudgetKind::HeapBytes) {
             return Err(refused);
         }
-        self.heap_bytes = self.heap_bytes.saturating_add(bytes);
-        if self.heap_bytes > self.limits.heap_bytes {
+        self.heap_peak = self.heap_peak.max(live);
+        if self.heap_peak > self.limits.heap_bytes {
             return Err(self.refuse(BudgetKind::HeapBytes));
         }
         Ok(())
-    }
-
-    /// Opens one invocation, charging it against depth and expansions.
-    ///
-    /// The two counters are separate because they answer different questions:
-    /// depth bounds the stack a nested chain may build, expansions bound the
-    /// total work a wide chain may do.
-    pub fn enter(&mut self) -> Result<(), BudgetExhausted> {
-        if let Some(refused) = self.already_refused(BudgetKind::Depth) {
-            return Err(refused);
-        }
-        if self.depth >= self.limits.depth {
-            return Err(self.refuse(BudgetKind::Depth));
-        }
-        if self.expansions >= self.limits.expansions {
-            return Err(self.refuse(BudgetKind::Expansions));
-        }
-        self.depth += 1;
-        self.expansions = self.expansions.saturating_add(1);
-        Ok(())
-    }
-
-    /// Closes the invocation [`ChainBudget::enter`] opened.
-    pub fn leave(&mut self) {
-        self.depth = self.depth.saturating_sub(1);
     }
 
     /// Returns how many steps the chain has spent.
@@ -319,19 +296,9 @@ impl ChainBudget {
         self.host_calls
     }
 
-    /// Returns how many bytes the chain has charged.
-    pub const fn heap_charged(&self) -> u64 {
-        self.heap_bytes
-    }
-
-    /// Returns how many invocations are open.
-    pub const fn depth(&self) -> u32 {
-        self.depth
-    }
-
-    /// Returns how many invocations the chain has run.
-    pub const fn expansions(&self) -> u32 {
-        self.expansions
+    /// Returns the chain's heap high-water mark.
+    pub const fn heap_peak(&self) -> u64 {
+        self.heap_peak
     }
 
     /// Returns the refusal a charge of `kind` must answer with, if any.
@@ -347,7 +314,7 @@ impl ChainBudget {
             BudgetKind::Steps => self.steps.is_exhausted(),
             BudgetKind::EmittedTokens => self.emitted_tokens > self.limits.emitted_tokens,
             BudgetKind::HostCalls => self.host_calls > self.limits.host_calls,
-            BudgetKind::HeapBytes => self.heap_bytes > self.limits.heap_bytes,
+            BudgetKind::HeapBytes => self.heap_peak > self.limits.heap_bytes,
             BudgetKind::Depth | BudgetKind::Expansions => false,
         };
         exceeded.then(|| self.exhausted_error(kind))
@@ -372,7 +339,18 @@ impl ChainBudget {
             BudgetKind::Depth => u64::from(self.limits.depth),
             BudgetKind::Expansions => u64::from(self.limits.expansions),
         };
-        BudgetExhausted { kind, limit }
+        let observed = match kind {
+            BudgetKind::Steps => self.steps.used(),
+            BudgetKind::EmittedTokens => self.emitted_tokens,
+            BudgetKind::HostCalls => self.host_calls,
+            BudgetKind::HeapBytes => self.heap_peak,
+            BudgetKind::Depth | BudgetKind::Expansions => 0,
+        };
+        BudgetExhausted {
+            kind,
+            limit,
+            observed,
+        }
     }
 }
 
@@ -405,11 +383,6 @@ impl BudgetHandle {
         spend(&mut self.0.borrow_mut())
     }
 
-    /// See [`ChainBudget::retune`].
-    pub fn retune(&self, limits: BudgetLimits) -> bool {
-        self.with_mut(|budget| budget.retune(limits))
-    }
-
     /// See [`ChainBudget::limits`].
     pub fn limits(&self) -> BudgetLimits {
         self.with(ChainBudget::limits)
@@ -440,19 +413,9 @@ impl BudgetHandle {
         self.with_mut(|budget| budget.charge_record(charge))
     }
 
-    /// See [`ChainBudget::charge_heap`].
-    pub fn charge_heap(&self, bytes: u64) -> Result<(), BudgetExhausted> {
-        self.with_mut(|budget| budget.charge_heap(bytes))
-    }
-
-    /// See [`ChainBudget::enter`].
-    pub fn enter(&self) -> Result<(), BudgetExhausted> {
-        self.with_mut(ChainBudget::enter)
-    }
-
-    /// See [`ChainBudget::leave`].
-    pub fn leave(&self) {
-        self.with_mut(ChainBudget::leave)
+    /// See [`ChainBudget::observe_heap`].
+    pub fn observe_heap(&self, live: u64) -> Result<(), BudgetExhausted> {
+        self.with_mut(|budget| budget.observe_heap(live))
     }
 
     /// See [`ChainBudget::steps_used`].
@@ -470,18 +433,8 @@ impl BudgetHandle {
         self.with(ChainBudget::host_calls)
     }
 
-    /// See [`ChainBudget::heap_charged`].
-    pub fn heap_charged(&self) -> u64 {
-        self.with(ChainBudget::heap_charged)
-    }
-
-    /// See [`ChainBudget::depth`].
-    pub fn depth(&self) -> u32 {
-        self.with(ChainBudget::depth)
-    }
-
-    /// See [`ChainBudget::expansions`].
-    pub fn expansions(&self) -> u32 {
-        self.with(ChainBudget::expansions)
+    /// See [`ChainBudget::heap_peak`].
+    pub fn heap_peak(&self) -> u64 {
+        self.with(ChainBudget::heap_peak)
     }
 }

@@ -10,8 +10,8 @@ use std::process::{Command, ExitCode};
 
 use serde_json::{Value, json};
 
-use crate::cli::build::{Job, Mode, select_jobs};
-use crate::cli::{ColorChoice, MacrosAction, MacrosArgs, MessageFormat};
+use crate::cli::build::{Job, Mode, compiler_arguments, select_jobs};
+use crate::cli::{MacrosAction, MacrosArgs, MessageFormat};
 use crate::ui;
 
 /// Prints the report for every selected target.
@@ -131,17 +131,7 @@ fn expand(
     if !job.target.is_empty() {
         arguments.push(job.target.clone());
     }
-    if cli.message_format == MessageFormat::Json {
-        arguments.push("--error-format=json".to_owned());
-    }
-    arguments.push(format!(
-        "--color={}",
-        match cli.color {
-            ColorChoice::Auto => "auto",
-            ColorChoice::Always => "always",
-            ColorChoice::Never => "never",
-        }
-    ));
+    arguments.extend(compiler_arguments(cli));
     let output = Command::new(executable)
         .args(&arguments)
         .output()

@@ -6,6 +6,7 @@
 
 mod budget;
 mod builders;
+mod chain;
 mod cursor;
 mod diagnostic;
 mod invoke;

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::Args;
 
 use super::diagnostics::DiagnosticArgs;
+use super::resources::ResourceArgs;
 use super::target::TargetArgs;
 
 /// The source files and the environment they are analyzed under.
@@ -63,4 +64,7 @@ pub(crate) struct CompileArgs {
 
     #[command(flatten)]
     pub(crate) diagnostics: DiagnosticArgs,
+
+    #[command(flatten)]
+    pub(crate) resources: ResourceArgs,
 }

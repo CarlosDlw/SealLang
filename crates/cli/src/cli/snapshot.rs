@@ -7,7 +7,8 @@ use seal_api::ApiSnapshot;
 use seal_plan::BuildMode;
 use seal_project::{PlanOptions, Project};
 
-use crate::cli::{Cli, MessageFormat};
+use crate::cli::Cli;
+use crate::cli::build::compiler_arguments;
 use crate::ui;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -69,17 +70,7 @@ pub(crate) fn generate(
         "-o".to_owned(),
         api_path.display().to_string(),
     ];
-    if cli.message_format == MessageFormat::Json {
-        arguments.push("--error-format=json".to_owned());
-    }
-    arguments.push(format!(
-        "--color={}",
-        match cli.color {
-            crate::cli::ColorChoice::Auto => "auto",
-            crate::cli::ColorChoice::Always => "always",
-            crate::cli::ColorChoice::Never => "never",
-        }
-    ));
+    arguments.extend(compiler_arguments(cli));
     let status = seal_driver::run_from(arguments);
     let result = if status == ExitCode::SUCCESS {
         ApiSnapshot::read(&api_path).map_err(|error| ui::error(error.code(), error.message()))

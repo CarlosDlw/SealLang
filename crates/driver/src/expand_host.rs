@@ -24,8 +24,8 @@ use seal_lexer::Token;
 use seal_session::Session;
 use seal_span::Span;
 use seal_supermacro::{
-    DiagnosticState, Engine, ExpandFailure, ExpansionRun, Expansions, Form, MacroFacts, Mode,
-    ResolveOutcome, Severity,
+    ChainEnterError, DiagnosticState, Engine, ExpandFailure, ExpansionRun, Expansions, Form,
+    MacroFacts, Mode, ResolveOutcome, Severity,
 };
 use seal_symbol::SyntaxContextId;
 
@@ -162,14 +162,40 @@ impl<'a> ExpansionHost<'a> {
             .resolve(self.hir.definitions().name(definition))
             .to_owned();
         let arguments_fingerprint = expansion::tokens_fingerprint(arguments);
-        self.runtime
-            .enter(definition, arguments_fingerprint, &name)
-            .map_err(ExpandFailure::Cycle)?;
+        let _frame = match self
+            .runtime
+            .enter_frame(definition, arguments_fingerprint, &name)
+        {
+            Ok(frame) => frame,
+            Err(ChainEnterError::Cycle(path)) => {
+                let message = crate::expansion_runtime::cycle_message(&path);
+                crate::expansion::error(
+                    self.session.diag(),
+                    self.call_span,
+                    seal_error_codes::E2315,
+                    message.clone(),
+                )
+                .help("make the recursive call consume part of its input, so each expansion is smaller")
+                .emit();
+                return Err(ExpandFailure::Cycle(message));
+            }
+            Err(ChainEnterError::Budget(exhausted)) => {
+                crate::expansion::report_budget(
+                    self.session.diag(),
+                    self.call_span,
+                    &name,
+                    &exhausted,
+                    Some(&self.runtime.chain().path()),
+                );
+                return Err(ExpandFailure::Limit(format!(
+                    "the chain has no room for `{name}`"
+                )));
+            }
+        };
         let expanded =
             self.pass
                 .borrow_mut()
                 .expand_declarative(definition, arguments, self.call_span);
-        self.runtime.leave();
         let tokens = expanded.map_err(|error| ExpandFailure::Limit(error.message))?;
         Ok(ExpansionRun {
             tokens,
@@ -254,23 +280,41 @@ impl Expansions for ExpansionHost<'_> {
             return Err(ExpandFailure::Denied(message));
         }
         let arguments_fingerprint = expansion::tokens_fingerprint(arguments);
-        if let Err(message) = self
-            .runtime
-            .enter(definition, arguments_fingerprint, &macro_def.name)
-        {
-            crate::expansion::error(
-                self.session.diag(),
-                self.call_span,
-                seal_error_codes::E2315,
-                message.clone(),
-            )
-            .help("make the recursive call consume part of its input, so each expansion is smaller")
-            .emit();
-            return Err(ExpandFailure::Cycle(message));
-        }
-        let produced = self.run(macro_def, definition, arguments, attachment);
-        self.runtime.leave();
-        produced
+        let budget = self.runtime.budget();
+        let spent = expansion::cost(budget, self.runtime.chain());
+        let _frame = match self.runtime.enter_frame(
+            definition,
+            arguments_fingerprint,
+            &macro_def.name,
+        ) {
+            Ok(frame) => frame,
+            Err(ChainEnterError::Cycle(path)) => {
+                let message = crate::expansion_runtime::cycle_message(&path);
+                crate::expansion::error(
+                    self.session.diag(),
+                    self.call_span,
+                    seal_error_codes::E2315,
+                    message.clone(),
+                )
+                .help("make the recursive call consume part of its input, so each expansion is smaller")
+                .emit();
+                return Err(ExpandFailure::Cycle(message));
+            }
+            Err(ChainEnterError::Budget(exhausted)) => {
+                crate::expansion::report_budget(
+                    self.session.diag(),
+                    self.call_span,
+                    &macro_def.name,
+                    &exhausted,
+                    Some(&self.runtime.chain().path()),
+                );
+                return Err(ExpandFailure::Limit(format!(
+                    "the chain has no room for `{}`",
+                    macro_def.name
+                )));
+            }
+        };
+        self.run(macro_def, definition, arguments, attachment, spent)
     }
 }
 
@@ -281,36 +325,9 @@ impl ExpansionHost<'_> {
         definition: DefId,
         arguments: &[Token],
         attachment: Option<&[Token]>,
+        spent: seal_hir::ExpansionCost,
     ) -> Result<ExpansionRun, ExpandFailure> {
         let budget = self.runtime.budget();
-        // The nested run enters the chain itself, so the limit is checked here
-        // against the depth it would reach: a run that cannot start must be the
-        // caller's limit failure, not a callee that "reported errors".
-        if let Err(exhausted) = budget.enter() {
-            expansion::report_budget(self.session.diag(), self.call_span, macro_def, &exhausted);
-            budget.leave();
-            return Err(ExpandFailure::Limit(format!(
-                "the chain has no room left for `{}`",
-                macro_def.name
-            )));
-        }
-        let would_exceed = budget.depth() >= budget.limits().depth;
-        budget.leave();
-        if would_exceed {
-            let message = format!(
-                "the chain cannot run `{}` inside its remaining depth",
-                macro_def.name
-            );
-            expansion::error(
-                self.session.diag(),
-                self.call_span,
-                seal_error_codes::E2326,
-                "the expansion chain reached its limit",
-            )
-            .note(&message)
-            .emit();
-            return Err(ExpandFailure::Limit(message));
-        }
         let Some(ctx) = self.pass.borrow_mut().fresh_expansion_context(definition) else {
             return Err(ExpandFailure::NotFound);
         };
@@ -410,6 +427,7 @@ impl ExpansionHost<'_> {
                     definition: macro_def,
                     rebuilt: Some(&rebuilt),
                     runtime: Some(runtime),
+                    spent,
                 },
                 request,
                 budget,

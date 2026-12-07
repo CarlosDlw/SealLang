@@ -48,6 +48,13 @@ fn hash_lint_names(names: &[String], hasher: &mut StableHasher) {
     }
 }
 
+/// The macro memory a compiler may use when no flag lowers it.
+///
+/// Four GiB is the process-wide physical cap (`M_phys`): a chain's declared heap
+/// is a language budget, and this is the machine-side admission limit used when
+/// a build lowers it deliberately.
+pub const DEFAULT_MACRO_MEMORY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 /// How diagnostics are written.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum ErrorFormat {
@@ -96,6 +103,14 @@ pub struct Options {
     pub color: ColorChoice,
     /// Collect phase timings. Untracked: measurement only.
     pub time_passes: bool,
+    /// Memory the compiler may use for macro expansion, in bytes.
+    ///
+    /// This is the physical admission cap (`M_phys`), not a language budget: a
+    /// chain that cannot fit alone is `E2335`, a tool guard. Untracked, because
+    /// the same program must produce the same artifacts on every machine; the
+    /// value can change a diagnostic but cannot change a compiled artifact or a
+    /// cache key.
+    pub macro_memory_bytes: u64,
 }
 
 impl Default for Options {
@@ -116,6 +131,7 @@ impl Default for Options {
             error_format: ErrorFormat::default(),
             color: ColorChoice::default(),
             time_passes: false,
+            macro_memory_bytes: DEFAULT_MACRO_MEMORY_BYTES,
         }
     }
 }
@@ -201,6 +217,7 @@ mod tests {
         presentation.color = ColorChoice::Never;
         presentation.error_format = ErrorFormat::Json;
         presentation.time_passes = true;
+        presentation.macro_memory_bytes = 64 * 1024 * 1024;
         assert_eq!(
             base.tracked_fingerprint(),
             presentation.tracked_fingerprint()

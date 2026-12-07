@@ -775,10 +775,7 @@ pub(crate) fn run_plan(
     if matches!(mode, Mode::Build | Mode::Run | Mode::Test | Mode::Bench) {
         arguments.push(format!("--emit={emit}"));
     }
-    if cli.message_format == MessageFormat::Json {
-        arguments.push("--error-format=json".to_owned());
-    }
-    arguments.push(format!("--color={}", color_name(cli.color)));
+    arguments.extend(compiler_arguments(cli));
     for argument in link_args {
         arguments.push("--link-arg".to_owned());
         arguments.push(argument.clone());
@@ -796,6 +793,23 @@ pub(crate) fn run_plan(
     plan.output
         .clone()
         .ok_or_else(|| ui::error("E8010", "the compiler succeeded without an artifact path"))
+}
+
+/// Returns the compiler arguments every invocation forwards.
+///
+/// Diagnostic presentation and the physical macro memory are properties of the
+/// tool invocation, so every path that runs `sealc` in-process passes them the
+/// same way.
+pub(crate) fn compiler_arguments(cli: &Cli) -> Vec<String> {
+    let mut arguments = Vec::new();
+    if cli.message_format == MessageFormat::Json {
+        arguments.push("--error-format=json".to_owned());
+    }
+    arguments.push(format!("--color={}", color_name(cli.color)));
+    if let Some(mib) = cli.macro_memory {
+        arguments.push(format!("--macro-memory={mib}"));
+    }
+    arguments
 }
 
 fn color_name(color: crate::cli::ColorChoice) -> &'static str {

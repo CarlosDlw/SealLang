@@ -118,6 +118,34 @@ grow!();
 }
 
 #[test]
+fn sixty_four_item_rounds_are_allowed() {
+    // Each round appends one `_` to the arguments and stops at the sixty-third,
+    // so the whole chain settles on the sixty-fourth round: the last round the
+    // limit allows.
+    let body = r#"
+@supermacro
+func grow(input: Invocation) -> Outcome<Items> {
+    let old = input.tokens().handle();
+    let args = token_group(token_concat(token_lex("_"), token_slice(old, 0, token_len(old))));
+    let mut stream = token_empty();
+    if token_len(old) < 63 {
+        stream = token_concat(token_lex("grow!"), args);
+    }
+    Outcome::Ok(Expansion { stream: stream })
+}
+
+grow!();
+"#;
+    let file = SourceFile::new("item-rounds-allowed", &bang(body));
+    let document = expand_json(&file);
+    assert_eq!(
+        document.matches("\"kind\": \"supermacro\"").count(),
+        64,
+        "sixty-four rounds settle without E2226: {document}"
+    );
+}
+
+#[test]
 fn item_order_is_stable_across_rounds() {
     let body = r#"
 macro decl -> item { ($name:ident) => { func $name() -> u64 { 1 } } }

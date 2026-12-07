@@ -6,6 +6,7 @@
 #![warn(missing_docs)]
 
 mod actions;
+mod admission;
 mod api;
 mod attribute_source;
 mod body_cache;

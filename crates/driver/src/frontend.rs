@@ -566,6 +566,195 @@ mod tests {
         );
     }
 
+    /// One emitted diagnostic, as a test observes it.
+    #[derive(Clone, Debug)]
+    struct Finding {
+        code: String,
+        message: String,
+        notes: Vec<String>,
+    }
+
+    /// An emitter that keeps the code, message, and notes of every diagnostic.
+    #[derive(Clone, Default)]
+    struct Findings(Arc<std::sync::Mutex<Vec<Finding>>>);
+
+    impl seal_diagnostics::Emitter for Findings {
+        fn emit(
+            &mut self,
+            diagnostic: &seal_diagnostics::Diagnostic,
+            _: &seal_span::SourceMap,
+        ) -> std::io::Result<()> {
+            self.0
+                .lock()
+                .expect("the finding list is not poisoned")
+                .push(Finding {
+                    code: diagnostic
+                        .code()
+                        .map_or_else(String::new, |code| code.as_str().to_owned()),
+                    message: diagnostic.message().to_owned(),
+                    notes: diagnostic.notes().to_vec(),
+                });
+            Ok(())
+        }
+    }
+
+    impl Findings {
+        fn all(&self) -> Vec<Finding> {
+            self.0
+                .lock()
+                .expect("the finding list is not poisoned")
+                .clone()
+        }
+
+        fn of(&self, code: &str) -> Vec<Finding> {
+            self.all()
+                .into_iter()
+                .filter(|finding| finding.code == code)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_physical_cap_below_the_declaration_is_e2335() {
+        let findings = Findings::default();
+        let session = Session::with_emitter(
+            Options {
+                macro_memory_bytes: 1024 * 1024,
+                ..Options::default()
+            },
+            Some(Box::new(findings.clone())),
+        )
+        .expect("session");
+        // The declaration asks for the 256 MiB default, which cannot fit under a
+        // one-MiB cap: the guard fires before the macro runs.
+        let _ = lower_one(&session, SUPERMACRO_FIXTURE, 1);
+        let refusals = findings.of("E2335");
+        assert_eq!(refusals.len(), 1, "one diagnostic for the one chain");
+        assert!(
+            refusals[0].message.contains("compiler may use 1048576"),
+            "the message names the cap: {}",
+            refusals[0].message
+        );
+        assert!(
+            refusals[0]
+                .notes
+                .iter()
+                .any(|note| note.contains("--macro-memory")),
+            "the note is the tool guard and names the flag: {:?}",
+            refusals[0].notes
+        );
+    }
+
+    #[test]
+    fn a_chain_that_fits_is_not_refused() {
+        let findings = Findings::default();
+        let session = Session::with_emitter(Options::default(), Some(Box::new(findings.clone())))
+            .expect("session");
+        let lowered = lower_one(&session, SUPERMACRO_FIXTURE, 1).expect("hir");
+        assert!(findings.of("E2335").is_empty());
+        assert_eq!(
+            lowered
+                .hir
+                .lock()
+                .expect("hir")
+                .supermacro_expansions()
+                .len(),
+            1,
+            "the invocation ran"
+        );
+    }
+
+    #[test]
+    fn a_depth_refusal_names_the_limit_and_stops_before_the_work() {
+        let findings = Findings::default();
+        let session = Session::with_emitter(Options::default(), Some(Box::new(findings.clone())))
+            .expect("session");
+        let limits = BudgetLimits {
+            depth: 0,
+            ..BudgetLimits::default()
+        };
+        let _ = with_budget_limits(limits, || lower_one(&session, SUPERMACRO_FIXTURE, 1));
+        let refusals = findings.of("E2326");
+        assert_eq!(refusals.len(), 1, "one diagnostic per chain");
+        assert!(
+            refusals[0].message.contains("expansion depth limit of 0"),
+            "the message names the bound and the value: {}",
+            refusals[0].message
+        );
+        assert_eq!(
+            session
+                .queries()
+                .stats()
+                .by_kind
+                .get(&QueryKind::MacroExpansion)
+                .map_or(0, |stats| stats.misses),
+            0,
+            "a frame that cannot open runs nothing"
+        );
+    }
+
+    #[test]
+    fn an_expansion_refusal_names_the_count_and_stops_before_the_work() {
+        let findings = Findings::default();
+        let session = Session::with_emitter(Options::default(), Some(Box::new(findings.clone())))
+            .expect("session");
+        let limits = BudgetLimits {
+            expansions: 0,
+            ..BudgetLimits::default()
+        };
+        let _ = with_budget_limits(limits, || lower_one(&session, SUPERMACRO_FIXTURE, 1));
+        let refusals = findings.of("E2326");
+        assert_eq!(refusals.len(), 1);
+        assert!(
+            refusals[0].message.contains("expansions limit of 0"),
+            "the message names the bound and the value: {}",
+            refusals[0].message
+        );
+        assert_eq!(
+            session
+                .queries()
+                .stats()
+                .by_kind
+                .get(&QueryKind::MacroExpansion)
+                .map_or(0, |stats| stats.misses),
+            0,
+            "the invocation is refused before its query starts"
+        );
+    }
+
+    #[test]
+    fn two_top_level_calls_open_two_chains() {
+        let findings = Findings::default();
+        let session = Session::with_emitter(Options::default(), Some(Box::new(findings.clone())))
+            .expect("session");
+        let source = SUPERMACRO_FIXTURE.replace(
+            "func main() -> i32 { count!(1) as i32 }",
+            "func main() -> i32 { (count!(1) + count!(2)) as i32 }",
+        );
+        // One invocation per chain: if the budget belonged to the package, the
+        // second call would be refused instead of opening its own chain.
+        let limits = BudgetLimits {
+            expansions: 1,
+            ..BudgetLimits::default()
+        };
+        let lowered = with_budget_limits(limits, || lower_one(&session, &source, 1)).expect("hir");
+        assert!(
+            findings.of("E2326").is_empty(),
+            "each top-level call has its own allowance: {:?}",
+            findings.of("E2326")
+        );
+        assert_eq!(
+            lowered
+                .hir
+                .lock()
+                .expect("hir")
+                .supermacro_expansions()
+                .len(),
+            2,
+            "two calls, two records"
+        );
+    }
+
     /// Two definitions and one call to each, so an edit can be observed to
     /// reach only the callers of the definition it touched.
     const TWO_DEFINITIONS: &str = "\

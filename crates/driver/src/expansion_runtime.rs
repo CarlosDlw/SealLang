@@ -1,8 +1,8 @@
 //! The state one expansion chain shares with the runs inside it.
 //!
 //! A macro body can ask the compiler to expand another macro. The nested run is
-//! not a new build: it is the same chain, so it charges the same budget, counts
-//! against the same depth, and joins the same cycle stack. This module owns that
+//! not a new build: it is the same chain, so it charges the same budget, opens a
+//! frame on the same stack, and joins the same cycle check. This module owns that
 //! shared state, and keeps the table of definitions the chain can reach.
 //!
 //! The table is shared by pointer, not copied: compiling a definition while a
@@ -14,43 +14,43 @@ use std::rc::Rc;
 
 use seal_def::DefId;
 use seal_hash::Fingerprint;
-use seal_supermacro::{BudgetHandle, MacroDef, MacroDefId, MacroTable};
+use seal_supermacro::{
+    BudgetHandle, ChainEnter, ChainEnterError, ChainHandle, ChainPath, MacroDef, MacroDefId,
+    MacroTable,
+};
 
-/// The definitions and the stack one chain shares.
+/// The definitions and the chain one top-level invocation shares.
 pub(crate) struct Runtime {
     table: Rc<MacroTable>,
     budget: BudgetHandle,
+    chain: ChainHandle,
     /// The definitions a resolution handed out, in reference order.
     ///
     /// A reference is an index into this list, so a body can pass it back
     /// without the driver exposing a definition id, and a reference from another
     /// invocation names nothing here.
     references: RefCell<Vec<DefId>>,
-    /// The frames currently running, outermost first.
-    stack: RefCell<Vec<Frame>>,
-}
-
-/// One running invocation.
-struct Frame {
-    definition: DefId,
-    arguments: Fingerprint,
-    name: String,
 }
 
 impl Runtime {
     /// Creates the runtime for one chain.
-    pub(crate) fn new(table: Rc<MacroTable>, budget: BudgetHandle) -> Rc<Self> {
+    pub(crate) fn new(table: Rc<MacroTable>, budget: BudgetHandle, chain: ChainHandle) -> Rc<Self> {
         Rc::new(Self {
             table,
             budget,
+            chain,
             references: RefCell::new(Vec::new()),
-            stack: RefCell::new(Vec::new()),
         })
     }
 
     /// Returns the chain's budget.
     pub(crate) fn budget(&self) -> &BudgetHandle {
         &self.budget
+    }
+
+    /// Returns the chain the runs share.
+    pub(crate) fn chain(&self) -> &ChainHandle {
+        &self.chain
     }
 
     /// Records a resolved definition and returns its reference.
@@ -78,71 +78,28 @@ impl Runtime {
         self.table.get(id)
     }
 
-    /// Enters one frame, refusing a re-entry with the same input.
+    /// Opens one frame and returns the guard that closes it.
     ///
-    /// The cycle is the pair, not the definition: a macro that expands its own
-    /// name with smaller input is a normal recursion and terminates; the same
+    /// The cycle check is the pair, not the definition: a macro that expands its
+    /// own name with smaller input is normal recursion and terminates; the same
     /// definition with the same tokens would never terminate, so it is refused
-    /// before it runs.
-    pub(crate) fn enter(
+    /// before it runs. The chain refuses a cycle or a limit before pushing the
+    /// frame, and the guard is the only writer that pops it.
+    pub(crate) fn enter_frame(
         &self,
         definition: DefId,
         arguments: Fingerprint,
         name: &str,
-    ) -> Result<(), String> {
-        let mut stack = self.stack.borrow_mut();
-        if let Some(position) = stack
-            .iter()
-            .position(|frame| frame.definition == definition && frame.arguments == arguments)
-        {
-            let mut chain: Vec<&str> = stack[position..]
-                .iter()
-                .map(|frame| frame.name.as_str())
-                .collect();
-            chain.push(name);
-            return Err(format!(
-                "the macro `{name}` expands to itself with the same input: {}",
-                chain.join(" -> ")
-            ));
-        }
-        stack.push(Frame {
-            definition,
-            arguments,
-            name: name.to_owned(),
-        });
-        Ok(())
-    }
-
-    /// Leaves the frame [`Runtime::enter`] pushed.
-    pub(crate) fn leave(&self) {
-        self.stack.borrow_mut().pop();
-    }
-
-    /// Enters one frame and returns a guard that leaves it on drop.
-    ///
-    /// The guard is what keeps the stack balanced across the early returns of a
-    /// run: every path out of the invocation, including a refused one, pops the
-    /// frame it pushed.
-    pub(crate) fn enter_frame(
-        self: &Rc<Self>,
-        definition: DefId,
-        arguments: Fingerprint,
-        name: &str,
-    ) -> Result<FrameGuard, String> {
-        self.enter(definition, arguments, name)?;
-        Ok(FrameGuard {
-            runtime: Rc::clone(self),
-        })
+    ) -> Result<ChainEnter, ChainEnterError> {
+        self.chain.enter(definition, name, arguments)
     }
 }
 
-/// A frame that leaves the stack when it is dropped.
-pub(crate) struct FrameGuard {
-    runtime: Rc<Runtime>,
-}
-
-impl Drop for FrameGuard {
-    fn drop(&mut self) {
-        self.runtime.leave();
-    }
+/// Renders the cycle message both expansion paths report as `E2315`.
+pub(crate) fn cycle_message(path: &ChainPath) -> String {
+    let name = path
+        .frames()
+        .last()
+        .map_or("the macro", |frame| frame.name.as_str());
+    format!("the macro `{name}` expands to itself with the same input: {path}")
 }

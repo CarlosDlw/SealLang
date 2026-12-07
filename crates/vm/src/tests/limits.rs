@@ -17,6 +17,17 @@ const LOOP: &str = "func count(n: i32) -> i32 { \
      }";
 
 #[test]
+fn the_language_budget_is_not_clamped() {
+    // The VM used to clamp at 256 MiB while the language allowed 1 GiB. The arena
+    // now takes exactly the value the chain granted, so a macro that asked for
+    // the ceiling is not silently refused at a quarter of it.
+    let ceiling = BudgetLimits::CEILING_HEAP_BYTES;
+    assert_eq!(ceiling, 1024 * 1024 * 1024);
+    assert_eq!(Limits::new().with_heap(ceiling).heap_bytes, ceiling);
+    assert!(ceiling > Limits::DEFAULT_HEAP);
+}
+
+#[test]
 fn ten_million_steps_is_e2321() {
     // The language constants are asserted rather than re-run here: exercising ten
     // million real steps is the benchmark's job, and a unit test that depended on

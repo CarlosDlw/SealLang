@@ -8,6 +8,7 @@ use clap::Args;
 use super::diagnostics::DiagnosticArgs;
 use super::link::LinkArgs;
 use super::optimization::OptimizationArgs;
+use super::resources::ResourceArgs;
 use super::target::TargetArgs;
 
 /// Builds a program into a temporary executable and runs it.
@@ -28,6 +29,9 @@ pub(crate) struct RunArgs {
 
     #[command(flatten)]
     pub(crate) diagnostics: DiagnosticArgs,
+
+    #[command(flatten)]
+    pub(crate) resources: ResourceArgs,
 
     #[command(flatten)]
     pub(crate) optimization: OptimizationArgs,

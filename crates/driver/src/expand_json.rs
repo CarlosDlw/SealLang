@@ -146,6 +146,7 @@ fn supermacro_json(session: &Session, hir: &Hir, record: &SupermacroExpansion) -
         "mode": record.mode.name(),
         "position": record.position.name(),
         "module": module,
+        "depth": record.depth,
         "mark": null,
         "trace": null,
         "parent": null,

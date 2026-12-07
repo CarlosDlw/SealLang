@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use seal_plan::BuildMode;
 
-use crate::cli::build::{Job, Mode, plan_options, select_jobs};
-use crate::cli::{ColorChoice, ExpandArgs, MessageFormat};
+use crate::cli::ExpandArgs;
+use crate::cli::build::{Job, Mode, compiler_arguments, plan_options, select_jobs};
 use crate::ui;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -78,17 +78,7 @@ fn expand_job(
     if trace {
         arguments.push("--trace".to_owned());
     }
-    if cli.message_format == MessageFormat::Json {
-        arguments.push("--error-format=json".to_owned());
-    }
-    arguments.push(format!(
-        "--color={}",
-        match cli.color {
-            ColorChoice::Auto => "auto",
-            ColorChoice::Always => "always",
-            ColorChoice::Never => "never",
-        }
-    ));
+    arguments.extend(compiler_arguments(cli));
     let status = seal_driver::run_from(arguments);
     let _ = std::fs::remove_file(&plan_path);
     if status == ExitCode::SUCCESS {

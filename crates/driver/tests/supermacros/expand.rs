@@ -507,7 +507,12 @@ func descend(input: Invocation) -> Outcome<Expr> {
 "#,
         &format!("\npublic func main() -> i32 {{\n  {call} as i32\n}}\n"),
     );
-    rejects("expand-depth", &source, "E2326", "reached its limit");
+    rejects(
+        "expand-depth",
+        &source,
+        "E2326",
+        "expansion depth limit of 128",
+    );
 }
 
 #[test]

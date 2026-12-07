@@ -241,6 +241,30 @@ fn invalid_emit_kinds_are_rejected() {
 }
 
 #[test]
+fn macro_memory_is_a_positive_mib_count() {
+    let error =
+        parse(&["check", "--macro-memory=0", "main.sl"]).expect_err("zero MiB is not a cap");
+    assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    assert!(parse(&["check", "--macro-memory=-1", "main.sl"]).is_err());
+    assert!(parse(&["check", "--macro-memory=64x", "main.sl"]).is_err());
+    let args = check_args(&["check", "--macro-memory=64", "main.sl"]);
+    assert_eq!(args.compile.resources.macro_memory, Some(64));
+    assert_eq!(
+        args.compile.resources.macro_memory_bytes(),
+        Some(64 * 1024 * 1024),
+        "the flag is a MiB count"
+    );
+    assert_eq!(
+        check_args(&["check", "main.sl"])
+            .compile
+            .resources
+            .macro_memory_bytes(),
+        None,
+        "an omitted flag keeps the compiler default"
+    );
+}
+
+#[test]
 fn max_errors_must_be_positive() {
     let error = parse(&["check", "--max-errors=0", "main.sl"]).expect_err("zero is not a limit");
     assert_eq!(error.kind(), ErrorKind::ValueValidation);

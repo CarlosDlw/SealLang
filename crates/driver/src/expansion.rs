@@ -27,6 +27,7 @@
 //! is the same contract. The stream is the integer handle the kernel handed to
 //! the macro.
 
+use std::mem::size_of;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -45,8 +46,8 @@ use seal_session::Session;
 use seal_span::Span;
 use seal_supermacro::Origin as HostOrigin;
 use seal_supermacro::{
-    Applicability, BudgetExhausted, BudgetHandle, BudgetKind, DiagnosticState, Form, HostValue,
-    Kernel, MacroDef, Position, Severity,
+    Applicability, BudgetExhausted, BudgetHandle, BudgetKind, ChainHandle, ChainPath,
+    DiagnosticState, Form, HostValue, Kernel, MacroDef, Position, Severity,
 };
 use seal_vm::{Limits, Vm};
 
@@ -64,6 +65,11 @@ pub(crate) struct Invocation<'a> {
     /// macro. `None` is a run without programmatic expansion: the kernel's
     /// expansion operations refuse instead of resolving nothing.
     pub(crate) runtime: Option<Rc<crate::expansion_runtime::Runtime>>,
+    /// What the chain had spent before this invocation's frame was entered.
+    ///
+    /// The difference between this snapshot and the chain afterwards is the
+    /// record's cost, the invocation itself included.
+    pub(crate) spent: ExpansionCost,
 }
 
 /// The local index the invocation's tokens are bound to.
@@ -93,8 +99,9 @@ pub(crate) fn run(
         definition,
         rebuilt,
         runtime,
+        spent,
     } = invocation;
-    let spent = cost(budget);
+    let chain = runtime.as_ref().map(|runtime| runtime.chain());
     let errors_before = dcx.error_count();
     let policy = crate::macro_policy::MacroPolicy::for_call(
         session,
@@ -103,13 +110,10 @@ pub(crate) fn run(
         request.call_span,
         request.owner,
     );
+    // The allowance was fixed when the chain was created; this is the same value
+    // every nested run of the chain observes.
     let limits = policy.limits_for(&definition.limits);
-    if budget.limits() == seal_supermacro::BudgetLimits::default()
-        && budget.steps_used() == 0
-        && budget.expansions() == 0
-    {
-        budget.retune(limits);
-    }
+    let physical_cap = session.options().macro_memory_bytes;
     let invoked = if request.derive.is_some() {
         Form::Derive
     } else if request.attribute.is_some() {
@@ -138,8 +142,11 @@ pub(crate) fn run(
         ))
         .emit();
         None
-    } else if let Err(exhausted) = budget.enter() {
-        report_budget(dcx, request.call_span, definition, &exhausted);
+    } else if let Err(live) = crate::admission::admit(limits.heap_bytes, physical_cap) {
+        // A chain whose declared heap can never fit is refused before it runs:
+        // running it would spend a budget and then fail on the machine instead of
+        // telling the author that the tool cannot provide the memory.
+        report_physical(dcx, request.call_span, definition, live, physical_cap);
         None
     } else {
         let produced = execute(
@@ -156,8 +163,33 @@ pub(crate) fn run(
             &mut request,
             budget,
         );
-        budget.leave();
-        produced
+        match produced {
+            None => None,
+            Some(produced) => {
+                // The logical live set is the run's arena high-water mark plus
+                // the tokens the chain keeps. Reading the peak here, rather than
+                // a running sum, is what keeps allocate-then-release from
+                // accumulating against the chain.
+                let live = produced
+                    .heap_peak
+                    .saturating_add(retained_bytes(produced.tokens.len()));
+                if let Err(exhausted) = budget.observe_heap(live) {
+                    report_budget(
+                        dcx,
+                        request.call_span,
+                        &definition.name,
+                        &exhausted,
+                        chain.map(ChainHandle::path).as_ref(),
+                    );
+                    None
+                } else if let Err(live) = crate::admission::admit(live, physical_cap) {
+                    report_physical(dcx, request.call_span, definition, live, physical_cap);
+                    None
+                } else {
+                    Some((produced.tokens, produced.query_fingerprint))
+                }
+            }
+        }
     };
     let failed = produced.is_none();
     let (produced, query_fingerprint) =
@@ -185,7 +217,8 @@ pub(crate) fn run(
         step_limit: limits.steps,
         heap_limit: limits.heap_bytes,
         reads: policy.reads(),
-        cost: cost_since(spent, budget),
+        depth: u32::try_from(request.chain.len()).unwrap_or(u32::MAX),
+        cost: cost_since(spent, budget, chain),
         diagnostics: dcx
             .error_count()
             .saturating_sub(errors_before)
@@ -215,24 +248,46 @@ fn provenance_of(produced: &[(Token, HostOrigin)]) -> Vec<Provenance> {
 }
 
 /// Returns what the chain has spent so far.
-fn cost(budget: &BudgetHandle) -> ExpansionCost {
+///
+/// The caller reads this before entering the frame, so the record of a run
+/// includes the invocation itself: entering is what counts it.
+pub(crate) fn cost(budget: &BudgetHandle, chain: &ChainHandle) -> ExpansionCost {
+    cost_with(budget, Some(chain))
+}
+
+fn cost_with(budget: &BudgetHandle, chain: Option<&ChainHandle>) -> ExpansionCost {
     ExpansionCost {
         steps: budget.steps_used(),
         tokens: budget.tokens_emitted(),
         host_calls: budget.host_calls(),
-        expansions: u64::from(budget.expansions()),
+        expansions: chain.map_or(0, |chain| u64::from(chain.expansions())),
     }
 }
 
 /// Returns what the invocation spent, as the difference from `spent`.
-fn cost_since(spent: ExpansionCost, budget: &BudgetHandle) -> ExpansionCost {
-    let now = cost(budget);
+fn cost_since(
+    spent: ExpansionCost,
+    budget: &BudgetHandle,
+    chain: Option<&ChainHandle>,
+) -> ExpansionCost {
+    let now = cost_with(budget, chain);
     ExpansionCost {
         steps: now.steps.saturating_sub(spent.steps),
         tokens: now.tokens.saturating_sub(spent.tokens),
         host_calls: now.host_calls.saturating_sub(spent.host_calls),
         expansions: now.expansions.saturating_sub(spent.expansions),
     }
+}
+
+/// Returns the bytes an output stream of `tokens` keeps alive.
+///
+/// The tokens and their provenance are what the chain retains after a run: the
+/// arena is dropped, but the expansion lives on until the front end parses it.
+/// Every produced token has exactly one provenance entry, so the count of tokens
+/// sizes both vectors.
+pub(crate) fn retained_bytes(tokens: usize) -> u64 {
+    let per_token = size_of::<Token>().saturating_add(size_of::<Provenance>());
+    (tokens as u64).saturating_mul(per_token as u64)
 }
 
 /// Returns the fingerprint of `tokens`, ignoring spans and contexts.
@@ -348,6 +403,16 @@ fn check_position(dcx: &DiagCtxt, definition: &MacroDef, request: &ExpansionRequ
     false
 }
 
+/// What a successful run produced besides its diagnostics.
+struct Produced {
+    /// The tokens and their origins, in stream order.
+    tokens: Vec<(Token, HostOrigin)>,
+    /// The fingerprint of the semantic questions the run asked.
+    query_fingerprint: seal_hash::Fingerprint,
+    /// The arena's high-water mark during the run.
+    heap_peak: u64,
+}
+
 /// Runs the macro body and reads its outcome.
 /// The macro one invocation runs and the authority its package grants it.
 struct Authority<'a> {
@@ -365,11 +430,12 @@ fn execute(
     authority: Authority<'_>,
     request: &mut ExpansionRequest<'_>,
     budget: &BudgetHandle,
-) -> Option<(Vec<(Token, HostOrigin)>, seal_hash::Fingerprint)> {
+) -> Option<Produced> {
     let definition = authority.definition;
     let policy = authority.policy;
     let rebuilt = authority.rebuilt;
     let runtime = authority.runtime;
+    let chain = runtime.map(|runtime| runtime.chain());
     // The front end allocated one context over the definition's site for this
     // invocation; a quoted literal takes it, so its names resolve at the macro
     // and never capture the caller's.
@@ -434,6 +500,7 @@ fn execute(
             derive: request.derive.clone(),
             rebuilt,
             budget,
+            chain,
             kernel: &mut kernel,
         };
         parameter.bind()?
@@ -446,17 +513,22 @@ fn execute(
     );
     let report = Report { session, dcx };
     let mut seen = Vec::new();
-    let value = match vm.run_with_host(owner, &[argument], budget, Limits::default(), &mut kernel) {
-        Ok(outcome) => outcome.value,
+    // The arena enforces the chain's heap allowance, not a private default: a
+    // macro granted 1 GiB reaches the allocator with 1 GiB.
+    let limits = Limits::default().with_heap(budget.limits().heap_bytes);
+    let outcome = match vm.run_with_host(owner, &[argument], budget, limits, &mut kernel) {
+        Ok(outcome) => outcome,
         Err(failure) => {
             // A run that stopped still reported what it emitted before it
             // stopped: dropping those would hide the macro's own explanation of
             // why the invocation went wrong.
             report_emitted(&mut seen, report, call_span, &kernel);
-            report_runtime(dcx, call_span, definition, &failure);
+            report_runtime(dcx, call_span, definition, &failure, chain);
             return None;
         }
     };
+    let heap_peak = outcome.heap.peak_bytes;
+    let value = outcome.value;
     report_emitted(&mut seen, report, call_span, &kernel);
     let produced = read_outcome(
         report,
@@ -472,7 +544,11 @@ fn execute(
     );
     let query_fingerprint = kernel.stats().query_fingerprint;
     kernel.finish();
-    produced.map(|tokens| (tokens, query_fingerprint))
+    produced.map(|tokens| Produced {
+        tokens,
+        query_fingerprint,
+        heap_peak,
+    })
 }
 
 /// One expansion's parameter, which the compiler binds before the body runs.
@@ -497,6 +573,8 @@ struct Parameter<'a, 'b> {
     /// The tokens the driver rebuilt from the source for an item invocation.
     rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
     budget: &'a BudgetHandle,
+    /// The chain the invocation belongs to, for a path note on a runtime error.
+    chain: Option<&'a ChainHandle>,
     kernel: &'a mut Kernel<'b>,
 }
 
@@ -730,11 +808,12 @@ impl Parameter<'_, '_> {
             self.report.session.interner(),
             self.report.session.target().pointer_width(),
         );
+        let limits = Limits::default().with_heap(self.budget.limits().heap_bytes);
         let value = match vm.run_instance_with_host(
             instance,
             std::slice::from_ref(&argument),
             self.budget,
-            Limits::default(),
+            limits,
             self.kernel,
         ) {
             Ok(outcome) => outcome.value,
@@ -764,7 +843,13 @@ impl Parameter<'_, '_> {
                     .emit();
                     return None;
                 }
-                report_runtime(self.report.dcx, self.call_span, self.definition, &failure);
+                report_runtime(
+                    self.report.dcx,
+                    self.call_span,
+                    self.definition,
+                    &failure,
+                    self.chain,
+                );
                 return None;
             }
         };
@@ -1176,7 +1261,7 @@ fn charge(
     tokens: Vec<(Token, HostOrigin)>,
 ) -> Option<Vec<(Token, HostOrigin)>> {
     if let Err(exhausted) = budget.charge_tokens(tokens.len() as u64) {
-        report_budget(dcx, call_span, definition, &exhausted);
+        report_budget(dcx, call_span, &definition.name, &exhausted, None);
         return None;
     }
     Some(tokens)
@@ -1186,25 +1271,78 @@ fn charge(
 pub(crate) fn report_budget(
     dcx: &DiagCtxt,
     call_span: Span,
-    definition: &MacroDef,
+    name: &str,
     exhausted: &BudgetExhausted,
+    path: Option<&ChainPath>,
 ) {
-    let code = match exhausted.kind {
-        BudgetKind::EmittedTokens => seal_error_codes::E2324,
-        _ => seal_error_codes::E2326,
+    let message = match exhausted.kind {
+        BudgetKind::HeapBytes => format!(
+            "`{name}` exhausted the chain's heap bytes limit of {} at a peak of {} bytes",
+            exhausted.limit, exhausted.observed
+        ),
+        kind => format!(
+            "`{name}` exhausted the chain's {} limit of {}",
+            kind.as_str(),
+            exhausted.limit
+        ),
     };
+    let mut builder = error(dcx, call_span, budget_code(exhausted.kind), message)
+        .help(budget_help(exhausted.kind));
+    if let Some(path) = path.filter(|path| !path.is_empty()) {
+        builder = builder.note(format!("the chain ran: {path}"));
+    }
+    builder.emit();
+}
+
+/// Returns the diagnostic code a refusal of `kind` uses.
+///
+/// The codes are the language's, not the reporter's convenience: a chain that
+/// ran out of steps is `E2321` even when a cache hit, not the interpreter, is
+/// what charged the last step.
+pub(crate) fn budget_code(kind: BudgetKind) -> seal_error_codes::ErrorCode {
+    match kind {
+        BudgetKind::Steps => seal_error_codes::E2321,
+        BudgetKind::HeapBytes => seal_error_codes::E2322,
+        BudgetKind::EmittedTokens => seal_error_codes::E2324,
+        BudgetKind::HostCalls => seal_error_codes::E2325,
+        BudgetKind::Depth | BudgetKind::Expansions => seal_error_codes::E2326,
+    }
+}
+
+/// Returns the advice a refusal of `kind` offers.
+fn budget_help(kind: BudgetKind) -> &'static str {
+    match kind {
+        BudgetKind::Steps => "make the expansion do less work, or split it into smaller macros",
+        BudgetKind::HeapBytes => {
+            "allocate less, or raise the declaration's `budget(heap_bytes = ...)` within the ceiling"
+        }
+        BudgetKind::EmittedTokens => "emit fewer tokens, or move part of the work to another macro",
+        BudgetKind::HostCalls => "make fewer host calls in the macro body",
+        BudgetKind::Depth | BudgetKind::Expansions => {
+            "reduce the nesting or the number of invocations the expansion makes"
+        }
+    }
+}
+
+/// Reports that the machine, not the language, could not provide the memory.
+///
+/// This is `E2335`, and the note says so: the same program is accepted where the
+/// compiler may use more memory, and the flag that raises the cap is named.
+fn report_physical(dcx: &DiagCtxt, call_span: Span, definition: &MacroDef, live: u64, cap: u64) {
     error(
         dcx,
         call_span,
-        code,
+        seal_error_codes::E2335,
         format!(
-            "`{}` exhausted the chain's {} limit of {}",
-            definition.name,
-            exhausted.kind.as_str(),
-            exhausted.limit
+            "`{}` needs {live} bytes of macro memory, but the compiler may use {cap}",
+            definition.name
         ),
     )
-    .help("make the expansion do less work, or split it into smaller macros")
+    .note(format!(
+        "this is a tool guard, not a language rule: the same program compiles when `--macro-memory` is at least {} MiB",
+        live.div_ceil(1024 * 1024)
+    ))
+    .help("raise `--macro-memory=<MIB>`, or make the expansion allocate less")
     .emit();
 }
 
@@ -1214,6 +1352,7 @@ fn report_runtime(
     call_span: Span,
     definition: &MacroDef,
     failure: &seal_vm::VmError,
+    chain: Option<&ChainHandle>,
 ) {
     // A parser failure is reported where the parser stopped: the point of the
     // diagnostic is the token that broke the construct, not the whole call.
@@ -1224,6 +1363,15 @@ fn report_runtime(
         failure.code(),
         format!("`{}` failed while running: {failure}", definition.name),
     );
+    // The interpreter reports its own step, heap, and host-call refusals; the
+    // path is the chain's, and it is what tells the author which invocation was
+    // running when the resource ran out.
+    if matches!(failure.code().code(), "E2321" | "E2322" | "E2325")
+        && let Some(path) = chain.map(ChainHandle::path)
+        && !path.is_empty()
+    {
+        builder = builder.note(format!("the chain ran: {path}"));
+    }
     let depth = failure.backtrace().len();
     if depth > 1 {
         builder = builder.note(format!(
@@ -1268,7 +1416,7 @@ fn remaining_budget(budget: &BudgetHandle) -> seal_supermacro::BudgetRemaining {
     let limits = budget.limits();
     seal_supermacro::BudgetRemaining {
         steps: limits.steps.saturating_sub(budget.steps_used()),
-        heap_bytes: limits.heap_bytes.saturating_sub(budget.heap_charged()),
+        heap_bytes: limits.heap_bytes.saturating_sub(budget.heap_peak()),
         host_calls: limits.host_calls.saturating_sub(budget.host_calls()),
     }
 }
@@ -1294,4 +1442,153 @@ pub(crate) fn error<'a>(
     dcx.error(message)
         .code(code.diag_code())
         .primary(span, "here")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use seal_diagnostics::{Diagnostic, Emitter};
+    use seal_hash::Fingerprint;
+    use seal_index::Idx;
+    use seal_session::{Options, Session};
+    use seal_span::{FileName, SourceMap};
+    use seal_supermacro::{BudgetExhausted, BudgetKind, BudgetLimits, ChainBudget, ChainHandle};
+
+    use super::{budget_code, report_budget, retained_bytes};
+
+    /// An emitter that keeps every diagnostic the driver emits.
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<Diagnostic>>>);
+
+    impl Emitter for Capture {
+        fn emit(&mut self, diagnostic: &Diagnostic, _: &SourceMap) -> std::io::Result<()> {
+            self.0
+                .lock()
+                .expect("the capture is not poisoned")
+                .push(diagnostic.clone());
+            Ok(())
+        }
+    }
+
+    /// A session with one eight-byte call, ready to report a refusal at it.
+    fn reporting_session() -> (Session, Capture, seal_span::Span) {
+        let capture = Capture::default();
+        let session = Session::with_emitter(Options::default(), Some(Box::new(capture.clone())))
+            .expect("session");
+        let file = session
+            .add_file(FileName::virtual_name("refusal.sl"), "count!(1)".to_owned())
+            .expect("source");
+        let span = session.source_map().span(file, 0..8).expect("a valid span");
+        (session, capture, span)
+    }
+
+    #[test]
+    fn each_refusal_uses_its_documented_code() {
+        let cases = [
+            (BudgetKind::Steps, "E2321"),
+            (BudgetKind::HeapBytes, "E2322"),
+            (BudgetKind::EmittedTokens, "E2324"),
+            (BudgetKind::HostCalls, "E2325"),
+            (BudgetKind::Depth, "E2326"),
+            (BudgetKind::Expansions, "E2326"),
+        ];
+        for (kind, expected) in cases {
+            assert_eq!(
+                budget_code(kind).code(),
+                expected,
+                "{kind:?} must report {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_output_tokens_count_against_their_chain() {
+        // The arena is dropped when a run returns, but the tokens it produced
+        // stay alive until the front end parses them. The chain is charged for
+        // them on top of the arena's peak.
+        let mut budget = ChainBudget::new(BudgetLimits {
+            heap_bytes: 1_000,
+            ..BudgetLimits::default()
+        });
+        budget.observe_heap(700).expect("the arena's peak fits");
+        let retained = retained_bytes(16);
+        assert!(retained > 0, "a token and its provenance have a size");
+        assert!(
+            retained > 300,
+            "sixteen tokens and their origins are more than the remaining 300 bytes"
+        );
+        let refused = budget
+            .observe_heap(700 + retained)
+            .expect_err("the retained output crosses the bound");
+        assert_eq!(refused.kind, BudgetKind::HeapBytes);
+        assert_eq!(refused.limit, 1_000);
+    }
+
+    #[test]
+    fn e2322_names_the_peak_and_the_limit() {
+        let (session, capture, span) = reporting_session();
+        let mut budget = ChainBudget::new(BudgetLimits {
+            heap_bytes: 1_000,
+            ..BudgetLimits::default()
+        });
+        let refused = budget
+            .observe_heap(1_200)
+            .expect_err("the peak crosses the bound");
+        report_budget(session.diag(), span, "count", &refused, None);
+        let diagnostics = capture.0.lock().expect("the capture is not poisoned");
+        assert_eq!(diagnostics.len(), 1);
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.code().map(|code| code.as_str()), Some("E2322"));
+        assert!(
+            diagnostic
+                .message()
+                .contains("heap bytes limit of 1000 at a peak of 1200 bytes"),
+            "the message names both numbers: {}",
+            diagnostic.message()
+        );
+    }
+
+    #[test]
+    fn the_refusal_names_the_limit_the_value_and_the_path() {
+        let (session, capture, span) = reporting_session();
+        let chain = ChainHandle::new(BudgetLimits::default());
+        let _frame = chain
+            .enter(seal_def::DefId::from_usize(0), "outer", Fingerprint::ZERO)
+            .expect("the frame opens");
+        let _inner = chain
+            .enter(seal_def::DefId::from_usize(1), "count", Fingerprint::ZERO)
+            .expect("the nested frame opens");
+        let path = chain.path();
+        report_budget(
+            session.diag(),
+            span,
+            "count",
+            &BudgetExhausted {
+                kind: BudgetKind::Depth,
+                limit: 128,
+                observed: 129,
+            },
+            Some(&path),
+        );
+        let diagnostics = capture.0.lock().expect("the capture is not poisoned");
+        assert_eq!(diagnostics.len(), 1);
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.code().map(|code| code.as_str()), Some("E2326"));
+        assert!(
+            diagnostic
+                .message()
+                .contains("expansion depth limit of 128"),
+            "the message names the bound and the value: {}",
+            diagnostic.message()
+        );
+        assert!(
+            diagnostic
+                .notes()
+                .iter()
+                .any(|note| note.contains("the chain ran: outer -> count")),
+            "the note names the path: {:?}",
+            diagnostic.notes()
+        );
+    }
 }

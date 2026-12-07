@@ -1,7 +1,8 @@
 //! The chain budget: one allowance, spent by a chain and never per level.
 //!
 //! Each test spends a bound to its edge, so the refusal is observed at the charge
-//! that crosses it and not one earlier or one later.
+//! that crosses it and not one earlier or one later. Depth and the invocation
+//! count belong to the chain and are tested next to it.
 
 use crate::budget::{BudgetKind, BudgetLimits, ChainBudget, Charge};
 
@@ -56,7 +57,6 @@ fn a_replayed_cost_is_charged_like_the_run() {
     assert_eq!(budget.steps_used(), 2);
     assert_eq!(budget.tokens_emitted(), 5);
     assert_eq!(budget.host_calls(), 1);
-    assert_eq!(budget.expansions(), 1);
     let refused = budget
         .charge_record(Charge {
             steps: 1,
@@ -101,55 +101,49 @@ fn host_calls_are_counted_one_by_one() {
 }
 
 #[test]
-fn heap_is_charged_by_bytes() {
+fn the_heap_bound_is_reached_exactly() {
     let mut budget = ChainBudget::new(limits());
-    budget.charge_heap(999).expect("under the bound");
-    budget.charge_heap(1).expect("the bound itself is allowed");
-    let refused = budget.charge_heap(1).expect_err("one byte too many");
+    budget.observe_heap(999).expect("under the bound");
+    budget
+        .observe_heap(1_000)
+        .expect("the bound itself is allowed");
+    let refused = budget.observe_heap(1_001).expect_err("one byte too many");
     assert_eq!(refused.kind, BudgetKind::HeapBytes);
     assert_eq!(refused.limit, 1_000);
+    assert_eq!(budget.heap_peak(), 1_001);
 }
 
 #[test]
-fn depth_is_bounded() {
-    let mut budget = ChainBudget::new(BudgetLimits {
-        depth: 1,
-        ..limits()
-    });
-    budget.enter().expect("the first invocation opens");
-    assert_eq!(budget.depth(), 1);
-    let refused = budget.enter().expect_err("the second one is too deep");
-    assert_eq!(refused.kind, BudgetKind::Depth);
-    assert_eq!(refused.limit, 1);
-    budget.leave();
-    assert_eq!(budget.depth(), 0);
-}
-
-#[test]
-fn expansions_are_bounded_apart_from_depth() {
-    let mut budget = ChainBudget::new(BudgetLimits {
-        depth: 1,
-        expansions: 3,
-        ..limits()
-    });
-    for level in 0..3 {
-        budget
-            .enter()
-            .unwrap_or_else(|_| panic!("expansion {level} fits"));
-        budget.leave();
-    }
-    let refused = budget
-        .enter()
-        .expect_err("the fourth expansion does not fit");
-    assert_eq!(refused.kind, BudgetKind::Expansions);
-    assert_eq!(budget.expansions(), 3);
-}
-
-#[test]
-fn leaving_without_entering_does_not_underflow() {
+fn the_peak_is_the_high_water_not_the_sum() {
     let mut budget = ChainBudget::new(limits());
-    budget.leave();
-    assert_eq!(budget.depth(), 0);
+    budget.observe_heap(800).expect("first allocation");
+    budget
+        .observe_heap(100)
+        .expect("a release and a smaller allocation");
+    budget
+        .observe_heap(900)
+        .expect("still under the first peak's bound");
+    assert_eq!(
+        budget.heap_peak(),
+        900,
+        "releasing 700 bytes must not be charged as if they were still held"
+    );
+}
+
+#[test]
+fn an_allocation_after_a_release_stays_under_the_peak() {
+    let mut budget = ChainBudget::new(BudgetLimits {
+        heap_bytes: 100,
+        ..limits()
+    });
+    budget.observe_heap(90).expect("almost the whole bound");
+    budget
+        .observe_heap(10)
+        .expect("the release keeps the high-water mark");
+    budget
+        .observe_heap(95)
+        .expect("a later allocation under the first peak is admitted");
+    assert_eq!(budget.heap_peak(), 95);
 }
 
 #[test]
@@ -168,23 +162,53 @@ fn the_defaults_are_the_language_constants() {
     assert_eq!(limits.steps, BudgetLimits::DEFAULT_STEPS);
     assert_eq!(limits.steps, 10_000_000);
     assert_eq!(BudgetLimits::CEILING_STEPS, 100_000_000);
+    assert_eq!(limits.emitted_tokens, 1_000_000);
     assert_eq!(limits.host_calls, 1_000_000);
     assert_eq!(limits.depth, 128);
+    assert_eq!(limits.expansions, 4_096);
+    assert_eq!(limits.heap_bytes, 256 * 1024 * 1024);
+    assert_eq!(BudgetLimits::CEILING_HEAP_BYTES, 1024 * 1024 * 1024);
 }
 
 #[test]
-fn a_fresh_chain_accepts_the_declaration_budget() {
-    let mut budget = ChainBudget::new(BudgetLimits::default());
-    let declared = BudgetLimits {
-        steps: 20_000_000,
-        ..BudgetLimits::default()
-    };
-    assert!(budget.retune(declared));
-    assert_eq!(budget.limits().steps, 20_000_000);
-    budget.charge_step().expect("the first step fits");
-    assert!(
-        !budget.retune(BudgetLimits::default()),
-        "spent work pins the allowance"
+fn the_declaration_constants_and_the_budget_agree() {
+    // The declaration grammar and the chain budget are two crates with the same
+    // language numbers. Pinning them here is what keeps an edit in one from
+    // silently making the other's diagnostic wrong.
+    assert_eq!(
+        BudgetLimits::DEFAULT_STEPS,
+        seal_attributes::DEFAULT_STEPS,
+        "the default step budget"
+    );
+    assert_eq!(
+        BudgetLimits::CEILING_STEPS,
+        seal_attributes::MAX_STEPS,
+        "the step ceiling"
+    );
+    assert_eq!(
+        BudgetLimits::DEFAULT_HEAP,
+        seal_attributes::DEFAULT_HEAP_BYTES,
+        "the default heap budget"
+    );
+    assert_eq!(
+        BudgetLimits::CEILING_HEAP_BYTES,
+        seal_attributes::MAX_HEAP_BYTES,
+        "the heap ceiling"
+    );
+}
+
+#[test]
+fn a_declaration_may_request_the_full_one_gib_ceiling() {
+    // The declaration grammar accepts exactly the ceiling the chain enforces; a
+    // rejection one byte below it would mean the two constants drifted.
+    assert_eq!(
+        seal_attributes::MAX_HEAP_BYTES,
+        1024 * 1024 * 1024,
+        "the declaration accepts one gibibyte"
+    );
+    assert_eq!(
+        seal_attributes::MAX_HEAP_BYTES,
+        BudgetLimits::CEILING_HEAP_BYTES
     );
 }
 

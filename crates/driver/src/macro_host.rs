@@ -32,8 +32,8 @@ use seal_hir::{
 use seal_query::{InputKind, QueryKey, QueryKind, QueryOutput};
 use seal_session::Session;
 use seal_supermacro::{
-    BudgetHandle, BudgetLimits, Capability, ChainBudget, Form, MacroDef, MacroDefId, MacroTable,
-    Mode,
+    BudgetLimits, Capability, ChainBudget, ChainEnterError, ChainHandle, Form, MacroDef,
+    MacroDefId, MacroTable, Mode,
 };
 use seal_typeck::TypeckResults;
 
@@ -208,18 +208,18 @@ pub(crate) struct DefinitionHost<'a> {
     /// table rather than one per call. A unit that added a body after this was
     /// built drops it, so the next invocation sees the new body.
     bodies: Option<seal_mir::Mir>,
-    /// The chain's allowance, shared by every invocation this package expands.
+    /// A test's replacement for the effective chain limits.
     ///
-    /// One budget per chain is what makes nesting cost what it should: a macro
-    /// that calls another spends from the same allowance, and the depth the chain
-    /// reaches is the depth of the whole expansion.
-    budget: BudgetHandle,
+    /// Production builds leave this `None` and every top-level invocation takes
+    /// the limits its declaration's policy grants. The override exists so a test
+    /// can reach a bound without spending a million tokens or nesting a real
+    /// recursion, and it is compiled only into this crate's tests.
+    limits_override: Option<BudgetLimits>,
 }
 
 impl<'a> DefinitionHost<'a> {
     /// Creates the host for one package lowering.
     pub(crate) fn new(session: &'a Session, unit_key: &'a str) -> Self {
-        let limits = Self::limits();
         Self {
             session,
             unit_key,
@@ -229,24 +229,24 @@ impl<'a> DefinitionHost<'a> {
             unit_bodies: Vec::new(),
             unit_owners: FxHashSet::default(),
             bodies: None,
-            budget: ChainBudget::new(limits).shared(),
+            limits_override: Self::test_limits(),
         }
     }
 
-    /// Returns the chain limits a host built now uses.
+    /// Returns the limits a test installed on this thread, if any.
     ///
-    /// The production limits are the language constants; the override exists so
-    /// a test can reach a bound without spending a million tokens or nesting a
-    /// real recursion, and it is compiled only into this crate's tests.
-    fn limits() -> BudgetLimits {
-        #[cfg(test)]
-        {
-            BUDGET_LIMITS.with(|cell| cell.get()).unwrap_or_default()
-        }
-        #[cfg(not(test))]
-        {
-            BudgetLimits::default()
-        }
+    /// The seam moves with the chain creation: a test lowers the budget a
+    /// top-level invocation creates, because production never touches the
+    /// per-call allowance after it is built.
+    #[cfg(test)]
+    fn test_limits() -> Option<BudgetLimits> {
+        BUDGET_LIMITS.with(|cell| cell.get())
+    }
+
+    /// Production has no override; the policy decides the limits.
+    #[cfg(not(test))]
+    fn test_limits() -> Option<BudgetLimits> {
+        None
     }
 
     /// Returns the definitions that compiled.
@@ -523,10 +523,11 @@ impl MacroHost for DefinitionHost<'_> {
         let DefinitionHost {
             table,
             bodies,
-            budget,
             unit_bodies,
+            limits_override,
             ..
         } = self;
+        let limits_override = *limits_override;
         let definition = table.get(id)?;
         let policy = crate::macro_policy::MacroPolicy::for_call(
             session,
@@ -554,12 +555,13 @@ impl MacroHost for DefinitionHost<'_> {
             return None;
         }
         let policy_fingerprint = policy.fingerprint();
-        if budget.limits() == BudgetLimits::default()
-            && budget.steps_used() == 0
-            && budget.expansions() == 0
-        {
-            budget.retune(policy.limits_for(&definition.limits));
-        }
+        // A chain belongs to one top-level invocation. Its limits come from the
+        // declaration that opened it (capped by the invoking package), and they
+        // are fixed before the frame is entered: a nested declaration cannot
+        // raise or lower an allowance that already counted this call.
+        let effective = limits_override.unwrap_or_else(|| policy.limits_for(&definition.limits));
+        let budget = ChainBudget::new(effective).shared();
+        let chain = ChainHandle::new(effective);
         let mir = bodies.get_or_insert_with(|| {
             let mut mir = seal_mir::Mir::new();
             let mut owners: FxHashSet<DefId> = FxHashSet::default();
@@ -611,21 +613,35 @@ impl MacroHost for DefinitionHost<'_> {
                 crate::expansion::tokens_fingerprint(&request.target),
             )),
         ));
-        let runtime = crate::expansion_runtime::Runtime::new(Rc::clone(table), budget.clone());
+        let runtime =
+            crate::expansion_runtime::Runtime::new(Rc::clone(table), budget.clone(), chain.clone());
+        // The cost is read before the frame is entered: the record of a run must
+        // include the invocation itself, and entering is what counts it.
+        let spent = crate::expansion::cost(&budget, &chain);
         // The chain's own frame is entered before anything runs, so a body that
         // expands this same definition with these same tokens is refused as a
         // cycle instead of running until the depth limit stops it.
         let _frame = match runtime.enter_frame(request.owner, arguments, &definition.name) {
             Ok(frame) => frame,
-            Err(message) => {
+            Err(ChainEnterError::Cycle(path)) => {
                 error(
                     session.diag(),
                     request.call_span,
                     seal_error_codes::E2315,
-                    message,
+                    crate::expansion_runtime::cycle_message(&path),
                 )
                 .help("make the recursive call consume part of its input, so each expansion is smaller")
                 .emit();
+                return None;
+            }
+            Err(ChainEnterError::Budget(exhausted)) => {
+                crate::expansion::report_budget(
+                    session.diag(),
+                    request.call_span,
+                    &definition.name,
+                    &exhausted,
+                    Some(&chain.path()),
+                );
                 return None;
             }
         };
@@ -659,9 +675,10 @@ impl MacroHost for DefinitionHost<'_> {
                             definition,
                             rebuilt: rebuilt.as_ref(),
                             runtime: Some(Rc::clone(&runtime)),
+                            spent,
                         },
                         request,
-                        budget,
+                        &budget,
                     )
                 });
                 Ok(QueryOutput::new(
@@ -682,37 +699,37 @@ impl MacroHost for DefinitionHost<'_> {
         if !executed {
             // A hit is not executed, but the chain is charged as if it had
             // been: the counters a caller observes must not depend on the
-            // cache. The invocation itself is entered here, so the recorded
-            // nested count is one short of the run's.
-            let entered = match budget.enter() {
-                Ok(()) => true,
-                Err(exhausted) => {
-                    crate::expansion::report_budget(
-                        session.diag(),
-                        call_span,
-                        definition,
-                        &exhausted,
-                    );
-                    false
-                }
-            };
-            if !entered {
-                return None;
-            }
+            // cache. The invocation itself was counted by `enter_frame`, so the
+            // recorded nested count is one short of the run's.
             let cost = replayable.record.cost;
-            let charged = budget.charge_record(seal_supermacro::Charge {
+            if let Err(exhausted) = budget.charge_record(seal_supermacro::Charge {
                 steps: cost.steps,
                 tokens: cost.tokens,
                 host_calls: cost.host_calls,
-                expansions: cost
-                    .expansions
-                    .saturating_sub(1)
-                    .try_into()
-                    .unwrap_or(u32::MAX),
-            });
-            budget.leave();
-            if let Err(exhausted) = charged {
-                crate::expansion::report_budget(session.diag(), call_span, definition, &exhausted);
+                expansions: 0,
+            }) {
+                crate::expansion::report_budget(
+                    session.diag(),
+                    call_span,
+                    &definition.name,
+                    &exhausted,
+                    Some(&chain.path()),
+                );
+                return None;
+            }
+            let nested = cost
+                .expansions
+                .saturating_sub(1)
+                .try_into()
+                .unwrap_or(u32::MAX);
+            if let Err(exhausted) = chain.charge_expansions(nested) {
+                crate::expansion::report_budget(
+                    session.diag(),
+                    call_span,
+                    &definition.name,
+                    &exhausted,
+                    Some(&chain.path()),
+                );
                 return None;
             }
         }
