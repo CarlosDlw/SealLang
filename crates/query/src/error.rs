@@ -30,6 +30,13 @@ pub enum QueryError {
         /// The keys on the active path.
         path: Vec<QueryKey>,
     },
+    /// The computation was cancelled before it produced a value.
+    ///
+    /// The query database does not insert a record for a cancelled run: the
+    /// caller replays the diagnostics it collected and the next request starts
+    /// from a clean table. This is distinct from a cycle, where the computation
+    /// path itself is wrong.
+    Cancelled,
 }
 
 impl fmt::Display for QueryError {
@@ -63,6 +70,7 @@ impl fmt::Display for QueryError {
                 }
                 Ok(())
             }
+            Self::Cancelled => f.write_str("the query computation was cancelled"),
         }
     }
 }

@@ -126,6 +126,14 @@ pub struct Options {
     /// value can change a diagnostic but cannot change a compiled artifact or a
     /// cache key.
     pub macro_memory_bytes: u64,
+    /// Seconds before a watchdog cancels macro expansion, or `None` for no
+    /// watchdog.
+    ///
+    /// The watchdog is a tool guard, not a language rule: it only requests
+    /// cooperative cancellation, and the chain reports the same `E2326` it would
+    /// report for an explicit cancellation. Untracked, because the same program
+    /// must produce the same artifacts whether or not a watchdog is running.
+    pub macro_watchdog_secs: Option<u64>,
 }
 
 impl Default for Options {
@@ -147,6 +155,7 @@ impl Default for Options {
             color: ColorChoice::default(),
             time_passes: false,
             macro_memory_bytes: DEFAULT_MACRO_MEMORY_BYTES,
+            macro_watchdog_secs: None,
         }
     }
 }
@@ -243,6 +252,7 @@ mod tests {
         presentation.error_format = ErrorFormat::Json;
         presentation.time_passes = true;
         presentation.macro_memory_bytes = 64 * 1024 * 1024;
+        presentation.macro_watchdog_secs = Some(30);
         assert_eq!(
             base.tracked_fingerprint(),
             presentation.tracked_fingerprint()

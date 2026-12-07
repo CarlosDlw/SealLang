@@ -528,7 +528,16 @@ fn execute(
             // stopped: dropping those would hide the macro's own explanation of
             // why the invocation went wrong.
             report_emitted(&mut seen, report, call_span, &kernel);
-            report_runtime(dcx, call_span, definition, &failure, chain);
+            // The interpreter wraps every step or host-call refusal in its own
+            // error. Cancellation is not a step or host-call limit even when one
+            // of those charges observed it first, so the chain's recorded kind
+            // decides the diagnostic.
+            if budget.refused() == Some(BudgetKind::Cancelled) {
+                let path = chain.map(ChainHandle::path);
+                report_cancelled(dcx, call_span, &definition.name, path.as_ref());
+            } else {
+                report_runtime(dcx, call_span, definition, &failure, chain);
+            }
             return None;
         }
     };
@@ -1285,6 +1294,9 @@ pub(crate) fn report_budget(
             "`{name}` exhausted the chain's heap bytes limit of {} at a peak of {} bytes",
             exhausted.limit, exhausted.observed
         ),
+        BudgetKind::Cancelled => {
+            format!("`{name}` stopped because the compilation was cancelled")
+        }
         kind => format!(
             "`{name}` exhausted the chain's {} limit of {}",
             kind.as_str(),
@@ -1293,10 +1305,38 @@ pub(crate) fn report_budget(
     };
     let mut builder = error(dcx, call_span, budget_code(exhausted.kind), message)
         .help(budget_help(exhausted.kind));
+    if exhausted.kind == BudgetKind::Cancelled {
+        builder = builder.note("the compilation was cancelled");
+    }
     if let Some(path) = path.filter(|path| !path.is_empty()) {
         builder = builder.note(format!("the chain ran: {path}"));
     }
     builder.emit();
+}
+
+/// Reports a chain that stopped because cancellation was requested.
+///
+/// The refusal is constructed here, at zero limit and observed values, because
+/// cancellation is not a counter: the flag alone decides it. The path is the
+/// chain's, so the author sees which invocation was running when the build was
+/// stopped.
+pub(crate) fn report_cancelled(
+    dcx: &DiagCtxt,
+    call_span: Span,
+    name: &str,
+    path: Option<&ChainPath>,
+) {
+    report_budget(
+        dcx,
+        call_span,
+        name,
+        &BudgetExhausted {
+            kind: BudgetKind::Cancelled,
+            limit: 0,
+            observed: 0,
+        },
+        path,
+    );
 }
 
 /// Returns the diagnostic code a refusal of `kind` uses.
@@ -1310,7 +1350,9 @@ pub(crate) fn budget_code(kind: BudgetKind) -> seal_error_codes::ErrorCode {
         BudgetKind::HeapBytes => seal_error_codes::E2322,
         BudgetKind::EmittedTokens => seal_error_codes::E2324,
         BudgetKind::HostCalls => seal_error_codes::E2325,
-        BudgetKind::Depth | BudgetKind::Expansions => seal_error_codes::E2326,
+        BudgetKind::Depth | BudgetKind::Expansions | BudgetKind::Cancelled => {
+            seal_error_codes::E2326
+        }
     }
 }
 
@@ -1325,6 +1367,9 @@ fn budget_help(kind: BudgetKind) -> &'static str {
         BudgetKind::HostCalls => "make fewer host calls in the macro body",
         BudgetKind::Depth | BudgetKind::Expansions => {
             "reduce the nesting or the number of invocations the expansion makes"
+        }
+        BudgetKind::Cancelled => {
+            "the chain stopped at its next step or host call; cancel was requested"
         }
     }
 }
@@ -1497,6 +1542,7 @@ mod tests {
             (BudgetKind::HostCalls, "E2325"),
             (BudgetKind::Depth, "E2326"),
             (BudgetKind::Expansions, "E2326"),
+            (BudgetKind::Cancelled, "E2326"),
         ];
         for (kind, expected) in cases {
             assert_eq!(

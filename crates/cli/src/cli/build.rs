@@ -809,6 +809,9 @@ pub(crate) fn compiler_arguments(cli: &Cli) -> Vec<String> {
     if let Some(mib) = cli.macro_memory {
         arguments.push(format!("--macro-memory={mib}"));
     }
+    if let Some(seconds) = cli.macro_watchdog {
+        arguments.push(format!("--macro-watchdog={seconds}"));
+    }
     arguments
 }
 
@@ -817,5 +820,29 @@ fn color_name(color: crate::cli::ColorChoice) -> &'static str {
         crate::cli::ColorChoice::Auto => "auto",
         crate::cli::ColorChoice::Always => "always",
         crate::cli::ColorChoice::Never => "never",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::compiler_arguments;
+    use crate::cli::Cli;
+
+    #[test]
+    fn the_resource_flags_are_forwarded_to_sealc() {
+        let cli = Cli::try_parse_from(["seal", "--macro-memory=64", "--macro-watchdog=9", "check"])
+            .expect("the flags parse");
+        let arguments = compiler_arguments(&cli);
+        assert!(arguments.iter().any(|value| value == "--macro-memory=64"));
+        assert!(arguments.iter().any(|value| value == "--macro-watchdog=9"));
+    }
+
+    #[test]
+    fn a_zero_second_watchdog_is_rejected() {
+        let error = Cli::try_parse_from(["seal", "--macro-watchdog=0", "check"])
+            .expect_err("zero seconds is not a timeout");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 }

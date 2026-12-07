@@ -154,6 +154,18 @@ pub(crate) struct Cli {
     )]
     pub(crate) macro_memory: Option<u64>,
 
+    /// Seconds before macro expansion is cancelled, or omitted for no guard.
+    ///
+    /// The watchdog requests cooperative cancellation; the running chain reports
+    /// `E2326` at its next step or host call. Zero is rejected.
+    #[arg(
+        long = "macro-watchdog",
+        global = true,
+        value_name = "SECONDS",
+        value_parser = parse_macro_watchdog
+    )]
+    pub(crate) macro_watchdog: Option<u64>,
+
     /// Forbid network access while loading registry dependencies.
     #[arg(long, global = true)]
     pub(crate) offline: bool,
@@ -1607,6 +1619,16 @@ fn parse_macro_memory(value: &str) -> Result<u64, String> {
         Ok(mib) if mib > 0 => Ok(mib),
         _ => Err(format!(
             "expected a positive number of MiB, but found `{value}`"
+        )),
+    }
+}
+
+/// Parses a positive whole-second timeout for `--macro-watchdog`.
+fn parse_macro_watchdog(value: &str) -> Result<u64, String> {
+    match value.parse::<u64>() {
+        Ok(seconds) if seconds > 0 => Ok(seconds),
+        _ => Err(format!(
+            "expected a positive number of seconds, but found `{value}`"
         )),
     }
 }

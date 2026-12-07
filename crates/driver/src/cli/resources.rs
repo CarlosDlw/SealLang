@@ -21,6 +21,18 @@ pub(crate) struct ResourceArgs {
         help_heading = "Resources"
     )]
     pub(crate) macro_memory: Option<usize>,
+
+    /// Seconds before macro expansion is cancelled, or omitted for no guard.
+    ///
+    /// The watchdog only requests cooperative cancellation: a running chain
+    /// reports `E2326` at its next step or host call. Zero is rejected.
+    #[arg(
+        long = "macro-watchdog",
+        value_name = "SECONDS",
+        value_parser = parse_positive,
+        help_heading = "Resources"
+    )]
+    pub(crate) macro_watchdog: Option<usize>,
 }
 
 impl ResourceArgs {
@@ -31,5 +43,15 @@ impl ResourceArgs {
     pub(crate) fn macro_memory_bytes(&self) -> Option<u64> {
         self.macro_memory
             .map(|mib| (mib as u64).saturating_mul(1024 * 1024))
+    }
+
+    /// Returns the watchdog timeout in seconds, or `None` when it is disabled.
+    ///
+    /// The conversion saturates for the same reason the memory conversion does:
+    /// a value beyond `u64` is still effectively "never time out", not a small
+    /// timeout produced by wrapping.
+    pub(crate) fn macro_watchdog_secs(&self) -> Option<u64> {
+        self.macro_watchdog
+            .map(|seconds| u64::try_from(seconds).unwrap_or(u64::MAX))
     }
 }

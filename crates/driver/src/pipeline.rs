@@ -322,6 +322,12 @@ fn compile(arguments: &CompileArgs, request: Request<'_>) -> Result<Outcome, Str
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     session.reset_for_request();
+    // The guard belongs to the whole compilation, not to one input: a watchdog
+    // that stopped the first file must also stop the second. It is dropped before
+    // the report below, so the timer thread is joined and cannot emit anything
+    // while the summary is written.
+    let watchdog = crate::watchdog::Watchdog::start(&session, options.macro_watchdog_secs)
+        .map_err(|error| error.to_string())?;
     if let Some(plan) = plan {
         if !compile_plan_file(&session, request.clone(), plan, arguments.no_prelude) {
             return Ok(Outcome::Failed(ExitCode::from(1)));
@@ -333,6 +339,7 @@ fn compile(arguments: &CompileArgs, request: Request<'_>) -> Result<Outcome, Str
             compile_input(&session, request.clone(), input, arguments);
         }
     }
+    drop(watchdog);
 
     if let Some(error) = session.diag().emitter_error() {
         return Err(format!("failed to write diagnostics: {error}"));

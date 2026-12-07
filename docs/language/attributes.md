@@ -834,6 +834,44 @@ definition that nothing has compiled yet is `NotFound`. The front end cannot
 start a compilation while a body is running, so this is a property of the host
 protocol, not a cache detail.
 
+### 8.5. Chain limits and the three heaps
+
+One top-level invocation opens one **chain**. Nested calls made by its body, and
+expansions the body asks for programmatically, run on that same chain and share
+its allowance. The limits are language constants, checked before the work they
+bound, and every refusal names the invocation and the chain path.
+
+| Limit | Value | Code |
+|-------|-------|------|
+| open invocations (`depth`) | 128 | `E2326` |
+| invocations per chain | 4 096 | `E2326` |
+| logical heap, peak | 256 MiB default, 1 GiB ceiling | `E2322` |
+| emitted tokens | 1 000 000 | `E2324` |
+| host calls | 1 000 000 | `E2325` |
+| executed steps | 10 000 000 default, 100 000 000 ceiling | `E2321` |
+| item expansion rounds | 64 | `E2226` |
+
+The heap counters are three different quantities, and only the first is a
+language rule:
+
+| Heap | Owner | Bound | Failure |
+|------|-------|-------|---------|
+| logical | the chain | `budget(heap_bytes)`: 256 MiB default, 1 GiB ceiling | `E2322` |
+| physical | the compiler process | `--macro-memory`: 4 GiB default | `E2335` |
+| retained | the expansion memo | one eighth of the physical cap: 512 MiB default | eviction, never a diagnostic |
+
+The logical heap is the arena's high-water mark plus the retained output tokens
+of the chain, so allocating and releasing memory does not accumulate. The
+physical heap is a tool guard, not a language budget: `E2335` says the same
+program is accepted where the compiler may use more memory, and its note names
+`--macro-memory`. The retained heap is a cache policy: the least-recently-used
+weighted expansion is evicted under pressure, and a later request recomputes the
+same tokens, contexts, diagnostics, and fingerprint.
+
+`--macro-watchdog=<SECONDS>` starts a timer for the whole compilation. On
+expiry it requests cooperative cancellation; the running chain stops at its next
+step or host call with `E2326`, and the timer never emits a diagnostic itself.
+
 ## 9. `@host`
 
 `@host("namespace.op")` declares a host operation: a typed function whose

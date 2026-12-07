@@ -94,7 +94,12 @@ pub struct Session {
     /// that same arena, so cached IDs stay valid. The entry is removed while a
     /// unit lowers and replaced with the resulting arena afterwards.
     type_arenas: Mutex<HashMap<String, TyCtxt>>,
-    cancelled: AtomicBool,
+    /// The cancellation flag every running chain observes.
+    ///
+    /// A watchdog thread and the chain's budget share this value by pointer, so
+    /// cancellation is a relaxed atomic load at the next charge and never a
+    /// callback into the compiler.
+    cancelled: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Session {
@@ -160,7 +165,7 @@ impl Session {
             persistent_files: Mutex::new(HashMap::new()),
             persistent_versions: AtomicUsize::new(0),
             type_arenas: Mutex::new(HashMap::new()),
-            cancelled: AtomicBool::new(false),
+            cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -273,6 +278,16 @@ impl Session {
     /// a large project does not look like a long-running incremental session.
     pub fn source_generations(&self) -> usize {
         self.persistent_versions.load(Ordering::Relaxed)
+    }
+
+    /// Returns the flag cancellation is recorded in.
+    ///
+    /// A watchdog owns this handle instead of the session: the thread outlives
+    /// the borrow it was started from, but it never needs any other part of the
+    /// compiler. The flag is the whole cancellation protocol.
+    #[inline]
+    pub fn cancellation_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
     }
 
     /// Requests cooperative cancellation.
@@ -504,6 +519,7 @@ pub fn resolve_color(choice: ColorChoice) -> bool {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
 
     use seal_diagnostics::{Diagnostic, Emitter};
@@ -562,6 +578,22 @@ mod tests {
         session.cancel();
         assert!(session.is_cancelled());
         assert!(session.check_cancelled().is_err());
+    }
+
+    #[test]
+    fn the_cancellation_flag_is_shared_with_observers() {
+        let (session, _) = session();
+        let flag = session.cancellation_flag();
+        flag.store(true, Ordering::Relaxed);
+        assert!(
+            session.is_cancelled(),
+            "the session observes the shared flag"
+        );
+        session.reset_for_request();
+        assert!(
+            !flag.load(Ordering::Relaxed),
+            "a new request clears the same flag"
+        );
     }
 
     #[test]

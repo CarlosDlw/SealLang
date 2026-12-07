@@ -40,6 +40,7 @@ pub(crate) fn session_options(arguments: &CompileArgs, output: Option<&OutputArg
             .resources
             .macro_memory_bytes()
             .unwrap_or(DEFAULT_MACRO_MEMORY_BYTES),
+        macro_watchdog_secs: arguments.resources.macro_watchdog_secs(),
         ..Options::default()
     }
 }

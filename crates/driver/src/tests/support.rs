@@ -8,14 +8,48 @@
 //! is one of its types: without the surface the definition has no input to
 //! receive and no invocation to run.
 
-use std::sync::Arc;
+use std::io;
+use std::sync::{Arc, Mutex};
 
+use seal_diagnostics::{Diagnostic, Emitter};
 use seal_hir::PackagePlan;
 use seal_index::Idx;
-use seal_session::Session;
-use seal_span::FileName;
+use seal_session::{Options, Session};
+use seal_span::{FileName, SourceMap};
 
 use crate::frontend::{Lowered, ast_dependency, lex, lower_package, parse};
+
+/// An emitter that keeps every diagnostic one test session produced.
+#[derive(Clone, Default)]
+pub(crate) struct Capture(Arc<Mutex<Vec<Diagnostic>>>);
+
+impl Emitter for Capture {
+    fn emit(&mut self, diagnostic: &Diagnostic, _: &SourceMap) -> io::Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(diagnostic.clone());
+        Ok(())
+    }
+}
+
+impl Capture {
+    /// Returns the diagnostics emitted so far.
+    pub(crate) fn diagnostics(&self) -> Vec<Diagnostic> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Creates a session whose diagnostics a test can inspect.
+pub(crate) fn capture_session() -> (Session, Capture) {
+    let capture = Capture::default();
+    let session = Session::with_emitter(Options::default(), Some(Box::new(capture.clone())))
+        .expect("the session is created");
+    (session, capture)
+}
 
 /// Lowers one virtual source file through the package pipeline.
 pub(crate) fn lower_source(

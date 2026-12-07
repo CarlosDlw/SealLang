@@ -721,6 +721,30 @@ record names its own context by `id`, sorted by that id, so two runs over one
 source produce the same scope sets in the same order. A `null` `mark` means the
 context carries zero or several marks; `marks` always has the full list.
 
+### 5.8 Expansion statistics in `expand.v1`
+
+The document also carries an additive `stats` object. It describes one
+program's lowering, not the whole compiler session, so a second program in the
+same process starts its counters at zero:
+
+| Field | Meaning |
+|-------|---------|
+| `executed` | Expansions computed while lowering this program. |
+| `hits` | Expansions served from the memo table. |
+| `backdated` | Recomputed expansions whose fingerprint did not change. |
+| `evicted` | Weighted records evicted under retained-memory pressure. |
+| `resident_bytes` | Bytes the memo retains at document time. |
+| `chains` | Distinct top-level chains that left a record. |
+| `max_depth` | The deepest syntactic nesting of any supermacro call. |
+| `max_expansions` | The widest record: invocations accounted for by one chain. |
+
+The query counters are a delta captured before this program lowers;
+`resident_bytes` is a level at document time. `chains` counts distinct chain
+identities carried by the records, so it survives a cache hit, and the identity
+itself is never printed: it is build-local while the count is deterministic.
+Only `executed`, `hits`, and `backdated` may differ between a cold and a warm
+session; the records, contexts, diagnostics, and fingerprints do not.
+
 ## 6. Limits
 
 The limits are language constants: the same source is accepted or rejected

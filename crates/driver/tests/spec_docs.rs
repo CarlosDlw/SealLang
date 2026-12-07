@@ -34,6 +34,7 @@ const LEXICAL: &str = include_str!("../../../docs/spec/lexical.md");
 const LEXER_TOKENS: &str = include_str!("../../../crates/lexer/src/token.rs");
 const EXPAND_LIMITS: &str = include_str!("../../../crates/expand/src/limits.rs");
 const MACRO_CALLS: &str = include_str!("../../../crates/hir/src/tests/macro_calls.rs");
+const ATTRIBUTES: &str = include_str!("../../../docs/language/attributes.md");
 
 #[test]
 fn the_language_guide_does_not_describe_the_retired_surface() {
@@ -408,6 +409,81 @@ fn the_limits_match_the_constants() {
             "limits.rs no longer has {code}"
         );
     }
+}
+
+#[test]
+fn the_chain_limits_table_matches_the_constants() {
+    use seal_supermacro::BudgetLimits;
+
+    assert_eq!(BudgetLimits::DEFAULT_DEPTH, 128);
+    assert_eq!(BudgetLimits::DEFAULT_EXPANSIONS, 4_096);
+    assert_eq!(BudgetLimits::DEFAULT_HEAP, 256 * 1024 * 1024);
+    assert_eq!(BudgetLimits::CEILING_HEAP_BYTES, 1024 * 1024 * 1024);
+    assert_eq!(BudgetLimits::DEFAULT_EMITTED_TOKENS, 1_000_000);
+    assert_eq!(BudgetLimits::DEFAULT_HOST_CALLS, 1_000_000);
+    assert_eq!(BudgetLimits::DEFAULT_STEPS, 10_000_000);
+    assert_eq!(BudgetLimits::CEILING_STEPS, 100_000_000);
+
+    for row in [
+        "| open invocations (`depth`) | 128 | `E2326` |",
+        "| invocations per chain | 4 096 | `E2326` |",
+        "| logical heap, peak | 256 MiB default, 1 GiB ceiling | `E2322` |",
+        "| emitted tokens | 1 000 000 | `E2324` |",
+        "| host calls | 1 000 000 | `E2325` |",
+        "| executed steps | 10 000 000 default, 100 000 000 ceiling | `E2321` |",
+        "| item expansion rounds | 64 | `E2226` |",
+    ] {
+        assert!(
+            ATTRIBUTES.contains(row),
+            "attributes.md does not document the limit row {row:?}"
+        );
+    }
+    assert_eq!(
+        seal_expand::Limits::LANGUAGE.rounds,
+        64,
+        "the item rounds are one constant"
+    );
+    assert_eq!(
+        seal_vm::Limits::CALL_DEPTH as u32,
+        BudgetLimits::DEFAULT_DEPTH,
+        "the interpreter's frame depth is the chain's depth"
+    );
+}
+
+#[test]
+fn the_spec_names_the_four_thousand_ninety_six_limit() {
+    assert_eq!(seal_supermacro::BudgetLimits::DEFAULT_EXPANSIONS, 4_096);
+    assert!(
+        STATIC_SEMANTICS.contains("4 096 invocations per supermacro chain"),
+        "static-semantics.md does not name the chain invocation limit"
+    );
+    assert!(
+        STATIC_SEMANTICS.contains("E2326"),
+        "the specification does not name the refusal code"
+    );
+}
+
+#[test]
+fn the_three_heaps_are_documented_with_their_codes() {
+    for heap in ["logical", "physical", "retained"] {
+        assert!(
+            ATTRIBUTES.contains(&format!("| {heap} |")),
+            "attributes.md does not document the {heap} heap"
+        );
+    }
+    assert!(ATTRIBUTES.contains("`E2322`"), "the logical heap code");
+    assert!(
+        ATTRIBUTES.contains("`E2335`"),
+        "the physical heap's tool-guard code"
+    );
+    assert!(
+        ATTRIBUTES.contains("--macro-memory"),
+        "the guard note names the flag that raises it"
+    );
+    assert!(
+        ATTRIBUTES.contains("--macro-watchdog=<SECONDS>"),
+        "the watchdog is documented"
+    );
 }
 
 #[test]

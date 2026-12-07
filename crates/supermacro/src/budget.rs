@@ -21,6 +21,8 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use seal_interp::StepCounter;
 
@@ -39,6 +41,8 @@ pub enum BudgetKind {
     Depth,
     /// Invocations in this chain, nested ones included.
     Expansions,
+    /// Cooperative cancellation requested by the session or its watchdog.
+    Cancelled,
 }
 
 impl BudgetKind {
@@ -51,6 +55,7 @@ impl BudgetKind {
             Self::HeapBytes => "heap bytes",
             Self::Depth => "expansion depth",
             Self::Expansions => "expansions",
+            Self::Cancelled => "cancellation",
         }
     }
 }
@@ -173,6 +178,13 @@ pub struct ChainBudget {
     /// The high-water mark of live heap bytes, never a sum of allocations.
     heap_peak: u64,
     refused: Option<BudgetKind>,
+    /// The session's cancellation flag, when the budget observes one.
+    ///
+    /// Cancellation is a chain resource: a run that has been cancelled stops at
+    /// its next step or host call, and every nested run of the chain observes
+    /// the same flag. A budget without one (a unit test or an embedder) simply
+    /// never refuses for cancellation.
+    cancellation: Option<Arc<AtomicBool>>,
 }
 
 impl ChainBudget {
@@ -189,7 +201,17 @@ impl ChainBudget {
             host_calls: 0,
             heap_peak: 0,
             refused: None,
+            cancellation: None,
         }
+    }
+
+    /// Makes this budget observe `flag` for cooperative cancellation.
+    ///
+    /// The flag is shared with the session and its watchdog, so the watchdog
+    /// only stores a boolean and never calls into the compiler. The next step or
+    /// host-call charge after the store refuses the chain.
+    pub fn observe_cancellation(&mut self, flag: Arc<AtomicBool>) {
+        self.cancellation = Some(flag);
     }
 
     /// Returns the bounds this budget enforces.
@@ -202,8 +224,11 @@ impl ChainBudget {
     /// The first refusal is remembered so a caller can report one diagnostic per
     /// chain instead of one per level: a body that ran out of steps runs out at
     /// every level above it too, and repeating that is noise.
-    pub const fn refused(&self) -> Option<BudgetKind> {
-        self.refused
+    pub fn refused(&self) -> Option<BudgetKind> {
+        self.refused.or_else(|| {
+            self.cancellation_requested()
+                .then_some(BudgetKind::Cancelled)
+        })
     }
 
     /// Charges one executed step.
@@ -310,12 +335,18 @@ impl ChainBudget {
         if let Some(refused) = self.refused {
             return Some(self.exhausted_error(refused));
         }
+        // Cancellation is checked before the resource that happened to charge
+        // next: the build stopped because the session asked it to, not because
+        // its step or host-call counter happened to be the one that noticed.
+        if self.cancellation_requested() {
+            return Some(self.exhausted_error(BudgetKind::Cancelled));
+        }
         let exceeded = match kind {
             BudgetKind::Steps => self.steps.is_exhausted(),
             BudgetKind::EmittedTokens => self.emitted_tokens > self.limits.emitted_tokens,
             BudgetKind::HostCalls => self.host_calls > self.limits.host_calls,
             BudgetKind::HeapBytes => self.heap_peak > self.limits.heap_bytes,
-            BudgetKind::Depth | BudgetKind::Expansions => false,
+            BudgetKind::Depth | BudgetKind::Expansions | BudgetKind::Cancelled => false,
         };
         exceeded.then(|| self.exhausted_error(kind))
     }
@@ -338,19 +369,27 @@ impl ChainBudget {
             BudgetKind::HeapBytes => self.limits.heap_bytes,
             BudgetKind::Depth => u64::from(self.limits.depth),
             BudgetKind::Expansions => u64::from(self.limits.expansions),
+            BudgetKind::Cancelled => 0,
         };
         let observed = match kind {
             BudgetKind::Steps => self.steps.used(),
             BudgetKind::EmittedTokens => self.emitted_tokens,
             BudgetKind::HostCalls => self.host_calls,
             BudgetKind::HeapBytes => self.heap_peak,
-            BudgetKind::Depth | BudgetKind::Expansions => 0,
+            BudgetKind::Depth | BudgetKind::Expansions | BudgetKind::Cancelled => 0,
         };
         BudgetExhausted {
             kind,
             limit,
             observed,
         }
+    }
+
+    /// Returns whether the observed flag has requested cancellation.
+    fn cancellation_requested(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 }
 
@@ -391,6 +430,11 @@ impl BudgetHandle {
     /// See [`ChainBudget::refused`].
     pub fn refused(&self) -> Option<BudgetKind> {
         self.with(ChainBudget::refused)
+    }
+
+    /// See [`ChainBudget::observe_cancellation`].
+    pub fn observe_cancellation(&self, flag: Arc<AtomicBool>) {
+        self.with_mut(|budget| budget.observe_cancellation(flag));
     }
 
     /// See [`ChainBudget::charge_step`].

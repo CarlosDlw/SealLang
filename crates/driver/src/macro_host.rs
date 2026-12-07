@@ -29,11 +29,11 @@ use seal_hash::{Fingerprint, FxHashSet, StableHasher, stable_hash_of};
 use seal_hir::{
     BodyId, BodyKind, DefinitionOutcome, ExpansionRequest, Hir, MacroDefinition, MacroHost,
 };
-use seal_query::{InputKind, QueryKey, QueryKind, QueryOutput};
+use seal_query::{InputKind, QueryError, QueryKey, QueryKind, QueryOutput};
 use seal_session::Session;
 use seal_supermacro::{
-    BudgetLimits, Capability, ChainBudget, ChainEnterError, ChainHandle, Form, MacroDef,
-    MacroDefId, MacroTable, Mode,
+    BudgetKind, BudgetLimits, Capability, ChainBudget, ChainEnterError, ChainHandle, Form,
+    MacroDef, MacroDefId, MacroTable, Mode,
 };
 use seal_typeck::TypeckResults;
 
@@ -560,7 +560,12 @@ impl MacroHost for DefinitionHost<'_> {
         // are fixed before the frame is entered: a nested declaration cannot
         // raise or lower an allowance that already counted this call.
         let effective = limits_override.unwrap_or_else(|| policy.limits_for(&definition.limits));
-        let budget = ChainBudget::new(effective).shared();
+        let mut chain_budget = ChainBudget::new(effective);
+        // Cancellation is a chain resource: every step and host call observes the
+        // session's flag, and a watchdog only has to store into it. The budget
+        // cannot be retuned afterwards; this is the one registration point.
+        chain_budget.observe_cancellation(session.cancellation_flag());
+        let budget = chain_budget.shared();
         let chain = ChainHandle::new(effective);
         let mir = bodies.get_or_insert_with(|| {
             let mut mir = seal_mir::Mir::new();
@@ -645,6 +650,19 @@ impl MacroHost for DefinitionHost<'_> {
                 return None;
             }
         };
+        // A cancelled chain does not ask the query database anything: inserting a
+        // record for work the build is about to discard would make the next
+        // request look like a hit for an invocation that never completed. The
+        // frame is already open, so the path names the invocation that stopped.
+        if session.is_cancelled() {
+            crate::expansion::report_cancelled(
+                session.diag(),
+                request.call_span,
+                &definition.name,
+                Some(&chain.path()),
+            );
+            return None;
+        }
         let name = format!(
             "macro-expansion:{unit_key}:{}-{}",
             request.call_span.lo().to_u32(),
@@ -675,7 +693,7 @@ impl MacroHost for DefinitionHost<'_> {
                 || {
                     let (expansion, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
                         let hir = Rc::clone(&request.hir);
-                        crate::expansion::run(
+                        let expansion = crate::expansion::run(
                             session,
                             dcx,
                             hir.as_ref(),
@@ -688,21 +706,52 @@ impl MacroHost for DefinitionHost<'_> {
                             },
                             request,
                             &budget,
-                        )
+                        );
+                        // A cancellation that lands after the body returned but
+                        // before the value is stored still reports `E2326`; a
+                        // refusal the budget already observed did so during the
+                        // run and must not be reported twice.
+                        if session.is_cancelled() && budget.refused() != Some(BudgetKind::Cancelled)
+                        {
+                            crate::expansion::report_cancelled(
+                                dcx,
+                                call_span,
+                                &definition.name,
+                                Some(&chain.path()),
+                            );
+                        }
+                        expansion
                     });
-                    Ok(QueryOutput::new(
-                        Cached::new(
-                            ReplayableExpansion {
-                                tokens: expansion.tokens,
-                                record: expansion.record,
-                            },
-                            diagnostics,
-                        ),
-                        identity,
-                    ))
+                    let cached = Cached::new(
+                        ReplayableExpansion {
+                            tokens: expansion.tokens,
+                            record: expansion.record,
+                        },
+                        diagnostics,
+                    );
+                    if session.is_cancelled() {
+                        // Return an error instead of a value: the database then
+                        // releases its active guard and inserts no record, while
+                        // the diagnostics the cancelled run collected are replayed
+                        // exactly once.
+                        query_cache::replay(session, &cached);
+                        return Err(QueryError::Cancelled);
+                    }
+                    Ok(QueryOutput::new(cached, identity))
                 },
             )
             .ok()?;
+        // A hit is charged before it is returned. Cancellation between the entry
+        // check and the hit must not apply half of that charge.
+        if session.is_cancelled() {
+            crate::expansion::report_cancelled(
+                session.diag(),
+                call_span,
+                &definition.name,
+                Some(&chain.path()),
+            );
+            return None;
+        }
         query_cache::replay(session, output.value());
         let executed = output.executed();
         let replayable = output.value().value.clone();

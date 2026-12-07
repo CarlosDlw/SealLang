@@ -4,6 +4,9 @@
 //! that crosses it and not one earlier or one later. Depth and the invocation
 //! count belong to the chain and are tested next to it.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::budget::{BudgetKind, BudgetLimits, ChainBudget, Charge};
 
 /// A budget with every bound wide enough that a test can reach one of them.
@@ -213,6 +216,76 @@ fn a_declaration_may_request_the_full_one_gib_ceiling() {
 }
 
 #[test]
+fn cancellation_refuses_the_next_step_and_host_call() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut budget = ChainBudget::new(limits());
+    budget.observe_cancellation(Arc::clone(&flag));
+    budget.charge_step().expect("no cancellation yet");
+
+    flag.store(true, Ordering::Relaxed);
+    let refused = budget
+        .charge_step()
+        .expect_err("the next step observes cancellation");
+    assert_eq!(refused.kind, BudgetKind::Cancelled);
+    assert_eq!(refused.limit, 0);
+    assert_eq!(refused.observed, 0);
+    assert_eq!(budget.steps_used(), 1, "the refused step spent nothing");
+    assert_eq!(budget.refused(), Some(BudgetKind::Cancelled));
+
+    let refused = budget
+        .charge_host_call()
+        .expect_err("the next host call observes cancellation");
+    assert_eq!(refused.kind, BudgetKind::Cancelled);
+    assert_eq!(budget.host_calls(), 0);
+}
+
+#[test]
+fn cancellation_is_not_allowed_to_overwrite_an_earlier_refusal() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut budget = ChainBudget::new(limits());
+    budget.observe_cancellation(Arc::clone(&flag));
+    budget
+        .charge_tokens(1_001)
+        .expect_err("the token bound is refused first");
+    flag.store(true, Ordering::Relaxed);
+    let refused = budget.charge_step().expect_err("the chain stays refused");
+    assert_eq!(
+        refused.kind,
+        BudgetKind::EmittedTokens,
+        "the first refusal is the one the diagnostic names"
+    );
+    assert_eq!(budget.refused(), Some(BudgetKind::EmittedTokens));
+}
+
+#[test]
+fn a_cancelled_replay_charge_is_not_half_applied() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut budget = ChainBudget::new(limits());
+    budget.observe_cancellation(Arc::clone(&flag));
+    budget
+        .charge_record(Charge {
+            steps: 1,
+            tokens: 4,
+            host_calls: 1,
+            expansions: 0,
+        })
+        .expect("the first replay fits");
+    flag.store(true, Ordering::Relaxed);
+    let refused = budget
+        .charge_record(Charge {
+            steps: 1,
+            tokens: 4,
+            host_calls: 1,
+            expansions: 0,
+        })
+        .expect_err("the cancelled replay is refused");
+    assert_eq!(refused.kind, BudgetKind::Cancelled);
+    assert_eq!(budget.steps_used(), 1, "no step was replayed");
+    assert_eq!(budget.tokens_emitted(), 4, "no token was replayed");
+    assert_eq!(budget.host_calls(), 1, "no host call was replayed");
+}
+
+#[test]
 fn every_kind_has_a_name() {
     let kinds = [
         BudgetKind::Steps,
@@ -221,8 +294,10 @@ fn every_kind_has_a_name() {
         BudgetKind::HeapBytes,
         BudgetKind::Depth,
         BudgetKind::Expansions,
+        BudgetKind::Cancelled,
     ];
     for kind in kinds {
         assert!(!kind.as_str().is_empty(), "{kind:?} needs a name");
     }
+    assert_eq!(BudgetKind::Cancelled.as_str(), "cancellation");
 }

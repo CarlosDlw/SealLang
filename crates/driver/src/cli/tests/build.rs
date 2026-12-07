@@ -265,6 +265,39 @@ fn macro_memory_is_a_positive_mib_count() {
 }
 
 #[test]
+fn macro_watchdog_is_a_positive_second_count() {
+    let error = parse(&["check", "--macro-watchdog=0", "main.sl"])
+        .expect_err("zero seconds would cancel before the build starts");
+    assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    assert!(parse(&["check", "--macro-watchdog=-1", "main.sl"]).is_err());
+    assert!(parse(&["check", "--macro-watchdog=5s", "main.sl"]).is_err());
+    let args = check_args(&["check", "--macro-watchdog=7", "main.sl"]);
+    assert_eq!(args.compile.resources.macro_watchdog, Some(7));
+    assert_eq!(args.compile.resources.macro_watchdog_secs(), Some(7));
+    assert_eq!(
+        check_args(&["check", "main.sl"])
+            .compile
+            .resources
+            .macro_watchdog_secs(),
+        None,
+        "an omitted flag keeps the watchdog disabled"
+    );
+}
+
+#[test]
+fn the_flags_are_forwarded_to_the_driver() {
+    let args = check_args(&[
+        "check",
+        "--macro-memory=64",
+        "--macro-watchdog=9",
+        "main.sl",
+    ]);
+    let options = crate::options::session_options(&args.compile, None);
+    assert_eq!(options.macro_memory_bytes, 64 * 1024 * 1024);
+    assert_eq!(options.macro_watchdog_secs, Some(9));
+}
+
+#[test]
 fn max_errors_must_be_positive() {
     let error = parse(&["check", "--max-errors=0", "main.sl"]).expect_err("zero is not a limit");
     assert_eq!(error.kind(), ErrorKind::ValueValidation);

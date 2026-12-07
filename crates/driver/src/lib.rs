@@ -32,6 +32,7 @@ mod scope_host;
 mod session_cache;
 mod stdlib;
 mod temp;
+mod watchdog;
 
 #[cfg(test)]
 mod tests;

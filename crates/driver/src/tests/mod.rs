@@ -5,6 +5,9 @@
 //! counters, and the `expand.v1` document. A fact that only the command line can
 //! observe belongs in `crates/driver/tests` instead.
 
+mod determinism;
+mod errors;
 mod retention;
 mod stats;
 pub(crate) mod support;
+mod watchdog;

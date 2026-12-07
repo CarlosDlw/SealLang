@@ -1317,11 +1317,12 @@ name and is otherwise private.
 **S101. Limits, cycles, and determinism.** The limits are language constants,
 identical in every mode, package graph, and optimization level: 256 rules per
 definition, 4 096 matcher tokens, 16 levels of repetition nesting, 128 nested
-expansions per call, 1 000 000 emitted tokens, 10 000 000 matcher steps, and 64
-item rounds. Each limit is charged before the work it bounds, so reaching it
-is a completed diagnostic (`E2225`, `E2224`, `E2205`, `E2226`), never a
-partial expansion, stack overflow, or panic. The emitted-token and matcher-step
-budgets are shared by every nested call of one top-level expansion.
+expansions per call, 4 096 invocations per supermacro chain, 1 000 000 emitted
+tokens, 10 000 000 matcher steps, and 64 item rounds. Each limit is charged
+before the work it bounds, so reaching it is a completed diagnostic (`E2225`,
+`E2224`, `E2205`, `E2326`, `E2226`), never a partial expansion, stack overflow,
+or panic. The emitted-token and matcher-step budgets are shared by every nested
+call of one top-level expansion.
 
 Expansion is deterministic: marks come from a counter, rules and captures are
 ordered, and no decision depends on hash iteration or thread count. Two clean
