@@ -108,6 +108,8 @@ pub enum Mode {
     Pat,
     /// The item list an attribute or derive form replaces or appends.
     Items,
+    /// Raw tokens whose grammar is the position of the call.
+    Tokens,
 }
 
 /// The syntactic position a bang invocation occupies.
@@ -154,6 +156,7 @@ impl Mode {
             Self::Ty => "Ty",
             Self::Pat => "Pat",
             Self::Items => "Items",
+            Self::Tokens => "Tokens",
         }
     }
 
@@ -172,6 +175,7 @@ impl Mode {
                 | (Self::Stmt, Position::Stmt)
                 | (Self::Item, Position::Item)
                 | (Self::Items, Position::Item)
+                | (Self::Tokens, _)
         )
     }
 
@@ -184,6 +188,7 @@ impl Mode {
             Self::Ty => 3,
             Self::Pat => 4,
             Self::Items => 5,
+            Self::Tokens => 6,
         }
     }
 
@@ -196,6 +201,7 @@ impl Mode {
             3 => Self::Ty,
             4 => Self::Pat,
             5 => Self::Items,
+            6 => Self::Tokens,
             _ => return None,
         })
     }
@@ -209,6 +215,7 @@ impl Mode {
             "Ty" => Some(Self::Ty),
             "Pat" => Some(Self::Pat),
             "Items" => Some(Self::Items),
+            "Tokens" => Some(Self::Tokens),
             _ => None,
         }
     }

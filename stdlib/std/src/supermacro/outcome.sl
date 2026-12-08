@@ -36,9 +36,28 @@ public enum Outcome<M> {
   Partial(Expansion<M>, Diagnostic),
 }
 
+impl<M> Outcome<M> {
+  /// Returns a successful expansion.
+  public func ok(expansion: Expansion<M>) -> Outcome<M> {
+    Outcome::Ok(expansion)
+  }
+
+  /// Refuses the invocation with a message at the call.
+  @macro_helper
+  public func failed(message: *str) -> Outcome<M> {
+    Outcome::Failed(Diagnostic::error(0, message))
+  }
+
+  /// Returns an expansion that is usable, reporting a warning at the call.
+  @macro_helper
+  public func partial(expansion: Expansion<M>, message: *str) -> Outcome<M> {
+    Outcome::Partial(expansion, Diagnostic::warning(0, message))
+  }
+}
+
 /// Returns a successful expansion.
 public func ok<M>(expansion: Expansion<M>) -> Outcome<M> {
-  Outcome::Ok(expansion)
+  Outcome::ok(expansion)
 }
 
 /// Refuses the invocation, reporting `diagnostic`.
@@ -53,7 +72,7 @@ public func fail<M>(diagnostic: Diagnostic) -> Outcome<M> {
 /// [`Diagnostic::error`](supermacro::diagnostic::Diagnostic::error) instead.
 @macro_helper
 public func failed<M>(message: *str) -> Outcome<M> {
-  Outcome::Failed(Diagnostic::error(0, message))
+  Outcome::failed(message)
 }
 
 /// Returns an expansion that is usable, reporting `diagnostic` with it.
@@ -64,5 +83,5 @@ public func partial_with<M>(expansion: Expansion<M>, diagnostic: Diagnostic) -> 
 /// Returns an expansion that is usable, reporting a warning at the call.
 @macro_helper
 public func partial<M>(expansion: Expansion<M>, message: *str) -> Outcome<M> {
-  Outcome::Partial(expansion, Diagnostic::warning(0, message))
+  Outcome::partial(expansion, message)
 }

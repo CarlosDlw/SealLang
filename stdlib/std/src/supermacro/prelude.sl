@@ -94,6 +94,15 @@ public use supermacro::diagnostic::Diagnostic;
 public use supermacro::diagnostic::Severity;
 public use supermacro::diagnostic::Suggestion;
 public use supermacro::expansion::Expansion;
+// `ty` and `raw` are constructors here. The surface cannot re-export them
+// under those names because `supermacro::ty` and `supermacro::raw` are modules;
+// a qualified caller uses `Expansion::ty` or `Expansion::raw`.
+public use supermacro::expansion::expr;
+public use supermacro::expansion::item;
+public use supermacro::expansion::pat;
+public use supermacro::expansion::raw;
+public use supermacro::expansion::stmt;
+public use supermacro::expansion::ty;
 public use supermacro::expander::DiagnosticList;
 public use supermacro::expander::Engine;
 public use supermacro::expander::ExpandError;
@@ -127,6 +136,7 @@ public use supermacro::mode::Item;
 public use supermacro::mode::Items;
 public use supermacro::mode::Pat;
 public use supermacro::mode::Stmt;
+public use supermacro::mode::Tokens;
 public use supermacro::mode::Ty;
 public use supermacro::literal::Literal;
 public use supermacro::outcome::Outcome;

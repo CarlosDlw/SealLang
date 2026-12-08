@@ -59,6 +59,8 @@ pub enum ExpansionMode {
     Item,
     /// A sequence of declarations.
     Items,
+    /// Raw tokens whose grammar is the position of the call.
+    Tokens,
 }
 
 impl ExpansionMode {
@@ -71,6 +73,7 @@ impl ExpansionMode {
             Self::Stmt => "Stmt",
             Self::Item => "Item",
             Self::Items => "Items",
+            Self::Tokens => "Tokens",
         }
     }
 }

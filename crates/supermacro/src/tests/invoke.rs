@@ -2,13 +2,14 @@
 
 use crate::def::{Mode, Position};
 
-const MODES: [Mode; 6] = [
+const MODES: [Mode; 7] = [
     Mode::Expr,
     Mode::Item,
     Mode::Stmt,
     Mode::Ty,
     Mode::Pat,
     Mode::Items,
+    Mode::Tokens,
 ];
 
 const POSITIONS: [Position; 5] = [
@@ -27,6 +28,13 @@ fn a_mode_accepts_the_position_it_produces() {
     assert!(Mode::Stmt.accepts(Position::Stmt));
     assert!(Mode::Item.accepts(Position::Item));
     assert!(Mode::Items.accepts(Position::Item));
+    for position in POSITIONS {
+        assert!(
+            Mode::Tokens.accepts(position),
+            "raw tokens can be parsed as {}",
+            position.name()
+        );
+    }
 }
 
 #[test]
@@ -38,6 +46,11 @@ fn every_other_pair_is_refused() {
         (Mode::Stmt, Position::Stmt),
         (Mode::Item, Position::Item),
         (Mode::Items, Position::Item),
+        (Mode::Tokens, Position::Expr),
+        (Mode::Tokens, Position::Ty),
+        (Mode::Tokens, Position::Pat),
+        (Mode::Tokens, Position::Stmt),
+        (Mode::Tokens, Position::Item),
     ];
     for mode in MODES {
         for position in POSITIONS {
@@ -50,6 +63,17 @@ fn every_other_pair_is_refused() {
                 position.name()
             );
         }
+    }
+}
+
+#[test]
+fn every_position_accepts_raw_tokens() {
+    for position in POSITIONS {
+        assert!(
+            Mode::Tokens.accepts(position),
+            "raw tokens can be parsed as {}",
+            position.name()
+        );
     }
 }
 

@@ -52,6 +52,8 @@ pub(crate) struct ExpansionHost<'a> {
     ctx: SyntaxContextId,
     /// The enclosing call's site, which every nested diagnostic points at.
     call_span: Span,
+    /// The enclosing call's syntactic position, inherited by a `Tokens` run.
+    position: InvocationPosition,
     /// The definitions already expanding, outermost first.
     chain: Vec<DefId>,
 }
@@ -69,6 +71,7 @@ impl<'a> ExpansionHost<'a> {
         owner: DefId,
         ctx: SyntaxContextId,
         call_span: Span,
+        position: InvocationPosition,
         chain: Vec<DefId>,
     ) -> Self {
         Self {
@@ -82,6 +85,7 @@ impl<'a> ExpansionHost<'a> {
             owner,
             ctx,
             call_span,
+            position,
             chain,
         }
     }
@@ -381,6 +385,7 @@ impl ExpansionHost<'_> {
             Mode::Pat => InvocationPosition::Pat,
             Mode::Stmt => InvocationPosition::Stmt,
             Mode::Item | Mode::Items => InvocationPosition::Item,
+            Mode::Tokens => self.position,
         };
         let session = self.session;
         let hir = Rc::clone(&self.hir);

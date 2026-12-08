@@ -414,8 +414,10 @@ prelude. A fully qualified name such as `std::supermacro::Invocation` or
 `std::supermacro::Expansion::of` reaches the same declaration, so a preference
 for explicit paths never changes meaning.
 
-A bang macro produces `Expr`, `Item`, `Stmt`, `Ty`, or `Pat`. The attribute and
-derive forms produce `Items`. A macro definition may not be `unsafe` and may not
+A bang macro produces `Expr`, `Item`, `Stmt`, `Ty`, `Pat`, or `Tokens`. The
+attribute and derive forms produce `Items`. `Tokens` is the raw escape hatch:
+its output is parsed in the position of the call, so one definition can serve an
+expression call and an item call. A macro definition may not be `unsafe` and may not
 carry `@test`, `@bench`, or `@track_caller`: those describe run-time behavior a
 macro does not have (`E2120`). `public`, `internal`, `private`, `@cfg`,
 `@deprecated`, and documentation comments are allowed. A second `@supermacro`
@@ -684,7 +686,7 @@ runs when one of its calls expands.
 A definition is compiled as a unit: its own body plus the bodies of the
 functions, methods, and helpers it calls, from its own package and from its
 dependencies. The pass lowers those bodies on demand, so a macro body may use
-the standard library's authoring surface — `ok(Expansion::of(input.tokens()))` —
+the standard library's authoring surface — `Outcome::ok(Expansion::of(input.tokens()))` —
 and the local helpers of its package. A body that depends on an expansion of the
 definition it is part of closes a cycle, reported as `E2360` with both ends
 named; moving the helper out of the code the macro calls breaks it. Attribute
@@ -699,9 +701,19 @@ A macro body builds the tokens it emits with `quote!`:
 @supermacro
 func declare(input: Ident) -> Outcome<Expr> {
   let stream = quote! { { let #input = 42; #input } };
-  ok(Expansion::of(stream))
+  Outcome::ok(expr(stream))
 }
 ```
+
+The typed constructors are `expr`, `ty`, `pat`, `stmt`, `item`, `items`, and
+`raw`. They all wrap `Expansion::of`, which remains the primitive: a body that
+already knows the mode can use the typed spelling, and a body that builds an
+`Expansion` generically uses `Expansion::of`. `Expansion::items(list)` and
+`DeclList::to_expansion()` wrap a built declaration list without losing its
+order. `raw` produces `Expansion<Tokens>` for the escape hatch described above.
+The unqualified `ty` and `raw` constructors live in the macro prelude; the
+surface names `supermacro::ty` and `supermacro::raw` are modules, so a qualified
+caller uses `Expansion::ty` or `Expansion::raw` instead.
 
 A template is not an expansion: the body builds a `TokenStream`, one run at a
 time, and emits it like any other stream. A maximal run of literal tokens

@@ -321,6 +321,7 @@ fn mode_of(mode: seal_supermacro::Mode) -> ExpansionMode {
         seal_supermacro::Mode::Stmt => ExpansionMode::Stmt,
         seal_supermacro::Mode::Item => ExpansionMode::Item,
         seal_supermacro::Mode::Items => ExpansionMode::Items,
+        seal_supermacro::Mode::Tokens => ExpansionMode::Tokens,
     }
 }
 
@@ -487,6 +488,7 @@ fn execute(
             request.owner,
             request.ctx,
             request.call_span,
+            request.position,
             request.chain.to_vec(),
         );
         kernel = kernel.with_expansions(Box::new(host));

@@ -217,3 +217,209 @@ mod stdlib {
         );
     }
 }
+
+mod outcome {
+    use super::runs;
+    use crate::support::SourceFile;
+
+    /// Type-checks `source` and returns its success and rendered stderr.
+    fn check(name: &str, source: &str) -> (bool, String) {
+        let file = SourceFile::new(name, source);
+        let output = file.check();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
+    #[test]
+    fn the_associated_ok_matches_the_free_function() {
+        let source = r#"
+@supermacro
+func with_free(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  ok(Expansion::of(quote_text("20")))
+}
+
+@supermacro
+func with_associated(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  Outcome::ok(Expansion::of(quote_text("22")))
+}
+
+func main() -> i32 {
+  with_free!() as i32 + with_associated!() as i32
+}
+"#;
+        assert_eq!(runs("outcome-associated-ok", source), 42);
+    }
+
+    #[test]
+    fn the_associated_failed_and_partial_match_the_free_functions() {
+        let failed = r#"
+@supermacro
+func refuse(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  Outcome::failed("associated refusal")
+}
+
+func main() -> i32 {
+  refuse!() as i32
+}
+"#;
+        let (success, stderr) = check("outcome-associated-failed", failed);
+        assert!(!success, "the associated refusal compiled: {stderr}");
+        assert!(stderr.contains("associated refusal"), "{stderr}");
+
+        let partial = r#"
+@supermacro
+func warn(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  Outcome::partial(expr(quote_text("42")), "associated warning")
+}
+
+func main() -> i32 {
+  warn!() as i32
+}
+"#;
+        let (success, stderr) = check("outcome-associated-partial", partial);
+        assert!(success, "the associated warning did not compile: {stderr}");
+        assert!(stderr.contains("associated warning"), "{stderr}");
+
+        let free = r#"
+@supermacro
+func refuse(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  failed("free refusal")
+}
+
+func main() -> i32 {
+  refuse!() as i32
+}
+"#;
+        let (success, stderr) = check("outcome-free-failed", free);
+        assert!(!success, "the free refusal compiled: {stderr}");
+        assert!(stderr.contains("free refusal"), "{stderr}");
+    }
+}
+
+mod expansion {
+    use super::runs;
+
+    #[test]
+    fn every_mode_constructor_keeps_the_tokens() {
+        let source = r#"
+@supermacro
+func as_expr(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  let statement = stmt(quote_text("let _ = 1;"));
+  if statement.tokens().len() != 5 {
+    return Outcome::failed("the statement constructor changed the tokens");
+  }
+  Outcome::ok(expr(quote_text("42")))
+}
+
+@supermacro
+func as_ty(input: Invocation) -> Outcome<Ty> {
+  let _ = input;
+  Outcome::ok(ty(quote_text("i32")))
+}
+
+@supermacro
+func as_pat(input: Invocation) -> Outcome<Pat> {
+  let _ = input;
+  Outcome::ok(pat(quote_text("1")))
+}
+
+@supermacro
+func as_item(input: Invocation) -> Outcome<Item> {
+  let _ = input;
+  let name = call_ident("from_item", 0).to_stream();
+  let declaration = quote_join(
+    quote_join(quote_text("func "), name),
+    quote_text("() -> i32 { 5 }"),
+  );
+  Outcome::ok(item(declaration))
+}
+
+@supermacro
+func as_items(input: Invocation) -> Outcome<Items> {
+  let _ = input;
+  let name = call_ident("from_items", 0).to_stream();
+  let declaration = quote_join(
+    quote_join(quote_text("func "), name),
+    quote_text("() -> i32 { 4 }"),
+  );
+  let list = items();
+  let _ = list.push(decl_of(Node::decl(declaration)));
+  Outcome::ok(Expansion::items(list))
+}
+
+@supermacro
+func as_raw(input: Invocation) -> Outcome<Tokens> {
+  Outcome::ok(raw(input.tokens()))
+}
+
+as_item!(1)
+as_items!(1)
+as_raw!(func from_raw() -> i32 { 7 })
+
+func main() -> i32 {
+  let _: as_ty!(i32) = 1;
+  match 1 {
+    as_pat!(1) => {}
+    _ => {}
+  }
+  as_expr!(1) + from_item() + from_items() + from_raw() + as_raw!(6) as i32
+}
+"#;
+        assert_eq!(runs("expansion-mode-constructors", source), 64);
+    }
+
+    #[test]
+    fn items_preserves_declaration_order() {
+        let source = r#"
+@supermacro
+func two_items(input: Invocation) -> Outcome<Items> {
+  let _ = input;
+  let first_name = call_ident("first", 0).to_stream();
+  let second_name = call_ident("second", 0).to_stream();
+  let first = quote_join(
+    quote_join(quote_text("func "), first_name),
+    quote_text("() -> i32 { 1 }"),
+  );
+  let second = quote_join(
+    quote_join(quote_text("func "), second_name),
+    quote_text("() -> i32 { 2 }"),
+  );
+  let list = items();
+  let _ = list.push(decl_of(Node::decl(first)));
+  let _ = list.push(decl_of(Node::decl(second)));
+  Outcome::ok(list.to_expansion())
+}
+
+two_items!()
+
+func main() -> i32 {
+  first() * 10 + second()
+}
+"#;
+        assert_eq!(runs("expansion-items-order", source), 12);
+    }
+
+    #[test]
+    fn the_primitive_constructor_still_works() {
+        let source = r#"
+@supermacro
+func answer(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  Outcome::ok(Expansion::of(quote_text("42")))
+}
+
+func main() -> i32 {
+  answer!() as i32
+}
+"#;
+        assert_eq!(runs("expansion-primitive", source), 42);
+    }
+}

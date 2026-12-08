@@ -29,6 +29,8 @@ use supermacro::raw::query_resolve_type;
 use supermacro::raw::query_span;
 use supermacro::raw::query_ty;
 use supermacro::raw::token_empty;
+use supermacro::expansion::Expansion;
+use supermacro::mode::Items;
 use supermacro::ty::QueryError;
 use supermacro::ty::Ty;
 use supermacro::stream::TokenStream;
@@ -1496,6 +1498,15 @@ impl DeclList {
   @macro_helper
   public func to_tokens(self: *DeclList) -> TokenStream {
     TokenStream::from_handle(items_build((*self).handle))
+  }
+
+  /// Wraps the declarations as an item expansion.
+  ///
+  /// This is the typed form of `Expansion::of(list.to_tokens())`; the order is
+  /// preserved, and an empty list is a valid expansion.
+  @macro_helper
+  public func to_expansion(self: *DeclList) -> Expansion<Items> {
+    Expansion::of((*self).to_tokens())
   }
 }
 

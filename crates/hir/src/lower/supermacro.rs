@@ -18,7 +18,7 @@ use seal_symbol::Symbol;
 use super::Lowering;
 
 /// The modes a bang macro may return.
-const BANG_MODES: &[&str] = &["Expr", "Item", "Items", "Stmt", "Ty", "Pat"];
+const BANG_MODES: &[&str] = &["Expr", "Item", "Items", "Stmt", "Ty", "Pat", "Tokens"];
 /// The modes an attribute or derive macro may return.
 const ITEM_MODES: &[&str] = &["Items"];
 
@@ -194,8 +194,8 @@ impl Lowering<'_> {
             )
             .help(
                 "write `Outcome<Expr>`, `Outcome<Item>`, `Outcome<Items>`, `Outcome<Stmt>`, \
-                 `Outcome<Ty>`, or `Outcome<Pat>`; the attribute and derive forms return \
-                 `Outcome<Items>`",
+                 `Outcome<Ty>`, `Outcome<Pat>`, or `Outcome<Tokens>`; the attribute and \
+                 derive forms return `Outcome<Items>`",
             )
             .emit();
             return false;

@@ -25,3 +25,11 @@ public struct Ty {}
 
 /// A pattern.
 public struct Pat {}
+
+/// Raw tokens whose grammar is the position the call occupies.
+///
+/// This is the escape hatch for a macro that emits a construct the typed
+/// constructors do not model. The driver parses the output in the position of
+/// the invocation, so the same definition can produce an expression at one call
+/// and an item at another.
+public struct Tokens {}
