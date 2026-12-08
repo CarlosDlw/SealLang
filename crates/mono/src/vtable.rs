@@ -41,7 +41,10 @@ impl VtableKey {
     /// `MakeTraitObject` rvalue. Returns `None` for malformed pointer or
     /// trait-object shapes; MIR validation rejects those before lowering.
     pub fn from_coercion(tcx: &TyCtxt, source_ty: TyId, target_ty: TyId) -> Option<Self> {
-        let (_, concrete) = tcx.ref_parts(source_ty)?;
+        let concrete = match tcx.ref_parts(source_ty) {
+            Some((_, pointee)) => pointee,
+            None => tcx.raw_parts(source_ty)?.1,
+        };
         let object = match tcx.kind(target_ty) {
             TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => pointee,
             _ => return None,

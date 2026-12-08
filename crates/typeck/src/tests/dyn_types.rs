@@ -63,6 +63,33 @@ fn exclusive_pointer_coerces_to_exclusive_dyn() {
 }
 
 #[test]
+fn raw_pointer_coerces_to_raw_dyn() {
+    let source = format!("{SHAPE} func upcast(circle: *raw Circle) -> *raw dyn Shape {{ circle }}");
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "upcast");
+    let value = tail(body);
+    let coercion = results.coercion(body, value).expect("the return coerces");
+    let Coercion::TraitObject { source, target } = coercion else {
+        panic!("expected a trait-object coercion");
+    };
+    assert_eq!(ty_text_with(&fixture, &hir, source), "*raw Circle");
+    assert_eq!(ty_text_with(&fixture, &hir, target), "*raw dyn Shape");
+}
+
+#[test]
+fn raw_mutable_pointer_coerces_to_raw_mutable_dyn() {
+    let source =
+        format!("{BUMP} func upcast(counter: *raw mut Counter) -> *raw mut dyn Bump {{ counter }}");
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "upcast");
+    let value = tail(body);
+    let Some(Coercion::TraitObject { target, .. }) = results.coercion(body, value) else {
+        panic!("expected a trait-object coercion");
+    };
+    assert_eq!(ty_text_with(&fixture, &hir, target), "*raw mut dyn Bump");
+}
+
+#[test]
 fn repeated_coercions_use_the_same_target_type() {
     let source = format!(
         "{SHAPE} func upcast(first: *Circle, second: *Circle) {{ \
@@ -333,7 +360,31 @@ fn nested_coercion_is_e3047() {
 fn mut_to_shared_dyn_is_rejected() {
     let source = format!("{SHAPE} func upcast(circle: *mut Circle) -> *dyn Shape {{ circle }}");
     let (fixture, _, _) = check_errors(&source);
-    fixture.expect("E3047", "reference kinds differ");
+    fixture.expect("E3047", "pointer kinds differ");
+}
+
+#[test]
+fn raw_mut_to_shared_raw_dyn_is_rejected() {
+    let source =
+        format!("{SHAPE} func upcast(circle: *raw mut Circle) -> *raw dyn Shape {{ circle }}");
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3047", "pointer kinds differ");
+}
+
+#[test]
+fn raw_pointer_does_not_coerce_to_a_checked_dyn_reference() {
+    let source = format!("{SHAPE} func upcast(circle: *raw Circle) -> *dyn Shape {{ circle }}");
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3047", "pointer kinds differ");
+}
+
+#[test]
+fn an_unsized_pointee_cannot_become_a_trait_object() {
+    let source = "\
+        trait Shape { } \
+        func upcast<T: Shape + ?Sized>(value: *raw T) -> *raw dyn Shape { value }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3047", "pointee is unsized");
 }
 
 #[test]

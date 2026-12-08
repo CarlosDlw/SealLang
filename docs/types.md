@@ -1759,12 +1759,19 @@ func main() -> i32 {
 
 A trait argument after `dyn` must be fully written, so a generic trait object
 spells its arguments (`dyn Convert<i32>`). Coercion happens at an expression
-with an expected trait-object type: `*S` becomes `*dyn Trait` and `*mut S`
-becomes `*mut dyn Trait` when `S` implements the trait. The reference kind is
-preserved, so a `*mut S` does not implicitly become `*dyn Trait` (`E3047`); write
-`&*pointer` to reborrow it as shared. A concrete type that does not implement
-the trait is `E3046`. Coercion keeps the data address and records the original
-loan, so it neither copies the value nor allocates.
+with an expected trait-object type: `*S` becomes `*dyn Trait`, `*mut S` becomes
+`*mut dyn Trait`, `*raw S` becomes `*raw dyn Trait`, and `*raw mut S` becomes
+`*raw mut dyn Trait` when `S` implements the trait. The pointer family and
+mutability are preserved, so a `*mut S` does not implicitly become `*dyn Trait`
+(`E3047`); write `&*pointer` to reborrow it as shared. A concrete type that does
+not implement the trait is `E3046`. Coercion keeps the data address and records
+the original loan, so it neither copies the value nor allocates.
+
+The source pointee must be sized. A `T: ?Sized` parameter has no vtable to
+attach even when `T: Trait`, because the instance may be a slice, `str`, or a
+custom DST; the compiler reports `E3047`. Require `T: Sized` to coerce, or keep
+the pointer relaxed and obtain a checked view with `unsafe raw_view(pointer)`
+when the concrete metadata is already known.
 
 A trait is usable as a trait object only when every method is dispatchable: a
 receiver of `*Self` or `*mut Self`, no bare `Self` in any other parameter or

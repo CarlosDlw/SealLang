@@ -3,21 +3,22 @@
 //! Four coercions exist:
 //!
 //! - `*S` becomes `*dyn Trait` when `S` implements the trait, and `*mut S`
-//!   becomes `*mut dyn Trait` under the same condition;
+//!   becomes `*mut dyn Trait` under the same condition. The raw-pointer forms
+//!   `*raw S` and `*raw mut S` follow the same rule and keep their family;
 //! - `*S` becomes a pointer to a custom DST when the structural unsizing rule
 //!   accepts the pair;
 //! - a reference becomes another reference through `Deref`, optionally ending in
 //!   one of the two unsizing conversions above;
 //! - a safe `func(...)` becomes an `unsafe func(...)` with the same signature.
 //!
-//! The source and target reference kinds must match. A trait-object coercion is
+//! The source and target pointer families and mutability must match. A trait-object coercion is
 //! recorded on the expression so MIR and monomorphization consume the decision
 //! instead of repeating proof search. Function-pointer safety is a property of
 //! the same address, so it needs no MIR operation.
 
 use seal_error_codes as codes;
 use seal_hir::HirExprId;
-use seal_ty::{RefKind, TraitRef, TyKind};
+use seal_ty::{RawPtrKind, RefKind, TraitRef, TyKind};
 
 use super::Checker;
 use super::PlaceMode;
@@ -363,9 +364,8 @@ impl Checker<'_> {
     /// performs the proof and reports its specific diagnostics.
     fn direct_unsize_applies(&mut self, source: seal_ty::TyId, target: seal_ty::TyId) -> bool {
         let (source_kind, source_pointee, target_kind, target_pointee) = {
-            let tcx = self.hir.ty_ctxt();
             let (Some((source_kind, source_pointee)), Some((target_kind, target_pointee))) =
-                (tcx.ref_parts(source), tcx.ref_parts(target))
+                (self.coercion_pointer(source), self.coercion_pointer(target))
             else {
                 return false;
             };
@@ -498,6 +498,14 @@ impl Checker<'_> {
         }
     }
 
+    /// Returns the pointer family and pointee of `ty` for a direct coercion.
+    ///
+    /// The helper exists so the trait-object path treats checked references and
+    /// raw pointers uniformly without widening the public type context API.
+    fn coercion_pointer(&self, ty: seal_ty::TyId) -> Option<(PointerFamily, seal_ty::TyId)> {
+        pointer_family(self.hir.ty_ctxt(), ty)
+    }
+
     /// Decides and proves a trait-object coercion without recording it.
     ///
     /// `Ok(false)` means the target is not a trait-object pointer.
@@ -508,7 +516,7 @@ impl Checker<'_> {
         span: seal_span::Span,
     ) -> Result<bool, ()> {
         let tcx = self.hir.ty_ctxt();
-        let Some((target_kind, target_pointee)) = tcx.ref_parts(target) else {
+        let Some((target_kind, target_pointee)) = self.coercion_pointer(target) else {
             return Ok(false);
         };
         let TyKind::Dyn {
@@ -520,7 +528,7 @@ impl Checker<'_> {
             return Ok(false);
         };
 
-        let Some((source_kind, source_pointee)) = tcx.ref_parts(source) else {
+        let Some((source_kind, source_pointee)) = self.coercion_pointer(source) else {
             self.error(
                 codes::E3047,
                 span,
@@ -550,12 +558,14 @@ impl Checker<'_> {
                 codes::E3047,
                 span,
                 format!(
-                    "cannot coerce `{}` to `{}` because the reference kinds differ",
+                    "cannot coerce `{}` to `{}` because the pointer kinds differ",
                     self.ty_text(source),
                     self.ty_text(target)
                 ),
             )
-            .help("reborrow the pointer explicitly, as in `&*pointer`, to share a `*mut` value")
+            .help(
+                "keep the same pointer family and mutability, or reborrow explicitly as in `&*pointer`",
+            )
             .emit();
             return Err(());
         }
@@ -568,7 +578,9 @@ impl Checker<'_> {
                     self.ty_text(source)
                 ),
             )
-            .help("only a pointer to a sized concrete value can become a trait object")
+            .help(
+                "only a pointer to a sized concrete value can become a trait object; a `?Sized` pointee has no vtable to attach",
+            )
             .emit();
             return Err(());
         }
@@ -1327,6 +1339,30 @@ fn adt_parts(
 fn pointer_pointee(tcx: &seal_ty::TyCtxt, ty: seal_ty::TyId) -> Option<seal_ty::TyId> {
     match tcx.kind(ty) {
         TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => Some(pointee),
+        _ => None,
+    }
+}
+
+/// The family and mutability of one pointer type.
+///
+/// A coercion preserves both: a raw pointer never becomes a checked reference,
+/// and shared never becomes exclusive.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointerFamily {
+    /// A checked reference, `*T` or `*mut T`.
+    Reference(RefKind),
+    /// A raw pointer, `*raw T` or `*raw mut T`.
+    Raw(RawPtrKind),
+}
+
+/// Returns the family, mutability, and pointee of a pointer type.
+fn pointer_family(
+    tcx: &seal_ty::TyCtxt,
+    ty: seal_ty::TyId,
+) -> Option<(PointerFamily, seal_ty::TyId)> {
+    match tcx.kind(ty) {
+        TyKind::Ref { kind, pointee } => Some((PointerFamily::Reference(kind), pointee)),
+        TyKind::RawPtr { kind, pointee } => Some((PointerFamily::Raw(kind), pointee)),
         _ => None,
     }
 }

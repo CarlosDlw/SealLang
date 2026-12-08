@@ -197,6 +197,15 @@ mutable reference (`E4012`) or write a static (`E4015`).
 | `*T` | `*raw mut T` | no | `E3074`; permission cannot be invented |
 | `*S` | `*raw dyn Trait` | yes | Requires `S: Trait` and an object-safe trait |
 
+A raw pointer also unsizes implicitly at an expected trait-object type. `*raw S`
+becomes `*raw dyn Trait` and `*raw mut S` becomes `*raw mut dyn Trait` when `S`
+implements the trait. The family and mutability never change, so `*raw mut S`
+does not become `*raw dyn Trait`; that is `E3047`. The source pointee must be
+sized: a `T: ?Sized` parameter has no vtable to attach even when `T: Trait`,
+because an instance may be a slice or another custom DST. Add a `T: Sized`
+bound to coerce, or keep the relaxed pointer and use `unsafe raw_view(pointer)`
+to recover a checked view when the concrete metadata is already present.
+
 ### Raw-to-raw casts
 
 ```seal

@@ -5,7 +5,7 @@ use std::fmt;
 use seal_def::{DefId, DefKind};
 use seal_hir::Hir;
 use seal_layout::VtableLayout;
-use seal_ty::{CastKind, RefKind, TraitRef, TyId, TyKind, UintTy};
+use seal_ty::{CastKind, RawPtrKind, RefKind, TraitRef, TyId, TyKind, UintTy};
 
 use crate::body::{Body, BodyKind, LocalKind};
 use crate::id::{BasicBlockId, LocalId};
@@ -1131,7 +1131,7 @@ fn check_trait_object_conversion(
     if contains_infer(hir, source_ty) || contains_infer(hir, target_ty) {
         return Err(ValidationError::InferredRvalueType { block });
     }
-    let Some((source_kind, pointee)) = tcx.ref_parts(source_ty) else {
+    let Some((source_kind, pointee)) = pointer_family(tcx, source_ty) else {
         return Err(ValidationError::TraitObjectSourceNotThin { block });
     };
     if !tcx.is_sized(pointee) || matches!(tcx.kind(pointee), TyKind::Dyn { .. }) {
@@ -1143,6 +1143,10 @@ fn check_trait_object_conversion(
     let Some((target_exclusive, ..)) = dyn_pointer(tcx, target_ty) else {
         return Err(ValidationError::TraitObjectTargetNotObject { block });
     };
+    // An implicit coercion preserves the family, and type checking enforces
+    // that. Validation also accepts an explicit cast from a checked reference
+    // to a raw pointer, which shares the data word; the mutability still may
+    // not increase.
     if source_kind.is_exclusive() != target_exclusive {
         return Err(ValidationError::TraitObjectKindMismatch { block });
     }
@@ -1215,6 +1219,34 @@ fn check_coerce_unsized_conversion(
 }
 
 /// Returns the pointee of a reference or raw pointer.
+/// The family and mutability of one pointer type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointerFamily {
+    /// A checked reference.
+    Reference(RefKind),
+    /// A raw pointer.
+    Raw(RawPtrKind),
+}
+
+impl PointerFamily {
+    /// Returns whether the pointer permits writes.
+    fn is_exclusive(self) -> bool {
+        match self {
+            Self::Reference(kind) => kind.is_exclusive(),
+            Self::Raw(kind) => kind.is_mut(),
+        }
+    }
+}
+
+/// Returns the family, mutability, and pointee of a pointer type.
+fn pointer_family(tcx: &seal_ty::TyCtxt, ty: TyId) -> Option<(PointerFamily, TyId)> {
+    match tcx.kind(ty) {
+        TyKind::Ref { kind, pointee } => Some((PointerFamily::Reference(kind), pointee)),
+        TyKind::RawPtr { kind, pointee } => Some((PointerFamily::Raw(kind), pointee)),
+        _ => None,
+    }
+}
+
 fn pointer_parts(tcx: &seal_ty::TyCtxt, ty: TyId) -> Option<TyId> {
     match tcx.kind(ty) {
         TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => Some(pointee),

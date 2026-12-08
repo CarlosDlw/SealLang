@@ -59,6 +59,29 @@ fn two_concrete_types_dispatch_to_different_results() {
 }
 
 #[test]
+fn raw_pointers_coerce_to_raw_objects() {
+    let source = format!(
+        "{SHAPE}\n\
+         func shared(pointer: *raw Square) -> *raw dyn Shape {{ pointer }}\n\
+         func exclusive(pointer: *raw mut Square) -> *raw mut dyn Shape {{ pointer }}\n\
+         func main() -> i32 {{\n\
+           let square = Square {{ side: 6 }};\n\
+           let object = shared(&square as *raw Square);\n\
+           let mut mutable = Square {{ side: 7 }};\n\
+           let exclusive_object = exclusive(&mut mutable as *raw mut Square);\n\
+           unsafe {{\n\
+             let view: *dyn Shape = raw_view(object);\n\
+             let exclusive_view: *mut dyn Shape = raw_view(exclusive_object);\n\
+             view.area() + exclusive_view.area()\n\
+           }}\n\
+         }}\n"
+    );
+    for (opt_level, suffix) in [(OptLevel::O0, "dyn-raw-o0"), (OptLevel::O2, "dyn-raw-o2")] {
+        assert_runs(suffix, &source, 85, opt_level, false);
+    }
+}
+
+#[test]
 fn shared_and_exclusive_methods_dispatch() {
     let source = "\
 trait Counter { func read(self: *Self) -> i32; func add(self: *mut Self, amount: i32); }
