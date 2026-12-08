@@ -600,6 +600,14 @@ public func syntax_parse(kind: usize, stream: usize) -> usize;
 @host("syntax.parse_cursor")
 public func syntax_parse_cursor(kind: usize, cursor: usize) -> usize;
 
+/// Parses one construct from a cursor, keeping an error node on failure.
+///
+/// The kinds are the `syntax_parse` tags. A failed parse does not advance the
+/// cursor; the tree holds one `Error` node covering the remaining tokens, whose
+/// message and span are readable through the syntax error accessors.
+@host("syntax.parse_cursor_lossy")
+public func syntax_parse_cursor_lossy(kind: usize, cursor: usize) -> usize;
+
 /// Parses a construct and keeps an error node when it does not parse.
 @host("syntax.parse_lossy")
 public func syntax_parse_lossy(kind: usize, stream: usize) -> usize;

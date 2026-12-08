@@ -764,6 +764,231 @@ func main() -> i32 {
         );
     }
 
+    /// A `RecordInput` in the design's style: a name and a braced field list.
+    const RECORD_INPUT: &str = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, parse_as, Cursor, Expansion, Expr, FieldView, Ident, Outcome, Parse, ParseError};
+
+struct RecordInput {
+  name: Ident,
+  fields: usize,
+}
+
+impl Parse for RecordInput {
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<RecordInput, ParseError> {
+    let name = parse_as::<Ident>(cursor)?;
+    let mut fields = match cursor.try_delimited() {
+      Result::Ok(fields) => fields,
+      Result::Err(error) => {
+        return Result::Err(ParseError::of(\"expected a field list\", error.span()));
+      }
+    };
+    let mut count: usize = 0;
+    while !fields.is_eof() {
+      let _field = parse_as::<FieldView>(fields)?;
+      count += 1;
+      if fields.eat(39) {
+        if fields.is_eof() {
+          break;
+        }
+        continue;
+      }
+      if !fields.is_eof() {
+        return Result::Err(ParseError::of(\"expected `,` between fields\", fields.span()));
+      }
+    }
+    Result::Ok(RecordInput { name: name, fields: count })
+  }
+}
+
+@supermacro
+func record(input: RecordInput) -> Outcome<Expr> {
+  if input.name.name() == \"User\" && input.fields == 2 {
+    ok(Expansion::of(quote_text(\"42\")))
+  } else {
+    failed(\"the typed input did not keep the name and fields\")
+  }
+}
+
+";
+
+    #[test]
+    fn a_typed_parameter_with_fields_is_parsed_before_the_body_runs() {
+        let source = format!(
+            "{RECORD_INPUT}func main() -> i32 {{\n  record!(User {{ x: i32, y: bool }}) as i32\n}}"
+        );
+        assert_eq!(runs("supermacro-record-input", &source), 42);
+    }
+
+    #[test]
+    fn try_delimited_reports_a_missing_group_as_a_value() {
+        let source = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func probe(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let mark = cursor.mark();
+  match cursor.try_delimited() {
+    Result::Ok(_) => failed(\"entered a non-group\"),
+    Result::Err(error) => {
+      if error.message().len() > 0 && cursor.mark() == mark {
+        ok(Expansion::of(quote_text(\"42\")))
+      } else {
+        failed(\"the mismatch was not a recoverable value\")
+      }
+    }
+  }
+}
+
+func main() -> i32 {
+  probe!(User) as i32
+}
+";
+        assert_eq!(runs("supermacro-try-delimited-value", source), 42);
+    }
+
+    #[test]
+    fn a_typed_parameter_with_a_bad_field_is_e2312_at_the_call() {
+        let source =
+            format!("{RECORD_INPUT}func main() -> i32 {{\n  record!(User {{ x: }}) as i32\n}}");
+        let output = reject(
+            "supermacro-record-input-bad-field",
+            &source,
+            "E2312",
+            "expected a type",
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("record!(User { x: })"),
+            "the failure is reported at the call: {stderr}"
+        );
+    }
+
+    #[test]
+    fn tokens_after_a_typed_field_list_are_e2312() {
+        let source = format!(
+            "{RECORD_INPUT}func main() -> i32 {{\n  record!(User {{ x: i32 }} extra) as i32\n}}"
+        );
+        reject(
+            "supermacro-record-input-trailing",
+            &source,
+            "E2312",
+            "has tokens after its input",
+        );
+    }
+
+    #[test]
+    fn every_view_parse_rejects_a_foreign_kind() {
+        for (name, view, input) in [
+            ("decl", "Decl", "42"),
+            ("expr", "ExprView", "struct X {}"),
+            ("ty", "TyView", "func f() {}"),
+            ("pattern", "PatternView", "func f() {}"),
+            ("stmt", "StmtView", "struct X {}"),
+            ("block", "BlockView", "42"),
+            ("path", "PathView", "40"),
+            ("field", "FieldView", "struct X {}"),
+            ("variant", "VariantView", "40"),
+            ("param", "ParamView", "struct X {}"),
+            ("generic", "GenericParamView", "40"),
+            ("where", "WhereClauseView", "x: i32"),
+            ("attribute", "AttributeView", "x"),
+        ] {
+            let source = format!(
+                "\
+use std::supermacro::{{{view}, Expansion, Expr, Outcome}};
+
+@supermacro
+func probe(input: {view}) -> Outcome<Expr> {{
+  let _ = input;
+  Outcome::Ok(Expansion::of(quote_text(\"42\")))
+}}
+
+func main() -> i32 {{
+  probe!({input}) as i32
+}}
+"
+            );
+            reject(
+                &format!("supermacro-view-foreign-{name}"),
+                &source,
+                "E2312",
+                "E2312",
+            );
+        }
+    }
+
+    #[test]
+    fn every_view_parse_accepts_its_own_grammar() {
+        for (name, view, input) in [
+            ("decl", "Decl", "struct X { x: i32 }"),
+            ("expr", "ExprView", "40 + 2"),
+            ("ty", "TyView", "i32"),
+            ("pattern", "PatternView", "_"),
+            ("stmt", "StmtView", "let x = 1;"),
+            ("block", "BlockView", "{ 1 }"),
+            ("path", "PathView", "std::vec"),
+            ("field", "FieldView", "x: i32"),
+            ("variant", "VariantView", "V(i32)"),
+            ("param", "ParamView", "x: i32"),
+            ("generic", "GenericParamView", "T: Copy"),
+            ("where", "WhereClauseView", "where T: Copy"),
+            ("attribute", "AttributeView", "@deprecated"),
+        ] {
+            let source = format!(
+                "\
+use std::supermacro::{{{view}, Expansion, Expr, Outcome}};
+
+@supermacro
+func probe(input: {view}) -> Outcome<Expr> {{
+  let _ = input;
+  Outcome::Ok(Expansion::of(quote_text(\"42\")))
+}}
+
+func main() -> i32 {{
+  probe!({input}) as i32
+}}
+"
+            );
+            assert_eq!(
+                runs(&format!("supermacro-view-own-{name}"), &source),
+                42,
+                "{view} accepts its own grammar"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_as_returns_the_view_and_advances_the_cursor() {
+        let source = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, parse_as, Cursor, Expansion, Expr, FieldView, Outcome, TokenStream};
+
+@supermacro
+func field(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  match parse_as::<FieldView>(cursor) {
+    Result::Ok(view) => {
+      if view.valid() && cursor.eat(39) {
+        ok(Expansion::of(quote_text(\"42\")))
+      } else {
+        failed(\"the field did not advance to the comma\")
+      }
+    }
+    Result::Err(_) => failed(\"rejected a valid field\"),
+  }
+}
+
+func main() -> i32 {
+  field!(x: i32, y: bool) as i32
+}
+";
+        assert_eq!(runs("supermacro-parse-as-view", source), 42);
+    }
+
     #[test]
     fn a_parse_failure_is_e2312_at_the_invocation() {
         let source = "\

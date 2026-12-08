@@ -28,9 +28,16 @@ use supermacro::raw::query_message;
 use supermacro::raw::query_resolve_type;
 use supermacro::raw::query_span;
 use supermacro::raw::query_ty;
+use supermacro::raw::syntax_error_message;
+use supermacro::raw::syntax_error_span;
+use supermacro::raw::syntax_kind;
+use supermacro::raw::syntax_span;
 use supermacro::raw::token_empty;
+use supermacro::cursor::Cursor;
 use supermacro::expansion::Expansion;
 use supermacro::mode::Items;
+use supermacro::parse::Parse;
+use supermacro::parse::ParseError;
 use supermacro::ty::QueryError;
 use supermacro::ty::Ty;
 use supermacro::stream::TokenStream;
@@ -925,6 +932,203 @@ impl Decl {
 @macro_helper
 public func decl_of(node: Node) -> Decl {
   Decl::parse(node)
+}
+
+/// Returns the error for a node that did not become the expected view.
+///
+/// An error node already carries the parser's own message and span; a node of
+/// another kind reports the expectation at its own span. A valid view never
+/// reaches this function, so a `Parse` implementation cannot succeed with an
+/// invalid handle.
+@macro_helper
+internal func view_error(handle: usize, expected: *str) -> ParseError {
+  if syntax_kind(handle) == 35 {
+    ParseError::of(syntax_error_message(handle), syntax_error_span(handle))
+  } else {
+    ParseError::of(expected, syntax_span(handle))
+  }
+}
+
+impl Parse for Decl {
+  /// Parses one declaration with the language's item grammar.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<Decl, ParseError> {
+    let node = Node::parse_cursor_lossy(1, &cursor);
+    let decl = Decl::parse(node);
+    if decl.is_known() {
+      Result::Ok(decl)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a declaration"))
+    }
+  }
+}
+
+impl Parse for ExprView {
+  /// Parses one expression and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<ExprView, ParseError> {
+    let node = Node::parse_cursor_lossy(4, &cursor);
+    let view = ExprView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected an expression"))
+    }
+  }
+}
+
+impl Parse for TyView {
+  /// Parses one type and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<TyView, ParseError> {
+    let node = Node::parse_cursor_lossy(3, &cursor);
+    let view = TyView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a type"))
+    }
+  }
+}
+
+impl Parse for PatternView {
+  /// Parses one pattern and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<PatternView, ParseError> {
+    let node = Node::parse_cursor_lossy(5, &cursor);
+    let view = PatternView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a pattern"))
+    }
+  }
+}
+
+impl Parse for StmtView {
+  /// Parses one statement and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<StmtView, ParseError> {
+    let node = Node::parse_cursor_lossy(6, &cursor);
+    let view = StmtView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a statement"))
+    }
+  }
+}
+
+impl Parse for BlockView {
+  /// Parses one block and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<BlockView, ParseError> {
+    let node = Node::parse_cursor_lossy(7, &cursor);
+    let view = BlockView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a block"))
+    }
+  }
+}
+
+impl Parse for PathView {
+  /// Parses one path and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<PathView, ParseError> {
+    let node = Node::parse_cursor_lossy(8, &cursor);
+    let view = PathView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a path"))
+    }
+  }
+}
+
+impl Parse for FieldView {
+  /// Parses one named field and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<FieldView, ParseError> {
+    let node = Node::parse_cursor_lossy(9, &cursor);
+    let view = FieldView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a named field"))
+    }
+  }
+}
+
+impl Parse for VariantView {
+  /// Parses one enum variant and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<VariantView, ParseError> {
+    let node = Node::parse_cursor_lossy(10, &cursor);
+    let view = VariantView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a variant"))
+    }
+  }
+}
+
+impl Parse for ParamView {
+  /// Parses one function parameter and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<ParamView, ParseError> {
+    let node = Node::parse_cursor_lossy(11, &cursor);
+    let view = ParamView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a parameter"))
+    }
+  }
+}
+
+impl Parse for GenericParamView {
+  /// Parses one generic parameter and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<GenericParamView, ParseError> {
+    let node = Node::parse_cursor_lossy(12, &cursor);
+    let view = GenericParamView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a generic parameter"))
+    }
+  }
+}
+
+impl Parse for WhereClauseView {
+  /// Parses one `where` clause and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<WhereClauseView, ParseError> {
+    let node = Node::parse_cursor_lossy(13, &cursor);
+    let view = WhereClauseView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected a where clause"))
+    }
+  }
+}
+
+impl Parse for AttributeView {
+  /// Parses one attribute and keeps its lossless node.
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<AttributeView, ParseError> {
+    let node = Node::parse_cursor_lossy(14, &cursor);
+    let view = AttributeView::cast(node);
+    if view.valid() {
+      Result::Ok(view)
+    } else {
+      Result::Err(view_error(node.handle(), "expected an attribute"))
+    }
+  }
 }
 
 /// A written visibility.

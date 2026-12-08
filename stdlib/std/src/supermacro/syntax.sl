@@ -29,6 +29,7 @@ use supermacro::raw::syntax_list_len;
 use supermacro::raw::syntax_parent;
 use supermacro::raw::syntax_parse;
 use supermacro::raw::syntax_parse_cursor;
+use supermacro::raw::syntax_parse_cursor_lossy;
 use supermacro::raw::syntax_parse_lossy;
 use supermacro::raw::syntax_span;
 use supermacro::raw::syntax_text;
@@ -162,6 +163,17 @@ impl Node {
   @macro_helper
   public func parse_cursor(kind: usize, cursor: *Cursor) -> Node {
     Node::from_handle(syntax_parse_cursor(kind, cursor.handle()))
+  }
+
+  /// Parses one construct from `cursor`, keeping an error node on failure.
+  ///
+  /// A failed parse does not advance the cursor. The returned node is
+  /// `NodeKind` tag `35` and carries the parser's message and span through
+  /// `error_message` and `error_span`, which is what turns a parse failure into
+  /// a `ParseError` value instead of an abort.
+  @macro_helper
+  public func parse_cursor_lossy(kind: usize, cursor: *Cursor) -> Node {
+    Node::from_handle(syntax_parse_cursor_lossy(kind, cursor.handle()))
   }
 
   /// Parses a construct, keeping an error node when it does not parse.

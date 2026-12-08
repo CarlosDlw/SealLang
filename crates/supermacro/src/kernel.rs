@@ -884,19 +884,28 @@ impl<'a> Kernel<'a> {
     /// the position where the caller left it. The returned source is the
     /// flattened token sequence the construct consumed, ready for the syntax
     /// tree builder.
-    fn parse_cursor_fragment(
+    fn cursor_flat_tokens(
         &mut self,
         op: &'static str,
         cursor_value: &HostValue,
-        kind: FragmentKind,
-    ) -> Result<(usize, usize, usize, Vec<Token>), HostError> {
+    ) -> Result<(usize, Vec<Handle>, Vec<Token>), HostError> {
         let (remaining, start) = {
             let cursor = self.cursor(op, cursor_value)?;
             (cursor.handles[cursor.position..].to_vec(), cursor.position)
         };
         let mut flat = Vec::new();
         self.flat_handles(op, &remaining, 0, &mut flat)?;
-        let tokens: Vec<Token> = flat.into_iter().map(|(token, _origin)| token).collect();
+        let tokens = flat.into_iter().map(|(token, _origin)| token).collect();
+        Ok((start, remaining, tokens))
+    }
+
+    fn parse_cursor_fragment(
+        &mut self,
+        op: &'static str,
+        cursor_value: &HostValue,
+        kind: FragmentKind,
+    ) -> Result<(usize, usize, usize, Vec<Token>), HostError> {
+        let (start, remaining, tokens) = self.cursor_flat_tokens(op, cursor_value)?;
         let consumed = match seal_parser::try_parse_fragment(
             kind,
             &tokens,
@@ -932,6 +941,66 @@ impl<'a> Kernel<'a> {
             detail: "a parse that stopped inside a group",
         })?;
         Ok((start, taken, consumed, tokens[..consumed].to_vec()))
+    }
+
+    /// Parses one fragment from a cursor and keeps a parse failure as a node.
+    ///
+    /// A failed parse does not advance the cursor. The returned tree has one
+    /// `Error` node covering the remaining tokens, whose message and span are
+    /// the parser's, so a `Parse` implementation can return them as a value.
+    fn parse_syntax_cursor_lossy(
+        &mut self,
+        op: &'static str,
+        kind: FragmentKind,
+        cursor_value: &HostValue,
+    ) -> Result<HostValue, HostError> {
+        let (start, remaining, tokens) = self.cursor_flat_tokens(op, cursor_value)?;
+        self.stats.parses += 1;
+        let Ok(fragment) = seal_parser::try_parse_fragment(
+            kind,
+            &tokens,
+            seal_parser::StopSet::new(),
+            self.interner,
+        ) else {
+            let tree = Arc::new(Tree::build_lossy(kind, &tokens, self.interner));
+            self.stats.trees += 1;
+            return Ok(self.push_syntax(SyntaxState {
+                tree,
+                node: NodeId::from_u32(0),
+            }));
+        };
+        let consumed = fragment.consumed;
+        if consumed > tokens.len() {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a parse that consumed more tokens than the stream holds",
+            });
+        }
+        let mut widths = Vec::new();
+        let mut used = 0;
+        for handle in &remaining {
+            if used >= consumed {
+                break;
+            }
+            let width = self.token_width(op, *handle, 0)?;
+            used += width;
+            widths.push(width);
+        }
+        let taken = top_level_taken(widths, consumed).ok_or(HostError::Invalid {
+            op,
+            detail: "a parse that stopped inside a group",
+        })?;
+        let tree = Tree::build(kind, &tokens[..consumed], self.interner).map_err(|error| {
+            HostError::Parse {
+                span: error.span,
+                message: error.message,
+            }
+        })?;
+        self.stats.trees += 1;
+        let tree = Arc::new(tree);
+        let node = tree.roots().first().copied().unwrap_or(NodeId::from_u32(0));
+        self.cursor_mut(op, cursor_value)?.position = start + taken;
+        Ok(self.push_syntax(SyntaxState { tree, node }))
     }
 
     /// Parses one fragment from a cursor and builds its syntax tree.
@@ -1634,6 +1703,10 @@ impl<'a> Kernel<'a> {
             "syntax.parse_cursor" => {
                 let kind = syntax_grammar(self.integer(spec.name, &args[0])?)?;
                 self.parse_syntax_cursor(spec.name, kind, &args[1])
+            }
+            "syntax.parse_cursor_lossy" => {
+                let kind = syntax_grammar(self.integer(spec.name, &args[0])?)?;
+                self.parse_syntax_cursor_lossy(spec.name, kind, &args[1])
             }
             "syntax.parse_lossy" => {
                 let kind = syntax_grammar(self.integer(spec.name, &args[0])?)?;
