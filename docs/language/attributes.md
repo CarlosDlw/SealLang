@@ -464,8 +464,52 @@ parameter, `12` generic parameter, `13` where clause, and `14` attribute. A
 failed parse is `E2312` at the call and leaves the cursor where it was, which
 is what makes a cursor-based parser composable. The fallible cursor helpers
 `Cursor::try_expect`, `Cursor::try_delimited`, and `Cursor::parse_as` return a
-`Result` for the same reason: a `Err` is a value the body branches on, not a
+`Result` for the same reason: an `Err` is a value the body branches on, not a
 consumed token.
+
+Every declaration and syntax view implements `Parse`, so a typed parameter can
+name the shape it accepts instead of reading a `TokenStream` by hand:
+
+```seal
+struct RecordInput {
+  name: Ident,
+  fields: usize,
+}
+
+impl Parse for RecordInput {
+  @macro_helper
+  func parse(cursor: Cursor) -> Result<RecordInput, ParseError> {
+    let name = parse_as::<Ident>(cursor)?;
+    let mut fields = match cursor.try_delimited() {
+      Result::Ok(fields) => fields,
+      Result::Err(error) => {
+        return Result::Err(ParseError::of("expected a field list", error.span()));
+      }
+    };
+    let mut count: usize = 0;
+    while !fields.is_eof() {
+      let _field = parse_as::<FieldView>(fields)?;
+      count += 1;
+      if fields.eat(39) {
+        continue;
+      }
+      if !fields.is_eof() {
+        return Result::Err(ParseError::of("expected `,` between fields", fields.span()));
+      }
+    }
+    Result::Ok(RecordInput { name: name, fields: count })
+  }
+}
+```
+
+A call such as `record!(User { x: i32, y: bool })` binds a `RecordInput` before
+the body runs. The name is an `Ident`, the braced list is entered with
+`try_delimited`, and each member is a typed `FieldView`. A parse failure is a
+`ParseError` value; when a typed parameter returns one, the compiler reports
+`E2312` at the invocation with the parser's message and span. A successful parse
+advances the cursor, so a typed parameter cannot silently accept an invalid
+view. The same implementations back `parse_as::<T>` and the `Node` parser, so the
+grammar is one parser rather than a copy per entry point.
 
 ### 8.1.1. Resolving a type
 
