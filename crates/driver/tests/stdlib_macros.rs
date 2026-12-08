@@ -568,6 +568,149 @@ func main() -> i32 {
     }
 
     #[test]
+    fn a_cursor_try_expect_consumes_a_match_and_keeps_a_mismatch() {
+        // `try_expect` turns a mismatch into a value without moving the cursor,
+        // which is what makes it usable for a branch the caller may reject.
+        let source = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func probe(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let mark = cursor.mark();
+  match cursor.try_expect(2) {
+    Result::Ok(_) => failed(\"matched an integer\"),
+    Result::Err(error) => {
+      if cursor.mark() == mark {
+        let _message = error.message();
+        ok(Expansion::of(quote_text(\"42\")))
+      } else {
+        failed(\"the mismatch moved the cursor\")
+      }
+    }
+  }
+}
+
+func main() -> i32 {
+  probe!(1) as i32
+}
+";
+        assert_eq!(runs("supermacro-try-expect", source), 42);
+
+        let accepted = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func probe(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  match cursor.try_expect(2) {
+    Result::Ok(token) => {
+      if token.text() == \"name\" && cursor.is_eof() {
+        ok(Expansion::of(quote_text(\"42\")))
+      } else {
+        failed(\"the match did not consume the token\")
+      }
+    }
+    Result::Err(_) => failed(\"rejected an identifier\"),
+  }
+}
+
+func main() -> i32 {
+  probe!(name) as i32
+}
+";
+        assert_eq!(runs("supermacro-try-expect-match", accepted), 42);
+    }
+
+    #[test]
+    fn a_cursor_try_delimited_enters_a_group_and_keeps_a_non_group() {
+        // The successful branch enters the group and advances past it; the
+        // failing branch reports the parser's message and leaves the position
+        // alone.
+        let source = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, parse_expr, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func probe(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  match cursor.try_delimited() {
+    Result::Ok(inner) => {
+      let parsed = parse_expr(&inner);
+      if parsed.consumed() == 3 && cursor.is_eof() {
+        ok(Expansion::of(quote_text(\"42\")))
+      } else {
+        failed(\"the group did not parse or advance\")
+      }
+    }
+    Result::Err(_) => failed(\"rejected a group\"),
+  }
+}
+
+func main() -> i32 {
+  probe!((40 + 2)) as i32
+}
+";
+        assert_eq!(runs("supermacro-try-delimited", source), 42);
+
+        let rejected = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Outcome, TokenStream};
+
+@supermacro
+func probe(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let mark = cursor.mark();
+  match cursor.try_delimited() {
+    Result::Ok(_) => failed(\"entered a non-group\"),
+    Result::Err(error) => {
+      if cursor.mark() == mark && error.message().len() > 0 {
+        ok(Expansion::of(quote_text(\"42\")))
+      } else {
+        failed(\"the mismatch moved the cursor\")
+      }
+    }
+  }
+}
+
+func main() -> i32 {
+  probe!(40 + 2) as i32
+}
+";
+        assert_eq!(runs("supermacro-try-delimited-reject", rejected), 42);
+    }
+
+    #[test]
+    fn a_cursor_parse_as_returns_the_typed_value() {
+        let source = "\
+use core::result::Result;
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Ident, Outcome, TokenStream};
+
+@supermacro
+func probe(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  match cursor.parse_as::<Ident>() {
+    Result::Ok(ident) => {
+      if ident.name() == \"answer\" && cursor.is_eof() {
+        ok(Expansion::of(quote_text(\"42\")))
+      } else {
+        failed(\"the typed parse did not advance\")
+      }
+    }
+    Result::Err(_) => failed(\"rejected an identifier\"),
+  }
+}
+
+func main() -> i32 {
+  probe!(answer) as i32
+}
+";
+        assert_eq!(runs("supermacro-cursor-parse-as", source), 42);
+    }
+
+    #[test]
     fn a_parse_failure_is_e2312_at_the_invocation() {
         let source = "\
 use std::supermacro::{parse_expr, Cursor, Expansion, Expr, Outcome, TokenStream};

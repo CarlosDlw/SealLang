@@ -21,6 +21,9 @@
 module supermacro::cursor;
 
 use core::option::Option;
+use core::result::Result;
+use supermacro::parse::Parse;
+use supermacro::parse::ParseError;
 use supermacro::raw::cursor_advance;
 use supermacro::raw::cursor_bump;
 use supermacro::raw::cursor_delimited;
@@ -123,6 +126,31 @@ impl Cursor {
     Token::from_handle(cursor_expect((*self).handle, kind))
   }
 
+  /// Returns the current token when it has the given kind, or reports why not.
+  ///
+  /// Unlike [`Cursor::expect`], a mismatch is a value rather than an error: the
+  /// cursor is left untouched so the caller can try another branch. The message
+  /// and span are the parser's, matching what `expect` would have reported.
+  @macro_helper
+  public func try_expect(self: *Cursor, kind: usize) -> Result<Token, ParseError> {
+    match self.peek() {
+      Option::Some(token) => {
+        if token.kind() == kind {
+          Result::Ok(self.expect(kind))
+        } else {
+          Result::Err(ParseError::of(
+            "expected a token of another kind",
+            token.span(),
+          ))
+        }
+      }
+      Option::None => Result::Err(ParseError::of(
+        "the input ended before the expected token",
+        self.span(),
+      )),
+    }
+  }
+
   /// Returns the position the cursor can return to.
   @macro_helper
   public func mark(self: *Cursor) -> usize {
@@ -151,6 +179,28 @@ impl Cursor {
   @macro_helper
   public func delimited(self: *Cursor) -> Cursor {
     Cursor { handle: cursor_delimited((*self).handle) }
+  }
+
+  /// Enters the group at the cursor, or reports why there is none.
+  ///
+  /// Unlike [`Cursor::delimited`], a token that is not a group is a value
+  /// rather than an error: the cursor is left untouched, and the message and
+  /// span are the parser's.
+  @macro_helper
+  public func try_delimited(self: *Cursor) -> Result<Cursor, ParseError> {
+    match self.peek() {
+      Option::Some(token) => {
+        if self.is_group() {
+          Result::Ok(self.delimited())
+        } else {
+          Result::Err(ParseError::of("expected a delimited group", token.span()))
+        }
+      }
+      Option::None => Result::Err(ParseError::of(
+        "the input ended before a delimited group",
+        self.span(),
+      )),
+    }
   }
 
   /// Returns the content of the delimited group at the cursor without moving it.
@@ -190,5 +240,16 @@ impl Cursor {
   @macro_helper
   public func parse(self: *Cursor, kind: usize) -> usize {
     parse_cursor((*self).handle, kind)
+  }
+
+  /// Parses `T` at the cursor with its own `Parse` implementation.
+  ///
+  /// This is the method form of [`supermacro::parse::parse_as`]: the cursor
+  /// arrives by value because it is a handle, so the parse advances the position
+  /// the caller holds. Pass a [`Cursor::fork`] when the position must survive a
+  /// failure.
+  @macro_helper
+  public func parse_as<T: Parse>(self: *Cursor) -> Result<T, ParseError> {
+    T::parse((*self))
   }
 }
