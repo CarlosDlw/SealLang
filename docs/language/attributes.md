@@ -699,10 +699,39 @@ let decl = match builder.build() {
 
 The builder checks that each piece has the shape its role requires, that a name
 is present, that fields and parameters have names and types, that a function has
-one body, and that duplicates within the same declaration are refused. A refused
-build returns `Err(BuildError)`; the value names the rule and the span of the
-piece that broke it, and no declaration is produced. A successful build returns
-a `Decl` whose tokens are the declaration it built.
+one body, that generic names are unique, that a where clause starts with
+`where` and appears at most once, and that duplicates within the same
+declaration are refused. A refused build returns `Err(BuildError)`; the value
+names the rule and the span of the piece that broke it, and no declaration is
+produced. A successful build returns a `Decl` whose tokens are the declaration
+it built.
+
+A piece is either a raw `TokenStream` or a typed value. [`Piece`] is the protocol
+behind both: it has one method, `tokens()`, and `TokenStream` implements it, so
+every existing builder call keeps its meaning. The typed values are `Field`,
+`Param`, `Variant`, `GenericParam`, `WhereClause`, `AttributePiece`, and
+`ItemPiece`. Their constructors use the compiler's parsed values where one is
+available, so a typed field can be written without formatting its text:
+
+```seal
+let builder = StructBuilder::of(name);
+let _ = builder.generic(GenericParam::bounded(parameter, quote_text("Copy")));
+let _ = builder.where_clause(WhereClause::bound(parameter, quote_text("Copy")));
+let _ = builder.field(Field::new(field_name, ty_view));
+let _ = builder.field(quote_text("count: usize")); // still a piece
+```
+
+`StructBuilder::of(Ident)`, `FuncBuilder::of(Ident)`, and the corresponding
+constructors anchor the builder at a parsed name; `new` remains the token form.
+A view has the same convenience: `view.builder()` starts at the view's own name,
+so a macro can round-trip a declaration it read. Generics and where clauses are
+available on the struct, enum, union, function, trait, impl, and type-alias
+builders. The builder emits generic parameters in source order inside `<...>`,
+then the where clause before the body, `{`, or `=`.
+
+`Piece` is also the extension point for a new typed piece: implementing
+`tokens()` is enough for every builder method that accepts it. The typed values
+only render tokens; they never mutate a builder or resolve a name.
 
 Builders enforce local syntax only. The rules that need the module or the whole
 package stay with the compiler at emission: a generated name may duplicate an

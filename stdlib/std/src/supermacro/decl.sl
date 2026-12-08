@@ -35,9 +35,12 @@ use supermacro::raw::syntax_span;
 use supermacro::raw::token_empty;
 use supermacro::cursor::Cursor;
 use supermacro::expansion::Expansion;
+use supermacro::ident::Ident;
 use supermacro::mode::Items;
 use supermacro::parse::Parse;
 use supermacro::parse::ParseError;
+use supermacro::quote::quote_join;
+use supermacro::quote::quote_text;
 use supermacro::ty::QueryError;
 use supermacro::ty::Ty;
 use supermacro::stream::TokenStream;
@@ -121,6 +124,12 @@ impl StructView {
     StructView { node: node.cast(1) }
   }
 
+  /// Starts a builder anchored at this declaration's name.
+  @macro_helper
+  public func builder(self: *StructView) -> StructBuilder {
+    StructBuilder::of(Ident::from_token((*self).node.name()))
+  }
+
   /// Returns the wrapped node.
   public func node(self: *StructView) -> Node {
     (*self).node
@@ -151,6 +160,12 @@ impl EnumView {
   @macro_helper
   public func cast(node: Node) -> EnumView {
     EnumView { node: node.cast(2) }
+  }
+
+  /// Starts a builder anchored at this declaration's name.
+  @macro_helper
+  public func builder(self: *EnumView) -> EnumBuilder {
+    EnumBuilder::of(Ident::from_token((*self).node.name()))
   }
 
   /// Returns the wrapped node.
@@ -185,6 +200,12 @@ impl UnionView {
     UnionView { node: node.cast(3) }
   }
 
+  /// Starts a builder anchored at this declaration's name.
+  @macro_helper
+  public func builder(self: *UnionView) -> UnionBuilder {
+    UnionBuilder::of(Ident::from_token((*self).node.name()))
+  }
+
   /// Returns the wrapped node.
   public func node(self: *UnionView) -> Node {
     (*self).node
@@ -217,6 +238,12 @@ impl FuncView {
     FuncView { node: node.cast(4) }
   }
 
+  /// Starts a builder anchored at this declaration's name.
+  @macro_helper
+  public func builder(self: *FuncView) -> FuncBuilder {
+    FuncBuilder::of(Ident::from_token((*self).node.name()))
+  }
+
   /// Returns the wrapped node.
   public func node(self: *FuncView) -> Node {
     (*self).node
@@ -247,6 +274,12 @@ impl TraitView {
   @macro_helper
   public func cast(node: Node) -> TraitView {
     TraitView { node: node.cast(5) }
+  }
+
+  /// Starts a builder anchored at this declaration's name.
+  @macro_helper
+  public func builder(self: *TraitView) -> TraitBuilder {
+    TraitBuilder::of(Ident::from_token((*self).node.name()))
   }
 
   /// Returns the wrapped node.
@@ -375,6 +408,12 @@ impl TypeAliasView {
   @macro_helper
   public func cast(node: Node) -> TypeAliasView {
     TypeAliasView { node: node.cast(9) }
+  }
+
+  /// Starts a builder anchored at this declaration's name.
+  @macro_helper
+  public func builder(self: *TypeAliasView) -> TypeAliasBuilder {
+    TypeAliasBuilder::of(Ident::from_token((*self).node.name()))
   }
 
   /// Returns the wrapped node.
@@ -1190,6 +1229,249 @@ impl BuildError {
   }
 }
 
+/// One value a builder can append as a role-tagged piece.
+///
+/// A `TokenStream` is already a piece, and the typed values below carry the
+/// role in their type. A builder method takes `P: Piece`, so the token form and
+/// the typed form share one validation path.
+public trait Piece {
+  /// Returns the tokens the piece contributes.
+  func tokens(self: *Self) -> TokenStream;
+}
+
+impl Piece for TokenStream {
+  func tokens(self: *TokenStream) -> TokenStream {
+    *self
+  }
+}
+
+/// A named field, written as `name: Type`.
+public struct Field {
+  tokens: TokenStream,
+}
+
+impl Copy for Field {}
+
+impl Field {
+  /// Wraps a field written as `name: Type`.
+  public func of(tokens: TokenStream) -> Field {
+    Field { tokens: tokens }
+  }
+
+  /// Builds `name: Type` from a parsed name and type.
+  @macro_helper
+  public func new(name: Ident, ty: TyView) -> Field {
+    let colon = quote_text(": ");
+    Field { tokens: quote_join(name.to_stream(), quote_join(colon, ty.node().tokens())) }
+  }
+
+  /// Returns the field's tokens.
+  public func tokens(self: *Field) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+impl Piece for Field {
+  func tokens(self: *Field) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// A function parameter, written as `name: Type` or `self: Type`.
+public struct Param {
+  tokens: TokenStream,
+}
+
+impl Copy for Param {}
+
+impl Param {
+  /// Wraps a parameter written as `name: Type` or `self: Type`.
+  public func of(tokens: TokenStream) -> Param {
+    Param { tokens: tokens }
+  }
+
+  /// Builds `name: Type` from a parsed name and type.
+  @macro_helper
+  public func new(name: Ident, ty: TyView) -> Param {
+    let colon = quote_text(": ");
+    Param { tokens: quote_join(name.to_stream(), quote_join(colon, ty.node().tokens())) }
+  }
+
+  /// Builds `self: Type` from a parsed type.
+  @macro_helper
+  public func self_type(ty: TyView) -> Param {
+    Param { tokens: quote_join(quote_text("self: "), ty.node().tokens()) }
+  }
+
+  /// Returns the parameter's tokens.
+  public func tokens(self: *Param) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+impl Piece for Param {
+  func tokens(self: *Param) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// An enum variant, written as `Name`, `Name(Types)`, or `Name { fields }`.
+public struct Variant {
+  tokens: TokenStream,
+}
+
+impl Copy for Variant {}
+
+impl Variant {
+  /// Wraps one variant.
+  public func of(tokens: TokenStream) -> Variant {
+    Variant { tokens: tokens }
+  }
+
+  /// Builds a unit variant with the parsed name.
+  @macro_helper
+  public func new(name: Ident) -> Variant {
+    Variant { tokens: name.to_stream() }
+  }
+
+  /// Returns the variant's tokens.
+  public func tokens(self: *Variant) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+impl Piece for Variant {
+  func tokens(self: *Variant) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// A generic parameter, written as `T`, `T: Bound`, or `T: Bound = Default`.
+public struct GenericParam {
+  tokens: TokenStream,
+}
+
+impl Copy for GenericParam {}
+
+impl GenericParam {
+  /// Wraps one generic parameter.
+  public func of(tokens: TokenStream) -> GenericParam {
+    GenericParam { tokens: tokens }
+  }
+
+  /// Builds an unbounded parameter with the parsed name.
+  @macro_helper
+  public func new(name: Ident) -> GenericParam {
+    GenericParam { tokens: name.to_stream() }
+  }
+
+  /// Builds `name: bounds` from a parsed name and bound tokens.
+  @macro_helper
+  public func bounded(name: Ident, bounds: TokenStream) -> GenericParam {
+    let colon = quote_text(": ");
+    GenericParam { tokens: quote_join(name.to_stream(), quote_join(colon, bounds)) }
+  }
+
+  /// Returns the parameter's tokens.
+  public func tokens(self: *GenericParam) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+impl Piece for GenericParam {
+  func tokens(self: *GenericParam) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// A where clause, written as `where Predicate, Predicate`.
+public struct WhereClause {
+  tokens: TokenStream,
+}
+
+impl Copy for WhereClause {}
+
+impl WhereClause {
+  /// Wraps a clause that already starts with `where`.
+  public func of(tokens: TokenStream) -> WhereClause {
+    WhereClause { tokens: tokens }
+  }
+
+  /// Builds `where predicates` from the predicate list.
+  @macro_helper
+  public func new(predicates: TokenStream) -> WhereClause {
+    WhereClause { tokens: quote_join(quote_text("where "), predicates) }
+  }
+
+  /// Builds `where name: bounds` from a parsed name and bound tokens.
+  @macro_helper
+  public func bound(name: Ident, bounds: TokenStream) -> WhereClause {
+    let predicate = quote_join(name.to_stream(), quote_join(quote_text(": "), bounds));
+    WhereClause { tokens: quote_join(quote_text("where "), predicate) }
+  }
+
+  /// Returns the clause's tokens.
+  public func tokens(self: *WhereClause) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+impl Piece for WhereClause {
+  func tokens(self: *WhereClause) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// An attribute piece, which starts with `@`.
+public struct AttributePiece {
+  tokens: TokenStream,
+}
+
+impl Copy for AttributePiece {}
+
+impl AttributePiece {
+  /// Wraps one attribute's tokens.
+  public func of(tokens: TokenStream) -> AttributePiece {
+    AttributePiece { tokens: tokens }
+  }
+
+  /// Returns the attribute's tokens.
+  public func tokens(self: *AttributePiece) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+impl Piece for AttributePiece {
+  func tokens(self: *AttributePiece) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+/// One declaration item inside a trait or impl.
+public struct ItemPiece {
+  tokens: TokenStream,
+}
+
+impl Copy for ItemPiece {}
+
+impl ItemPiece {
+  /// Wraps one item's tokens.
+  public func of(tokens: TokenStream) -> ItemPiece {
+    ItemPiece { tokens: tokens }
+  }
+
+  /// Returns the item's tokens.
+  public func tokens(self: *ItemPiece) -> TokenStream {
+    (*self).tokens
+  }
+}
+
+impl Piece for ItemPiece {
+  func tokens(self: *ItemPiece) -> TokenStream {
+    (*self).tokens
+  }
+}
+
 /// The state every typed builder shares.
 public struct BuilderCore {
   handle: usize,
@@ -1206,8 +1488,8 @@ impl BuilderCore {
 
   /// Adds an attribute piece that starts with `@`.
   @macro_helper
-  public func attribute(self: *BuilderCore, pieces: TokenStream) -> bool {
-    builder_attribute((*self).handle, pieces.handle())
+  public func attribute<P: Piece>(self: *BuilderCore, pieces: P) -> bool {
+    builder_attribute((*self).handle, pieces.tokens().handle())
   }
 
   /// Builds the declaration, or reports the rule that refused it.
@@ -1242,10 +1524,28 @@ impl StructBuilder {
     StructBuilder { core: BuilderCore { handle: builder_new(1, name.handle()) } }
   }
 
+  /// Starts a struct builder anchored at a parsed name.
+  @macro_helper
+  public func of(name: Ident) -> StructBuilder {
+    StructBuilder::new(name.to_token())
+  }
+
   /// Adds one field, written as `name: Type`.
   @macro_helper
-  public func field(self: *StructBuilder, field: TokenStream) -> bool {
-    builder_push((*self).core.handle, 3, field.handle())
+  public func field<P: Piece>(self: *StructBuilder, field: P) -> bool {
+    builder_push((*self).core.handle, 3, field.tokens().handle())
+  }
+
+  /// Adds one generic parameter.
+  @macro_helper
+  public func generic<P: Piece>(self: *StructBuilder, generic: P) -> bool {
+    builder_push((*self).core.handle, 16, generic.tokens().handle())
+  }
+
+  /// Adds the where clause.
+  @macro_helper
+  public func where_clause<P: Piece>(self: *StructBuilder, clause: P) -> bool {
+    builder_push((*self).core.handle, 17, clause.tokens().handle())
   }
 
   /// Sets the written visibility.
@@ -1256,7 +1556,7 @@ impl StructBuilder {
 
   /// Adds an attribute piece that starts with `@`.
   @macro_helper
-  public func attribute(self: *StructBuilder, pieces: TokenStream) -> bool {
+  public func attribute<P: Piece>(self: *StructBuilder, pieces: P) -> bool {
     (*self).core.attribute(pieces)
   }
 
@@ -1281,10 +1581,28 @@ impl EnumBuilder {
     EnumBuilder { core: BuilderCore { handle: builder_new(2, name.handle()) } }
   }
 
+  /// Starts an enum builder anchored at a parsed name.
+  @macro_helper
+  public func of(name: Ident) -> EnumBuilder {
+    EnumBuilder::new(name.to_token())
+  }
+
   /// Adds one variant, written as `Name`, `Name(Types)`, or `Name { fields }`.
   @macro_helper
-  public func variant(self: *EnumBuilder, variant: TokenStream) -> bool {
-    builder_push((*self).core.handle, 4, variant.handle())
+  public func variant<P: Piece>(self: *EnumBuilder, variant: P) -> bool {
+    builder_push((*self).core.handle, 4, variant.tokens().handle())
+  }
+
+  /// Adds one generic parameter.
+  @macro_helper
+  public func generic<P: Piece>(self: *EnumBuilder, generic: P) -> bool {
+    builder_push((*self).core.handle, 16, generic.tokens().handle())
+  }
+
+  /// Adds the where clause.
+  @macro_helper
+  public func where_clause<P: Piece>(self: *EnumBuilder, clause: P) -> bool {
+    builder_push((*self).core.handle, 17, clause.tokens().handle())
   }
 
   /// Sets the written visibility.
@@ -1295,7 +1613,7 @@ impl EnumBuilder {
 
   /// Adds an attribute piece that starts with `@`.
   @macro_helper
-  public func attribute(self: *EnumBuilder, pieces: TokenStream) -> bool {
+  public func attribute<P: Piece>(self: *EnumBuilder, pieces: P) -> bool {
     (*self).core.attribute(pieces)
   }
 
@@ -1320,10 +1638,28 @@ impl UnionBuilder {
     UnionBuilder { core: BuilderCore { handle: builder_new(3, name.handle()) } }
   }
 
+  /// Starts a union builder anchored at a parsed name.
+  @macro_helper
+  public func of(name: Ident) -> UnionBuilder {
+    UnionBuilder::new(name.to_token())
+  }
+
   /// Adds one field, written as `name: Type`.
   @macro_helper
-  public func field(self: *UnionBuilder, field: TokenStream) -> bool {
-    builder_push((*self).core.handle, 3, field.handle())
+  public func field<P: Piece>(self: *UnionBuilder, field: P) -> bool {
+    builder_push((*self).core.handle, 3, field.tokens().handle())
+  }
+
+  /// Adds one generic parameter.
+  @macro_helper
+  public func generic<P: Piece>(self: *UnionBuilder, generic: P) -> bool {
+    builder_push((*self).core.handle, 16, generic.tokens().handle())
+  }
+
+  /// Adds the where clause.
+  @macro_helper
+  public func where_clause<P: Piece>(self: *UnionBuilder, clause: P) -> bool {
+    builder_push((*self).core.handle, 17, clause.tokens().handle())
   }
 
   /// Sets the written visibility.
@@ -1334,7 +1670,7 @@ impl UnionBuilder {
 
   /// Adds an attribute piece that starts with `@`.
   @macro_helper
-  public func attribute(self: *UnionBuilder, pieces: TokenStream) -> bool {
+  public func attribute<P: Piece>(self: *UnionBuilder, pieces: P) -> bool {
     (*self).core.attribute(pieces)
   }
 
@@ -1359,10 +1695,28 @@ impl FuncBuilder {
     FuncBuilder { core: BuilderCore { handle: builder_new(4, name.handle()) } }
   }
 
+  /// Starts a function builder anchored at a parsed name.
+  @macro_helper
+  public func of(name: Ident) -> FuncBuilder {
+    FuncBuilder::new(name.to_token())
+  }
+
   /// Adds one parameter, written as `name: Type` or `self: Type`.
   @macro_helper
-  public func param(self: *FuncBuilder, param: TokenStream) -> bool {
-    builder_push((*self).core.handle, 5, param.handle())
+  public func param<P: Piece>(self: *FuncBuilder, param: P) -> bool {
+    builder_push((*self).core.handle, 5, param.tokens().handle())
+  }
+
+  /// Adds one generic parameter.
+  @macro_helper
+  public func generic<P: Piece>(self: *FuncBuilder, generic: P) -> bool {
+    builder_push((*self).core.handle, 16, generic.tokens().handle())
+  }
+
+  /// Adds the where clause.
+  @macro_helper
+  public func where_clause<P: Piece>(self: *FuncBuilder, clause: P) -> bool {
+    builder_push((*self).core.handle, 17, clause.tokens().handle())
   }
 
   /// Sets the declared return type.
@@ -1385,7 +1739,7 @@ impl FuncBuilder {
 
   /// Adds an attribute piece that starts with `@`.
   @macro_helper
-  public func attribute(self: *FuncBuilder, pieces: TokenStream) -> bool {
+  public func attribute<P: Piece>(self: *FuncBuilder, pieces: P) -> bool {
     (*self).core.attribute(pieces)
   }
 
@@ -1423,10 +1777,22 @@ impl ImplBuilder {
     builder_push((*self).core.handle, 2, path.handle())
   }
 
+  /// Adds one generic parameter.
+  @macro_helper
+  public func generic<P: Piece>(self: *ImplBuilder, generic: P) -> bool {
+    builder_push((*self).core.handle, 16, generic.tokens().handle())
+  }
+
+  /// Adds the where clause.
+  @macro_helper
+  public func where_clause<P: Piece>(self: *ImplBuilder, clause: P) -> bool {
+    builder_push((*self).core.handle, 17, clause.tokens().handle())
+  }
+
   /// Adds one item.
   @macro_helper
-  public func item(self: *ImplBuilder, item: TokenStream) -> bool {
-    builder_push((*self).core.handle, 15, item.handle())
+  public func item<P: Piece>(self: *ImplBuilder, item: P) -> bool {
+    builder_push((*self).core.handle, 15, item.tokens().handle())
   }
 
   /// Builds the declaration, or reports the rule that refused it.
@@ -1450,16 +1816,34 @@ impl TraitBuilder {
     TraitBuilder { core: BuilderCore { handle: builder_new(5, name.handle()) } }
   }
 
+  /// Starts a trait builder anchored at a parsed name.
+  @macro_helper
+  public func of(name: Ident) -> TraitBuilder {
+    TraitBuilder::new(name.to_token())
+  }
+
   /// Adds one supertrait path.
   @macro_helper
   public func supertrait(self: *TraitBuilder, path: TokenStream) -> bool {
     builder_push((*self).core.handle, 14, path.handle())
   }
 
+  /// Adds one generic parameter.
+  @macro_helper
+  public func generic<P: Piece>(self: *TraitBuilder, generic: P) -> bool {
+    builder_push((*self).core.handle, 16, generic.tokens().handle())
+  }
+
+  /// Adds the where clause.
+  @macro_helper
+  public func where_clause<P: Piece>(self: *TraitBuilder, clause: P) -> bool {
+    builder_push((*self).core.handle, 17, clause.tokens().handle())
+  }
+
   /// Adds one item.
   @macro_helper
-  public func item(self: *TraitBuilder, item: TokenStream) -> bool {
-    builder_push((*self).core.handle, 15, item.handle())
+  public func item<P: Piece>(self: *TraitBuilder, item: P) -> bool {
+    builder_push((*self).core.handle, 15, item.tokens().handle())
   }
 
   /// Builds the declaration, or reports the rule that refused it.
@@ -1481,6 +1865,24 @@ impl TypeAliasBuilder {
   @macro_helper
   public func new(name: Token) -> TypeAliasBuilder {
     TypeAliasBuilder { core: BuilderCore { handle: builder_new(9, name.handle()) } }
+  }
+
+  /// Starts a type alias builder anchored at a parsed name.
+  @macro_helper
+  public func of(name: Ident) -> TypeAliasBuilder {
+    TypeAliasBuilder::new(name.to_token())
+  }
+
+  /// Adds one generic parameter.
+  @macro_helper
+  public func generic<P: Piece>(self: *TypeAliasBuilder, generic: P) -> bool {
+    builder_push((*self).core.handle, 16, generic.tokens().handle())
+  }
+
+  /// Adds the where clause.
+  @macro_helper
+  public func where_clause<P: Piece>(self: *TypeAliasBuilder, clause: P) -> bool {
+    builder_push((*self).core.handle, 17, clause.tokens().handle())
   }
 
   /// Sets the target type.
@@ -1602,9 +2004,9 @@ impl UseBuilder {
   }
 }
 
-/// A named field piece for a record builder.
+/// The field-piece name kept for source compatibility.
 public struct FieldBuilder {
-  tokens: TokenStream,
+  piece: Field,
 }
 
 impl Copy for FieldBuilder {}
@@ -1612,18 +2014,24 @@ impl Copy for FieldBuilder {}
 impl FieldBuilder {
   /// Wraps one field written as `name: Type`.
   public func of(tokens: TokenStream) -> FieldBuilder {
-    FieldBuilder { tokens: tokens }
+    FieldBuilder { piece: Field::of(tokens) }
   }
 
   /// Returns the field's tokens.
   public func tokens(self: *FieldBuilder) -> TokenStream {
-    (*self).tokens
+    (*self).piece.tokens()
   }
 }
 
-/// A named variant piece for an enum builder.
+impl Piece for FieldBuilder {
+  func tokens(self: *FieldBuilder) -> TokenStream {
+    (*self).piece.tokens()
+  }
+}
+
+/// The variant-piece name kept for source compatibility.
 public struct VariantBuilder {
-  tokens: TokenStream,
+  piece: Variant,
 }
 
 impl Copy for VariantBuilder {}
@@ -1631,18 +2039,24 @@ impl Copy for VariantBuilder {}
 impl VariantBuilder {
   /// Wraps one variant.
   public func of(tokens: TokenStream) -> VariantBuilder {
-    VariantBuilder { tokens: tokens }
+    VariantBuilder { piece: Variant::of(tokens) }
   }
 
   /// Returns the variant's tokens.
   public func tokens(self: *VariantBuilder) -> TokenStream {
-    (*self).tokens
+    (*self).piece.tokens()
   }
 }
 
-/// A named parameter piece for a function builder.
+impl Piece for VariantBuilder {
+  func tokens(self: *VariantBuilder) -> TokenStream {
+    (*self).piece.tokens()
+  }
+}
+
+/// The parameter-piece name kept for source compatibility.
 public struct ParamBuilder {
-  tokens: TokenStream,
+  piece: Param,
 }
 
 impl Copy for ParamBuilder {}
@@ -1650,18 +2064,24 @@ impl Copy for ParamBuilder {}
 impl ParamBuilder {
   /// Wraps one parameter written as `name: Type` or `self: Type`.
   public func of(tokens: TokenStream) -> ParamBuilder {
-    ParamBuilder { tokens: tokens }
+    ParamBuilder { piece: Param::of(tokens) }
   }
 
   /// Returns the parameter's tokens.
   public func tokens(self: *ParamBuilder) -> TokenStream {
-    (*self).tokens
+    (*self).piece.tokens()
   }
 }
 
-/// An attribute piece, which starts with `@`.
+impl Piece for ParamBuilder {
+  func tokens(self: *ParamBuilder) -> TokenStream {
+    (*self).piece.tokens()
+  }
+}
+
+/// The attribute-piece name kept for source compatibility.
 public struct AttributeBuilder {
-  tokens: TokenStream,
+  piece: AttributePiece,
 }
 
 impl Copy for AttributeBuilder {}
@@ -1669,12 +2089,18 @@ impl Copy for AttributeBuilder {}
 impl AttributeBuilder {
   /// Wraps one attribute's tokens.
   public func of(tokens: TokenStream) -> AttributeBuilder {
-    AttributeBuilder { tokens: tokens }
+    AttributeBuilder { piece: AttributePiece::of(tokens) }
   }
 
   /// Returns the attribute's tokens.
   public func tokens(self: *AttributeBuilder) -> TokenStream {
-    (*self).tokens
+    (*self).piece.tokens()
+  }
+}
+
+impl Piece for AttributeBuilder {
+  func tokens(self: *AttributeBuilder) -> TokenStream {
+    (*self).piece.tokens()
   }
 }
 
