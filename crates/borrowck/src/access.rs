@@ -1,23 +1,50 @@
 //! Reading the uses and definitions out of statements.
 
 use seal_hash::FxHashSet;
-use seal_mir::{Body, LocalId, Operand, Rvalue, Statement, StatementKind, TerminatorKind};
+use seal_mir::{Operand, Place, Rvalue, Statement, StatementKind, TerminatorKind};
 
-/// A set of locals.
-pub(crate) type LocalSet = FxHashSet<LocalId>;
+/// A set of live storage paths.
+///
+/// A loan is live while a path that may carry it is live. Tracking places
+/// instead of whole locals lets a borrow stored in one field end at that
+/// field's last use, even when the aggregate is read later through a sibling.
+pub(crate) type PlaceSet = FxHashSet<Place>;
 
-/// Adds every local a statement reads.
+/// Adds a place to a live set, keeping the set prefix-minimal.
+///
+/// A live ancestor already covers every descendant, and a live descendant is
+/// covered once its ancestor is added. Keeping only the minimal paths makes a
+/// later definition of one field precise: it kills that subtree without
+/// removing a sibling or the whole aggregate.
+pub(crate) fn add_place(places: &mut PlaceSet, place: Place) {
+    if places.iter().any(|live| is_prefix(live, &place)) {
+        return;
+    }
+    places.retain(|live| !is_prefix(&place, live));
+    places.insert(place);
+}
+
+/// Removes a place and every path below it from a live set.
+pub(crate) fn kill_place(places: &mut PlaceSet, place: &Place) {
+    places.retain(|live| !is_prefix(place, live));
+}
+
+/// Returns `true` when `prefix` names the same storage as `place` or one of
+/// its ancestors.
+fn is_prefix(prefix: &Place, place: &Place) -> bool {
+    prefix.root == place.root && place.projections.starts_with(&prefix.projections)
+}
+
+/// Adds every place a statement reads.
 ///
 /// Writing through a dereference also reads the reference, and borrowing a
 /// place reads it: both need the base local to be initialized even though no
 /// value is moved. Writing a field does not read the base local as a value.
-pub(crate) fn statement_uses(statement: &Statement, uses: &mut LocalSet) {
+pub(crate) fn statement_uses(statement: &Statement, uses: &mut PlaceSet) {
     match &statement.kind {
         StatementKind::Assign { place, rvalue } => {
-            if place.is_deref()
-                && let Some(local) = place.local_id()
-            {
-                uses.insert(local);
+            if place.is_deref() {
+                add_place(uses, place.clone());
             }
             rvalue_uses(rvalue, uses);
         }
@@ -25,44 +52,35 @@ pub(crate) fn statement_uses(statement: &Statement, uses: &mut LocalSet) {
         // consumes the storage without reading it; both need the base local to
         // be live at the statement even though no value is copied out of it.
         StatementKind::Drop { place, .. } | StatementKind::Forget { place } => {
-            if let Some(local) = place.local_id() {
-                uses.insert(local);
-            }
+            add_place(uses, place.clone());
         }
         StatementKind::DropInPlace { pointer, .. } => operand_uses(pointer, uses),
         StatementKind::DropRemaining { place, from } => {
-            if let Some(local) = place.local_id() {
-                uses.insert(local);
-            }
+            add_place(uses, place.clone());
             operand_uses(from, uses);
         }
     }
 }
 
-/// Returns the local a statement assigns, when it defines the whole local.
+/// Returns the place a statement assigns, when the assignment can end a live
+/// path.
 ///
-/// A field write leaves the other fields and the local itself live, so it is
-/// not a definition for liveness.
-pub(crate) fn statement_def(statement: &Statement) -> Option<LocalId> {
+/// Assigning a whole local or one field overwrites exactly that storage. A
+/// write through a dereference targets storage outside the frame, so it is not
+/// a definition for frame liveness.
+pub(crate) fn statement_def(statement: &Statement) -> Option<Place> {
     let StatementKind::Assign { place, .. } = &statement.kind else {
         return None;
     };
-    if place.is_deref() || !place.is_whole() {
-        return None;
-    }
-    place.local_id()
+    (!place.is_deref()).then(|| place.clone())
 }
 
-/// Adds the locals a value expression reads.
-pub(crate) fn rvalue_uses(rvalue: &Rvalue, uses: &mut LocalSet) {
+/// Adds the places a value expression reads.
+pub(crate) fn rvalue_uses(rvalue: &Rvalue, uses: &mut PlaceSet) {
     match rvalue {
         Rvalue::Use(operand) | Rvalue::Cast { operand, .. } => operand_uses(operand, uses),
         Rvalue::Discriminant(place) => place_uses(place, uses),
-        Rvalue::Ref { place, .. } => {
-            if let Some(local) = place.local_id() {
-                uses.insert(local);
-            }
-        }
+        Rvalue::Ref { place, .. } => add_place(uses, place.clone()),
         Rvalue::OwnedView { owner, source, .. } => {
             place_uses(owner, uses);
             operand_uses(source, uses);
@@ -137,33 +155,31 @@ pub(crate) fn rvalue_uses(rvalue: &Rvalue, uses: &mut LocalSet) {
     }
 }
 
-/// Adds the local an operand reads.
-pub(crate) fn operand_uses(operand: &Operand, uses: &mut LocalSet) {
+/// Adds the place an operand reads.
+pub(crate) fn operand_uses(operand: &Operand, uses: &mut PlaceSet) {
     if let Some(place) = operand.place() {
         place_uses(&place, uses);
     }
 }
 
-/// Adds the root local and every local used to compute an index projection.
-fn place_uses(place: &seal_mir::Place, uses: &mut LocalSet) {
-    if let Some(local) = place.local_id() {
-        uses.insert(local);
-    }
+/// Adds the place and every local used to compute an index projection.
+fn place_uses(place: &Place, uses: &mut PlaceSet) {
+    add_place(uses, place.clone());
     for projection in &place.projections {
         if let seal_mir::Projection::Index { local, .. } = projection {
-            uses.insert(*local);
+            uses.insert(Place::local(*local));
         }
     }
 }
 
-/// Adds the locals a terminator reads.
-pub(crate) fn terminator_uses(kind: &TerminatorKind, uses: &mut LocalSet) {
+/// Adds the places a terminator reads.
+pub(crate) fn terminator_uses(kind: &TerminatorKind, uses: &mut PlaceSet) {
     match kind {
         TerminatorKind::SwitchInt { discriminant, .. } => operand_uses(discriminant, uses),
         TerminatorKind::PanicValue { message } => operand_uses(message, uses),
         TerminatorKind::Exit { code } => operand_uses(code, uses),
         TerminatorKind::Return => {
-            uses.insert(Body::return_local());
+            add_place(uses, Place::local(seal_mir::Body::return_local()));
         }
         TerminatorKind::Goto(_) | TerminatorKind::Panic { .. } | TerminatorKind::Unreachable => {}
     }

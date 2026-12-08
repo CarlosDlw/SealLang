@@ -16,7 +16,7 @@ use crate::calls;
 use crate::effects::{self, Effects};
 use crate::holds::{self, HoldState, LoanSet};
 use crate::id::LoanId;
-use crate::liveness::{self, LocalSet};
+use crate::liveness::{self, PlaceSet};
 use crate::loan::Loan;
 use crate::loans;
 use crate::origins::{self, OriginState};
@@ -142,11 +142,15 @@ pub(crate) fn check_body(
     }
 }
 
-/// Returns the loans carried by locals that are live at this point.
-fn active_loans(live: &LocalSet, holds: &HoldState) -> LoanSet {
+/// Returns the loans carried by places that are live at this point.
+///
+/// A live field reaches only the loans stored at that field; a live whole
+/// aggregate reaches every path below it. This is what lets one field's loan
+/// end while a sibling remains live.
+fn active_loans(live: &PlaceSet, holds: &HoldState) -> LoanSet {
     let mut active = LoanSet::default();
-    for local in live {
-        active.extend(holds.local_loans(*local));
+    for place in live {
+        active.extend(holds.at(place));
     }
     active
 }

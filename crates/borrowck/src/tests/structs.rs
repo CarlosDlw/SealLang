@@ -144,6 +144,39 @@ fn overwriting_a_reference_field_ends_the_old_loan() {
 }
 
 #[test]
+fn one_field_loan_ends_while_a_sibling_is_still_live() {
+    check_clean(
+        "struct Pair { a: *i32, b: *i32 }\n\
+         func f() -> i32 {\n\
+           let mut x = 1;\n\
+           let mut y = 2;\n\
+           let pair = Pair { a: &x, b: &y };\n\
+           let first = *pair.b;\n\
+           y = 3;\n\
+           let second = *pair.a;\n\
+           first + second + y\n\
+         }\n",
+    );
+}
+
+#[test]
+fn a_whole_read_keeps_every_field_loan_live() {
+    let fixture = check_errors(
+        "struct Pair { a: *i32, b: *i32 }\n\
+         func take(value: Pair) -> i32 { *value.a + *value.b }\n\
+         func f() -> i32 {\n\
+           let mut x = 1;\n\
+           let mut y = 2;\n\
+           let pair = Pair { a: &x, b: &y };\n\
+           let first = *pair.b;\n\
+           y = 3;\n\
+           take(pair) + first\n\
+         }\n",
+    );
+    fixture.expect("E5001", "borrowed");
+}
+
+#[test]
 fn a_borrowed_field_can_be_reassigned_after_its_last_use() {
     check_clean(
         "struct Point { x: i32, y: i32 }\n\
