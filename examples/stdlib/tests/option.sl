@@ -28,6 +28,19 @@ test func is_some_and_and_is_none_or_consume_the_payload() {
   assert(Option::<i32>::None.is_none_or(|value: i32| -> bool { value == 0 }));
 }
 
+test func option_of_a_copy_payload_is_copy() {
+  let option = Option::Some(41);
+  let first = option;
+  let second = option;
+  assert(first.unwrap() == 41);
+  assert(second.unwrap() == 41);
+
+  let none: Option<i32> = Option::None;
+  let missing = none;
+  assert(missing.is_none());
+  assert(none.is_none());
+}
+
 test func as_ref_borrows_a_non_copy_payload() {
   let option = Option::Some(Token { value: 41 });
   let view = match option.as_ref() {

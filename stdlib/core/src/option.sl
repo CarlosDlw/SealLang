@@ -2,15 +2,20 @@ module option;
 
 use result::Result;
 
-/// A value that is either present or absent. `Option` is not `Copy`: moving it
-/// moves the payload. It propagates with `?` when the destination is another
-/// `Option`; use `ok_or` to convert the absence into an explicit error.
+/// A value that is either present or absent.
+///
+/// `Option<T>` is `Copy` when `T` is `Copy`. A non-`Copy` payload keeps the
+/// option non-`Copy`, so moving the option still moves that payload. It
+/// propagates with `?` when the destination is another `Option`; use `ok_or` to
+/// convert the absence into an explicit error.
 public enum Option<T> {
   /// Contains a value of type `T`.
   Some(T),
   /// Contains no value.
   None,
 }
+
+impl<T: Copy> Copy for Option<T> {}
 
 impl<T> Option<T> {
   /// Converts the value into a `Result`, using `error` for `Option::None`.

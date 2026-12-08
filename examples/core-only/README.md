@@ -13,9 +13,10 @@ func option_or(value: Option<i32>, fallback: i32) -> i32 {
 }
 ```
 
-`Option` and `Result` are not `Copy` and propagate with postfix `?` through the
-canonical `core` implementations. `Option::ok_or`, `Result::map_err`, and
-`Result::ok` are the explicit conversions; no error conversion is implicit.
+`Option<T>` is `Copy` when `T` is `Copy`; `Result` is not `Copy`. Both propagate
+with postfix `?` through the canonical `core` implementations. `Option::ok_or`,
+`Result::map_err`, and `Result::ok` are the explicit conversions; no error
+conversion is implicit.
 `core::option::Option` is the canonical type also re-exported by `std`, and
 `core::try_residual` declares the residual markers.
 

@@ -9,11 +9,16 @@ public enum Option<T> {
   Some(T),
   None,
 }
+
+impl<T: Copy> Copy for Option<T> {}
 ```
 
-`Option` is a nominal enum. It is **not** `Copy`: assigning one, passing it by
-value, or returning it moves the whole value. Matching a non-`Copy` payload
-moves it out of the variant, and the receiver of a by-value method is consumed.
+`Option` is a nominal enum. It is `Copy` exactly when `T` is `Copy`, so an
+`Option<i32>` is copied by assignment and by-value call, while an
+`Option<String>` or another non-`Copy` payload is moved. Matching a non-`Copy`
+payload moves it out of the variant, and the receiver of a by-value method is
+consumed. The conditional implementation follows the payload: no operation can
+copy a non-`Copy` value through the option.
 The qualified spelling is canonical, and the prelude also publishes `Some` and
 `None` as value constructors:
 

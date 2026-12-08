@@ -13,7 +13,8 @@ func option_or(value: Option<i32>, fallback: i32) -> i32 {
 }
 ```
 
-`Option` and `Result` are not `Copy`; passing one to a function moves it. They
+`Option<T>` is `Copy` when `T` is `Copy`; a non-`Copy` payload makes the option
+non-`Copy`, so passing it to a function moves it. `Result` is not `Copy`. Both
 propagate with postfix `?`: `Option` into another `Option`, and `Result` into a
 `Result` with the same error type. The explicit bridges are `Option::ok_or`,
 `Result::map_err`, and `Result::ok`; there is no implicit error conversion.
