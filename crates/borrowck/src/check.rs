@@ -208,7 +208,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             return check_drop_remaining(place, from, statement, context);
         }
     };
-    let mut unknown = context.keys_of(place).is_unknown();
+    let mut unknown = context.keys_of(place).is_unknown_for_noalias();
 
     match rvalue {
         Rvalue::Use(operand) | Rvalue::Cast { operand, .. } => {
@@ -260,11 +260,11 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             }
         }
         Rvalue::Discriminant(place) => {
-            unknown |= context.keys_of(place).is_unknown();
+            unknown |= context.keys_of(place).is_unknown_for_noalias();
             check_read(place, statement.span, context);
         }
         Rvalue::Ref { place, kind } => {
-            unknown |= context.keys_of(place).is_unknown();
+            unknown |= context.keys_of(place).is_unknown_for_noalias();
             check_borrow(place, *kind, statement.span, context);
         }
         Rvalue::RawView {
@@ -273,7 +273,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             kind,
             ..
         } => {
-            unknown |= context.keys_of(place).is_unknown();
+            unknown |= context.keys_of(place).is_unknown_for_noalias();
             check_borrow(place, *kind, statement.span, context);
             unknown |= operand_unknown(source, context);
             check_operand(statement, source, context);
@@ -284,7 +284,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             kind,
             ..
         } => {
-            unknown |= context.keys_of(owner).is_unknown();
+            unknown |= context.keys_of(owner).is_unknown_for_noalias();
             check_borrow(owner, *kind, statement.span, context);
             unknown |= operand_unknown(source, context);
             check_operand(statement, source, context);
@@ -308,7 +308,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             } else {
                 base.clone()
             };
-            unknown |= context.keys_of(&borrow_place).is_unknown();
+            unknown |= context.keys_of(&borrow_place).is_unknown_for_noalias();
             check_borrow(&borrow_place, *kind, statement.span, context);
             for operand in start.iter().chain(end.iter()) {
                 unknown |= operand_unknown(operand, context);
@@ -330,7 +330,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             } else {
                 base.clone()
             };
-            unknown |= context.keys_of(&borrow_place).is_unknown();
+            unknown |= context.keys_of(&borrow_place).is_unknown_for_noalias();
             check_borrow(&borrow_place, RefKind::Shared, statement.span, context);
             for operand in start.iter().chain(end.iter()) {
                 unknown |= operand_unknown(operand, context);
@@ -366,7 +366,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             let exclusive = method.def().receiver == seal_methods::ReceiverMode::Exclusive;
             match receiver {
                 seal_mir::IntrinsicReceiver::Place(place) => {
-                    unknown |= context.keys_of(place).is_unknown();
+                    unknown |= context.keys_of(place).is_unknown_for_noalias();
                     if exclusive {
                         check_borrow(place, RefKind::Exclusive, statement.span, context);
                     } else {
@@ -606,7 +606,7 @@ fn check_drop(place: &Place, kind: DropKind, span: Span, context: &Context<'_>) 
     } else {
         report_move_conflicts(place, span, context);
     }
-    context.keys_of(place).is_unknown()
+    context.keys_of(place).is_unknown_for_noalias()
 }
 
 /// Checks a forget statement's access to its place.
@@ -619,7 +619,7 @@ fn check_forget(place: &Place, span: Span, context: &Context<'_>) -> bool {
     check_read(place, span, context);
     check_move(place, span, context);
     report_move_conflicts(place, span, context);
-    context.keys_of(place).is_unknown()
+    context.keys_of(place).is_unknown_for_noalias()
 }
 
 /// Checks the statement that drops the elements a by-value loop did not move.
@@ -636,7 +636,7 @@ fn check_drop_remaining(
 ) -> bool {
     check_operand(statement, from, context);
     report_move_conflicts(place, statement.span, context);
-    context.keys_of(place).is_unknown() || operand_unknown(from, context)
+    context.keys_of(place).is_unknown_for_noalias() || operand_unknown(from, context)
 }
 
 /// Reports a write that overlaps a live loan of `place`.
@@ -700,7 +700,7 @@ fn report_move_conflicts(place: &Place, span: Span, context: &Context<'_>) {
 fn operand_unknown(operand: &Operand, context: &Context<'_>) -> bool {
     operand
         .place()
-        .is_some_and(|place| context.keys_of(&place).is_unknown())
+        .is_some_and(|place| context.keys_of(&place).is_unknown_for_noalias())
 }
 
 /// Checks an operand's read and, when it moves, its conflict with live loans.
@@ -917,7 +917,7 @@ fn check_terminator(
         TerminatorKind::SwitchInt { discriminant, .. } => {
             let mut unknown = false;
             if let Some(place) = discriminant.place() {
-                unknown = context.keys_of(&place).is_unknown();
+                unknown = context.keys_of(&place).is_unknown_for_noalias();
                 let exit = &init.exit[block_index];
                 let context = Context {
                     init: exit,
@@ -1005,7 +1005,7 @@ fn read_terminator_operand(
     let Some(place) = operand.place() else {
         return false;
     };
-    let unknown = context.keys_of(&place).is_unknown();
+    let unknown = context.keys_of(&place).is_unknown_for_noalias();
     let exit = &init.exit[block_index];
     let context = Context {
         init: exit,

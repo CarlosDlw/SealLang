@@ -4,7 +4,7 @@ use seal_def::DefId;
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
 use seal_hir::Hir;
-use seal_mir::{Body, Place, Projection};
+use seal_mir::{Body, LocalKind, Place, Projection};
 use seal_span::Span;
 use seal_symbol::Interner;
 use seal_ty::RefKind;
@@ -560,11 +560,22 @@ impl<'a> Reporter<'a> {
         text
     }
 
-    /// Returns the source name of a local, or its index for compiler temporaries.
+    /// Returns the source name of a local, or a description of its role.
+    ///
+    /// Compiler-generated locals have no symbol; printing their slot index
+    /// would leak an internal identifier into a user-facing diagnostic. The
+    /// role tells the reader which value the conflict concerns.
     fn name(&self, local: seal_mir::LocalId) -> String {
-        self.body.local(local).name.map_or_else(
-            || format!("_{}", seal_index::Idx::index(local)),
-            |symbol| self.interner.resolve(symbol).to_owned(),
-        )
+        let declaration = self.body.local(local);
+        if let Some(symbol) = declaration.name {
+            return self.interner.resolve(symbol).to_owned();
+        }
+        match declaration.kind {
+            LocalKind::Return => "return value".to_owned(),
+            LocalKind::Arg => "argument value".to_owned(),
+            LocalKind::Binding => "binding".to_owned(),
+            LocalKind::Temp => "temporary value".to_owned(),
+            LocalKind::DropFlag => "drop flag".to_owned(),
+        }
     }
 }

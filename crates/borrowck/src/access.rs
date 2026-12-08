@@ -10,18 +10,28 @@ use seal_mir::{Operand, Place, Rvalue, Statement, StatementKind, TerminatorKind}
 /// field's last use, even when the aggregate is read later through a sibling.
 pub(crate) type PlaceSet = FxHashSet<Place>;
 
-/// Adds a place to a live set, keeping the set prefix-minimal.
+/// Adds a place to a live set.
 ///
-/// A live ancestor already covers every descendant, and a live descendant is
-/// covered once its ancestor is added. Keeping only the minimal paths makes a
-/// later definition of one field precise: it kills that subtree without
-/// removing a sibling or the whole aggregate.
+/// The dataflow fixpoint keeps every path that is live: removing an ancestor
+/// when a descendant is added would make the transfer function non-monotone,
+/// and a back edge could then make the set oscillate forever. Callers that
+/// present the result compact it with [`minimize`] after convergence.
 pub(crate) fn add_place(places: &mut PlaceSet, place: Place) {
-    if places.iter().any(|live| is_prefix(live, &place)) {
-        return;
-    }
-    places.retain(|live| !is_prefix(&place, live));
     places.insert(place);
+}
+
+/// Drops every place covered by a shorter live path.
+///
+/// This is the compact view used after the fixpoint: a live ancestor reaches
+/// the whole subtree, so the descendants add nothing. It must not run inside
+/// the fixpoint, where removing entries would break monotonicity.
+pub(crate) fn minimize(places: &mut PlaceSet) {
+    let snapshot: Vec<Place> = places.iter().cloned().collect();
+    places.retain(|place| {
+        !snapshot
+            .iter()
+            .any(|other| other != place && is_prefix(other, place))
+    });
 }
 
 /// Removes a place and every path below it from a live set.

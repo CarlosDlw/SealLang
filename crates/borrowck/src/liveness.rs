@@ -64,7 +64,9 @@ pub(crate) fn analyze(body: &Body) -> Liveness {
             live.extend(live_in[successor.index() as usize].iter().cloned());
         }
         access::terminator_uses(&block.terminator.kind, &mut live);
-        after.push(live.clone());
+        let mut compact = live.clone();
+        access::minimize(&mut compact);
+        after.push(compact);
 
         let mut row = vec![PlaceSet::default(); block.statements.len()];
         for (position, statement) in block.statements.iter().enumerate().rev() {
@@ -72,7 +74,9 @@ pub(crate) fn analyze(body: &Body) -> Liveness {
                 access::kill_place(&mut live, &definition);
             }
             access::statement_uses(statement, &mut live);
-            row[position] = live.clone();
+            let mut compact = live.clone();
+            access::minimize(&mut compact);
+            row[position] = compact;
         }
         before.push(row);
     }

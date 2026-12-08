@@ -29,6 +29,62 @@ func f(message: *Message) -> i32 {
 }
 
 #[test]
+fn a_reference_copied_out_of_another_reference_does_not_alias_unrelated_loans() {
+    check_clean(
+        r#"struct Holder { value: i32 }
+
+func probe(self: **[i32]) {
+  let items: *[i32] = *self;
+  let mut holder = Holder { value: 0 };
+  let pointer = &mut holder;
+  let item = &items[0];
+  let _ = pointer;
+  let _ = item;
+}
+"#,
+    );
+}
+
+#[test]
+fn a_loaded_slice_does_not_alias_a_live_receiver_loan() {
+    check_clean(
+        r#"struct Formatter { value: i32 }
+
+struct List {
+  formatter: *mut Formatter,
+  count: usize,
+}
+
+impl Formatter {
+  func list(self: *mut Formatter) -> List {
+    List { formatter: self, count: 0 }
+  }
+}
+
+impl List {
+  func element<T>(self: *mut List, value: *T) -> i32 {
+    let _ = value;
+    (*self).count += 1;
+    0
+  }
+
+  func finish(self: *mut List) -> i32 {
+    (*self).count as i32
+  }
+}
+
+func probe(self: **[i32]) {
+  let items: *[i32] = *self;
+  let mut formatter = Formatter { value: 0 };
+  let mut list = formatter.list();
+  list.element::<i32>(&items[0]);
+  list.finish();
+}
+"#,
+    );
+}
+
+#[test]
 fn a_fresh_local_can_be_initialized_after_a_nested_deref_borrow() {
     check_clean(
         r#"struct Spec { value: i32 }

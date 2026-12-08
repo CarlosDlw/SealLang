@@ -3,6 +3,33 @@
 use super::support::{check_clean, check_errors};
 
 #[test]
+fn a_method_call_after_a_loop_reaches_a_liveness_fixpoint() {
+    check_clean(
+        "struct Big { limbs: [u32; 4], len: usize } \
+         impl Big { \
+             func normalize(self: *mut Big) { \
+                 while (*self).len > 1 && (*self).limbs[(*self).len - 1] == 0 { \
+                     (*self).len -= 1; \
+                 } \
+             } \
+             func bump(self: *mut Big) { \
+                 let mut index = 0; \
+                 while index < 3 { \
+                     (*self).len += 1; \
+                     index += 1; \
+                 } \
+                 (*self).normalize(); \
+             } \
+         } \
+         func f() -> i32 { \
+             let mut big = Big { limbs: [1u32; 4], len: 1 }; \
+             big.bump(); \
+             big.len as i32 \
+         }",
+    );
+}
+
+#[test]
 fn an_automatic_exclusive_receiver_conflicts_with_a_live_shared_borrow() {
     let fixture = check_errors(
         "struct Point { x: i32 } \

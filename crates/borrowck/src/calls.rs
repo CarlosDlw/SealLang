@@ -92,7 +92,7 @@ pub(crate) fn check(site: CallSite<'_>) -> Outcome {
             continue;
         }
         // A scalar argument reached through a dereference is still an access.
-        if origins::keys_of(site.origins, &place, site.const_locals).is_unknown() {
+        if origins::keys_of(site.origins, &place, site.const_locals).is_unknown_for_noalias() {
             unknown = true;
             proven = false;
         }
@@ -109,7 +109,7 @@ pub(crate) fn check(site: CallSite<'_>) -> Outcome {
         } else {
             site.origins.at(&place)
         };
-        let origins = if set.is_empty() || set.is_unknown() {
+        let origins = if set.is_empty() || set.is_unknown_for_noalias() {
             unknown = true;
             proven = false;
             None

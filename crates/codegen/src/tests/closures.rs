@@ -134,7 +134,7 @@ fn an_fn_mut_environment_is_exclusive() {
     let body = closure_body_ir(&compiled, &ir);
     let signature = body.lines().next().expect("the body has a signature");
     assert!(
-        signature.contains("@seal.main.closure(ptr noalias %0, i32 %1)"),
+        signature.contains("@seal.main.closure(ptr %0, i32 %1)"),
         "an `FnMut` body takes an exclusive environment: {signature}"
     );
     assert!(

@@ -258,6 +258,24 @@ impl TemplateUnifier<'_> {
             )
     }
 
+    /// Returns whether a parameter with its declared `Sized` requirement may
+    /// be instantiated with `ty`.
+    ///
+    /// A parameter declared `?Sized` accepts anything. A parameter that keeps
+    /// the default `Sized` requirement cannot be bound to `str`, a slice, a
+    /// or a trait object; that is what keeps `impl<T> Trait for *T` disjoint
+    /// from `impl Trait for *[T]`. Two parameters still unify because their
+    /// common instance can choose the argument that satisfies both.
+    fn can_bind(&self, param: ParamTyId, ty: TyId) -> bool {
+        if self.ctxt.param_sizedness(param) != crate::Sizedness::Sized {
+            return true;
+        }
+        match self.ctxt.kind(ty) {
+            TyKind::Param(_) => true,
+            _ => self.ctxt.is_sized(ty),
+        }
+    }
+
     fn resolve(&self, ty: TyId, left: bool) -> TyId {
         let map = if left {
             &self.matched.left
@@ -287,15 +305,11 @@ impl TemplateUnifier<'_> {
         }
         match (self.ctxt.kind(left), self.ctxt.kind(right)) {
             (TyKind::Error, _) | (_, TyKind::Error) => true,
-            (TyKind::Param(left_param), TyKind::Param(_)) => {
+            (TyKind::Param(left_param), _) if self.can_bind(left_param, right) => {
                 self.matched.left.insert(left_param, right);
                 true
             }
-            (TyKind::Param(left_param), _) => {
-                self.matched.left.insert(left_param, right);
-                true
-            }
-            (_, TyKind::Param(right_param)) => {
+            (_, TyKind::Param(right_param)) if self.can_bind(right_param, left) => {
                 self.matched.right.insert(right_param, left);
                 true
             }
@@ -468,6 +482,29 @@ mod tests {
             )]),
         );
         (assoc, self_param, argument)
+    }
+
+    #[test]
+    fn a_sized_parameter_does_not_bind_to_a_slice() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let param = ctxt.push_param(def(0), def(1), 0, interner.intern("T"));
+        let int = ctxt.int_ty(crate::IntTy::I32);
+        let left = ctxt.ref_ty(ctxt.param_ty(param));
+        let right = ctxt.ref_ty(ctxt.slice_ty(int));
+        assert!(unify_templates(&ctxt, left, right).is_none());
+    }
+
+    #[test]
+    fn an_unsized_parameter_binds_to_a_slice() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let param = ctxt.push_param(def(0), def(1), 0, interner.intern("T"));
+        ctxt.set_param_sizedness(param, crate::Sizedness::MaybeUnsized);
+        let int = ctxt.int_ty(crate::IntTy::I32);
+        let left = ctxt.ref_ty(ctxt.param_ty(param));
+        let right = ctxt.ref_ty(ctxt.slice_ty(int));
+        assert!(unify_templates(&ctxt, left, right).is_some());
     }
 
     #[test]
