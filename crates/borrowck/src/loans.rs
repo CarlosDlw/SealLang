@@ -9,7 +9,7 @@ use seal_ty::{RefKind, TyKind};
 
 use crate::holds::Holds;
 use crate::id::LoanId;
-use crate::loan::Loan;
+use crate::loan::{Loan, LoanCause};
 use crate::origins::{self, OriginSet, Origins};
 
 /// Collects every `&place` or `&mut place` and its position in the body.
@@ -26,14 +26,14 @@ pub(crate) fn collect(hir: &Hir, body: &Body) -> (Vec<Loan>, Vec<Vec<Option<Loan
             let StatementKind::Assign { rvalue, .. } = &statement.kind else {
                 continue;
             };
-            let (place, kind) = match rvalue {
-                Rvalue::Ref { place, kind } => (place.clone(), *kind),
+            let (place, kind, cause) = match rvalue {
+                Rvalue::Ref { place, kind } => (place.clone(), *kind, LoanCause::Borrow),
                 Rvalue::OwnedView {
                     owner,
                     kind: view_kind,
                     ..
-                } => (owner.clone(), *view_kind),
-                Rvalue::RawView { place, kind, .. } => (place.clone(), *kind),
+                } => (owner.clone(), *view_kind, LoanCause::OwnedView),
+                Rvalue::RawView { place, kind, .. } => (place.clone(), *kind, LoanCause::RawView),
                 Rvalue::SliceRef { base, kind, .. } => {
                     let place = if matches!(
                         hir.ty_ctxt().kind(origins::place_ty(hir, body, base)),
@@ -43,7 +43,7 @@ pub(crate) fn collect(hir: &Hir, body: &Body) -> (Vec<Loan>, Vec<Vec<Option<Loan
                     } else {
                         base.clone()
                     };
-                    (place, *kind)
+                    (place, *kind, LoanCause::SliceView)
                 }
                 Rvalue::StrView { base, .. } => {
                     let place = if matches!(
@@ -54,19 +54,21 @@ pub(crate) fn collect(hir: &Hir, body: &Body) -> (Vec<Loan>, Vec<Vec<Option<Loan
                     } else {
                         base.clone()
                     };
-                    (place, seal_ty::RefKind::Shared)
+                    (place, seal_ty::RefKind::Shared, LoanCause::StrView)
                 }
                 Rvalue::Call { target, args, .. } => {
-                    let Some(view) = reference_protocol_view(hir, body, *target, args) else {
+                    let Some((place, kind)) = reference_protocol_view(hir, body, *target, args)
+                    else {
                         continue;
                     };
-                    view
+                    (place, kind, LoanCause::Protocol)
                 }
                 _ => continue,
             };
             let id = LoanId::from_usize(loans.len());
             loans.push(Loan {
                 place,
+                cause,
                 span: statement.span,
                 kind,
                 keys: OriginSet::default(),

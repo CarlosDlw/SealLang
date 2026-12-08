@@ -11,7 +11,7 @@ fn a_thin_raw_view_creates_a_pointee_loan() {
            *first + *second\n\
          }",
     );
-    fixture.expect("E5008", "already borrowed");
+    fixture.expect("E5008", "raw view");
 }
 
 #[test]
@@ -24,7 +24,7 @@ fn a_thin_exclusive_raw_view_conflicts_with_a_live_shared_view() {
            *shared + *exclusive\n\
          }",
     );
-    fixture.expect("E5008", "already borrowed");
+    fixture.expect("E5008", "raw view");
 }
 
 #[test]
@@ -36,7 +36,47 @@ fn a_thin_raw_view_loan_conflicts_with_a_pointee_write() {
            *view\n\
          }",
     );
-    fixture.expect("E5008", "exclusively borrowed");
+    fixture.expect("E5008", "raw view");
+}
+
+#[test]
+fn a_raw_view_conflict_explains_the_loan_extent() {
+    let fixture = check_errors(
+        "func f(pointer: *raw mut i32) -> i32 {\n\
+           let view = unsafe { raw_view(pointer) };\n\
+           unsafe { *pointer = 1; }\n\
+           *view\n\
+         }",
+    );
+    let diagnostic = fixture
+        .diagnostics()
+        .into_iter()
+        .find(|diagnostic| diagnostic.code().map(|code| code.as_str()) == Some("E5008"))
+        .expect("the write conflicts with the raw view");
+    let labels: Vec<&str> = diagnostic
+        .labels()
+        .iter()
+        .map(|label| label.message.as_str())
+        .collect();
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("raw view creates a checked loan")),
+        "expected the creation label, got {labels:?}"
+    );
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("the raw view is live until this use")),
+        "expected the last-use label, got {labels:?}"
+    );
+    assert!(
+        diagnostic.notes().iter().any(|note| {
+            note.contains("pointer value itself does not keep the source borrowed")
+        }),
+        "expected the view explanation, got {:?}",
+        diagnostic.notes()
+    );
 }
 
 #[test]
@@ -89,7 +129,7 @@ fn an_exclusive_fat_view_conflicts_with_a_live_shared_view() {
            shared[0] + exclusive[0]\n\
          }",
     );
-    fixture.expect("E5008", "already borrowed");
+    fixture.expect("E5008", "raw view");
 }
 
 #[test]

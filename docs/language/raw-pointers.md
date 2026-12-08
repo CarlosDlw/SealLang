@@ -624,7 +624,12 @@ representation and is rejected with `E3108`; it never reaches code generation.
 
 `raw_view` is unsafe (`E3070` outside an `unsafe` block). It accepts a sized
 concrete pointee, `str`, `[T]`, `dyn Trait`, a custom DST, and a type parameter
-whose concrete instance resolves to one of those shapes. A concrete opaque type or C function
+whose concrete instance resolves to one of those shapes. The returned reference
+carries a checked loan over the source place for as long as the view is used.
+The raw pointer value itself keeps no loan. A conflict therefore names the
+`raw_view` operation, points at its creation and at the view's last use, and
+explains that the checked loan ends there rather than at the end of the
+enclosing scope. A concrete opaque type or C function
 signature in source is rejected with `E3109`, as are `Never` and unresolved
 inference; a dependent instance that resolves to opaque or C storage is `E3108`
 after substitution. The primitive is not available in a constant

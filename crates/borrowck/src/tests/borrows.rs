@@ -279,7 +279,7 @@ fn a_conflict_labels_the_last_use_of_the_live_borrow() {
         diagnostic
             .labels()
             .iter()
-            .any(|label| label.message == "borrow is used here"),
+            .any(|label| label.message == "the borrow is live until this use"),
         "expected a last-use label, got {:?}",
         diagnostic.labels()
     );

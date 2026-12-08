@@ -20,12 +20,28 @@ pub(crate) struct Reporter<'a> {
     interner: &'a Interner,
 }
 
-/// Adds a label at the borrow's last active use, unless it is the conflict point
-/// itself.
+/// Adds a label at the borrow's last active use and explains the loan's extent.
+///
+/// The label answers where the loan stops being live; the note answers why the
+/// conflict exists at all, and for a view names the operation that created a
+/// checked loan from a pointer.
 fn add_last_use<'a>(builder: ErrorBuilder<'a>, loan: &Loan, at: Span) -> ErrorBuilder<'a> {
-    match loan.last_use.filter(|last_use| *last_use != at) {
-        Some(last_use) => builder.secondary(last_use, "borrow is used here"),
+    let description = loan.cause.description();
+    let builder = match loan.last_use.filter(|last_use| *last_use != at) {
+        Some(last_use) => builder.secondary(
+            last_use,
+            format!("the {description} is live until this use"),
+        ),
         None => builder,
+    };
+    if loan.cause.is_view() {
+        builder.note(format!(
+            "a {description} creates a checked loan over the source place; the pointer value itself does not keep the source borrowed"
+        ))
+    } else {
+        builder.note(
+            "a borrow is live from its creation through its last use, not to the end of the enclosing scope",
+        )
     }
 }
 
@@ -49,12 +65,18 @@ impl<'a> Reporter<'a> {
         let name = self.place_text(place);
         let builder = self
             .dcx
-            .error(format!("cannot assign to `{name}` because it is borrowed"))
+            .error(format!(
+                "cannot assign to `{name}` because {}",
+                self.shared_borrow_phrase(loan)
+            ))
             .code(codes::E5001.diag_code())
             .primary(span, "")
-            .secondary(loan.span, "borrow occurs here");
+            .secondary(loan.span, self.loan_origin_label(loan));
         add_last_use(builder, loan, span)
-            .help("move this assignment after the borrow's last use, or end the borrow first")
+            .help(format!(
+                "move this assignment after the {}'s last use, or end it first",
+                loan.cause.description()
+            ))
             .emit();
     }
 
@@ -64,13 +86,17 @@ impl<'a> Reporter<'a> {
         let builder = self
             .dcx
             .error(format!(
-                "cannot move out of `{name}` because it is borrowed"
+                "cannot move out of `{name}` because {}",
+                self.shared_borrow_phrase(loan)
             ))
             .code(codes::E5002.diag_code())
             .primary(span, "")
-            .secondary(loan.span, "borrow occurs here");
+            .secondary(loan.span, self.loan_origin_label(loan));
         add_last_use(builder, loan, span)
-            .help("move this move after the borrow's last use, or end the borrow first")
+            .help(format!(
+                "move this move after the {}'s last use, or end it first",
+                loan.cause.description()
+            ))
             .emit();
     }
 
@@ -85,9 +111,12 @@ impl<'a> Reporter<'a> {
             ))
             .code(codes::E5007.diag_code())
             .primary(span, "")
-            .secondary(loan.span, "exclusive borrow occurs here");
+            .secondary(loan.span, self.loan_origin_label(loan));
         add_last_use(builder, loan, span)
-            .help("read the place after the borrow's last use, or read through the reference")
+            .help(format!(
+                "read the place after the {}'s last use, or read through the reference",
+                loan.cause.description()
+            ))
             .emit();
     }
 
@@ -102,9 +131,12 @@ impl<'a> Reporter<'a> {
             ))
             .code(codes::E5008.diag_code())
             .primary(span, "")
-            .secondary(loan.span, "exclusive borrow occurs here");
+            .secondary(loan.span, self.loan_origin_label(loan));
         add_last_use(builder, loan, span)
-            .help("write after the borrow's last use, or end the borrow first")
+            .help(format!(
+                "write after the {}'s last use, or end it first",
+                loan.cause.description()
+            ))
             .emit();
     }
 
@@ -119,9 +151,12 @@ impl<'a> Reporter<'a> {
             ))
             .code(codes::E5008.diag_code())
             .primary(span, "")
-            .secondary(loan.span, "exclusive borrow occurs here");
+            .secondary(loan.span, self.loan_origin_label(loan));
         add_last_use(builder, loan, span)
-            .help("move the value after the borrow's last use, or end the borrow first")
+            .help(format!(
+                "move the value after the {}'s last use, or end it first",
+                loan.cause.description()
+            ))
             .emit();
     }
 
@@ -132,6 +167,21 @@ impl<'a> Reporter<'a> {
     /// side is exclusive.
     pub(crate) fn borrow_conflict(&self, place: &Place, kind: RefKind, span: Span, loan: &Loan) {
         let name = self.place_text(place);
+        if loan.cause.is_raw_view() {
+            let builder = self
+                .dcx
+                .error(format!(
+                    "cannot borrow `{name}` because {}",
+                    self.view_phrase(loan)
+                ))
+                .code(codes::E5008.diag_code())
+                .primary(span, "")
+                .secondary(loan.span, self.loan_origin_label(loan));
+            add_last_use(builder, loan, span)
+                .help("end the conflicting view before creating this borrow")
+                .emit();
+            return;
+        }
         let message = if kind.is_exclusive() {
             format!("cannot borrow `{name}` as mutable because it is already borrowed")
         } else {
@@ -142,9 +192,12 @@ impl<'a> Reporter<'a> {
             .error(message)
             .code(codes::E5008.diag_code())
             .primary(span, "")
-            .secondary(loan.span, "conflicting borrow occurs here");
+            .secondary(loan.span, self.loan_origin_label(loan));
         add_last_use(builder, loan, span)
-            .help("end the conflicting borrow before creating this one")
+            .help(format!(
+                "end the conflicting {} before creating this one",
+                loan.cause.description()
+            ))
             .emit();
     }
 
@@ -158,10 +211,13 @@ impl<'a> Reporter<'a> {
             ))
             .code(codes::E5009.diag_code())
             .primary(span, "exclusive argument")
-            .secondary(loan.span, "borrow occurs here");
+            .secondary(loan.span, self.loan_origin_label(loan));
         add_last_use(builder, loan, span)
             .note("an exclusive argument gives the callee sole access for the whole call")
-            .help("move the call after the borrow's last use, or end the borrow first")
+            .help(format!(
+                "move the call after the {}'s last use, or end it first",
+                loan.cause.description()
+            ))
             .emit();
     }
 
@@ -298,7 +354,7 @@ impl<'a> Reporter<'a> {
             .error(message)
             .code(code.diag_code())
             .primary(span, "this call")
-            .secondary(loan.span, "borrow occurs here")
+            .secondary(loan.span, self.loan_origin_label(loan))
             .note("the callee accesses the static directly or through another call");
         add_last_use(builder, loan, span).emit();
     }
@@ -370,17 +426,88 @@ impl<'a> Reporter<'a> {
             .emit();
     }
 
+    /// Explains which place a shared loan blocks.
+    ///
+    /// A view names its operation, because the source has no source-level
+    /// borrow expression to point at.
+    fn shared_borrow_phrase(&self, loan: &Loan) -> String {
+        if loan.cause.is_raw_view() {
+            return self.view_phrase(loan);
+        }
+        "it is borrowed".to_owned()
+    }
+
+    /// Names a live view, including its source place when that place has a
+    /// source-level name.
+    ///
+    /// A view created from an inline pointer expression borrows a compiler
+    /// temporary; naming that temporary would only obscure the cause, so the
+    /// phrase omits the place.
+    fn view_phrase(&self, loan: &Loan) -> String {
+        let description = loan.cause.description();
+        match self.view_place(loan) {
+            Some(place) => format!(
+                "{} {description} of `{place}` is live",
+                loan.cause.article()
+            ),
+            None => format!("{} {description} is live", loan.cause.article()),
+        }
+    }
+
+    /// Returns the borrowed place when its root has a source-level name.
+    fn view_place(&self, loan: &Loan) -> Option<String> {
+        match loan.place.root {
+            seal_mir::PlaceRoot::Local(local) => self
+                .body
+                .local(local)
+                .name
+                .map(|_| self.place_text(&loan.place)),
+            seal_mir::PlaceRoot::Static(_) | seal_mir::PlaceRoot::Const(_) => {
+                Some(self.place_text(&loan.place))
+            }
+        }
+    }
+
     /// Explains which place an exclusive loan blocks.
     ///
     /// An access through a reference (`(*alias)`) names the storage it reaches,
     /// while the loan names the place the user borrowed; pointing at the loan's
     /// place is what makes the cause of the conflict obvious.
     fn exclusive_borrow_phrase(&self, access: &str, loan: &Loan) -> String {
+        if loan.cause.is_raw_view() {
+            return self.view_phrase(loan);
+        }
         let borrowed = self.place_text(&loan.place);
         if borrowed == access {
             "it is exclusively borrowed".to_owned()
         } else {
             format!("`{borrowed}` is exclusively borrowed")
+        }
+    }
+
+    /// Names the operation that created a loan.
+    fn loan_origin_label(&self, loan: &Loan) -> String {
+        let borrowed = self.place_text(&loan.place);
+        match loan.cause {
+            crate::loan::LoanCause::Borrow => {
+                if loan.kind.is_exclusive() {
+                    format!("exclusive borrow of `{borrowed}` occurs here")
+                } else {
+                    format!("borrow of `{borrowed}` occurs here")
+                }
+            }
+            cause => match self.view_place(loan) {
+                Some(place) => format!(
+                    "{} {} creates a checked loan over `{place}` here",
+                    cause.article(),
+                    cause.description()
+                ),
+                None => format!(
+                    "{} {} creates a checked loan here",
+                    cause.article(),
+                    cause.description()
+                ),
+            },
         }
     }
 
