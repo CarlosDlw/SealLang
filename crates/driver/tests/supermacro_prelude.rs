@@ -332,6 +332,12 @@ func as_pat(input: Invocation) -> Outcome<Pat> {
 }
 
 @supermacro
+func as_stmt(input: Invocation) -> Outcome<Stmt> {
+  let _ = input;
+  Outcome::ok(stmt(quote_text("let _ = 1;")))
+}
+
+@supermacro
 func as_item(input: Invocation) -> Outcome<Item> {
   let _ = input;
   let name = call_ident("from_item", 0).to_stream();
@@ -366,6 +372,9 @@ as_raw!(func from_raw() -> i32 { 7 })
 
 func main() -> i32 {
   let _: as_ty!(i32) = 1;
+  {
+    as_stmt!(1)
+  };
   match 1 {
     as_pat!(1) => {}
     _ => {}

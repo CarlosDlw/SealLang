@@ -1018,6 +1018,9 @@ impl<'a> Lowering<'a> {
         let definition = self.with_resolve_site(site, |this| {
             this.macro_def_lookup(call.path.root.name, call.path.root.name_span, false, ctx)
         })?;
+        if let Some(mode) = self.hir.supermacro_mode(definition) {
+            return (self.interner.resolve(mode) == "Stmt").then_some(call);
+        }
         let macro_def = self.hir.macro_def(definition)?;
         (macro_def.kind == seal_ast::MacroKind::Stmt).then_some(call)
     }
