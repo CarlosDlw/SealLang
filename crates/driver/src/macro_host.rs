@@ -501,7 +501,7 @@ impl MacroHost for DefinitionHost<'_> {
         // The front end records spans; the driver owns the source map. Rebuild
         // the target and argument trees here, before the cache identity is
         // computed, so two invocations on different items can never share a run.
-        let rebuilt = match request.attribute {
+        let rebuilt = match request.attribute.clone() {
             Some(invocation) => Some(crate::attribute_source::attribute(
                 self.session,
                 invocation,

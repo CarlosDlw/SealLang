@@ -23,7 +23,7 @@ use super::{DeriveGroup, ItemRef, Lowering};
 
 /// One helper declaration a group's derives claim.
 #[derive(Clone, Copy)]
-struct HelperClaim {
+pub(super) struct HelperClaim {
     /// The derive that declared it.
     owner: DefId,
     /// The declaration, with its name and span.
@@ -143,7 +143,8 @@ impl Lowering<'_> {
         let Some(derives) = self.resolve_derives(item, &paths) else {
             return;
         };
-        let Some(claims) = self.claim_helpers(item, &derives) else {
+        let owners: Vec<DefId> = derives.iter().map(|(definition, _)| *definition).collect();
+        let Some(claims) = self.claim_helpers(item, &owners) else {
             return;
         };
         let Some(helpers) = self.collect_helpers(item, ast, &claims) else {
@@ -260,18 +261,20 @@ impl Lowering<'_> {
         (!failed).then_some(derives)
     }
 
-    /// Unions the helpers every derive in the group declares.
+    /// Unions the helpers every macro in `owners` declares.
     ///
     /// A helper named after a macro in scope is `E2302` at its declaration: the
-    /// target could never tell the two apart.
-    fn claim_helpers(
+    /// target could never tell the two apart. A derive group passes every
+    /// definition in the group; an attribute passes its one definition. The
+    /// claim path is shared, so the two forms cannot drift.
+    pub(super) fn claim_helpers(
         &mut self,
         item: ItemRef,
-        derives: &[(DefId, AttributePath)],
+        owners: &[DefId],
     ) -> Option<Vec<HelperClaim>> {
         let mut claims = Vec::new();
         let mut failed = false;
-        for (definition, _) in derives {
+        for definition in owners {
             let declarations = self
                 .hir
                 .supermacro_spec(*definition)
@@ -306,7 +309,7 @@ impl Lowering<'_> {
     /// A claimed helper leaves the macro's view and becomes one `HelperMember` at
     /// its position. A helper written where its declaration does not cover it is
     /// `E2319`; a name nobody claims stays unknown for the attribute pass.
-    fn collect_helpers(
+    pub(super) fn collect_helpers(
         &mut self,
         item: ItemRef,
         ast: &super::ast_ref::AstRef<'_>,
@@ -477,7 +480,7 @@ impl Lowering<'_> {
             let Some(spec) = self.hir.supermacro_spec(definition) else {
                 continue;
             };
-            if spec.form != MacroForm::Derive {
+            if !matches!(spec.form, MacroForm::Derive | MacroForm::Attribute) {
                 continue;
             }
             for declaration in &spec.helpers.declarations {

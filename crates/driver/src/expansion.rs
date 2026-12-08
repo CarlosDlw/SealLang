@@ -503,7 +503,7 @@ fn execute(
             call_span,
             tree,
             arguments_span,
-            attribute: request.attribute,
+            attribute: request.attribute.clone(),
             derive: request.derive.clone(),
             rebuilt,
             budget,
@@ -657,7 +657,7 @@ impl Parameter<'_, '_> {
         parameter: seal_ty::TyId,
         surface: &macro_input::Surface,
     ) -> Option<ConstValue> {
-        let Some(invocation) = self.attribute else {
+        let Some(invocation) = self.attribute.as_ref() else {
             report_contract(
                 self.report.dcx,
                 self.call_span,
@@ -693,14 +693,21 @@ impl Parameter<'_, '_> {
         };
         let target = target.as_usize()?;
         let span = self.kernel.push_span(invocation.attribute).as_usize()?;
+        let helpers = self
+            .kernel
+            .push_helpers(&helper_group(&rebuilt.helpers))?
+            .as_usize()?;
         let Some(value) = macro_input::attribute_value(
             self.hir,
             self.report.session.interner(),
             surface,
             parameter,
-            arguments,
-            target,
-            span,
+            macro_input::AttributeInputs {
+                arguments,
+                target,
+                span,
+                helpers,
+            },
         ) else {
             self.report.dcx.bug(format!(
                 "`{}` binds an attribute input the macro surface does not describe",

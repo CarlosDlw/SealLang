@@ -183,6 +183,14 @@ impl Lowering<'_> {
             self.keep_original_item(item);
             return false;
         }
+        let Some(claims) = self.claim_helpers(item, &[*definition]) else {
+            self.keep_original_item(item);
+            return false;
+        };
+        let Some(helpers) = self.collect_helpers(item, ast, &claims) else {
+            self.keep_original_item(item);
+            return false;
+        };
         let target = self.attribute_target(item.id, ast);
         let invocation = crate::AttributeInvocation {
             target,
@@ -191,6 +199,7 @@ impl Lowering<'_> {
             attribute: attribute.span,
             name: attribute.name_span,
             derive_group: self.derive_group_span(item),
+            helpers,
         };
         let caller_ctx = self.files[item.unit].ctx;
         let module = self.files[item.unit].module;

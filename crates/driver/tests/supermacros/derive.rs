@@ -176,6 +176,104 @@ pub(super) fn refused(name: &str, source: &str) -> String {
 }
 
 #[test]
+fn derive_span_points_at_the_name_in_the_group() {
+    let definitions = r#"
+use std::supermacro::FuncBuilder;
+use std::supermacro::Ident;
+
+@supermacro(form = derive, capabilities(emit))
+func span_probe(input: DeriveInput) -> Outcome<Items> {
+  let start = span_start(input.derive_span());
+  let builder = FuncBuilder::new(Ident::new("probe_span").to_token());
+  let _ = builder.return_type(quote_text("usize"));
+  let _ = builder.body(quote! { { #start } });
+  let decl = match builder.build() {
+    Result::Ok(decl) => decl,
+    Result::Err(error) => {
+      return failed(error.rule());
+    }
+  };
+  let list = items();
+  let _ = list.push(decl);
+  ok(Expansion::of(list.to_tokens()))
+}
+"#;
+    let body = r#"
+@derive(span_probe)
+struct User {
+  value: u64,
+}
+
+func main() -> i32 {
+  if probe_span() == OFFSET { 42 } else { 0 }
+}
+"#;
+    let template = case(definitions, body);
+    let offset = template
+        .find("@derive(span_probe)")
+        .expect("the derive group is in the source")
+        + "@derive(".len();
+    let source = template.replace("OFFSET", &offset.to_string());
+    assert_eq!(runs("derive-span", &source), 42);
+}
+
+#[test]
+fn the_typed_target_matches_the_node_target() {
+    let definitions = r#"
+use std::supermacro::decl_of;
+
+@supermacro(form = derive, capabilities(emit))
+func typed(input: DeriveInput) -> Outcome<Items> {
+  let typed = input.decl();
+  let plain = decl_of(input.target());
+  if typed.kind() != plain.kind()
+    || span_start(typed.node().span()) != span_start(plain.node().span())
+    || span_end(typed.node().span()) != span_end(plain.node().span()) {
+    return failed("decl() is not the derive target node");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}
+"#;
+    let body = r#"
+@derive(typed)
+struct User {
+  value: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#;
+    let source = case(definitions, body);
+    assert_eq!(runs("derive-typed-target", &source), 0);
+}
+
+#[test]
+fn the_existing_span_accessor_still_works() {
+    let definitions = r#"
+@supermacro(form = derive, capabilities(emit))
+func span_alias(input: DeriveInput) -> Outcome<Items> {
+  if input.span() != input.derive_span() {
+    return failed("span() and derive_span() disagree");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}
+"#;
+    let body = r#"
+@derive(span_alias)
+struct User {
+  value: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#;
+    let source = case(definitions, body);
+    assert_eq!(runs("derive-span-alias", &source), 0);
+}
+
+#[test]
 fn a_derive_appends_after_the_target() {
     let source = case(
         &probe("User", "MARK", 7),
@@ -375,7 +473,7 @@ func erase(input: AttributeInput) -> Outcome<Items> {{
         probe("User", "GONE", 1)
     );
     let source = format!(
-        "use std::supermacro::AttributeInput;\n{}",
+        "use std::supermacro::AttributeInput;\nuse std::supermacro::decl_of;\n{}",
         case(
             &definitions,
             r#"

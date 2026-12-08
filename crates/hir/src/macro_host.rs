@@ -499,7 +499,7 @@ pub trait MacroHost {
 }
 
 /// The source ranges one attribute invocation covers.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct AttributeInvocation {
     /// The annotated item, including its documentation and attributes.
     pub target: Span,
@@ -522,6 +522,12 @@ pub struct AttributeInvocation {
     /// pass consumes it after the replacement, so the target the attribute reads
     /// does not carry it and cannot re-emit it.
     pub derive_group: Option<Span>,
+    /// The helper attributes this attribute macro claims on the target, in
+    /// source order.
+    ///
+    /// A helper is removed from the target before the macro reads it and is
+    /// reachable only through `AttributeInput::helpers`.
+    pub helpers: Vec<HelperMember>,
 }
 
 /// The source ranges one derive invocation covers.

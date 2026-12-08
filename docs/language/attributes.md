@@ -451,6 +451,14 @@ node: a struct's fields, a function's parameters and return type, an impl's
 self type and items, and a trait's supertraits and items. A cast never
 re-parses, so reading a declaration costs no second parse.
 
+`AttributeInput::decl()` and `DeriveInput::decl()` view-cast the node their
+`target()` returns. The cast is the same `decl_of` a macro can call itself, so
+the typed accessors and the node are two readings of one declaration, never two
+parses. `AttributeInput::attribute_span()` points at the invoking attribute;
+`DeriveInput::derive_span()` points at the name in the derive group. The old
+short names `span()` remain aliases, and `MemberRef::Target()` is the member
+reference for the annotated declaration itself.
+
 `Node::text` prints the node. A source-backed node prints byte for byte,
 including its documentation comments; a generated node prints its canonical
 spelling. `Node::tokens` returns the same range as a stream, and `Decl` adds
@@ -1044,13 +1052,25 @@ A derive declares the attributes it reads with `helper(name)` for a member and
 func Json(input: DeriveInput) -> Outcome<Items> { ... }
 ```
 
-A group owns the union of every derive's declarations. A written helper is
-claimed by the group, removed from the macro's view of the target, and exposed
-through `DeriveInput::helpers(MemberRef)` at the member it decorates. A helper
-written where its declaration does not cover it is `E2319`; a helper whose name
-is also a macro in scope is `E2302` at its declaration; a declared helper that
-nothing writes warns with `unused_helper`. A helper is visible only on targets
-of a group that declares it: anywhere else it is an unknown attribute (`E2119`).
+A derive group owns the union of every derive's declarations. A written helper
+is claimed by the group, removed from the macro's view of the target, and
+exposed through `DeriveInput::helpers(MemberRef)` at the member it decorates. A
+helper written where its declaration does not cover it is `E2319`; a helper
+whose name is also a macro in scope is `E2302` at its declaration; a declared
+helper that nothing writes warns with `unused_helper`. A helper is visible only
+on targets of a group that declares it: anywhere else it is an unknown
+attribute (`E2119`).
+
+An attribute macro declares helpers the same way. Before the body runs, the
+invocation claims every helper its declaration covers, removes those attributes
+from the target, and exposes the same group through
+`AttributeInput::helpers(MemberRef)`. `MemberRef::Target()` names the annotated
+declaration; `Field(index)` and `Variant(index)` name a member. The rules are
+the derive rules: a misplaced helper is `E2319`, a helper that collides with a
+macro is `E2302`, a declared helper nothing writes warns once, and a helper
+written on a target whose macro does not declare it remains `E2119`. A helper
+is removed before `decl()` or `target()` sees it, so re-emitting the target
+never duplicates it.
 
 ## 11. Validation and conflicts
 

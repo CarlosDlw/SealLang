@@ -52,6 +52,7 @@ pub(crate) fn attribute(
     let lexed = lex(session, invocation.target)?;
     let mut removed = vec![invocation.attribute];
     removed.extend(invocation.derive_group);
+    removed.extend(invocation.helpers.iter().map(|helper| helper.span));
     let target = trees_in(
         &lexed,
         prefix_range(session, invocation.target, invocation.item, &lexed),
@@ -62,11 +63,16 @@ pub(crate) fn attribute(
         .and_then(|span| trees_in(&lexed, span, &[]))
         .and_then(argument_contents)
         .unwrap_or_default();
+    let helpers = invocation
+        .helpers
+        .iter()
+        .map(|helper| helper_source(&lexed, helper).map(|source| (helper.member, source)))
+        .collect::<Option<Vec<_>>>()?;
     Some(InvocationSource {
         target,
         name: Vec::new(),
         arguments,
-        helpers: Vec::new(),
+        helpers,
         span: invocation.attribute,
     })
 }

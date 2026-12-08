@@ -348,6 +348,7 @@ impl ExpansionHost<'_> {
             attribute: self.call_span,
             name: self.call_span,
             derive_group: None,
+            helpers: Vec::new(),
         });
         let derive = (macro_def.form == Form::Derive).then(|| DeriveInvocation {
             target: self.call_span,

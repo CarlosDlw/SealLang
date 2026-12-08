@@ -18,7 +18,9 @@ const PRELUDE: &str = "\
 use std::supermacro::AttributeInput;
 use std::supermacro::Expansion;
 use std::supermacro::Items;
+use std::supermacro::MemberRef;
 use std::supermacro::Outcome;
+use std::supermacro::failed;
 use std::supermacro::decl_of;
 use std::supermacro::items;
 use std::supermacro::ok;
@@ -194,6 +196,206 @@ impl Drop for Package {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn the_typed_target_is_the_same_declaration_as_the_node() {
+    let body = r#"
+@supermacro(form = attribute, capabilities(emit))
+func typed(input: AttributeInput) -> Outcome<Items> {
+  let typed = input.decl();
+  let plain = decl_of(input.target());
+  if typed.kind() != plain.kind()
+    || span_start(typed.node().span()) != span_start(plain.node().span())
+    || span_end(typed.node().span()) != span_end(plain.node().span()) {
+    return failed("decl() is not the target node");
+  }
+  let list = items();
+  let _ = list.push(typed);
+  ok(Expansion::of(list.to_tokens()))
+}
+
+@typed
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 7 };
+  user.id as i32
+}
+"#;
+    let source = format!("{PRELUDE}{body}");
+    assert_eq!(runs("attribute-typed-target", &source), 7);
+}
+
+#[test]
+fn attribute_span_points_at_the_invoking_attribute() {
+    let body = r#"
+use std::supermacro::FuncBuilder;
+use std::supermacro::Ident;
+
+@supermacro(form = attribute, capabilities(emit))
+func span_attribute(input: AttributeInput) -> Outcome<Items> {
+  let start = span_start(input.attribute_span());
+  let builder = FuncBuilder::new(Ident::new("probe").to_token());
+  let _ = builder.return_type(quote_text("usize"));
+  let _ = builder.body(quote! { { #start } });
+  let decl = match builder.build() {
+    Result::Ok(decl) => decl,
+    Result::Err(error) => {
+      return failed(error.rule());
+    }
+  };
+  let list = items();
+  let _ = list.push(decl);
+  ok(Expansion::of(list.to_tokens()))
+}
+
+@span_attribute
+struct Dummy {}
+
+func main() -> i32 {
+  if probe() == OFFSET { 42 } else { 0 }
+}
+"#;
+    let template = format!("{PRELUDE}{body}");
+    let offset = template
+        .find("@span_attribute")
+        .expect("the attribute is in the source");
+    let source = template.replace("OFFSET", &offset.to_string());
+    assert_eq!(runs("attribute-span", &source), 42);
+}
+
+#[test]
+fn a_claimed_member_helper_is_read_and_removed() {
+    let body = r#"
+@supermacro(form = attribute, helper(skip), capabilities(emit))
+func member_helper(input: AttributeInput) -> Outcome<Items> {
+  let helper = input.helpers(MemberRef::Field(0));
+  if helper.len() != 1 {
+    return failed("the member helper is missing");
+  }
+  if helper.at(0).path().tokens().at(0).text() != "skip" {
+    return failed("the member helper has the wrong path");
+  }
+  let target = input.decl();
+  let fields = target.node().fields();
+  if fields.len() != 1 || fields.at(0).attributes().len() != 0 {
+    return failed("the helper is still on the target");
+  }
+  let list = items();
+  let _ = list.push(target);
+  ok(Expansion::of(list.to_tokens()))
+}
+
+@member_helper
+struct User {
+  @skip
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 7 };
+  user.id as i32
+}
+"#;
+    let source = format!("{PRELUDE}{body}");
+    assert_eq!(runs("attribute-member-helper", &source), 7);
+}
+
+#[test]
+fn a_claimed_item_helper_is_read_and_removed() {
+    let body = r#"
+@supermacro(form = attribute, helper(@tag), capabilities(emit))
+func item_helper(input: AttributeInput) -> Outcome<Items> {
+  let helper = input.helpers(MemberRef::Target());
+  if helper.len() != 1 {
+    return failed("the item helper is missing");
+  }
+  if helper.at(0).path().tokens().at(0).text() != "tag" {
+    return failed("the item helper has the wrong path");
+  }
+  let target = input.decl();
+  if target.node().attributes().len() != 0 {
+    return failed("the helper is still on the target");
+  }
+  let list = items();
+  let _ = list.push(target);
+  ok(Expansion::of(list.to_tokens()))
+}
+
+@tag
+@item_helper
+struct User {
+  id: u64,
+}
+
+func main() -> i32 {
+  let user = User { id: 7 };
+  user.id as i32
+}
+"#;
+    let source = format!("{PRELUDE}{body}");
+    assert_eq!(runs("attribute-item-helper", &source), 7);
+}
+
+#[test]
+fn an_undeclared_helper_is_still_e2119() {
+    let body = r#"
+@supermacro(form = attribute, helper(skip), capabilities(emit))
+func check(input: AttributeInput) -> Outcome<Items> {
+  let target = input.decl();
+  let list = items();
+  let _ = list.push(target);
+  ok(Expansion::of(list.to_tokens()))
+}
+
+@check
+struct User {
+  @tag
+  id: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#;
+    let source = format!("{PRELUDE}{body}");
+    rejects(
+        "attribute-undeclared-helper",
+        &source,
+        "E2119",
+        "unknown attribute `@tag`",
+    );
+}
+
+#[test]
+fn a_helper_on_a_wrong_position_is_still_e2319() {
+    let body = r#"
+@supermacro(form = attribute, helper(@tag), capabilities(emit))
+func check(input: AttributeInput) -> Outcome<Items> {
+  let _ = input;
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}
+
+@check
+struct User {
+  @tag
+  id: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#;
+    let source = format!("{PRELUDE}{body}");
+    rejects(
+        "attribute-helper-wrong-position",
+        &source,
+        "E2319",
+        "decorates the annotated type, not a member",
+    );
 }
 
 #[test]

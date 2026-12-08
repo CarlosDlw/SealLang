@@ -14,6 +14,8 @@
 
 module supermacro::attr;
 
+use supermacro::decl::Decl;
+use supermacro::decl::decl_of;
 use supermacro::ident::Ident;
 use supermacro::path::Path;
 use supermacro::raw::derive_helpers;
@@ -30,6 +32,7 @@ public struct AttributeInput {
   arguments: TokenStream,
   target: Node,
   span: usize,
+  helpers: usize,
 }
 
 // An input is a handle, so it is copied rather than moved into a call.
@@ -53,12 +56,37 @@ impl AttributeInput {
     (*self).target
   }
 
+  /// Returns the annotated item as a typed declaration.
+  ///
+  /// The view casts the same node `target()` returns; it does not parse the
+  /// item again. An item no declaration view claims becomes `Decl::Unknown`.
+  @macro_helper
+  public func decl(self: *AttributeInput) -> Decl {
+    decl_of((*self).target)
+  }
+
   /// Returns a span handle covering the invoking attribute.
   ///
   /// The handle is the one a diagnostic uses, so a refusal can point at the
-  /// attribute rather than at the whole item.
+  /// attribute rather than at the whole item. `span()` remains the short name.
+  public func attribute_span(self: *AttributeInput) -> usize {
+    (*self).span
+  }
+
+  /// Returns the short name for [`AttributeInput::attribute_span`].
   public func span(self: *AttributeInput) -> usize {
     (*self).span
+  }
+
+  /// Returns the helper attributes written on one member of the target.
+  ///
+  /// The list is empty when the position carries none. A member index the
+  /// target does not have also yields an empty list.
+  @macro_helper
+  public func helpers(self: *AttributeInput, member: MemberRef) -> AttributeList {
+    AttributeList {
+      handle: derive_helpers((*self).helpers, member.kind, member.index),
+    }
   }
 }
 
@@ -94,7 +122,24 @@ impl DeriveInput {
     Ident::from_token((*self).name.at(0))
   }
 
+  /// Returns the annotated type as a typed declaration.
+  ///
+  /// The view casts the same node `target()` returns; it does not parse the
+  /// type again. A type no declaration view claims becomes `Decl::Unknown`.
+  @macro_helper
+  public func decl(self: *DeriveInput) -> Decl {
+    decl_of((*self).target)
+  }
+
   /// Returns a span handle covering the name in the derive group.
+  ///
+  /// `span()` remains the short name for this accessor.
+  @macro_helper
+  public func derive_span(self: *DeriveInput) -> usize {
+    (*self).span
+  }
+
+  /// Returns the short name for [`DeriveInput::derive_span`].
   @macro_helper
   public func span(self: *DeriveInput) -> usize {
     (*self).span
@@ -127,6 +172,11 @@ public struct MemberRef {
 impl Copy for MemberRef {}
 
 impl MemberRef {
+  /// Returns the reference to the annotated declaration itself.
+  public func Target() -> MemberRef {
+    MemberRef { kind: 0, index: 0 }
+  }
+
   /// Returns the reference to the annotated type itself.
   public func Item() -> MemberRef {
     MemberRef { kind: 0, index: 0 }

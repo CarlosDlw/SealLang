@@ -231,20 +231,27 @@ pub(crate) fn stream_value(
     })
 }
 
+/// The four handles an `AttributeInput` binds, in declaration order.
+pub(crate) struct AttributeInputs {
+    pub(crate) arguments: u64,
+    pub(crate) target: u64,
+    pub(crate) span: u64,
+    pub(crate) helpers: u64,
+}
+
 /// Builds the `AttributeInput` an attribute macro's parameter receives.
 ///
 /// The fields are the standard library's: the argument stream, the parsed
-/// target node, and the attribute's span handle. The compiler reads the field
-/// declarations instead of assuming an order, so the type can grow without
-/// silently shifting a handle into the wrong field.
+/// target node, the attribute's span handle, and the helper group the attribute
+/// claimed. The compiler reads the field declarations instead of assuming an
+/// order, so the type can grow without silently shifting a handle into the
+/// wrong field.
 pub(crate) fn attribute_value(
     hir: &Hir,
     interner: &Interner,
     surface: &Surface,
     ty: TyId,
-    arguments: u64,
-    target: u64,
-    span: u64,
+    inputs: AttributeInputs,
 ) -> Option<ConstValue> {
     let tcx = hir.ty_ctxt();
     let TyKind::Adt { adt, args } = tcx.kind(ty) else {
@@ -254,23 +261,27 @@ pub(crate) fn attribute_value(
     if declaration.def != surface.attribute_input {
         return None;
     }
-    let mut fields = Vec::with_capacity(3);
+    let mut fields = Vec::with_capacity(4);
     for field in &declaration.fields {
         let name = field.name?;
         let spelling = interner.resolve(name);
         let field_ty = tcx.substitute(field.ty, args);
         let value = match spelling {
-            "arguments" => stream_value(hir, surface, field_ty, arguments)?,
-            "target" => handle_value(hir, field_ty, target)?,
+            "arguments" => stream_value(hir, surface, field_ty, inputs.arguments)?,
+            "target" => handle_value(hir, field_ty, inputs.target)?,
             "span" => ConstValue::Int {
-                bits: u128::from(span),
+                bits: u128::from(inputs.span),
+                ty: field_ty,
+            },
+            "helpers" => ConstValue::Int {
+                bits: u128::from(inputs.helpers),
                 ty: field_ty,
             },
             _ => return None,
         };
         fields.push((field.def, value));
     }
-    if fields.len() != 3 {
+    if fields.len() != 4 {
         return None;
     }
     Some(ConstValue::Struct {
