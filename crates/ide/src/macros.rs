@@ -7,7 +7,7 @@
 //! navigation, and signature help cannot disagree about where the prelude is
 //! visible.
 
-use seal_ast::ItemKind;
+use seal_ast::{Ast, ItemKind};
 use seal_ide_db::RootDatabase;
 use seal_span::BytePos;
 use seal_vfs::FileId;
@@ -35,36 +35,111 @@ pub(crate) struct MacroContext {
 /// the prelude so the author can fix the rest of the declaration.
 pub(crate) fn context(db: &RootDatabase, file: FileId, offset: u32) -> Option<MacroContext> {
     let parse = db.parse(file)?;
+    let text = db.text(file)?;
     let ast = &parse.ast;
+    if let Some(current) = ast_context(db, ast, text, offset) {
+        return current;
+    }
+    unfinished_context(db, ast, text, offset)
+}
+
+/// Returns the context of an offset inside a parsed item or its attributes.
+///
+/// The outer `Option` distinguishes "no item contains the offset" (`None`) from
+/// "an item does, but the prelude is not visible there" (`Some(None)`).
+fn ast_context(
+    db: &RootDatabase,
+    ast: &Ast,
+    text: &str,
+    offset: u32,
+) -> Option<Option<MacroContext>> {
+    let position = BytePos::from_u32(offset);
     for item in ast.program().items() {
         let item = ast.item(*item);
-        let ItemKind::Func(decl) = &item.kind else {
-            continue;
-        };
-        if !item.span.contains(BytePos::from_u32(offset)) {
-            continue;
-        }
-        let is_supermacro = item
-            .attributes
-            .iter()
-            .any(|attribute| db.symbol_name(attribute.name) == "supermacro");
-        if !is_supermacro {
+        if !item.span.contains(position) {
             continue;
         }
         if item
             .attributes
             .iter()
-            .any(|attribute| attribute.span.contains(BytePos::from_u32(offset)))
+            .any(|attribute| attribute.span.contains(position))
         {
-            return None;
+            return Some(None);
+        }
+        let ItemKind::Func(decl) = &item.kind else {
+            continue;
+        };
+        if !is_supermacro(db, item) {
+            continue;
         }
         let region = match decl.body {
-            Some(body) if ast.block(body).span.contains(BytePos::from_u32(offset)) => {
+            Some(body) if real_body(ast, text, body) && ast.block(body).span.contains(position) => {
                 MacroRegion::Body
             }
             _ => MacroRegion::Signature,
         };
-        return Some(MacroContext { region });
+        return Some(Some(MacroContext { region }));
     }
     None
+}
+
+/// Returns the signature context after an unfinished macro declaration.
+///
+/// The parser synthesizes an empty body for a declaration that ends after its
+/// return type. A caret after the last real token is still in that signature
+/// when only whitespace separates it from the token. A completed body, a `}`,
+/// a `;`, or the next declaration stops the scan, so the prelude never leaks
+/// into the item that follows.
+fn unfinished_context(
+    db: &RootDatabase,
+    ast: &Ast,
+    text: &str,
+    offset: u32,
+) -> Option<MacroContext> {
+    let mut best: Option<&seal_ast::Item> = None;
+    for item in ast.program().items() {
+        let item = ast.item(*item);
+        let ItemKind::Func(decl) = &item.kind else {
+            continue;
+        };
+        if !is_supermacro(db, item) || item.span.hi().to_u32() > offset {
+            continue;
+        }
+        if decl.body.is_some_and(|body| real_body(ast, text, body)) {
+            continue;
+        }
+        let Some(written) = text.get(item.span.lo().to_usize()..item.span.hi().to_usize()) else {
+            continue;
+        };
+        let written = written.trim_end();
+        if written.ends_with(';') || written.ends_with('}') {
+            continue;
+        }
+        let Some(between) = text.get(item.span.hi().to_usize()..offset as usize) else {
+            continue;
+        };
+        if !between.trim().is_empty() {
+            continue;
+        }
+        if best.is_none_or(|best| best.span.hi() < item.span.hi()) {
+            best = Some(item);
+        }
+    }
+    best.map(|_| MacroContext {
+        region: MacroRegion::Signature,
+    })
+}
+
+/// Returns whether the function carries the `@supermacro` marker.
+fn is_supermacro(db: &RootDatabase, item: &seal_ast::Item) -> bool {
+    item.attributes
+        .iter()
+        .any(|attribute| db.symbol_name(attribute.name) == "supermacro")
+}
+
+/// Returns whether a block was written with braces instead of synthesized.
+fn real_body(ast: &Ast, text: &str, body: seal_ast::BlockId) -> bool {
+    let span = ast.block(body).span;
+    text.get(span.lo().to_usize()..span.hi().to_usize())
+        .is_some_and(|source| source.contains('{'))
 }

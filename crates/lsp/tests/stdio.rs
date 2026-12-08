@@ -3923,7 +3923,7 @@ fn completion_offers_stdlib_associated_functions_and_macros() {
 
 #[test]
 fn a_supermacro_declaration_answers_every_editor_feature() {
-    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  let expansion = Expansion::of(quote_text(\"42\"));\n  let _ = expansion.tokens();\n  Outcome::Ok(expansion)\n}\nfunc main() -> i32 {\n  answer!() as i32\n}\n";
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  let expansion = Expansion::of(quote_text(\"42\"));\n  let _ = expansion.tokens();\n  Outcome::Ok(expansion)\n}\nfunc main() -> i32 {\n  answer!() as i32\n}\n@supermacro\nfunc pending(input: Invocation) -> ";
     let scratch = Scratch::new("supermacro-editor");
     scratch.file(
         "seal.toml",
@@ -4168,7 +4168,194 @@ fn a_supermacro_declaration_answers_every_editor_feature() {
     );
     assert!(actions["result"].is_array(), "{actions}");
 
-    finish(&mut client, next + 2);
+    let marker = "pending(input: Invocation) -> ";
+    let (line, character) = position_of(SOURCE, marker, 0);
+    let pending = request_completion(
+        &mut client,
+        next + 2,
+        &main_uri,
+        line,
+        character + marker.len() as u32,
+    );
+    let labels = completion_labels(&pending);
+    for name in ["Invocation", "Outcome", "Expr", "Decl", "Ty"] {
+        assert!(
+            labels.contains(&name),
+            "the unfinished signature offers {name}: {pending}"
+        );
+    }
+
+    finish(&mut client, next + 3);
+}
+
+#[test]
+fn a_supermacro_body_answers_inlay_hints() {
+    const SOURCE: &str = "func add(left: i32, right: i32) -> i32 { left + right }\nfunc identity<T>(value: T) -> T { value }\n\n@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let total = add(1, 2);\n  let inferred = identity(total);\n  let callback = |value: i32| { value + total };\n  let _ = callback(1);\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
+    let (_scratch, mut client, main_uri) = macro_client("supermacro-inlay", SOURCE);
+    let range = full_range(SOURCE);
+    let hints = request_hints(&mut client, 2, &main_uri, range);
+    let labels = hint_labels(&hints);
+    assert!(
+        hints.iter().any(|hint| hint["label"] == ": i32"),
+        "an unannotated local has a type hint: {hints:?}"
+    );
+    for parameter in ["left:", "right:"] {
+        assert!(
+            labels.contains(&parameter),
+            "the call has a {parameter} parameter hint: {hints:?}"
+        );
+    }
+    assert!(
+        labels.contains(&"::<i32>"),
+        "the generic call has an argument hint: {hints:?}"
+    );
+    assert!(
+        labels.contains(&"-> i32"),
+        "the closure has a non-unit return hint: {hints:?}"
+    );
+    finish(&mut client, 3);
+}
+
+#[test]
+fn a_supermacro_attribute_argument_completion_answers_every_catalog() {
+    let cases = [
+        (
+            "@supermacro(\nfunc answer() {}\n",
+            "@supermacro(",
+            &["api", "capabilities", "budget", "form", "helper"][..],
+        ),
+        (
+            "@supermacro(capabilities(query, ))\nfunc answer() {}\n",
+            "capabilities(query, ",
+            &["emit", "source", "config", "env"][..],
+        ),
+        (
+            "@supermacro(budget())\nfunc answer() {}\n",
+            "budget(",
+            &["steps", "heap_bytes"][..],
+        ),
+        (
+            "@supermacro(form = )\nfunc answer() {}\n",
+            "form = ",
+            &["bang", "attribute", "derive"][..],
+        ),
+    ];
+    for (index, (source, marker, expected)) in cases.into_iter().enumerate() {
+        let (_scratch, mut client, main_uri) =
+            macro_client(&format!("supermacro-catalog-{index}"), source);
+        let (line, character) = position_of(source, marker, 0);
+        let response = request_completion(
+            &mut client,
+            2,
+            &main_uri,
+            line,
+            character + marker.len() as u32,
+        );
+        let labels = completion_labels(&response);
+        for name in expected {
+            assert!(
+                labels.contains(name),
+                "{name} is offered in {marker:?}: {response}"
+            );
+        }
+        if marker.starts_with("capabilities(") {
+            assert!(
+                !labels.contains(&"query"),
+                "the already written capability is hidden: {response}"
+            );
+        }
+        finish(&mut client, 3);
+    }
+}
+
+#[test]
+fn a_supermacro_attribute_inside_helper_offers_the_helper_snippet() {
+    const SOURCE: &str = "@supermacro(helper())\nfunc answer() {}\n";
+    let (_scratch, mut client, main_uri) = macro_client("supermacro-helper", SOURCE);
+    let (line, character) = position_of(SOURCE, "helper(", 0);
+    let response = request_completion(
+        &mut client,
+        2,
+        &main_uri,
+        line,
+        character + "helper(".len() as u32,
+    );
+    let helper = response["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("completion answers a list: {response}"))
+        .iter()
+        .find(|item| item["label"] == "helper")
+        .unwrap_or_else(|| panic!("the helper snippet is offered: {response}"));
+    assert_eq!(helper["insertTextFormat"], json!(2), "{helper}");
+    assert_eq!(helper["textEdit"]["newText"], json!("@$0"), "{helper}");
+    finish(&mut client, 3);
+}
+
+#[test]
+fn a_supermacro_declaration_keeps_hover_signature_and_tokens_green() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { answer!() as i32 }\n";
+    let (_scratch, mut client, main_uri) = macro_client("supermacro-matrix", SOURCE);
+    let hover = client.request(
+        2,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "answer", 0)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("**Kind:** macro"), "{value}");
+    assert!(value.contains("**Form:** bang"), "{value}");
+
+    let (line, character) = position_of(SOURCE, "answer!(", 0);
+    let help = request_signature_help(&mut client, 3, &main_uri, (line, character + 8));
+    assert!(
+        help["result"]["signatures"][0]["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("input: Invocation")),
+        "{help}"
+    );
+
+    let (tokens, next) = request_tokens(&mut client, &main_uri, 4);
+    let decoded = decode_tokens(
+        tokens["result"]["data"]
+            .as_array()
+            .expect("semantic token data"),
+    );
+    assert!(
+        decoded.iter().any(|token| token.0 == 1 && token.3 == 9),
+        "the macro declaration has a macro token: {decoded:?}"
+    );
+    finish(&mut client, next + 1);
+}
+
+/// Starts a client on a project whose `src/main.sl` is `source`.
+fn macro_client(name: &str, source: &str) -> (Scratch, Client, String) {
+    let scratch = Scratch::new(name);
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", source);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {
+                "completion": {"completionItem": {"snippetSupport": true}},
+                "inlayHint": {},
+            },
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    (scratch, client, main_uri)
 }
 
 #[test]

@@ -182,7 +182,7 @@ pub(crate) enum CfgValueKind {
 }
 
 /// The part of an attribute the caret is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttributeContext {
     /// The attribute name.
     Name,
@@ -196,6 +196,19 @@ pub(crate) enum AttributeContext {
     CfgValue(CfgValueKind),
     /// A named argument of `deprecated(...)`.
     DeprecatedArgument,
+    /// A top-level argument key of `@supermacro(...)`.
+    SupermacroArgument,
+    /// A capability name in `capabilities(...)`.
+    SupermacroCapabilities {
+        /// The capability names already written in the same call.
+        written: Vec<String>,
+    },
+    /// A budget key in `budget(...)`.
+    SupermacroBudget,
+    /// A form name after `form =`.
+    SupermacroForm,
+    /// The helper syntax in `helper(...)`.
+    SupermacroHelper,
 }
 
 /// A struct-literal field position.
@@ -642,11 +655,34 @@ fn is_macro_name(lexed: &Lexed, offset: u32) -> bool {
     let Some(bang) = bang else {
         return false;
     };
-    lexed.tokens[..bang]
+    let preceded_by_name = lexed.tokens[..bang]
         .iter()
         .rev()
         .find(|token| token.kind != TokenKind::Eof)
-        .is_some_and(|token| matches!(token.kind, TokenKind::Ident(_)))
+        .is_some_and(|token| matches!(token.kind, TokenKind::Ident(_)));
+    if !preceded_by_name {
+        return false;
+    }
+    // Only the name being typed may follow the bang. A bang from an earlier
+    // invocation with a completed argument list does not make a later position
+    // a macro name.
+    let mut words = 0usize;
+    for token in &lexed.tokens[bang + 1..] {
+        if token.span.lo().to_u32() >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::Eof => {}
+            TokenKind::Ident(_) => {
+                words += 1;
+                if words > 1 {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Returns the pattern position when the caret is inside a pattern.
@@ -1400,8 +1436,106 @@ fn attribute_context(
     Some(match name.as_str() {
         "cfg" => cfg_context(lexed, text, offset, previous, at_index),
         "deprecated" => deprecated_context(previous),
+        "supermacro" => supermacro_context(lexed, text, offset, at_index),
         _ => AttributeContext::Arguments,
     })
+}
+
+/// Classifies the nested argument calls of `@supermacro(...)`.
+///
+/// The innermost call open before the caret names the catalog. The scan keeps a
+/// delimiter stack, so a caret after a nested call closes back to the argument
+/// list instead of staying inside the call that just ended.
+fn supermacro_context(lexed: &Lexed, text: &str, offset: u32, at_index: usize) -> AttributeContext {
+    let Some(open) = lexed
+        .tokens
+        .get(at_index + 2)
+        .filter(|token| token.kind == TokenKind::LParen)
+    else {
+        return AttributeContext::Arguments;
+    };
+    if offset <= open.span.lo().to_u32() {
+        return AttributeContext::Arguments;
+    }
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    for (index, token) in lexed.tokens.iter().enumerate().skip(at_index + 2) {
+        if token.span.lo().to_u32() >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::LParen => {
+                let name = previous_word(lexed, text, index).unwrap_or_default();
+                stack.push((index, name));
+            }
+            TokenKind::RParen => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    let Some((call_open, name)) = stack.last() else {
+        return AttributeContext::Arguments;
+    };
+    match name.as_str() {
+        "capabilities" => AttributeContext::SupermacroCapabilities {
+            written: capability_arguments(lexed, text, *call_open, offset),
+        },
+        "budget" => AttributeContext::SupermacroBudget,
+        "helper" => AttributeContext::SupermacroHelper,
+        "supermacro" if form_value(lexed, text, *call_open, offset) => {
+            AttributeContext::SupermacroForm
+        }
+        "supermacro" => AttributeContext::SupermacroArgument,
+        _ => AttributeContext::Arguments,
+    }
+}
+
+/// Returns the capability names written before the caret in one call.
+fn capability_arguments(lexed: &Lexed, text: &str, open: usize, offset: u32) -> Vec<String> {
+    let mut written = Vec::new();
+    let mut depth = 0usize;
+    let mut expect_value = true;
+    for token in lexed.tokens.iter().skip(open + 1) {
+        if token.span.lo().to_u32() >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+            }
+            TokenKind::Comma if depth == 0 => expect_value = true,
+            TokenKind::Ident(_) if depth == 0 && expect_value => {
+                written.push(slice(text, token.span));
+                expect_value = false;
+            }
+            _ => {}
+        }
+    }
+    written
+}
+
+/// Returns whether the caret follows the `=` of `form = ...`.
+fn form_value(lexed: &Lexed, text: &str, open: usize, offset: u32) -> bool {
+    let mut depth = 0usize;
+    let mut equals = None;
+    for (index, token) in lexed.tokens.iter().enumerate().skip(open + 1) {
+        if token.span.lo().to_u32() >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+            }
+            TokenKind::Comma if depth == 0 => equals = None,
+            TokenKind::Eq if depth == 0 => equals = Some(index),
+            _ => {}
+        }
+    }
+    equals
+        .and_then(|index| previous_word(lexed, text, index))
+        .is_some_and(|name| name == "form")
 }
 
 /// Returns the attribute name that encloses the caret and its `@` index.

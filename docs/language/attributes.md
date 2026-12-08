@@ -386,6 +386,16 @@ helper is written as a plain name for a member attribute or as `@name` for an
 item attribute; it must be an identifier that is not a built-in attribute, must
 not repeat, and needs `form = attribute` or `form = derive` (`E2302`).
 
+Editor completion follows the same grammar. At the start of the argument list
+it offers `api`, `capabilities`, `budget`, `form`, and `helper` with their
+shapes; inside `capabilities(...)` it offers every capability except the ones
+already written in that call; inside `budget(...)` it offers `steps` and
+`heap_bytes`; after `form =` it offers `bang`, `attribute`, and `derive`; and
+inside `helper(...)` it offers the helper syntax snippet. Once the closing
+parenthesis is written, the argument keys are no longer offered. An unfinished
+signature after `-> ` still sees the macro prelude, while a completed macro does
+not lend its prelude to the next declaration.
+
 The declaration contract is checked in a fixed order, and the first structural
 failure is the only one reported:
 

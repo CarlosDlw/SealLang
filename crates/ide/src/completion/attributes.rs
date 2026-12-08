@@ -4,7 +4,9 @@
 //! `cfg` keys come from `seal-attributes` instead of a second list here. The
 //! values of a `cfg` string come from the package's own configuration.
 
-use seal_attributes::{ArgumentSpec, BUILTIN_ATTRIBUTES};
+use seal_attributes::{
+    ArgumentSpec, BUILTIN_ATTRIBUTES, BudgetArgument, Capability, MacroForm, SupermacroArgument,
+};
 use seal_ide_db::RootDatabase;
 use seal_vfs::FileId;
 
@@ -92,6 +94,71 @@ pub(crate) fn collect(
                 );
             }
         }
+        AttributeContext::SupermacroArgument => {
+            for argument in SupermacroArgument::ALL {
+                push(supermacro_argument_candidate(*argument, options));
+            }
+        }
+        AttributeContext::SupermacroCapabilities { written } => {
+            for capability in Capability::ALL {
+                if written.iter().any(|name| name == capability.name()) {
+                    continue;
+                }
+                push(catalog_candidate(
+                    capability.name(),
+                    "capability",
+                    "supermacro-capability",
+                    CompletionOrigin::Intrinsic,
+                ));
+            }
+        }
+        AttributeContext::SupermacroBudget => {
+            for argument in BudgetArgument::ALL {
+                let insert = if options.snippets {
+                    CompletionInsert::Snippet(format!("{} = $0", argument.name()))
+                } else {
+                    CompletionInsert::Text(argument.name().to_owned())
+                };
+                push(
+                    catalog_candidate(
+                        argument.name(),
+                        "budget key",
+                        "supermacro-budget",
+                        CompletionOrigin::Intrinsic,
+                    )
+                    .with_insert(insert),
+                );
+            }
+        }
+        AttributeContext::SupermacroForm => {
+            for form in MacroForm::ALL {
+                push(catalog_candidate(
+                    form.name(),
+                    "macro form",
+                    "supermacro-form",
+                    CompletionOrigin::Intrinsic,
+                ));
+            }
+        }
+        AttributeContext::SupermacroHelper => {
+            if options.snippets {
+                push(
+                    Candidate::new(
+                        "helper",
+                        CompletionKind::Snippet,
+                        Bucket::Module,
+                        CompletionOrigin::Intrinsic,
+                    )
+                    .with_insert(CompletionInsert::Snippet("@$0".to_owned()))
+                    .with_detail("helper attribute syntax")
+                    .with_label_detail(CompletionLabelDetail {
+                        detail: None,
+                        description: Some("helper attribute (`@name` or `name`)".to_owned()),
+                    })
+                    .with_scope("supermacro-helper"),
+                );
+            }
+        }
         AttributeContext::DeprecatedArgument => {
             let Some(spec) = seal_attributes::lookup("deprecated") else {
                 return;
@@ -119,6 +186,34 @@ pub(crate) fn collect(
         }
         AttributeContext::Arguments => {}
     }
+}
+
+/// Builds the candidate for one top-level `@supermacro` argument.
+fn supermacro_argument_candidate(
+    argument: SupermacroArgument,
+    options: CompletionOptions,
+) -> Candidate {
+    let insert = if options.snippets {
+        CompletionInsert::Snippet(
+            match argument {
+                SupermacroArgument::Api => "api = $0",
+                SupermacroArgument::Capabilities => "capabilities($0)",
+                SupermacroArgument::Budget => "budget($0)",
+                SupermacroArgument::Form => "form = $0",
+                SupermacroArgument::Helper => "helper($0)",
+            }
+            .to_owned(),
+        )
+    } else {
+        CompletionInsert::Text(argument.name().to_owned())
+    };
+    catalog_candidate(
+        argument.name(),
+        "supermacro argument",
+        "supermacro-argument",
+        CompletionOrigin::Intrinsic,
+    )
+    .with_insert(insert)
 }
 
 /// Returns the values of one configuration catalog.

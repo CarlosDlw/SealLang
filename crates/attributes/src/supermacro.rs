@@ -21,6 +21,81 @@ use crate::error::{ArgumentError, StructuredProblem};
 use crate::kind::AttributeKind;
 use crate::spec::StructuredOutcome;
 
+/// One named argument of `@supermacro(...)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SupermacroArgument {
+    /// The requested API version.
+    Api,
+    /// The declared capabilities.
+    Capabilities,
+    /// The declared resource budget.
+    Budget,
+    /// The invocation form.
+    Form,
+    /// The helper attributes the macro owns.
+    Helper,
+}
+
+impl SupermacroArgument {
+    /// Every argument, in the order the documentation lists them.
+    pub const ALL: &'static [SupermacroArgument] = &[
+        SupermacroArgument::Api,
+        SupermacroArgument::Capabilities,
+        SupermacroArgument::Budget,
+        SupermacroArgument::Form,
+        SupermacroArgument::Helper,
+    ];
+
+    /// Returns the name written in the attribute.
+    pub fn name(self) -> &'static str {
+        match self {
+            SupermacroArgument::Api => "api",
+            SupermacroArgument::Capabilities => "capabilities",
+            SupermacroArgument::Budget => "budget",
+            SupermacroArgument::Form => "form",
+            SupermacroArgument::Helper => "helper",
+        }
+    }
+
+    /// Looks up an argument by the name written in the source.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|argument| argument.name() == name)
+    }
+}
+
+/// One named argument of `budget(...)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BudgetArgument {
+    /// The step limit.
+    Steps,
+    /// The heap limit in bytes.
+    HeapBytes,
+}
+
+impl BudgetArgument {
+    /// Every budget argument, in the order the documentation lists them.
+    pub const ALL: &'static [BudgetArgument] = &[BudgetArgument::Steps, BudgetArgument::HeapBytes];
+
+    /// Returns the name written in the budget call.
+    pub fn name(self) -> &'static str {
+        match self {
+            BudgetArgument::Steps => "steps",
+            BudgetArgument::HeapBytes => "heap_bytes",
+        }
+    }
+
+    /// Looks up a budget argument by its source name.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|argument| argument.name() == name)
+    }
+}
+
 /// The default step budget of one expansion.
 pub const DEFAULT_STEPS: u64 = 10_000_000;
 /// The largest step budget a declaration may ask for.
@@ -137,6 +212,10 @@ pub enum MacroForm {
 }
 
 impl MacroForm {
+    /// Every invocation form, in the order the documentation lists them.
+    pub const ALL: &'static [MacroForm] =
+        &[MacroForm::Bang, MacroForm::Attribute, MacroForm::Derive];
+
     /// Returns the name written in `form = ...`.
     pub fn name(self) -> &'static str {
         match self {
@@ -399,17 +478,17 @@ impl Args<'_, '_> {
     }
 
     fn named(&mut self, name: Symbol, name_span: Span, value: &seal_ast::AttributeValue) {
-        let key = self.context.interner.resolve(name);
+        let key = SupermacroArgument::parse(self.context.interner.resolve(name));
         if !self.begin_key(name, name_span) {
             return;
         }
         match key {
-            "api" => self.api(value),
-            "capabilities" => self.capabilities_call(value),
-            "budget" => self.budget_call(value),
-            "form" => self.form_value(value),
-            "helper" => self.helper_call(value),
-            _ => self.error(StructuredProblem::UnknownArgument { name }, name_span),
+            Some(SupermacroArgument::Api) => self.api(value),
+            Some(SupermacroArgument::Capabilities) => self.capabilities_call(value),
+            Some(SupermacroArgument::Budget) => self.budget_call(value),
+            Some(SupermacroArgument::Form) => self.form_value(value),
+            Some(SupermacroArgument::Helper) => self.helper_call(value),
+            None => self.error(StructuredProblem::UnknownArgument { name }, name_span),
         }
     }
 
@@ -418,10 +497,10 @@ impl Args<'_, '_> {
             self.error(StructuredProblem::ExpectedNamedArgument, value.span);
             return;
         };
-        match self.context.interner.resolve(call.name) {
-            "capabilities" => self.capabilities_entries(call),
-            "budget" => self.budget_entries(call),
-            "helper" => self.helper_entries(call),
+        match SupermacroArgument::parse(self.context.interner.resolve(call.name)) {
+            Some(SupermacroArgument::Capabilities) => self.capabilities_entries(call),
+            Some(SupermacroArgument::Budget) => self.budget_entries(call),
+            Some(SupermacroArgument::Helper) => self.helper_entries(call),
             _ => self.error(
                 StructuredProblem::UnknownArgument { name: call.name },
                 call.name_span,
@@ -522,11 +601,13 @@ impl Args<'_, '_> {
                 );
                 continue;
             };
-            let key = self.context.interner.resolve(*name);
+            let key = BudgetArgument::parse(self.context.interner.resolve(*name));
             let (slot, max, name) = match key {
-                "steps" => (&mut self.budget.steps, MAX_STEPS, "steps"),
-                "heap_bytes" => (&mut self.budget.heap_bytes, MAX_HEAP_BYTES, "heap_bytes"),
-                _ => {
+                Some(BudgetArgument::Steps) => (&mut self.budget.steps, MAX_STEPS, "steps"),
+                Some(BudgetArgument::HeapBytes) => {
+                    (&mut self.budget.heap_bytes, MAX_HEAP_BYTES, "heap_bytes")
+                }
+                None => {
                     self.error(
                         StructuredProblem::UnknownBudgetKey { name: *name },
                         *name_span,
@@ -655,6 +736,51 @@ fn single_name(path: Option<&AttributePath>) -> Option<Symbol> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_supermacro_argument_has_a_unique_name_and_round_trips() {
+        let mut names = SupermacroArgument::ALL
+            .iter()
+            .map(|argument| argument.name())
+            .collect::<Vec<_>>();
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total);
+        for argument in SupermacroArgument::ALL {
+            assert_eq!(SupermacroArgument::parse(argument.name()), Some(*argument));
+        }
+    }
+
+    #[test]
+    fn every_budget_argument_has_a_unique_name_and_round_trips() {
+        let mut names = BudgetArgument::ALL
+            .iter()
+            .map(|argument| argument.name())
+            .collect::<Vec<_>>();
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total);
+        for argument in BudgetArgument::ALL {
+            assert_eq!(BudgetArgument::parse(argument.name()), Some(*argument));
+        }
+    }
+
+    #[test]
+    fn every_macro_form_has_a_unique_name_and_round_trips() {
+        let mut names = MacroForm::ALL
+            .iter()
+            .map(|form| form.name())
+            .collect::<Vec<_>>();
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total);
+        for form in MacroForm::ALL {
+            assert_eq!(MacroForm::parse(form.name()), Some(*form));
+        }
+    }
 
     #[test]
     fn every_capability_has_a_unique_name() {

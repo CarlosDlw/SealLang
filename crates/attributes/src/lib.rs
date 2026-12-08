@@ -27,8 +27,8 @@ pub use spec::{
     NamedArgument, StructuredOutcome, StructuredSpec, ValueKind,
 };
 pub use supermacro::{
-    Budget, Capability, DEFAULT_HEAP_BYTES, DEFAULT_STEPS, HelperDeclaration, Helpers,
-    MAX_HEAP_BYTES, MAX_STEPS, MacroForm, SupermacroSpec,
+    Budget, BudgetArgument, Capability, DEFAULT_HEAP_BYTES, DEFAULT_STEPS, HelperDeclaration,
+    Helpers, MAX_HEAP_BYTES, MAX_STEPS, MacroForm, SupermacroArgument, SupermacroSpec,
 };
 
 use seal_ast as ast;

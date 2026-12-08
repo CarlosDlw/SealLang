@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use seal_attributes::Capability;
 use seal_ide::{
     AnalysisHost, CancellationToken, CompletionItem, CompletionKind, CompletionOptions,
     CompletionOrigin, CompletionResult, Dependency, Edition, Package, PackageFile, Prelude,
@@ -1736,6 +1737,128 @@ fn a_cfg_attribute_offers_atoms_keys_and_arguments() {
     for expected in ["since", "note", "replacement"] {
         assert!(names.contains(&expected), "{expected}: {names:?}");
     }
+}
+
+#[test]
+fn at_the_start_of_a_supermacro_argument_list_offers_every_key() {
+    let result = at("@supermacro(<|>)\nfunc answer() {}\n");
+    let names = labels(&result);
+    for expected in ["api", "capabilities", "budget", "form", "helper"] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+}
+
+#[test]
+fn inside_capabilities_offers_every_capability_and_hides_duplicates() {
+    let result = at("@supermacro(capabilities(query, <|>))\nfunc answer() {}\n");
+    let names = labels(&result);
+    for capability in Capability::ALL {
+        if capability.name() == "query" {
+            continue;
+        }
+        assert!(
+            names.contains(&capability.name()),
+            "{}: {names:?}",
+            capability.name()
+        );
+    }
+    assert!(
+        !names.contains(&"query"),
+        "an already written capability is hidden: {names:?}"
+    );
+}
+
+#[test]
+fn inside_budget_offers_steps_and_heap_bytes() {
+    let result = at("@supermacro(budget(<|>))\nfunc answer() {}\n");
+    let names = labels(&result);
+    for expected in ["steps", "heap_bytes"] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+}
+
+#[test]
+fn after_form_equals_offers_bang_attribute_and_derive() {
+    let result = at("@supermacro(form = <|>)\nfunc answer() {}\n");
+    let names = labels(&result);
+    for expected in ["bang", "attribute", "derive"] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+}
+
+#[test]
+fn inside_helper_offers_the_helper_snippet() {
+    let result = at("@supermacro(helper(<|>))\nfunc answer() {}\n");
+    let helper = find_kind(&result, "helper", CompletionKind::Snippet);
+    assert_eq!(helper.insert.text(), "@$0");
+}
+
+#[test]
+fn a_closed_supermacro_attribute_does_not_offer_argument_keys() {
+    let result = at("@supermacro(form = bang)\nfunc answer() {}\n<|>");
+    let names = labels(&result);
+    for unexpected in ["api", "capabilities", "budget", "form", "helper"] {
+        assert!(
+            !names.contains(&unexpected),
+            "{unexpected} is not offered after the attribute closes: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unfinished_supermacro_signature_sees_the_macro_prelude() {
+    let result = in_macro_prelude("@supermacro\nfunc answer(input: Invocation) -> <|>\n");
+    let names = labels(&result);
+    for expected in ["Invocation", "Outcome", "Expr", "Decl", "Ty"] {
+        assert!(names.contains(&expected), "{expected}: {names:?}");
+    }
+}
+
+#[test]
+fn a_completed_supermacro_does_not_leak_into_the_next_item() {
+    let result = in_macro_prelude(
+        "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\n<|>",
+    );
+    let names = labels(&result);
+    for unexpected in ["Invocation", "Outcome", "Expr", "Decl", "Ty"] {
+        assert!(
+            !names.contains(&unexpected),
+            "{unexpected} does not leak past the macro: {names:?}"
+        );
+    }
+}
+
+/// Completes `source` next to a standard-library macro prelude.
+fn in_macro_prelude(source: &str) -> CompletionResult {
+    let (text, offset) = split(source);
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let supermacro = open(&mut host, "/core/supermacro.sl", "module supermacro;\n");
+    let prelude = open(
+        &mut host,
+        "/core/prelude.sl",
+        "module supermacro::prelude;\npublic struct Invocation { a: usize }\npublic struct Outcome<T> { value: T }\npublic struct Expr { a: usize }\npublic struct Decl { kind: usize }\npublic struct Ty { name: usize }\n",
+    );
+    let mut core = package("core", &[supermacro, prelude]);
+    core.exposed.push(vec!["supermacro".to_owned()]);
+    core.exposed
+        .push(vec!["supermacro".to_owned(), "prelude".to_owned()]);
+    core.stdlib = true;
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let app = package("app", &[main]);
+    host.set_project(Project {
+        packages: vec![core, app],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    host.snapshot()
+        .completion(
+            main,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text")
 }
 
 /// Completes `source` in a package whose configuration `configure` edits.
