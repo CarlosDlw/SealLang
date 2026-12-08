@@ -152,12 +152,15 @@ impl Parser<'_> {
         // A block-like expression in statement position stands alone: a token on
         // the next line starts a new statement, so `if c { }` followed by `*r` is
         // not a multiplication.
-        let expr =
-            if self.at(TokenKind::If) || self.at(TokenKind::Match) || self.at(TokenKind::Unsafe) {
-                self.parse_prefix()
-            } else {
-                self.parse_expr(0)
-            };
+        let expr = if self.at(TokenKind::If)
+            || self.at(TokenKind::Match)
+            || self.at(TokenKind::Unsafe)
+            || self.at(TokenKind::LBrace)
+        {
+            self.parse_prefix()
+        } else {
+            self.parse_expr(0)
+        };
         let expr_span = self.builder.ast().expr(expr).span;
         if self.eat(TokenKind::Semicolon) {
             let span = expr_span.cover(self.previous_span());
@@ -171,6 +174,7 @@ impl Parser<'_> {
             ExprKind::If { .. }
                 | ExprKind::IfLet { .. }
                 | ExprKind::Match { .. }
+                | ExprKind::Block(_)
                 | ExprKind::Unsafe(_)
         ) {
             // Block-like expressions are statements without a `;`.

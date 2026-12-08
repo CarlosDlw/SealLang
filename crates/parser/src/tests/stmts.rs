@@ -311,6 +311,24 @@ fn a_block_like_expression_is_a_statement_without_a_semicolon() {
 }
 
 #[test]
+fn a_bare_block_is_a_statement_without_a_semicolon() {
+    let (_, ast) =
+        parse_clean("func main() -> i32 { let mut total = 0; { total = 2; } total + 40 }");
+    let declaration = sole_function(&ast);
+    let block = body(&ast, declaration);
+    assert_eq!(block.statements.len(), 2);
+    assert!(matches!(
+        ast.stmt(block.statements[1]).kind,
+        StmtKind::Expr(_)
+    ));
+    let StmtKind::Expr(statement) = &ast.stmt(block.statements[1]).kind else {
+        panic!("the block is an expression statement");
+    };
+    assert!(matches!(ast.expr(*statement).kind, ExprKind::Block(_)));
+    assert!(block.tail.is_some());
+}
+
+#[test]
 fn a_block_like_statement_does_not_swallow_a_following_operator() {
     let (_, ast) =
         parse_clean("func main() -> i32 { let mut x = 1; let r = &x; if true { x = 2; } *r }");
