@@ -1,5 +1,6 @@
 //! In-crate code generation tests.
 
+mod arrays;
 mod casts;
 mod closures;
 mod defaults;

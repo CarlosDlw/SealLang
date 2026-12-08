@@ -181,6 +181,14 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                         continue;
                     }
                 };
+                // A repeated array is initialized directly in its destination.
+                // Producing the whole array as one SSA value makes the backend
+                // copy an aggregate whose size is unbounded.
+                if let seal_mir::Rvalue::Repeat { value, count, ty } = rvalue {
+                    let destination = self.place_ptr(place)?;
+                    self.array_repeat_into(destination, value, *count, *ty)?;
+                    continue;
+                }
                 let value = self.emit_rvalue(rvalue)?;
                 // A C function returning `void` produces no value. The MIR call
                 // still has a unit destination, but storing the empty struct

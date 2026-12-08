@@ -5,7 +5,9 @@
 //! divided by minus one. Shifts mask the amount to the operand width, so an
 //! oversized shift is defined and deterministic rather than target-dependent.
 
-use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FloatValue, IntValue, ValueKind};
+use inkwell::values::{
+    BasicMetadataValueEnum, BasicValueEnum, FloatValue, IntValue, PointerValue, ValueKind,
+};
 use inkwell::{FloatPredicate, IntPredicate};
 use seal_def::DefId;
 use seal_hash::FxHashMap;
@@ -491,27 +493,63 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         count: u64,
         ty: seal_ty::TyId,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
-        let element_ty = match self.tcx.kind(ty) {
-            TyKind::Array { element, length } if length == count => element,
-            TyKind::Array { length, .. } => {
-                return Err(CodegenError::internal(format!(
-                    "array repeat has count {count} for a length of {length}"
-                )));
-            }
-            other => {
-                return Err(CodegenError::internal(format!(
-                    "array repeat has non-array type `{other:?}`"
-                )));
-            }
-        };
+        let element_ty = self.repeat_element(count, ty)?;
         let array_type = self.mapper.basic(ty)?.into_array_type();
         if count == 0 {
             return Ok(array_type.const_zero().into());
         }
 
         let value = self.load_operand(value)?;
-        let usize_type = self.mapper.usize_type()?;
         let storage = self.entry_alloca(array_type.into(), "array.repeat")?;
+        self.fill_repeat(storage, value, count, element_ty)?;
+        self.build(
+            self.builder.build_load(array_type, storage, "array result"),
+            "repeat result",
+        )
+    }
+
+    /// Initializes `storage` with `count` copies of `value`.
+    ///
+    /// The assignment form writes the destination directly. Loading the whole
+    /// array as one SSA value would make LLVM's SelectionDAG handle a single
+    /// aggregate of unbounded size, which crashes the backend for large arrays.
+    pub(crate) fn array_repeat_into(
+        &self,
+        storage: PointerValue<'ctx>,
+        value: &seal_mir::Operand,
+        count: u64,
+        ty: seal_ty::TyId,
+    ) -> Result<(), CodegenError> {
+        let element_ty = self.repeat_element(count, ty)?;
+        if count == 0 {
+            return Ok(());
+        }
+        let value = self.load_operand(value)?;
+        self.fill_repeat(storage, value, count, element_ty)
+    }
+
+    /// Returns the element type of a repeated array and checks its length.
+    fn repeat_element(&self, count: u64, ty: seal_ty::TyId) -> Result<seal_ty::TyId, CodegenError> {
+        match self.tcx.kind(ty) {
+            TyKind::Array { element, length } if length == count => Ok(element),
+            TyKind::Array { length, .. } => Err(CodegenError::internal(format!(
+                "array repeat has count {count} for a length of {length}"
+            ))),
+            other => Err(CodegenError::internal(format!(
+                "array repeat has non-array type `{other:?}`"
+            ))),
+        }
+    }
+
+    /// Fills `storage` with `count` copies of `value` through a loop.
+    fn fill_repeat(
+        &self,
+        storage: PointerValue<'ctx>,
+        value: BasicValueEnum<'ctx>,
+        count: u64,
+        element_ty: seal_ty::TyId,
+    ) -> Result<(), CodegenError> {
+        let usize_type = self.mapper.usize_type()?;
         let index_storage = self.entry_alloca(usize_type.into(), "array.index")?;
         self.build(
             self.builder
@@ -577,10 +615,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         )?;
 
         self.builder.position_at_end(done_block);
-        self.build(
-            self.builder.build_load(array_type, storage, "array result"),
-            "repeat result",
-        )
+        Ok(())
     }
 
     pub(crate) fn binary(

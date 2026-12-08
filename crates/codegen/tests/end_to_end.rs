@@ -1583,6 +1583,20 @@ fn dynamic_array_writes_round_trip() {
 }
 
 #[test]
+fn a_large_repeated_array_does_not_overflow_the_backend() {
+    assert_exit_at_both_levels(
+        "func main() -> i32 {\n\
+           let mut values: [u8; 70000] = [0u8; 70000];\n\
+           values[0] = 1;\n\
+           values[69999] = 2;\n\
+           (values[0] + values[69999]) as i32\n\
+         }\n",
+        3,
+        "array-repeat-large",
+    );
+}
+
+#[test]
 fn a_repeated_array_inside_a_loop_allocates_its_temporary_once() {
     let source = "func main() -> i32 {\n\
                     let mut i = 0;\n\
