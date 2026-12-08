@@ -58,6 +58,33 @@ fn path(expr: &Expr) -> seal_symbol::Symbol {
 }
 
 #[test]
+fn a_byte_literal_is_a_u8_integer() {
+    let (fixture, ast, id) = tail_expr("func main() -> u8 { b'A' }");
+    let (value, base, suffix) = int(ast.expr(id));
+    assert_eq!(value, u128::from(b'A'));
+    assert_eq!(base, 10);
+    let suffix = suffix.expect("a byte literal carries the u8 suffix");
+    assert_eq!(fixture.symbol(suffix), "u8");
+}
+
+#[test]
+fn a_byte_literal_can_be_matched() {
+    let (fixture, ast, id) =
+        tail_expr("func main(value: u8) -> bool { match value { b'A' => true, _ => false } }");
+    let ExprKind::Match { arms, .. } = &ast.expr(id).kind else {
+        panic!("expected a match, got {:?}", ast.expr(id).kind);
+    };
+    let seal_ast::PatternKind::Literal(literal) = &ast.pattern(arms[0].pattern).kind else {
+        panic!("expected a literal pattern");
+    };
+    let seal_ast::PatternLiteral::Int { value, suffix, .. } = literal else {
+        panic!("expected an integer pattern, got {literal:?}");
+    };
+    assert_eq!(*value, u128::from(b'A'));
+    assert_eq!(fixture.symbol(suffix.expect("the u8 suffix")), "u8");
+}
+
+#[test]
 fn exclusive_borrows_parse() {
     let (_, ast, id) = tail_expr("func main(a: i32) { &mut a }");
     match &ast.expr(id).kind {

@@ -136,6 +136,7 @@ fn spelling(token: &Token, interner: &Interner) -> String {
         TokenKind::Str(symbol) => format!("\"{}\"", escape(interner.resolve(*symbol))),
         TokenKind::CStr(symbol) => format!("c\"{}\"", escape(interner.resolve(*symbol))),
         TokenKind::Char(value) => format!("'{}'", escape_char(*value)),
+        TokenKind::Byte(value) => format!("b'{}'", escape_byte(*value)),
         other => other.spelling().unwrap_or("").to_owned(),
     }
 }
@@ -155,6 +156,19 @@ fn escape(text: &str) -> String {
     out
 }
 
+fn escape_byte(byte: u8) -> String {
+    match byte {
+        b'\'' => "\\'".to_owned(),
+        b'\\' => "\\\\".to_owned(),
+        b'\n' => "\\n".to_owned(),
+        b'\r' => "\\r".to_owned(),
+        b'\t' => "\\t".to_owned(),
+        0 => "\\0".to_owned(),
+        0x20..=0x7E => char::from(byte).to_string(),
+        other => format!("\\x{other:02X}"),
+    }
+}
+
 fn escape_char(character: char) -> String {
     match character {
         '\'' => "\\'".to_owned(),
@@ -168,7 +182,7 @@ fn escape_char(character: char) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_space;
+    use super::{escape_byte, needs_space};
     use seal_lexer::{NumericSuffix, TokenKind};
 
     #[test]
@@ -197,6 +211,18 @@ mod tests {
             TokenKind::Struct,
             TokenKind::Ident(seal_symbol::Symbol::EMPTY)
         ));
+    }
+
+    #[test]
+    fn byte_literals_are_printed_canonically() {
+        assert_eq!(escape_byte(b'a'), "a");
+        assert_eq!(escape_byte(b'\''), "\\'");
+        assert_eq!(escape_byte(b'\\'), "\\\\");
+        assert_eq!(escape_byte(b'\n'), "\\n");
+        assert_eq!(escape_byte(0), "\\0");
+        assert_eq!(escape_byte(0x7F), "\\x7F");
+        assert_eq!(escape_byte(0x80), "\\x80");
+        assert_eq!(escape_byte(0xFF), "\\xFF");
     }
 
     #[test]

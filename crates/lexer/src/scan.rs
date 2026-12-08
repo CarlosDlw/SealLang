@@ -93,6 +93,7 @@ impl<'a> Scanner<'a> {
                 Some(self.string(start, true))
             }
             '\'' => Some(self.character()),
+            'b' if self.cursor.second_byte() == Some(b'\'') => Some(self.byte_character()),
             '`' => Some(self.identifier_template()),
             '0'..='9' => Some(self.number()),
             _ if is_punctuation(character) => Some(self.punctuation()),

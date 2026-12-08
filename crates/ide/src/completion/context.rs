@@ -600,7 +600,7 @@ fn suppressed(lexed: &Lexed, text: &str, offset: u32) -> bool {
                     return true;
                 }
             }
-            TokenKind::Char(_) => {
+            TokenKind::Char(_) | TokenKind::Byte(_) => {
                 if (start < offset && offset < end)
                     || (offset == end && !closed_literal(text, token.span))
                 {
@@ -629,6 +629,7 @@ fn closed_literal(text: &str, span: Span) -> bool {
     let Some(literal) = text.get(start..end) else {
         return false;
     };
+    let literal = literal.strip_prefix('b').unwrap_or(literal);
     let literal = literal.trim_end_matches(['c', 'b']);
     literal.len() >= 2
         && ((literal.starts_with('"') && literal.ends_with('"'))
@@ -1148,6 +1149,7 @@ fn receiver_from_tokens(lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
             | TokenKind::Str(_)
             | TokenKind::CStr(_)
             | TokenKind::Char(_)
+            | TokenKind::Byte(_)
     ) {
         return Some(range(last.span));
     }

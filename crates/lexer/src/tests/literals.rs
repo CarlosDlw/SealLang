@@ -23,6 +23,16 @@ fn c_string_value(source: &str) -> String {
     }
 }
 
+fn byte_value(source: &str) -> u8 {
+    let fixture = Fixture::new(source);
+    let lexed = fixture.lex();
+    fixture.assert_clean();
+    match lexed.tokens[0].kind {
+        TokenKind::Byte(byte) => byte,
+        other => panic!("expected a byte for {source:?}, got {other:?}"),
+    }
+}
+
 fn char_value(source: &str) -> char {
     let fixture = Fixture::new(source);
     let lexed = fixture.lex();
@@ -140,6 +150,34 @@ fn character_literals_cover_unicode_scalars() {
     assert_eq!(char_value("'\\x7F'"), '\u{7f}');
     assert_eq!(char_value("'\\u{1F980}'"), '🦀');
     assert_eq!(char_value("'\t'"), '\t');
+}
+
+#[test]
+fn byte_literals_cover_the_full_byte_range() {
+    assert_eq!(byte_value("b'a'"), b'a');
+    assert_eq!(byte_value("b'\\0'"), 0);
+    assert_eq!(byte_value("b'\\n'"), b'\n');
+    assert_eq!(byte_value("b'\\t'"), b'\t');
+    assert_eq!(byte_value(r"b'\''"), b'\'');
+    assert_eq!(byte_value("b'\"'"), b'"');
+    assert_eq!(byte_value("b'\\\\'"), b'\\');
+    assert_eq!(byte_value("b'\\x00'"), 0);
+    assert_eq!(byte_value("b'\\x7F'"), 0x7F);
+    assert_eq!(byte_value("b'\\x80'"), 0x80);
+    assert_eq!(byte_value("b'\\xFF'"), 0xFF);
+    assert_eq!(byte_value("b'\t'"), b'\t');
+}
+
+#[test]
+fn malformed_byte_literals_report_e0010() {
+    expect_error("b''", "E0010", "empty");
+    expect_error("b'ab'", "E0010", "exactly one byte");
+    expect_error("b'a", "E0010", "not terminated");
+    expect_error("b'a\n", "E0010", "not terminated");
+    expect_error("b'é'", "E0010", "non-ASCII");
+    expect_error("b'\\u{41}'", "E0005", "not allowed in a byte literal");
+    expect_error("b'\\q'", "E0005", "unknown escape");
+    expect_error("b'\\x8'", "E0005", "exactly two");
 }
 
 #[test]

@@ -192,6 +192,16 @@ literal, a multi-character literal, or a missing terminator is `E0010`.
 char-literal = "'" ( character | escape ) "'"
 ```
 
+**L16b. Byte literal.** A byte literal is `b'` followed by exactly one ASCII
+character or one byte escape, then `'`. It has type `u8`. `\xNN` accepts the
+full range `0x00..=0xFF`; `\u{...}` is `E0005` because it names a code point,
+not one byte; and raw text above ASCII is `E0010`. An empty literal, a
+multi-byte literal, or a missing terminator is `E0010`.
+
+```text
+byte-literal = "b'" ( ascii-character | byte-escape ) "'"
+```
+
 ## String literals
 
 **L17. String literal.** A string literal is `"` followed by zero or more
@@ -201,7 +211,8 @@ is `E0006` unless it is escaped as a line continuation. A raw tab is allowed; a
 raw control character other than tab is `E0013`.
 
 **L18. Escape sequences.** These escapes are recognized in strings and
-characters:
+characters. Byte literals accept the same table except `\u{...}`, and their
+`\xNN` covers the full byte range:
 
 | Escape | Value |
 |--------|-------|
@@ -232,7 +243,7 @@ so it may initialize a `const` or `static`.
 ## Token kinds
 
 **L21. Token kinds.** The lexer produces exactly these significant kinds:
-`Eof`; `Ident`; `Int`, `Float`, `Str`, `CStr`, `Char`; the reserved words in
+`Eof`; `Ident`; `Int`, `Float`, `Str`, `CStr`, `Char`, `Byte`; the reserved words in
 L9; the punctuation in L11, including the macro sigils `$` and `#`; a backtick
 identifier template (L23); and `Error`. There is no separate boolean token:
 `true` and `false` are reserved words and the parser converts them to boolean
@@ -285,7 +296,7 @@ The stable codes for this chapter are:
 | `E0007` | malformed numeric literal, base prefix, or separator |
 | `E0008` | invalid numeric suffix |
 | `E0009` | numeric value out of range |
-| `E0010` | malformed character literal |
+| `E0010` | malformed character or byte literal |
 | `E0011` | unterminated block comment |
 | `E0012` | bidirectional formatting character |
 | `E0013` | raw control character in a literal |

@@ -322,6 +322,17 @@ impl Parser<'_> {
                 self.builder
                     .push_expr(ExprKind::Lit(Literal::Char(character)), token.span)
             }
+            TokenKind::Byte(value) => {
+                self.bump();
+                self.builder.push_expr(
+                    ExprKind::Lit(Literal::Int {
+                        value: u128::from(value),
+                        base: 10,
+                        suffix: self.suffix(Some(NumericSuffix::U8)),
+                    }),
+                    token.span,
+                )
+            }
             TokenKind::True => {
                 self.bump();
                 self.builder

@@ -350,6 +350,17 @@ impl Parser<'_> {
                     span: token.span,
                 }
             }
+            TokenKind::Byte(value) => {
+                self.bump();
+                AttributeValue {
+                    kind: AttributeValueKind::Literal(Literal::Int {
+                        value: u128::from(value),
+                        base: 10,
+                        suffix: self.suffix(Some(seal_lexer::NumericSuffix::U8)),
+                    }),
+                    span: token.span,
+                }
+            }
             TokenKind::True => {
                 self.bump();
                 AttributeValue {

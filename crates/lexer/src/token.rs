@@ -173,6 +173,13 @@ pub enum TokenKind {
     /// A character literal.
     Char(char),
 
+    /// A byte literal, written `b'x'`.
+    ///
+    /// The value is the cooked byte. Unlike a character literal, only one byte
+    /// is allowed, `\xNN` covers the full `0x00..=0xFF` range, and a raw source
+    /// character must be ASCII.
+    Byte(u8),
+
     /// `func`
     Func,
     /// `struct`

@@ -10,7 +10,7 @@ use seal_ast::{
     PatternLiteral, VariantPatternFields,
 };
 use seal_error_codes as codes;
-use seal_lexer::TokenKind;
+use seal_lexer::{NumericSuffix, TokenKind};
 use seal_span::Span;
 
 use crate::parser::{MAX_DEPTH, Parser};
@@ -254,6 +254,17 @@ impl Parser<'_> {
                 self.bump();
                 self.finish_scalar_pattern(PatternLiteral::Char(value), token.span)
             }
+            TokenKind::Byte(value) => {
+                self.bump();
+                self.finish_scalar_pattern(
+                    PatternLiteral::Int {
+                        value: u128::from(value),
+                        negative: false,
+                        suffix: self.suffix(Some(NumericSuffix::U8)),
+                    },
+                    token.span,
+                )
+            }
             TokenKind::True | TokenKind::False => {
                 self.bump();
                 let literal = PatternLiteral::Bool(token.kind == TokenKind::True);
@@ -443,6 +454,14 @@ impl Parser<'_> {
             TokenKind::Char(value) => {
                 self.bump();
                 Some(PatternLiteral::Char(value))
+            }
+            TokenKind::Byte(value) => {
+                self.bump();
+                Some(PatternLiteral::Int {
+                    value: u128::from(value),
+                    negative: false,
+                    suffix: self.suffix(Some(NumericSuffix::U8)),
+                })
             }
             TokenKind::Minus => {
                 self.bump();
@@ -785,6 +804,7 @@ fn can_start_pattern(kind: TokenKind) -> bool {
             | TokenKind::Int { .. }
             | TokenKind::Float { .. }
             | TokenKind::Char(_)
+            | TokenKind::Byte(_)
             | TokenKind::True
             | TokenKind::False
             | TokenKind::Minus

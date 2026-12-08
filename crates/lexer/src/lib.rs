@@ -30,7 +30,9 @@
 //! separate token and `1..2` is not a float. See the `number` module for the
 //! exact grammar. Strings support the usual escapes
 //! plus `\xNN` (up to 0x7F) and `\u{...}`, and a trailing backslash continues a
-//! line. Source text is rejected if it contains bidirectional formatting
+//! line. A byte literal `b'x'` is one byte: `\xNN` covers `0x00..=0xFF`, raw
+//! source text must be ASCII, and `\u{...}` is rejected. Source text is rejected
+//! if it contains bidirectional formatting
 //! characters, raw control characters, non-ASCII whitespace, a bare carriage
 //! return, or a byte order mark past the start of the file.
 

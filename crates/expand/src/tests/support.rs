@@ -293,6 +293,7 @@ impl Fixture {
             | TokenKind::Str(_)
             | TokenKind::CStr(_)
             | TokenKind::Char(_)
+            | TokenKind::Byte(_)
             | TokenKind::Backtick(_) => print_tokens(&[token], &self.interner).trim().to_owned(),
             kind => spelling(kind).map_or_else(|| format!("{kind:?}"), str::to_owned),
         }

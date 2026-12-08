@@ -930,6 +930,7 @@ fn is_literal_token(kind: TokenKind) -> bool {
             | TokenKind::Str(_)
             | TokenKind::CStr(_)
             | TokenKind::Char(_)
+            | TokenKind::Byte(_)
             | TokenKind::True
             | TokenKind::False
     )

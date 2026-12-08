@@ -145,6 +145,7 @@ pub fn kind_tag(kind: TokenKind) -> u64 {
         TokenKind::Str(_) => 5,
         TokenKind::CStr(_) => 6,
         TokenKind::Char(_) => 7,
+        TokenKind::Byte(_) => 88,
         TokenKind::Func => 8,
         TokenKind::Struct => 9,
         TokenKind::Enum => 10,
@@ -322,6 +323,7 @@ mod tests {
             TokenKind::ShlEq,
             TokenKind::ShrEq,
             TokenKind::Error,
+            TokenKind::Byte(0),
         ];
         let mut tags: Vec<u64> = kinds.iter().map(|kind| kind_tag(*kind)).collect();
         tags.sort_unstable();
@@ -331,7 +333,7 @@ mod tests {
             !tags.contains(&GROUP_TAG),
             "no lexer kind shares the group tag"
         );
-        assert_eq!(tags.iter().copied().max(), Some(87));
+        assert_eq!(tags.iter().copied().max(), Some(88));
     }
 
     #[test]

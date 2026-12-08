@@ -160,6 +160,10 @@ pub(crate) fn hash_token(token: &Token, hasher: &mut StableHasher) {
             hasher.write(b"char");
             hasher.write_u32(character as u32);
         }
+        TokenKind::Byte(byte) => {
+            hasher.write(b"byte");
+            hasher.write_u8(byte);
+        }
         TokenKind::Backtick(symbol) => {
             hasher.write(b"backtick");
             hasher.write_u32(symbol.index() as u32);
@@ -255,6 +259,7 @@ impl Printer<'_> {
                 format!("c\"{}\"", escape(self.interner.resolve(symbol)))
             }
             TokenKind::Char(character) => format!("'{}'", escape_char(character)),
+            TokenKind::Byte(byte) => format!("b'{}'", escape_byte(byte)),
             TokenKind::Backtick(symbol) => format!("`{}`", self.interner.resolve(symbol)),
             other => self.spelling_of(other).to_owned(),
         }
@@ -301,6 +306,20 @@ fn escape(text: &str) -> String {
         }
     }
     out
+}
+
+/// Escapes one byte so the lexer reads the same byte back.
+fn escape_byte(byte: u8) -> String {
+    match byte {
+        b'\'' => "\\'".to_owned(),
+        b'\\' => "\\\\".to_owned(),
+        b'\n' => "\\n".to_owned(),
+        b'\r' => "\\r".to_owned(),
+        b'\t' => "\\t".to_owned(),
+        0 => "\\0".to_owned(),
+        0x20..=0x7E => char::from(byte).to_string(),
+        other => format!("\\x{other:02X}"),
+    }
 }
 
 /// Escapes one character so the lexer reads the same scalar back.

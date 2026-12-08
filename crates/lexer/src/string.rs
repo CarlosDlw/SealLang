@@ -198,6 +198,244 @@ impl Scanner<'_> {
         }
     }
 
+    /// Scans a byte literal, written `b'x'`.
+    ///
+    /// A byte literal carries exactly one byte. Escapes produce bytes directly,
+    /// so `\xNN` accepts the full byte range; a raw source character must be
+    /// ASCII, and a Unicode escape is rejected because it would require encoding
+    /// a code point rather than naming one byte.
+    pub(crate) fn byte_character(&mut self) -> TokenKind {
+        let start = self.cursor.position();
+        self.cursor.bump_byte(); // `b`
+        self.cursor.bump_byte(); // `'`
+        let mut value = 0u8;
+        let has_value;
+        let mut had_error = false;
+
+        match self.cursor.first() {
+            None | Some('\n') | Some('\r') => {
+                let span = self.span(start, self.cursor.position());
+                self.error(codes::E0010, span, "byte literal is not terminated")
+                    .secondary(self.span(start, start + 1), "this literal starts here")
+                    .help("add a closing `'`")
+                    .emit();
+                return TokenKind::Error;
+            }
+            Some('\'') => {
+                self.cursor.bump_byte();
+                let span = self.span(start, self.cursor.position());
+                self.error(codes::E0010, span, "byte literal is empty")
+                    .help("write `b' '` for a space byte, or `b'\\0'` for zero")
+                    .emit();
+                return TokenKind::Error;
+            }
+            Some('\\') => {
+                has_value = self.byte_escape(start, &mut value, &mut had_error);
+            }
+            Some(character) => {
+                if !character.is_ascii() {
+                    let span = self.span(
+                        self.cursor.position(),
+                        self.cursor.position() + character.len_utf8(),
+                    );
+                    self.error(
+                        codes::E0010,
+                        span,
+                        "a byte literal cannot contain a non-ASCII character",
+                    )
+                    .help("write the UTF-8 byte with `\\xNN`, or use a character literal")
+                    .emit();
+                    had_error = true;
+                } else if character.is_control() && character != '\t' {
+                    let span = self.span(
+                        self.cursor.position(),
+                        self.cursor.position() + character.len_utf8(),
+                    );
+                    self.error(
+                        codes::E0013,
+                        span,
+                        "a raw control character is not allowed in a byte literal",
+                    )
+                    .help(format!("write it as `\\x{:02X}`", character as u8))
+                    .emit();
+                    had_error = true;
+                }
+                value = character as u8;
+                has_value = character.is_ascii();
+                self.cursor.bump_char();
+            }
+        }
+
+        if self.cursor.eat_byte(b'\'') {
+            // Closed correctly.
+        } else if matches!(self.cursor.first(), None | Some('\n') | Some('\r')) {
+            let span = self.span(start, self.cursor.position());
+            self.error(codes::E0010, span, "byte literal is not terminated")
+                .secondary(self.span(start, start + 1), "this literal starts here")
+                .help("add a closing `'` before the line break")
+                .emit();
+            had_error = true;
+        } else {
+            let span = self.span(start, self.cursor.position());
+            self.error(
+                codes::E0010,
+                span,
+                "byte literal must contain exactly one byte",
+            )
+            .secondary(span, "this literal is not a single byte")
+            .help("use a byte string for more than one byte, and check the closing `'`")
+            .emit();
+            had_error = true;
+            while let Some(character) = self.cursor.first() {
+                if character == '\'' {
+                    self.cursor.bump_byte();
+                    break;
+                }
+                if character == '\n' || character == '\r' {
+                    break;
+                }
+                self.cursor.bump_char();
+            }
+        }
+
+        if had_error || !has_value {
+            TokenKind::Error
+        } else {
+            TokenKind::Byte(value)
+        }
+    }
+
+    /// Scans the escape sequence of a byte literal into `value`.
+    ///
+    /// Returns whether a byte was produced. The full byte range is legal for
+    /// `\xNN`; Unicode escapes are reported and consumed so the rest of the
+    /// literal still lexes as one token.
+    fn byte_escape(&mut self, start: usize, value: &mut u8, had_error: &mut bool) -> bool {
+        let escape_start = self.cursor.position();
+        self.cursor.bump_byte(); // `\`
+        let Some(character) = self.cursor.first() else {
+            let span = self.span(escape_start, self.cursor.position());
+            self.error(codes::E0005, span, "escape sequence is incomplete")
+                .primary(span, "the file ends after this backslash")
+                .emit();
+            *had_error = true;
+            return false;
+        };
+
+        match character {
+            '0' => {
+                self.cursor.bump_byte();
+                *value = 0;
+                true
+            }
+            't' => {
+                self.cursor.bump_byte();
+                *value = b'\t';
+                true
+            }
+            'n' => {
+                self.cursor.bump_byte();
+                *value = b'\n';
+                true
+            }
+            'r' => {
+                self.cursor.bump_byte();
+                *value = b'\r';
+                true
+            }
+            '"' => {
+                self.cursor.bump_byte();
+                *value = b'"';
+                true
+            }
+            '\'' => {
+                self.cursor.bump_byte();
+                *value = b'\'';
+                true
+            }
+            '\\' => {
+                self.cursor.bump_byte();
+                *value = b'\\';
+                true
+            }
+            'x' => {
+                self.cursor.bump_byte();
+                let mut byte = 0u32;
+                let mut digits = 0;
+                while digits < 2 {
+                    let Some(next) = self.cursor.first_byte() else {
+                        break;
+                    };
+                    let Some(digit) = (next as char).to_digit(16) else {
+                        break;
+                    };
+                    byte = byte * 16 + digit;
+                    digits += 1;
+                    self.cursor.bump_byte();
+                }
+                let span = self.span(escape_start, self.cursor.position());
+                if digits != 2 {
+                    self.error(
+                        codes::E0005,
+                        span,
+                        "`\\x` escape needs exactly two hexadecimal digits",
+                    )
+                    .help("write `\\x41`, or `\\xFF` for a byte above 0x7F")
+                    .emit();
+                    *had_error = true;
+                    return false;
+                }
+                *value = byte as u8;
+                true
+            }
+            'u' => {
+                self.cursor.bump_byte();
+                let mut ignored = String::new();
+                self.unicode_escape(escape_start, &mut ignored, had_error);
+                let span = self.span(escape_start, self.cursor.position());
+                self.error(
+                    codes::E0005,
+                    span,
+                    "`\\u{...}` is not allowed in a byte literal",
+                )
+                .help("a byte is not a Unicode scalar; write `\\xNN` for one byte")
+                .emit();
+                *had_error = true;
+                false
+            }
+            '\n' | '\r' => {
+                self.cursor.bump_byte();
+                if character == '\r' {
+                    self.cursor.eat_byte(b'\n');
+                }
+                let span = self.span(start, self.cursor.position());
+                self.error(
+                    codes::E0005,
+                    span,
+                    "a line continuation is not allowed in a byte literal",
+                )
+                .help("write each byte with an escape instead")
+                .emit();
+                *had_error = true;
+                false
+            }
+            character => {
+                self.cursor.bump_char();
+                let span = self.span(escape_start, self.cursor.position());
+                self.error(
+                    codes::E0005,
+                    span,
+                    format!("unknown escape sequence `\\{}`", character.escape_debug()),
+                )
+                .secondary(span, "this escape is not recognized")
+                .help("valid byte escapes are `\\0 \\t \\n \\r \\\" \\' \\\\ \\xNN`")
+                .emit();
+                *had_error = true;
+                false
+            }
+        }
+    }
+
     fn escape(&mut self, cooked: &mut String, in_char: bool, had_error: &mut bool) {
         let start = self.cursor.position();
         self.cursor.bump_byte();

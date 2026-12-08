@@ -232,9 +232,10 @@ fn classify(
     let kind = match token.kind {
         TokenKind::Eof | TokenKind::Error => return None,
         TokenKind::Ident(_) => return contextual(tokens, index, text, range),
-        TokenKind::Int { .. } | TokenKind::Float { .. } | TokenKind::Char(_) => {
-            SemanticTokenKind::Number
-        }
+        TokenKind::Int { .. }
+        | TokenKind::Float { .. }
+        | TokenKind::Char(_)
+        | TokenKind::Byte(_) => SemanticTokenKind::Number,
         TokenKind::Str(_) | TokenKind::CStr(_) => SemanticTokenKind::String,
         TokenKind::True | TokenKind::False => SemanticTokenKind::Keyword,
         TokenKind::Static => {

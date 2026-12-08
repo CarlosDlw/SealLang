@@ -2151,6 +2151,7 @@ impl<'a> Parser<'a> {
             TokenKind::Str(_) => "a string literal".to_owned(),
             TokenKind::CStr(_) => "a C string literal".to_owned(),
             TokenKind::Char(_) => "a character literal".to_owned(),
+            TokenKind::Byte(_) => "a byte literal".to_owned(),
             TokenKind::Eof => "end of file".to_owned(),
             TokenKind::Error => "a malformed token".to_owned(),
             other => match other.spelling() {
@@ -2197,6 +2198,7 @@ pub(crate) fn can_start_expr(kind: TokenKind) -> bool {
             | TokenKind::Str(_)
             | TokenKind::CStr(_)
             | TokenKind::Char(_)
+            | TokenKind::Byte(_)
             | TokenKind::True
             | TokenKind::False
             | TokenKind::Minus
