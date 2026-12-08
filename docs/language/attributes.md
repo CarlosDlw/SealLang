@@ -777,12 +777,13 @@ something and still expand calls `emit` on the diagnostic and returns `Ok`, so a
 lint-shaped macro can report several findings in one call. A failed expansion
 produces nothing and does not stop a later one.
 
-Current stage: the grammar, the targets, the argument contract, the shape
-contract, namespace registration, and bang-form expansion in expression and
-item position are enforced. `Item` and `Items` expansions join the invoking
-module, participate in the fixed point, and carry their provenance back to the
-call. A definition is compiled when the package's declarations are collected and
-runs when one of its calls expands.
+The grammar, targets, argument contract, shape contract, and namespace
+registration are enforced for all three forms. Bang expansion runs in
+expression, statement, type, pattern, and item position; an `Item` or `Items`
+expansion joins the invoking module and takes part in the fixed point. An
+attribute expansion replaces its target and a derive appends after it, in
+written order. Every invocation carries its provenance back to the call, and
+the declared capabilities are checked where the macro runs.
 
 A definition is compiled as a unit: its own body plus the bodies of the
 functions, methods, and helpers it calls, from its own package and from its
@@ -790,9 +791,7 @@ dependencies. The pass lowers those bodies on demand, so a macro body may use
 the standard library's authoring surface — `Outcome::ok(Expansion::of(input.tokens()))` —
 and the local helpers of its package. A body that depends on an expansion of the
 definition it is part of closes a cycle, reported as `E2360` with both ends
-named; moving the helper out of the code the macro calls breaks it. Attribute
-and derive expansion, and the capability checks inside the body, belong to later
-slices of the macro pipeline.
+named; moving the helper out of the code the macro calls breaks it.
 
 ### 8.3. `quote!`
 
