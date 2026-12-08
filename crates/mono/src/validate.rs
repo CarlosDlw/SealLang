@@ -734,6 +734,9 @@ fn check_rvalue(
             Ok(())
         }
         Rvalue::Len { slice } => check_operand(hir, instance, slice),
+        Rvalue::CallerLocation { result_ty, .. } | Rvalue::ModulePath { result_ty, .. } => {
+            check_type(tcx, instance, *result_ty)
+        }
         Rvalue::TypeInfo {
             ty, arg, result_ty, ..
         } => {
@@ -1052,6 +1055,7 @@ fn check_rvalue_globals(
         }
         Rvalue::Discriminant(place) => check_place_global(program, constants, place),
         Rvalue::Len { slice } => check_operand_global(program, constants, slice),
+        Rvalue::CallerLocation { .. } | Rvalue::ModulePath { .. } => Ok(()),
         Rvalue::TypeInfo { arg, .. } => {
             if let Some(arg) = arg {
                 check_operand_global(program, constants, arg)?;

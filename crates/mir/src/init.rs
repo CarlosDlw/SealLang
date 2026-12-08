@@ -182,6 +182,7 @@ fn transfer(context: &Context<'_>, statement: &Statement, state: &mut InitPaths<
         }
         Rvalue::Repeat { value, .. } => move_operand(value, state),
         Rvalue::Len { slice } => move_operand(slice, state),
+        Rvalue::CallerLocation { .. } | Rvalue::ModulePath { .. } => {}
         Rvalue::TypeInfo { arg, .. } => {
             if let Some(arg) = arg {
                 move_operand(arg, state);

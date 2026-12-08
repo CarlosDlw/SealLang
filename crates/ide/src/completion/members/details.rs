@@ -155,6 +155,7 @@ pub(crate) fn intrinsic_parameter(
         ParamKind::U32 => "u32".to_owned(),
         ParamKind::Isize => "isize".to_owned(),
         ParamKind::Pointer => format!("*raw {receiver}"),
+        ParamKind::FloatBits => float_bits_type(receiver),
         ParamKind::Bool => "bool".to_owned(),
     }
 }
@@ -175,6 +176,16 @@ pub(crate) fn intrinsic_return(kind: ReturnKind, receiver: &str) -> String {
         ReturnKind::StrReference => "*str".to_owned(),
         ReturnKind::SliceReference => format!("*[{}]", element_type(receiver)),
         ReturnKind::Char => "char".to_owned(),
+        ReturnKind::FloatBits => float_bits_type(receiver),
+    }
+}
+
+/// Returns the unsigned integer type matching a rendered float receiver.
+fn float_bits_type(receiver: &str) -> String {
+    match receiver.trim() {
+        "f32" => "u32".to_owned(),
+        "f64" => "u64".to_owned(),
+        _ => "u32".to_owned(),
     }
 }
 

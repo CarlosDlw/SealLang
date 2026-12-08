@@ -14,7 +14,7 @@ use seal_methods::{
 };
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{RefKind, TyId, TyKind};
+use seal_ty::{FloatTy, RefKind, TyId, TyKind, UintTy};
 
 use super::Checker;
 use super::PlaceMode;
@@ -1808,7 +1808,17 @@ impl Checker<'_> {
                     _ => resolution.receiver_ty,
                 }
             }
+            ParamKind::FloatBits => self.float_bits_ty(resolution.element_ty),
             ParamKind::Bool => self.bool_ty(),
+        }
+    }
+
+    /// Returns the unsigned integer with the same width as a float receiver.
+    fn float_bits_ty(&self, ty: TyId) -> TyId {
+        match self.hir.ty_ctxt().kind(ty) {
+            TyKind::Float(FloatTy::F32) => self.u32_ty(),
+            TyKind::Float(FloatTy::F64) => self.hir.ty_ctxt().uint_ty(UintTy::U64),
+            _ => self.error_ty(),
         }
     }
 
@@ -1833,6 +1843,7 @@ impl Checker<'_> {
                 self.ref_ty(RefKind::Shared, slice)
             }
             ReturnKind::Char => self.char_ty(),
+            ReturnKind::FloatBits => self.float_bits_ty(resolution.element_ty),
         }
     }
 

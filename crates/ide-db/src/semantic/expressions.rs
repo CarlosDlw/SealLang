@@ -302,7 +302,9 @@ fn category_of(kind: &ExprKind) -> Option<ExpressionCategory> {
         ExprKind::AssertEq { .. } => ExpressionCategory::AssertEq,
         ExprKind::Panic { .. } => ExpressionCategory::Panic,
         ExprKind::Exit { .. } => ExpressionCategory::Exit,
-        ExprKind::TypeName { .. } => ExpressionCategory::TypeName,
+        ExprKind::TypeName { .. }
+        | ExprKind::CallerLocation { .. }
+        | ExprKind::ModulePath { .. } => ExpressionCategory::TypeName,
         ExprKind::TypeOf { .. } => ExpressionCategory::TypeOf,
         ExprKind::SizeOf { .. } => ExpressionCategory::SizeOf,
         ExprKind::AlignOf { .. } => ExpressionCategory::AlignOf,

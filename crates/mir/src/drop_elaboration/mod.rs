@@ -575,6 +575,7 @@ fn moved_places(rvalue: &Rvalue) -> Vec<&Place> {
         }
         Rvalue::Repeat { value, .. } => add_move(value, &mut places),
         Rvalue::Len { slice } => add_move(slice, &mut places),
+        Rvalue::CallerLocation { .. } | Rvalue::ModulePath { .. } => {}
         Rvalue::TypeInfo { arg, .. } => {
             if let Some(arg) = arg {
                 add_move(arg, &mut places);

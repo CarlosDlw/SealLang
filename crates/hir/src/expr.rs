@@ -323,6 +323,32 @@ pub enum ExprKind {
         /// The `i32` process status.
         code: HirExprId,
     },
+    /// The compiler-backed `core::source::location()` query.
+    ///
+    /// The position is resolved while lowering, so a call inside a macro records
+    /// the invocation's file, line, and column instead of the macro definition.
+    /// A direct call has `location_ty` set to the declared return type of the
+    /// public wrapper, so it produces `core::source::Location` without running
+    /// the wrapper body. The private `__location` helper used by that body has
+    /// no declared type and produces the tuple `(*str, u32, u32)`.
+    CallerLocation {
+        /// The displayed source file path.
+        file: String,
+        /// The one-based line number.
+        line: u32,
+        /// The one-based column number.
+        column: u32,
+        /// The declared type of a direct public call, when one was resolved.
+        location_ty: Option<TyId>,
+    },
+    /// The compiler-backed `core::source::module_path()` query.
+    ///
+    /// The path is resolved while lowering, so a call inside a macro records
+    /// the invocation's module instead of the macro definition.
+    ModulePath {
+        /// The package and module path, joined with `::`.
+        path: String,
+    },
     /// The built-in `type_name::<T>()`.
     TypeName {
         /// The type whose displayed name is produced.

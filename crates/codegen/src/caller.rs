@@ -50,23 +50,12 @@ pub(crate) fn parameter_types<'ctx>(
     ])
 }
 
-/// Returns the position of `span` as a file name and zero-based line and column.
+/// Returns the position of `span` as a file name and one-based line and column.
 ///
 /// A span that does not belong to a loaded source file reports `<unknown>` and
 /// zero, which is what the runtime prints for a missing location.
 pub(crate) fn source_position(source_map: &SourceMap, span: Span) -> (String, u32, u32) {
-    let Some(file_id) = source_map.file_of(span) else {
-        return ("<unknown>".to_owned(), 0, 0);
-    };
-    let file = source_map
-        .display_name(file_id)
-        .unwrap_or_else(|| "<unknown>".to_owned());
-    let position = source_map
-        .file(file_id)
-        .and_then(|source| source.line_col(span.lo()).ok())
-        .map(|position| (position.line, position.column))
-        .unwrap_or((0, 0));
-    (file, position.0, position.1)
+    source_map.source_position(span)
 }
 
 impl<'ctx> Location<'ctx> {

@@ -68,6 +68,13 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 ty,
             } => self.str_view(*kind, base, start.as_ref(), end.as_ref(), *ty),
             Rvalue::Len { slice } => self.slice_len(slice),
+            Rvalue::CallerLocation {
+                file,
+                line,
+                column,
+                result_ty,
+            } => self.caller_location(file, *line, *column, *result_ty),
+            Rvalue::ModulePath { path, result_ty } => self.module_path(path, *result_ty),
             Rvalue::TypeInfo {
                 query,
                 ty,

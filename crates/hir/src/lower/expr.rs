@@ -1,6 +1,6 @@
 //! Expression lowering.
 
-use seal_ast::{ExprId as AstExprId, ExprKind as AstExprKind, PrimitiveType};
+use seal_ast::{ExprId as AstExprId, ExprKind as AstExprKind, Literal, PrimitiveType};
 use seal_def::{DefId, ModuleId};
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
@@ -422,12 +422,20 @@ impl Lowering<'_> {
                     self.lower_drop_in_place_call(&args, span)
                 } else if self.is_private_forget_builtin(callee) {
                     self.lower_forget_call("__forget", &args, span)
+                } else if self.is_private_location_builtin(callee) {
+                    self.lower_caller_location_call("__location", &args, span, None)
+                } else if self.is_private_module_path_builtin(callee) {
+                    self.lower_module_path_call("__module_path", &args, span)
                 } else if let Some(kind) = self.lower_control_builtin(callee, &args, span) {
+                    kind
+                } else if let Some(kind) = self.lower_float_from_bits_call(callee, &args) {
                     kind
                 } else {
                     let callee = self.lower_expr(callee);
                     if self.is_core_mem_forget_callee(callee) {
                         self.lower_forget_call("mem::forget", &args, span)
+                    } else if let Some(kind) = self.lower_core_source_callee(callee, &args, span) {
+                        kind
                     } else {
                         ExprKind::Call {
                             callee,
@@ -2614,6 +2622,199 @@ impl Lowering<'_> {
             return false;
         };
         self.hir.builtin_function(function, self.interner) == Some(BuiltinFunction::Forget)
+    }
+
+    /// Returns `true` when `callee` is the core-private `__location` builtin.
+    ///
+    /// The name exists only while lowering the `core` package. The public
+    /// `core::source::location` wrapper calls it, and no user package can reach
+    /// it: outside `core` the name is an ordinary unresolved function name.
+    fn is_private_location_builtin(&self, callee: AstExprId) -> bool {
+        self.is_private_core_name(callee, "__location")
+    }
+
+    /// Returns `true` when `callee` is the core-private `__module_path` builtin.
+    fn is_private_module_path_builtin(&self, callee: AstExprId) -> bool {
+        self.is_private_core_name(callee, "__module_path")
+    }
+
+    /// Returns whether `callee` is a bare call to `name` inside the `core`
+    /// package, where the name is not a declared or bound value.
+    fn is_private_core_name(&self, callee: AstExprId, name: &str) -> bool {
+        let AstExprKind::Path {
+            name: callee_name,
+            args: None,
+            ..
+        } = self.ast.expr(callee).kind
+        else {
+            return false;
+        };
+        self.is_core_package()
+            && self.interner.resolve(callee_name) == name
+            && !self.value_exists(callee_name)
+            && self.scopes.lookup(callee_name).is_none()
+    }
+
+    /// Lowers `f32::from_bits(bits)` and `f64::from_bits(bits)`.
+    ///
+    /// The width comes from the type qualifier, while the method checker, MIR,
+    /// code generation, constant evaluation, and the VM share one method
+    /// implementation. The receiver only selects the width, so a typed zero
+    /// stands in for it and is never observed.
+    fn lower_float_from_bits_call(
+        &mut self,
+        callee: AstExprId,
+        args: &[AstExprId],
+    ) -> Option<ExprKind> {
+        let AstExprKind::PathQualified {
+            type_name,
+            type_span,
+            type_args: None,
+            name,
+            name_span,
+            ..
+        } = self.ast.expr(callee).kind
+        else {
+            return None;
+        };
+        let primitive = PrimitiveType::from_name(self.interner.resolve(type_name))?;
+        if !matches!(primitive, PrimitiveType::F32 | PrimitiveType::F64)
+            || self.interner.resolve(name) != "from_bits"
+        {
+            return None;
+        }
+        let suffix = self.interner.intern(primitive.as_str());
+        let receiver = self.push_expr(Expr {
+            kind: ExprKind::Lit(Literal::Float {
+                value: 0.0,
+                suffix: Some(suffix),
+            }),
+            span: type_span,
+        });
+        Some(ExprKind::MethodCall {
+            receiver,
+            name,
+            name_span,
+            generic_args: None,
+            args: args.iter().map(|arg| self.lower_expr(*arg)).collect(),
+        })
+    }
+
+    /// Lowers a direct call to a canonical `core::source` function.
+    ///
+    /// The callee is already lowered and its path is canonical, so explicit
+    /// type arguments are rejected here instead of reaching a wrapper body that
+    /// cannot use them. A call without type arguments is replaced by the
+    /// invocation's resolved position or module path.
+    fn lower_core_source_callee(
+        &mut self,
+        callee: HirExprId,
+        args: &[AstExprId],
+        span: Span,
+    ) -> Option<ExprKind> {
+        let ExprKind::Path {
+            res: Res::Function(function),
+            args: type_args,
+            function_args,
+        } = self.expr(callee).kind
+        else {
+            return None;
+        };
+        let builtin = self.hir.builtin_function(function, self.interner)?;
+        let name = match builtin {
+            BuiltinFunction::Location => "location",
+            BuiltinFunction::ModulePath => "module_path",
+            BuiltinFunction::Forget => return None,
+        };
+        if type_args.is_some() || function_args.is_some() {
+            self.error(
+                codes::E2053,
+                span,
+                format!("`{name}` is not generic, but type arguments were supplied"),
+            )
+            .help("remove the type argument list")
+            .emit();
+            for arg in args {
+                self.lower_expr(*arg);
+            }
+            return Some(ExprKind::Error);
+        }
+        Some(match builtin {
+            BuiltinFunction::Location => {
+                let location_ty = self
+                    .hir
+                    .declared_signature(function)
+                    .and_then(|signature| signature.ret);
+                self.lower_caller_location_call(name, args, span, location_ty)
+            }
+            BuiltinFunction::ModulePath => self.lower_module_path_call(name, args, span),
+            BuiltinFunction::Forget => unreachable!("forget was handled above"),
+        })
+    }
+
+    /// Lowers a nullary source-location builtin and records the invocation.
+    fn lower_caller_location_call(
+        &mut self,
+        name: &str,
+        args: &[AstExprId],
+        span: Span,
+        location_ty: Option<seal_ty::TyId>,
+    ) -> ExprKind {
+        if !self.reject_source_arguments(name, args, span) {
+            return ExprKind::Error;
+        }
+        let (file, line, column) = self.dcx.source_position(span);
+        ExprKind::CallerLocation {
+            file,
+            line,
+            column,
+            location_ty,
+        }
+    }
+
+    /// Lowers a nullary module-path builtin and records the invocation.
+    fn lower_module_path_call(&mut self, name: &str, args: &[AstExprId], span: Span) -> ExprKind {
+        if !self.reject_source_arguments(name, args, span) {
+            return ExprKind::Error;
+        }
+        ExprKind::ModulePath {
+            path: self.current_module_path(),
+        }
+    }
+
+    /// Reports value arguments supplied to a nullary source builtin.
+    fn reject_source_arguments(&mut self, name: &str, args: &[AstExprId], span: Span) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        self.error(
+            codes::E3008,
+            span,
+            format!(
+                "`{name}` takes no arguments, but {} were supplied",
+                args.len()
+            ),
+        )
+        .help("call it without arguments")
+        .emit();
+        for arg in args {
+            self.lower_expr(*arg);
+        }
+        false
+    }
+
+    /// Returns the invocation's canonical package and module path.
+    fn current_module_path(&self) -> String {
+        let package = self
+            .interner
+            .resolve(self.hir.package(self.current_package).name);
+        let module = self.hir.module(self.current_module);
+        if module.path.is_root() {
+            package.to_owned()
+        } else {
+            let path = module.path.display(self.interner);
+            format!("{package}::{path}")
+        }
     }
 
     /// Returns whether the current file belongs to the `core` package.

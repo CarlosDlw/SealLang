@@ -257,6 +257,8 @@ impl Checker<'_> {
             ExprKind::AssertEq { lhs, rhs, .. } => self.check_equality_assert(lhs, rhs, span, flow),
             ExprKind::Panic { message } => self.check_panic(message, flow),
             ExprKind::Exit { code } => self.check_exit(code, flow),
+            ExprKind::CallerLocation { location_ty, .. } => self.check_caller_location(location_ty),
+            ExprKind::ModulePath { .. } => self.check_module_path(),
             ExprKind::TypeName { .. } => self.check_type_name(),
             ExprKind::TypeOf { operand } => self.check_type_of(operand, flow),
             ExprKind::SizeOf { ty } => self.check_type_layout(ty, span, "a size query"),

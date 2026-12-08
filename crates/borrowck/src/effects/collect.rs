@@ -187,6 +187,7 @@ pub(super) fn collect_rvalue(
             }
         }
         Rvalue::Len { slice } => collect_operand(hir, slice, direct),
+        Rvalue::CallerLocation { .. } | Rvalue::ModulePath { .. } => {}
         Rvalue::TypeInfo { arg, .. } => {
             if let Some(arg) = arg {
                 collect_operand(hir, arg, direct);

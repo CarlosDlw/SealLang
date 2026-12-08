@@ -2,10 +2,12 @@
 
 Status: implemented in the current language version.
 
-Seal provides twelve built-in expressions beyond `len`, `drop`, and `assert`:
+Seal provides fourteen built-in expressions beyond `len`, `drop`, and `assert`:
 
 | Built-in | Result | Availability |
 |----------|--------|--------------|
+| `location()` | `core::source::Location` | every build |
+| `module_path()` | `*str` | every build |
 | `panic(message)` | `!` | every build |
 | `exit(code)` | `!` | every build |
 | `assert_eq(left, right[, message])` | `()` | `cfg(test)` and `cfg(bench)` |
@@ -320,3 +322,47 @@ func layout_is_stable() {
 `panic` and `exit` cannot complete constant evaluation. A compile-time path that
 reaches either reports `E4027`, because a constant must produce a value without
 ending the compiler process.
+
+## 5. Source position and module path
+
+The source queries report where a call was written. Both are compiler-backed
+functions in `core::source`:
+
+```seal
+use core::source::location;
+use core::source::module_path;
+
+func report() {
+  let here = location();
+  let package = module_path();
+  let _ = here;
+  let _ = package;
+}
+```
+
+`location()` returns `core::source::Location`:
+
+```seal
+public struct Location {
+  public file: *str,
+  public line: u32,
+  public column: u32,
+}
+```
+
+`file` is the displayed path of the source file, `line` and `column` are
+one-based, and the column points at the call expression. The values are
+resolved by the compiler, so no file or line table is read at run time.
+
+`module_path()` returns the invocation's package name followed by its module
+path, joined with `::`. An item in the package root reports the package name
+alone, as in `my_app`; an item in module `db` reports `my_app::db`.
+
+Inside a macro expansion both queries report the invocation, not the macro
+definition. A call generated from the caller's tokens keeps the caller's
+module and position, which is what makes a macro-based log or panic name the
+user's call site.
+
+Both functions are shadowable by a user item, like the other built-ins. They
+take no arguments and are not generic, so a value argument is `E3008` and an
+explicit type argument is `E2053`.

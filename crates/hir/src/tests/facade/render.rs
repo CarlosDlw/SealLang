@@ -311,6 +311,10 @@ impl<'a> Rendering<'a> {
             ),
             ExprKind::Panic { message } => format!("Panic({})", self.expr(body, *message)),
             ExprKind::Exit { code } => format!("Exit({})", self.expr(body, *code)),
+            ExprKind::CallerLocation {
+                file, line, column, ..
+            } => format!("CallerLocation({file:?}, {line}, {column})"),
+            ExprKind::ModulePath { path } => format!("ModulePath({path:?})"),
             ExprKind::TypeName { ty } => format!("TypeName({})", self.ty(*ty)),
             ExprKind::TypeOf { operand } => format!("TypeOf({})", self.expr(body, *operand)),
             ExprKind::SizeOf { ty } => format!("SizeOf({})", self.ty(*ty)),

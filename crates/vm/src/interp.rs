@@ -1465,6 +1465,59 @@ impl<'a> Machine<'a> {
                 }
             }
             Rvalue::Len { slice } => self.len(slice, span),
+            Rvalue::CallerLocation {
+                file,
+                line,
+                column,
+                result_ty,
+            } => {
+                let file_ty = self.tcx.raw_ptr_ty(self.tcx.str_ty());
+                let line_ty = self.tcx.uint_ty(UintTy::U32);
+                let file = self.interner.intern(file);
+                let values = vec![
+                    ConstValue::Str {
+                        value: file,
+                        ty: file_ty,
+                    },
+                    ConstValue::Int {
+                        bits: u128::from(*line),
+                        ty: line_ty,
+                    },
+                    ConstValue::Int {
+                        bits: u128::from(*column),
+                        ty: line_ty,
+                    },
+                ];
+                match self.kind(*result_ty) {
+                    TyKind::Tuple(_) => Ok(ConstValue::Tuple(values)),
+                    TyKind::Adt { adt, args } => {
+                        let fields = self
+                            .tcx
+                            .adt(adt)
+                            .fields
+                            .iter()
+                            .map(|field| field.def)
+                            .zip(values)
+                            .collect();
+                        Ok(ConstValue::Struct {
+                            adt: self.tcx.adt(adt).def,
+                            args,
+                            fields,
+                        })
+                    }
+                    _ => Err(self.fault(
+                        FaultKind::ValueShape {
+                            operation: "caller location",
+                            found: "a value that is not an aggregate",
+                        },
+                        span,
+                    )),
+                }
+            }
+            Rvalue::ModulePath { path, result_ty } => Ok(ConstValue::Str {
+                value: self.interner.intern(path),
+                ty: *result_ty,
+            }),
             Rvalue::SliceRef {
                 base,
                 start,

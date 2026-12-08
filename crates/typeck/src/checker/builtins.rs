@@ -51,6 +51,25 @@ impl Checker<'_> {
         self.str_ref_ty()
     }
 
+    /// Types a caller location query.
+    ///
+    /// A direct call to `core::source::location` carries the wrapper's declared
+    /// return type, so it produces `core::source::Location` with no wrapper call.
+    /// The private `__location` helper has no declaration and produces the tuple
+    /// `(*str, u32, u32)` its wrapper body destructures.
+    pub(super) fn check_caller_location(&self, location_ty: Option<TyId>) -> TyId {
+        if let Some(ty) = location_ty {
+            return ty;
+        }
+        let elements = [self.str_ref_ty(), self.u32_ty(), self.u32_ty()];
+        self.hir.ty_ctxt().tuple_ty(&elements)
+    }
+
+    /// Types `core::source::module_path()` as `*str`.
+    pub(super) fn check_module_path(&self) -> TyId {
+        self.str_ref_ty()
+    }
+
     /// Types `needs_drop::<T>()` as `bool`.
     ///
     /// The answer depends on the concrete instantiation, so type checking does

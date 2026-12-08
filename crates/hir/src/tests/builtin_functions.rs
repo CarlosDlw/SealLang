@@ -1,6 +1,6 @@
 //! The compiler-backed standard-library function classifier.
 
-use super::support::{Fixture, PackageSpec, expr_statement, function, lower_clean};
+use super::support::{Fixture, PackageSpec, expr_statement, function, lower_clean, tail};
 use crate::{BuiltinFunction, ExprKind, Hir, StmtKind};
 use seal_def::DefId;
 
@@ -46,6 +46,26 @@ fn app_with_core(main: &'static str) -> Fixture {
     ])
 }
 
+fn app_with_core_source(files: &'static [(&'static str, &'static str)]) -> Fixture {
+    Fixture::from_packages(&[
+        PackageSpec {
+            name: "core",
+            files: &[(
+                "source.sl",
+                "module source;\npublic func module_path() -> *str { __module_path() }",
+            )],
+            exposed: &["source"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files,
+            exposed: &[],
+            dependencies: &[("core", 0)],
+        },
+    ])
+}
+
 fn app_with_core_ptr(main: &'static str) -> Fixture {
     let files: &'static [(&'static str, &'static str)] = Box::leak(Box::new([("main.sl", main)]));
     Fixture::from_packages(&[
@@ -65,6 +85,37 @@ fn app_with_core_ptr(main: &'static str) -> Fixture {
             dependencies: &[("core", 0)],
         },
     ])
+}
+
+#[test]
+fn module_path_names_the_package_and_the_invocation_module() {
+    let fixture = app_with_core_source(&[
+        (
+            "main.sl",
+            "use core::source::module_path;\n\
+             func main() -> *str { module_path() }",
+        ),
+        (
+            "probe.sl",
+            "module inner;\n\
+             use core::source::module_path;\n\
+             internal func probe() -> *str { module_path() }",
+        ),
+    ]);
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+
+    let (_, body) = function(&fixture, &hir, "main");
+    match body.expr(tail(body)).kind.clone() {
+        ExprKind::ModulePath { path } => assert_eq!(path, "app"),
+        other => panic!("expected a module path, got {other:?}"),
+    }
+
+    let (_, body) = function(&fixture, &hir, "probe");
+    match body.expr(tail(body)).kind.clone() {
+        ExprKind::ModulePath { path } => assert_eq!(path, "app::inner"),
+        other => panic!("expected a module path, got {other:?}"),
+    }
 }
 
 #[test]

@@ -234,6 +234,26 @@ impl SourceMap {
         Some((span.file(), start, end))
     }
 
+    /// Returns the displayed file path and the one-based line and column that
+    /// start `span`.
+    ///
+    /// A span outside every registered file reports `<unknown>` and zero, which
+    /// is the same fallback the runtime uses for a missing caller position.
+    pub fn source_position(&self, span: Span) -> (String, u32, u32) {
+        let Some(file_id) = self.file_of(span) else {
+            return ("<unknown>".to_owned(), 0, 0);
+        };
+        let file = self
+            .display_name(file_id)
+            .unwrap_or_else(|| "<unknown>".to_owned());
+        let position = self
+            .file(file_id)
+            .and_then(|source| source.line_col(span.lo()).ok())
+            .map(|position| (position.line, position.column))
+            .unwrap_or((0, 0));
+        (file, position.0, position.1)
+    }
+
     /// Applies the configured path remapping to an arbitrary path.
     ///
     /// Used for diagnostics about files that were never registered (for example

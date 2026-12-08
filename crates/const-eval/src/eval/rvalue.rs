@@ -232,6 +232,56 @@ impl<'a> Interpreter<'a> {
                     ty: destination,
                 })
             }
+            Rvalue::CallerLocation {
+                file,
+                line,
+                column,
+                result_ty,
+            } => {
+                let file_ty = self.tcx.raw_ptr_ty(self.tcx.str_ty());
+                let line_ty = self.tcx.uint_ty(seal_ty::UintTy::U32);
+                let file = self.interner.intern(file);
+                let values = vec![
+                    ConstValue::Str {
+                        value: file,
+                        ty: file_ty,
+                    },
+                    ConstValue::Int {
+                        bits: u128::from(*line),
+                        ty: line_ty,
+                    },
+                    ConstValue::Int {
+                        bits: u128::from(*column),
+                        ty: line_ty,
+                    },
+                ];
+                match self.tcx.kind(*result_ty) {
+                    TyKind::Tuple(_) => Ok(ConstValue::Tuple(values)),
+                    TyKind::Adt { adt, args } => {
+                        let fields = self
+                            .tcx
+                            .adt(adt)
+                            .fields
+                            .iter()
+                            .map(|field| field.def)
+                            .zip(values)
+                            .collect();
+                        Ok(ConstValue::Struct {
+                            adt: self.tcx.adt(adt).def,
+                            args,
+                            fields,
+                        })
+                    }
+                    _ => self.internal("a caller location has an unsupported type", span),
+                }
+            }
+            Rvalue::ModulePath { path, result_ty } => {
+                let path = self.interner.intern(path);
+                Ok(ConstValue::Str {
+                    value: path,
+                    ty: *result_ty,
+                })
+            }
             Rvalue::TypeInfo {
                 query,
                 ty,

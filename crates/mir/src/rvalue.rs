@@ -508,6 +508,30 @@ pub enum Rvalue {
         /// The fat pointer whose length is read.
         slice: Operand,
     },
+    /// Produces the invocation position of `core::source::location()`.
+    ///
+    /// The file name is a private string global and the line and column are
+    /// `u32` constants. The result is the tuple `(*str, u32, u32)` that the
+    /// public wrapper turns into `core::source::Location`.
+    CallerLocation {
+        /// The displayed source file path.
+        file: String,
+        /// The one-based line number.
+        line: u32,
+        /// The one-based column number.
+        column: u32,
+        /// The tuple type of the produced value.
+        result_ty: TyId,
+    },
+    /// Produces the invocation module path of `core::source::module_path()`.
+    ///
+    /// The path becomes a private string global and the result is a `*str`.
+    ModulePath {
+        /// The package and module path, joined with `::`.
+        path: String,
+        /// The `*str` type of the produced value.
+        result_ty: TyId,
+    },
     /// Produces a compile-time or metadata-backed property of `ty`.
     ///
     /// Monomorphization substitutes `ty`, so a query written with a type

@@ -320,6 +320,25 @@ impl Machine<'_> {
             ty,
         };
         Ok(match intrinsic {
+            IntrinsicOp::FloatToBits => ConstValue::Int {
+                bits: u128::from(bits),
+                ty: if width == 32 {
+                    self.tcx.uint_ty(UintTy::U32)
+                } else {
+                    self.tcx.uint_ty(UintTy::U64)
+                },
+            },
+            IntrinsicOp::FloatFromBits => {
+                let raw = self.int_argument(&args[0], span)? as u64;
+                ConstValue::Float {
+                    bits: if width == 32 {
+                        raw & u64::from(u32::MAX)
+                    } else {
+                        raw
+                    },
+                    ty,
+                }
+            }
             IntrinsicOp::FloatAbs => encode(value.abs()),
             IntrinsicOp::FloatSqrt => encode(value.sqrt()),
             IntrinsicOp::FloatFloor => encode(value.floor()),

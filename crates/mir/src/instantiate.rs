@@ -121,6 +121,9 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
             }
             *ret_ty = tcx.specialize(*ret_ty, substs);
         }
+        Rvalue::CallerLocation { result_ty, .. } | Rvalue::ModulePath { result_ty, .. } => {
+            *result_ty = tcx.specialize(*result_ty, substs);
+        }
         Rvalue::Ref { .. } | Rvalue::Discriminant(_) => {}
         Rvalue::OwnedView { source, ty, .. } | Rvalue::RawView { source, ty, .. } => {
             substitute_operand(tcx, substs, source);

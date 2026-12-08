@@ -1130,6 +1130,8 @@ impl Reachability<'_> {
             | ExprKind::SizeOfVal { operand }
             | ExprKind::AlignOfVal { operand } => self.check_expr(operand),
             ExprKind::TypeName { .. }
+            | ExprKind::CallerLocation { .. }
+            | ExprKind::ModulePath { .. }
             | ExprKind::SizeOf { .. }
             | ExprKind::AlignOf { .. }
             | ExprKind::NeedsDrop { .. }

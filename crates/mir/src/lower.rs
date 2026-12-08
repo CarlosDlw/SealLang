@@ -1459,6 +1459,36 @@ impl<'a> BodyLowering<'a> {
                 let code = self.lower_operand(code);
                 self.terminate(TerminatorKind::Exit { code }, span);
             }
+            ExprKind::CallerLocation {
+                file, line, column, ..
+            } => {
+                if let Some(dest) = dest {
+                    let result_ty = self.expr_ty(expr);
+                    self.assign_rvalue(
+                        dest,
+                        Rvalue::CallerLocation {
+                            file: file.clone(),
+                            line,
+                            column,
+                            result_ty,
+                        },
+                        span,
+                    );
+                }
+            }
+            ExprKind::ModulePath { path } => {
+                if let Some(dest) = dest {
+                    let result_ty = self.expr_ty(expr);
+                    self.assign_rvalue(
+                        dest,
+                        Rvalue::ModulePath {
+                            path: path.clone(),
+                            result_ty,
+                        },
+                        span,
+                    );
+                }
+            }
             ExprKind::TypeName { ty } => {
                 if let Some(dest) = dest {
                     let result_ty = self.expr_ty(expr);

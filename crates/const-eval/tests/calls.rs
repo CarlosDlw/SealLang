@@ -284,6 +284,32 @@ fn float_intrinsics_follow_ieee_rules() {
 }
 
 #[test]
+fn float_bits_preserve_raw_patterns() {
+    let fixture = clean(
+        "const ONE32: u32 = 1.0f32.to_bits(); \
+         const NEG_ZERO32: u32 = f32::from_bits(0x80000000).to_bits(); \
+         const INFINITY32: u32 = f32::from_bits(0x7f800000).to_bits(); \
+         const NAN32: u32 = f32::from_bits(0x7fc00001).to_bits(); \
+         const ONE64: u64 = 1.0f64.to_bits(); \
+         const NEG_ZERO64: u64 = f64::from_bits(0x8000000000000000).to_bits(); \
+         const NAN64: u64 = f64::from_bits(0x7ff8000000000001).to_bits(); \
+         const ROUND_TRIP: f64 = f64::from_bits(2.5.to_bits());",
+    );
+    assert_eq!(int(&fixture, "ONE32"), 0x3f80_0000);
+    assert_eq!(int(&fixture, "NEG_ZERO32"), 0x8000_0000);
+    assert_eq!(int(&fixture, "INFINITY32"), 0x7f80_0000);
+    assert_eq!(int(&fixture, "NAN32"), 0x7fc0_0001);
+    assert_eq!(int(&fixture, "ONE64"), 0x3ff0_0000_0000_0000);
+    assert_eq!(int(&fixture, "NEG_ZERO64"), 0x8000_0000_0000_0000);
+    assert_eq!(int(&fixture, "NAN64"), 0x7ff8_0000_0000_0001);
+    let bits = match fixture.value("ROUND_TRIP") {
+        ConstValue::Float { bits, .. } => *bits,
+        other => panic!("`ROUND_TRIP` is not a float: {other:?}"),
+    };
+    assert_eq!(f64::from_bits(bits), 2.5);
+}
+
+#[test]
 fn boolean_and_character_intrinsics() {
     let fixture = clean(
         "const NOT: bool = true.not(); \

@@ -119,7 +119,9 @@ impl<'a> Interpreter<'a> {
             | IntrinsicOp::FloatRound
             | IntrinsicOp::FloatTrunc
             | IntrinsicOp::FloatFract
-            | IntrinsicOp::FloatPowi => {
+            | IntrinsicOp::FloatPowi
+            | IntrinsicOp::FloatToBits
+            | IntrinsicOp::FloatFromBits => {
                 self.float_intrinsic(intrinsic, value, args, result_ty, span)
             }
             IntrinsicOp::BoolNot | IntrinsicOp::BoolToI32 => {

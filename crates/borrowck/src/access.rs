@@ -92,6 +92,7 @@ pub(crate) fn rvalue_uses(rvalue: &Rvalue, uses: &mut LocalSet) {
             }
         }
         Rvalue::Len { slice } => operand_uses(slice, uses),
+        Rvalue::CallerLocation { .. } | Rvalue::ModulePath { .. } => {}
         Rvalue::TypeInfo { arg, .. } => {
             if let Some(arg) = arg {
                 operand_uses(arg, uses);

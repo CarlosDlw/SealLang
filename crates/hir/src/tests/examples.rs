@@ -261,6 +261,8 @@ fn collect_expr(
         | ExprKind::Closure { .. }
         | ExprKind::Capture { .. }
         | ExprKind::TypeName { .. }
+        | ExprKind::CallerLocation { .. }
+        | ExprKind::ModulePath { .. }
         | ExprKind::SizeOf { .. }
         | ExprKind::AlignOf { .. }
         | ExprKind::NeedsDrop { .. }

@@ -232,6 +232,34 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 let exponent = self.resize_int(exponent, self.i32_type()?)?;
                 self.call_intrinsic(function, &[value.into(), exponent.into()])
             }
+            IntrinsicOp::FloatToBits => {
+                let value = value.into_float_value();
+                let width = value.get_type().get_bit_width();
+                let destination = self.mapper.integer_type(width as u16)?;
+                self.build(
+                    self.builder
+                        .build_bit_cast(value, destination, "float bits"),
+                    "float bit cast",
+                )
+            }
+            IntrinsicOp::FloatFromBits => {
+                let bits = self.load_operand(&args[0])?.into_int_value();
+                let width = bits.get_type().get_bit_width();
+                let destination = match width {
+                    32 => self.context.f32_type(),
+                    64 => self.context.f64_type(),
+                    other => {
+                        return Err(CodegenError::internal(format!(
+                            "`from_bits` received a {other}-bit integer"
+                        )));
+                    }
+                };
+                self.build(
+                    self.builder
+                        .build_bit_cast(bits, destination, "float from bits"),
+                    "float bit cast",
+                )
+            }
             IntrinsicOp::FloatMin => {
                 let rhs = self.load_operand(&args[0])?.into_float_value();
                 self.float_min_max(value.into_float_value(), rhs, true)

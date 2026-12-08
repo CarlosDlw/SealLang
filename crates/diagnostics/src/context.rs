@@ -160,6 +160,14 @@ impl DiagCtxt {
         self.lock().first_error
     }
 
+    /// Returns the displayed file path and one-based position of `span`.
+    ///
+    /// Compiler-backed source queries use this so their file name follows the
+    /// same remapping as every diagnostic.
+    pub fn source_position(&self, span: Span) -> (String, u32, u32) {
+        self.lock().source_map.source_position(span)
+    }
+
     /// Returns the emitter I/O error, if writing a diagnostic failed.
     ///
     /// Callers must surface this (usually by exiting non-zero): a compiler that

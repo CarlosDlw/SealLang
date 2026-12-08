@@ -18,6 +18,24 @@ impl<'a> Interpreter<'a> {
             ));
         };
         let width = self.float_width(*ty, span)?;
+        if intrinsic == IntrinsicOp::FloatToBits {
+            return Ok(ConstValue::Int {
+                bits: u128::from(*bits),
+                ty: result_ty,
+            });
+        }
+        if intrinsic == IntrinsicOp::FloatFromBits {
+            let raw = self.int_argument(&args[0], span)? as u64;
+            let bits = if width == 32 {
+                raw & u64::from(u32::MAX)
+            } else {
+                raw
+            };
+            return Ok(ConstValue::Float {
+                bits,
+                ty: result_ty,
+            });
+        }
         let value = ops::float_value(*bits, width);
         let encode = |value: f64| ConstValue::Float {
             bits: ops::float_bits(value, width),

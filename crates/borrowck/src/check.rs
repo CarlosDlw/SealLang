@@ -337,6 +337,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
             unknown |= operand_unknown(slice, context);
             check_operand(statement, slice, context);
         }
+        Rvalue::CallerLocation { .. } | Rvalue::ModulePath { .. } => {}
         Rvalue::Tuple { elements, .. } => {
             for element in elements {
                 unknown |= operand_unknown(element, context);

@@ -122,6 +122,9 @@ pub enum ParamKind {
     /// A read-only raw pointer to the receiver's pointee, used by `offset_from`
     /// and `copy`.
     Pointer,
+    /// The unsigned integer with the receiver float's width, used by
+    /// `from_bits`.
+    FloatBits,
     /// `bool`.
     Bool,
 }
@@ -155,6 +158,8 @@ pub enum ReturnKind {
     SliceReference,
     /// A Unicode scalar value.
     Char,
+    /// The unsigned integer with the receiver float's width, used by `to_bits`.
+    FloatBits,
 }
 
 /// A compiler operation behind a method.
@@ -225,6 +230,10 @@ pub enum IntrinsicOp {
     FloatFract,
     /// Raise to an integer power.
     FloatPowi,
+    /// Reinterpret a float as its unsigned bit pattern.
+    FloatToBits,
+    /// Reinterpret an unsigned bit pattern as a float.
+    FloatFromBits,
     /// Boolean negation.
     BoolNot,
     /// Convert `false`/`true` to `0`/`1`.
@@ -771,6 +780,22 @@ pub const METHODS: &[MethodDef] = &[
         &[ParamKind::I32],
         ReturnKind::Same,
         IntrinsicOp::FloatPowi,
+    ),
+    method(
+        MethodOwner::Float,
+        "to_bits",
+        ReceiverMode::Value,
+        NONE,
+        ReturnKind::FloatBits,
+        IntrinsicOp::FloatToBits,
+    ),
+    method(
+        MethodOwner::Float,
+        "from_bits",
+        ReceiverMode::Value,
+        &[ParamKind::FloatBits],
+        ReturnKind::Same,
+        IntrinsicOp::FloatFromBits,
     ),
     method(
         MethodOwner::Bool,

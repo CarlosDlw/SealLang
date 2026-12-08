@@ -1710,6 +1710,14 @@ fn check_rvalue(
             Ok(())
         }
         Rvalue::Len { slice } => check_operand(body, block, slice, hir),
+        Rvalue::CallerLocation { result_ty, .. } | Rvalue::ModulePath { result_ty, .. } => {
+            if let Some(hir) = hir
+                && contains_infer(hir, *result_ty)
+            {
+                return Err(ValidationError::InferredRvalueType { block });
+            }
+            Ok(())
+        }
         Rvalue::TypeInfo {
             query,
             ty,

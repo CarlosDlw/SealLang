@@ -680,6 +680,7 @@ impl Collector<'_> {
             }
             Rvalue::Discriminant(place) => self.scan_place(place, span),
             Rvalue::Len { slice } => self.scan_operand(slice, span),
+            Rvalue::CallerLocation { .. } | Rvalue::ModulePath { .. } => {}
             Rvalue::TypeInfo { arg, .. } => {
                 if let Some(arg) = arg {
                     self.scan_operand(arg, span);

@@ -305,6 +305,8 @@ fn transfer(
         Rvalue::Len { .. }
         | Rvalue::Discriminant(_)
         | Rvalue::Cast { .. }
+        | Rvalue::CallerLocation { .. }
+        | Rvalue::ModulePath { .. }
         | Rvalue::TypeInfo { .. } => state.clear(place),
         Rvalue::Use(operand) => {
             let loans = match operand.place() {

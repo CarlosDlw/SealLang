@@ -15,6 +15,65 @@ use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
 
 impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
+    /// Produces the `(*str, u32, u32)` aggregate of an invocation position.
+    ///
+    /// A direct public call has `core::source::Location`, whose three fields have
+    /// exactly this shape; the private helper has the tuple itself. Both are LLVM
+    /// structs, so the field types come from the result type and the literal is
+    /// built without asking which one it is.
+    pub(crate) fn caller_location(
+        &self,
+        file: &str,
+        line: u32,
+        column: u32,
+        result_ty: TyId,
+    ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+        let BasicTypeEnum::StructType(location_ty) = self.mapper.basic(result_ty)? else {
+            return Err(CodegenError::internal(
+                "a caller location result is not an aggregate",
+            ));
+        };
+        let fields = location_ty.get_field_types();
+        if fields.len() != 3 {
+            return Err(CodegenError::internal(
+                "a caller location aggregate does not have three fields",
+            ));
+        }
+        let BasicTypeEnum::StructType(file_ty) = fields[0] else {
+            return Err(CodegenError::internal(
+                "a caller location file does not have a `*str` type",
+            ));
+        };
+        let (data, length) = self.constants.string_global(file)?;
+        let file = file_ty
+            .const_named_struct(&[data.into(), length.into()])
+            .into();
+        let line = fields[1]
+            .into_int_type()
+            .const_int(u64::from(line), false)
+            .into();
+        let column = fields[2]
+            .into_int_type()
+            .const_int(u64::from(column), false)
+            .into();
+        Ok(location_ty.const_named_struct(&[file, line, column]).into())
+    }
+
+    /// Produces the `*str` value of an invocation module path.
+    pub(crate) fn module_path(
+        &self,
+        path: &str,
+        result_ty: TyId,
+    ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+        let (data, length) = self.constants.string_global(path)?;
+        let BasicTypeEnum::StructType(fat) = self.mapper.basic(result_ty)? else {
+            return Err(CodegenError::internal(
+                "a module path does not have a `*str` result type",
+            ));
+        };
+        Ok(fat.const_named_struct(&[data.into(), length.into()]).into())
+    }
+
     /// Produces the value of a type-information query.
     pub(crate) fn type_info(
         &self,

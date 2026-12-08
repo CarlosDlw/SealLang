@@ -1867,11 +1867,17 @@ Integer methods receive the value by copy. No method can change its receiver.
 | `trunc` | `() -> Self` | Rounds toward zero |
 | `fract` | `() -> Self` | `self - trunc(self)` |
 | `powi` | `(exponent: i32) -> Self` | Raises to an integer power |
+| `to_bits` | `() -> u32` or `u64` | Reinterprets the float as its unsigned IEEE bit pattern |
+| `from_bits` | `f32::from_bits(bits: u32) -> f32`, `f64::from_bits(bits: u64) -> f64` | Reinterprets an unsigned IEEE bit pattern as a float |
 
 NaN and infinity propagate according to IEEE semantics. `min` and `max` return
 the non-NaN operand when exactly one is NaN and NaN when both are; `clamp` panics
 when either bound is NaN because the required ordering is not provable.
 `floor`, `ceil`, `round`, and `trunc` preserve NaN, infinity, and signed zero.
+`to_bits` and `from_bits` are bit reinterpretations, not numeric conversions:
+they preserve every bit, including NaN payloads, infinities, and signed zero.
+The integer width follows the receiver type (`u32` for `f32`, `u64` for `f64`),
+and `from_bits` is written with the width-choosing type qualifier.
 
 ### Boolean and character
 
