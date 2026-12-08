@@ -4,8 +4,9 @@ use option::Option;
 use result::Result;
 
 const BIG_LIMBS: usize = 40;
-const MAX_FLOAT_DIGITS: usize = 20;
-const FLOAT_BODY_BYTES: usize = 512;
+// Every finite f64 has at most 1074 fractional decimal digits; 1100 leaves
+// room for rounding and for the integer part of a large value.
+const MAX_FLOAT_DIGITS: usize = 1100;
 
 /// A fixed-capacity unsigned integer used by the decimal conversion.
 ///
@@ -143,7 +144,7 @@ impl Big {
 
 /// A decimal coefficient and the exponent of its first digit.
 struct Decimal {
-  digits: [u8; 20],
+  digits: [u8; 1100],
   len: usize,
   exponent: i32,
   negative: bool,
@@ -330,7 +331,7 @@ func decimal_digits(
   }
   let mut exponent = position - 1;
 
-  let mut digits: [u8; 20] = [0u8; 20];
+  let mut digits: [u8; 1100] = [0u8; 1100];
   let mut length: usize = 0;
   let mut rounding = false;
   while length < MAX_FLOAT_DIGITS {
@@ -381,7 +382,7 @@ func decimal_digits(
 }
 
 /// Rounds the generated digits at the last one, propagating a carry.
-func round_digits(digits: *mut [u8; 20], length: *mut usize, exponent: *mut i32) {
+func round_digits(digits: *mut [u8; 1100], length: *mut usize, exponent: *mut i32) {
   if (*length) == 0 {
     return;
   }
@@ -444,7 +445,9 @@ func float_body(
   precision: Option<usize>,
   buffer: *mut [u8],
   length: *mut usize,
+  tail_zeros: *mut usize,
 ) {
+  *tail_zeros = 0;
   let mut precision_digits: usize = 0;
   let mut keep: usize = 0;
   let mut tiny = false;
@@ -501,9 +504,9 @@ func float_body(
         push_byte(buffer, length, digit + '0'.to_u32() as u8);
         index += 1;
       }
-      while index <= precision_digits {
-        push_byte(buffer, length, '0'.to_u32() as u8);
-        index += 1;
+      let shown_fraction = if shown > 1 { shown - 1 } else { 0 };
+      if precision_digits > shown_fraction {
+        *tail_zeros = precision_digits - shown_fraction;
       }
     }
     push_byte(buffer, length, 'e'.to_u32() as u8);
@@ -536,7 +539,7 @@ func float_body(
       push_byte(buffer, length, '0'.to_u32() as u8);
       if precision_digits > 0 {
         push_byte(buffer, length, '.'.to_u32() as u8);
-        push_zeros(buffer, length, precision_digits);
+        *tail_zeros = precision_digits;
       }
     } else if precision_digits == 0 {
       push_byte(buffer, length, '1'.to_u32() as u8);
@@ -574,9 +577,8 @@ func float_body(
         );
         fraction_index += 1;
       }
-      while fraction_index < precision_digits {
-        push_byte(buffer, length, '0'.to_u32() as u8);
-        fraction_index += 1;
+      if precision_digits > fraction_index {
+        *tail_zeros = precision_digits - fraction_index;
       }
     }
   } else {
@@ -588,9 +590,9 @@ func float_body(
       push_byte(buffer, length, (*dec).digits[index] + '0'.to_u32() as u8);
       index += 1;
     }
-    while index < precision_digits {
-      push_byte(buffer, length, '0'.to_u32() as u8);
-      index += 1;
+    let written = (-exponent - 1) as usize + index;
+    if precision_digits > written {
+      *tail_zeros = precision_digits - written;
     }
   }
 }
@@ -609,8 +611,9 @@ func write_float(
   let is_infinite = infinity.infinite;
   let negative_inf = infinity.negative;
   let sign_bit = (bits >> ((fraction_bits + exponent_bits) as u64)) & 1;
-  let mut body: [u8; 512] = [0u8; 512];
+  let mut body: [u8; 1500] = [0u8; 1500];
   let mut length: usize = 0;
+  let mut tail: usize = 0;
 
   if is_infinite {
     push_text(&mut body, &mut length, "inf");
@@ -620,7 +623,7 @@ func write_float(
       Option::Some(value) => {
         if value > 0 {
           push_byte(&mut body, &mut length, '.'.to_u32() as u8);
-          push_zeros(&mut body, &mut length, value);
+          tail = value;
         }
       }
       Option::None => {
@@ -653,7 +656,14 @@ func write_float(
         Option::Some(_) => FloatMode::Scientific,
         Option::None => FloatMode::Fixed,
       };
-      float_body(&mut dec, mode, spec.precision, &mut body, &mut length);
+      float_body(
+        &mut dec,
+        mode,
+        spec.precision,
+        &mut body,
+        &mut length,
+        &mut tail,
+      );
       if developer && scientific.is_none() && spec.precision.is_none() {
         let mut integral = true;
         let mut index: usize = 0;
@@ -692,7 +702,22 @@ func write_float(
       Sign::Default => 0u8,
     }
   };
-  formatter.write_field(sign, "", &body[0..length])
+  let mut marker = length;
+  let mut index: usize = 0;
+  while index < length {
+    if body[index] == 'e'.to_u32() as u8 {
+      marker = index;
+      break;
+    }
+    index += 1;
+  }
+  formatter.write_segmented_field(
+    sign,
+    "",
+    &body[0..marker],
+    tail,
+    &body[marker..length],
+  )
 }
 
 impl Formatter {

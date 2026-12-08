@@ -169,7 +169,7 @@ impl Formatter {
         Sign::Default => 0u8,
       }
     };
-    self.write_field(sign, "", &buffer[0..length])
+    self.write_field(sign, "", &buffer[0..length], 0)
   }
 
   /// Writes an unsigned decimal integer.
@@ -182,7 +182,7 @@ impl Formatter {
       Sign::Space => ' '.to_u32() as u8,
       Sign::Default => 0u8,
     };
-    self.write_field(sign, "", &buffer[0..length])
+    self.write_field(sign, "", &buffer[0..length], 0)
   }
 
   /// Writes an integer in base 2.
@@ -217,7 +217,7 @@ impl Formatter {
     let mut buffer: [u8; 160] = zero_bytes();
     let length = unsigned_digits(value, base, uppercase, &mut buffer);
     let alternate = (*self).spec.alternate;
-    self.write_field(0u8, if alternate { prefix } else { "" }, &buffer[0..length])
+    self.write_field(0u8, if alternate { prefix } else { "" }, &buffer[0..length], 0)
   }
 
   func write_field(
@@ -225,13 +225,30 @@ impl Formatter {
     sign: u8,
     prefix: *str,
     body: *[u8],
+    tail: usize,
+  ) -> Result<(), Error> {
+    let mut empty: [u8; 0] = [0u8; 0];
+    self.write_segmented_field(sign, prefix, body, tail, &empty[0..0])
+  }
+
+  /// Writes a field whose zero run sits between two body segments.
+  ///
+  /// Floats in scientific form need the padded fraction digits before the
+  /// exponent suffix, so the outer layout must see the complete width.
+  func write_segmented_field(
+    self: *mut Formatter,
+    sign: u8,
+    prefix: *str,
+    before: *[u8],
+    tail: usize,
+    after: *[u8],
   ) -> Result<(), Error> {
     let spec = (*self).spec.copy();
     if spec.width > MAX_JUSTIFICATION {
       return Result::Err(Error::JustificationTooLarge);
     }
     let sign_width: usize = if sign == 0 { 0 } else { 1 };
-    let content = sign_width + prefix.len() + body.len();
+    let content = sign_width + prefix.len() + before.len() + tail + after.len();
     let padding = if spec.width > content { spec.width - content } else { 0 };
 
     if padding == 0 {
@@ -239,7 +256,9 @@ impl Formatter {
         self.write_byte(sign)?;
       }
       self.write_literal(prefix)?;
-      return self.write_bytes(body);
+      self.write_bytes(before)?;
+      self.write_repeat_byte('0'.to_u32() as u8, tail)?;
+      return self.write_bytes(after);
     }
 
     if spec.zero {
@@ -248,7 +267,9 @@ impl Formatter {
       }
       self.write_literal(prefix)?;
       self.write_repeat_byte('0'.to_u32() as u8, padding)?;
-      return self.write_bytes(body);
+      self.write_bytes(before)?;
+      self.write_repeat_byte('0'.to_u32() as u8, tail)?;
+      return self.write_bytes(after);
     }
 
     let align = match spec.align {
@@ -268,7 +289,9 @@ impl Formatter {
       self.write_byte(sign)?;
     }
     self.write_literal(prefix)?;
-    self.write_bytes(body)?;
+    self.write_bytes(before)?;
+    self.write_repeat_byte('0'.to_u32() as u8, tail)?;
+    self.write_bytes(after)?;
     self.write_fill(spec.fill, padding - left)
   }
 
