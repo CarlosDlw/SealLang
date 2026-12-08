@@ -16,6 +16,8 @@ expose = [
   "alloc",
   "boxed",
   "ffi",
+  "fmt",
+  "io",
   "string",
   "vec",
   "supermacro",

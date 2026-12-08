@@ -66,10 +66,11 @@ func main() -> i32 {
 ## Paths and identity
 
 `core` exposes its `root`, `default`, `option`, `result`, `try_residual`, `str`,
-`ptr`, `mem`, and `prelude` modules. `std` re-exports `core::default`,
-`core::option`, `core::result`, `core::try_residual`, `core::str`, `core::ptr`,
-and `core::mem` from its root, and exposes `alloc` and `boxed` as its own
-modules, so these paths all name the same canonical declarations:
+`ptr`, `mem`, `fmt`, `io`, `source`, and `prelude` modules. `std` re-exports
+`core::default`, `core::option`, `core::result`, `core::try_residual`,
+`core::str`, `core::ptr`, and `core::mem` from its root, and exposes `alloc`,
+`boxed`, `fmt`, `io`, `string`, and `vec` as its own modules, so these paths
+all name the same canonical declarations:
 
 ```seal
 core::default::Default
@@ -86,6 +87,10 @@ core::mem::take
 core::mem::forget
 core::mem::ManuallyDrop<T>
 core::mem::MaybeUninit<T>
+core::fmt::Format<Human>
+core::fmt::write_message
+core::io::Write
+core::io::FixedBuffer
 std::default::Default
 std::option::Option<T>
 std::result::Result<T, E>
@@ -100,6 +105,10 @@ std::mem::take
 std::mem::forget
 std::mem::ManuallyDrop<T>
 std::mem::MaybeUninit<T>
+std::fmt::format_message
+std::fmt::ToString
+std::io::Stdout
+std::io::Stderr
 std::alloc::Layout
 std::alloc::Allocator
 std::alloc::Global
