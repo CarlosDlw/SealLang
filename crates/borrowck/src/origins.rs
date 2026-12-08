@@ -116,15 +116,43 @@ pub(crate) enum StorageKey {
         /// The field path below the allocation; empty for the whole value.
         fields: Vec<StorageField>,
     },
+    /// Storage reached through a reference that was itself loaded from the
+    /// pointee of a frame reference.
+    ///
+    /// The checker does not model the contents of borrowed storage, so it cannot
+    /// name the target precisely. It still knows which loaded reference reached
+    /// the storage, which is enough to keep accesses through the same path in
+    /// conflict without making every unrelated write conflict.
+    LoadedPointee {
+        /// The frame reference local that named the containing storage.
+        local: LocalId,
+        /// The field path from the containing storage to the loaded reference.
+        fields: Vec<StorageField>,
+    },
+    /// Storage reached through a reference loaded from a static.
+    LoadedStatic {
+        /// The static definition.
+        def: DefId,
+        /// The field path from the static to the loaded reference.
+        fields: Vec<StorageField>,
+    },
+    /// Storage reached through a reference loaded from a const allocation.
+    LoadedConst {
+        /// The const definition, or the definition owning the promotion.
+        def: DefId,
+        /// The field path from the allocation to the loaded reference.
+        fields: Vec<StorageField>,
+    },
     /// The immutable, program-lifetime bytes of a string literal.
     String,
 }
 
 /// The storage a reference value may name.
 ///
-/// `unknown` makes the value alias every live loan: it is set when the
-/// reference itself was loaded from memory, because the checker does not model
-/// the contents of borrowed storage.
+/// A reference loaded out of memory names the `Loaded*` key describing the
+/// storage it came from, so its accesses conflict with that storage without
+/// aliasing every live loan. `unknown` is reserved for a source the analysis
+/// cannot name at all; it makes the value alias every live location.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OriginSet {
     keys: FxHashSet<StorageKey>,
@@ -169,7 +197,11 @@ impl OriginSet {
             StorageKey::Static { .. } | StorageKey::Const { .. } | StorageKey::String => {
                 Some(key.clone())
             }
-            StorageKey::Frame { .. } | StorageKey::Pointee { .. } => None,
+            StorageKey::Frame { .. }
+            | StorageKey::Pointee { .. }
+            | StorageKey::LoadedPointee { .. }
+            | StorageKey::LoadedStatic { .. }
+            | StorageKey::LoadedConst { .. } => None,
         })
     }
 
@@ -196,6 +228,11 @@ impl OriginSet {
     /// Returns `true` when the set may name any storage.
     pub(crate) fn is_unknown(&self) -> bool {
         self.unknown
+    }
+
+    /// Iterates over the concrete storage keys in this set.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &StorageKey> {
+        self.keys.iter()
     }
 
     fn insert(&mut self, key: StorageKey) {
@@ -759,39 +796,78 @@ pub(crate) fn keys_of(state: &OriginState, place: &Place, const_locals: &ConstLo
                 resolved.extend(&keys_of(state, &storage, const_locals));
             }
             StorageKey::Pointee { local, fields } => {
+                let mut fields = fields.clone();
+                fields.extend(field_path(rest));
                 if rest.iter().any(|projection| {
                     matches!(projection, Projection::Deref | Projection::RawDeref)
                 }) {
-                    resolved.insert_unknown();
+                    resolved.insert(StorageKey::LoadedPointee {
+                        local: *local,
+                        fields,
+                    });
                 } else {
-                    let mut fields = fields.clone();
-                    fields.extend(field_path(rest));
                     resolved.insert(StorageKey::Pointee {
                         local: *local,
                         fields,
                     });
                 }
             }
-            StorageKey::Static { def, fields } => {
+            StorageKey::LoadedPointee { local, fields } => {
+                let mut fields = fields.clone();
+                fields.extend(field_path(rest));
                 if rest.iter().any(|projection| {
                     matches!(projection, Projection::Deref | Projection::RawDeref)
                 }) {
                     resolved.insert_unknown();
                 } else {
-                    let mut fields = fields.clone();
-                    fields.extend(field_path(rest));
+                    resolved.insert(StorageKey::LoadedPointee {
+                        local: *local,
+                        fields,
+                    });
+                }
+            }
+            StorageKey::Static { def, fields } => {
+                let mut fields = fields.clone();
+                fields.extend(field_path(rest));
+                if rest.iter().any(|projection| {
+                    matches!(projection, Projection::Deref | Projection::RawDeref)
+                }) {
+                    resolved.insert(StorageKey::LoadedStatic { def: *def, fields });
+                } else {
                     resolved.insert(StorageKey::Static { def: *def, fields });
                 }
             }
-            StorageKey::Const { def, fields } => {
+            StorageKey::LoadedStatic { def, fields } => {
+                let mut fields = fields.clone();
+                fields.extend(field_path(rest));
                 if rest.iter().any(|projection| {
                     matches!(projection, Projection::Deref | Projection::RawDeref)
                 }) {
                     resolved.insert_unknown();
                 } else {
-                    let mut fields = fields.clone();
-                    fields.extend(field_path(rest));
+                    resolved.insert(StorageKey::LoadedStatic { def: *def, fields });
+                }
+            }
+            StorageKey::Const { def, fields } => {
+                let mut fields = fields.clone();
+                fields.extend(field_path(rest));
+                if rest.iter().any(|projection| {
+                    matches!(projection, Projection::Deref | Projection::RawDeref)
+                }) {
+                    resolved.insert(StorageKey::LoadedConst { def: *def, fields });
+                } else {
                     resolved.insert(StorageKey::Const { def: *def, fields });
+                }
+            }
+            StorageKey::LoadedConst { def, fields } => {
+                let mut fields = fields.clone();
+                fields.extend(field_path(rest));
+                if rest.iter().any(|projection| {
+                    matches!(projection, Projection::Deref | Projection::RawDeref)
+                }) {
+                    resolved.insert_unknown();
+                } else {
+                    resolved.insert(StorageKey::LoadedConst { def: *def, fields });
                 }
             }
             StorageKey::String => {
@@ -833,7 +909,7 @@ pub(crate) fn keys_overlap(left: &OriginSet, right: &OriginSet) -> bool {
         .any(|left| right.keys.iter().any(|right| key_overlap(left, right)))
 }
 
-fn key_overlap(left: &StorageKey, right: &StorageKey) -> bool {
+pub(crate) fn key_overlap(left: &StorageKey, right: &StorageKey) -> bool {
     match (left, right) {
         (
             StorageKey::Frame {
@@ -851,6 +927,36 @@ fn key_overlap(left: &StorageKey, right: &StorageKey) -> bool {
                 fields: left_fields,
             },
             StorageKey::Pointee {
+                local: right_local,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::Pointee {
+                local: left_local,
+                fields: left_fields,
+            },
+            StorageKey::LoadedPointee {
+                local: right_local,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedPointee {
+                local: left_local,
+                fields: left_fields,
+            },
+            StorageKey::Pointee {
+                local: right_local,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedPointee {
+                local: left_local,
+                fields: left_fields,
+            },
+            StorageKey::LoadedPointee {
                 local: right_local,
                 fields: right_fields,
             },
@@ -874,7 +980,210 @@ fn key_overlap(left: &StorageKey, right: &StorageKey) -> bool {
                 def: right_def,
                 fields: right_fields,
             },
+        )
+        | (
+            StorageKey::Static {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::LoadedStatic {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedStatic {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::Static {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedStatic {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::LoadedStatic {
+                def: right_def,
+                fields: right_fields,
+            },
         ) => left_def == right_def && paths_overlap(left_fields, right_fields),
+        (
+            StorageKey::Const {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::LoadedConst {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedConst {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::Const {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedConst {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::LoadedConst {
+                def: right_def,
+                fields: right_fields,
+            },
+        ) => left_def == right_def && paths_overlap(left_fields, right_fields),
+        (StorageKey::String, StorageKey::String) => true,
+        _ => false,
+    }
+}
+
+/// Returns `true` when `prefix` names the same storage as `key` or an
+/// ancestor of it.
+///
+/// The loaded variants live in the same path space as the value they were read
+/// from: overwriting `*p.a` replaces storage below `*p.a`, whether the key was
+/// produced by a direct pointee access or by a reference loaded from it.
+pub(crate) fn key_is_prefix(prefix: &StorageKey, key: &StorageKey) -> bool {
+    match (prefix, key) {
+        (
+            StorageKey::Frame {
+                local: left_local,
+                fields: left_fields,
+            },
+            StorageKey::Frame {
+                local: right_local,
+                fields: right_fields,
+            },
+        ) => left_local == right_local && right_fields.starts_with(left_fields),
+        (
+            StorageKey::Pointee {
+                local: left_local,
+                fields: left_fields,
+            },
+            StorageKey::Pointee {
+                local: right_local,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::Pointee {
+                local: left_local,
+                fields: left_fields,
+            },
+            StorageKey::LoadedPointee {
+                local: right_local,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedPointee {
+                local: left_local,
+                fields: left_fields,
+            },
+            StorageKey::Pointee {
+                local: right_local,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedPointee {
+                local: left_local,
+                fields: left_fields,
+            },
+            StorageKey::LoadedPointee {
+                local: right_local,
+                fields: right_fields,
+            },
+        ) => left_local == right_local && right_fields.starts_with(left_fields),
+        (
+            StorageKey::Static {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::Static {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::Static {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::LoadedStatic {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedStatic {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::Static {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedStatic {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::LoadedStatic {
+                def: right_def,
+                fields: right_fields,
+            },
+        ) => left_def == right_def && right_fields.starts_with(left_fields),
+        (
+            StorageKey::Const {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::Const {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::Const {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::LoadedConst {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedConst {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::Const {
+                def: right_def,
+                fields: right_fields,
+            },
+        )
+        | (
+            StorageKey::LoadedConst {
+                def: left_def,
+                fields: left_fields,
+            },
+            StorageKey::LoadedConst {
+                def: right_def,
+                fields: right_fields,
+            },
+        ) => left_def == right_def && right_fields.starts_with(left_fields),
         (StorageKey::String, StorageKey::String) => true,
         _ => false,
     }

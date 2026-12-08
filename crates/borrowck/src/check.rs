@@ -85,9 +85,9 @@ pub(crate) fn check_body(
 ) -> BodyFacts {
     let (mut loans, loan_at) = loans::collect(hir, body);
     let liveness = liveness::analyze(body);
-    let holds = holds::analyze(hir, body, &loans, &loan_at);
     let const_locals = origins::const_locals(body);
     let origins = origins::analyze(hir, body, program, &const_locals);
+    let holds = holds::analyze(hir, body, &loans, &loan_at, &origins, &const_locals);
     loans::resolve(body, &mut loans, &loan_at, &origins, &holds, &const_locals);
     record_last_uses(body, &liveness, &holds, &mut loans);
     let init = init::analyze(hir, body);
@@ -472,8 +472,59 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
     }
 
     check_partial_initialization(place, statement.span, context);
+    if place.is_deref() {
+        check_escaping_store(place, rvalue, statement.span, context);
+    }
     report_write_conflicts(place, statement.span, context);
     unknown
+}
+
+/// Rejects storing a reference to frame storage into memory that outlives the
+/// frame.
+///
+/// A write through a pointer can target caller storage, so a reference to a
+/// local cannot be recorded there: the local dies before the storage does.
+/// Writes whose keys are all frame storage are ordinary local writes and stay
+/// allowed.
+fn check_escaping_store(place: &Place, rvalue: &Rvalue, span: Span, context: &Context<'_>) {
+    let keys = context.keys_of(place);
+    if keys.is_empty() {
+        return;
+    }
+    let external = keys.is_unknown()
+        || keys
+            .keys()
+            .any(|key| !matches!(key, origins::StorageKey::Frame { .. }));
+    if !external {
+        return;
+    }
+    let destination_ty = origins::place_ty(context.hir, context.body, place);
+    let destination_holds_pointer = context.hir.ty_ctxt().contains_reference(destination_ty)
+        || context.hir.ty_ctxt().contains_raw_pointer(destination_ty);
+    let mut state = context.holds_at.clone();
+    let assigned = holds::assigned_loans(
+        rvalue,
+        context.current_loan,
+        &mut state,
+        context.origins,
+        context.const_locals,
+        destination_holds_pointer,
+    );
+    let mut escaped: Vec<LoanId> = assigned
+        .iter()
+        .copied()
+        .filter(|id| {
+            let loan = context.loan(*id);
+            !loan.place.is_deref() && loan.place.local_id().is_some()
+        })
+        .collect();
+    escaped.sort_by_key(|id| id.index());
+    escaped.dedup();
+    for id in escaped {
+        context
+            .reporter
+            .store_local_reference(context.loan(id), span);
+    }
 }
 
 /// Rejects a move that leaves a value its type cannot give up.

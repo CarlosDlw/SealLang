@@ -323,6 +323,21 @@ impl<'a> Reporter<'a> {
             .emit();
     }
 
+    /// A reference to frame storage is stored into memory that outlives the
+    /// frame.
+    pub(crate) fn store_local_reference(&self, loan: &Loan, span: Span) {
+        let name = self.place_text(&loan.place);
+        self.dcx
+            .error(format!(
+                "cannot store a reference to `{name}`, which is a local of this function, in storage that outlives it"
+            ))
+            .code(codes::E5004.diag_code())
+            .primary(span, "stored here")
+            .secondary(loan.span, "borrow created here")
+            .help("borrow data the caller owns, or return the reference instead")
+            .emit();
+    }
+
     /// A call may read or write a mutable static the caller borrowed.
     pub(crate) fn call_global_conflict(
         &self,

@@ -9,6 +9,7 @@ mod coerce_unsized_dyn;
 mod constructed;
 mod copy_optin;
 mod deref;
+mod deref_loads;
 mod drop_builtin;
 mod drop_rules;
 mod drops;

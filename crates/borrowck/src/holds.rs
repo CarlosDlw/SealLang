@@ -5,17 +5,25 @@
 //! with the aggregate. The transfer is flow sensitive: assigning a reference
 //! replaces the loans of its path, copying a reference copies its loans, and
 //! overwriting storage drops the loans it carried.
+//!
+//! Storage reached through a pointer is tracked separately, keyed by the
+//! may-name storage location. A reference loaded from `*p` carries only the
+//! loans this body may have stored into that location, not every loan in the
+//! body. A pointer that names frame storage writes the local path table, so a
+//! write through `&mut local` behaves like a direct local write. Storing a
+//! reference to a local into storage outside the frame is rejected at the store
+//! (`E5004`), so the pointer table only carries references whose target already
+//! outlives the frame.
 
 use std::collections::VecDeque;
 
 use seal_hash::FxHashSet;
 use seal_hir::Hir;
-use seal_index::Idx;
 use seal_mir::{Body, LocalId, Operand, Place, Projection, Rvalue, StatementKind};
 
 use crate::id::LoanId;
 use crate::loan::Loan;
-use crate::origins;
+use crate::origins::{self, ConstLocals, OriginSet, OriginState, StorageField, StorageKey};
 
 /// A set of loans.
 pub(crate) type LoanSet = FxHashSet<LoanId>;
@@ -31,6 +39,12 @@ struct LocalHolds {
 #[derive(Clone, Debug)]
 pub(crate) struct HoldState {
     locals: Vec<LocalHolds>,
+    /// Loans stored at a storage location reached through a pointer.
+    pointees: Vec<(StorageKey, LoanSet)>,
+    /// Loans stored at a location the checker cannot name. Loads from any
+    /// pointer must include them, but this set stays empty unless an unknown
+    /// destination actually receives a reference.
+    wildcard: LoanSet,
 }
 
 /// The may-hold state before each statement and after each block.
@@ -45,6 +59,8 @@ impl HoldState {
     fn new(local_count: usize) -> Self {
         Self {
             locals: vec![LocalHolds::default(); local_count],
+            pointees: Vec::new(),
+            wildcard: LoanSet::default(),
         }
     }
 
@@ -74,6 +90,58 @@ impl HoldState {
             }
         }
         set
+    }
+
+    /// Returns the loans stored at the storage named by `keys`.
+    ///
+    /// Frame storage is read from the local path table. Storage outside the
+    /// frame is read from the pointer table. An unknown source may name any
+    /// recorded location, so it includes every local and pointer entry.
+    fn loaded_loans(&self, keys: &OriginSet) -> LoanSet {
+        let mut set = self.wildcard.clone();
+        if keys.is_unknown() {
+            for local in &self.locals {
+                for (_, loans) in &local.paths {
+                    set.extend(loans.iter().copied());
+                }
+            }
+            for (_, loans) in &self.pointees {
+                set.extend(loans.iter().copied());
+            }
+            return set;
+        }
+        for key in keys.keys() {
+            if let StorageKey::Frame { local, fields } = key {
+                let projections = fields
+                    .iter()
+                    .map(|field| match field {
+                        StorageField::Field(field) => Projection::Field(*field),
+                        StorageField::TupleField(index) => Projection::TupleField(*index),
+                    })
+                    .collect();
+                set.extend(self.at(&Place::with_projections(*local, projections)));
+            }
+            for (stored, loans) in &self.pointees {
+                if origins::key_overlap(key, stored) {
+                    set.extend(loans.iter().copied());
+                }
+            }
+        }
+        set
+    }
+
+    /// Records `loans` at one storage location.
+    ///
+    /// Writing a path replaces that storage and every recorded descendant.
+    /// An ancestor entry is kept because it covers sibling paths that this
+    /// write does not touch; keeping it is conservative and never drops a live
+    /// loan.
+    fn assign_pointee_key(&mut self, key: &StorageKey, loans: LoanSet) {
+        self.pointees
+            .retain(|(stored, _)| !origins::key_is_prefix(key, stored));
+        if !loans.is_empty() {
+            self.pointees.push((key.clone(), loans));
+        }
     }
 
     /// Replaces the loans carried by a place, dropping overwritten descendants.
@@ -130,6 +198,26 @@ impl HoldState {
                 }
             }
         }
+        for (key, loans) in &other.pointees {
+            match self
+                .pointees
+                .iter_mut()
+                .find(|(existing, _)| existing == key)
+            {
+                Some((_, existing)) => {
+                    for loan in loans {
+                        changed |= existing.insert(*loan);
+                    }
+                }
+                None => {
+                    self.pointees.push((key.clone(), loans.clone()));
+                    changed = true;
+                }
+            }
+        }
+        for loan in &other.wildcard {
+            changed |= self.wildcard.insert(*loan);
+        }
         changed
     }
 }
@@ -141,18 +229,19 @@ fn overlaps(left: &[Projection], right: &[Projection]) -> bool {
 
 /// Computes the may-hold sets.
 ///
-/// A loaded reference (reading `*p` where the pointee is itself a reference)
-/// may alias any loan in the body, because the checker does not model the
-/// pointee's contents. A call returning a reference is assumed to return a
-/// reference derived from its arguments.
+/// A reference loaded from memory carries the loans recorded at its storage
+/// location. A reference stored through a pointer records its loans there when
+/// its target already lies outside the frame; a frame reference stored into
+/// external storage is rejected at the store instead of being carried forward.
 pub(crate) fn analyze(
     hir: &Hir,
     body: &Body,
     loans: &[Loan],
     loan_at: &[Vec<Option<LoanId>>],
+    origins: &origins::Origins,
+    const_locals: &ConstLocals,
 ) -> Holds {
     let local_count = body.locals.len();
-    let all_loans: LoanSet = (0..loans.len()).map(LoanId::from_usize).collect();
 
     let mut in_states: Vec<Option<HoldState>> = vec![None; body.blocks.len()];
     in_states[body.entry.index() as usize] = Some(HoldState::new(local_count));
@@ -165,12 +254,13 @@ pub(crate) fn analyze(
         let data = body.block(block);
         for (position, statement) in data.statements.iter().enumerate() {
             transfer(
-                hir,
-                body,
                 statement,
                 loan_at[block.index() as usize][position],
+                destination_info(hir, body, statement),
+                loans,
+                &origins.before[block.index() as usize][position],
+                const_locals,
                 &mut state,
-                &all_loans,
             );
         }
 
@@ -199,12 +289,13 @@ pub(crate) fn analyze(
         for (position, statement) in block.statements.iter().enumerate() {
             row.push(state.clone());
             transfer(
-                hir,
-                body,
                 statement,
                 loan_at[block_id.index() as usize][position],
+                destination_info(hir, body, statement),
+                loans,
+                &origins.before[block_id.index() as usize][position],
+                const_locals,
                 &mut state,
-                &all_loans,
             );
         }
         before.push(row);
@@ -214,13 +305,33 @@ pub(crate) fn analyze(
     Holds { before, exit }
 }
 
+/// What an assignment destination can store, computed once per statement.
+#[derive(Clone, Copy, Default)]
+struct DestinationInfo {
+    has_reference: bool,
+    holds_pointer: bool,
+}
+
+fn destination_info(hir: &Hir, body: &Body, statement: &seal_mir::Statement) -> DestinationInfo {
+    let StatementKind::Assign { place, .. } = &statement.kind else {
+        return DestinationInfo::default();
+    };
+    let ty = origins::place_ty(hir, body, place);
+    let has_reference = hir.ty_ctxt().contains_reference(ty);
+    DestinationInfo {
+        has_reference,
+        holds_pointer: has_reference || hir.ty_ctxt().contains_raw_pointer(ty),
+    }
+}
+
 fn transfer(
-    hir: &Hir,
-    body: &Body,
     statement: &seal_mir::Statement,
     loan: Option<LoanId>,
+    destination: DestinationInfo,
+    loans: &[Loan],
+    origins_before: &OriginState,
+    const_locals: &ConstLocals,
     state: &mut HoldState,
-    all_loans: &LoanSet,
 ) {
     let (place, rvalue) = match &statement.kind {
         StatementKind::Assign { place, rvalue } => (place, rvalue),
@@ -229,22 +340,183 @@ fn transfer(
         StatementKind::Drop { place, .. }
         | StatementKind::Forget { place }
         | StatementKind::DropRemaining { place, .. } => {
-            state.clear(place);
+            if place.is_deref() {
+                let keys = origins::keys_of(origins_before, place, const_locals);
+                clear_deref(keys, state);
+            } else {
+                state.clear(place);
+            }
             return;
         }
         // A drop-in-place reads only its pointer value, which carries no loan
         // rooted in the pointee storage.
         StatementKind::DropInPlace { .. } => return,
     };
+
     if place.is_deref() {
-        // Shared references are read-only; a write through one was rejected by
-        // type checking and never reaches MIR.
+        let keys = origins::keys_of(origins_before, place, const_locals);
+        let assigned = rvalue_loans(
+            rvalue,
+            loan,
+            state,
+            origins_before,
+            const_locals,
+            destination.holds_pointer,
+        );
+        store_deref(keys, assigned, loans, state);
         return;
     }
-    let destination_has_reference = place
-        .local_id()
-        .is_some_and(|local| hir.ty_ctxt().contains_reference(body.local(local).ty));
 
+    match rvalue {
+        Rvalue::Aggregate { fields, .. } => {
+            // Record loans per field, not for the whole aggregate: a later write
+            // to one field must drop only that field's loans.
+            state.clear(place);
+            if destination.has_reference {
+                for (field, operand) in fields {
+                    let loans = operand_loans(state, origins_before, const_locals, operand);
+                    if !loans.is_empty() {
+                        state.assign(&place.clone().field(*field), loans);
+                    }
+                }
+            }
+        }
+        Rvalue::Tuple { elements, .. } => {
+            // Like a struct literal, each tuple element owns its loans. Writing
+            // one element later must not drop another element's loan.
+            state.clear(place);
+            if destination.has_reference {
+                for (index, operand) in elements.iter().enumerate() {
+                    let loans = operand_loans(state, origins_before, const_locals, operand);
+                    if !loans.is_empty() {
+                        state.assign(&place.clone().tuple_field(index as u32), loans);
+                    }
+                }
+            }
+        }
+        _ => {
+            let loans = rvalue_loans(
+                rvalue,
+                loan,
+                state,
+                origins_before,
+                const_locals,
+                destination.holds_pointer,
+            );
+            if destination.has_reference {
+                state.assign(place, loans);
+            } else {
+                state.clear(place);
+            }
+        }
+    }
+}
+
+/// Applies a write through a dereference to the storage the place names.
+///
+/// Frame storage updates the local path table, so a pointer to a local behaves
+/// exactly like a direct local write. External storage records only loans whose
+/// target already lies outside this frame; storing a frame reference there is
+/// rejected by the checker and must not be carried forward.
+fn store_deref(keys: OriginSet, assigned: LoanSet, loans: &[Loan], state: &mut HoldState) {
+    if keys.is_unknown() {
+        state.wildcard = external_only(assigned, loans);
+        return;
+    }
+    let mut external = LoanSet::default();
+    for id in &assigned {
+        if loans[id.index() as usize].place.is_deref() {
+            external.insert(*id);
+        }
+    }
+    for key in keys.keys() {
+        if let StorageKey::Frame { local, fields } = key {
+            state.assign(&place_for_frame(*local, fields), assigned.clone());
+        } else {
+            state.assign_pointee_key(key, external.clone());
+        }
+    }
+}
+
+/// Clears the storage a drop through a dereference ends.
+fn clear_deref(keys: OriginSet, state: &mut HoldState) {
+    if keys.is_unknown() {
+        state.wildcard.clear();
+        return;
+    }
+    for key in keys.keys() {
+        if let StorageKey::Frame { local, fields } = key {
+            state.clear(&place_for_frame(*local, fields));
+        } else {
+            state.assign_pointee_key(key, LoanSet::default());
+        }
+    }
+}
+
+fn external_only(loans: LoanSet, all: &[Loan]) -> LoanSet {
+    loans
+        .into_iter()
+        .filter(|id| all[id.index() as usize].place.is_deref())
+        .collect()
+}
+
+fn place_for_frame(local: LocalId, fields: &[StorageField]) -> Place {
+    let projections = fields
+        .iter()
+        .map(|field| match field {
+            StorageField::Field(field) => Projection::Field(*field),
+            StorageField::TupleField(index) => Projection::TupleField(*index),
+        })
+        .collect();
+    Place::with_projections(local, projections)
+}
+
+/// Returns the loans an operand may carry.
+fn operand_loans(
+    state: &HoldState,
+    origins_before: &OriginState,
+    const_locals: &ConstLocals,
+    operand: &Operand,
+) -> LoanSet {
+    match operand.place() {
+        Some(source) if source.is_deref() => {
+            let keys = origins::keys_of(origins_before, &source, const_locals);
+            state.loaded_loans(&keys)
+        }
+        Some(source) => state.at(&source),
+        None => LoanSet::default(),
+    }
+}
+
+/// Returns the loans an assignment stores, for escape checks outside this
+/// module.
+pub(crate) fn assigned_loans(
+    rvalue: &Rvalue,
+    loan: Option<LoanId>,
+    state: &mut HoldState,
+    origins_before: &OriginState,
+    const_locals: &ConstLocals,
+    destination_holds_pointer: bool,
+) -> LoanSet {
+    rvalue_loans(
+        rvalue,
+        loan,
+        state,
+        origins_before,
+        const_locals,
+        destination_holds_pointer,
+    )
+}
+
+/// Returns the loans an assignment stores.
+fn rvalue_loans(
+    rvalue: &Rvalue,
+    loan: Option<LoanId>,
+    state: &mut HoldState,
+    origins_before: &OriginState,
+    const_locals: &ConstLocals,
+    destination_holds_pointer: bool,
+) -> LoanSet {
     match rvalue {
         Rvalue::Ref {
             place: borrowed, ..
@@ -259,7 +531,7 @@ fn transfer(
             if !borrowed.is_deref() {
                 loans.extend(state.at(borrowed).iter().copied());
             }
-            state.assign(place, loans);
+            loans
         }
         Rvalue::OwnedView { .. }
         | Rvalue::RawView { .. }
@@ -269,173 +541,87 @@ fn transfer(
             if let Some(loan) = loan {
                 loans.insert(loan);
             }
-            state.assign(place, loans);
+            loans
         }
         Rvalue::MakeTraitObject { source, .. }
         | Rvalue::MakeUnsized { source, .. }
         | Rvalue::CoerceUnsized { source, .. } => {
-            let loans = match source.place() {
-                Some(source) if source.is_deref() => all_loans.clone(),
-                Some(source) => state.at(&source),
-                None => LoanSet::default(),
-            };
-            if destination_has_reference {
-                state.assign(place, loans);
-            } else {
-                state.clear(place);
-            }
+            operand_loans(state, origins_before, const_locals, source)
         }
         Rvalue::DynamicCall { receiver, args, .. } => {
-            if destination_has_reference {
-                let mut loans = LoanSet::default();
-                for operand in std::iter::once(receiver).chain(args) {
-                    match operand.place() {
-                        Some(source) if source.is_deref() => {
-                            loans.extend(all_loans.iter().copied())
-                        }
-                        Some(source) => loans.extend(state.at(&source)),
-                        None => {}
-                    }
-                }
-                state.assign(place, loans);
-            } else {
-                state.clear(place);
+            let mut loans = operand_loans(state, origins_before, const_locals, receiver);
+            for arg in args {
+                loans.extend(operand_loans(state, origins_before, const_locals, arg));
             }
+            loans
         }
         Rvalue::Len { .. }
         | Rvalue::Discriminant(_)
-        | Rvalue::Cast { .. }
         | Rvalue::CallerLocation { .. }
         | Rvalue::ModulePath { .. }
-        | Rvalue::TypeInfo { .. } => state.clear(place),
+        | Rvalue::TypeInfo { .. } => LoanSet::default(),
+        Rvalue::Cast { operand, .. } => {
+            if destination_holds_pointer {
+                operand_loans(state, origins_before, const_locals, operand)
+            } else {
+                LoanSet::default()
+            }
+        }
         Rvalue::Use(operand) => {
-            let loans = match operand.place() {
-                Some(source) if source.is_deref() => all_loans.clone(),
-                Some(source) => state.at(&source),
-                None => LoanSet::default(),
-            };
+            let loans = operand_loans(state, origins_before, const_locals, operand);
             if let Some(source) = operand.place()
                 && matches!(operand, Operand::Move(_))
             {
                 state.clear(&source);
             }
-            if destination_has_reference {
-                state.assign(place, loans);
-            } else {
-                state.clear(place);
-            }
+            loans
         }
-        Rvalue::Call { args, .. } if loan.is_some() => {
+        Rvalue::Call { .. } if loan.is_some() => {
             // A canonical reference `Deref`/`DerefMut` call returns a view of
             // its receiver's pointee. Its loan is recorded by the call itself,
             // not inherited from the receiver slot.
-            state.clear(place);
-            if destination_has_reference {
-                let mut loans = LoanSet::default();
-                loans.extend(loan);
-                state.assign(place, loans);
-            }
+            let mut loans = LoanSet::default();
+            loans.extend(loan);
+            loans
         }
         Rvalue::Call { args, .. } | Rvalue::HostCall { args, .. } => {
             let mut loans = LoanSet::default();
-            if destination_has_reference {
-                for arg in args {
-                    match arg.place() {
-                        Some(source) if source.is_deref() => {
-                            loans.extend(all_loans.iter().copied())
-                        }
-                        Some(source) => loans.extend(state.at(&source)),
-                        None => {}
-                    }
-                }
-                state.assign(place, loans);
-            } else {
-                state.clear(place);
+            for arg in args {
+                loans.extend(operand_loans(state, origins_before, const_locals, arg));
             }
+            loans
         }
         Rvalue::IndirectCall { callee, args, .. } => {
-            let mut loans = LoanSet::default();
-            if destination_has_reference {
-                for operand in std::iter::once(callee).chain(args) {
-                    match operand.place() {
-                        Some(source) if source.is_deref() => {
-                            loans.extend(all_loans.iter().copied())
-                        }
-                        Some(source) => loans.extend(state.at(&source)),
-                        None => {}
-                    }
-                }
-                state.assign(place, loans);
-            } else {
-                state.clear(place);
+            let mut loans = operand_loans(state, origins_before, const_locals, callee);
+            for arg in args {
+                loans.extend(operand_loans(state, origins_before, const_locals, arg));
             }
+            loans
         }
         Rvalue::Aggregate { fields, .. } => {
-            // Record loans per field, not for the whole aggregate: a later write
-            // to one field must drop only that field's loans.
-            state.clear(place);
-            if destination_has_reference {
-                for (field, operand) in fields {
-                    let loans = match operand.place() {
-                        Some(source) if source.is_deref() => all_loans.clone(),
-                        Some(source) => state.at(&source),
-                        None => LoanSet::default(),
-                    };
-                    if !loans.is_empty() {
-                        state.assign(&place.clone().field(*field), loans);
-                    }
-                }
+            let mut loans = LoanSet::default();
+            for (_, operand) in fields {
+                loans.extend(operand_loans(state, origins_before, const_locals, operand));
             }
+            loans
         }
         Rvalue::Tuple { elements, .. } => {
-            // Like a struct literal, each tuple element owns its loans. Writing
-            // one element later must not drop another element's loan.
-            state.clear(place);
-            if destination_has_reference {
-                for (index, operand) in elements.iter().enumerate() {
-                    let loans = match operand.place() {
-                        Some(source) if source.is_deref() => all_loans.clone(),
-                        Some(source) => state.at(&source),
-                        None => LoanSet::default(),
-                    };
-                    if !loans.is_empty() {
-                        state.assign(&place.clone().tuple_field(index as u32), loans);
-                    }
-                }
+            let mut loans = LoanSet::default();
+            for element in elements {
+                loans.extend(operand_loans(state, origins_before, const_locals, element));
             }
+            loans
         }
         Rvalue::Array { elements, .. } => {
-            state.clear(place);
-            if destination_has_reference {
-                let mut loans = LoanSet::default();
-                for operand in elements {
-                    match operand.place() {
-                        Some(source) if source.is_deref() => {
-                            loans.extend(all_loans.iter().copied())
-                        }
-                        Some(source) => loans.extend(state.at(&source)),
-                        None => {}
-                    }
-                }
-                if !loans.is_empty() {
-                    state.assign(place, loans);
-                }
+            let mut loans = LoanSet::default();
+            for element in elements {
+                loans.extend(operand_loans(state, origins_before, const_locals, element));
             }
+            loans
         }
-        Rvalue::Repeat { value, .. } => {
-            let loans = match value.place() {
-                Some(source) if source.is_deref() => all_loans.clone(),
-                Some(source) => state.at(&source),
-                None => LoanSet::default(),
-            };
-            if destination_has_reference {
-                state.assign(place, loans);
-            } else {
-                state.clear(place);
-            }
-        }
+        Rvalue::Repeat { value, .. } => operand_loans(state, origins_before, const_locals, value),
         Rvalue::Intrinsic { .. } | Rvalue::Binary { .. } | Rvalue::Unary { .. } => {
-            state.clear(place)
+            LoanSet::default()
         }
     }
 }

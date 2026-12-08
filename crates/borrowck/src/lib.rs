@@ -40,8 +40,10 @@
 //! `&place` names `place`, copies share the set, and `&*pointer` names what the
 //! pointer names. A reborrow records the loans that authorized it, so using the
 //! reborrow is allowed while using the parent conflicts with it. A reference
-//! read out of memory has an unknown target and conservatively conflicts with
-//! every live loan of storage it might name.
+//! read out of memory carries the loans stored at the storage the pointer may
+//! name, not every live loan in the body; only a source the checker cannot name
+//! at all falls back to every location. Storing a reference to a local into
+//! storage outside the frame is rejected at the store (`E5004`).
 //!
 //! # Call sites
 //!

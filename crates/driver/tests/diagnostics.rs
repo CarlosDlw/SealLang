@@ -417,7 +417,7 @@ fn a_borrow_conflict_labels_the_last_use() {
 }
 "#,
         "E5008",
-        "borrow is used here",
+        "the borrow is live until this use",
     );
 }
 

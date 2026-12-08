@@ -123,10 +123,13 @@ Conflicts compare storage, not syntax: a parallel may-alias analysis records the
 storage each reference value may name, so `*p` and `*q` conflict when `p` and
 `q` are copies or reborrows of the same pointer. Reborrowing is allowed because
 the new loan records the loans that authorized it: using the reborrow does not
-conflict with them, while using the parent conflicts with the reborrow. Two
-cases stay beyond the analysis: a reference read out of memory has an unknown
-target and conservatively conflicts with any live loan of storage it might name,
-and distinct parameters are assumed not to alias, which is part of the
+conflict with them, while using the parent conflicts with the reborrow. A
+reference read out of memory carries the loans this body stored at the storage
+the pointer may name, so a load from `*p` does not inherit unrelated loans;
+only a source the analysis cannot name falls back to every location. Storing a
+reference to a frame local into storage outside the frame is rejected
+at the store (`E5004`), because the local dies before that storage does.
+Distinct parameters are assumed not to alias, which is part of the
 exclusive-reference contract. Diagnostics label the live borrow and its last
 active use, so the reordering that fixes a conflict is visible. Receiver
 borrows follow source order: an automatic receiver borrow is created before the

@@ -131,8 +131,8 @@ fn a_mutable_pointer_does_not_coerce_to_a_shared_trait_object() {
         "4:50",
         &[
             "cannot coerce `*mut Circle` to `*dyn Shape`",
-            "reference kinds differ",
-            "reborrow the pointer explicitly",
+            "pointer kinds differ",
+            "reborrow explicitly",
         ],
     );
 }

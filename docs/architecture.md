@@ -533,8 +533,10 @@ vtable, heap object, or runtime lookup.
     reads, writes, and moves of it (`E5007`/`E5008`). A loan or access reached
     through a reference is compared with the storage the reference may name, so
     copies and reborrows are ordered; a reborrow records the loans that
-    authorized it and does not conflict with them. A conflict labels the live
-    borrow's last active use, naming where the access would have to move.
+    authorized it and does not conflict with them. A reference loaded from
+    memory carries only the loans stored at that storage, not every live loan.
+    A conflict labels the live borrow's last active use, naming where the access
+    would have to move.
     `&mut place` requires a writable place (`E3017`), and reading a non-`Copy`
     pointee by value is `E3018`. A method receiver is a place as well: it is
     typed without reading its value, an expected reference is satisfied by
@@ -546,12 +548,17 @@ vtable, heap object, or runtime lookup.
     accepts programs where a place becomes writable again after the last alias
     dies, including inside loops. A parallel may-alias analysis with the same
     shape records the storage each reference path may name; conflicts compare
-    those storages, and a reference read out of memory aliases conservatively.
+    those storages, and a reference read out of memory aliases the storage it
+    was loaded from.
 41. **A reference never outlives its storage.** A returned loan of a whole local
     is `E5004`; a loan through a reference (`&*parameter`) borrows data outside
     the frame and is accepted. The loans that the reference itself carries are
     checked too, so `&*identity(&local)` stays `E5004`: the pointee belongs to
     this frame even though the returned place is reached through a reference.
+    Storing a reference to a frame local into storage reached through a pointer
+    is also `E5004`, at the store: the storage may outlive the frame, so the
+    local would die before it. Writing through a pointer that names frame
+    storage is an ordinary local write and stays accepted.
 42. **Initialization is rechecked on places.** The checker tracks
     uninitialized, initialized, and moved for every local on the MIR graph. A
     read of a moved place is `E5005`, and a read that is not initialized on

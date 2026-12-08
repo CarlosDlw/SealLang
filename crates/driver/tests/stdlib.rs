@@ -359,7 +359,7 @@ fn option_moves_and_is_not_copy() {
     let source = fixture.root.join("main.sl");
     std::fs::write(
         &source,
-        "func consume(value: Option<i32>) -> i32 {\n  match value {\n    Option::Some(inner) => inner,\n    Option::None => 0,\n  }\n}\n\nfunc main() -> i32 {\n  let value = Option::Some(1);\n  let first = consume(value);\n  let second = consume(value);\n  first + second\n}\n",
+        "struct Token { value: i32 }\n\nfunc consume(value: Option<Token>) -> i32 {\n  match value {\n    Option::Some(inner) => inner.value,\n    Option::None => 0,\n  }\n}\n\nfunc main() -> i32 {\n  let value = Option::Some(Token { value: 1 });\n  let first = consume(value);\n  let second = consume(value);\n  first + second\n}\n",
     )
     .expect("source");
     let output = run(&["check", &source.display().to_string()], None);
