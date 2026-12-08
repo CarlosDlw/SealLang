@@ -56,6 +56,28 @@ func main() -> i32 {
 }
 
 #[test]
+fn capability_modules_are_in_the_macro_prelude() {
+    let source = r#"
+@supermacro(capabilities(source, config, env))
+func capability_modules(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  let _ = source::read("missing.sl");
+  let _ = config::get("missing");
+  let _ = env::get("MISSING");
+  let _ = target::os();
+  let _ = budget::remaining_steps();
+  let _ = trace::event("prelude", "module");
+  Outcome::Ok(Expansion::of(quote_text("42")))
+}
+
+func main() -> i32 {
+  capability_modules!() as i32
+}
+"#;
+    assert_eq!(runs("prelude-capability-modules", source), 42);
+}
+
+#[test]
 fn a_fully_qualified_declaration_is_accepted() {
     let source = r#"
 @supermacro

@@ -1,9 +1,10 @@
 //! Declared source reads.
 //!
-//! A macro can read a file in the invoking package, but only a path inside the
-//! package and only when the read is part of the authority it declared. The text
-//! is the file's decoded contents; the contents are part of the expansion's
-//! inputs.
+//! A macro can read a source file that is already part of the invoking package's
+//! build. The path is relative to the package root and the read must be part of
+//! the authority the macro declared. The text is the file's decoded contents;
+//! the contents are part of the expansion's inputs. Arbitrary package assets are
+//! not readable through this capability.
 
 module supermacro::source;
 
@@ -12,8 +13,9 @@ use supermacro::raw::query_kind;
 use supermacro::raw::query_text;
 use supermacro::raw::source_read;
 
-/// Reads one source file relative to the invoking package, or nothing when the
-/// file is missing, outside the package, or not part of the build.
+/// Reads one source file that is already part of the invoking package's build,
+/// or nothing when the file is missing, outside the package, or not in the
+/// build.
 @macro_helper
 public func read(path: *str) -> Option<*str> {
   let answer = source_read(path);

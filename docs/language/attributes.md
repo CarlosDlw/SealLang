@@ -411,18 +411,24 @@ The signature and the body of a `@supermacro` declaration share one scope. Both
 see `std::supermacro::prelude` without an import, so the contract types
 (`Invocation`, `AttributeInput`, `DeriveInput`, `Outcome`, and the mode markers)
 and the body operations (`Expansion`, `quote_text`, `failed`, and the raw token
-operations) are written directly. The prelude also carries the declaration
-surface: `Decl`, `DeclList`, `items`, `decl_of`, `Node`, the declaration views
-and builders, `Visibility`, `BuildError`, and the query result types `Layout`
-and `Config`. The resolved type is the one name that stays qualified: `Ty` in
-`Outcome<Ty>` is the mode marker, and a macro that names a resolved type writes
+operations) are written directly. The capability modules (`source`, `config`,
+`env`, `target`, `budget`, and `trace`) are prelude names too, so `source::read`
+and `config::get` need no import; declaring the capability is what grants the
+call, while the prelude only supplies the name. The prelude also carries the
+declaration surface: `Decl`, `DeclList`, `items`, `decl_of`, `Node`, the
+declaration views and builders, `Visibility`, `BuildError`, and the query result
+types `Layout` and `Config`. The resolved type is the one name that stays
+qualified: `Ty` in `Outcome<Ty>` is the mode marker, and a macro that names a
+resolved type writes
 `supermacro::ty::Ty` or imports it from `supermacro::ty`. The macro prelude is
 installed only around that declaration: a helper, another function in the same
 module, and the code a macro expands to never see it. An import declared in the
 file shadows the macro prelude, and the macro prelude shadows the package
 prelude. A fully qualified name such as `std::supermacro::Invocation` or
 `std::supermacro::Expansion::of` reaches the same declaration, so a preference
-for explicit paths never changes meaning.
+for explicit paths never changes meaning. `source::read` reads only a source
+file that is already part of the invoking package's build; it is not a general
+reader for arbitrary package assets.
 
 A bang macro produces `Expr`, `Item`, `Stmt`, `Ty`, `Pat`, or `Tokens`. The
 attribute and derive forms produce `Items`. `Tokens` is the raw escape hatch:

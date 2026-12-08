@@ -8,6 +8,7 @@
 use crate::capability::Capability;
 use crate::op::{ArgKind, OpTable};
 use crate::tests::support::{Declaration, declarations};
+use seal_attributes::Capability as DeclaredCapability;
 
 #[test]
 fn every_raw_declaration_has_a_handler() {
@@ -65,6 +66,29 @@ fn arities_match() {
             declaration.op,
             declaration.ret,
             spec.ret.name()
+        );
+    }
+}
+
+#[test]
+fn the_declaration_catalog_matches_the_runtime_vocabulary() {
+    let declared: Vec<&str> = DeclaredCapability::ALL
+        .iter()
+        .map(|capability| capability.name())
+        .collect();
+    let runtime: Vec<&str> = Capability::ALL
+        .iter()
+        .map(|capability| capability.name())
+        .collect();
+    assert_eq!(declared, runtime);
+    for capability in DeclaredCapability::ALL {
+        let runtime = Capability::from_name(capability.name())
+            .unwrap_or_else(|| panic!("`{}` has no runtime capability", capability.name()));
+        assert_eq!(
+            capability.is_always_granted(),
+            Capability::ALWAYS.contains(&runtime),
+            "the declaration and runtime disagree about `{}`",
+            capability.name()
         );
     }
 }

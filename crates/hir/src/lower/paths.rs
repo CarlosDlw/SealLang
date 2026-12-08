@@ -278,11 +278,26 @@ impl Lowering<'_> {
         if self.glob_ambiguous(name, ctx) {
             return None;
         }
-        package
+        if let Some(module) = package
             .dependencies
             .iter()
             .find(|dependency| dependency.alias == name)
             .map(|dependency| self.hir.package(dependency.package).root)
+        {
+            return Some(module);
+        }
+        self.macro_prelude_module(name)
+    }
+
+    /// Returns a module re-exported by the macro prelude under `name`.
+    ///
+    /// The macro prelude is a scope, not an import: its module aliases are
+    /// visible only while a `@supermacro` declaration is lowered. Local modules,
+    /// file imports, and dependency aliases are resolved before this fallback,
+    /// so an explicit name keeps shadowing the authoring surface.
+    fn macro_prelude_module(&self, name: Symbol) -> Option<ModuleId> {
+        self.macro_prelude
+            .and_then(|prelude| self.hir.child_module(prelude, name))
     }
 
     /// Resolves the first segment of a path to a module.
@@ -320,6 +335,9 @@ impl Lowering<'_> {
         if let Some(dependency) = dependency {
             let module = self.hir.package(dependency).root;
             return self.module_if_reachable(module, span);
+        }
+        if let Some(module) = self.macro_prelude_module(root) {
+            return Some(module);
         }
         self.error(
             codes::E2070,

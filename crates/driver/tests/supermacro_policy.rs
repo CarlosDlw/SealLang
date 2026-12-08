@@ -344,6 +344,32 @@ func main() -> i32 {{
 }
 
 #[test]
+fn a_declared_source_file_is_readable() {
+    let source = format!(
+        "{PRELUDE}
+
+@supermacro(capabilities(source))
+func read(input: Invocation) -> Outcome<Expr> {{
+  let _ = input;
+  let score = match source::read(\"main.sl\") {{
+    Option::Some(_) => 1,
+    Option::None => 0,
+  }};
+  ok(Expansion::of(TokenStream::from_handle(
+    token_quote_usize(score as usize),
+  )))
+}}
+
+func main() -> i32 {{
+  read!() as i32
+}}
+"
+    );
+    let package = Package::new("source-read", &manifest("", ""), &source);
+    assert_eq!(package.run("source-read"), 1);
+}
+
+#[test]
 fn an_unsupported_api_version_is_a_definition_error() {
     let source = format!(
         "{PRELUDE}
