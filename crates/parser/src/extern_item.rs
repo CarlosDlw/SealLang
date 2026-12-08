@@ -6,7 +6,7 @@
 
 use seal_ast::{
     ExternBlockDecl, ExternFnDecl, ExternStaticDecl, FieldDeclId, ItemId, ItemKind, LinkDirective,
-    LinkName, Modifiers, OpaqueTypeDecl, ParamId, StructDecl, TypeId,
+    LinkName, Modifiers, OpaqueTypeDecl, ParamId, StructDecl, TypeId, Visibility,
 };
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
@@ -14,7 +14,7 @@ use seal_span::Span;
 use seal_symbol::Symbol;
 
 use crate::attributes::Prefix;
-use crate::parser::Parser;
+use crate::parser::{FieldContext, Parser};
 
 impl Parser<'_> {
     /// Returns `true` at the start of an external item.
@@ -176,6 +176,110 @@ impl Parser<'_> {
         )
     }
 
+    /// Parses one named field, including its docs, prefix, and attributes.
+    pub(crate) fn parse_named_field(
+        &mut self,
+        context: FieldContext,
+        construct: &str,
+    ) -> FieldDeclId {
+        let docs = self.take_docs();
+        let prefix = self.parse_declaration_prefix();
+        self.parse_named_field_with_prefix(docs, prefix, context, construct)
+    }
+
+    /// Parses the name, type, and declaration shape of one named field.
+    ///
+    /// The caller has already consumed the docs and the prefix. A struct field
+    /// keeps the prefix's visibility; a variant field inherits its variant's and
+    /// reports the modifiers that cannot appear there.
+    pub(crate) fn parse_named_field_with_prefix(
+        &mut self,
+        docs: Option<Span>,
+        prefix: Prefix,
+        context: FieldContext,
+        construct: &str,
+    ) -> FieldDeclId {
+        let modifiers = prefix.modifiers;
+        match context {
+            FieldContext::Named => {
+                if modifiers.cfg.is_some() {
+                    self.error(
+                        codes::E2085,
+                        self.current_span(),
+                        format!("a {construct} field cannot have a `cfg` condition"),
+                    )
+                    .help(format!(
+                        "place `cfg` on the {construct} or on the code that uses the field"
+                    ))
+                    .emit();
+                }
+            }
+            FieldContext::Variant => {
+                if modifiers.has_visibility {
+                    self.error(
+                        codes::E2079,
+                        self.current_span(),
+                        "a variant field cannot have a visibility modifier",
+                    )
+                    .help("fields inherit the visibility of their variant")
+                    .emit();
+                }
+                if modifiers.cfg.is_some() {
+                    self.error(
+                        codes::E2085,
+                        self.current_span(),
+                        "a variant field cannot have a `cfg` condition",
+                    )
+                    .help("place `cfg` on the enum or on the code that matches the variant")
+                    .emit();
+                }
+                if modifiers.is_bench {
+                    self.error(
+                        codes::E1001,
+                        self.current_span(),
+                        "a variant field cannot be a benchmark",
+                    )
+                    .help("remove `bench`; it applies to functions")
+                    .emit();
+                }
+                if modifiers.export_span.is_some() {
+                    self.error(
+                        codes::E2079,
+                        self.current_span(),
+                        "a variant field cannot be exported",
+                    )
+                    .help("remove `export`; only a function can be exported")
+                    .emit();
+                }
+            }
+        }
+        let (field_name, field_name_span) = self.expect_ident("a field name");
+        let _ = self.expect(TokenKind::Colon, "`:` after the field name");
+        let ty = self.parse_type();
+        let span = field_name_span.cover(self.builder.ast().ty(ty).span);
+        let field_modifiers = match context {
+            FieldContext::Named => modifiers,
+            FieldContext::Variant => Modifiers {
+                visibility: Visibility::Private,
+                has_visibility: false,
+                cfg: modifiers.cfg,
+                deprecated: modifiers.deprecated,
+                ..Modifiers::none()
+            },
+        };
+        let field = self.builder.push_field_with_modifiers(
+            field_name,
+            field_name_span,
+            ty,
+            span,
+            field_modifiers,
+        );
+        self.builder.set_field_docs(field, docs);
+        self.builder.set_field_attributes(field, prefix.attributes);
+        self.skip_trivia_through(self.previous_span());
+        field
+    }
+
     /// Parses a braced named-field list shared by structs and unions.
     pub(crate) fn parse_named_field_list(&mut self, construct: &str) -> Vec<FieldDeclId> {
         let _ = self.expect(
@@ -185,35 +289,8 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
-            let docs = self.take_docs();
-            let prefix = self.parse_declaration_prefix();
-            let field_modifiers = prefix.modifiers;
-            if field_modifiers.cfg.is_some() {
-                self.error(
-                    codes::E2085,
-                    self.current_span(),
-                    format!("a {construct} field cannot have a `cfg` condition"),
-                )
-                .help(format!(
-                    "place `cfg` on the {construct} or on the code that uses the field"
-                ))
-                .emit();
-            }
-            let (field_name, field_name_span) = self.expect_ident("a field name");
-            let _ = self.expect(TokenKind::Colon, "`:` after the field name");
-            let ty = self.parse_type();
-            let span = field_name_span.cover(self.builder.ast().ty(ty).span);
-            let field = self.builder.push_field_with_modifiers(
-                field_name,
-                field_name_span,
-                ty,
-                span,
-                field_modifiers,
-            );
-            self.builder.set_field_docs(field, docs);
-            self.builder.set_field_attributes(field, prefix.attributes);
+            let field = self.parse_named_field(FieldContext::Named, construct);
             fields.push(field);
-            self.skip_trivia_through(self.previous_span());
 
             if self.eat(TokenKind::Comma) {
                 continue;

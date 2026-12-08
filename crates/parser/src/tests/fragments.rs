@@ -28,12 +28,17 @@ fn probe(
 
 /// Parses a fragment and fails the test on a syntax error.
 fn fragment(source: &str, kind: FragmentKind) -> Fragment {
+    fragment_with_fixture(source, kind).1
+}
+
+/// Parses a fragment and keeps the fixture whose interner names its symbols.
+fn fragment_with_fixture(source: &str, kind: FragmentKind) -> (Fixture, Fragment) {
     let (fixture, result) = probe(source, kind, &[]);
     fixture.assert_clean();
     match result {
         Ok(fragment) => {
             assert_fragment_invariants(&fragment);
-            fragment
+            (fixture, fragment)
         }
         Err(error) => panic!("fragment was rejected: {:?}", error.message),
     }
@@ -639,6 +644,102 @@ fn a_single_item_fragment_rejects_a_trailing_item() {
     let fragment = parse_fragment(FragmentKind::Item, &tokens, &fixture.dcx, &fixture.interner);
     fixture.expect("E2206", "unexpected");
     assert!(matches!(fragment.root, FragmentRoot::Item(_)));
+}
+
+#[test]
+fn a_field_fragment_parses_one_named_field() {
+    let (fixture, fragment) = fragment_with_fixture("x: i32", FragmentKind::Field);
+    let FragmentRoot::Field(id) = fragment.root else {
+        panic!("the root is a named field");
+    };
+    let field = fragment.ast.field(id);
+    assert_eq!(fixture.symbol(field.name), "x");
+    assert_eq!(fragment.consumed, 3);
+
+    let (fixture, attributed) = fragment_with_fixture("@test public y: bool", FragmentKind::Field);
+    let FragmentRoot::Field(id) = attributed.root else {
+        panic!("the attributed root is a named field");
+    };
+    let field = attributed.ast.field(id);
+    assert_eq!(fixture.symbol(field.name), "y");
+    assert_eq!(field.attributes.len(), 1);
+    assert_eq!(field.visibility, seal_ast::Visibility::Public);
+}
+
+#[test]
+fn a_field_fragment_parses_a_tuple_field() {
+    let fragment = fragment("i32", FragmentKind::Field);
+    assert!(matches!(fragment.root, FragmentRoot::TupleField(_)));
+    assert_eq!(fragment.consumed, 1);
+}
+
+#[test]
+fn a_field_fragment_rejects_a_trailing_token() {
+    let fixture = Fixture::new("x: i32 y: i32");
+    let tokens = fixture.tokens();
+    let fragment = parse_fragment(
+        FragmentKind::Field,
+        &tokens,
+        &fixture.dcx,
+        &fixture.interner,
+    );
+    fixture.expect("E2206", "unexpected");
+    assert!(matches!(fragment.root, FragmentRoot::Field(_)));
+}
+
+#[test]
+fn a_variant_fragment_parses_unit_tuple_and_named_variants() {
+    for source in ["Unit", "Tuple(i32, bool)", "Named { x: i32 }"] {
+        let fragment = fragment(source, FragmentKind::Variant);
+        assert!(
+            matches!(fragment.root, FragmentRoot::Variant(_)),
+            "{source} is a variant"
+        );
+    }
+}
+
+#[test]
+fn a_param_fragment_parses_self_and_ordinary_parameters() {
+    for (source, expected) in [("self: Cursor", "self"), ("value: i32", "value")] {
+        let (fixture, fragment) = fragment_with_fixture(source, FragmentKind::Param);
+        let FragmentRoot::Param(id) = fragment.root else {
+            panic!("{source} is a parameter");
+        };
+        let param = fragment.ast.param(id);
+        assert_eq!(fixture.symbol(param.name), expected);
+    }
+}
+
+#[test]
+fn a_generic_param_fragment_parses_bounds_and_defaults() {
+    let (fixture, fragment) =
+        fragment_with_fixture("T: Copy + Clone = i32", FragmentKind::GenericParam);
+    let FragmentRoot::GenericParam(id) = fragment.root else {
+        panic!("the root is a generic parameter");
+    };
+    let param = fragment.ast.generic_param(id);
+    assert_eq!(fixture.symbol(param.name), "T");
+    assert_eq!(param.bounds.len(), 2);
+    assert!(param.default.is_some());
+}
+
+#[test]
+fn a_where_clause_fragment_parses_one_predicate_list() {
+    let fragment = fragment("where T: Copy, U: Clone", FragmentKind::WhereClause);
+    let FragmentRoot::WhereClause(clause) = fragment.root else {
+        panic!("the root is a where clause");
+    };
+    assert_eq!(clause.predicates.len(), 2);
+}
+
+#[test]
+fn an_attribute_fragment_parses_one_attribute() {
+    let (fixture, fragment) = fragment_with_fixture("@deprecated", FragmentKind::Attribute);
+    let FragmentRoot::Attr(attribute) = fragment.root else {
+        panic!("the root is an attribute");
+    };
+    assert_eq!(fixture.symbol(attribute.name), "deprecated");
+    assert_eq!(fragment.consumed, 2);
 }
 
 #[test]

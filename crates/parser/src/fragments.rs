@@ -31,8 +31,9 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use seal_ast::{
-    Ast, Attribute, BlockId, CaptureKind, ExprId, ItemId, MacroKind, PathFragment, PatternId,
-    StmtId, TokenTree, TypeId, Visibility,
+    Ast, Attribute, BlockId, CaptureKind, ExprId, FieldDeclId, GenericParamId, ItemId, MacroKind,
+    ParamId, PathFragment, PatternId, StmtId, TokenTree, TupleFieldDeclId, TypeId, VariantDeclId,
+    Visibility, WhereClause,
 };
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_error_codes as codes;
@@ -41,7 +42,7 @@ use seal_lexer::{Lexed, Token, TokenKind};
 use seal_span::{SourceMap, Span};
 use seal_symbol::{Interner, Symbol, SyntaxContextId};
 
-use crate::parser::Parser;
+use crate::parser::{FieldContext, Parser};
 
 /// What a fragment must parse as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,18 @@ pub enum FragmentKind {
     Items,
     /// A list of statements.
     Stmts,
+    /// Exactly one named or positional field.
+    Field,
+    /// Exactly one enum variant.
+    Variant,
+    /// Exactly one function parameter, `self` included.
+    Param,
+    /// Exactly one generic parameter, with its bounds and default.
+    GenericParam,
+    /// Exactly one `where` clause, with at least one predicate.
+    WhereClause,
+    /// Exactly one attribute.
+    Attribute,
 }
 
 impl FragmentKind {
@@ -93,6 +106,18 @@ pub enum FragmentRoot {
     Item(ItemId),
     /// One statement.
     Stmt(StmtId),
+    /// One named field.
+    Field(FieldDeclId),
+    /// One positional field.
+    TupleField(TupleFieldDeclId),
+    /// One enum variant.
+    Variant(VariantDeclId),
+    /// One function parameter.
+    Param(ParamId),
+    /// One generic parameter.
+    GenericParam(GenericParamId),
+    /// One `where` clause.
+    WhereClause(WhereClause),
     /// One attribute.
     Attr(Attribute),
     /// One visibility modifier.
@@ -421,6 +446,31 @@ impl Parser<'_> {
             }
             FragmentKind::Items => FragmentRoot::Items(self.parse_item_fragment()),
             FragmentKind::Stmts => FragmentRoot::Stmts(self.parse_statement_fragment()),
+            FragmentKind::Field => self.parse_field_fragment(),
+            FragmentKind::Variant => {
+                let variant = self.parse_enum_variant();
+                self.check_fragment_end();
+                FragmentRoot::Variant(variant)
+            }
+            FragmentKind::Param => {
+                let param = self.parse_param();
+                self.check_fragment_end();
+                FragmentRoot::Param(param)
+            }
+            FragmentKind::GenericParam => {
+                let param = self.parse_generic_param();
+                self.check_fragment_end();
+                FragmentRoot::GenericParam(param)
+            }
+            FragmentKind::WhereClause => {
+                let clause = self.parse_where_clause_fragment();
+                FragmentRoot::WhereClause(clause)
+            }
+            FragmentKind::Attribute => {
+                let attribute = self.parse_attribute();
+                self.check_fragment_end();
+                FragmentRoot::Attr(attribute)
+            }
         };
         // An item list owns the program; every other fragment leaves it empty.
         let program = match &root {
@@ -433,6 +483,60 @@ impl Parser<'_> {
             root,
             consumed,
         }
+    }
+
+    /// Parses one field: a named field with its prefix, or one positional type.
+    ///
+    /// A field is named when an identifier is followed by `:`; everything else
+    /// is a positional type. A positional field has no place for attributes or
+    /// visibility, so a written prefix is refused instead of being dropped.
+    fn parse_field_fragment(&mut self) -> FragmentRoot {
+        let docs = self.take_docs();
+        let prefix = self.parse_declaration_prefix();
+        if matches!(self.current_kind(), TokenKind::Ident(_))
+            && self.peek_kind() == Some(TokenKind::Colon)
+        {
+            let field =
+                self.parse_named_field_with_prefix(docs, prefix, FieldContext::Named, "struct");
+            self.check_fragment_end();
+            return FragmentRoot::Field(field);
+        }
+        let modifiers = prefix.modifiers;
+        let has_prefix = !prefix.attributes.is_empty()
+            || modifiers.has_visibility
+            || modifiers.cfg.is_some()
+            || modifiers.deprecated.is_some()
+            || modifiers.is_bench
+            || modifiers.export_span.is_some();
+        if has_prefix {
+            let span = self.current_span();
+            self.error(
+                codes::E2206,
+                span,
+                "a positional field cannot have an attribute or modifier",
+            )
+            .help("name the field, or remove the prefix from the positional field")
+            .emit();
+        }
+        let ty = self.parse_type();
+        let span = self.builder.ast().ty(ty).span;
+        let field = self.builder.push_tuple_field(ty, span);
+        self.check_fragment_end();
+        FragmentRoot::TupleField(field)
+    }
+
+    /// Parses one `where` clause, or reports its absence.
+    fn parse_where_clause_fragment(&mut self) -> WhereClause {
+        if !self.at(TokenKind::Where) {
+            let span = self.current_span();
+            self.error(codes::E2206, span, "expected a `where` clause")
+                .help("write `where Type: Bound`, or remove the fragment")
+                .emit();
+            return WhereClause::empty(span);
+        }
+        let clause = self.parse_where_clause();
+        self.check_fragment_end();
+        clause
     }
 
     /// Parses one construct of a capture grammar.

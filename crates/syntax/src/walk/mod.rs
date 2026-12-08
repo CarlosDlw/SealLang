@@ -79,6 +79,12 @@ impl Collector<'_> {
             FragmentRoot::Block(id) => self.walk_block(*id),
             FragmentRoot::Item(id) => self.walk_item(*id),
             FragmentRoot::Stmt(id) => self.walk_stmt(*id),
+            FragmentRoot::Field(id) => self.walk_field(*id),
+            FragmentRoot::TupleField(id) => self.walk_tuple_field(*id),
+            FragmentRoot::Variant(id) => self.walk_variant(*id),
+            FragmentRoot::Param(id) => self.walk_param(*id),
+            FragmentRoot::GenericParam(id) => self.walk_generic_param(*id),
+            FragmentRoot::WhereClause(clause) => self.walk_where_clause(clause),
             FragmentRoot::Items(items) => {
                 for item in items {
                     self.walk_item(*item);
@@ -385,6 +391,16 @@ impl Collector<'_> {
             clause.span,
             false,
         );
+        self.walk_where_predicates(clause);
+    }
+
+    /// Walks a `where` clause that is the root of its own fragment.
+    fn walk_where_clause(&mut self, clause: &WhereClause) {
+        self.push(None, NodeKind::WhereClause, None, clause.span, false);
+        self.walk_where_predicates(clause);
+    }
+
+    fn walk_where_predicates(&mut self, clause: &WhereClause) {
         for predicate in &clause.predicates {
             self.walk_type(predicate.ty);
             for bound in &predicate.bounds {

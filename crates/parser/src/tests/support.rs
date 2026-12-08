@@ -274,6 +274,12 @@ impl<'a> Reachability<'a> {
             FragmentRoot::Block(id) => self.check_block(*id),
             FragmentRoot::Item(id) => self.check_item(*id),
             FragmentRoot::Stmt(id) => self.check_stmt(*id),
+            FragmentRoot::Field(id) => self.check_field(*id),
+            FragmentRoot::TupleField(id) => self.check_tuple_field(*id),
+            FragmentRoot::Variant(id) => self.check_variant(*id),
+            FragmentRoot::Param(id) => self.check_param(*id),
+            FragmentRoot::GenericParam(id) => self.check_generic_param(*id),
+            FragmentRoot::WhereClause(clause) => self.check_where_clause(clause),
             FragmentRoot::Items(items) => {
                 for id in items {
                     self.check_item(*id);
@@ -713,28 +719,37 @@ impl<'a> Reachability<'a> {
     fn check_generics(&mut self, generics: &GenericParams) {
         self.assert_span(generics.span);
         for id in &generics.params {
-            assert!(
-                self.generic_params.insert(*id),
-                "generic parameter {id:?} visited twice"
-            );
-            let (name_span, span, bounds, default) = {
-                let param = self.ast.generic_param(*id);
-                (
-                    param.name_span,
-                    param.span,
-                    param.bounds.clone(),
-                    param.default,
-                )
-            };
-            self.assert_span(name_span);
-            self.assert_span(span);
-            for bound in bounds {
-                self.check_bound(bound);
-            }
-            if let Some(default) = default {
-                self.check_type(default);
-            }
+            self.check_generic_param(*id);
         }
+    }
+
+    fn check_generic_param(&mut self, id: GenericParamId) {
+        assert!(
+            self.generic_params.insert(id),
+            "generic parameter {id:?} visited twice"
+        );
+        let (name_span, span, bounds, default) = {
+            let param = self.ast.generic_param(id);
+            (
+                param.name_span,
+                param.span,
+                param.bounds.clone(),
+                param.default,
+            )
+        };
+        self.assert_span(name_span);
+        self.assert_span(span);
+        for bound in bounds {
+            self.check_bound(bound);
+        }
+        if let Some(default) = default {
+            self.check_type(default);
+        }
+    }
+
+    fn check_where_clause(&mut self, clause: &WhereClause) {
+        self.assert_span(clause.span);
+        self.check_where(clause);
     }
 
     fn check_where(&mut self, clause: &WhereClause) {

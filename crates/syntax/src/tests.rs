@@ -243,6 +243,44 @@ mod tree {
     }
 }
 
+mod members {
+    use super::*;
+
+    fn root_kind(source: &str, kind: FragmentKind) -> NodeKind {
+        let fixture = Fixture::new(source);
+        let tree = Tree::build(kind, &fixture.tokens, &fixture.interner)
+            .expect("the member fragment parses");
+        tree.kind(tree.roots()[0]).expect("the tree has a root")
+    }
+
+    #[test]
+    fn a_member_fragment_root_is_the_member_node() {
+        for (source, kind, expected) in [
+            ("x: i32", FragmentKind::Field, NodeKind::Field),
+            ("i32", FragmentKind::Field, NodeKind::TupleField),
+            ("Variant", FragmentKind::Variant, NodeKind::Variant),
+            ("value: i32", FragmentKind::Param, NodeKind::Param),
+            (
+                "T: Copy",
+                FragmentKind::GenericParam,
+                NodeKind::GenericParam,
+            ),
+            (
+                "where T: Copy",
+                FragmentKind::WhereClause,
+                NodeKind::WhereClause,
+            ),
+            ("@deprecated", FragmentKind::Attribute, NodeKind::Attribute),
+        ] {
+            assert_eq!(
+                root_kind(source, kind),
+                expected,
+                "{source:?} has a {expected} root"
+            );
+        }
+    }
+}
+
 mod parser {
     use super::*;
 

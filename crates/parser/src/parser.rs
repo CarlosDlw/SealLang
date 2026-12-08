@@ -4,7 +4,7 @@ use seal_ast::{
     AssocConstDecl, AssocTypeDecl, Ast, AstBuilder, Attribute, CaptureKind, ConstDecl, EnumDecl,
     ExprId, ExprKind, FieldDeclId, FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Modifiers,
     ParamId, StaticDecl, TraitDecl, TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl, TypeId,
-    TypeKind, UnionDecl, VariantDeclId, VariantFieldList, Visibility,
+    TypeKind, UnionDecl, VariantDeclId, VariantFieldList,
 };
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -43,6 +43,17 @@ pub(crate) struct ValueDecl {
 pub(crate) const MAX_DEPTH: usize = 256;
 
 /// One parsing pass over a token stream.
+/// Which declaration list a named field belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldContext {
+    /// A struct or union field, where visibility and `cfg` are diagnosed by the
+    /// owner's rules.
+    Named,
+    /// An enum variant field, which inherits its variant's visibility and has no
+    /// per-field configuration.
+    Variant,
+}
+
 pub(crate) struct Parser<'a> {
     pub(crate) tokens: &'a [Token],
     pub(crate) trivia: &'a [Trivia],
@@ -789,6 +800,15 @@ impl<'a> Parser<'a> {
         )
     }
 
+    /// Parses one ordinary parameter: a name, `:`, and its type.
+    pub(crate) fn parse_param(&mut self) -> ParamId {
+        let (name, name_span, name_ctx) = self.expect_name("a parameter name");
+        let _ = self.expect(TokenKind::Colon, "`:` after the parameter name");
+        let ty = self.parse_type();
+        let span = name_span.cover(self.builder.ast().ty(ty).span);
+        self.builder.push_param(name, name_span, name_ctx, ty, span)
+    }
+
     /// Parses the name, parameters, and return type shared by every function
     /// declaration, including trait method signatures.
     ///
@@ -835,14 +855,7 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
-            let (param_name, param_name_span, param_ctx) = self.expect_name("a parameter name");
-            let _ = self.expect(TokenKind::Colon, "`:` after the parameter name");
-            let ty = self.parse_type();
-            let span = param_name_span.cover(self.builder.ast().ty(ty).span);
-            params.push(
-                self.builder
-                    .push_param(param_name, param_name_span, param_ctx, ty, span),
-            );
+            params.push(self.parse_param());
 
             if self.eat(TokenKind::Comma) {
                 continue;
@@ -1546,7 +1559,7 @@ impl<'a> Parser<'a> {
 
     /// Parses one variant: a name, optionally followed by positional or named
     /// fields.
-    fn parse_enum_variant(&mut self) -> VariantDeclId {
+    pub(crate) fn parse_enum_variant(&mut self) -> VariantDeclId {
         let docs = self.take_docs();
         let prefix = self.parse_declaration_prefix();
         let modifiers = prefix.modifiers;
@@ -1692,66 +1705,7 @@ impl<'a> Parser<'a> {
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
-            let docs = self.take_docs();
-            let prefix = self.parse_declaration_prefix();
-            let modifiers = prefix.modifiers;
-            if modifiers.has_visibility {
-                self.error(
-                    codes::E2079,
-                    self.current_span(),
-                    "a variant field cannot have a visibility modifier",
-                )
-                .help("fields inherit the visibility of their variant")
-                .emit();
-            }
-            if modifiers.cfg.is_some() {
-                self.error(
-                    codes::E2085,
-                    self.current_span(),
-                    "a variant field cannot have a `cfg` condition",
-                )
-                .help("place `cfg` on the enum or on the code that matches the variant")
-                .emit();
-            }
-            if modifiers.is_bench {
-                self.error(
-                    codes::E1001,
-                    self.current_span(),
-                    "a variant field cannot be a benchmark",
-                )
-                .help("remove `bench`; it applies to functions")
-                .emit();
-            }
-            if modifiers.export_span.is_some() {
-                self.error(
-                    codes::E2079,
-                    self.current_span(),
-                    "a variant field cannot be exported",
-                )
-                .help("remove `export`; only a function can be exported")
-                .emit();
-            }
-            let (field_name, field_name_span) = self.expect_ident("a field name");
-            let _ = self.expect(TokenKind::Colon, "`:` after the field name");
-            let ty = self.parse_type();
-            let field_span = field_name_span.cover(self.builder.ast().ty(ty).span);
-            let field = self.builder.push_field_with_modifiers(
-                field_name,
-                field_name_span,
-                ty,
-                field_span,
-                Modifiers {
-                    visibility: Visibility::Private,
-                    has_visibility: false,
-                    cfg: modifiers.cfg,
-                    deprecated: modifiers.deprecated,
-                    ..Modifiers::none()
-                },
-            );
-            self.builder.set_field_docs(field, docs);
-            self.builder.set_field_attributes(field, prefix.attributes);
-            fields.push(field);
-            self.skip_trivia_through(self.previous_span());
+            fields.push(self.parse_named_field(FieldContext::Variant, "variant"));
             if self.eat(TokenKind::Comma) {
                 continue;
             }

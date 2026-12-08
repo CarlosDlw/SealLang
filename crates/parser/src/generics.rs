@@ -1,8 +1,8 @@
 //! Generic parameter lists, type arguments, bounds, and where clauses.
 
 use seal_ast::{
-    BoundKind, GenericArgs, GenericParams, TraitPath, TypeKind, TypePath, WhereClause,
-    WherePredicate,
+    BoundKind, GenericArgs, GenericParamId, GenericParams, TraitPath, TypeKind, TypePath,
+    WhereClause, WherePredicate,
 };
 use seal_error_codes as codes;
 use seal_lexer::{Token, TokenKind};
@@ -43,24 +43,7 @@ impl Parser<'_> {
                 break;
             }
             let before = self.index;
-            let (name, name_span) = self.expect_ident("a generic parameter name");
-            let bounds = if self.eat(TokenKind::Colon) {
-                self.parse_bounds()
-            } else {
-                Vec::new()
-            };
-            // The parameter span covers the name and its bounds, never the
-            // default, so a bound diagnostic on a type alias keeps its span.
-            let span = name_span.cover(self.previous_span());
-            let default = if self.eat(TokenKind::Eq) {
-                Some(self.parse_type())
-            } else {
-                None
-            };
-            params.push(
-                self.builder
-                    .push_generic_param(name, name_span, bounds, default, span),
-            );
+            params.push(self.parse_generic_param());
 
             if self.eat(TokenKind::Comma) {
                 if self.at_generic_close() || self.is_eof() {
@@ -100,6 +83,26 @@ impl Parser<'_> {
         };
         let span = start.cover(close);
         GenericParams { params, span }
+    }
+
+    /// Parses one generic parameter: its name, inline bounds, and default.
+    pub(crate) fn parse_generic_param(&mut self) -> GenericParamId {
+        let (name, name_span) = self.expect_ident("a generic parameter name");
+        let bounds = if self.eat(TokenKind::Colon) {
+            self.parse_bounds()
+        } else {
+            Vec::new()
+        };
+        // The parameter span covers the name and its bounds, never the default,
+        // so a bound diagnostic on a type alias keeps its span.
+        let span = name_span.cover(self.previous_span());
+        let default = if self.eat(TokenKind::Eq) {
+            Some(self.parse_type())
+        } else {
+            None
+        };
+        self.builder
+            .push_generic_param(name, name_span, bounds, default, span)
     }
 
     /// Parses an angle-bracketed type argument list when one follows.
