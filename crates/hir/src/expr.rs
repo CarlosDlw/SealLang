@@ -510,6 +510,12 @@ pub enum ExprKind {
         generic_args: Option<SubstsId>,
         /// Arguments in source order, excluding the receiver.
         args: Vec<HirExprId>,
+        /// The trait selected by a fully qualified call, `<Type as Trait>::name`.
+        ///
+        /// `None` is ordinary method syntax, where lookup considers every
+        /// visible trait. `Some` restricts lookup to this trait and requires the
+        /// receiver expression to have the declared receiver type exactly.
+        trait_ref: Option<seal_ty::TraitRef>,
     },
     /// A pattern-matching expression.
     Match {

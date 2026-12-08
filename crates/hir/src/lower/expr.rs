@@ -177,7 +177,9 @@ impl Lowering<'_> {
                 name,
                 name_span,
                 ..
-            } => self.lower_trait_qualified_member(self_ty, &trait_path, name, name_span),
+            } => {
+                self.lower_trait_qualified_member(self_ty, &trait_path, name, name_span, None, span)
+            }
             AstExprKind::PathMulti {
                 root,
                 root_span,
@@ -366,7 +368,23 @@ impl Lowering<'_> {
                 postfix,
             },
             AstExprKind::Call { callee, args } => {
-                if let Some(kind) = self.lower_variant_call(callee, &args) {
+                if let AstExprKind::QualifiedPath {
+                    self_ty,
+                    trait_path,
+                    name,
+                    name_span,
+                    ..
+                } = self.ast.expr(callee).kind.clone()
+                {
+                    self.lower_trait_qualified_member(
+                        self_ty,
+                        &trait_path,
+                        name,
+                        name_span,
+                        Some(&args),
+                        span,
+                    )
+                } else if let Some(kind) = self.lower_variant_call(callee, &args) {
                     kind
                 } else if self.is_drop_builtin(callee) {
                     match args.as_slice() {
@@ -459,6 +477,7 @@ impl Lowering<'_> {
                     name_span,
                     generic_args,
                     args: args.iter().map(|arg| self.lower_expr(*arg)).collect(),
+                    trait_ref: None,
                 }
             }
             AstExprKind::Match { scrutinee, arms } => {
@@ -989,19 +1008,23 @@ impl Lowering<'_> {
         .emit();
     }
 
-    /// Lowers `<Type as Trait>::name` for an associated constant or function.
+    /// Lowers `<Type as Trait>::name` for a constant, function, or method.
     ///
     /// The written trait decides the member, so the name cannot be ambiguous: it
     /// is looked up in that trait only. A function stays symbolic through
     /// [`crate::Res::TraitFunction`], exactly like `Type::name` through an
     /// implemented trait, and a constant keeps the qualifier type so the value
-    /// can be selected once the implementation is known.
+    /// can be selected once the implementation is known. A method in call
+    /// position becomes an ordinary method call with the trait fixed, so the
+    /// first argument is the receiver and no implicit autoref is applied.
     fn lower_trait_qualified_member(
         &mut self,
         self_ty: seal_ast::TypeId,
         trait_path: &seal_ast::TraitPath,
         name: Symbol,
         name_span: Span,
+        call_args: Option<&[AstExprId]>,
+        call_span: Span,
     ) -> ExprKind {
         let self_ty = self.lower_type(self_ty);
         let Some(lowered) = self.lower_bound_trait_path(trait_path, Some(self_ty)) else {
@@ -1015,7 +1038,7 @@ impl Lowering<'_> {
                 return ExprKind::Error;
             }
             self.warn_deprecated(constant, name_span);
-            return ExprKind::Path {
+            let constant = ExprKind::Path {
                 res: crate::Res::AssocConst {
                     constant,
                     self_ty,
@@ -1024,6 +1047,7 @@ impl Lowering<'_> {
                 args: None,
                 function_args: None,
             };
+            return self.lower_qualified_call_result(constant, call_args, call_span);
         }
         let Some(method) = self
             .hir
@@ -1044,27 +1068,77 @@ impl Lowering<'_> {
             .emit();
             return ExprKind::Error;
         };
-        if method.receiver.is_some() {
-            self.error(
-                codes::E2019,
-                name_span,
-                format!("`{display}` is a method, not an associated function"),
-            )
-            .help(format!("call it on a value, as in `value.{display}()`"))
-            .emit();
-            return ExprKind::Error;
-        }
         if !self.require_visible(lowered.trait_def, name_span) {
             return ExprKind::Error;
         }
         self.warn_deprecated(method.def, name_span);
-        ExprKind::Path {
+
+        if method.receiver.is_some() {
+            let Some(args) = call_args else {
+                self.error(
+                    codes::E2019,
+                    name_span,
+                    format!("`{display}` is a method, not an associated function"),
+                )
+                .help(format!("call it on a value, as in `value.{display}()`"))
+                .emit();
+                return ExprKind::Error;
+            };
+            let Some((receiver, args)) = args.split_first() else {
+                self.error(
+                    codes::E3008,
+                    call_span,
+                    format!("the method `{display}` requires a receiver argument"),
+                )
+                .help(format!(
+                    "pass the receiver as the first argument, as in `<Type as Trait>::{display}(value)`"
+                ))
+                .emit();
+                return ExprKind::Error;
+            };
+            return ExprKind::MethodCall {
+                receiver: self.lower_expr(*receiver),
+                name,
+                name_span,
+                generic_args: None,
+                args: args.iter().map(|arg| self.lower_expr(*arg)).collect(),
+                trait_ref: Some(trait_ref),
+            };
+        }
+
+        let function = ExprKind::Path {
             res: crate::Res::TraitFunction {
                 function: method.def,
                 trait_ref,
             },
             args: None,
             function_args: None,
+        };
+        self.lower_qualified_call_result(function, call_args, call_span)
+    }
+
+    /// Wraps an associated value in a call when the qualified form was written
+    /// in call position.
+    ///
+    /// Type checking rejects a call whose callee is not callable, so lowering
+    /// keeps the ordinary `Call` node and leaves that diagnostic to the phase
+    /// that knows the callee's type.
+    fn lower_qualified_call_result(
+        &mut self,
+        value: ExprKind,
+        call_args: Option<&[AstExprId]>,
+        call_span: Span,
+    ) -> ExprKind {
+        let Some(call_args) = call_args else {
+            return value;
+        };
+        let callee = self.push_expr(Expr {
+            kind: value,
+            span: call_span,
+        });
+        ExprKind::Call {
+            callee,
+            args: call_args.iter().map(|arg| self.lower_expr(*arg)).collect(),
         }
     }
 
@@ -2697,6 +2771,7 @@ impl Lowering<'_> {
             name_span,
             generic_args: None,
             args: args.iter().map(|arg| self.lower_expr(*arg)).collect(),
+            trait_ref: None,
         })
     }
 

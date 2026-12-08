@@ -152,6 +152,7 @@ impl super::Lowering<'_> {
                                     name_span: hole.span,
                                     generic_args: None,
                                     args: Vec::new(),
+                                    trait_ref: None,
                                 },
                                 span: hole.span,
                             });

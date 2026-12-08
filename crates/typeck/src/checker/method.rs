@@ -35,6 +35,7 @@ pub(super) struct MethodCall<'a> {
     pub(super) name_span: Span,
     pub(super) generic_args: Option<seal_ty::SubstsId>,
     pub(super) args: &'a [HirExprId],
+    pub(super) trait_ref: Option<seal_ty::TraitRef>,
     pub(super) span: Span,
 }
 
@@ -52,6 +53,7 @@ impl Checker<'_> {
             name_span,
             generic_args,
             args,
+            trait_ref: qualified,
             span,
         } = call;
         // A receiver is a place: the resolved receiver decides whether it is
@@ -99,7 +101,7 @@ impl Checker<'_> {
             return ty;
         }
 
-        let target = match self.user_method_target(receiver_ty, name, name_span, false) {
+        let target = match self.user_method_target(receiver_ty, name, name_span, qualified) {
             UserLookup::NotAStruct | UserLookup::Missing => None,
             UserLookup::Rejected => {
                 for arg in args {
@@ -129,11 +131,23 @@ impl Checker<'_> {
                     name_span,
                     generic_args,
                     args,
+                    qualified: qualified.is_some(),
                     span,
                     expected,
                 },
                 flow,
             );
+        }
+
+        // A qualified lookup names one trait and never falls back to an
+        // intrinsic or to autoderef: the written type and trait are the whole
+        // receiver contract.
+        if qualified.is_some() {
+            for arg in args {
+                self.infer_expr(*arg, None, flow);
+            }
+            self.report_missing_qualified_method(receiver_ty, qualified, name, name_span);
+            return self.error_ty();
         }
 
         if self.intrinsic_exists(receiver_ty, name) {
@@ -187,6 +201,7 @@ impl Checker<'_> {
                         name_span,
                         generic_args,
                         args,
+                        qualified: false,
                         span,
                         expected,
                     },
@@ -253,7 +268,7 @@ impl Checker<'_> {
         let mut chain = Vec::new();
         let mut seen = vec![self.resolve_deep(receiver_ty)];
         loop {
-            match self.user_method_target(current, name, name_span, false) {
+            match self.user_method_target(current, name, name_span, None) {
                 UserLookup::Method(target) => {
                     if user_method_receiver(&target) == Some(ReceiverKind::Exclusive)
                         && !chain.is_empty()
@@ -703,7 +718,7 @@ impl Checker<'_> {
         receiver_ty: TyId,
         name: Symbol,
         name_span: Span,
-        diagnose_missing: bool,
+        qualified: Option<seal_ty::TraitRef>,
     ) -> UserLookup {
         let mut base = receiver_ty;
         while let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(base) {
@@ -711,19 +726,14 @@ impl Checker<'_> {
         }
         match self.hir.ty_ctxt().kind(base) {
             TyKind::Adt { .. } => {
-                self.adimpl_method_target(base, receiver_ty, name, name_span, diagnose_missing)
+                self.adimpl_method_target(base, receiver_ty, name, name_span, qualified)
             }
-            TyKind::Param(param) => self.bound_method_target(
-                base,
-                receiver_ty,
-                param,
-                name,
-                name_span,
-                diagnose_missing,
-            ),
-            TyKind::Str => self.str_method_target(base, receiver_ty, name, name_span),
+            TyKind::Param(param) => {
+                self.bound_method_target(base, param, name, name_span, qualified)
+            }
+            TyKind::Str => self.str_method_target(base, receiver_ty, name, name_span, qualified),
             TyKind::Error => UserLookup::Rejected,
-            _ => self.primitive_method_target(base, receiver_ty, name, name_span),
+            _ => self.primitive_method_target(base, receiver_ty, name, name_span, qualified),
         }
     }
 
@@ -738,10 +748,14 @@ impl Checker<'_> {
         receiver_ty: TyId,
         name: Symbol,
         name_span: Span,
+        qualified: Option<seal_ty::TraitRef>,
     ) -> UserLookup {
+        if qualified.is_some() {
+            return self.primitive_method_target(base, receiver_ty, name, name_span, qualified);
+        }
         let count = self.hir.str_methods(name).len();
         if count == 0 {
-            return self.primitive_method_target(base, receiver_ty, name, name_span);
+            return self.primitive_method_target(base, receiver_ty, name, name_span, qualified);
         }
         if count > 1 {
             self.error(
@@ -782,11 +796,14 @@ impl Checker<'_> {
         receiver_ty: TyId,
         name: Symbol,
         name_span: Span,
+        qualified: Option<seal_ty::TraitRef>,
     ) -> UserLookup {
-        if let Some(found) = self.inherent_method_target(base, name, name_span) {
+        if qualified.is_none()
+            && let Some(found) = self.inherent_method_target(base, name, name_span)
+        {
             return found;
         }
-        let candidates = self.trait_impl_candidates(receiver_ty, base, name);
+        let candidates = self.trait_impl_candidates(receiver_ty, base, name, qualified);
         match candidates.len() {
             0 => UserLookup::NotAStruct,
             1 => {
@@ -813,6 +830,7 @@ impl Checker<'_> {
         receiver_ty: TyId,
         base: TyId,
         name: Symbol,
+        qualified: Option<seal_ty::TraitRef>,
     ) -> Vec<TraitCandidate> {
         let mut implementations = self.hir.ty_ctxt().trait_impls_matching(receiver_ty);
         if receiver_ty != base {
@@ -828,6 +846,11 @@ impl Checker<'_> {
         }
         let mut candidates = Vec::new();
         for implementation in implementations {
+            if let Some(qualified) = qualified
+                && implementation.trait_ref.trait_def != qualified.trait_def
+            {
+                continue;
+            }
             let pattern = implementation.trait_ref.self_ty;
             let mut seed = FxHashMap::default();
             let self_ty = if match_type(self.hir, pattern, receiver_ty, &mut seed) {
@@ -866,6 +889,11 @@ impl Checker<'_> {
                     method,
                 }
             };
+            if let Some(qualified) = qualified
+                && self_ty != qualified.self_ty
+            {
+                continue;
+            }
             candidates.push(TraitCandidate {
                 trait_def: implementation.trait_ref.trait_def,
                 kind,
@@ -972,18 +1000,16 @@ impl Checker<'_> {
         receiver_ty: TyId,
         name: Symbol,
         name_span: Span,
-        diagnose_missing: bool,
+        qualified: Option<seal_ty::TraitRef>,
     ) -> UserLookup {
-        if let Some(found) = self.inherent_method_target(base, name, name_span) {
+        if qualified.is_none()
+            && let Some(found) = self.inherent_method_target(base, name, name_span)
+        {
             return found;
         }
 
-        let candidates = self.trait_impl_candidates(receiver_ty, base, name);
+        let candidates = self.trait_impl_candidates(receiver_ty, base, name, qualified);
         match candidates.len() {
-            0 if diagnose_missing => {
-                self.report_missing_method(receiver_ty, name, name_span);
-                UserLookup::Rejected
-            }
             0 => UserLookup::Missing,
             1 => {
                 let candidate = candidates.into_iter().next().unwrap();
@@ -1003,34 +1029,47 @@ impl Checker<'_> {
     fn bound_method_target(
         &mut self,
         base: TyId,
-        receiver_ty: TyId,
         param: seal_ty::ParamTyId,
         name: Symbol,
         name_span: Span,
-        diagnose_missing: bool,
+        qualified: Option<seal_ty::TraitRef>,
     ) -> UserLookup {
         let mut candidates = Vec::new();
-        for trait_ref in self.visible_traits(param) {
-            let Some(definition) = self.hir.trait_definition(trait_ref.trait_def) else {
-                continue;
-            };
-            let Some(method) = definition.method(name) else {
-                continue;
-            };
-            if method.receiver.is_none() {
-                continue;
+        if let Some(qualified) = qualified {
+            let method = self
+                .hir
+                .trait_definition(qualified.trait_def)
+                .and_then(|definition| definition.method(name).cloned());
+            if qualified.self_ty == base
+                && self.visible_traits(param).contains(&qualified)
+                && let Some(method) = method
+                && method.receiver.is_some()
+            {
+                candidates.push(UserMethod::Bound {
+                    trait_ref: qualified,
+                    method,
+                    self_ty: base,
+                });
             }
-            candidates.push(UserMethod::Bound {
-                trait_ref,
-                method: method.clone(),
-                self_ty: base,
-            });
+        } else {
+            for trait_ref in self.visible_traits(param) {
+                let Some(definition) = self.hir.trait_definition(trait_ref.trait_def) else {
+                    continue;
+                };
+                let Some(method) = definition.method(name) else {
+                    continue;
+                };
+                if method.receiver.is_none() {
+                    continue;
+                }
+                candidates.push(UserMethod::Bound {
+                    trait_ref,
+                    method: method.clone(),
+                    self_ty: base,
+                });
+            }
         }
         match candidates.len() {
-            0 if diagnose_missing => {
-                self.report_missing_method(receiver_ty, name, name_span);
-                UserLookup::Rejected
-            }
             0 => UserLookup::Missing,
             1 => UserLookup::Method(candidates.pop().unwrap()),
             _ => {
@@ -1148,6 +1187,7 @@ impl Checker<'_> {
             name_span,
             generic_args,
             args,
+            qualified,
             span,
             expected,
         } = call;
@@ -1238,6 +1278,7 @@ impl Checker<'_> {
                     name,
                     generic_args,
                     args,
+                    require_exact_receiver: qualified,
                     span,
                     expected,
                 },
@@ -1260,6 +1301,7 @@ impl Checker<'_> {
                     name,
                     generic_args,
                     args,
+                    require_exact_receiver: qualified,
                     span,
                     expected,
                 },
@@ -1283,6 +1325,7 @@ impl Checker<'_> {
             name,
             generic_args,
             args,
+            require_exact_receiver,
             span,
             expected,
         } = call;
@@ -1306,6 +1349,14 @@ impl Checker<'_> {
             receiver_kind,
             name,
         );
+        if require_exact_receiver && !matches!(adjust, ReceiverAdjust::None) {
+            self.mismatch(
+                self.body().expr(receiver).span,
+                expected_receiver,
+                receiver_ty,
+            );
+            return self.error_ty();
+        }
         self.check_receiver(ReceiverCheck {
             receiver,
             base_ty: self_ty,
@@ -1386,6 +1437,7 @@ impl Checker<'_> {
             name,
             generic_args,
             args,
+            require_exact_receiver,
             span,
             expected,
         } = call;
@@ -1411,6 +1463,14 @@ impl Checker<'_> {
             receiver_kind,
             name,
         );
+        if require_exact_receiver && !matches!(adjust, ReceiverAdjust::None) {
+            self.mismatch(
+                self.body().expr(receiver).span,
+                expected_receiver,
+                receiver_ty,
+            );
+            return self.error_ty();
+        }
         self.check_receiver(ReceiverCheck {
             receiver,
             base_ty: self_ty,
@@ -1766,6 +1826,40 @@ impl Checker<'_> {
         .emit();
     }
 
+    /// Reports a qualified call whose written trait does not provide the
+    /// method for the receiver's type.
+    ///
+    /// The receiver is matched against the trait's implemented self type, not
+    /// against an autoderef chain, so this diagnostic names the written trait
+    /// and the receiver instead of suggesting a receiver adjustment that the
+    /// qualified form deliberately forbids.
+    fn report_missing_qualified_method(
+        &self,
+        receiver_ty: TyId,
+        qualified: Option<seal_ty::TraitRef>,
+        name: Symbol,
+        span: Span,
+    ) {
+        let Some(qualified) = qualified else {
+            self.report_missing_method(receiver_ty, name, span);
+            return;
+        };
+        let trait_name = self
+            .interner
+            .resolve(self.hir.definitions().name(qualified.trait_def));
+        let name = self.interner.resolve(name);
+        self.error(
+            codes::E3027,
+            span,
+            format!(
+                "the trait `{trait_name}` has no method `{name}` available for `{}`",
+                self.ty_text(receiver_ty)
+            ),
+        )
+        .help("check the trait implementation and the receiver's exact type")
+        .emit();
+    }
+
     pub(super) fn report_missing_method(&self, receiver_ty: TyId, name: Symbol, span: Span) {
         let name = self.interner.resolve(name);
         self.error(
@@ -2025,6 +2119,7 @@ struct UserCall<'a> {
     name_span: Span,
     generic_args: Option<seal_ty::SubstsId>,
     args: &'a [HirExprId],
+    qualified: bool,
     span: Span,
     expected: Option<TyId>,
 }
@@ -2044,6 +2139,7 @@ struct ConcreteCall<'a> {
     name: Symbol,
     generic_args: Option<seal_ty::SubstsId>,
     args: &'a [HirExprId],
+    require_exact_receiver: bool,
     span: Span,
     expected: Option<TyId>,
 }
@@ -2061,6 +2157,7 @@ struct BoundCall<'a> {
     name: Symbol,
     generic_args: Option<seal_ty::SubstsId>,
     args: &'a [HirExprId],
+    require_exact_receiver: bool,
     span: Span,
     expected: Option<TyId>,
 }

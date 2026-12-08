@@ -347,7 +347,7 @@ fn a_deprecated_constant_read_warns() {
 }
 
 #[test]
-fn a_method_cannot_be_read_through_the_trait_qualified_form() {
+fn a_qualified_method_call_requires_a_receiver_argument() {
     let fixture = Fixture::new(
         "trait Limit { func get(self: *Self) -> i32; } \
          struct Counter { hits: i32 } \
@@ -355,7 +355,7 @@ fn a_method_cannot_be_read_through_the_trait_qualified_form() {
          func main() -> i32 { <Counter as Limit>::get() }",
     );
     let _ = fixture.lower();
-    fixture.expect("E2019", "`get` is a method");
+    fixture.expect("E3008", "requires a receiver argument");
 }
 
 #[test]

@@ -301,6 +301,7 @@ impl Checker<'_> {
                 name_span,
                 generic_args,
                 args,
+                trait_ref,
             } => self.check_method_call(
                 super::method::MethodCall {
                     expr,
@@ -309,6 +310,7 @@ impl Checker<'_> {
                     name_span,
                     generic_args,
                     args: &args,
+                    trait_ref,
                     span,
                 },
                 expected,

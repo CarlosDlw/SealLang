@@ -402,6 +402,7 @@ impl<'a> Rendering<'a> {
                 name_span,
                 generic_args,
                 args,
+                ..
             } => format!(
                 "MethodCall({}, {}@{}, generic_args={}, [{}])",
                 self.expr(body, *receiver),

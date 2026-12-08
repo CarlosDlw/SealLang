@@ -124,6 +124,18 @@ impl Measured for Measure {
 
 func read_measured(value: *dyn Measured) -> i32 { value.measure() }
 
+trait Doubled { func measure(self: *Self) -> i32; }
+
+impl Doubled for Measure {
+  func measure(self: *Self) -> i32 { (*self).value * 2 }
+}
+
+test func a_ufcs_call_selects_the_written_trait() {
+  let measure = Measure { value: 21 };
+  assert(<Measure as Measured>::measure(&measure) == 21);
+  assert(<Measure as Doubled>::measure(&measure) == 42);
+}
+
 test func a_box_reference_coerces_to_the_value_pointer() {
   let boxed = match Box::new(41) {
     Result::Ok(value) => value,

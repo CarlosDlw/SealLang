@@ -131,6 +131,24 @@ func main() -> i32 {
 }
 ```
 
+### Fully qualified method calls
+
+When two traits declare the same method, or a call should name one trait
+without relying on lookup, write the trait explicitly:
+
+```seal
+func left(value: *Counter) -> i32 {
+  <Counter as Left>::value(value)
+}
+```
+
+The first argument is the receiver. A qualified call uses exactly the written
+trait and exactly the receiver type declared by that trait: there is no implicit
+`Deref` step, no automatic `&` or `&mut`, and no fallback to another trait or to
+an intrinsic. A mismatch between the argument and the declared receiver is a
+type error. The same spelling works through a bound, as in
+`<T as Left>::value(value)`.
+
 A method taking `*Self` uses a shared step. A method taking `*mut Self` needs
 `DerefMut` at every step and a writable base binding:
 

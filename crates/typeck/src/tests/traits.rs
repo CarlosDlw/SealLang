@@ -121,6 +121,51 @@ fn only_the_qualified_form_resolves_between_two_traits() {
     check_clean(qualified);
 }
 
+const TWO_VALUE_TRAITS: &str = "\
+struct Counter { hits: i32 } \
+        trait Left { func value(self: *Self) -> i32; } \
+        trait Right { func value(self: *Self) -> i32; } \
+        impl Left for Counter { func value(self: *Counter) -> i32 { (*self).hits } } \
+        impl Right for Counter { func value(self: *Counter) -> i32 { (*self).hits + 1 } }";
+
+#[test]
+fn a_ufcs_call_selects_the_written_trait() {
+    let source = format!(
+        "{TWO_VALUE_TRAITS} \
+         func left(value: *Counter) -> i32 {{ <Counter as Left>::value(value) }} \
+         func right(value: *Counter) -> i32 {{ <Counter as Right>::value(value) }}"
+    );
+    check_clean(&source);
+}
+
+#[test]
+fn a_ufcs_call_works_through_a_trait_bound() {
+    check_clean(
+        "trait Value { func value(self: *Self) -> i32; } \
+         func read<T: Value>(value: *T) -> i32 { <T as Value>::value(value) }",
+    );
+}
+
+#[test]
+fn a_ufcs_call_requires_the_exact_receiver_type() {
+    let source = format!(
+        "{TWO_VALUE_TRAITS} \
+         func call(value: Counter) -> i32 {{ <Counter as Left>::value(value) }}"
+    );
+    let (fixture, _, _) = check_errors(&source);
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
+fn a_ufcs_call_requires_the_written_trait_to_be_implemented() {
+    let source = "\
+        trait Value { func value(self: *Self) -> i32; } \
+        struct Counter { hits: i32 } \
+        func call(value: *Counter) -> i32 { <Counter as Value>::value(value) }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3027", "trait `Value`");
+}
+
 #[test]
 fn a_diamond_names_one_declaration_and_a_shadowing_supertrait_two() {
     // The diamond reaches `Base` once, so the shorthand is not ambiguous.

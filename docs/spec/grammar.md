@@ -771,12 +771,13 @@ must supply the value; a visibility modifier is `E2079`, a parameter list is
 implementation is `E3141`.
 
 **G64.** In expression position `<Type as Trait>::Name`
-names an associated constant or an associated function, optionally followed by an
-argument list. The nested closer is split by G44, so
-`<Pair<i32> as Trait>::MAX` parses. A missing `as`, `>`, `::`, or name is `E1002`
-and recovers at the nearest expression boundary. A base that is the trait name
-itself is `E2027`; selecting a constant through a trait object is `E3143`
-(S110).
+names an associated constant, an associated function, or a trait method,
+optionally followed by an argument list. A method in call position takes its
+receiver as the first argument and applies no implicit autoref. The nested
+closer is split by G44, so `<Pair<i32> as Trait>::MAX` parses. A missing `as`,
+`>`, `::`, or name is `E1002` and recovers at the nearest expression boundary. A
+base that is the trait name itself is `E2027`; selecting a constant through a
+trait object is `E3143` (S110).
 
 **G65.** A constant read is `Type::Name`, `Type::<args>::Name`,
 `T::Name`, `Self::Name`, or the qualified form of G64. A type argument list on a
